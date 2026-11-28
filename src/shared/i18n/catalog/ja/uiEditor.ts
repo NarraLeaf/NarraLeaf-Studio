@@ -363,6 +363,7 @@ export const uiEditor = {
         size: "{width} × {height}",
         import: "読み込む",
         importing: "読み込み中…",
+        importingProgress: "画像を読み込み中 {done}/{total}…",
         willAdd: {
             other: "{count} ページを追加する",
         },

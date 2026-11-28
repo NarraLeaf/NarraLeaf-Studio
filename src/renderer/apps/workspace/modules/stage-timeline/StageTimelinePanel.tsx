@@ -49,7 +49,7 @@ import {
 import { StageTimelineView, type StageTimelineLanePaint } from "./StageTimelineView";
 import { STAGE_TIMELINE_PANEL_ID } from "./stageTimelineIds";
 
-type StageTimelinePanelState = { showAllRows?: boolean };
+type StageTimelinePanelState = { showAllRows?: boolean; zoom?: number };
 
 const selectTargetTab = (hub: StoryPreviewHub) => hub.getTab(hub.getTarget());
 
@@ -74,7 +74,14 @@ export function StageTimelinePanel(_props: PanelComponentProps) {
         setShowAllRows(next);
         panelState?.setPanelState<StageTimelinePanelState>(STAGE_TIMELINE_PANEL_ID, { showAllRows: next });
     }, [panelState]);
-    const [zoom, setZoom] = useState(1);
+    // Kept with the panel's other view state, so reopening the timeline is at the scale it was left at.
+    const [zoom, setZoomState] = useState(
+        () => panelState?.getPanelState<StageTimelinePanelState>(STAGE_TIMELINE_PANEL_ID)?.zoom ?? 1,
+    );
+    const setZoom = useCallback((next: number) => {
+        setZoomState(next);
+        panelState?.setPanelState<StageTimelinePanelState>(STAGE_TIMELINE_PANEL_ID, { zoom: next });
+    }, [panelState]);
 
     // The option picked at each menu, per scene: a menu the author has not picked goes down its first.
     const [picks, setPicks] = useState<{ sceneId: string | null; map: ReadonlyMap<StoryBlockId, StoryBlockId> }>({ sceneId: null, map: new Map() });

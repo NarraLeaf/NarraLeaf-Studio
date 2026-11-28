@@ -56,11 +56,12 @@ const EXEC_HANDLE_CLASS = "!h-2 !w-2 !border border-edge-strong !bg-primary";
 /** The pins an ownership line joins: quieter, since that line says where a control is, not where it goes. */
 const OWN_HANDLE_CLASS = "!h-2 !w-2 !border border-edge-strong !bg-surface-overlay";
 /**
- * As the blueprint editor pans: under the pointer tool the middle button drags the canvas and the
- * left button moves nodes; under the hand tool the left button drags the canvas too, and nodes stay
- * put. The wheel scrolls and a pinch zooms under either.
+ * Under the pointer tool the left button moves page cards and, on empty canvas, drags the canvas -
+ * the cards cannot be selected here, so there is no box to draw, and a left drag that did nothing at
+ * all read as the canvas being stuck. The hand tool drags the canvas from anywhere and leaves the
+ * cards put. The wheel scrolls and a pinch zooms under either.
  */
-const PAN_BUTTONS_SELECT_TOOL = [1];
+const PAN_BUTTONS_SELECT_TOOL = [0, 1];
 const PAN_BUTTONS_HAND_TOOL = [0, 1];
 const PREVIEW_W = OVERVIEW_PAGE_W - 16;
 

@@ -245,9 +245,10 @@ export function InputActionLibraryPanel({ documentService, uiService, open, onOp
             }
             const answered = answeredCounts[action.id] ?? 0;
             if (answered > 0 && uiService) {
-                const confirmed = await uiService.showConfirm(
+                const confirmed = await uiService.showDestructiveConfirm(
                     t("uiEditor.inputActions.deleteConfirm", { name: action.name }),
                     tn("uiEditor.inputActions.deleteDetail", answered),
+                    t("common.delete"),
                 );
                 if (!confirmed) {
                     return;

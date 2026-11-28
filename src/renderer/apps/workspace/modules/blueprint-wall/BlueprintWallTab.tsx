@@ -94,7 +94,8 @@ const BlueprintWallTileCard = memo(function BlueprintWallTileCard({
             // Double click is the intent a preview tab waits for: keep this one.
             onDoubleClick={() => open({ preview: false })}
             onContextMenu={blueprintEntryContextMenu(open)}
-            data-tip={t("blueprint.entry.openInWindow")}
+            // The name first, which the card truncates; the window hint after it.
+            data-tip={`${tile.title} · ${t("blueprint.entry.openInWindow")}`}
         >
             <div className="h-24 w-full overflow-hidden rounded-sm bg-surface-canvas">
                 <BlueprintWallThumbnail model={model} />

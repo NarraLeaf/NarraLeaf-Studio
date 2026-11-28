@@ -1,3 +1,4 @@
+import { translate } from "@/lib/i18n";
 import type {
     StoryBlock,
     StoryBlockId,
@@ -320,12 +321,13 @@ function stageNameKey(name: string): string {
     return name.trim();
 }
 
+/** What an unnamed target is called on the preview stage, in the author's language. */
 function labelForKind(kind: StoryMotionTargetKind): string {
-    if (kind === "character") return "Character";
-    if (kind === "text") return "Text";
-    if (kind === "layer") return "Layer";
-    if (kind === "camera") return "Camera";
-    return "Image";
+    if (kind === "character") return translate("motion.previewKind.character");
+    if (kind === "text") return translate("motion.previewKind.text");
+    if (kind === "layer") return translate("motion.previewKind.layer");
+    if (kind === "camera") return translate("motion.previewKind.camera");
+    return translate("motion.previewKind.image");
 }
 
 /**

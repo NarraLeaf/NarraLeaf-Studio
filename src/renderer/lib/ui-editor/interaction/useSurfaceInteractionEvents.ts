@@ -763,8 +763,10 @@ export function useSurfaceInteractionEvents({
             // A trackpad pinch arrives as a wheel with Ctrl set by the browser. Cmd+wheel is how a
             // Mac mouse zooms (every design tool does it); before, it fell through to a pan.
             const isPinch = event.ctrlKey && !event.metaKey;
-            const isZoomInteraction =
-                event.ctrlKey || event.metaKey || (tool.kind === "pan" && normalizedDeltaY !== 0);
+            // The hand tool used to turn the plain wheel into zoom as well, so the same gesture that
+            // scrolled the canvas a moment before zoomed it once H was pressed; the blueprint's hand
+            // tool keeps scrolling. Zoom is the modifier's, whichever tool is out.
+            const isZoomInteraction = event.ctrlKey || event.metaKey;
 
             if (isZoomInteraction) {
                 const pointerX = event.clientX - rect.left;

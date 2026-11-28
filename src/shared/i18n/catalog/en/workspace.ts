@@ -1931,6 +1931,9 @@ export const workspace = {
                     cut: "Cut Nodes",
                     paste: "Paste Nodes",
                     copyAsText: "Copy Nodes as Text",
+                    duplicate: "Duplicate Selected Nodes",
+                    selectAll: "Select All Nodes in the Layer",
+                    deselect: "Deselect Nodes",
                 },
                 // The Search panel: its replaces, each taken back across every scene it touched.
                 search: {

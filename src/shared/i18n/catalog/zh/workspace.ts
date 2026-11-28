@@ -1661,6 +1661,9 @@ export const workspace = {
                     cut: "剪切节点",
                     paste: "粘贴节点",
                     copyAsText: "将节点复制为文本",
+                    duplicate: "创建所选节点的副本",
+                    selectAll: "选中图层中的全部节点",
+                    deselect: "取消选择节点",
                 },
                 // 搜索面板：撤销或重做一次替换，涉及它改过的每个场景。
                 search: {

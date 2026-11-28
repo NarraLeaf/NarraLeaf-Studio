@@ -267,6 +267,7 @@ function applyClipboardPayload(
     surfaceId: string,
     aim: UIEditorAddTarget,
     payload: UIEditorClipboardPayload,
+    placement: PastePlacement = { kind: "offset" },
 ): boolean {
     const target = settleAddTarget(
         documentService.getDocument(),
@@ -277,17 +278,78 @@ function applyClipboardPayload(
     if (!target) {
         return false;
     }
-    const result = documentService.pasteClipboardPayload(surfaceId, target.parentId, target.beforeChildId, payload);
-    if (!result.ok || result.newRootIds.length === 0) {
+    let newRootIds: string[] = [];
+    // The paste and where it is put down are one step: Ctrl+Z takes the copies away, not just their move.
+    documentService.runSurfaceHistoryTransaction(surfaceId, () => {
+        const pasted = documentService.pasteClipboardPayload(surfaceId, target.parentId, target.beforeChildId, payload);
+        if (!pasted.ok || pasted.newRootIds.length === 0) {
+            return;
+        }
+        newRootIds = pasted.newRootIds;
+        const patches = placePastedRoots(payload, target.parentId, newRootIds, placement);
+        if (Object.keys(patches).length > 0) {
+            documentService.updateElementLayouts(patches);
+        }
+    });
+    if (newRootIds.length === 0) {
         return false;
     }
     stateService.setUIElementSelection({
         editor: "ui",
         surfaceId,
-        elementIds: result.newRootIds,
-        primaryId: result.newRootIds[result.newRootIds.length - 1],
+        elementIds: newRootIds,
+        primaryId: newRootIds[newRootIds.length - 1],
     });
     return true;
+}
+
+/**
+ * Where pasted copies are put down.
+ *
+ * `offset`: a step down and to the right of the originals when they land beside them - a copy laid
+ * exactly over its source looked like nothing had happened, and the next drag moved the copy while
+ * the author thought they were moving the original. Copies going into another container keep their
+ * coordinates. `at`: the first copy's top-left on a point (the context menu's "Paste here"), the rest
+ * keeping their places relative to it.
+ */
+type PastePlacement =
+    | { kind: "offset" }
+    | { kind: "at"; layoutFor: (parentId: string) => { x?: number; y?: number } | null };
+
+const PASTE_OFFSET = 20;
+
+function placePastedRoots(
+    payload: UIEditorClipboardPayload,
+    parentId: string,
+    newRootIds: readonly string[],
+    placement: PastePlacement,
+): Record<string, { x: number; y: number }> {
+    const patches: Record<string, { x: number; y: number }> = {};
+    const sources = payload.topLevelElementIds.map(id => payload.elements[id]);
+    if (placement.kind === "at") {
+        const point = placement.layoutFor(parentId);
+        const first = sources[0];
+        if (!point || typeof point.x !== "number" || typeof point.y !== "number" || !first) {
+            return patches;
+        }
+        const dx = point.x - (first.layout?.x ?? 0);
+        const dy = point.y - (first.layout?.y ?? 0);
+        sources.forEach((source, index) => {
+            const copyId = newRootIds[index];
+            if (copyId && source && typeof source.layout?.x === "number" && typeof source.layout?.y === "number") {
+                patches[copyId] = { x: source.layout.x + dx, y: source.layout.y + dy };
+            }
+        });
+        return patches;
+    }
+    sources.forEach((source, index) => {
+        const copyId = newRootIds[index];
+        if (copyId && source && source.parentId === parentId
+            && typeof source.layout?.x === "number" && typeof source.layout?.y === "number") {
+            patches[copyId] = { x: source.layout.x + PASTE_OFFSET, y: source.layout.y + PASTE_OFFSET };
+        }
+    });
+    return patches;
 }
 
 /**
@@ -306,6 +368,7 @@ async function pasteFromClipboard(
     stateService: UIEditorStateService,
     surfaceId: string,
     resolveTarget: (payload: UIEditorClipboardPayload) => UIEditorAddTarget | null,
+    placement?: PastePlacement,
 ): Promise<boolean> {
     const source = await resolveUiPasteSource(documentService);
     if (!source || source.environment?.isFrozen()) {
@@ -313,7 +376,7 @@ async function pasteFromClipboard(
     }
     if (!source.foreign) {
         const target = resolveTarget(source.payload);
-        return target ? applyClipboardPayload(documentService, stateService, surfaceId, target, source.payload) : false;
+        return target ? applyClipboardPayload(documentService, stateService, surfaceId, target, source.payload, placement) : false;
     }
     const report = await importForeignUiAssets(source);
     // Elements written into a frozen workspace reach the in-memory document, are refused at the
@@ -323,7 +386,7 @@ async function pasteFromClipboard(
         return false;
     }
     const target = resolveTarget(source.payload);
-    if (!target || !applyClipboardPayload(documentService, stateService, surfaceId, target, source.payload)) {
+    if (!target || !applyClipboardPayload(documentService, stateService, surfaceId, target, source.payload, placement)) {
         return false;
     }
     reportForeignUiPaste(documentService, source, report);
@@ -335,11 +398,21 @@ export function uiEditorPaste(
     localBp: LocalBlueprintService,
     stateService: UIEditorStateService,
     surfaceId: string,
-    input: { hitElementId?: string | null; primaryElementId?: string | null },
+    input: {
+        hitElementId?: string | null;
+        primaryElementId?: string | null;
+        /** "Paste here": the layout position in a given parent of the point the menu was opened on. */
+        layoutAt?: (parentId: string) => { x?: number; y?: number } | null;
+    },
 ): Promise<boolean> {
     void localBp;
-    return pasteFromClipboard(documentService, stateService, surfaceId, () =>
-        aimAddAtElement(documentService.getDocument(), surfaceId, input.hitElementId, input.primaryElementId));
+    return pasteFromClipboard(
+        documentService,
+        stateService,
+        surfaceId,
+        () => aimAddAtElement(documentService.getDocument(), surfaceId, input.hitElementId, input.primaryElementId),
+        input.layoutAt ? { kind: "at", layoutFor: input.layoutAt } : undefined,
+    );
 }
 
 export function uiEditorPasteAfterSelection(

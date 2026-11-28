@@ -92,6 +92,8 @@ export function useSurfaceCanvasContextMenu(params: {
     widgetModules: UIWidgetModule[];
     inputDialog: InputDialog | null;
     createElementAtClientPoint: (type: string, point: { x: number; y: number }) => void;
+    /** Where a point on screen falls inside a parent, as a layout position. */
+    layoutAtClientPoint?: (parentId: string, point: { x: number; y: number }) => { x?: number; y?: number } | null;
     allowAddSelectionToComponentLibrary?: boolean;
     showMenu: (event: React.MouseEvent<HTMLElement>) => void;
     hideMenu: () => void;
@@ -105,6 +107,7 @@ export function useSurfaceCanvasContextMenu(params: {
         widgetModules,
         inputDialog,
         createElementAtClientPoint,
+        layoutAtClientPoint,
         allowAddSelectionToComponentLibrary = true,
         showMenu,
         hideMenu,
@@ -208,9 +211,15 @@ export function useSurfaceCanvasContextMenu(params: {
                             data?.editor === "ui" && data.surfaceId === surface.id
                                 ? (data.primaryId ?? data.elementIds[data.elementIds.length - 1] ?? null)
                                 : null;
+                        const point = lastContextPoint.current;
                         void uiEditorPaste(documentService, localBlueprint, stateService, surface.id, {
                             hitElementId: lastContextRawHitElementId.current,
                             primaryElementId: primary,
+                            // "Paste here" means the point the menu was opened on, not wherever the
+                            // copies stood when they were copied.
+                            layoutAt: point && layoutAtClientPoint
+                                ? parentId => layoutAtClientPoint(parentId, point)
+                                : undefined,
                         });
                     },
                     copy: () => {
@@ -323,6 +332,7 @@ export function useSurfaceCanvasContextMenu(params: {
             showMenu,
             hideMenu,
             createElementAtClientPoint,
+            layoutAtClientPoint,
             allowAddSelectionToComponentLibrary,
             inputDialog,
         ]

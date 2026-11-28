@@ -687,6 +687,12 @@ function SceneFlowCanvasInner({
             edgesFocusable={Boolean(editing)}
             deleteKeyCode={editing ? ["Backspace", "Delete"] : null}
             nodesDraggable
+            // The blueprint canvas's mouse: a left drag on empty canvas draws a selection box, and
+            // the middle button (or Space with the left) moves the view. Here a left drag used to
+            // pan and Shift turned it into the box - the same drag did opposite things in the two
+            // graph editors.
+            selectionOnDrag
+            panOnDrag={[1]}
             panOnScroll
             zoomOnScroll={false}
             zoomOnPinch

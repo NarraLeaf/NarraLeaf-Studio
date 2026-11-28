@@ -38,16 +38,19 @@ export class ProjectService {
     static async createProject(
         projectData: ProjectData,
     ): Promise<{ success: boolean; error?: string; versionControlError?: string; open?: () => void }> {
+        const basePath = projectData.location;
+        // Set once this call has written into the folder: from then on a failure has something to
+        // take back. The folder was checked to be new or empty, so everything in it is ours.
+        let wroteInto: "created" | "existing" | null = null;
         try {
             console.log("Creating project:", projectData);
-
-            const basePath = projectData.location;
 
             // Ensure project directory exists before writing files
             const dirExists = throwException(await BaseFileSystemService.isDirExists(basePath));
             if (!dirExists) {
                 throwException(await BaseFileSystemService.createDir(basePath));
             }
+            wroteInto = dirExists ? "existing" : "created";
 
             // The stage the project is authored in. Read once and used for BOTH the manifest and
             // the interface document, because they are the same fact told to two readers: the
@@ -150,7 +153,29 @@ export class ProjectService {
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
             console.error("Failed to create project:", errorMessage);
+            // A half-written project used to stay behind, and pressing Create again was refused for
+            // the folder no longer being empty. Taken back, the same press works.
+            if (wroteInto !== null) {
+                await this.removeHalfWrittenProject(basePath, wroteInto);
+            }
             return { success: false, error: errorMessage };
+        }
+    }
+
+    private static async removeHalfWrittenProject(basePath: string, wroteInto: "created" | "existing"): Promise<void> {
+        try {
+            if (wroteInto === "created") {
+                await BaseFileSystemService.deleteDir(basePath);
+                return;
+            }
+            const entries = await BaseFileSystemService.list(basePath);
+            if (!entries.ok) return;
+            for (const entry of entries.data) {
+                const path = join(basePath, entry.fileName);
+                await (entry.type === "directory" ? BaseFileSystemService.deleteDir(path) : BaseFileSystemService.deleteFile(path));
+            }
+        } catch (cleanupError) {
+            console.warn("[Wizard] Could not remove the half-written project:", cleanupError);
         }
     }
 

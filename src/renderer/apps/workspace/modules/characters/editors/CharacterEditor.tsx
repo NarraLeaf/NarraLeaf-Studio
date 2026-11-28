@@ -53,6 +53,7 @@ import { CombinationGrid } from "./components/CombinationGrid";
 import { PsdImportWizard } from "./components/PsdImportWizard";
 import { PoseBatchDialog, type PoseBatchSource } from "./components/PoseBatchDialog";
 import { EditorProjectUndoKeybindings } from "@/apps/workspace/components/layout/EditorProjectUndoKeybindings";
+import { useCharacterEditHistory } from "./useCharacterEditHistory";
 import { PuppetEditor } from "./components/PuppetEditor";
 import { InlineName, nextAutoName } from "./components/InlineName";
 import { PoseFilmstrip } from "./components/PoseFilmstrip";
@@ -230,6 +231,9 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
         [context],
     );
     const inputDialog = useMemo(() => (uiService ? createInputDialog(uiService) : null), [uiService]);
+
+    // The editor's own edits, as steps on the project stack its Ctrl+Z acts on.
+    useCharacterEditHistory(context ?? null, character);
 
     // The appearance mutates in place, so a version counter is what re-renders this tree.
     const [version, setVersion] = useState(0);
@@ -497,16 +501,17 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
     }, [appearance, inputDialog, t]);
 
     /**
-     * Deleting a pose, an axis, a tag, a layer or a snapshot is unrecoverable - the editor's own
-     * edits leave no undo step - and every one of them used to happen on the first click of a 14px glyph
+     * Deleting a pose, an axis, a tag, a layer or a snapshot takes a lot with it - and every one of
+     * them used to happen on the first click of a 14px glyph
      * sitting beside four others. The list already confirms before deleting a character; this is the
      * same bargain, one level down.
      */
     const confirmDelete = useCallback(async (name: string, noun: keyof typeof DELETE_DETAIL): Promise<boolean> => {
         if (!uiService) return false;
-        return uiService.showConfirm(
+        return uiService.showDestructiveConfirm(
             t("characters.editor.confirm.deleteTitle", { name }),
             t(DELETE_DETAIL[noun]),
+            t("common.delete"),
         );
     }, [uiService, t]);
 

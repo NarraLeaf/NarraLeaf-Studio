@@ -328,6 +328,10 @@ export const KEYBINDING_CATALOG: readonly KeybindingCatalogEntry[] = [
     entry("blueprint.paste", "mod+v", "workspace.shell.keybindings.catalog.blueprint.paste", CATEGORY.blueprint, ClipboardPaste),
     // The selection in the blueprint text format, for a paste elsewhere or a question to a chat tool.
     entry("blueprint.copy-as-text", "mod+shift+c", "workspace.shell.keybindings.catalog.blueprint.copyAsText", CATEGORY.blueprint, Copy),
+    // The UI editor's everyday keys, which the blueprint canvas lacked.
+    entry("blueprint.duplicate", "mod+d", "workspace.shell.keybindings.catalog.blueprint.duplicate", CATEGORY.blueprint, CopyPlus),
+    entry("blueprint.select-all", "mod+a", "workspace.shell.keybindings.catalog.blueprint.selectAll", CATEGORY.blueprint, Copy),
+    entry("blueprint.deselect", "escape", "workspace.shell.keybindings.catalog.blueprint.deselect", CATEGORY.blueprint, Copy),
 
     // --- Story motion editor -------------------------------------------------
     entry("story-motion.undo", "mod+z", "workspace.shell.keybindings.catalog.storyMotion.undo", CATEGORY.storyMotion, Undo2),

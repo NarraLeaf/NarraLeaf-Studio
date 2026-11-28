@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent } from "react";
 import { PanelComponentProps } from "../types";
 import { useWorkspace } from "../../context";
 import { Services } from "@/lib/workspace/services/services";
@@ -520,6 +520,33 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
         handleOpenSurface(duplicated);
     }, [documentService, handleOpenSurface, uiService, t]);
 
+    // The cards were focusable but answered no key: Enter did not open one, and Delete, F2 and
+    // Cmd+D - the keys the motion library and the asset panel take - did nothing.
+    const handleSurfaceKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>, surface: UISurface) => {
+        if (event.target !== event.currentTarget || event.nativeEvent.isComposing) {
+            return;
+        }
+        const mod = event.metaKey || event.ctrlKey;
+        if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            handleSurfaceClick(surface);
+            return;
+        }
+        if (freeze.frozen) {
+            return;
+        }
+        if (event.key === "Delete" || event.key === "Backspace") {
+            event.preventDefault();
+            void handleDeleteSurface(surface);
+        } else if (event.key === "F2") {
+            event.preventDefault();
+            void handleRenameSurface(surface);
+        } else if (mod && event.key.toLowerCase() === "d") {
+            event.preventDefault();
+            handleDuplicateSurface(surface);
+        }
+    }, [freeze.frozen, handleDeleteSurface, handleDuplicateSurface, handleRenameSurface, handleSurfaceClick]);
+
     const handleOpenMenu = useCallback(
         (event: MouseEvent<HTMLDivElement | HTMLButtonElement>, surface: UISurface) => {
             event.preventDefault();
@@ -851,6 +878,7 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
                         getSurfaceContentRevision={getSurfaceContentRevision}
                         onSurfaceClick={handleSurfaceClick}
                         onOpenMenu={handleOpenMenu}
+                        onSurfaceKeyDown={handleSurfaceKeyDown}
                         onReorder={documentService && !freeze.frozen ? handleReorderSurfaces : undefined}
                         starterTile={starterTile}
                     />

@@ -94,15 +94,34 @@ export function SaveSchemaFieldsModal({ isOpen, onClose }: { isOpen: boolean; on
                                 ariaLabel={t("saveSchema.field.type")}
                                 onChange={value => retypeField(field.id, String(value))}
                             />
-                            <SaveSchemaTextInput
-                                className="w-40"
-                                value={formatDefaultValue(field)}
-                                placeholder={t("saveSchema.field.defaultPlaceholder")}
-                                ariaLabel={t("saveSchema.field.default")}
-                                readOnly={freeze.frozen}
-                                tip={freeze.frozen ? freeze.reason : undefined}
-                                onChange={value => setDefault(field, value)}
-                            />
+                            {field.valueType === "boolean" ? (
+                                // A choice, not a box to type "true" into: anything else typed there
+                                // was dropped without a word.
+                                <Select
+                                    size="sm"
+                                    className="w-40"
+                                    value={field.defaultValue === true ? "true" : field.defaultValue === false ? "false" : ""}
+                                    options={[
+                                        { value: "true", label: t("storyVars.value.true") },
+                                        { value: "false", label: t("storyVars.value.false") },
+                                    ]}
+                                    placeholder={t("saveSchema.field.defaultPlaceholder")}
+                                    portalMenu
+                                    disabled={freeze.frozen}
+                                    ariaLabel={t("saveSchema.field.default")}
+                                    onChange={value => setDefault(field, String(value))}
+                                />
+                            ) : (
+                                <SaveSchemaTextInput
+                                    className="w-40"
+                                    value={formatDefaultValue(field)}
+                                    placeholder={t("saveSchema.field.defaultPlaceholder")}
+                                    ariaLabel={t("saveSchema.field.default")}
+                                    readOnly={freeze.frozen}
+                                    tip={freeze.frozen ? freeze.reason : undefined}
+                                    onChange={value => setDefault(field, value)}
+                                />
+                            )}
                             <IconButton
                                 size="sm"
                                 variant="ghost"

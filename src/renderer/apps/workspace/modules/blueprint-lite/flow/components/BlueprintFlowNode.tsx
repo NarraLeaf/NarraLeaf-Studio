@@ -11,7 +11,7 @@ import { Handle, Position, useReactFlow, type NodeProps } from "@xyflow/react";
 import { AlertTriangle, Check, ChevronDown, Image as ImageIcon, Keyboard as KeyboardIcon, Link2, Music, Plus, Shrink, X, SlidersHorizontal } from "lucide-react";
 import { ContextMenu, type ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import type { BlueprintNodeEditorCatalogEntry } from "@/lib/ui-editor/behavior-graph/nodeEditorCatalog";
-import { useBlueprintBreakpointForNode } from "@/lib/ui-editor/blueprint-debug/BlueprintBreakpointsContext";
+import { useBlueprintBreakpointForNode, useBlueprintBreakpointScope } from "@/lib/ui-editor/blueprint-debug/BlueprintBreakpointsContext";
 import {
     BLUEPRINT_NODE_PARAM_DISPLAYABLE_ANIMATION_FROM_EXPLICIT,
     BLUEPRINT_NODE_PARAMS_INLINE_LITERAL_PINS_KEY,
@@ -2658,6 +2658,8 @@ function readNodeId(props: NodeProps): string {
 
 function BlueprintFlowNodeBreakpointMarker(props: { nodeId: string; children: ReactNode }): ReactNode {
     const breakpoint = useBlueprintBreakpointForNode(props.nodeId);
+    const scope = useBlueprintBreakpointScope();
+    const { t } = useTranslation();
     if (!breakpoint) {
         return props.children;
     }
@@ -2670,9 +2672,21 @@ function BlueprintFlowNodeBreakpointMarker(props: { nodeId: string; children: Re
           : "bg-danger";
     return (
         <div className="relative">
-            <span
-                aria-hidden
-                className={`pointer-events-none absolute -left-1 -top-1 z-10 h-2.5 w-2.5 rounded-full ring-1 ring-surface ${dotClass}`}
+            {/* A button rather than a mark: the dot used to ignore the pointer, so taking a
+                breakpoint off meant finding it again in the context menu, and nothing said
+                whether it was the conditional kind. */}
+            <button
+                type="button"
+                className={`nodrag nopan absolute -left-1 -top-1 z-10 h-2.5 w-2.5 cursor-pointer rounded-full ring-1 ring-surface ${dotClass}`}
+                aria-label={t("blueprint.breakpoint.remove")}
+                data-tip={t(breakpoint.condition || breakpoint.hitCountTarget
+                    ? "blueprint.breakpoint.dotTipConditional"
+                    : "blueprint.breakpoint.dotTip")}
+                onPointerDown={event => event.stopPropagation()}
+                onClick={event => {
+                    event.stopPropagation();
+                    scope?.toggle(props.nodeId);
+                }}
             />
             {props.children}
         </div>

@@ -641,7 +641,68 @@ export function useMoveableHandlers({
         endTransform();
     }, [clearPerformanceHints, clearSmartSnapGuides, endTransform, scheduleMoveableRectUpdate, selectedTargets]);
 
+    /**
+     * Escape during a drag, resize or rotate takes it back: the elements return to where they were
+     * and nothing is written. The help said so and nothing did it - Escape went to "select parent"
+     * while the drag carried on. Moveable keeps reporting the pointer until it comes up; those
+     * reports are ignored, and so is the end of the gesture.
+     */
+    const gestureRef = useRef<"drag" | "resize" | "rotate" | null>(null);
+    const cancelledRef = useRef(false);
+    /** Called first by every end handler; true when the gesture was cancelled and nothing is left to do. */
+    const endGesture = (): boolean => {
+        const cancelled = cancelledRef.current;
+        gestureRef.current = null;
+        cancelledRef.current = false;
+        if (cancelled) {
+            scheduleMoveableRectUpdate();
+        }
+        return cancelled;
+    };
+
+    const cancelDrag = useCallback(() => {
+        syncDuplicateGhosts(false);
+        selectedTargets.forEach(target => {
+            const elementId = target.dataset.uiElementId;
+            if (!elementId) {
+                return;
+            }
+            const layout = layoutCache.current.get(elementId);
+            layoutCache.current.delete(elementId);
+            dragDeltaCache.current.delete(elementId);
+            applyFinalTransform(target, layout?.rotation);
+        });
+        clearPerformanceHints();
+        clearSmartSnapGuides();
+        scheduleMoveableRectUpdate();
+        endTransform();
+    }, [clearPerformanceHints, clearSmartSnapGuides, endTransform, scheduleMoveableRectUpdate, selectedTargets, syncDuplicateGhosts]);
+
+    useEffect(() => {
+        // The window the canvas is in, which is not this module's `window` in a detached editor.
+        const view = selectedTargets[0]?.ownerDocument.defaultView ?? window;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== "Escape" || gestureRef.current === null || cancelledRef.current) {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            cancelledRef.current = true;
+            if (gestureRef.current === "drag") {
+                cancelDrag();
+            } else if (gestureRef.current === "resize") {
+                cancelResize();
+            } else {
+                cancelRotate();
+            }
+        };
+        view.addEventListener("keydown", onKeyDown, true);
+        return () => view.removeEventListener("keydown", onKeyDown, true);
+    }, [cancelDrag, cancelResize, cancelRotate, selectedTargets]);
+
     const handleDragStart = useCallback((e: OnDragStart) => {
+        gestureRef.current = "drag";
+        cancelledRef.current = false;
         // Before the group guard: the origin has to be recorded whichever variant Moveable emits.
         gestureDeadzone.current.begin(e.clientX, e.clientY);
         if (isGroupSelection) {
@@ -655,6 +716,9 @@ export function useMoveableHandlers({
 
     const handleDrag = useCallback(
         (e: OnDrag) => {
+            if (cancelledRef.current) {
+                return;
+            }
             if (isGroupSelection) {
                 return;
             }
@@ -742,6 +806,9 @@ export function useMoveableHandlers({
 
     const handleDragEnd = useCallback(
         (e: OnDragEnd) => {
+            if (endGesture()) {
+                return;
+            }
             if (isGroupSelection) {
                 return;
             }
@@ -754,6 +821,8 @@ export function useMoveableHandlers({
 
     const handleDragGroupStart = useCallback(
         (e: OnDragGroupStart) => {
+        gestureRef.current = "drag";
+        cancelledRef.current = false;
             gestureDeadzone.current.begin(e.clientX, e.clientY);
             if (!isGroupSelection) {
                 return;
@@ -768,6 +837,9 @@ export function useMoveableHandlers({
 
     const handleDragGroup = useCallback(
         (e: OnDragGroup) => {
+            if (cancelledRef.current) {
+                return;
+            }
             if (!isGroupSelection) {
                 return;
             }
@@ -858,6 +930,9 @@ export function useMoveableHandlers({
 
     const handleDragGroupEnd = useCallback(
         (e: OnDragGroupEnd) => {
+            if (endGesture()) {
+                return;
+            }
             if (!isGroupSelection) {
                 return;
             }
@@ -868,6 +943,8 @@ export function useMoveableHandlers({
 
     const handleResizeStart = useCallback(
         (e: OnResizeStart) => {
+        gestureRef.current = "resize";
+        cancelledRef.current = false;
             gestureDeadzone.current.begin(e.clientX, e.clientY);
             if (isGroupSelection) {
                 return;
@@ -900,6 +977,9 @@ export function useMoveableHandlers({
 
     const handleResize = useCallback(
         (e: OnResize) => {
+            if (cancelledRef.current) {
+                return;
+            }
             if (isGroupSelection) {
                 return;
             }
@@ -1046,6 +1126,9 @@ export function useMoveableHandlers({
 
     const handleResizeEnd = useCallback(
         (e: OnResizeEnd) => {
+            if (endGesture()) {
+                return;
+            }
             if (isGroupSelection) {
                 return;
             }
@@ -1062,6 +1145,8 @@ export function useMoveableHandlers({
 
     const handleResizeGroupStart = useCallback(
         (e: OnResizeGroupStart) => {
+        gestureRef.current = "resize";
+        cancelledRef.current = false;
             gestureDeadzone.current.begin(e.clientX, e.clientY);
             if (!isGroupSelection) {
                 return;
@@ -1076,6 +1161,9 @@ export function useMoveableHandlers({
 
     const handleResizeGroup = useCallback(
         (e: OnResizeGroup) => {
+            if (cancelledRef.current) {
+                return;
+            }
             if (!isGroupSelection) {
                 return;
             }
@@ -1119,6 +1207,9 @@ export function useMoveableHandlers({
 
     const handleResizeGroupEnd = useCallback(
         (e: OnResizeGroupEnd) => {
+            if (endGesture()) {
+                return;
+            }
             if (!isGroupSelection) {
                 return;
             }
@@ -1133,6 +1224,8 @@ export function useMoveableHandlers({
 
     const handleRotateStart = useCallback(
         (e: OnRotateStart) => {
+        gestureRef.current = "rotate";
+        cancelledRef.current = false;
             gestureDeadzone.current.begin(e.clientX, e.clientY);
             if (isGroupSelection) {
                 return;
@@ -1146,6 +1239,9 @@ export function useMoveableHandlers({
 
     const handleRotate = useCallback(
         (e: OnRotate) => {
+            if (cancelledRef.current) {
+                return;
+            }
             if (isGroupSelection) {
                 return;
             }
@@ -1190,6 +1286,9 @@ export function useMoveableHandlers({
 
     const handleRotateEnd = useCallback(
         (e: OnRotateEnd) => {
+            if (endGesture()) {
+                return;
+            }
             if (isGroupSelection) {
                 return;
             }
@@ -1204,6 +1303,8 @@ export function useMoveableHandlers({
 
     const handleRotateGroupStart = useCallback(
         (e: OnRotateGroupStart) => {
+        gestureRef.current = "rotate";
+        cancelledRef.current = false;
             gestureDeadzone.current.begin(e.clientX, e.clientY);
             if (!isGroupSelection) {
                 return;
@@ -1217,6 +1318,9 @@ export function useMoveableHandlers({
 
     const handleRotateGroup = useCallback(
         (e: OnRotateGroup) => {
+            if (cancelledRef.current) {
+                return;
+            }
             if (!isGroupSelection) {
                 return;
             }
@@ -1259,6 +1363,9 @@ export function useMoveableHandlers({
 
     const handleRotateGroupEnd = useCallback(
         (e: OnRotateGroupEnd) => {
+            if (endGesture()) {
+                return;
+            }
             if (!isGroupSelection) {
                 return;
             }

@@ -399,7 +399,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
         outlineWidth,
     });
 
-    const { createElementAtClientPoint, surfaceImageDropTargetProps, surfaceImageDropOverlayClass } =
+    const { createElementAtClientPoint, layoutAtClientPoint, surfaceImageDropTargetProps, surfaceImageDropOverlayClass } =
         useSurfaceImageDrop({
             viewportRef,
             viewport,
@@ -418,6 +418,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
         widgetModules,
         inputDialog,
         createElementAtClientPoint,
+        layoutAtClientPoint,
         allowAddSelectionToComponentLibrary: !isComponentEdit,
         showMenu,
         hideMenu,

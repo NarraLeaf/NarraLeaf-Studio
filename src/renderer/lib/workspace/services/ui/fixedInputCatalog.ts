@@ -128,6 +128,9 @@ export const FIXED_INPUT_CATALOG: readonly FixedInputEntry[] = [
     entry("story.paste-plain", CATEGORY.story, label("story.pastePlain"), key("mod+shift+v")),
     entry("story.easing.snap", CATEGORY.story, label("easingSnap"), gesture("dragHandle", "shift")),
     entry("story.easing.nudge", CATEGORY.story, label("easingNudge"), gesture("arrowKeys")),
+    // The scene flow map, whose mouse matches the blueprint canvas's.
+    entry("story.flow.pan", CATEGORY.story, label("panCanvas"), gesture("middleDrag"), gesture("drag", "space"), gesture("scroll")),
+    entry("story.flow.zoom", CATEGORY.story, label("zoomAtPointer"), gesture("scroll", "mod")),
 
     // --- UI editor -----------------------------------------------------------
     entry(
@@ -164,10 +167,11 @@ export const FIXED_INPUT_CATALOG: readonly FixedInputEntry[] = [
         CATEGORY.blueprint,
         label("panCanvas"),
         gesture("middleDrag"),
+        gesture("drag", "space"),
         gesture("drag", "ctrl"),
         gesture("scroll"),
     ),
-    entry("blueprint.zoom", CATEGORY.blueprint, label("zoomAtPointer"), gesture("scroll", "ctrl")),
+    entry("blueprint.zoom", CATEGORY.blueprint, label("zoomAtPointer"), gesture("scroll", "mod")),
     entry("blueprint.add-select", CATEGORY.blueprint, label("addToSelection"), gesture("clickNode", "shift")),
     entry("blueprint.add-node", CATEGORY.blueprint, label("blueprint.addNode"), gesture("rightClickCanvas")),
     entry("blueprint.add-connected-node", CATEGORY.blueprint, label("blueprint.addConnectedNode"), gesture("dragPinToCanvas")),
@@ -194,7 +198,7 @@ export const FIXED_INPUT_CATALOG: readonly FixedInputEntry[] = [
     entry("story-motion.library.select-all", CATEGORY.storyMotion, label("storyMotion.selectAllMotions"), key("mod+a")),
     entry("story-motion.select-track", CATEGORY.storyMotion, label("storyMotion.selectTrack"), gesture("clickName")),
     entry("story-motion.pan-preview", CATEGORY.storyMotion, label("storyMotion.panPreview"), gesture("middleDrag")),
-    entry("story-motion.zoom", CATEGORY.storyMotion, label("storyMotion.zoom"), gesture("scroll", "ctrl")),
+    entry("story-motion.zoom", CATEGORY.storyMotion, label("storyMotion.zoom"), gesture("scroll", "mod")),
     entry("story-motion.scroll-timeline", CATEGORY.storyMotion, label("storyMotion.scrollTimeline"), gesture("scroll", "shift")),
     entry("story-motion.easing.snap", CATEGORY.storyMotion, label("easingSnap"), gesture("dragHandle", "shift")),
     entry(

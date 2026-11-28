@@ -1619,7 +1619,11 @@ export class LocalBlueprintService extends Service<LocalBlueprintService> implem
                 return;
             }
             const next = name.trim();
-            v.name = next.length > 0 ? next : v.name;
+            // A name another variable of this blueprint has is refused like an empty one: two
+            // variables called "score" cannot be told apart in a Get or Set node's picker.
+            const taken = Object.values(doc.blueprints[blueprintId]?.members?.variables ?? {})
+                .some(other => other.id !== variableId && other.name === next);
+            v.name = next.length > 0 && !taken ? next : v.name;
         }, { mergeKey: `variable-name:${blueprintId}:${variableId}` });
     }
 
@@ -1643,9 +1647,14 @@ export class LocalBlueprintService extends Service<LocalBlueprintService> implem
             if (!bp?.members?.variables?.[variableId]) {
                 return;
             }
-            {
-                for (const slot of Object.values(bp.graphs.events ?? {})) {
-                    const ir = ensureBlueprintGraphIr(slot?.graph);
+            // Every graph of the blueprint, functions and macros included: only the event graphs
+            // were swept, and a function's Get/Set kept naming a variable that no longer existed.
+            for (const graphKind of ["events", "functions", "macros"] as const) {
+                for (const slot of Object.values(bp.graphs[graphKind] ?? {})) {
+                    if (!slot?.graph) {
+                        continue;
+                    }
+                    const ir = ensureBlueprintGraphIr(slot.graph);
                     for (const node of Object.values(ir.nodes ?? {})) {
                         if (
                             (node.type === BLUEPRINT_NODE_TYPE_LOCAL_SET ||

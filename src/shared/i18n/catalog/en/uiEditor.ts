@@ -396,6 +396,7 @@ export const uiEditor = {
         size: "{width} × {height}",
         import: "Import",
         importing: "Importing…",
+        importingProgress: "Importing pictures {done}/{total}…",
         willAdd: {
             one: "Adds {count} page.",
             other: "Adds {count} pages.",

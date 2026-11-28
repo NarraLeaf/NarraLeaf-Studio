@@ -184,6 +184,8 @@ export async function applyDesignImport(
     frameIds: readonly string[],
     documentService: UIDocumentService,
     frameTargets: Readonly<Record<string, DesignFrameTarget>> = {},
+    /** Told after each picture is written: how many are done and how many there are. */
+    onProgress?: (done: number, total: number) => void,
 ): Promise<ApplyDesignImportResult> {
     const assets = documentService.getContext().services.get<AssetsService>(Services.Assets);
     const fonts = assets.getOrderedAssets(AssetType.Font).map(asset => ({ id: asset.id, name: asset.name }));
@@ -204,8 +206,10 @@ export async function applyDesignImport(
             groupId = folder.data.id;
         }
         let index = 0;
+        onProgress?.(0, converted.imageRefs.length);
         for (const ref of converted.imageRefs) {
             index += 1;
+            onProgress?.(index - 1, converted.imageRefs.length);
             const image = file.images[ref];
             if (!image) {
                 imagesSkipped += 1;

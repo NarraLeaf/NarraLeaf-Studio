@@ -99,6 +99,22 @@ export function useSurfaceImageDrop(params: {
         [documentService, surface, stateService, viewport, viewportRef]
     );
 
+    /** The layout position, inside `parentId`, of a point on screen - for "Paste here". */
+    const layoutAtClientPoint = useCallback(
+        (parentId: string, point: { x: number; y: number }) => {
+            if (!documentService) {
+                return null;
+            }
+            const containerRect = getViewportContainerRect(viewportRef.current);
+            if (!containerRect) {
+                return null;
+            }
+            const surfacePoint = clientToSurface({ x: point.x, y: point.y }, viewport, containerRect);
+            return buildLayoutPatchForPointInSurface(documentService.getDocument(), parentId, surfacePoint);
+        },
+        [documentService, viewport, viewportRef],
+    );
+
     const handleImageAssetsDropped = useCallback(
         (dropCtx: AssetDropContext) => {
             const { clientPosition, resolved } = dropCtx;
@@ -224,6 +240,7 @@ export function useSurfaceImageDrop(params: {
 
     return {
         createElementAtClientPoint,
+        layoutAtClientPoint,
         surfaceImageDropTargetProps,
         surfaceImageDropOverlayClass,
     };

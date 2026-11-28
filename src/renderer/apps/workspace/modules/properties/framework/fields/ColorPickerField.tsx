@@ -338,6 +338,8 @@ export function ColorPickerTrigger({
     const colorStateRef = useRef(colorState);
     const onCommitRef = useRef(onCommit);
     onCommitRef.current = onCommit;
+    const onChangeRef = useRef(onChange);
+    onChangeRef.current = onChange;
     const pendingPushHexRef = useRef<string | null>(null);
     /** The colour the panel opened on, or null while it is closed. See {@link closePicker}. */
     const openedValueRef = useRef<string | null>(null);
@@ -536,9 +538,30 @@ export function ColorPickerTrigger({
         // What the panel opened on, so closing it can tell "the author chose this colour" from "the
         // author looked at it". See `closePicker`.
         openedValueRef.current = committedValueKey(colorStateRef.current, activeBrandLinkRef.current);
+        openedColorRef.current = { state: colorStateRef.current, link: activeBrandLinkRef.current };
+        revertOnCloseRef.current = false;
         syncAnchorRect();
         setIsOpen(true);
     }, [disabled, syncAnchorRect]);
+
+    /**
+     * Escape puts back the colour the panel opened on. It used to close the panel the way a click
+     * outside does - keeping whatever was last tried - so the one key that means "never mind" wrote
+     * the colour in. Read on the window in the capture phase, ahead of the floating layer's own
+     * Escape, which closes the panel straight away.
+     */
+    const openedColorRef = useRef<{ state: typeof colorState; link: string | undefined } | null>(null);
+    const revertOnCloseRef = useRef(false);
+    useEffect(() => {
+        if (!isOpen) return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape") {
+                revertOnCloseRef.current = true;
+            }
+        };
+        hostWindow.addEventListener("keydown", onKeyDown, true);
+        return () => hostWindow.removeEventListener("keydown", onKeyDown, true);
+    }, [hostWindow, isOpen]);
 
     const closePicker = useCallback(() => {
         if (mapDragNotifyRafRef.current != null || isDraggingMapRef.current) {
@@ -548,6 +571,27 @@ export function ColorPickerTrigger({
         setIsDragging(false);
         setIsOpen(false);
         setAnchorRect(null);
+        const openedColor = openedColorRef.current;
+        openedColorRef.current = null;
+        if (revertOnCloseRef.current && openedColor) {
+            revertOnCloseRef.current = false;
+            const changed = openedValueRef.current !== committedValueKey(colorStateRef.current, activeBrandLinkRef.current);
+            openedValueRef.current = null;
+            colorStateRef.current = openedColor.state;
+            activeBrandLinkRef.current = openedColor.link;
+            setColorState(openedColor.state);
+            setActiveBrandLink(openedColor.link);
+            // Written back only when something was tried: the live preview has already put the
+            // tried colours into the document.
+            if (changed) {
+                onChangeRef.current({
+                    hex: openedColor.state.hex,
+                    alpha: openedColor.state.alpha,
+                    ...(openedColor.link ? { link: openedColor.link } : {}),
+                });
+            }
+            return;
+        }
         const value: ColorValue = {
             hex: colorStateRef.current.hex,
             alpha: colorStateRef.current.alpha,

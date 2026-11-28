@@ -1697,6 +1697,9 @@ export const workspace = {
                     cut: "ノードを切り取り",
                     paste: "ノードを貼り付け",
                     copyAsText: "ノードをテキストとしてコピー",
+                    duplicate: "選んだノードを複製",
+                    selectAll: "レイヤーのノードをすべて選択",
+                    deselect: "ノードの選択を解除",
                 },
                 // 検索パネル：置換を、それが変えたすべてのシーンで元に戻す・やり直す。
                 search: {

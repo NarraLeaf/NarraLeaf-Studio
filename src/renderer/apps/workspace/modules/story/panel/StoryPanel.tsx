@@ -504,9 +504,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         if (!storyService || !uiService) {
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("story.panel.deleteStoryConfirm", { name: entry.name }),
             t("story.panel.deleteStoryDetail"),
+            t("common.delete"),
         );
         if (!confirmed) {
             return;
@@ -711,9 +712,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         if (!storyService || !uiService || !selectedStoryId) {
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("story.panel.deleteChapterConfirm", { name: chapter.name }),
             tn("story.panel.deleteChapterDetail", chapter.sceneIds.length),
+            t("common.delete"),
         );
         if (!confirmed) {
             return;
@@ -745,9 +747,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         if (!storyService || !uiService || !selectedStoryId) {
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("story.panel.deleteSceneConfirm", { name: scene.name }),
             t("story.panel.deleteSceneDetail"),
+            t("common.delete"),
         );
         if (!confirmed) {
             return;

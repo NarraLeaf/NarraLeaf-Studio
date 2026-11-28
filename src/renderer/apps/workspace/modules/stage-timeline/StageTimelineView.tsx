@@ -10,7 +10,7 @@
  * Comments in English per project convention.
  */
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Check, GitBranch, Image, ImagePlay, ListOrdered, MessageSquareText, Music, Sparkles, Type, User, Video, Volume2 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils/cn";
@@ -88,6 +88,17 @@ export function StageTimelineView(props: {
     // wheel handler is passive and cannot keep the page from scrolling.
     const zoomRef = useRef(zoom);
     zoomRef.current = zoom;
+    // Where the pointer was when a zoom began, so the column under it stays under it: zooming from
+    // the far end of a scene used to throw the row the author was looking at out of view.
+    const zoomAnchorRef = useRef<{ contentX: number; pointerX: number; ratio: number } | null>(null);
+    useLayoutEffect(() => {
+        const anchor = zoomAnchorRef.current;
+        const element = trackRef.current;
+        zoomAnchorRef.current = null;
+        if (anchor && element) {
+            element.scrollLeft = Math.max(0, anchor.contentX * anchor.ratio - anchor.pointerX);
+        }
+    }, [zoom]);
     useEffect(() => {
         const element = trackRef.current;
         if (!element) {
@@ -99,6 +110,11 @@ export function StageTimelineView(props: {
             }
             event.preventDefault();
             const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoomRef.current * Math.exp(-event.deltaY * 0.002)));
+            if (next === zoomRef.current) {
+                return;
+            }
+            const pointerX = event.clientX - element.getBoundingClientRect().left;
+            zoomAnchorRef.current = { contentX: element.scrollLeft + pointerX, pointerX, ratio: next / zoomRef.current };
             onZoomChange(next);
         };
         element.addEventListener("wheel", onWheel, { passive: false });
@@ -180,7 +196,7 @@ export function StageTimelineView(props: {
                         {model.lanes.map(lane => (
                             <div key={lane.id} style={{ height: laneHeight }} className="flex items-center gap-2 px-3 text-fg-muted">
                                 <LaneMark lane={lane} paint={paints.get(lane.id)} />
-                                <span className="min-w-0 truncate">{laneName(lane, t)}</span>
+                                <span className="min-w-0 truncate" data-tip={laneName(lane, t)}>{laneName(lane, t)}</span>
                             </div>
                         ))}
                     </div>
@@ -330,7 +346,7 @@ function BlockContent(props: {
                 {props.hanging ? (
                     // Hanging, the name is a reminder of what the block is; the picture stays at the
                     // block's start.
-                    props.label ? <span className="truncate px-1.5">{props.label}</span> : null
+                    props.label ? <span className="truncate px-1.5" data-tip={props.label}>{props.label}</span> : null
                 ) : character ? (
                     <CharacterBackdrop
                         lane={lane}
@@ -373,7 +389,7 @@ function Backdrop(props: { width: number; label: string | null; children: ReactN
             </span>
             {props.label ? (
                 <span className="relative flex h-full items-center pr-1.5" style={{ paddingLeft: props.width * 0.85 + 10 }}>
-                    <span className="truncate">{props.label}</span>
+                    <span className="truncate" data-tip={props.label}>{props.label}</span>
                 </span>
             ) : null}
         </>
@@ -384,7 +400,7 @@ function IconLabel({ lane, label }: { lane: StageTimelineLane; label: string | n
     return (
         <span className="flex h-full min-w-0 items-center gap-1 px-1.5">
             <LaneIcon lane={lane} />
-            {label ? <span className="truncate">{label}</span> : null}
+            {label ? <span className="truncate" data-tip={label}>{label}</span> : null}
         </span>
     );
 }

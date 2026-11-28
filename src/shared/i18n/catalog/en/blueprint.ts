@@ -19,6 +19,8 @@ export const blueprint = {
     breakpoint: {
         add: "Add breakpoint",
         remove: "Remove breakpoint",
+        dotTip: "Breakpoint: click to remove, right-click to edit",
+        dotTipConditional: "Conditional breakpoint: click to remove, right-click to edit the condition",
         enable: "Enable breakpoint",
         disable: "Disable breakpoint",
         edit: "Edit breakpoint…",
@@ -754,6 +756,7 @@ export const blueprint = {
     tool: {
         select: "Select tool",
         pan: "Pan the canvas",
+        addNode: "Add a node (or right-click the canvas)",
     },
     minimap: {
         label: "Graph overview",

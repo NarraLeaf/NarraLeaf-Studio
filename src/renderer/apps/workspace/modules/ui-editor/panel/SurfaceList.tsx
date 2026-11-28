@@ -1,5 +1,5 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, DragEvent, MouseEvent, ReactNode } from "react";
+import type { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, ReactNode } from "react";
 import type { UISurface } from "@shared/types/ui-editor/document";
 import { LayoutTemplate, MoreVertical } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
@@ -51,6 +51,8 @@ type SurfaceListProps = {
     getSurfaceContentRevision?: (surface: UISurface) => number;
     onSurfaceClick: (surface: UISurface) => void;
     onOpenMenu: (event: MouseEvent<HTMLDivElement | HTMLButtonElement>, surface: UISurface) => void;
+    /** A key pressed on a focused card (open, delete, rename, duplicate). */
+    onSurfaceKeyDown?: (event: KeyboardEvent<HTMLDivElement>, surface: UISurface) => void;
     /**
      * Put the dragged card where it was dropped, stated as a card and which side of it.
      *
@@ -161,6 +163,8 @@ type SurfaceRowProps = {
     renderPreview: () => ReactNode;
     onSurfaceClick: (surface: UISurface) => void;
     onOpenMenu: (event: MouseEvent<HTMLDivElement | HTMLButtonElement>, surface: UISurface) => void;
+    /** A key pressed on a focused card (open, delete, rename, duplicate). */
+    onSurfaceKeyDown?: (event: KeyboardEvent<HTMLDivElement>, surface: UISurface) => void;
     /** False while the list is read-only, which is also when none of the drag handlers is passed. */
     draggable: boolean;
     /** This card is the one being carried, so it is greyed where it sits. */
@@ -194,6 +198,7 @@ const SurfaceRow = memo(
         renderPreview,
         onSurfaceClick,
         onOpenMenu,
+        onSurfaceKeyDown,
         draggable,
         dragging,
         dropEdge,
@@ -247,6 +252,7 @@ const SurfaceRow = memo(
                 onDrop={onDrop ? event => onDrop(event, cardIndex) : undefined}
                 onClick={handleClick}
                 onContextMenu={handleMenu}
+                onKeyDown={onSurfaceKeyDown ? event => onSurfaceKeyDown(event, surface) : undefined}
                 role="button"
                 tabIndex={0}
             >
@@ -294,6 +300,7 @@ const SurfaceRow = memo(
         previous.actionsLabel === next.actionsLabel &&
         previous.onSurfaceClick === next.onSurfaceClick &&
         previous.onOpenMenu === next.onOpenMenu &&
+        previous.onSurfaceKeyDown === next.onSurfaceKeyDown &&
         // The drag fields, so a card whose indicator has just come or gone is redrawn. They are all
         // scalars or stable callbacks, so a drag over one card leaves the other previews alone -
         // which is the whole point of this comparator.
@@ -360,6 +367,7 @@ export function SurfaceList({
     getSurfaceContentRevision,
     onSurfaceClick,
     onOpenMenu,
+    onSurfaceKeyDown,
     onReorder,
     starterTile,
 }: SurfaceListProps) {
@@ -541,6 +549,7 @@ export function SurfaceList({
                             renderPreview={() => renderSurfacePreview?.(surface) ?? null}
                             onSurfaceClick={onSurfaceClick}
                             onOpenMenu={onOpenMenu}
+                            onSurfaceKeyDown={onSurfaceKeyDown}
                             draggable={Boolean(onReorder)}
                             dragging={draggingId === surface.id}
                             dropEdge={dropAnchor?.cardIndex === cardIndex ? dropAnchor.edge : null}

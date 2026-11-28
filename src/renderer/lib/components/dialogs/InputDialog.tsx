@@ -24,6 +24,11 @@ export interface InputDialogOptions {
     validation?: (value: string) => string | null; // Returns error message or null if valid
     maxLength?: number;
     type?: "text" | "password" | "email" | "number";
+    /**
+     * Select the name without its extension when the dialog opens ("hall" in "hall.png"), as a file
+     * manager's rename does, so typing a new name does not take the extension with the old one.
+     */
+    selectBaseName?: boolean;
     assetType?: AssetType; // For context-aware dialogs
     customButtons?: Array<{
         label: string;
@@ -61,6 +66,7 @@ const InputDialogContent: React.FC<InputDialogContentProps> = ({
         validation,
         maxLength,
         type = "text",
+        selectBaseName = false,
     } = options;
 
     const [value, setValue] = useState(initialValue);
@@ -153,7 +159,15 @@ const InputDialogContent: React.FC<InputDialogContentProps> = ({
                 autoFocus
                 // The current text arrives selected, so typing replaces it - a rename starts by
                 // typing the new name, not by clearing the old one first.
-                onFocus={(event: React.FocusEvent<HTMLInputElement>) => event.currentTarget.select()}
+                onFocus={(event: React.FocusEvent<HTMLInputElement>) => {
+                    const input = event.currentTarget;
+                    const dot = input.value.lastIndexOf(".");
+                    if (selectBaseName && dot > 0 && /^[A-Za-z0-9]{1,8}$/.test(input.value.slice(dot + 1))) {
+                        input.setSelectionRange(0, dot);
+                    } else {
+                        input.select();
+                    }
+                }}
                 maxLength={maxLength}
                 onChange={handleChange}
                 onKeyDown={handleKeyDown}
@@ -326,6 +340,7 @@ export class InputDialog {
             description: translate("dialogs.rename.prompt", { type: noun }),
             placeholder: translate("dialogs.rename.placeholder"),
             initialValue: currentName,
+            selectBaseName: true,
             required: true,
             maxLength: 100,
             validation: (value) => {

@@ -20,6 +20,8 @@ export const blueprint = {
     breakpoint: {
         add: "添加断点",
         remove: "移除断点",
+        dotTip: "断点：点击移除，右键可编辑",
+        dotTipConditional: "条件断点：点击移除，右键可编辑条件",
         enable: "启用断点",
         disable: "停用断点",
         edit: "编辑断点…",
@@ -673,6 +675,7 @@ export const blueprint = {
     tool: {
         select: "选择工具",
         pan: "平移画布",
+        addNode: "添加节点（也可在画布空白处右键）",
     },
     minimap: {
         label: "蓝图概览",

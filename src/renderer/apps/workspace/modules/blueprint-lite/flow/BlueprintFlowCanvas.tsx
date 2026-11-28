@@ -185,13 +185,16 @@ import {
 
 /** The node menu's Delete runs what the canvas's Delete key runs (a fixed key: React Flow owns it). */
 const BLUEPRINT_NODE_MENU_SHORTCUTS: Readonly<Record<string, string>> = {
+    "blueprint.node.copy": "blueprint.copy",
+    "blueprint.node.cut": "blueprint.cut",
+    "blueprint.node.duplicate": "blueprint.duplicate",
     "blueprint.node.copyAsText": "blueprint.copy-as-text",
     "blueprint.node.delete": "blueprint.delete",
 };
 
 const NODE_MENU_COPY_AS_TEXT = "blueprint.node.copyAsText";
 /** Rows a frozen project leaves live: the debugger's, and copying, which writes only the clipboard. */
-const NODE_MENU_READ_ONLY_ROW_IDS: ReadonlySet<string> = new Set([...BREAKPOINT_MENU_ROW_IDS, NODE_MENU_COPY_AS_TEXT]);
+const NODE_MENU_READ_ONLY_ROW_IDS: ReadonlySet<string> = new Set([...BREAKPOINT_MENU_ROW_IDS, NODE_MENU_COPY_AS_TEXT, "blueprint.node.copy"]);
 
 /** Ephemeral React Flow node while choosing drop position — not in BlueprintGraphIr until commit. */
 const BP_PLACEMENT_PREVIEW_ID = "__bp_placement_preview__";
@@ -550,6 +553,8 @@ type BlueprintFlowCanvasInnerProps = {
     }) => string | undefined;
     /** Puts these nodes on the clipboard as blueprint text. Withheld where the menu should not offer it. */
     onCopyNodesAsText?: (nodeIds: readonly string[]) => void;
+    /** Copy, cut and duplicate from a card's context menu, on the cards the menu was opened on. */
+    onNodeMenuCommand?: (command: "copy" | "cut" | "duplicate", nodeIds: readonly string[]) => void;
     /**
      * Where this graph's struct types come from: the document's list shapes and the row in scope.
      * Without it, pins are typed by the engine's own shapes only.
@@ -668,6 +673,7 @@ function BlueprintFlowCanvasInner({
     resolveCallableFnSignature,
     onCreateGroupFrame,
     onCopyNodesAsText,
+    onNodeMenuCommand,
     structTypeContext,
 }: BlueprintFlowCanvasInnerProps) {
     // React Flow derives document-wide ids from this (the dot-grid `<pattern>`, edge
@@ -2555,6 +2561,19 @@ function BlueprintFlowCanvasInner({
         }
         const { breakpointNodeId, targetIds, frameIds } = nodeMenu;
         const items: ContextMenuDef = [];
+        // The menu had Copy as Text and Delete but not the plain Copy, Cut and Duplicate every other
+        // editor's menu offers.
+        if (onNodeMenuCommand) {
+            const run = (command: "copy" | "cut" | "duplicate") => () => {
+                setNodeMenu(null);
+                onNodeMenuCommand(command, targetIds);
+            };
+            items.push(
+                { id: "blueprint.node.copy", label: t("common.copy"), onClick: run("copy") },
+                { id: "blueprint.node.cut", label: t("common.cut"), onClick: run("cut") },
+                { id: "blueprint.node.duplicate", label: t("common.duplicate"), onClick: run("duplicate") },
+            );
+        }
         if (onCopyNodesAsText) {
             items.push(
                 {
@@ -2705,6 +2724,7 @@ function BlueprintFlowCanvasInner({
         groupColor,
         nodeMenu,
         onCopyNodesAsText,
+        onNodeMenuCommand,
         onCreateGroupFrame,
         t,
     ]);
@@ -2735,6 +2755,19 @@ function BlueprintFlowCanvasInner({
         },
         [onAddNodeAtFlowPositionAndConnect, onSelectNodeIds],
     );
+
+    /** The toolbar's Add Node: the same menu as a right-click, opened at the middle of the canvas. */
+    const openAddMenuAtCenter = useCallback(() => {
+        const rect = store.getState().domNode?.getBoundingClientRect();
+        if (!rect) {
+            return;
+        }
+        const clientX = rect.left + rect.width / 2;
+        const clientY = rect.top + rect.height / 3;
+        lastPointerClientRef.current = { x: clientX, y: clientY };
+        const flow = screenToFlowPosition({ x: clientX, y: clientY });
+        addMenuRef.current?.open({ clientX, clientY, flow: { x: flow.x, y: flow.y } });
+    }, [screenToFlowPosition, store]);
 
     const onPaneContextMenu = useCallback(
         (e: MouseEvent | ReactMouseEvent<Element>) => {
@@ -2853,6 +2886,7 @@ function BlueprintFlowCanvasInner({
                     canFormat={canFormat}
                     minimap={minimap}
                     onMinimapChange={applyMinimapPreference}
+                    onAddNode={onAddNodeAtFlowPosition ? openAddMenuAtCenter : undefined}
                 />
                 {/* Shown unless the author closed it. A node-count threshold was tried first and
                     taken back out: guessing when an overview is worth its corner reads as the

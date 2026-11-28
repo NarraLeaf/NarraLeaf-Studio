@@ -1,4 +1,5 @@
 import { AgentEditorLockClamp } from "../agent/AgentEditorLockClamp";
+import { createMultiElementDocumentService } from "./multiElementDocumentService";
 import { startTransition, useDeferredValue, useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
     ArrowLeftRight,
@@ -1207,6 +1208,29 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
                     data={guardInspectorDataForPluginWidget({ element, elements, documentService: inspectorDocumentService, surfaceId: deferredUiSelection.surfaceId })}
                 />
             );
+        }
+
+        // Several elements of one widget type: that widget's own inspector, writing to all of them.
+        // Linked placements keep to layout, as they do one at a time.
+        const primary = elements.find(element => element.id === deferredUiSelection.primaryId) ?? elements[0];
+        const sameType = elements.every(element => element.type === primary.type);
+        if (sameType && !linkedLayoutOnly) {
+            const multiService = createMultiElementDocumentService(
+                inspectorDocumentService,
+                elements.map(element => element.id),
+                primary.id,
+                deferredUiSelection.surfaceId,
+            );
+            const inspectorSchema = getElementInspector(primary, multiService);
+            if (inspectorSchema) {
+                const combinedSchema = mergeInspectorWithLayoutSchema(layoutSchema, inspectorSchema, primary, t);
+                return (
+                    <PropertyEditor
+                        schema={combinedSchema}
+                        data={guardInspectorDataForPluginWidget({ element: primary, elements, documentService: multiService, surfaceId: deferredUiSelection.surfaceId })}
+                    />
+                );
+            }
         }
 
         return (

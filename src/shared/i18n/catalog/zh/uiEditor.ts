@@ -357,6 +357,7 @@ export const uiEditor = {
         size: "{width} × {height}",
         import: "导入",
         importing: "正在导入…",
+        importingProgress: "正在导入图片 {done}/{total}…",
         willAdd: {
             other: "将添加 {count} 个页面",
         },

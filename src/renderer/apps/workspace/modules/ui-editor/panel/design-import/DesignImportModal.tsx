@@ -56,6 +56,7 @@ export function DesignImportModal({ source, onClose, documentService, onApplied 
     const freeze = useFreezeGuard(interfaceDocumentFreezeScope());
     const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
     const [busy, setBusy] = useState(false);
+    const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [result, setResult] = useState<ApplyDesignImportResult | null>(null);
     const [targets, setTargets] = useState<Record<string, DesignFrameTarget>>({});
@@ -93,7 +94,15 @@ export function DesignImportModal({ source, onClose, documentService, onApplied 
             const ids = source.items.filter(item => selected.has(item.id)).map(item => item.id);
             const loaded = await source.load(ids);
             const frameTargets = Object.fromEntries(loaded.frameIds.map(id => [id, targets[id] ?? "page"]));
-            const imported = await applyDesignImport(loaded.file, loaded.frameIds, documentService, frameTargets);
+            // A file with dozens of pictures took a long while behind a spinner that said nothing
+            // about how far it had got.
+            const imported = await applyDesignImport(
+                loaded.file,
+                loaded.frameIds,
+                documentService,
+                frameTargets,
+                (done, total) => setProgress(total > 0 ? { done, total } : null),
+            );
             setResult(imported);
             const first = imported.pages[0] ?? imported.surfaces[0];
             if (first) {
@@ -104,6 +113,7 @@ export function DesignImportModal({ source, onClose, documentService, onApplied 
             setError(thrown instanceof DesignSourceError ? thrown.message : t("uiEditor.designImport.error.apply"));
         } finally {
             setBusy(false);
+            setProgress(null);
         }
     }, [documentService, onApplied, selected, source, t, targets]);
 
@@ -155,7 +165,11 @@ export function DesignImportModal({ source, onClose, documentService, onApplied 
                 onClick={() => void runImport()}
                 {...freeze.writes(busy || selected.size === 0 || !documentService)}
             >
-                {busy ? t("uiEditor.designImport.importing") : t("uiEditor.designImport.import")}
+                {busy
+                    ? progress
+                        ? t("uiEditor.designImport.importingProgress", { done: progress.done, total: progress.total })
+                        : t("uiEditor.designImport.importing")
+                    : t("uiEditor.designImport.import")}
             </button>
         </div>
     );
