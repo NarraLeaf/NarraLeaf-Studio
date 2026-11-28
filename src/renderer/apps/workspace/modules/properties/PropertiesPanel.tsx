@@ -832,6 +832,10 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
     const assetLibraryRevision = useAssetLibraryRevision();
     const [characterVersion, setCharacterVersion] = useState(0);
     const [uiSelection, setUISelection] = useState<UIElementSelection | null>(null);
+    /** The editor tab in front when the interface selection was made. */
+    const [uiSelectionTabId, setUISelectionTabId] = useState<string | null>(null);
+    const [activeEditorTab, setActiveEditorTab] = useState<{ id: string; payload?: unknown } | null>(null);
+    const activeEditorTabId = activeEditorTab?.id ?? null;
     const [activeSceneId, setActiveSceneId] = useState<string | null>(null);
     const [storyMotionSelection, setStoryMotionSelection] = useState<StoryMotionKeyframeSelection | null>(null);
     const [storyMotionAsset, setStoryMotionAsset] = useState<StoryMotionAssetSelection | null>(null);
@@ -866,6 +870,21 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
         if (!context || !isInitialized) return null;
         return context.services.get<UIService>(Services.UI);
     }, [context, isInitialized]);
+
+    // Which editor tab is in front, so an interface selection can be set aside while another one is.
+    useEffect(() => {
+        if (!uiService) return;
+        const resolve = () => {
+            const store = uiService.getStore();
+            const tabId = store.getActiveEditorTabId();
+            const tab = tabId ? store.getEditorTabs().find(entry => entry.id === tabId) ?? null : null;
+            setActiveEditorTab(previous => (previous?.id === tab?.id && previous?.payload === tab?.payload
+                ? previous
+                : tab ? { id: tab.id, payload: tab.payload } : null));
+        };
+        resolve();
+        return uiService.getEvents().on("editorLayoutChanged", resolve);
+    }, [uiService]);
 
     // The position fields read the state an element is being shown in, so entering one has to rebuild
     // the schema the same way a document edit does.
@@ -906,7 +925,18 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
     }, [context, isInitialized]);
     const documentVersion = useUIDocumentRevision(documentService);
     const [graphVersion, setGraphVersion] = useState(0);
-    const deferredUiSelection = useDeferredValue(uiSelection);
+    // An interface selection belongs to the tab it was made in. Switched to a blueprint, the scene
+    // flow or a picture, the panel went on showing the element picked in the interface editor - a
+    // subject the author can no longer see. It is hidden rather than cleared, so going back to that
+    // tab (or any tab on the same page) brings it back.
+    const uiSelectionInView = uiSelection
+        && (uiSelectionTabId === null
+            || activeEditorTabId === null
+            || activeEditorTabId === uiSelectionTabId
+            || (activeEditorTab?.payload as { surfaceId?: string } | undefined)?.surfaceId === uiSelection.surfaceId)
+        ? uiSelection
+        : null;
+    const deferredUiSelection = useDeferredValue(uiSelectionInView);
     const deferredDocumentVersion = useDeferredValue(documentVersion);
     const deferredGraphVersion = useDeferredValue(graphVersion);
 
@@ -1135,6 +1165,7 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
             setActiveSetId(setId);
             setActiveCharacter(character);
             setUISelection(uiSelection);
+            setUISelectionTabId(uiSelection ? store.getActiveEditorTabId() : null);
             setActiveSceneId(sceneId);
             setComparisonSelection(comparison);
         };

@@ -47,9 +47,9 @@ export const devMode = {
     // See the English catalog: the panels are named for their subject, one word each.
     devtools: {
         title: "界面",
-        menuAria: "预览调试工具",
-        openMenu: "打开预览调试工具菜单",
-        closeMenu: "关闭预览调试工具菜单",
+        menuAria: "开发模式调试工具",
+        openMenu: "打开调试工具菜单",
+        closeMenu: "关闭调试工具菜单",
         panelsAria: "界面面板",
         locateRow: "在 Studio 中打开此行",
         // A picture of the game sent to the workspace, which asks for a note and opens a Team thread.
@@ -75,6 +75,8 @@ export const devMode = {
         noStory: "没有正在运行的故事",
         noVariables: "未声明变量",
         noRows: "该场景暂无行",
+        jumpFailed: "无法跳到该行，游戏保持原位",
+        openRowFailed: "无法在 Studio 中打开该行，请确认工作区仍然打开",
         contextScene: "场景",
         contextInside: "所在",
         contextRunning: "正在运行",

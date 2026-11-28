@@ -31,6 +31,11 @@ export function useCharacterEditHistory(context: WorkspaceContext | null, charac
         }
         const characters = context.services.get<CharacterService>(Services.Character);
         const history = context.services.get<HistoryService>(Services.History);
+        // A host without the project history (a window that edits one character on its own, a test
+        // harness) has nothing to record into.
+        if (typeof history?.getCommandPushCount !== "function" || typeof characters?.recordCharacterEdit !== "function") {
+            return;
+        }
         const id = character.profile.getId();
         const snapshot = () => structuredClone(character.toJSON()) as StoredCharacter;
         let settled = snapshot();

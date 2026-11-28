@@ -21,6 +21,7 @@ export const storyVars = {
     row: {
         nameAria: "Variable name",
         defaultName: "Variable",
+        nameTaken: "A variable named \"{name}\" already exists. Saved and persistent variables cannot share a name",
         defaultPlaceholder: "default",
         defaultAria: "Default value",
         delete: "Delete variable",

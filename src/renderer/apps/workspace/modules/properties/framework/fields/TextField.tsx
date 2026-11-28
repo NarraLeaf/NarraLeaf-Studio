@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, memo, useRef, useId } from "react";
+import { isImeKeyEvent } from "@/lib/utils/imeComposition";
 import { FieldLabelRow } from "./FieldLabelRow";
 import { TextFieldDefinition, TextareaFieldDefinition } from "../types";
 import { FIELD_INPUT_CLASS, FIELD_TEXTAREA_CLASS } from "../../fieldControlClass";
@@ -96,7 +97,7 @@ function TextFieldInner<TData>({ field, data, onSaving }: TextFieldProps<TData>)
                 // Enter commits and Escape takes the edit back, as the number boxes beside it do;
                 // a one-line box that only saved on blur left the author clicking away to finish.
                 onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return;
+                    if (isImeKeyEvent(e)) return;
                     if (e.key === "Enter") {
                         e.preventDefault();
                         e.currentTarget.blur();

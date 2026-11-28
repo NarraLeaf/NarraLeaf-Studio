@@ -4,8 +4,8 @@ export const launcher = {
     nav: {
         projects: "项目",
         // 排在「项目」和「插件」之间：它回答的是同一个问题的另一半。「项目」是这台机器上已有的，
-        // 「服务器」是这台机器可以取到的。
-        servers: "Team",
+        // 「服务器」是这台机器可以取到的。产品名写全，与设置窗口一致：单写 Team 会被读成没翻译的英文。
+        servers: "NarraLeaf Team",
         plugins: "插件",
         learning: "学习",
         settings: "设置",
@@ -63,6 +63,7 @@ export const launcher = {
             label: "团队项目",
             on: "{server} 上的团队项目",
             signedOut: "已断开与 {server} 的连接",
+            listFailed: "无法读取团队项目：{reason}",
             gate: {
                 title: "无法打开团队项目",
                 message: "本机已断开与 {server} 的连接，无法打开此团队项目",
@@ -125,10 +126,10 @@ export const launcher = {
             todos: "我的待办",
             active: "活跃项目",
         },
-        // 只有一个动作，而且它在项目自己的页面上，不在行里。用「获取」而不是「克隆」，
-        // 因为它背后的向导还会问副本放在哪里。
+        // 只有一个动作，而且它在项目自己的页面上，不在行里。与项目列表同叫「克隆」：
+        // 同一个动作两个名字，读起来像两件事。
         open: "打开",
-        get: "获取",
+        get: "克隆",
         // 写在本机已有的那个项目行上，是说明文字旁边的一个词，不是另起的标记。
         // 这正是这个标签页要回答的问题，所以留在能一眼扫过去的地方。
         here: "已在本机",
@@ -212,17 +213,18 @@ export const launcher = {
         },
         discussion: {
             title: "讨论",
-            empty: "该项目暂无备注",
-            placeholder: "写一条备注",
+            empty: "该项目暂无讨论",
+            placeholder: "写一条留言",
             add: "添加",
             resolve: "标记为已解决",
             reopen: "重新打开",
             resolved: "已解决",
-            failed: "备注未发送",
+            failed: "留言未发送",
             unavailable: "无法读取该项目的讨论",
             watch: "关注",
             watching: "已关注",
             watchHint: "项目有改动时通知我",
+            actionFailed: "未能完成，请检查与服务器的连接",
             react: "添加表情回应",
         },
         forget: {

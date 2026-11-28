@@ -420,8 +420,12 @@ function DevModeDebugOverlay(props: {
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
-            // Ctrl/Cmd + → : fast-forward to the next choice.
-            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "ArrowRight") {
+            // Ctrl/Cmd + → : fast-forward to the next choice. Not from a text field, where the same
+            // keys move the caret to the end of the line - a variable's value being edited in the
+            // debug drawer jumped the story instead.
+            const inTextField = e.target instanceof Element
+                && e.target.closest("input, textarea, [contenteditable=\"true\"], [role=\"textbox\"]") !== null;
+            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "ArrowRight" && !inTextField) {
                 e.preventDefault();
                 void handleFastForward();
             }
@@ -492,8 +496,28 @@ function DevModeDebugOverlay(props: {
             setActivePanel(() => "none");
             e.preventDefault();
         };
+        // An Escape aimed at nothing in particular - the focus on the page itself, as it is after
+        // a click on the game - is taken here, before the game hears it: it closed the drawer and,
+        // in the same press, opened the game's pause menu behind it. Keys aimed at the drawer's own
+        // fields and menus still take the bubble path above.
+        const onKeyDownCapture = (e: KeyboardEvent) => {
+            if (e.key !== "Escape" || e.defaultPrevented || isImeKeyEvent(e)) {
+                return;
+            }
+            const target = e.target;
+            if (target !== document.body && target !== document.documentElement) {
+                return;
+            }
+            setActivePanel(() => "none");
+            e.preventDefault();
+            e.stopPropagation();
+        };
         window.addEventListener("keydown", onKeyDown);
-        return () => window.removeEventListener("keydown", onKeyDown);
+        window.addEventListener("keydown", onKeyDownCapture, true);
+        return () => {
+            window.removeEventListener("keydown", onKeyDown);
+            window.removeEventListener("keydown", onKeyDownCapture, true);
+        };
     }, [activePanel, setActivePanel]);
 
     /**

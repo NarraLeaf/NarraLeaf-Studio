@@ -1037,7 +1037,7 @@ export const story = {
         viewLayers: "图层",
         gizmo: {
             snap: "吸附到中线、三分线与安全区",
-            hint: "拖动以移动；拖动角柄以缩放，按住 Shift 分别缩放两轴，按住 Alt 以中心缩放，按住 Cmd 或 Ctrl 暂停吸附",
+            hint: "拖动以移动；拖动角柄以缩放，按住 Shift 分别缩放两轴，按住 Alt 以中心缩放，按住 {mod} 暂停吸附",
             readoutPosition: "x {x}  y {y}",
             readoutZoom: "缩放 {zoom}",
             readoutScaleXY: "缩放 {x} × {y}",

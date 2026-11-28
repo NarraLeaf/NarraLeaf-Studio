@@ -24,6 +24,7 @@ export const plugins = {
     uninstallConfirm: "プラグイン「{name}」をアンインストールするか",
     uninstallDetail: "使うには再インストールが必要になる",
     builtIn: "組み込み",
+    noDescription: "説明はありません",
     permissions: "権限",
     noPermissions: "特別な権限なし",
     updateAvailable: "更新あり",

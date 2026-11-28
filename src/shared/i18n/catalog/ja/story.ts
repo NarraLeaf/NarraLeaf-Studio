@@ -1073,7 +1073,7 @@ export const story = {
         viewLayers: "レイヤー",
         gizmo: {
             snap: "中央線・三分割線・セーフエリアにスナップ",
-            hint: "ドラッグで移動、角のハンドルで拡大縮小。Shift で縦横を個別に、Alt で中心から、Cmd または Ctrl でスナップを一時解除",
+            hint: "ドラッグで移動、角のハンドルで拡大縮小。Shift で縦横を個別に、Alt で中心から、{mod} でスナップを一時解除",
             readoutPosition: "x {x}  y {y}",
             readoutZoom: "ズーム {zoom}",
             readoutScaleXY: "スケール {x} × {y}",

@@ -409,7 +409,7 @@ export const assets = {
         },
     },
     selector: {
-        selectType: "选择 {type}",
+        selectType: "选择{type}",
         importFromDisk: "从磁盘导入",
         noAssets: "没有符合当前筛选的资产",
         selectedCount: "已选 {count} 项",

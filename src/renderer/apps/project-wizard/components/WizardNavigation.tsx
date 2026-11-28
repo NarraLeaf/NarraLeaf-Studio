@@ -19,6 +19,8 @@ interface WizardNavigationProps {
     /** The last page's action: create the project, or fetch it from its server. */
     onFinish: () => void;
     onCancel: () => void;
+    /** Why the primary button is unavailable, said beside it rather than left to be guessed. */
+    blockedHint?: string | null;
 }
 
 /**
@@ -37,7 +39,8 @@ export function WizardNavigation({
     onPrevStep,
     onNextStep,
     onFinish,
-    onCancel
+    onCancel,
+    blockedHint = null,
 }: WizardNavigationProps) {
     const { t } = useTranslation();
     const currentStepIndex = steps.findIndex(step => step.key === currentStep);
@@ -69,7 +72,10 @@ export function WizardNavigation({
                 {t("common.back")}
             </Button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+                {!canProceed && !isBusy && blockedHint ? (
+                    <span className="truncate text-xs text-fg-subtle" data-wizard-blocked-hint>{blockedHint}</span>
+                ) : null}
                 <Button variant="ghost" onClick={onCancel} disabled={isBusy}>
                     {t("common.cancel")}
                 </Button>

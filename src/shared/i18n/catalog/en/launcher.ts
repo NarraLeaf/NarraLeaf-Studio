@@ -4,7 +4,7 @@ export const launcher = {
         projects: "Projects",
         // Between Projects and Plugins because it answers the other half of the same
         // question: Projects is what this machine has, Servers is what it could have.
-        servers: "Team",
+        servers: "NarraLeaf Team",
         plugins: "Plugins",
         learning: "Learning",
         settings: "Settings",
@@ -73,6 +73,7 @@ export const launcher = {
             label: "Team project",
             on: "Team project on {server}",
             signedOut: "Disconnected from {server}",
+            listFailed: "Couldn't read team projects: {reason}",
             gate: {
                 title: "Can't open team project",
                 message: "This machine is disconnected from {server}, so this team project can't be opened.",
@@ -136,7 +137,7 @@ export const launcher = {
         // One act, and it is on the project's own page rather than on its row. "Get" rather
         // than "Clone" - the wizard behind it asks where the copy lands.
         open: "Open",
-        get: "Get",
+        get: "Clone",
         // Said on the row of a project this machine already holds, as a word beside the
         // description rather than as a mark of its own. It is the question the tab exists to
         // answer, so it stays where the list can be scanned for it.
@@ -242,6 +243,7 @@ export const launcher = {
             watch: "Watch",
             watching: "Watching",
             watchHint: "Be told when this project changes",
+            actionFailed: "That didn't go through. Check the connection to the server",
             react: "Add a reaction",
         },
         forget: {

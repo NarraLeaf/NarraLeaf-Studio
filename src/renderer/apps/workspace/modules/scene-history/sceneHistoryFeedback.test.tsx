@@ -38,6 +38,10 @@ vi.mock("@/apps/workspace/context", () => ({
 vi.mock("@/apps/workspace/hooks/useUIService", () => ({
     usePanels: () => [{ id: STORY_SNAPSHOT_PANEL_ID, payload: { storyId: "story", sceneId: focusedScene } }],
 }));
+// "Save snapshot" asks for an optional name first; answered here with none.
+vi.mock("@/lib/components/dialogs/InputDialog", () => ({
+    createInputDialog: () => ({ show: () => Promise.resolve("") }),
+}));
 vi.mock("@/apps/workspace/components/ui/freezeGuard", () => ({
     useFreezeGuard: () => ({ writes: (busy: boolean, tip: string) => ({ disabled: busy, "data-tip": tip }) }),
 }));
@@ -174,7 +178,7 @@ describe("scene history feedback", () => {
         await screen.findByText(words.noEntries);
         scene = undefined;
         fireEvent.click(screen.getByRole("button", { name: words.saveNow }));
-        await waitFor(() => expect(showNotification).toHaveBeenCalledWith(assets.textEditor.actionFailed, "error"));
+        await waitFor(() => expect(showNotification).toHaveBeenCalledWith(words.saveFailed, "error"));
         expect(showSticky).not.toHaveBeenCalled();
     });
 
@@ -183,7 +187,7 @@ describe("scene history feedback", () => {
         await screen.findByText(words.noEntries);
         vi.spyOn(fs, "writeFileNoFollowOrCreate").mockResolvedValue({ ok: true, data: undefined, refused: true });
         fireEvent.click(screen.getByRole("button", { name: words.saveNow }));
-        await waitFor(() => expect(showNotification).toHaveBeenCalledWith(assets.textEditor.actionFailed, "error"));
+        await waitFor(() => expect(showNotification).toHaveBeenCalledWith(words.saveFailed, "error"));
         expect(showSticky).not.toHaveBeenCalled();
     });
 
@@ -195,7 +199,7 @@ describe("scene history feedback", () => {
         await screen.findByText(`Could not read the ${words.panelTitle}`);
         const save = screen.getByRole("button", { name: words.saveNow });
         fireEvent.click(save);
-        await waitFor(() => expect(showNotification).toHaveBeenCalledWith(assets.textEditor.actionFailed, "error"));
+        await waitFor(() => expect(showNotification).toHaveBeenCalledWith(words.saveFailed, "error"));
         expect(save.matches(":disabled")).toBe(false);
         expect(files.get(indexPath)).toBe("{}");
         expect(showSticky).not.toHaveBeenCalled();

@@ -1160,7 +1160,7 @@ export const story = {
         viewLayers: "Layers",
         gizmo: {
             snap: "Snap to centre, thirds and safe area",
-            hint: "Drag to move. Drag a corner to resize: Shift for each axis on its own, Alt about the centre. Hold Cmd or Ctrl to drop snapping",
+            hint: "Drag to move. Drag a corner to resize: Shift for each axis on its own, Alt about the centre. Hold {mod} to drop snapping",
             readoutPosition: "x {x}  y {y}",
             readoutZoom: "Zoom {zoom}",
             readoutScaleXY: "Scale {x} × {y}",

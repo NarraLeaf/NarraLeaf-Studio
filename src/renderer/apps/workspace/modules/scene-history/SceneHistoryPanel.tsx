@@ -126,6 +126,7 @@ export function SceneHistoryPanel() {
             placeholder: t("sceneHistory.labelPlaceholder"),
             initialValue: "",
             required: false,
+            allowEmpty: true,
             maxLength: 80,
         });
         if (label === null) return;

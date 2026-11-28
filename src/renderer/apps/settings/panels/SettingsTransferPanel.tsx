@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { settingDisplayName } from "@/lib/settings/registry";
 import { useTranslation } from "@/lib/i18n";
 import { getInterface } from "@/lib/app/bridge";
 import { Button, Select } from "@/lib/components/elements";
@@ -202,7 +203,7 @@ export function SettingsTransferPanel() {
                         <div className="max-h-48 overflow-y-auto">
                             {plan.applicable.map(entry => (
                                 <div key={entry.key} className="flex h-6 items-center gap-2 text-2xs">
-                                    <span className="min-w-0 flex-1 truncate text-fg-muted">{entry.key}</span>
+                                    <span className="min-w-0 flex-1 truncate text-fg-muted" data-tip={entry.key}>{settingDisplayName(entry.key, t)}</span>
                                     <span className="min-w-0 max-w-40 truncate text-fg-subtle line-through">
                                         {formatValue(entry.current)}
                                     </span>

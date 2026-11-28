@@ -174,6 +174,9 @@ export function KeybindingsPanel() {
     }
 
     const hasOverrides = rows.some(row => row.overridden);
+    /** "Reset all" pressed once: every custom key goes on the second press, so the first asks. */
+    const [confirmingReset, setConfirmingReset] = useState(false);
+    const overrideCount = rows.filter(row => row.overridden).length;
 
     return (
         <div className="flex flex-col">
@@ -188,10 +191,31 @@ export function KeybindingsPanel() {
                 <span className="flex-1 truncate text-xs text-fg-subtle">
                     {t("workspace.shell.keybindings.hint")}
                 </span>
-                {hasOverrides && (
+                {hasOverrides && confirmingReset && (
+                    <span className="flex shrink-0 items-center gap-1">
+                        <button
+                            type="button"
+                            onClick={() => setConfirmingReset(false)}
+                            className="rounded-md px-2 py-1 text-xs text-fg-muted transition-colors hover:bg-fill hover:text-fg"
+                        >
+                            {t("common.cancel")}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setConfirmingReset(false);
+                                void persist({});
+                            }}
+                            className="rounded-md bg-danger px-2 py-1 text-xs text-white transition hover:brightness-110"
+                        >
+                            {t("workspace.shell.keybindings.resetAllConfirm", { count: overrideCount })}
+                        </button>
+                    </span>
+                )}
+                {hasOverrides && !confirmingReset && (
                     <button
                         type="button"
-                        onClick={() => void persist({})}
+                        onClick={() => setConfirmingReset(true)}
                         className="shrink-0 rounded-md px-2 py-1 text-xs text-fg-muted transition-colors hover:bg-fill hover:text-fg"
                     >
                         {t("workspace.shell.keybindings.resetAll")}

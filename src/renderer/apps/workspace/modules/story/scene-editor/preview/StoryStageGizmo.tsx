@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { isMacPlatform } from "@/lib/app/platform";
 import { DevTools } from "narraleaf-react";
 import type { StoryTransformProps } from "@shared/types/story";
 import { useTranslation } from "@/lib/i18n";
@@ -466,7 +467,7 @@ export function StoryStageGizmo(props: {
                     onPointerUp={stopPress}
                     data-story-stage-gizmo-box=""
                     data-help-topic="stagePlacement"
-                    data-tip={dragView ? undefined : t("story.preview.gizmo.hint")}
+                    data-tip={dragView ? undefined : t("story.preview.gizmo.hint", { mod: isMacPlatform() ? "⌘" : "Ctrl" })}
                 >
                     {CORNERS.map(({ corner, className }) => (
                         <div

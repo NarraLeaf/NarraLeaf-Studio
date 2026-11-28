@@ -25,6 +25,19 @@ import type { GlobalStateKeys } from "@shared/types/state/globalState";
  * into a field is one JSON file rewritten per keystroke. A pending write is flushed on unmount, so
  * walking to the next screen mid-stream still records what was typed.
  */
+const writeFailureListeners = new Set<() => void>();
+
+/**
+ * Hear about a preference that could not be written. The control snaps back to the stored value on
+ * its own; this is for the flow around it to say why, rather than leave a choice silently undone.
+ */
+export function onPreferenceWriteFailed(listener: () => void): () => void {
+    writeFailureListeners.add(listener);
+    return () => {
+        writeFailureListeners.delete(listener);
+    };
+}
+
 export function useGlobalPreference<T>(
     key: GlobalStateKeys,
     resolve: (stored: unknown) => T,
@@ -56,6 +69,8 @@ export function useGlobalPreference<T>(
             if (saved) {
                 confirmed.current = resolve(broadcast ? broadcast.value : next);
                 confirmedByWrite.current = true;
+            } else {
+                for (const listener of writeFailureListeners) listener();
             }
             if (revision.current === writeRevision) {
                 settled.current = writeRevision;

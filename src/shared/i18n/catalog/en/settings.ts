@@ -10,6 +10,7 @@ export const settings = {
     persistFailed: "Failed to persist setting",
     resetToDefault: "Reset to default",
     customColor: "Custom color…",
+    actionDone: "Done",
     // The download-source chooser (SettingValueType.Source): the sources Studio knows the address
     // of, then the field for one it does not.
     source: {
@@ -487,6 +488,7 @@ export const settings = {
         update: "Update",
         downloading: "Downloading…",
         failed: "The dictionary list could not be retrieved. Check the network policy in Settings.",
+        removeFailed: "The dictionary could not be removed. Try again.",
         installed: {
             title: "Installed",
             emptyTitle: "No dictionaries installed",
@@ -694,6 +696,10 @@ export const settings = {
             trust: "Trust",
             revoke: "Revoke",
             delete: "Remove from list",
+            revokeConfirm: "Confirm revoke",
+            deleteConfirm: "Confirm remove",
+            failed: "Failed. Try again",
+            loadFailed: "Couldn't read the list of trusted projects",
             deleteCovered: "Inside a trusted project and cannot be removed",
             reloadNote: "A project that is open reloads when its trust changes.",
             origin: {
@@ -710,6 +716,8 @@ export const settings = {
             unavailable: "Not available",
             clear: "Clear",
             clearAll: "Clear all",
+            clearAllConfirm: "Clear {size}",
+            clearFailed: "Couldn't clear the caches. Some files may be in use",
             refresh: "Measure again",
             freed: "Freed {size}.",
             buckets: {

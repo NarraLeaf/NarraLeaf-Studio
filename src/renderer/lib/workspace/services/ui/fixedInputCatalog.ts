@@ -219,7 +219,7 @@ export const FIXED_INPUT_CATALOG: readonly FixedInputEntry[] = [
         gesture("doubleClick"),
         gesture("dragToEditorArea"),
     )),
-    on(ASSETS_PANEL, entry("assets.up", CATEGORY.assets, existing("assets.backToParent"), key("backspace"), key("alt+arrowup"))),
+    on(ASSETS_PANEL, entry("assets.up", CATEGORY.assets, existing("assets.backToParent"), key("alt+arrowup"), key("mod+arrowup"))),
     on(ASSETS_PANEL, entry("assets.step-selection", CATEGORY.assets, label("assets.moveSelection"), gesture("arrowKeys"), key("home"), key("end"))),
     on(ASSETS_PANEL, entry(
         "assets.extend-selection",

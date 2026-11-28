@@ -17,6 +17,11 @@ export const wizard = {
     appTitle: "プロジェクトを追加",
     versionControlFailed: "プロジェクトは作成したが、バージョン管理を有効にできなかった：{error}",
     openCreatedProject: "プロジェクトを開く",
+    cancelConfirm: {
+        title: "プロジェクトの追加を中止",
+        message: "入力した内容は保持されません",
+        confirm: "中止",
+    },
     steps: {
         origin: "入手元",
         project: "プロジェクト",
@@ -34,11 +39,13 @@ export const wizard = {
         creating: "作成している…",
         cloneProject: "クローンを開始",
         cloning: "クローンしている…",
+        pickTemplate: "続けるにはテンプレートを選んでください",
         importProject: "読み込みを開始",
         importing: "読み込んでいる…",
     },
     error: {
         closeError: "エラーを閉じる",
+        listSeparator: "、",
     },
     fields: {
         appId: "アプリ ID",
@@ -93,11 +100,12 @@ export const wizard = {
         validatingDirectory: "フォルダを確認している…",
         directoryWillBeCreated: "このフォルダはプロジェクトと一緒に作られる",
         versionControlLoreHint: "プロジェクトフォルダの中にバージョン履歴が作られ、この時点のプロジェクトが最初のバージョンとして記録される。作成後に Team サーバーへ送ることができる",
+        versionControlLore: "バージョン履歴（NarraLeaf Team）",
         versionControlUnavailablePlatform: "この端末ではバージョン管理を使えない。バージョン管理なしでプロジェクトを作る",
         versionControlUnavailableInstallation: "この Studio ビルドではバージョン管理を使えない。バージョン管理なしでプロジェクトを作る",
         moreDetails: "詳細",
         versionHelper: "これがないとビルドを開始できない",
-        authorPlaceholder: "作者のメールアドレス／組織／プロジェクト",
+        authorPlaceholder: "名前、メールアドレスまたは組織",
         descriptionPlaceholder: "プロジェクトの説明",
     },
     stage: {
@@ -193,6 +201,7 @@ export const wizard = {
         notEmpty: "そのフォルダは空ではない。空のフォルダを選ぶか、新しく作る",
         validationFailed: "フォルダの検証に失敗",
         failedToValidate: "フォルダを検証できなかった",
+        selectFailed: "フォルダ選択ウィンドウを開けませんでした。もう一度お試しください",
         checkExistenceFailed: "フォルダの有無を確認できなかった",
         checkIsDirFailed: "パスがフォルダかどうかを確認できなかった",
         listContentsFailed: "フォルダの中身を一覧できなかった",

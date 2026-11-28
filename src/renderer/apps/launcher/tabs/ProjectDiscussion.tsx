@@ -284,6 +284,7 @@ function WatchButton({ remoteOrigin, projectId }: { remoteOrigin: string; projec
     const { t } = useTranslation();
     const [watching, setWatching] = useState<boolean | null>(null);
     const [busy, setBusy] = useState(false);
+    const [failed, setFailed] = useState(false);
 
     useEffect(() => {
         let live = true;
@@ -300,9 +301,11 @@ function WatchButton({ remoteOrigin, projectId }: { remoteOrigin: string; projec
     const flip = async (): Promise<void> => {
         if (busy) return;
         setBusy(true);
+        setFailed(false);
         const answer = await setWatch(remoteOrigin, { project: projectId, watching: !watching });
         setBusy(false);
         if (answer.ok) setWatching(answer.value.some(watch => watch.scope === undefined));
+        else setFailed(true);
     };
 
     return (
@@ -311,9 +314,10 @@ function WatchButton({ remoteOrigin, projectId }: { remoteOrigin: string; projec
             variant="ghost"
             disabled={busy}
             onClick={() => void flip()}
-            title={t("launcher.servers.discussion.watchHint")}
+            data-tip={failed ? t("launcher.servers.discussion.actionFailed") : t("launcher.servers.discussion.watchHint")}
             data-discussion-action="watch"
             data-watching={watching ? "true" : "false"}
+            className={failed ? "text-danger" : undefined}
         >
             {watching ? t("launcher.servers.discussion.watching") : t("launcher.servers.discussion.watch")}
         </Button>
@@ -345,13 +349,16 @@ function Reactions({
     const { t } = useTranslation();
     const [picking, setPicking] = useState(false);
     const [busy, setBusy] = useState(false);
+    const [failed, setFailed] = useState(false);
 
     const give = async (emoji: TeamReactionEmoji): Promise<void> => {
         if (busy) return;
         setBusy(true);
         setPicking(false);
-        await toggleReaction(remoteOrigin, { project, kind: "comment", target, emoji });
+        setFailed(false);
+        const answer = await toggleReaction(remoteOrigin, { project, kind: "comment", target, emoji }).catch(() => null);
         setBusy(false);
+        if (!answer?.ok) setFailed(true);
         onChanged();
     };
 
@@ -400,6 +407,7 @@ function Reactions({
                     +
                 </button>
             )}
+            {failed && <span className="text-2xs text-danger" role="alert">{t("launcher.servers.discussion.actionFailed")}</span>}
         </div>
     );
 }

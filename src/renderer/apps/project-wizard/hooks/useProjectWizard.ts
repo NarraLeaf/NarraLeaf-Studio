@@ -186,8 +186,8 @@ export function useProjectWizard() {
             if (result.success && result.data?.dir) {
                 setDefaultLocation(result.data.dir);
             } else {
-                console.warn("Failed to get platform-specific directory, using fallback");
-                setDefaultLocation("~/Projects");
+                // Left empty: the location is then the author's to pick with Browse.
+                setDefaultLocation("");
             }
         };
 
@@ -492,6 +492,7 @@ export function useProjectWizard() {
             }
         } catch (error) {
             console.error("Failed to select directory:", error);
+            setValidationErrors(prev => ({ ...prev, location: translate("wizard.validation.selectFailed") }));
         } finally {
             setIsSelectingDirectory(false);
         }
@@ -545,6 +546,24 @@ export function useProjectWizard() {
     const prevStep = useCallback(() => goToAdjacentStep(-1), [goToAdjacentStep]);
 
     /**
+     * Back to a page already passed, from the step rail. Only backwards: the pages ahead are gated
+     * by the ones before them, and going back never invalidates what was answered there.
+     */
+    const goBackTo = useCallback((target: WizardStep) => {
+        const currentIndex = steps.indexOf(currentStep);
+        const targetIndex = steps.indexOf(target);
+        if (targetIndex < 0 || targetIndex >= currentIndex) {
+            return;
+        }
+        setCurrentStep(target);
+        if (ownsLocation(currentStep) && !ownsLocation(target)) {
+            setValidationErrors(prev => ({ ...prev, location: undefined, directory: undefined }));
+            setLocationInputDirty(false);
+            setLocationInputFocused(false);
+        }
+    }, [currentStep, steps]);
+
+    /**
      * Check if current step is valid
      */
     const isStepValid = useCallback(() => {
@@ -573,7 +592,8 @@ export function useProjectWizard() {
     const createProject = useCallback(async (): Promise<{ success: boolean; error?: string }> => {
         const validation = ProjectService.validateProjectData(projectData);
         if (!validation.isValid) {
-            const error = validation.errors.join(", ");
+            // Joined in the language's own way: a Chinese list is not separated by an English comma.
+            const error = validation.errors.join(translate("wizard.error.listSeparator"));
             setCreationError(error);
             return { success: false, error };
         }
@@ -726,6 +746,7 @@ export function useProjectWizard() {
         selectPackage,
         nextStep,
         prevStep,
+        goBackTo,
         createProject,
         validateProjectDirectory,
         clearCreationError: () => setCreationError(null),

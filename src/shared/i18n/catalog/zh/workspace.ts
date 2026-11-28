@@ -1567,6 +1567,7 @@ export const workspace = {
             recording: "按下新的快捷键…",
             reset: "恢复默认",
             resetAll: "全部重置",
+            resetAllConfirm: "重置 {count} 个自定义快捷键",
             customized: "已自定义",
             conflict: "与「{name}」冲突",
             empty: "没有匹配的快捷键",

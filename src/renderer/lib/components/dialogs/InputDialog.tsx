@@ -29,6 +29,11 @@ export interface InputDialogOptions {
      * manager's rename does, so typing a new name does not take the extension with the old one.
      */
     selectBaseName?: boolean;
+    /**
+     * An empty answer is an answer: OK on an empty box resolves to `""` rather than to `null`, which
+     * is what Cancel resolves to. For an optional value ("name this snapshot, or don't").
+     */
+    allowEmpty?: boolean;
     assetType?: AssetType; // For context-aware dialogs
     customButtons?: Array<{
         label: string;
@@ -107,8 +112,8 @@ const InputDialogContent: React.FC<InputDialogContentProps> = ({
         }
 
         const trimmed = value.trim();
-        onSubmit(trimmed || null);
-    }, [validateValue, value, onSubmit]);
+        onSubmit(trimmed || (options.allowEmpty ? "" : null));
+    }, [validateValue, value, onSubmit, options.allowEmpty]);
 
     useEffect(() => {
         registerHandlers({

@@ -1,3 +1,4 @@
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { HintPopover } from "@/lib/components/elements";
 import type { BaseFieldDefinition } from "../types";
 import { useComparisonFieldMark } from "./comparisonFieldMarks";
@@ -6,6 +7,8 @@ interface FieldLabelRowProps {
     field: BaseFieldDefinition;
     /** The control the label names, for the fields that give theirs an id. */
     htmlFor?: string;
+    /** Dragging the label sideways changes the number, as the icon of an icon input does. */
+    onScrubPointerDown?: (event: ReactPointerEvent<HTMLLabelElement>) => void;
 }
 
 /**
@@ -21,14 +24,18 @@ interface FieldLabelRowProps {
  * Studio's own tooltip like every other one, and the same sentence is the dot's accessible name, so
  * it is not only available to a pointer.
  */
-export function FieldLabelRow({ field, htmlFor }: FieldLabelRowProps) {
+export function FieldLabelRow({ field, htmlFor, onScrubPointerDown }: FieldLabelRowProps) {
     const mark = useComparisonFieldMark(field.id);
     if (!field.label) {
         return null;
     }
     return (
         <div className="mb-1 flex items-center gap-1.5">
-            <label htmlFor={htmlFor} className="text-2xs text-fg-muted">
+            <label
+                htmlFor={htmlFor}
+                className={onScrubPointerDown ? "cursor-ew-resize select-none text-2xs text-fg-muted" : "text-2xs text-fg-muted"}
+                onPointerDown={onScrubPointerDown}
+            >
                 {field.label}
             </label>
             {mark ? (

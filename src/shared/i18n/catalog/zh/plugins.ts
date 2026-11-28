@@ -17,6 +17,7 @@ export const plugins = {
     uninstallConfirm: "卸载插件「{name}」",
     uninstallDetail: "卸载后需要重新安装才能使用",
     builtIn: "内置",
+    noDescription: "暂无说明",
     permissions: "权限",
     noPermissions: "无特殊权限",
     updateAvailable: "有可用更新",

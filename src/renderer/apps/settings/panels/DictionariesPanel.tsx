@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { getInterface } from "@/lib/app/bridge";
 import { Button } from "@/lib/components/elements";
@@ -27,6 +28,7 @@ export function DictionariesPanel() {
     /** The code of the dictionary being downloaded or removed, so one row at a time reads as busy. */
     const [busy, setBusy] = useState<string | null>(null);
     const [failed, setFailed] = useState(false);
+    const [removeFailed, setRemoveFailed] = useState(false);
 
     const readInstalled = useCallback(async (announce = false) => {
         const result = await getInterface().app.spellcheck.listInstalled().catch(() => null);
@@ -67,7 +69,9 @@ export function DictionariesPanel() {
 
     const remove = useCallback(async (code: string) => {
         setBusy(code);
-        await getInterface().app.spellcheck.remove(code).catch(() => null);
+        setRemoveFailed(false);
+        const result = await getInterface().app.spellcheck.remove(code).catch(() => null);
+        if (!result?.success || !result.data.ok) setRemoveFailed(true);
         setBusy(null);
         await readInstalled(true);
     }, [readInstalled]);
@@ -111,12 +115,14 @@ export function DictionariesPanel() {
                                     disabled={busy !== null}
                                     onClick={() => void remove(entry.code)}
                                 >
+                                    {busy === entry.code ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
                                     {t("settings.dictionaries.remove")}
                                 </Button>
                             </div>
                         ))}
                     </div>
                 )}
+                {removeFailed && <p className="pt-1 text-xs text-danger">{t("settings.dictionaries.removeFailed")}</p>}
             </div>
 
             <div className="flex flex-col gap-1">

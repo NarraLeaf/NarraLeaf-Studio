@@ -267,7 +267,7 @@ const ANCHORS: Record<string, Anchor[]> = {
     "assets.up": [
         {
             file: `${ASSETS}/browser/AssetBrowserView.tsx`,
-            present: ["if (event.key === \"Backspace\" || (event.altKey && event.key === \"ArrowUp\")) {"],
+            present: ["const modUp = event.key === \"ArrowUp\" && (isMacPlatform() ? event.metaKey : event.ctrlKey);", "(event.altKey && event.key === \"ArrowUp\") || modUp"],
         },
     ],
     "assets.step-selection": [

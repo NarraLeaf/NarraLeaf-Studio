@@ -30,11 +30,13 @@ import {
 import { describeSurfaceInsertRefusal } from "@/lib/ui-editor/context-menu/insertRefusal";
 import { subscribeVideoPreviewPlayback } from "@/lib/ui-editor/interaction/videoPreviewPlayback";
 import { TooltipGroup } from "@/lib/tooltip";
-import { CANVAS_FREE_CENTRE_LEFT } from "@/lib/components/layout/editorSidebarInset";
+import { CANVAS_CORNER_CHROME_MAX_WIDTH, CANVAS_FREE_CENTRE_LEFT } from "@/lib/components/layout/editorSidebarInset";
 import { useFloatingLayer, useHostDocument, useHostWindow } from "@/lib/components/layout";
 
 /** The middle of the canvas the outline leaves free, which is the whole canvas where none is set. */
-const DOCKER_BAR_POSITION: React.CSSProperties = { left: CANVAS_FREE_CENTRE_LEFT };
+// Never wider than the canvas the outline leaves free: with a text element's controls after the
+// palette, the centred bar ran past the canvas edge and its last controls were cut off unreachably.
+const DOCKER_BAR_POSITION: React.CSSProperties = { left: CANVAS_FREE_CENTRE_LEFT, maxWidth: CANVAS_CORNER_CHROME_MAX_WIDTH };
 
 /** The rows of the overflow insert menu, for the keyboard walk its floating layer gives it. */
 const OVERFLOW_MENU_ITEM_SELECTOR = "[data-docker-overflow-item]";
@@ -474,7 +476,8 @@ function DockerBarAnimatedWidthShell({ children }: { children: React.ReactNode }
 
     return (
         <motion.div
-            className={`inline-block overflow-hidden rounded-lg border border-edge bg-surface-overlay/90 backdrop-blur-sm shadow-lg shadow-black/30 ${shellUsesMvWidth ? "" : "w-max"}`}
+            // Scrolls sideways when the controls are wider than the room the canvas gives it.
+            className={`nl-no-scrollbar inline-block max-w-full overflow-x-auto overflow-y-hidden rounded-lg border border-edge bg-surface-overlay/90 backdrop-blur-sm shadow-lg shadow-black/30 ${shellUsesMvWidth ? "" : "w-max"}`}
             style={shellUsesMvWidth ? { width: widthMv } : undefined}
         >
             <div ref={measureRef} className="flex items-center px-2 py-1.5 w-max">
@@ -1023,7 +1026,7 @@ export function UIEditorDockerBar({
     return (
         <div className="pointer-events-none absolute inset-0 z-20">
             {/* Centred in the part of the canvas the outline leaves free; see `editorSidebarInset`. */}
-            <div className="pointer-events-auto absolute bottom-3 -translate-x-1/2" style={DOCKER_BAR_POSITION}>
+            <div className="pointer-events-auto absolute bottom-3 w-max -translate-x-1/2" style={DOCKER_BAR_POSITION}>
                 <DockerBarAnimatedWidthShell>
                     {/* The palette is always there. With something selected it used to give way to
                         that element's controls, so inserting anything - into the selected container

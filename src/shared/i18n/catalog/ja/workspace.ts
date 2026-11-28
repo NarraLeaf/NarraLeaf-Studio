@@ -1603,6 +1603,7 @@ export const workspace = {
             recording: "新しいショートカットを押す…",
             reset: "既定に戻す",
             resetAll: "すべて既定に戻す",
+            resetAllConfirm: "{count} 件のカスタムショートカットを戻す",
             customized: "変更済み",
             conflict: "{name} にも割り当て済み",
             empty: "一致するショートカットがない",

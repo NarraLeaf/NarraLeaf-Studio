@@ -1837,6 +1837,7 @@ export const workspace = {
             recording: "Press the new shortcut…",
             reset: "Reset to default",
             resetAll: "Reset All",
+            resetAllConfirm: "Reset {count} custom shortcuts",
             customized: "Customized",
             conflict: "Also bound to {name}",
             empty: "No matching shortcuts",

@@ -363,11 +363,28 @@ export function SavesDebugPanel(props: SavesDebugPanelProps): ReactNode {
                                 return (
                                     <li
                                         key={id}
+                                        // Reachable by keyboard: Tab to a save, Return or Space opens its
+                                        // contents, ↑/↓ walk the list.
+                                        tabIndex={0}
+                                        aria-selected={active}
                                         className={cn(
-                                            "cursor-default rounded-md px-1.5 py-1",
+                                            "cursor-default rounded-md px-1.5 py-1 outline-none focus-visible:ring-1 focus-visible:ring-edge-strong",
                                             active ? "bg-primary/15 text-fg" : "hover:bg-fill",
                                         )}
                                         onClick={() => setSelectedId(active ? null : id)}
+                                        onKeyDown={event => {
+                                            if (event.target !== event.currentTarget) return;
+                                            if (event.key === "Enter" || event.key === " ") {
+                                                event.preventDefault();
+                                                setSelectedId(active ? null : id);
+                                            } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                                                event.preventDefault();
+                                                const sibling = event.key === "ArrowDown"
+                                                    ? event.currentTarget.nextElementSibling
+                                                    : event.currentTarget.previousElementSibling;
+                                                if (sibling instanceof HTMLElement) sibling.focus();
+                                            }
+                                        }}
                                     >
                                         <div className="flex items-center gap-2">
                                             <span className="min-w-0 flex-1 truncate" data-tip={id}>

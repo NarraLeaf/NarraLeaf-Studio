@@ -991,12 +991,16 @@ function TimelineTab(props: {
      * row. Row order is deliberately not consulted: with `/label` + `/goto` it is not the execution
      * order, and "has it played" is the question that actually decides which mechanism applies.
      */
+    // A jump or "open in Studio" that did not happen, said over the list: the click otherwise looked
+    // like it had been ignored.
+    const [rowActionFailed, setRowActionFailed] = useState<"jump" | "open" | null>(null);
     const jumpToRow = useCallback(
         async (row: StoryTimelineRow) => {
             const context = storyRuntime.getStoryContext();
             if (!context) {
                 return;
             }
+            setRowActionFailed(null);
             const token = storyRuntime.getPlayedBlockTokens()[row.blockId];
             if (token && storyRuntime.restoreToHistoryToken(token)) {
                 return;
@@ -1012,6 +1016,7 @@ function TimelineTab(props: {
                 // A superseded or failed relaunch leaves the play head where it was; say so in the
                 // console rather than looking like a click that did nothing.
                 console.warn("[DevMode] timeline jump failed", error);
+                setRowActionFailed("jump");
             }
         },
         [runningSceneId, entrySceneId, storyRuntime],
@@ -1039,6 +1044,9 @@ function TimelineTab(props: {
             });
             if (!result.success) {
                 console.warn("[DevMode] open row in Studio failed", result.error);
+                setRowActionFailed("open");
+            } else {
+                setRowActionFailed(null);
             }
         },
         [projectPath, runningSceneId, storyRuntime],
@@ -1057,6 +1065,11 @@ function TimelineTab(props: {
         // what tells a value from prose; this one shows the script, and a page of dialogue set in a
         // console face reads as a log OF the game rather than as the game.
         <div className="min-h-0 flex-1 overflow-auto py-1 font-sans">
+            {rowActionFailed && (
+                <p className="px-2 py-1 text-2xs text-danger" role="alert">
+                    {t(rowActionFailed === "jump" ? "devMode.runtime.jumpFailed" : "devMode.runtime.openRowFailed")}
+                </p>
+            )}
             <ul>
                 {rows.map(row => {
                     const isCurrent = row.blockId === currentBlockId;

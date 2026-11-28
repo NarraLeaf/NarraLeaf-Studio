@@ -1,4 +1,5 @@
-import { useState, useCallback, memo } from "react";
+import { useState, useCallback, useRef, memo, type PointerEvent } from "react";
+import { beginNumberScrub } from "@/lib/components/inputs/numericExpression";
 import { FieldLabelRow } from "./FieldLabelRow";
 import { NumberFieldDefinition } from "../types";
 import { DeferredNumberInput } from "@/lib/components/inputs/DeferredNumberInput";
@@ -43,11 +44,41 @@ function NumberFieldInner<TData>({ field, data, onSaving }: NumberFieldProps<TDa
     const isDisabled = field.disabled;
     const isReadOnly = field.readOnly;
 
+    // Drag the label sideways to change the value - every number field, not only the ones drawn
+    // with an icon to grab. Previewed in the box while dragging, written once on release.
+    const [scrubValue, setScrubValue] = useState<number | null>(null);
+    const committingRef = useRef(false);
+    const clamp = useCallback((value: number) => {
+        let next = value;
+        if (typeof field.min === "number") next = Math.max(field.min, next);
+        if (typeof field.max === "number") next = Math.min(field.max, next);
+        return next;
+    }, [field.min, field.max]);
+    const handleScrub = useCallback((event: PointerEvent<HTMLLabelElement>) => {
+        if (event.button !== 0 || typeof currentValue !== "number" || !Number.isFinite(currentValue)) {
+            return;
+        }
+        beginNumberScrub(event, {
+            start: currentValue,
+            onPreview: value => setScrubValue(clamp(value)),
+            onCommit: value => {
+                committingRef.current = true;
+                void Promise.resolve(handleCommit(clamp(value))).finally(() => {
+                    committingRef.current = false;
+                    setScrubValue(null);
+                });
+            },
+            onEnd: () => queueMicrotask(() => {
+                if (!committingRef.current) setScrubValue(null);
+            }),
+        });
+    }, [clamp, currentValue, handleCommit]);
+
     return (
         <div>
-            <FieldLabelRow field={field} />
+            <FieldLabelRow field={field} onScrubPointerDown={isDisabled || isReadOnly ? undefined : handleScrub} />
             <DeferredNumberInput
-                value={currentValue}
+                value={scrubValue ?? currentValue}
                 onCommit={handleCommit}
                 min={field.min}
                 max={field.max}

@@ -5,7 +5,7 @@ export const launcher = {
         projects: "プロジェクト",
         // 「プロジェクト」と「プラグイン」の間。同じ問いの残り半分に答えるから。
         // 「プロジェクト」はこの機械にあるもの、「サーバー」はこの機械が取ってこられるもの。
-        servers: "Team",
+        servers: "NarraLeaf Team",
         plugins: "プラグイン",
         learning: "学習",
         settings: "設定",
@@ -59,6 +59,7 @@ export const launcher = {
             label: "チームプロジェクト",
             on: "{server} のチームプロジェクト",
             signedOut: "{server} との接続を解除済み",
+            listFailed: "チームプロジェクトを読み込めません：{reason}",
             gate: {
                 title: "チームプロジェクトを開けない",
                 message: "このマシンは {server} との接続を解除したため、このチームプロジェクトは開けない",
@@ -121,7 +122,7 @@ export const launcher = {
         // 操作はひとつだけで、行ではなくプロジェクト自身のページにある。
         // 「クローン」ではなく「取得」。その先のウィザードが写す先を訊くから。
         open: "開く",
-        get: "取得",
+        get: "クローン",
         // この機械にすでにあるプロジェクトの行に出る。別の印ではなく、説明の横に並ぶ言葉。
         // このタブが答えるべき問いそのものなので、一覧を眺めて分かる場所に残す。
         here: "この端末にある",
@@ -218,6 +219,7 @@ export const launcher = {
             watch: "ウォッチ",
             watching: "ウォッチ中",
             watchHint: "このプロジェクトが変わったら通知する",
+            actionFailed: "完了できませんでした。サーバーとの接続を確認してください",
             react: "リアクションを追加",
         },
         forget: {

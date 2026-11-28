@@ -256,13 +256,16 @@ function InstalledRow({
                         the publisher, so a row said who made a plugin but never what it is for. */}
                     <span className="flex min-w-0 items-center gap-1.5">
                         <span className="truncate text-sm text-fg">{name}</span>
-                        <span className="shrink-0 text-2xs text-fg-subtle">{plugin.manifest.publisher || plugin.pluginId}</span>
+                        {/* No publisher, no line: the raw plugin ID in its place read as one. */}
+                        {plugin.manifest.publisher ? (
+                            <span className="shrink-0 text-2xs text-fg-subtle">{plugin.manifest.publisher}</span>
+                        ) : null}
                         {plugin.builtIn ? <Badge tone="primary">{t("plugins.builtIn")}</Badge> : null}
                         <PluginStatusBadge status={plugin.status} />
                         {updateAvailable ? <Badge tone="warning">{t("plugins.updateAvailable")}</Badge> : null}
                     </span>
                     <span className="block truncate text-xs text-fg-subtle">
-                        {pluginDisplayDescription(plugin.manifest, locale) || plugin.pluginId}
+                        {pluginDisplayDescription(plugin.manifest, locale) || t("plugins.noDescription")}
                     </span>
                 </span>
             </button>
@@ -336,7 +339,7 @@ function StoreRow({
                         <span className="shrink-0 text-2xs text-fg-subtle">{entry.publisher}</span>
                     </span>
                     <span className="block truncate text-xs text-fg-subtle">
-                        {entry.description || entry.id}
+                        {entry.description || t("plugins.noDescription")}
                     </span>
                 </span>
             </button>

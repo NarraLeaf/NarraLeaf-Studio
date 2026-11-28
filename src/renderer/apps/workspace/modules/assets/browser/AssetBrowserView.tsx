@@ -371,10 +371,11 @@ export function AssetBrowserView({
     const onContentKeyDown = (event: React.KeyboardEvent) => {
         const mod = event.ctrlKey || event.metaKey;
         const step = STEP_KEYS[event.key];
-        // Up a folder: Alt+Up everywhere and Cmd+Up on a Mac, as Finder does. Backspace stays
-        // "up" on Windows, as in Explorer, but not on a Mac, where the same key deletes in the asset
+        // Up a folder: Alt+Up, and Cmd+Up (Ctrl+Up off a Mac) as Finder does. Backspace stays "up"
+        // on Windows, as in Explorer, but not on a Mac, where the same key deletes in the asset
         // panel beside this view - one key, opposite effects, a step apart.
-        if ((event.key === "Backspace" && !isMacPlatform()) || (event.altKey && event.key === "ArrowUp") || (event.metaKey && event.key === "ArrowUp")) {
+        const modUp = event.key === "ArrowUp" && (isMacPlatform() ? event.metaKey : event.ctrlKey);
+        if ((event.key === "Backspace" && !isMacPlatform()) || (event.altKey && event.key === "ArrowUp") || modUp) {
             event.preventDefault();
             event.stopPropagation();
             goUp();

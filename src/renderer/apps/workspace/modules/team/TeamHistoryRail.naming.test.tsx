@@ -78,7 +78,7 @@ beforeEach(() => {
     project.context.services.get.mockReset().mockImplementation((service: string) => {
         if (service === Services.VersionControl) return { readWorkingFile: project.readWorkingFile, readRevisionDocuments: project.readRevisionDocuments };
         if (service === Services.Story) return { getLoadedStoryDocument: project.storyDocument };
-        if (service === Services.UI) return { showConfirm: project.confirm };
+        if (service === Services.UI) return { showConfirm: project.confirm, showDestructiveConfirm: project.confirm };
         throw new Error(`Unexpected service: ${service}`);
     });
 });

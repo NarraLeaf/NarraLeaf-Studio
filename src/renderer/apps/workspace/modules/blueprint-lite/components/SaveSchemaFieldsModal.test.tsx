@@ -80,16 +80,11 @@ describe("save schema editor", () => {
         expect(workspace.service.getField("field")?.defaultValue).toBe(-1.5);
     });
 
-    it("keeps a partial boolean until it is valid", () => {
+    it("offers a boolean default as a choice rather than a box to type into", () => {
         workspace.service.updateField("field", { valueType: "boolean", defaultValue: false });
         render(<SaveSchemaFieldsModal isOpen onClose={() => undefined} />);
-        const input = screen.getByRole("textbox", { name: "saveSchema.field.default" }) as HTMLInputElement;
-        fireEvent.focus(input);
-        fireEvent.change(input, { target: { value: "t" } });
-        expect(workspace.service.getField("field")?.defaultValue).toBe(false);
-        expect(input.value).toBe("t");
-        fireEvent.change(input, { target: { value: "true" } });
-        fireEvent.blur(input);
-        expect(workspace.service.getField("field")?.defaultValue).toBe(true);
+        expect(screen.queryByRole("textbox", { name: "saveSchema.field.default" })).toBeNull();
+        const trigger = screen.getByLabelText("saveSchema.field.default");
+        expect(trigger.textContent).toContain("storyVars.value.false");
     });
 });

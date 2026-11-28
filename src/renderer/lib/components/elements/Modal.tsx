@@ -272,6 +272,10 @@ export function ConfirmModal({
                         })}
                         onClick={onConfirm}
                         disabled={isLoading}
+                        // A confirmation that removes nothing starts on its button, so Return answers
+                        // it as a Mac dialog's default button does. A destructive one keeps the panel's
+                        // own focus, so Return pressed out of habit deletes nothing.
+                        data-autofocus={variant === "primary" ? "" : undefined}
                     >
                         {resolvedConfirmText}
                     </button>

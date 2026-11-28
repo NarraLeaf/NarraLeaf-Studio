@@ -24,6 +24,7 @@ export const plugins = {
     uninstallConfirm: "Uninstall \"{name}\"?",
     uninstallDetail: "It has to be installed again before it can be used.",
     builtIn: "Built-in",
+    noDescription: "No description",
     permissions: "Permissions",
     noPermissions: "No special permissions",
     updateAvailable: "Update available",

@@ -693,6 +693,13 @@ export class AppWindow<T extends WindowAppType = any> extends WindowProxy {
 
         this.prepareZoom(webContents);
 
+        // The title main gives the window (in the interface language, see `App.windowTitle`) is the
+        // one it keeps. Left to the default, Chromium replaced it with the page's build-time
+        // `<title>` the moment the page loaded - "NarraLeaf - launcher" in the Dock and the Window
+        // menu, whatever language Studio was set to. Popups opened from this window are separate
+        // windows with their own default, so a detached editor still takes its document's title.
+        win.on("page-title-updated", event => event.preventDefault());
+
         // The title bar reserves space for the macOS traffic lights, which the OS hides in
         // fullscreen - so the renderer has to know when that happens to reclaim the gap. Pushed
         // rather than polled because Electron's matchMedia change events are unreliable.

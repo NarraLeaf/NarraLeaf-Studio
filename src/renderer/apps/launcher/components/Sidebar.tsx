@@ -127,7 +127,7 @@ export function Sidebar({ active, onChange, onAddAccount }: SidebarProps) {
         <div className="h-full flex flex-col gap-3 p-3">
             {/* App Info */}
             <div className="flex items-center gap-2 px-2 py-3">
-                <img src={PRODUCT_MARK_SRC} className="w-6 h-6" alt="app" />
+                <img src={PRODUCT_MARK_SRC} className="w-6 h-6" alt="" aria-hidden />
                 <div className="flex flex-col leading-tight">
                     <span className="text-sm text-fg">NarraLeaf Studio</span>
                     {updateLine ? (

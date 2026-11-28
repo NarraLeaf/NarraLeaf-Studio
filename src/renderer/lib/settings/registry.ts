@@ -1,5 +1,6 @@
 import { AppSettingCategories, AppSettings } from "@/lib/settings/appSettings";
 import { AppSettingCategoryKey, AppSettingDefinition, SettingCategory } from "@/lib/settings/models";
+import type { TranslationKey } from "@shared/i18n";
 
 const sortedCategories = [...AppSettingCategories].sort((a, b) => a.order - b.order);
 
@@ -33,6 +34,16 @@ export function getSettingsByCategory(category: AppSettingCategoryKey): AppSetti
  */
 export function getSettingByKey(key: AppSettingDefinition["key"]): AppSettingDefinition | undefined {
     return AppSettings.find(setting => setting.key === key);
+}
+
+/**
+ * The name a setting goes by in the Settings window, for lists that would otherwise print its
+ * storage key ("ui.zoom") - the import preview. The key itself for one with no row.
+ */
+export function settingDisplayName(key: string, translate: (key: TranslationKey) => string): string {
+    const setting = AppSettings.find(candidate => candidate.key === key);
+    if (!setting) return key;
+    return setting.labelKey ? translate(setting.labelKey) : setting.label;
 }
 
 /**

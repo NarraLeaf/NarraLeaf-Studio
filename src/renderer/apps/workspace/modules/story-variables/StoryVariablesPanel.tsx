@@ -17,6 +17,7 @@
  * story-owned rows open their declaration; registry-owned rows are edited in place.
  */
 
+import { isImeKeyEvent } from "@/lib/utils/imeComposition";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { ChevronDown, ChevronRight, HelpCircle, Plus, Trash2 } from "lucide-react";
 import type { PanelComponentProps } from "../types";
@@ -178,7 +179,7 @@ function VariableRowEditor(props: {
                     onChange={event => setNameDraft(event.target.value)}
                     onBlur={commitName}
                     onKeyDown={event => {
-                        if (event.nativeEvent.isComposing) return;
+                        if (isImeKeyEvent(event)) return;
                         if (event.key === "Enter") {
                             event.preventDefault();
                             event.currentTarget.blur();
@@ -631,7 +632,21 @@ export function StoryVariablesPanel({ payload }: PanelComponentProps<StoryVariab
                     ) : (
                         <VariableRowEditor
                             row={entry}
-                            onRename={name => edit.rename(entry.id, name)}
+                            onRename={name => {
+                                // Saved and persistent variables share one namespace in the story
+                                // (`{name}`), so a name taken in either scope is refused here - the
+                                // two used to be checked each against its own list only.
+                                const taken = [...savedRows, ...persistentRows]
+                                    .some(other => other.id !== entry.id && other.name === name);
+                                if (taken) {
+                                    context?.services.get<UIService>(Services.UI).showNotification(
+                                        t("storyVars.row.nameTaken", { name }),
+                                        "warning",
+                                    );
+                                    return;
+                                }
+                                edit.rename(entry.id, name);
+                            }}
                             onRetype={valueType => {
                                 const remembered = defaultsByTypeRef.current.get(entry.id) ?? {};
                                 remembered[entry.valueType] = entry.defaultValue;
