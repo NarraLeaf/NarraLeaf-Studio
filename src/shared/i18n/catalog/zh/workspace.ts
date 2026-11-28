@@ -939,6 +939,9 @@ export const workspace = {
         logoAlt: "NarraLeaf Studio 徽标",
         editorTabsLabel: "编辑器标签页",
         // 可搜索的命令面板（Cmd/Ctrl+Shift+P）：把所有动作、菜单命令与带说明的快捷键汇成一个列表，随输入过滤。
+        quickSwitch: {
+            group: "编辑器组 {number}",
+        },
         commandPalette: {
             title: "命令面板",
             placeholder: "输入命令…",
@@ -1839,6 +1842,9 @@ export const workspace = {
             idle: "可搜索场景、角色、剧情文本、界面文本、资产与蓝图",
             empty: "没有匹配结果",
             more: "还有 {count} 条",
+            moreRefine: "另有 {count} 条未列出，请缩小搜索范围",
+            replaceAllConfirm: "替换全部 {count} 处匹配",
+            replaceAllConfirmDetail: "会修改项目中所有匹配的文本，可以撤销",
             // 与场景查找栏共用的三个匹配开关，同一条查询在两处含义一致。
             caseSensitive: "区分大小写",
             wholeWord: "全词匹配",

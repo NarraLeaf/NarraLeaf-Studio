@@ -2,6 +2,7 @@
 export const refactor = {
     command: {
         renameScene: "重命名场景并更新引用",
+        renameSceneNeedsScene: "先打开要重命名的场景",
     },
     menu: {
         rename: "重命名…",

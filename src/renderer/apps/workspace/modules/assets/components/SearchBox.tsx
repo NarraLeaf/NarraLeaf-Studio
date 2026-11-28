@@ -23,6 +23,8 @@ interface SearchBoxProps {
      * row with toolbar buttons and both have to be the same height.
      */
     size?: ControlSize;
+    /** Arrow Down in the box, for a list below that should take the keyboard from here. */
+    onArrowDown?: () => void;
 }
 
 /** What the box spends on its own chrome, per size: padding, the gap between its parts, its type. */
@@ -64,7 +66,7 @@ const CLEAR_CLASS: Record<ControlSize, string> = {
  * narrower than an input's intrinsic width, and a part that refuses to shrink leaves the box.
  */
 export const SearchBox = forwardRef<HTMLElement, SearchBoxProps>(
-    ({ value, onChange, placeholder, className = "", variant = "default", onBlur, inputRef, inputProps, size = "md" }, ref) => {
+    ({ value, onChange, placeholder, className = "", variant = "default", onBlur, inputRef, inputProps, size = "md", onArrowDown }, ref) => {
         const { t } = useTranslation();
         const [isFocused, setIsFocused] = useState(false);
         const resolvedPlaceholder = placeholder ?? t("common.search");
@@ -120,7 +122,11 @@ export const SearchBox = forwardRef<HTMLElement, SearchBoxProps>(
             if (e.key === " ") {
                 e.stopPropagation();
             }
-        }, [handleClear]);
+            if (e.key === "ArrowDown" && onArrowDown) {
+                e.preventDefault();
+                onArrowDown();
+            }
+        }, [handleClear, onArrowDown]);
 
         const handleInputFocus = useCallback(() => {
             setIsFocused(true);

@@ -11,6 +11,8 @@ export const build = {
         runningBody: "A build is already running for this project. Its progress is in the console.",
         viewConsole: "View console",
         cancelBuild: "Cancel build",
+        cancelBuildConfirm: "Cancel the build in progress?",
+        cancelBuildDetail: "What has been built so far is discarded and the build starts over next time.",
     },
     platform: {
         windows: "Windows",
@@ -424,6 +426,7 @@ export const build = {
      * an asset is an entry of the project's library. The report states both.
      */
     report: {
+        loadFailed: "The last build's record could not be read.",
         title: "Build report",
         empty: "No finished build to report.",
         outcome: {

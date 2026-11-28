@@ -954,6 +954,9 @@ export const workspace = {
         editorTabsLabel: "エディタのタブ",
         // 検索できるコマンドパレット（Cmd/Ctrl+Shift+P）。すべての操作、メニューのコマンド、
         // 説明のあるショートカットを 1 つの一覧にし、打つそばから絞り込む。
+        quickSwitch: {
+            group: "エディターグループ {number}",
+        },
         commandPalette: {
             title: "コマンドパレット",
             placeholder: "コマンドを入力…",
@@ -1876,6 +1879,9 @@ export const workspace = {
             idle: "シーン、キャラクター、ストーリーの文、画面のテキスト、アセット、ブループリントを検索する",
             empty: "結果なし",
             more: "ほか {count} 件",
+            moreRefine: "ほか {count} 件は表示していない。検索を絞り込むと表示される",
+            replaceAllConfirm: "一致した {count} 件をすべて置き換えるか",
+            replaceAllConfirmDetail: "プロジェクト内の一致するテキストがすべて変わる。元に戻せる",
             // 絞り込みの条件。シーン内の検索バーと共通で、同じ問いが同じ意味になる。
             caseSensitive: "大文字小文字を区別",
             wholeWord: "単語全体に一致",

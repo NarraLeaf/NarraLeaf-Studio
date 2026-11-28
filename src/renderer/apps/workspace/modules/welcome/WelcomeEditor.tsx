@@ -58,6 +58,8 @@ export function WelcomeEditor({ tabId, payload }: EditorComponentProps) {
         const storyId = storyService.getDefaultStoryId() ?? storyService.listStories()[0]?.id;
         if (!storyId) {
             uiService.getStore().setPanelVisibility(STORY_PANEL_ID, true);
+            // Said, so the click does not look ignored: a scene needs a story, made in that panel.
+            uiService.showNotification(t("welcome.needStoryFirst"), "info");
             return;
         }
         const name = await inputDialog.show({

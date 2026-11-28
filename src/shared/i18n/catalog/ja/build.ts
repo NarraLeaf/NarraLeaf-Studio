@@ -13,6 +13,8 @@ export const build = {
         runningBody: "このプロジェクトのビルドはすでに走っている。進み具合はコンソールに出る",
         viewConsole: "コンソールを見る",
         cancelBuild: "ビルドを中止",
+        cancelBuildConfirm: "進行中のビルドを中止するか",
+        cancelBuildDetail: "ここまでの成果は破棄され、次はやり直しになる",
     },
     platform: {
         windows: "Windows",
@@ -391,6 +393,7 @@ export const build = {
      */
     report: {
         title: "ビルドレポート",
+        loadFailed: "前回のビルドの記録を読み込めなかった",
         empty: "報告できるビルドはない",
         outcome: {
             done: "成功",

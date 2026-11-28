@@ -9,6 +9,7 @@
 export const welcome = {
     title: "Welcome to NarraLeaf Studio",
     subtitle: "Start with a scene, the asset library, or the help browser.",
+    needStoryFirst: "Create a story in the Story panel first, then add a scene to it.",
     quickActions: {
         newScene: {
             label: "New Scene",

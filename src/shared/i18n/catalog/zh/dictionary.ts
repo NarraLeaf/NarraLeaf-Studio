@@ -14,6 +14,7 @@ export const dictionary = {
     empty: "尚无词条",
     noMatches: "无匹配词条",
     remove: "删除词条",
+    removeConfirm: "删除词条「{term}」",
     addSelection: "将“{term}”加入词典",
     field: {
         term: "词条",

@@ -2,6 +2,7 @@
 export const refactor = {
     command: {
         renameScene: "シーン名を変更して参照を更新",
+        renameSceneNeedsScene: "先に名前を変更するシーンを開く",
     },
     menu: {
         rename: "名前を変更…",

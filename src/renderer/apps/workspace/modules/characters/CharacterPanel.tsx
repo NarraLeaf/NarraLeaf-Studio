@@ -18,6 +18,7 @@ import { UIService } from "@/lib/workspace/services/core/UIService";
 import { PanelStateService } from "@/lib/workspace/services/core/PanelStateService";
 import { Services } from "@/lib/workspace/services/services";
 import { FolderPlus, Loader2, MoreVertical, RefreshCw, ScanFace, Tag, User, UserPlus, Users } from "lucide-react";
+import { EmptyState } from "@/lib/components/elements/EmptyState";
 import { useAvatarAutoFrame } from "./useAvatarAutoFrame";
 import { HeadThumbnail } from "./editors/components/HeadThumbnail";
 import { useCharacterAvatar } from "../story/scene-editor/storyCharacterFace";
@@ -406,6 +407,10 @@ export function CharacterPanel({ panelId }: PanelComponentProps) {
                 store.setSelection({ type: null, data: null });
             }
             loadCharacters();
+        } else {
+            // Refused (a team server said no, the project froze): the dialog has closed, so say why
+            // the character is still there.
+            uiService.showNotification(t("characters.panel.deleteFailed", { name: item.name }), "error");
         }
         closeMenu();
     }, [characterService, context, loadCharacters, closeMenu, t]);
@@ -540,8 +545,10 @@ export function CharacterPanel({ panelId }: PanelComponentProps) {
             onSelect={handleCharacterClick}
             onOpen={handleCharacterOpen}
             onMenu={handleMenuOpen}
+            onRename={handleRenameCharacter}
+            onDelete={item => void handleDeleteCharacter(item)}
         />
-    ), [focusedCharacterId, handleCharacterClick, handleCharacterOpen, handleMenuOpen]);
+    ), [focusedCharacterId, handleCharacterClick, handleCharacterOpen, handleMenuOpen, handleRenameCharacter, handleDeleteCharacter]);
 
     const hasNoData = !loading && filteredCharacters.length === 0 && groups.length === 0;
 
@@ -608,7 +615,8 @@ export function CharacterPanel({ panelId }: PanelComponentProps) {
                         <span>{t("characters.panel.loading")}</span>
                     </div>
                 ) : hasNoData ? (
-                    <div className="p-4 text-sm text-fg-muted">{t("characters.panel.empty")}</div>
+                    // The shared empty state the dictionary and scene history use, not a bare line.
+                    <EmptyState size="sm" icon={<Users className="h-5 w-5" />} title={t("characters.panel.empty")} />
                 ) : (
                     <div className="divide-y divide-edge">
                         {ungroupedCharacters.length > 0 && (
@@ -704,13 +712,15 @@ export function CharacterPanel({ panelId }: PanelComponentProps) {
 
 
 /** One character in the list. */
-function CharacterRow({ item, isFocused, onSelect, onOpen, onMenu }: {
+function CharacterRow({ item, isFocused, onSelect, onOpen, onMenu, onRename, onDelete }: {
     item: CharacterItem;
     isFocused: boolean;
     onSelect: (character: Character) => void;
     /** Double click: the same character, in a tab the next click will not take over. */
     onOpen: (character: Character) => void;
     onMenu: (event: React.MouseEvent, target: MenuTarget) => void;
+    onRename: (item: CharacterItem) => void;
+    onDelete: (item: CharacterItem) => void;
 }) {
     const { t, formatList } = useTranslation();
     // The face the speaker picker draws for the same character: the author's avatar when there is
@@ -729,6 +739,28 @@ function CharacterRow({ item, isFocused, onSelect, onOpen, onMenu }: {
             data-character-id={item.id}
             onClick={() => onSelect(item.source)}
             onDoubleClick={() => onOpen(item.source)}
+            // Reachable by keyboard, with the asset panel's keys: Enter opens, F2 renames, Delete or
+            // Backspace deletes, Up and Down move between rows. The list answered none of them.
+            tabIndex={0}
+            onFocus={() => onSelect(item.source)}
+            onKeyDown={event => {
+                if (event.target !== event.currentTarget) return;
+                if (event.key === "Enter") {
+                    event.preventDefault();
+                    onOpen(item.source);
+                } else if (event.key === "F2") {
+                    event.preventDefault();
+                    onRename(item);
+                } else if (event.key === "Delete" || event.key === "Backspace") {
+                    event.preventDefault();
+                    onDelete(item);
+                } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                    event.preventDefault();
+                    const rows = Array.from(event.currentTarget.ownerDocument.querySelectorAll<HTMLElement>("[data-character-id]"));
+                    const index = rows.indexOf(event.currentTarget);
+                    rows[index + (event.key === "ArrowDown" ? 1 : -1)]?.focus();
+                }
+            }}
         >
             <div className="w-10 h-10 rounded-md bg-fill overflow-hidden flex items-center justify-center flex-shrink-0">
                 {url ? (
@@ -742,7 +774,7 @@ function CharacterRow({ item, isFocused, onSelect, onOpen, onMenu }: {
             <div className="min-w-0 flex-1">
                 {/* The accent is a real field the story editor already renders on nametags; the
                     list was the one place a character's colour could be set and never seen. */}
-                <div className="text-sm text-fg truncate" style={item.color ? { color: item.color } : undefined}>
+                <div className="text-sm text-fg truncate" data-tip={item.name} style={item.color ? { color: item.color } : undefined}>
                     {item.name}
                 </div>
                 {item.nicknames.length > 0 && (

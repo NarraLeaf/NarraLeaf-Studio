@@ -522,6 +522,23 @@ export function EditorGroup({ group }: EditorGroupProps) {
                             focusTabStrip();
                         }}
                         onFocus={() => focusTabStrip()}
+                        // The strip took focus but answered no key. Left and Right step through the
+                        // tabs, Home and End go to either end - a tab list's keys.
+                        onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget || group.tabs.length === 0) {
+                                return;
+                            }
+                            const index = Math.max(0, group.tabs.findIndex(tab => tab.id === group.focus));
+                            let next: number | null = null;
+                            if (e.key === "ArrowRight") next = Math.min(group.tabs.length - 1, index + 1);
+                            else if (e.key === "ArrowLeft") next = Math.max(0, index - 1);
+                            else if (e.key === "Home") next = 0;
+                            else if (e.key === "End") next = group.tabs.length - 1;
+                            if (next !== null) {
+                                e.preventDefault();
+                                activateTabFromStrip(group.tabs[next].id);
+                            }
+                        }}
                         onWheel={(e) => {
                             e.preventDefault();
                             e.currentTarget.scrollLeft += e.deltaY;
@@ -604,7 +621,12 @@ export function EditorGroup({ group }: EditorGroupProps) {
                                             settled yet", and the only thing separating a tab that will be taken
                                             over from one that will not. Not italics, the usual editor mark,
                                             because Chinese and Japanese titles have no true italic and only lean. */}
-                                        <span className={`text-sm whitespace-nowrap ${tab.preview ? "underline decoration-dotted decoration-fg-subtle underline-offset-4" : ""}`}>
+                                        {/* Capped and truncated, with the whole title on hover: a long scene
+                                            or file name used to stretch one tab across the strip. */}
+                                        <span
+                                            className={`max-w-60 truncate text-sm whitespace-nowrap ${tab.preview ? "underline decoration-dotted decoration-fg-subtle underline-offset-4" : ""}`}
+                                            data-tip={String(tab.title)}
+                                        >
                                             {String(tab.title)}
                                         </span>
 

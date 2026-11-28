@@ -9,6 +9,7 @@
  * Comments in English per convention.
  */
 
+import { createInputDialog } from "@/lib/components/dialogs/InputDialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { GitCompareArrows, History, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 import type { TranslationKey } from "@shared/i18n";
@@ -118,15 +119,25 @@ export function SceneHistoryPanel() {
 
     const saveNow = useCallback(async () => {
         if (!services || !storyId || !sceneId) return;
+        // An optional name - "before the ending rewrite" - asked for here, where the snapshot is made
+        // on purpose. The list already shows a label; nothing let the author give one.
+        const label = await createInputDialog(services.ui).show({
+            title: t("sceneHistory.saveNow"),
+            placeholder: t("sceneHistory.labelPlaceholder"),
+            initialValue: "",
+            required: false,
+            maxLength: 80,
+        });
+        if (label === null) return;
         setBusy(true);
         try {
-            const result = await services.history.createManualSnapshot(storyId, sceneId);
+            const result = await services.history.createManualSnapshot(storyId, sceneId, label.trim() || undefined);
             if (result.status !== "ok" && result.status !== "save-reported") {
-                services.ui.showNotification(t("assets.textEditor.actionFailed"), "error");
+                services.ui.showNotification(t("sceneHistory.saveFailed"), "error");
             }
         } catch (error) {
             console.warn("[SceneHistory] could not save snapshot", error);
-            services.ui.showNotification(t("assets.textEditor.actionFailed"), "error");
+            services.ui.showNotification(t("sceneHistory.saveFailed"), "error");
         } finally {
             setBusy(false);
         }
@@ -177,6 +188,10 @@ export function SceneHistoryPanel() {
             return;
         }
         const snapshot = await services.history.readSnapshotScene(storyId, sceneId, entry.id);
+        if (!snapshot) {
+            // Said, rather than leaving the button lit over an empty space.
+            services.ui.showNotification(t("sceneHistory.compareFailed"), "error");
+        }
         setComparing(snapshot ? { id: entry.id, snapshot } : null);
     }, [services, storyId, sceneId, comparing]);
 
@@ -304,7 +319,8 @@ function SceneComparison({ snapshot, current, document, characters }: {
         ...summary.changed.map(id => ({ id, before: text(snapshot, id), after: text(current, id) })),
         ...summary.removed.map(id => ({ id, before: text(snapshot, id), after: "" })),
         ...summary.added.map(id => ({ id, before: "", after: text(current, id) })),
-    ].slice(0, COMPARE_ROW_LIMIT);
+    ];
+    const shownRows = rows.slice(0, COMPARE_ROW_LIMIT);
     return (
         <div className="mt-2 flex flex-col gap-1.5 rounded-md border border-edge bg-surface-raised p-2" data-scene-history-compare>
             <div className="flex flex-wrap gap-x-3 text-2xs text-fg-muted">
@@ -312,9 +328,12 @@ function SceneComparison({ snapshot, current, document, characters }: {
                     <span key={key}>{t(key, { count })}</span>
                 ))}
             </div>
-            {rows.map(row => (
+            {shownRows.map(row => (
                 <TextDiffView key={row.id} before={row.before} after={row.after} className="text-xs text-fg" />
             ))}
+            {rows.length > shownRows.length ? (
+                <div className="text-2xs text-fg-subtle">{t("sceneHistory.compareMore", { count: rows.length - shownRows.length })}</div>
+            ) : null}
         </div>
     );
 }

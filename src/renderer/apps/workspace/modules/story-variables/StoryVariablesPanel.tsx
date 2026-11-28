@@ -539,22 +539,42 @@ export function StoryVariablesPanel({ payload }: PanelComponentProps<StoryVariab
         [document, openEditorTab, setPanelVisibility, context],
     );
 
+    /**
+     * The new row, in view with its name selected, ready to be typed over. Adding one used to leave
+     * focus on the button, with the row possibly below the fold of a long list.
+     */
+    const focusNewRow = useCallback((id: string) => {
+        window.requestAnimationFrame(() => {
+            const row = window.document.querySelector<HTMLElement>(`[data-variable-id="${CSS.escape(id)}"]`);
+            row?.scrollIntoView({ block: "nearest" });
+            const input = row?.querySelector<HTMLInputElement>("input");
+            input?.focus();
+            input?.select();
+        });
+    }, []);
+
+    // The default each variable last had under each type, so a retype and back gives it back
+    // instead of resetting it to the new type's starting value.
+    const defaultsByTypeRef = useRef(new Map<string, Partial<Record<StoryVariableValueType, StoryLiteralValue>>>());
+
     const addSaved = useCallback(() => {
         // Created immediately, with the registry's own generated name and the simplest type there is;
         // the row that appears is the editor for it. A modal asking for a name first would be the
         // blueprint member tree's gesture, not this panel's - here every other row is edited in place.
-        blueprintService?.createSavedRegistryVariable(VARIABLE_PANEL_HISTORY_SCOPE_ID, {
+        const created = blueprintService?.createSavedRegistryVariable(VARIABLE_PANEL_HISTORY_SCOPE_ID, {
             valueType: "boolean",
             defaultValue: false,
         });
-    }, [blueprintService]);
+        if (created) focusNewRow(created.id);
+    }, [blueprintService, focusNewRow]);
 
     const addPersistent = useCallback(() => {
-        blueprintService?.createPersistentVariable(VARIABLE_PANEL_HISTORY_SCOPE_ID, {
+        const created = blueprintService?.createPersistentVariable(VARIABLE_PANEL_HISTORY_SCOPE_ID, {
             valueType: "boolean",
             defaultValue: false,
         });
-    }, [blueprintService]);
+        if (created) focusNewRow(created.id);
+    }, [blueprintService, focusNewRow]);
 
     /**
      * Asks before a variable goes. The bin sat one click from the name box, and removing a variable
@@ -612,7 +632,13 @@ export function StoryVariablesPanel({ payload }: PanelComponentProps<StoryVariab
                         <VariableRowEditor
                             row={entry}
                             onRename={name => edit.rename(entry.id, name)}
-                            onRetype={valueType => edit.retype(entry.id, valueType, declarationDefaultForType(valueType))}
+                            onRetype={valueType => {
+                                const remembered = defaultsByTypeRef.current.get(entry.id) ?? {};
+                                remembered[entry.valueType] = entry.defaultValue;
+                                defaultsByTypeRef.current.set(entry.id, remembered);
+                                const previous = remembered[valueType];
+                                edit.retype(entry.id, valueType, previous !== undefined ? previous : declarationDefaultForType(valueType));
+                            }}
                             onDefault={value => edit.setDefault(entry.id, value)}
                             onDelete={() => void confirmRemove(entry.name, () => edit.remove(entry.id))}
                             removable={removable}

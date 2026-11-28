@@ -140,10 +140,13 @@ export function RenamePreviewHost() {
                 const payload = active?.payload as { storyId?: string; sceneId?: string } | undefined;
                 if (active?.id.startsWith("story:scene:") && payload?.storyId && payload.sceneId) {
                     requestRename({ kind: "scene", storyId: payload.storyId, sceneId: payload.sceneId });
+                } else {
+                    // Run from anywhere but a scene, it did nothing at all.
+                    context.services.get<UIService>(Services.UI).showNotification(t("refactor.command.renameSceneNeedsScene"), "info");
                 }
             },
         });
-    }, [context]);
+    }, [context, t]);
 
     const close = useCallback(() => {
         if (!busy) {
@@ -236,6 +239,8 @@ export function RenamePreviewHost() {
                     <FieldLabel>{t("refactor.dialog.newName" as TranslationKey)}</FieldLabel>
                     <Input
                         autoFocus
+                        // The old name arrives selected, as in the plain rename dialog, so typing replaces it.
+                        onFocus={event => event.currentTarget.select()}
                         value={name}
                         variant={problemText ? "error" : "default"}
                         onChange={event => setName(event.target.value)}

@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { ChevronDown, Copy } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Check, ChevronDown, Copy } from "lucide-react";
 import { AssetCategory, AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import { AssetSource, type Asset } from "@/lib/workspace/services/assets/types";
 import { Button } from "@/lib/components/elements";
@@ -282,6 +282,14 @@ function DetailRow({ label, value, mono }: { label: string; value: string; mono?
 /** A storage address: shown on request, and only ever useful somewhere else — so it copies. */
 function CopyRow({ label, value }: { label: string; value: string }) {
     const { t } = useTranslation();
+    // The button turns into a tick for a moment: copying changed nothing on screen before, so there
+    // was no telling whether it had worked.
+    const [copied, setCopied] = useState(false);
+    useEffect(() => {
+        if (!copied) return;
+        const timer = window.setTimeout(() => setCopied(false), 1500);
+        return () => window.clearTimeout(timer);
+    }, [copied]);
     return (
         <div className="flex items-baseline gap-2">
             <dt className="shrink-0 text-2xs text-fg-subtle">{label}</dt>
@@ -290,11 +298,13 @@ function CopyRow({ label, value }: { label: string; value: string }) {
             </dd>
             <button
                 type="button"
-                data-tip={t("common.copy")} aria-label={t("common.copy")}
-                onClick={() => void navigator.clipboard?.writeText(value)}
+                data-tip={copied ? t("common.copied") : t("common.copy")} aria-label={t("common.copy")}
+                onClick={() => {
+                    void navigator.clipboard?.writeText(value).then(() => setCopied(true));
+                }}
                 className="shrink-0 rounded-md p-0.5 text-fg-subtle hover:bg-fill hover:text-fg-muted"
             >
-                <Copy className="h-3 w-3" />
+                {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
             </button>
         </div>
     );

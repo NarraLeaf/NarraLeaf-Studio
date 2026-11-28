@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Download, ListFilter, Terminal, Trash2 } from "lucide-react";
 import { getInterface } from "@/lib/app/bridge";
 import { useTranslation } from "@/lib/i18n";
-import { Checkbox } from "@/lib/components/elements";
+import { Checkbox, SearchInput } from "@/lib/components/elements";
 import { Button } from "@/lib/components/elements";
 import { useFloatingLayer, useHostWindow } from "@/lib/components/layout";
 import { PanelStateService } from "@/lib/workspace/services/core/PanelStateService";
@@ -221,10 +221,14 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
     const activeChannelDef = channels.find(channel => channel.id === activeChannel) ?? null;
     const channelEntries = entriesByChannel[activeChannel] ?? [];
     const visibleLevelKey = useMemo(() => [...visibleLevels].sort().join("|"), [visibleLevels]);
-    const visibleEntries = useMemo(
-        () => channelEntries.filter(entry => visibleLevels.has(entry.level)),
-        [channelEntries, visibleLevelKey, visibleLevels],
-    );
+    // Text to find in the channel. Up to 500 lines a channel, and the level filter was the only way
+    // to narrow them; a word from an error had to be found by eye.
+    const [textFilter, setTextFilter] = useState("");
+    const visibleEntries = useMemo(() => {
+        const needle = textFilter.trim().toLowerCase();
+        return channelEntries.filter(entry => visibleLevels.has(entry.level)
+            && (!needle || entry.segments.map(segment => segment.text).join("").toLowerCase().includes(needle)));
+    }, [channelEntries, visibleLevelKey, visibleLevels, textFilter]);
 
     // A channel switch always lands at the newest line; new lines only while following.
     useEffect(() => {
@@ -293,8 +297,19 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
             }
             setFilterMenuOpen(false);
         };
+        // Escape closes it too; only a click outside did.
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape") {
+                event.stopPropagation();
+                setFilterMenuOpen(false);
+            }
+        };
         hostWindow.addEventListener("pointerdown", handlePointerDown);
-        return () => hostWindow.removeEventListener("pointerdown", handlePointerDown);
+        hostWindow.addEventListener("keydown", handleKeyDown, true);
+        return () => {
+            hostWindow.removeEventListener("pointerdown", handlePointerDown);
+            hostWindow.removeEventListener("keydown", handleKeyDown, true);
+        };
     }, [filterMenuOpen, hostWindow]);
 
     const toggleLevel = (level: ConsoleLogLevel) => {
@@ -408,6 +423,14 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
                 </div>
 
                 <div className="flex h-full shrink-0 items-center gap-2 px-2">
+                    <SearchInput
+                        size="sm"
+                        className="w-40"
+                        value={textFilter}
+                        onChange={event => setTextFilter(event.target.value)}
+                        placeholder={t("console.findPlaceholder")}
+                        aria-label={t("console.findPlaceholder")}
+                    />
                     <button
                         type="button"
                         className="flex h-7 w-7 cursor-default items-center justify-center rounded-md border border-edge text-fg-muted transition-colors hover:bg-fill hover:text-fg"

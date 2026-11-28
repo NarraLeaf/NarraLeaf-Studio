@@ -91,7 +91,14 @@ function EntryEditor(props: {
         setNote(entry.note ?? "");
     }, [entry.term, entry.reading, entry.variants, entry.note]);
 
+    // Set by Escape so the blur that follows does not commit what was typed.
+    const skipCommitRef = useRef(false);
     const commitTerm = () => {
+        if (skipCommitRef.current) {
+            skipCommitRef.current = false;
+            setTerm(entry.term);
+            return;
+        }
         const next = term.trim();
         if (!next || next === entry.term) {
             setTerm(entry.term);
@@ -123,6 +130,10 @@ function EntryEditor(props: {
                         return;
                     }
                     if (event.key === "Enter") {
+                        event.currentTarget.blur();
+                    } else if (event.key === "Escape") {
+                        // Escape takes the edit back, as it does in the other inline name boxes.
+                        skipCommitRef.current = true;
                         event.currentTarget.blur();
                     }
                 }}
@@ -516,10 +527,20 @@ export function DictionaryPanel({ payload }: PanelComponentProps<DictionaryPanel
                                         }
                                         return true;
                                     }}
-                                    onRemove={() => {
+                                    onRemove={() => void (async () => {
+                                        // Asked first: the bin sits under the fields being edited, and the
+                                        // reading and variants go with the term.
+                                        const ui = context?.services.get<UIService>(Services.UI);
+                                        if (ui && !(await ui.showDestructiveConfirm(
+                                            t("dictionary.removeConfirm", { term: entry.term }),
+                                            undefined,
+                                            t("common.delete"),
+                                        ))) {
+                                            return;
+                                        }
                                         service?.removeTerm(entry.term);
                                         setOpenTerm(null);
-                                    }}
+                                    })()}
                                 />
                             ) : null}
                         </div>

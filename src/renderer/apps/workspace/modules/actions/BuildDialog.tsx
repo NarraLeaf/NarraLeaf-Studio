@@ -1648,7 +1648,25 @@ export function OutputSection({
  * small status dialog with cancel). Committing starts the build, remembers the
  * selection, and streams progress to the console.
  */
+/**
+ * Set while the dialog is being prepared. Opening it waits on a manifest read, the platform and the
+ * plugin list with nothing on screen, and a second click in that time opened a second dialog.
+ */
+let buildDialogOpening = false;
+
 export async function openBuildDialog(workspace: Workspace): Promise<void> {
+    if (buildDialogOpening) {
+        return;
+    }
+    buildDialogOpening = true;
+    try {
+        await openBuildDialogNow(workspace);
+    } finally {
+        buildDialogOpening = false;
+    }
+}
+
+async function openBuildDialogNow(workspace: Workspace): Promise<void> {
     const context = workspace.getContext();
     const services = context.services;
     const uiService = services.get<UIService>(Services.UI);
@@ -1861,8 +1879,9 @@ export async function openBuildDialog(workspace: Workspace): Promise<void> {
                     uiService.dialogs.close(dialogId);
                     openProjectPanel(context, { section: "settings" });
                 }}
+                // Cancel keeps the choices, as closing with the corner button always did: the two ways
+                // out used to differ, one restoring the dialog next time and the other emptying it.
                 onCancel={() => {
-                    buildService.clearDraft();
                     uiService.dialogs.close(dialogId);
                 }}
                 onCommit={async committed => {
@@ -1898,9 +1917,18 @@ function openBuildInProgressDialog(uiService: UIService, buildService: BuildServ
             },
             {
                 label: translate("build.dialog.cancelBuild"),
+                danger: true,
                 onClick: async () => {
                     uiService.dialogs.close(dialogId);
-                    await buildService.cancel();
+                    // A build can be minutes in; stopping it is asked rather than done on one click.
+                    const confirmed = await uiService.showDestructiveConfirm(
+                        translate("build.dialog.cancelBuildConfirm"),
+                        translate("build.dialog.cancelBuildDetail"),
+                        translate("build.dialog.cancelBuild"),
+                    );
+                    if (confirmed) {
+                        await buildService.cancel();
+                    }
                 },
             },
         ],

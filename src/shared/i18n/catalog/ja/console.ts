@@ -1,6 +1,18 @@
 import type { LocaleNamespace } from "../types";
 
 export const console = {
+    blueprintEvent: {
+        executionStarted: "実行を開始",
+        executionFinished: "実行を終了",
+        executionCancelled: "実行を取り消した",
+        nodeEnter: "ノードに入った",
+        nodeExit: "ノードを出た",
+        stateRead: "状態を読んだ",
+        stateWrite: "状態を書いた",
+        bindingEvaluated: "バインディングを評価した",
+        functionCall: "関数を呼んだ",
+        functionReturn: "関数から戻った",
+    },
     level: {
         error: "エラー",
         warning: "警告",
@@ -10,6 +22,7 @@ export const console = {
     },
     channelsAria: "コンソールのチャンネル",
     filterLevels: "レベルで絞り込む",
+    findPlaceholder: "ログを検索",
     export: "ログを書き出す",
     exportEmpty: "書き出せる{label}のログがない",
     exportChoosingFolder: "{label}のログを書き出すフォルダを選ぶ…",

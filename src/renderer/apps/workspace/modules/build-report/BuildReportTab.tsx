@@ -83,6 +83,9 @@ export function BuildReportTab() {
     );
 
     const [run, setRun] = useState<LastGameBuildRun | null>(null);
+    // Whether the read is still out or failed: both used to show "no finished build", which reads
+    // as the record being gone.
+    const [loadState, setLoadState] = useState<"loading" | "loaded" | "failed">("loading");
 
     /**
      * The recorded run, re-read whenever one finishes.
@@ -98,14 +101,19 @@ export function BuildReportTab() {
         let current = true;
         let generation = 0;
         setRun(null);
+        setLoadState("loading");
         const load = () => {
             const request = ++generation;
             void buildService.loadLastRun().then(next => {
                 if (current && request === generation) {
                     setRun(next);
+                    setLoadState("loaded");
                 }
             }).catch(error => {
                 console.warn("[BuildReport] Could not read the last build", error);
+                if (current && request === generation) {
+                    setLoadState("failed");
+                }
             });
         };
         load();
@@ -130,7 +138,11 @@ export function BuildReportTab() {
     if (!run) {
         return (
             <div className="flex h-full min-h-0 flex-col bg-surface" data-help-topic="build">
-                <EmptyState title={t("build.report.empty")} />
+                <EmptyState
+                    title={loadState === "loading"
+                        ? t("common.loading")
+                        : loadState === "failed" ? t("build.report.loadFailed") : t("build.report.empty")}
+                />
             </div>
         );
     }

@@ -1027,6 +1027,9 @@ export const workspace = {
         editorTabsLabel: "Editor tabs",
         // The searchable command palette (Cmd/Ctrl+Shift+P): one list of every action, menu
         // command, and described shortcut, filtered as you type.
+        quickSwitch: {
+            group: "Editor group {number}",
+        },
         commandPalette: {
             title: "Command Palette",
             placeholder: "Type a command…",
@@ -2114,6 +2117,9 @@ export const workspace = {
             idle: "Search scenes, characters, story text, interface text, assets and blueprints.",
             empty: "No results",
             more: "{count} more",
+            moreRefine: "{count} more not listed. Narrow the search to see them.",
+            replaceAllConfirm: "Replace all {count} matches?",
+            replaceAllConfirmDetail: "Every matching text in the project is changed. You can undo this.",
             // Refined matching, shared with the scene find bar so the same query means one thing.
             caseSensitive: "Match case",
             wholeWord: "Match whole word",

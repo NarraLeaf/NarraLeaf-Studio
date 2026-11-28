@@ -12,6 +12,8 @@ export const build = {
         runningBody: "该项目已有构建正在运行，进度显示在控制台",
         viewConsole: "查看控制台",
         cancelBuild: "取消构建",
+        cancelBuildConfirm: "取消正在进行的构建",
+        cancelBuildDetail: "已完成的部分会被丢弃，需要重新构建",
     },
     platform: {
         windows: "Windows",
@@ -369,6 +371,7 @@ export const build = {
      */
     report: {
         title: "构建报告",
+        loadFailed: "无法读取上次构建的记录",
         empty: "没有可报告的构建",
         outcome: {
             done: "成功",

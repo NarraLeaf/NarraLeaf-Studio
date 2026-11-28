@@ -23,6 +23,7 @@ const STORY_ROWS = `${WORKSPACE}/modules/story/scene-editor`;
 const UI_INTERACTION = `${R}/lib/ui-editor/interaction`;
 const BLUEPRINT_FLOW = `${WORKSPACE}/modules/blueprint-lite/flow`;
 const MOTION = `${WORKSPACE}/modules/story-motion/StoryMotionEditorTab.tsx`;
+const SCENE_FLOW = `${WORKSPACE}/modules/story-flow/SceneFlowCanvas.tsx`;
 const MOTION_TIMELINE = `${WORKSPACE}/modules/story-motion/StoryMotionTimelineView.tsx`;
 const MOTION_LIBRARY = `${WORKSPACE}/modules/story-motion/StoryMotionPanel.tsx`;
 const MOTION_TILE = `${WORKSPACE}/modules/story-motion/StoryMotionLibraryTile.tsx`;
@@ -93,6 +94,8 @@ const ANCHORS: Record<string, Anchor[]> = {
     ],
     "story.easing.snap": [{ file: EASING, present: ["moveHandle(handle, snap(x, moveEvent.shiftKey), snap(y, moveEvent.shiftKey));"] }],
     "story.easing.nudge": [{ file: EASING, present: ["const delta = ARROW_DELTAS[event.key];"] }],
+    "story.flow.pan": [{ file: SCENE_FLOW, present: ["selectionOnDrag\n            panOnDrag={[1]}\n            panOnScroll"] }],
+    "story.flow.zoom": [{ file: SCENE_FLOW, present: ["zoomOnScroll={false}\n            zoomOnPinch"] }],
 
     "ui-editor.pan": [
         {
@@ -105,7 +108,7 @@ const ANCHORS: Record<string, Anchor[]> = {
         },
     ],
     "ui-editor.zoom": [
-        { file: `${UI_INTERACTION}/useSurfaceInteractionEvents.ts`, present: ["event.ctrlKey || event.metaKey || (tool.kind === \"pan\" && normalizedDeltaY !== 0);"] },
+        { file: `${UI_INTERACTION}/useSurfaceInteractionEvents.ts`, present: ["const isZoomInteraction = event.ctrlKey || event.metaKey;"] },
     ],
     "ui-editor.toggle-select": [
         {
@@ -246,9 +249,9 @@ const ANCHORS: Record<string, Anchor[]> = {
     "story-motion.zoom": [
         {
             file: MOTION,
-            present: ["const handlePreviewWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {\n        if (!event.ctrlKey) {"],
+            present: ["const handlePreviewWheel = useCallback((event: WheelEvent) => {\n        if (!event.ctrlKey && !event.metaKey) {"],
         },
-        { file: MOTION_TIMELINE, present: ["if (event.ctrlKey) {\n            event.preventDefault();\n            zoomAround("] },
+        { file: MOTION_TIMELINE, present: ["if (event.ctrlKey || event.metaKey) {\n            event.preventDefault();\n            zoomAround("] },
     ],
     "story-motion.scroll-timeline": [{ file: MOTION_TIMELINE, present: ["const horizontalIntent = event.shiftKey ||"] }],
     "story-motion.easing.snap": [{ file: EASING, present: ["moveHandle(handle, snap(x, moveEvent.shiftKey), snap(y, moveEvent.shiftKey));"] }],

@@ -8,6 +8,7 @@
 export const refactor = {
     command: {
         renameScene: "Rename scene and update references",
+        renameSceneNeedsScene: "Open the scene to rename first.",
     },
     menu: {
         rename: "Rename…",

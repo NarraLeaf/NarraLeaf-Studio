@@ -47,6 +47,7 @@ export const test = {
     },
     report: {
         title: "测试报告",
+        rerunFailed: "无法再次运行该测试",
         empty: "没有任何结果",
         none: "尚未运行",
         rerun: "重新运行",

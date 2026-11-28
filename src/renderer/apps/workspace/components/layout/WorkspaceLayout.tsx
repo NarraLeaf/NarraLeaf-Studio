@@ -279,14 +279,18 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
 
     // Debounced save settings to reduce file system access
     const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    // The write the timer is waiting to make, so closing the window inside the half second can make
+    // it now instead of dropping the last layout change.
+    const pendingSaveRef = useRef<(() => Promise<void>) | null>(null);
     const debouncedSaveSettings = useCallback(async () => {
         // Clear existing timeout
         if (saveTimeoutRef.current) {
             clearTimeout(saveTimeoutRef.current);
         }
 
-        // Set new timeout with 500ms delay
-        saveTimeoutRef.current = setTimeout(async () => {
+        const save = async () => {
+            pendingSaveRef.current = null;
+            saveTimeoutRef.current = null;
             if (!settingsService) return;
             // A recovery window never writes the dock layout back. It opens with a layout it chose
             // for itself (see the effect below) over a panel set that is deliberately almost empty,
@@ -316,7 +320,10 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
             } catch (error) {
                 console.error("Failed to save workspace layout settings:", error);
             }
-        }, 500);
+        };
+        pendingSaveRef.current = save;
+        // Set new timeout with 500ms delay
+        saveTimeoutRef.current = setTimeout(() => void save(), 500);
     }, [
         settingsService,
         leftSidebarVisible,
@@ -455,12 +462,14 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
         loadSettings();
     }, [settingsService, context]);
 
-    // Cleanup timeout on unmount
+    // On unmount the pending layout write is made at once rather than cancelled: a drag of a
+    // sidebar edge just before closing the window used to be lost.
     useEffect(() => {
         return () => {
             if (saveTimeoutRef.current) {
                 clearTimeout(saveTimeoutRef.current);
             }
+            void pendingSaveRef.current?.();
         };
     }, []);
 

@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { FileText, Globe, Info, Scale, ShieldCheck, Users } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { getInterface } from "@/lib/app/bridge";
+import { getAppInfo } from "@/lib/renderApp";
 import { Button } from "@/lib/components/elements";
 import { EditorComponentProps } from "../types";
 
@@ -52,6 +53,9 @@ export function AboutEditor(_: EditorComponentProps) {
                         <h1 className="text-3xl font-bold text-fg">{t("common.appName")}</h1>
                     </div>
                     <p className="text-base text-fg-muted">{t("about.tagline")}</p>
+                    {/* The version, selectable: the one thing a bug report needs from this page, and it
+                        was not on it. */}
+                    <p className="nl-selectable-text mt-1 text-sm text-fg-subtle">v{getAppInfo().version}</p>
                 </div>
 
                 {/* Owner */}

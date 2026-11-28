@@ -10,6 +10,7 @@ import type { LocaleNamespace } from "../types";
 export const welcome = {
     title: "NarraLeaf Studio へようこそ",
     subtitle: "シーンの作成、アセットライブラリ、ヘルプのいずれかから始められる",
+    needStoryFirst: "先にストーリーパネルでストーリーを作り、そこにシーンを追加する",
     quickActions: {
         newScene: {
             label: "シーンを新規作成",

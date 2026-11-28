@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useWorkspace } from "../../context";
 import { useKeybinding, useProjectDisplayName } from "../../hooks";
+import { useShortcutLabels } from "../../hooks/useShortcutLabels";
 import { useRegistry } from "../../registry";
 import { Services } from "@/lib/workspace/services/services";
 import { CommandService } from "@/lib/workspace/services/ui/CommandService";
@@ -70,6 +71,7 @@ function highlightTitle(title: string, positions: number[]) {
  */
 export function CommandPalette() {
     const { t } = useTranslation();
+    const shortcutLabels = useShortcutLabels();
     const { workspace, context } = useWorkspace();
     const projectName = useProjectDisplayName();
     // Subscribed so the command snapshot refreshes if actions change while the palette is open.
@@ -355,7 +357,8 @@ export function CommandPalette() {
                         </span>
                     ),
                     trailing: (
-                        <span className="tabular-nums">{formatKeybinding("mod+shift+p", isMac)}</span>
+                        // The chord as bound now: a rebind in Settings used to leave this at ⇧⌘P.
+                        <span className="tabular-nums">{shortcutLabels.forBinding("workspace-command-palette") ?? formatKeybinding("mod+shift+p", isMac)}</span>
                     ),
                 },
                 run: () => setQuery(COMMAND_PREFIX),
@@ -375,7 +378,8 @@ export function CommandPalette() {
                     icon: candidate.tab.icon,
                     title: String(candidate.tab.title),
                     modified: candidate.tab.modified,
-                    trailing: showGroupId ? candidate.groupId : undefined,
+                    // The group by its place, not its internal id ("main", "group-2").
+                    trailing: showGroupId ? t("workspace.shell.quickSwitch.group", { number: candidate.groupNumber }) : undefined,
                 },
                 run: () => setActiveEditorTab(candidate.tabId, candidate.groupId),
             });

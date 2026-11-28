@@ -29,6 +29,7 @@ export const characters = {
         },
         renameSpokenRowsDetail: "这些行携带的是名称而非角色，将改为“{name}”",
         deleteCharacterDetail: "对白保留名称，引用该角色的舞台行将失去指向",
+        deleteFailed: "未能删除角色「{name}」",
         deleteGroupConfirm: "删除分组“{name}”",
         deleteGroupDetail: "此分组下的角色将变为未分组状态",
     },

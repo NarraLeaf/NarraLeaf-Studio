@@ -77,7 +77,8 @@ describe("formatKeybinding", () => {
     });
 
     it("orders and joins stacked modifiers per platform convention", () => {
-        expect(formatKeybinding("mod+shift+t", true)).toBe("⌘⇧T");
+        // macOS prints ⌃⌥⇧⌘ in that order whatever order the binding names them.
+        expect(formatKeybinding("mod+shift+t", true)).toBe("⇧⌘T");
         expect(formatKeybinding("mod+shift+t", false)).toBe("Ctrl+Shift+T");
     });
 

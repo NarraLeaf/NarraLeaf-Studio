@@ -13,6 +13,7 @@ export const dictionary = {
     empty: "用語なし",
     noMatches: "一致する用語なし",
     remove: "用語の削除",
+    removeConfirm: "用語「{term}」を削除するか",
     addSelection: "「{term}」を辞書に追加",
     field: {
         term: "用語",
