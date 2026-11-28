@@ -38,6 +38,7 @@ import { useRegistry } from "@/apps/workspace/registry";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { Services } from "@/lib/workspace/services/services";
 import { StoryService } from "@/lib/workspace/services/story/StoryService";
+import type { UIService } from "@/lib/workspace/services/core/UIService";
 import {
     LocalBlueprintService,
     VARIABLE_PANEL_HISTORY_SCOPE_ID,
@@ -140,10 +141,25 @@ function VariableRowEditor(props: {
         [t],
     );
     const { removable } = props;
-    // Keep incomplete input locally until it expresses a valid change; the registry remains authoritative.
+    // The name is a draft while the box has focus and is written once, on Enter or blur. Writing
+    // every keystroke made a cleared box snap back (an empty name is refused) and swallowed letters
+    // whenever a half-typed name collided with another variable, and each letter was its own undo.
     const [nameDraft, setNameDraft] = useState<string | null>(null);
+    const revertNameRef = useRef(false);
     const [numberDraft, setNumberDraft] = useState<{ text: string; base: StoryLiteralValue | undefined } | null>(null);
-    const displayedName = nameDraft !== null && nameDraft.trim() === props.row.name ? nameDraft : props.row.name;
+    const displayedName = nameDraft ?? props.row.name;
+    const commitName = () => {
+        const draft = nameDraft;
+        setNameDraft(null);
+        if (revertNameRef.current) {
+            revertNameRef.current = false;
+            return;
+        }
+        const next = draft?.trim() ?? "";
+        if (next && next !== props.row.name) {
+            props.onRename(next);
+        }
+    };
     const displayedDefault = props.row.valueType === "number" && numberDraft && numberDraft.base === props.row.defaultValue
         ? numberDraft.text
         : formatDefault(props.row.defaultValue, props.row.valueType);
@@ -159,16 +175,20 @@ function VariableRowEditor(props: {
                 <input
                     className={INPUT_CLASS}
                     value={displayedName}
-                    onChange={event => {
-                        const name = event.target.value;
-                        if (name !== name.trim() && name.trim() === props.row.name) {
-                            setNameDraft(name);
-                        } else {
-                            setNameDraft(null);
-                            props.onRename(name);
+                    onChange={event => setNameDraft(event.target.value)}
+                    onBlur={commitName}
+                    onKeyDown={event => {
+                        if (event.nativeEvent.isComposing) return;
+                        if (event.key === "Enter") {
+                            event.preventDefault();
+                            event.currentTarget.blur();
+                        } else if (event.key === "Escape") {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            revertNameRef.current = true;
+                            event.currentTarget.blur();
                         }
                     }}
-                    onBlur={() => setNameDraft(null)}
                     readOnly={freeze.frozen}
                     data-tip={freeze.frozen ? freeze.reason : undefined}
                     aria-label={t("storyVars.row.nameAria")}
@@ -536,6 +556,22 @@ export function StoryVariablesPanel({ payload }: PanelComponentProps<StoryVariab
         });
     }, [blueprintService]);
 
+    /**
+     * Asks before a variable goes. The bin sat one click from the name box, and removing a variable
+     * also empties every blueprint node that named it - a sweep through other documents that the
+     * panel's own undo cannot be counted on to bring back whole.
+     */
+    const confirmRemove = useCallback(async (name: string, remove: () => void) => {
+        const ui = context?.services.get<UIService>(Services.UI);
+        if (!ui) return;
+        const confirmed = await ui.showDestructiveConfirm(
+            t("storyVars.row.deleteConfirm", { name }),
+            t("storyVars.row.deleteDetail"),
+            t("common.delete"),
+        );
+        if (confirmed) remove();
+    }, [context, t]);
+
     /** One project-level row: editable when this panel owns it, a jump when the story does. */
     const renderProjectRow = (
         scope: "saved" | "persistent",
@@ -578,7 +614,7 @@ export function StoryVariablesPanel({ payload }: PanelComponentProps<StoryVariab
                             onRename={name => edit.rename(entry.id, name)}
                             onRetype={valueType => edit.retype(entry.id, valueType, declarationDefaultForType(valueType))}
                             onDefault={value => edit.setDefault(entry.id, value)}
-                            onDelete={() => edit.remove(entry.id)}
+                            onDelete={() => void confirmRemove(entry.name, () => edit.remove(entry.id))}
                             removable={removable}
                         />
                     )}

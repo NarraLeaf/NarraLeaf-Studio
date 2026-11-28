@@ -15,6 +15,8 @@ import type { LocaleNamespace } from "../types";
  */
 export const wizard = {
     appTitle: "プロジェクトを追加",
+    versionControlFailed: "プロジェクトは作成したが、バージョン管理を有効にできなかった：{error}",
+    openCreatedProject: "プロジェクトを開く",
     steps: {
         origin: "入手元",
         project: "プロジェクト",
@@ -196,5 +198,6 @@ export const wizard = {
         listContentsFailed: "フォルダの中身を一覧できなかった",
         selectDirectoryFailed: "フォルダを選択できなかった",
         createFailed: "プロジェクトを作成できなかった",
+        pickToGrantAccess: "この場所にはアクセスできない。横のボタンからフォルダを選ぶ",
     },
 } satisfies LocaleNamespace<"wizard">;

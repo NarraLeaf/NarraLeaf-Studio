@@ -217,7 +217,7 @@ export function TeamHistoryRail({
         const ui = context?.services.get<UIService>(Services.UI);
         const confirmed = ui === undefined
             ? false
-            : await ui.showConfirm(t("workspace.shell.team.docs.restoreConfirm"), label);
+            : await ui.showDestructiveConfirm(t("workspace.shell.team.docs.restoreConfirm"), label, t("workspace.shell.team.docs.restore"));
         if (!confirmed) return;
         await service.restoreVersion(revision.id);
         history.refresh();

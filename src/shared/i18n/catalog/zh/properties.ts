@@ -2,6 +2,8 @@ import type { LocaleNamespace } from "../types";
 
 export const properties = {
     saving: "正在保存…",
+    saveFailed: "修改未能保存",
+    nameRequired: "名称不能为空",
     preview: "预览",
     select: "选择",
     panel: {

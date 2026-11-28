@@ -279,10 +279,24 @@ export function SceneFlowTab({ tabId, payload }: EditorTabComponentProps<SceneFl
         persist({ viewport });
     }, [persist]);
 
-    const handleResetLayout = useCallback(() => {
+    const handleResetLayout = useCallback(async () => {
+        // The arrangement is view state with no undo of its own, so one click used to throw away
+        // every box the author had placed. Nothing placed, nothing to ask about.
+        if (Object.keys(positions).length === 0) {
+            return;
+        }
+        const uiService = context?.services.get<UIService>(Services.UI);
+        if (uiService) {
+            const confirmed = await uiService.showDestructiveConfirm(
+                t("story.flow.action.resetLayoutConfirm"),
+                t("story.flow.action.resetLayoutDetail"),
+                t("story.flow.action.resetLayout"),
+            );
+            if (!confirmed) return;
+        }
         setPositions({});
         persist({ positions: {} });
-    }, [persist]);
+    }, [context, persist, positions, t]);
 
     const handleToggleSceneExpanded = useCallback((sceneId: StorySceneId) => {
         setExpandedSceneIds(current => {

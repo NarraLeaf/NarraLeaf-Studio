@@ -14,6 +14,8 @@ export const plugins = {
     emptyFiltered: "没有匹配“{query}”的插件",
     authorize: "授权",
     uninstall: "卸载",
+    uninstallConfirm: "卸载插件「{name}」",
+    uninstallDetail: "卸载后需要重新安装才能使用",
     builtIn: "内置",
     permissions: "权限",
     noPermissions: "无特殊权限",

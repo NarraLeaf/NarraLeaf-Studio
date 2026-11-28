@@ -167,6 +167,7 @@ export const devMode = {
         noSaves: "No saves",
         load: "Load save",
         delete: "Delete save",
+        deleteArmed: "Click again to delete this save",
         selectSlot: "Select a save to read it",
         unreadable: "This save could not be read",
         contents: "Contents",

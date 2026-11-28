@@ -690,6 +690,13 @@ export function RunControl() {
                 await flushUIDocAndGraphIfDirty(workspace);
             } catch (e) {
                 console.error("[DevMode] flush before launch failed", e);
+                // The game still starts, on what is on disk. Said aloud, because otherwise the
+                // author's last interface edits are simply missing from it and look ignored.
+                context.services.get<UIService>(Services.UI).showNotification(
+                    translate("actions.run.flushFailed"),
+                    "warning",
+                    { detail: e instanceof Error ? e.message : String(e) },
+                );
             }
             // No page and no safeAreaId, on purpose: the top bar runs the game the way a player gets
             // it, so it opens on the project's entry page (read by the window from the bundle it
@@ -1066,9 +1073,10 @@ export function RunControl() {
         }
         setMenuOpen(false);
         const uiService = context.services.get<UIService>(Services.UI);
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             translate(target === "devMode" ? "actions.run.resetDevModeConfirm" : "actions.run.resetPreviewConfirm"),
             translate("actions.run.resetDetail"),
+            translate("common.reset"),
         );
         if (!confirmed) {
             return;

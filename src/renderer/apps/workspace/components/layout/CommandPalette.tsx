@@ -80,6 +80,8 @@ export function CommandPalette() {
     const [selectedIndex, setSelectedIndex] = useState(0);
     const [commands, setCommands] = useState<PaletteCommand[]>([]);
     const [indexBuilding, setIndexBuilding] = useState(false);
+    // Kept apart from "no matches": a failed build answers every query with nothing.
+    const [indexFailed, setIndexFailed] = useState(false);
     const [searchRevision, setSearchRevision] = useState(0);
     const isMac = isMacPlatform();
 
@@ -155,12 +157,15 @@ export function CommandPalette() {
             .then(() => {
                 if (mounted) {
                     setIndexBuilding(false);
+                    setIndexFailed(false);
                     setSearchRevision(revision => revision + 1);
                 }
             })
-            .catch(() => {
+            .catch(error => {
+                console.warn("[CommandPalette] could not build the search index", error);
                 if (mounted) {
                     setIndexBuilding(false);
+                    setIndexFailed(true);
                 }
             });
         const unsubscribe = searchService.onIndexChanged(() => setSearchRevision(revision => revision + 1));
@@ -489,7 +494,9 @@ export function CommandPalette() {
         ? t("workspace.shell.commandPalette.empty")
         : indexBuilding
             ? t("workspace.shell.search.building")
-            : query.trim()
+            : indexFailed
+                ? t("workspace.shell.search.indexFailed")
+                : query.trim()
                 ? t("workspace.shell.search.empty")
                 : t("workspace.shell.search.placeholder");
 

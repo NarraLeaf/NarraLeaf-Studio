@@ -429,6 +429,8 @@ export const story = {
         },
         action: {
             resetLayout: "Reset Layout",
+            resetLayoutConfirm: "Reset the scene flow layout?",
+            resetLayoutDetail: "Every box you placed goes back to the automatic arrangement. This cannot be undone.",
             openFlow: "Open Scene Flow",
         },
         empty: {

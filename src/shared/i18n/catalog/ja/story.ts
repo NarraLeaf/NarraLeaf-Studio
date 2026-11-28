@@ -378,6 +378,8 @@ export const story = {
         },
         action: {
             resetLayout: "配置をリセット",
+            resetLayoutConfirm: "シーンフローの配置をリセットするか",
+            resetLayoutDetail: "手動で置いた位置はすべて自動配置に戻る。元に戻せない",
             openFlow: "シーンフローを開く",
         },
         empty: {

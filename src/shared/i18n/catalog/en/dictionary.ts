@@ -6,6 +6,7 @@
  */
 export const dictionary = {
     search: "Search terms",
+    termTaken: "There is already a term \"{term}\".",
     add: "Add term",
     /** The name a term added with nothing typed in the search box is created under. */
     newTerm: "New term",

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, memo, useRef, useId } from "react";
 import { FieldLabelRow } from "./FieldLabelRow";
 import { TextFieldDefinition, TextareaFieldDefinition } from "../types";
 import { FIELD_INPUT_CLASS, FIELD_TEXTAREA_CLASS } from "../../fieldControlClass";
+import { useFieldSaveFailure } from "./fieldSaveFailure";
 
 interface TextFieldProps<TData> {
     field: TextFieldDefinition<TData> | TextareaFieldDefinition<TData>;
@@ -19,6 +20,9 @@ function TextFieldInner<TData>({ field, data, onSaving }: TextFieldProps<TData>)
     const [isSaving, setIsSaving] = useState(false);
     const dataRef = useRef(data);
     dataRef.current = data;
+    const reportFailure = useFieldSaveFailure();
+    // Set by Escape so the blur that follows puts the value back instead of committing it.
+    const revertOnBlurRef = useRef(false);
 
     // Only sync when the external value actually changes
     useEffect(() => {
@@ -29,20 +33,25 @@ function TextFieldInner<TData>({ field, data, onSaving }: TextFieldProps<TData>)
 
     const handleBlur = useCallback(async () => {
         const current = field.getValue(dataRef.current);
+        if (revertOnBlurRef.current) {
+            revertOnBlurRef.current = false;
+            setLocalValue(current);
+            return;
+        }
         if (localValue !== current) {
             setIsSaving(true);
             onSaving(true);
             try {
                 await field.setValue(dataRef.current, localValue);
             } catch (err) {
-                console.error(`Failed to save field ${field.id}:`, err);
+                reportFailure(field.id, err);
                 setLocalValue(current);
             } finally {
                 setIsSaving(false);
                 onSaving(false);
             }
         }
-    }, [field.id, field.getValue, field.setValue, localValue, onSaving]);
+    }, [field.id, field.getValue, field.setValue, localValue, onSaving, reportFailure]);
 
     const isDisabled = field.disabled || isSaving;
     const isReadOnly = field.readOnly;
@@ -84,6 +93,20 @@ function TextFieldInner<TData>({ field, data, onSaving }: TextFieldProps<TData>)
                 value={localValue}
                 onChange={(e) => setLocalValue(e.target.value)}
                 onBlur={handleBlur}
+                // Enter commits and Escape takes the edit back, as the number boxes beside it do;
+                // a one-line box that only saved on blur left the author clicking away to finish.
+                onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === "Enter") {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                    } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        revertOnBlurRef.current = true;
+                        e.currentTarget.blur();
+                    }
+                }}
                 maxLength={textField.maxLength}
                 placeholder={field.placeholder}
                 disabled={isDisabled}

@@ -50,8 +50,8 @@ export const uiEditor = {
         setEntryPage: "入口ページに設定",
         deleteSurface: "{label} を削除",
         surfaceActions: "{label} の操作",
-        deleteConfirm: "{label} を削除するか",
-        deleteDetail: "この {label} にある要素はすべて取り除かれる",
+        deleteConfirm: "{label}「{name}」を削除するか",
+        deleteDetail: "中の要素とブループリントも一緒に削除される。元に戻せる",
         duplicateFailed: "ページを複製できなかった",
         pageValidationHint: "作成する前にページ名と大きさを確認する",
         gameUiSlotHint: "作成する前に空いているゲーム UI スロットを選ぶ",
@@ -70,6 +70,7 @@ export const uiEditor = {
     // このパネルが履歴に残す名前（「インターフェース タイトル の移動を元に戻す」）。
     history: {
         moveSurface: "インターフェース {name} の移動",
+        deleteSurface: "インターフェース {name} の削除",
         setEntryPage: "入口ページ {name} の設定",
         setRootElement: "ルート要素 {name} の設定",
         wrapRoot: "{name} のコンテナへの格納",

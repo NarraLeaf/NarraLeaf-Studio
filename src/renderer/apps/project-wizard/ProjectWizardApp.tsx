@@ -1,8 +1,8 @@
 import { useMemo } from "react";
-import { AlertCircle, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, X } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { AppLayout } from "@/lib/components/layout";
-import { IconButton } from "@/lib/components/elements";
+import { Button, IconButton } from "@/lib/components/elements";
 import { WizardNavigation, WizardSteps } from "./components";
 import { useProjectWizard } from "./hooks/useProjectWizard";
 import { useProjectTemplates } from "./bundledProjectTemplates";
@@ -53,6 +53,7 @@ export function ProjectWizardApp() {
         isSelectingPackage,
         isCreatingProject,
         creationError,
+        versionControlWarning,
         cloneStatus,
         cloneFailure,
         importStatus,
@@ -116,6 +117,11 @@ export function ProjectWizardApp() {
      * it, and those are the pages that have it.
      */
     const handleFinish = () => {
+        // The project is already on disk; the last button now only opens it.
+        if (versionControlWarning) {
+            versionControlWarning.open();
+            return;
+        }
         if (flow === "clone") {
             void cloneProject();
             return;
@@ -222,6 +228,18 @@ export function ProjectWizardApp() {
                     <WizardSteps steps={steps} currentStep={currentStep} />
                     <div className="flex min-w-0 flex-1 flex-col">
                         <div className="min-h-0 flex-1">{renderStepContent()}</div>
+
+                        {versionControlWarning && (
+                            <div className="mx-5 mb-3 flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 p-3">
+                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                                <p className="min-w-0 flex-1 break-words text-xs text-fg">
+                                    {t("wizard.versionControlFailed", { error: versionControlWarning.error })}
+                                </p>
+                                <Button size="sm" variant="primary" onClick={versionControlWarning.open}>
+                                    {t("wizard.openCreatedProject")}
+                                </Button>
+                            </div>
+                        )}
 
                         {creationError && (
                             <div className="mx-5 mb-3 flex items-start gap-2 rounded-md border border-danger/20 bg-danger/10 p-3">

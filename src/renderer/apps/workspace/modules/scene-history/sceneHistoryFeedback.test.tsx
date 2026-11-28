@@ -116,7 +116,7 @@ beforeEach(async () => {
                 case Services.Uuid: return { generate: () => `entry-${++nextId}` };
                 case Services.GlobalSettings: return { getSync: (_key: string, fallback: unknown) => fallback };
                 case Services.Character: return { listCharacter: () => [] };
-                case Services.UI: return { showNotification, notifications: { showSticky, close: vi.fn() } };
+                case Services.UI: return { showNotification, showDestructiveConfirm: vi.fn(async () => true), notifications: { showSticky, close: vi.fn() } };
                 case Services.Console: return { log: vi.fn() };
                 default: throw new Error(`Unexpected service ${id}`);
             }

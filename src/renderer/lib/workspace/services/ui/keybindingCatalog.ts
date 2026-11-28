@@ -379,6 +379,9 @@ export const KEYBINDING_CATALOG: readonly KeybindingCatalogEntry[] = [
     entry("assets.cut", "mod+x", "assets.shortcuts.cut", CATEGORY.assets, Scissors),
     entry("assets.paste", "mod+v", "assets.shortcuts.paste", CATEGORY.assets, ClipboardPaste),
     entry("assets.delete", "delete", "assets.shortcuts.delete", CATEGORY.assets, Trash2),
+    // The Mac delete key sends Backspace. Bound only to Delete, the panel ignored it there while the
+    // story and UI editors beside it took both.
+    entry("assets.delete-backspace", "backspace", "assets.shortcuts.deleteBackspace", CATEGORY.assets, Trash2),
     entry("assets.rename", "f2", "assets.shortcuts.rename", CATEGORY.assets, PenLine),
 
     // --- Audio preview -------------------------------------------------------

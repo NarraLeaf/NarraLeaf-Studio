@@ -32,6 +32,7 @@ import { useWorkspace } from "@/apps/workspace/context";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { dictionaryFreezeScope } from "./dictionaryFreeze";
 import { Services } from "@/lib/workspace/services/services";
+import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { DictionaryService } from "@/lib/workspace/services/dictionary/DictionaryService";
 import {
     DEFAULT_DICTIONARY_OPTIONS,
@@ -69,7 +70,8 @@ function textToVariants(text: string): string[] {
 
 function EntryEditor(props: {
     entry: ProjectDictionaryEntry;
-    onCommit: (patch: { term?: string; reading?: string | null; variants?: string[]; note?: string | null }) => void;
+    /** `false` when the dictionary refused the patch; the editor then puts the term box back. */
+    onCommit: (patch: { term?: string; reading?: string | null; variants?: string[]; note?: string | null }) => boolean;
     onRemove: () => void;
 }) {
     const { t } = useTranslation();
@@ -95,7 +97,11 @@ function EntryEditor(props: {
             setTerm(entry.term);
             return;
         }
-        props.onCommit({ term: next });
+        if (!props.onCommit({ term: next })) {
+            // Refused (another entry already has that term): the box goes back to the name the entry
+            // still has, instead of showing a rename that did not happen.
+            setTerm(entry.term);
+        }
     };
 
     return (
@@ -494,7 +500,13 @@ export function DictionaryPanel({ payload }: PanelComponentProps<DictionaryPanel
                                     entry={entry}
                                     onCommit={patch => {
                                         if (!service?.updateEntry(entry.term, patch)) {
-                                            return;
+                                            if (patch.term !== undefined && service?.hasTerm(patch.term.trim())) {
+                                                context?.services.get<UIService>(Services.UI).showNotification(
+                                                    t("dictionary.termTaken", { term: patch.term.trim() }),
+                                                    "warning",
+                                                );
+                                            }
+                                            return false;
                                         }
                                         // A rename moves the entry's identity, and the row is keyed
                                         // by it - without this the editor folds shut on the
@@ -502,6 +514,7 @@ export function DictionaryPanel({ payload }: PanelComponentProps<DictionaryPanel
                                         if (patch.term) {
                                             setOpenTerm(patch.term);
                                         }
+                                        return true;
                                     }}
                                     onRemove={() => {
                                         service?.removeTerm(entry.term);

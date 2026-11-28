@@ -7,6 +7,7 @@ import type { LocaleNamespace } from "../types";
  */
 export const dictionary = {
     search: "用語を検索",
+    termTaken: "用語「{term}」はすでにある",
     add: "用語の追加",
     newTerm: "新しい用語",
     empty: "用語なし",

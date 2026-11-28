@@ -36,6 +36,7 @@ export const refactor = {
         failures: "These expressions cannot be rewritten. Edit them by hand, then rename again.",
         reformatted: "spacing normalised",
         required: "Always changed",
+        applyFailed: "The rename did not go through.",
     },
     problem: {
         empty: "Enter a name",

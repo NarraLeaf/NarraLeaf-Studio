@@ -8,6 +8,7 @@ import {
     type ChangeEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import { useFieldSaveFailure } from "./fieldSaveFailure";
 import { EnhancedInput } from "@/lib/components/inputs/EnhancedInput";
 import { useFloatingLayer, useHostWindow } from "@/lib/components/layout";
 import { useTranslation } from "@/lib/i18n";
@@ -1185,6 +1186,7 @@ interface ColorPickerFieldProps<TData> {
 
 export function ColorPickerField<TData>({ field, data, onSaving }: ColorPickerFieldProps<TData>) {
     const currentValue = field.getValue(data);
+    const reportFailure = useFieldSaveFailure();
 
     const handleChange = useCallback(
         async (next: ColorValue) => {
@@ -1192,12 +1194,12 @@ export function ColorPickerField<TData>({ field, data, onSaving }: ColorPickerFi
             try {
                 await field.setValue(data, next);
             } catch (error) {
-                console.error("ColorPickerField: failed to save color", error);
+                reportFailure(field.id, error);
             } finally {
                 onSaving(false);
             }
         },
-        [data, field, onSaving]
+        [data, field, onSaving, reportFailure]
     );
 
     return (
@@ -1229,6 +1231,7 @@ export function ColorPickerGroupField<TData>({
 }: ColorPickerGroupFieldProps<TData>) {
     const currentValue = field.getValue(data);
     const alphaPercent = Math.round((currentValue.alpha ?? 1) * 100);
+    const reportFailure = useFieldSaveFailure();
 
     const setColor = useCallback(
         async (value: ColorValue) => {
@@ -1236,12 +1239,12 @@ export function ColorPickerGroupField<TData>({
             try {
                 await field.setValue(data, value);
             } catch (error) {
-                console.error("ColorPickerGroupField: failed to save color", error);
+                reportFailure(field.id, error);
             } finally {
                 onSaving(false);
             }
         },
-        [data, field, onSaving]
+        [data, field, onSaving, reportFailure]
     );
 
     const handleAlphaChange = useCallback(

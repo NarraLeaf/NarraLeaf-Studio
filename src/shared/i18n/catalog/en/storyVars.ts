@@ -24,6 +24,8 @@ export const storyVars = {
         defaultPlaceholder: "default",
         defaultAria: "Default value",
         delete: "Delete variable",
+        deleteConfirm: "Delete variable \"{name}\"?",
+        deleteDetail: "Blueprint nodes that read or set it are cleared.",
         // Off in the sessions that cannot carry a removal - the ordinary one can. States what is
         // the case and what to do about it, and nothing about which documents are involved.
         deleteUnavailable: "The interface documents could not be read, so this variable cannot be removed for now.",

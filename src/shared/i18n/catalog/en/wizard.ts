@@ -17,6 +17,8 @@
  */
 export const wizard = {
     appTitle: "Add Project",
+    versionControlFailed: "The project was created, but version control could not be turned on: {error}",
+    openCreatedProject: "Open Project",
     steps: {
         origin: "Source",
         project: "Project",
@@ -205,5 +207,6 @@ export const wizard = {
         listContentsFailed: "Failed to list directory contents",
         selectDirectoryFailed: "Failed to select directory",
         createFailed: "Failed to create project",
+        pickToGrantAccess: "This location cannot be accessed. Choose the folder with the button beside the box.",
     },
 } as const;

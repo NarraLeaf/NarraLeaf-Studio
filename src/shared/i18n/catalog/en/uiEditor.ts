@@ -58,8 +58,8 @@ export const uiEditor = {
         setEntryPage: "Set as Entry Page",
         deleteSurface: "Delete {label}",
         surfaceActions: "{label} actions",
-        deleteConfirm: "Delete {label}?",
-        deleteDetail: "All elements in this {label} are removed.",
+        deleteConfirm: "Delete {label} \"{name}\"?",
+        deleteDetail: "Its elements and blueprints go with it. You can undo this.",
         duplicateFailed: "Page could not be duplicated.",
         pageValidationHint: "Check the page name and size before creating it.",
         gameUiSlotHint: "Select an available Game UI slot before creating it.",
@@ -79,6 +79,7 @@ export const uiEditor = {
     // Names for the undo steps this panel leaves behind ("Undo move interface Title").
     history: {
         moveSurface: "move interface {name}",
+        deleteSurface: "delete interface {name}",
         setEntryPage: "set entry page {name}",
         setRootElement: "set root element {name}",
         wrapRoot: "wrap {name} in a container",

@@ -263,15 +263,19 @@ export function DashboardTab({ active }: EditorTabComponentProps) {
         void (async () => {
             try {
                 const uiService = context.services.get<UIService>(Services.UI);
-                const confirmed = await uiService.dialogs.confirm(
+                const confirmed = await uiService.showDestructiveConfirm(
                     t("dashboard.footer.clearConfirm"),
                     t("dashboard.footer.clearDetail"),
+                    t("common.clear"),
                 );
                 if (confirmed) {
                     await statsService.clear();
                 }
             } catch (error) {
                 console.warn("[Dashboard] Failed to clear project statistics", error);
+                // Said, not only logged: the author asked for the history to go and may otherwise
+                // believe it did.
+                context.services.get<UIService>(Services.UI).showError(error instanceof Error ? error : String(error));
             }
         })();
     }, [context, statsService, t]);

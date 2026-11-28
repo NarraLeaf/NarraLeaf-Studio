@@ -2,6 +2,8 @@ import type { LocaleNamespace } from "../types";
 
 export const properties = {
     saving: "保存している…",
+    saveFailed: "変更を保存できなかった",
+    nameRequired: "名前は空にできない",
     preview: "プレビュー",
     select: "選択",
     panel: {

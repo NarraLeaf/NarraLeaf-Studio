@@ -371,7 +371,7 @@ export function CharacterPanel({ panelId }: PanelComponentProps) {
     const handleDeleteCharacter = useCallback(async (item: CharacterItem) => {
         if (!characterService || !context) return;
         const uiService = context.services.get<UIService>(Services.UI);
-        const confirmed = await uiService.showConfirm(t("characters.panel.deleteCharacterConfirm", { name: item.name }), t("characters.panel.deleteCharacterDetail"));
+        const confirmed = await uiService.showDestructiveConfirm(t("characters.panel.deleteCharacterConfirm", { name: item.name }), t("characters.panel.deleteCharacterDetail"), t("common.delete"));
         if (!confirmed) return;
         const removed = await characterService.deleteCharacter(item.id);
         if (removed) {
@@ -429,7 +429,7 @@ export function CharacterPanel({ panelId }: PanelComponentProps) {
     const handleDeleteGroup = useCallback(async (group: CharacterGroup) => {
         if (!characterService || !context) return;
         const uiService = context.services.get<UIService>(Services.UI);
-        const confirmed = await uiService.showConfirm(t("characters.panel.deleteGroupConfirm", { name: group.name }), t("characters.panel.deleteGroupDetail"));
+        const confirmed = await uiService.showDestructiveConfirm(t("characters.panel.deleteGroupConfirm", { name: group.name }), t("characters.panel.deleteGroupDetail"), t("common.delete"));
         if (!confirmed) return;
         await characterService.deleteGroup(group.id);
         loadCharacters();

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, memo, useRef } from "react";
+import { useFieldSaveFailure } from "./fieldSaveFailure";
 import { FieldLabelRow } from "./FieldLabelRow";
 import { SelectFieldDefinition } from "../types";
 import { Select } from "@/lib/components/elements";
@@ -18,6 +19,7 @@ function SelectFieldInner<TData>({ field, data, onSaving }: SelectFieldProps<TDa
     const [isSaving, setIsSaving] = useState(false);
     const dataRef = useRef(data);
     dataRef.current = data;
+    const reportFailure = useFieldSaveFailure();
 
     useEffect(() => {
         if (!isSaving) {
@@ -40,14 +42,14 @@ function SelectFieldInner<TData>({ field, data, onSaving }: SelectFieldProps<TDa
             try {
                 await field.setValue(dataRef.current, value);
             } catch (err) {
-                console.error(`Failed to save field ${field.id}:`, err);
+                reportFailure(field.id, err);
                 setLocalValue(field.getValue(dataRef.current));
             } finally {
                 setIsSaving(false);
                 onSaving(false);
             }
         },
-        [field.id, field.getValue, field.setValue, onSaving]
+        [field.id, field.getValue, field.setValue, onSaving, reportFailure]
     );
 
     const isDisabled = field.disabled || isSaving;

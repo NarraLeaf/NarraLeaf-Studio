@@ -19,6 +19,8 @@ export const storyVars = {
         defaultPlaceholder: "既定値",
         defaultAria: "既定値",
         delete: "変数を削除",
+        deleteConfirm: "変数「{name}」を削除するか",
+        deleteDetail: "この変数を読み書きするブループリントのノードは空になる",
         deleteUnavailable: "インターフェース文書を読み込めなかったため、この変数は現在削除できない",
     },
     scene: {

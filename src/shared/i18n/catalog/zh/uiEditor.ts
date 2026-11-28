@@ -47,8 +47,8 @@ export const uiEditor = {
         setEntryPage: "设为入口页面",
         deleteSurface: "删除 {label}",
         surfaceActions: "{label} 操作",
-        deleteConfirm: "删除 {label}",
-        deleteDetail: "此 {label} 中的所有元素将被移除",
+        deleteConfirm: "删除{label}「{name}」",
+        deleteDetail: "其中的元素和蓝图会一起删除，可以撤销",
         duplicateFailed: "无法复制页面",
         pageValidationHint: "创建前检查页面名称和尺寸",
         gameUiSlotHint: "创建前选择可用的游戏界面位置",
@@ -67,6 +67,7 @@ export const uiEditor = {
     // 这个面板留下的撤销步骤叫什么（"撤销 移动界面 标题"）。
     history: {
         moveSurface: "移动界面 {name}",
+        deleteSurface: "删除界面 {name}",
         setEntryPage: "设置入口页面 {name}",
         setRootElement: "设置根元素 {name}",
         wrapRoot: "用容器包裹 {name}",

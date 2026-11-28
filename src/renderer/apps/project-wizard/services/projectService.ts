@@ -30,7 +30,14 @@ import { NEW_PROJECT_DIRECTORIES, newProjectFiles } from "@shared/project/newPro
  * Service for handling project creation logic
  */
 export class ProjectService {
-    static async createProject(projectData: ProjectData): Promise<{ success: boolean; error?: string }> {
+    /**
+     * `versionControlError` with `open`: the project is on disk but its repository could not be
+     * made. The window is then left open, so the author learns it here - where they chose version
+     * control - rather than from a status bar later, and `open` finishes the hand-off.
+     */
+    static async createProject(
+        projectData: ProjectData,
+    ): Promise<{ success: boolean; error?: string; versionControlError?: string; open?: () => void }> {
         try {
             console.log("Creating project:", projectData);
 
@@ -110,8 +117,9 @@ export class ProjectService {
             // LAST, and only after every file above is on disk: the first revision is a snapshot of
             // the working tree, so a repository created earlier would record a project that is
             // half-written. Nothing is committed twice - `initRepository` stages the whole root.
+            let versionControlError: string | null = null;
             if (projectData.versionControl === "lore") {
-                await this.enableVersionControl(basePath);
+                versionControlError = await this.enableVersionControl(basePath);
             }
 
             // Studio wrote this project, so it opens as Studio's own rather than waiting for the
@@ -127,12 +135,16 @@ export class ProjectService {
             // project once the window is gone - sending it to a server is the case that put
             // them there - and by then they are inside a MessagePack file. The app id is not
             // decoration: it is the half a repository address can carry.
-            getInterface().window.closeWith<WindowAppType.ProjectWizard>({
+            const open = () => getInterface().window.closeWith<WindowAppType.ProjectWizard>({
                 created: true,
                 projectPath: basePath,
                 projectName: projectData.name,
                 appId: projectData.appId,
             });
+            if (versionControlError !== null) {
+                return { success: true, versionControlError, open };
+            }
+            open();
 
             return { success: true };
         } catch (error) {
@@ -310,7 +322,7 @@ export class ProjectService {
      * Enable button makes, including the identity resolution, so a project versioned here is
      * indistinguishable from one versioned a minute later by hand.
      */
-    private static async enableVersionControl(projectPath: string): Promise<void> {
+    private static async enableVersionControl(projectPath: string): Promise<string | null> {
         try {
             // Its own message rather than the backend's "Enable version control", which describes
             // an act this author never performed - they made a project and it was versioned from
@@ -325,9 +337,12 @@ export class ProjectService {
             });
             if (!result.success) {
                 console.warn("[Wizard] Project created, but version control could not be enabled:", result.error);
+                return result.error ?? "";
             }
+            return null;
         } catch (error) {
             console.warn("[Wizard] Project created, but version control could not be enabled:", error);
+            return error instanceof Error ? error.message : String(error);
         }
     }
 

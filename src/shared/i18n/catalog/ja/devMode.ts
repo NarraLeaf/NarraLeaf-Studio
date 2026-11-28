@@ -143,6 +143,7 @@ export const devMode = {
         noSaves: "セーブがない",
         load: "セーブを読み込む",
         delete: "セーブを削除",
+        deleteArmed: "もう一度クリックすると削除する",
         selectSlot: "中身を見るにはセーブを選ぶ",
         unreadable: "このセーブは読めなかった",
         contents: "中身",

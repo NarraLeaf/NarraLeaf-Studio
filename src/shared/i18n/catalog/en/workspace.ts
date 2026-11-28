@@ -137,6 +137,7 @@ export const workspace = {
             clearStyleShort: "Plain",
             runTagHint: "Copy the ‹n› tags onto the words they belong on. They carry the styling, the pauses and the portrait changes.",
             emptyStory: "This story has no translatable lines yet.",
+            loadFailed: "This story could not be read, so its lines cannot be shown.",
             emptyFilter: "Nothing matches this filter.",
             noStories: "Create a story first. Its lines appear here for translation.",
             statusUntranslated: "Untranslated",
@@ -2104,6 +2105,7 @@ export const workspace = {
             // current project's name.
             titleBarPlaceholder: "Search in {name}",
             building: "Building search index…",
+            indexFailed: "The search index could not be built. Results may be incomplete.",
             // Shown before anything is typed. "Building" and "no results" both had a line; this
             // state fell through to an empty list and rendered a blank panel.
             idle: "Search scenes, characters, story text, interface text, assets and blueprints.",

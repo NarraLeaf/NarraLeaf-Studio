@@ -348,6 +348,8 @@ export const story = {
         },
         action: {
             resetLayout: "重置布局",
+            resetLayoutConfirm: "重置场景流程的布局",
+            resetLayoutDetail: "手动摆放的位置会全部恢复为自动排列，无法撤销",
             openFlow: "打开场景流程",
         },
         empty: {

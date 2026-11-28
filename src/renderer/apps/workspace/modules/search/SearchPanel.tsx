@@ -140,6 +140,8 @@ export function SearchPanel() {
     const freeze = useFreezeGuard();
     const [query, setQuery] = useState("");
     const [building, setBuilding] = useState(true);
+    // An index that failed to build answers every query with nothing, which read as "no matches".
+    const [indexFailed, setIndexFailed] = useState(false);
     const [results, setResults] = useState<SearchGroupResult[]>([]);
     const [activeGroups, setActiveGroups] = useState<SearchGroup[]>([]);
     const [expandedGroups, setExpandedGroups] = useState<SearchGroup[]>([]);
@@ -251,12 +253,15 @@ export function SearchPanel() {
             .then(() => {
                 if (mounted) {
                     setBuilding(false);
+                    setIndexFailed(false);
                     runQuery();
                 }
             })
-            .catch(() => {
+            .catch(error => {
+                console.warn("[Search] could not build the index", error);
                 if (mounted) {
                     setBuilding(false);
+                    setIndexFailed(true);
                 }
             });
         const unsubscribe = searchService.onIndexChanged(runQuery);
@@ -549,6 +554,8 @@ export function SearchPanel() {
             <div className="min-h-0 flex-1 overflow-y-auto pb-2">
                 {building ? (
                     <div className="px-3 py-4 text-sm text-fg-subtle">{t("workspace.shell.search.building")}</div>
+                ) : indexFailed && results.length === 0 ? (
+                    <div className="px-3 py-4 text-sm text-danger">{t("workspace.shell.search.indexFailed")}</div>
                 ) : trimmed && results.length === 0 ? (
                     <div className="px-3 py-4 text-sm text-fg-subtle">{t("workspace.shell.search.empty")}</div>
                 ) : !trimmed ? (

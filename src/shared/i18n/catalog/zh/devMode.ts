@@ -118,6 +118,7 @@ export const devMode = {
         noSaves: "暂无存档",
         load: "读取存档",
         delete: "删除存档",
+        deleteArmed: "再次点击以删除该存档",
         selectSlot: "选择存档以查看内容",
         unreadable: "无法读取该存档",
         contents: "内容",

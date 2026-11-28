@@ -21,6 +21,8 @@ export const plugins = {
     emptyFiltered: "No plugins match “{query}”.",
     authorize: "Authorize",
     uninstall: "Uninstall",
+    uninstallConfirm: "Uninstall \"{name}\"?",
+    uninstallDetail: "It has to be installed again before it can be used.",
     builtIn: "Built-in",
     permissions: "Permissions",
     noPermissions: "No special permissions",

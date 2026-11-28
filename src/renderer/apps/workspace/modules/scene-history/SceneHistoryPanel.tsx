@@ -152,16 +152,23 @@ export function SceneHistoryPanel() {
 
     const deleteEntry = useCallback(async (entry: SceneHistoryEntryMeta) => {
         if (!services || !storyId || !sceneId) return;
+        // The bin sits beside Restore and nothing brings a snapshot back, so it asks first.
+        const confirmed = await services.ui.showDestructiveConfirm(
+            t("sceneHistory.deleteConfirm", { time: formatHistoryTime(entry.createdAt, locale) }),
+            t("sceneHistory.deleteDetail"),
+            t("common.delete"),
+        );
+        if (!confirmed) return;
         try {
             const result = await services.history.deleteEntry(storyId, sceneId, entry.id);
             if (result.status !== "ok" && result.status !== "save-reported") {
-                services.ui.showNotification(t("assets.textEditor.actionFailed"), "error");
+                services.ui.showNotification(t("sceneHistory.deleteFailed"), "error");
             }
         } catch (error) {
             console.warn("[SceneHistory] could not delete snapshot", error);
-            services.ui.showNotification(t("assets.textEditor.actionFailed"), "error");
+            services.ui.showNotification(t("sceneHistory.deleteFailed"), "error");
         }
-    }, [services, storyId, sceneId, t]);
+    }, [services, storyId, sceneId, t, locale]);
 
     const toggleCompare = useCallback(async (entry: SceneHistoryEntryMeta) => {
         if (!services || !storyId || !sceneId) return;

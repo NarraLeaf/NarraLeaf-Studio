@@ -1402,9 +1402,15 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
 
             try {
                 switch (field) {
-                    case "name":
-                        await assetsService.renameAsset(asset, value);
+                    case "name": {
+                        // Refused renames come back as a status, not a throw; the field only puts the
+                        // old name back and says why when it sees one.
+                        const status = await assetsService.renameAsset(asset, value);
+                        if (!status.success) {
+                            throw new Error(status.error);
+                        }
                         break;
+                    }
                     case "tags":
                         await assetsService.updateAssetTags(asset, value);
                         break;
@@ -1420,6 +1426,9 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
                 }
             } catch (err) {
                 console.error(`Failed to update ${field}:`, err);
+                // Rethrown so the field that asked reverts and reports it, rather than keeping a
+                // value that never reached the record.
+                throw err;
             }
         },
         [assetsService]

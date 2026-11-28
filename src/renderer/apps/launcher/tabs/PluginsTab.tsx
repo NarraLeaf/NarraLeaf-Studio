@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { Badge, Button, EmptyState, IconButton, Input } from "@/lib/components/elements";
+import { ConfirmModal } from "@/lib/components/elements/Modal";
 import { cn } from "@/lib/utils/cn";
 import { PluginAvatar, PluginStatusBadge, hasUpdate, isCompatible } from "@/lib/plugins/ui/pluginPresentation";
 import { pluginRecordActions } from "@/lib/plugins/ui/pluginRecordActions";
@@ -42,11 +43,19 @@ export function PluginsTab() {
     const visibleStore = useMemo(() => filterStore(registry ?? [], query), [registry, query]);
     const q = query.trim();
 
-    const uninstall = (pluginId: string) => {
+    // Asked first: the bin sits in the row's hover strip beside Enable, and an uninstall cannot be
+    // taken back from here.
+    const [uninstallTarget, setUninstallTarget] = useState<string | null>(null);
+    const uninstall = (pluginId: string) => setUninstallTarget(pluginId);
+    const confirmUninstall = () => {
+        const pluginId = uninstallTarget;
+        setUninstallTarget(null);
+        if (!pluginId) return;
         catalog.uninstall(pluginId);
         // Close the detail modal unless the plugin lives on as a store entry.
         setDetailId(current => (current && registry?.some(entry => entry.id === current) ? current : null));
     };
+    const uninstallManifest = uninstallTarget ? installedById.get(uninstallTarget)?.manifest ?? null : null;
 
     const detailInstalled = detailId ? installedById.get(detailId) ?? null : null;
     const detailEntry = detailId ? registryById.get(detailId) ?? null : null;
@@ -185,6 +194,19 @@ export function PluginsTab() {
                     onSetEnabled={catalog.setEnabled}
                     onUninstall={uninstall}
                     onInstall={catalog.installFromStore}
+                />
+            ) : null}
+
+            {uninstallTarget ? (
+                <ConfirmModal
+                    isOpen
+                    onClose={() => setUninstallTarget(null)}
+                    onConfirm={confirmUninstall}
+                    title={t("plugins.uninstallConfirm", {
+                        name: uninstallManifest ? pluginDisplayName(uninstallManifest, locale) : uninstallTarget,
+                    })}
+                    message={t("plugins.uninstallDetail")}
+                    confirmText={t("plugins.uninstall")}
                 />
             ) : null}
         </div>

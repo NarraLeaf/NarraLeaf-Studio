@@ -396,18 +396,24 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
         }
         const document = documentService.getDocument();
         const label = getSurfaceDisplayLabel(surface, document, t);
-        const root = document.elements[surface.rootElementId];
-        const hasChildren = Boolean(root && root.childrenIds.length > 0);
-        const confirmed = await uiService.showConfirm(
-            t("uiEditor.panel.deleteConfirm", { label }),
-            hasChildren ? t("uiEditor.panel.deleteDetail", { label }) : undefined
+        // Names the page: "Delete page?" over a grid of pages leaves the author checking which card
+        // the menu came from. Cancel is the default, so an Enter pressed out of habit keeps it.
+        const confirmed = await uiService.showDestructiveConfirm(
+            t("uiEditor.panel.deleteConfirm", { label, name: surface.name }),
+            t("uiEditor.panel.deleteDetail"),
+            t("common.delete"),
         );
         // `frozenRef`, not `freeze`: the freeze may have landed while the confirmation was open.
         if (!confirmed || frozenRef.current) {
             return;
         }
         const tabsToClose = collectSurfaceOwnedEditorTabs(editorLayout, surface.id);
-        documentService.deleteSurface(surface.id);
+        // The library step, not `deleteSurface`: that one mutates without recording, so Ctrl+Z
+        // after deleting a page found nothing to take back.
+        documentService.deleteSurfaces([surface.id], {
+            key: "uiEditor.history.deleteSurface",
+            params: { name: surface.name },
+        });
         for (const { groupId, tabIds } of tabsToClose) {
             closeEditorTabs(tabIds, groupId);
         }

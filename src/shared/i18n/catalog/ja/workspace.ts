@@ -126,6 +126,7 @@ export const workspace = {
             clearStyleShort: "装飾なし",
             runTagHint: "‹n› のタグは対応する語に付け直す。文字装飾・間・立ち絵の切り替えを運ぶ",
             emptyStory: "このストーリーにはまだ翻訳できる行がない",
+            loadFailed: "このストーリーを読み込めず、翻訳する行を表示できない",
             emptyFilter: "この絞り込みに一致するものがない",
             noStories: "先にストーリーを作る。その行がここに翻訳対象として並ぶ",
             statusUntranslated: "未翻訳",
@@ -1867,6 +1868,7 @@ export const workspace = {
             // タイトルバーの検索ピルのラベル（押すとパレットが検索モードで開く）。
             titleBarPlaceholder: "{name} 内を検索",
             building: "検索の索引を作っている…",
+            indexFailed: "検索の索引を作れなかった。結果が欠けている可能性がある",
             // 何も打つ前に出る。
             idle: "シーン、キャラクター、ストーリーの文、画面のテキスト、アセット、ブループリントを検索する",
             empty: "結果なし",

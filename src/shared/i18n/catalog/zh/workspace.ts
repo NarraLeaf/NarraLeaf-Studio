@@ -122,6 +122,7 @@ export const workspace = {
             clearStyleShort: "纯文本",
             runTagHint: "将 ‹n› 标记添加到对应词上，并保留样式、停顿与立绘切换",
             emptyStory: "该故事没有可翻译的文本",
+            loadFailed: "无法读取该故事，暂时显示不了要翻译的文本",
             emptyFilter: "没有符合当前筛选的条目",
             noStories: "创建故事后，故事中的对白将显示在此处以供翻译",
             statusUntranslated: "未翻译",
@@ -1831,6 +1832,7 @@ export const workspace = {
             // 顶栏搜索 pill 上的文案（点击后打开搜索模式的命令面板）。`{name}` 为当前项目名。
             titleBarPlaceholder: "在 {name} 中搜索",
             building: "正在建立搜索索引…",
+            indexFailed: "无法建立搜索索引，搜索结果可能不完整",
             idle: "可搜索场景、角色、剧情文本、界面文本、资产与蓝图",
             empty: "没有匹配结果",
             more: "还有 {count} 条",

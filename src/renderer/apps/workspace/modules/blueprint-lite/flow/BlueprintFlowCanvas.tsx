@@ -27,6 +27,7 @@ import {
     type Edge,
     type FinalConnectionState,
     type Node,
+    type NodeChange,
     type OnNodeDrag,
     type Viewport,
 } from "@xyflow/react";
@@ -882,10 +883,16 @@ function BlueprintFlowCanvasInner({
 
     const patchNodeParamRef = useRef(patchNodeParam);
     patchNodeParamRef.current = patchNodeParam;
-    /** Stable identity so IR sync effect does not re-run on every parent render (reduces jank). */
+    /**
+     * Stable identity so IR sync effect does not re-run on every parent render (reduces jank).
+     *
+     * A patch that names no history options merges with the previous patch of the same pin. The
+     * inline text and number boxes on a card patch on every keystroke, and with nothing to merge on
+     * each character was its own undo step: "Hello" took five Ctrl+Z to take back.
+     */
     const stablePatchNodeParam = useCallback(
         (nodeId: string, key: string, value: unknown, history?: BlueprintNodeParamHistoryOptions) => {
-            patchNodeParamRef.current(nodeId, key, value, history);
+            patchNodeParamRef.current(nodeId, key, value, history ?? { mergeKey: `node-param:${nodeId}:${key}` });
         },
         [],
     );
@@ -1776,6 +1783,33 @@ function BlueprintFlowCanvasInner({
         },
         [commitBlueprintIr, getNodes, readGroupDropAt],
     );
+
+    /**
+     * Cards moved with the arrow keys. React Flow moves a selected, focused card itself and reports
+     * it as a position change, but only a drag ever wrote positions back to the graph - so the card
+     * moved on screen and snapped back at the next rebuild (switching layers did it). A change that
+     * arrives while no drag is under way is that move; it is written once the nodes have taken it,
+     * and a run of presses merges into one undo step.
+     */
+    const pendingKeyboardMoveRef = useRef(false);
+    const handleNodesChange = useCallback((changes: NodeChange<Node<BlueprintFlowNodeData>>[]) => {
+        onNodesChange(changes);
+        if (
+            !isNodeDragActiveRef.current
+            && changes.some(change => change.type === "position" && change.position !== undefined && !change.dragging)
+        ) {
+            pendingKeyboardMoveRef.current = true;
+        }
+    }, [onNodesChange]);
+    useEffect(() => {
+        if (!pendingKeyboardMoveRef.current) {
+            return;
+        }
+        pendingKeyboardMoveRef.current = false;
+        const next = cloneBlueprintIr(irRef.current);
+        applyFlowPositionsToIr(next, nodes as Node[]);
+        commitBlueprintIr(next, { mergeKey: "keyboard-move" });
+    }, [nodes, commitBlueprintIr]);
 
     /**
      * Draw a frame around a set of cards.
@@ -2738,11 +2772,15 @@ function BlueprintFlowCanvasInner({
         >
             <ReactFlow
                 ariaLabelConfig={flowAriaLabels}
+                // React Flow's own floor is 0.5, which left a large graph unable to fit even after
+                // "Fit". The UI editor goes down to 10% and the page overview to 15%.
+                minZoom={0.1}
+                maxZoom={2}
                 key={graphKey}
                 nodes={nodes}
                 edges={edges}
                 nodeTypes={blueprintFlowNodeTypes}
-                onNodesChange={onNodesChange}
+                onNodesChange={handleNodesChange}
                 onEdgesChange={onEdgesChange}
                 isValidConnection={isValidConnection}
                 onConnect={onConnect}

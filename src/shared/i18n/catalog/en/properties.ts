@@ -1,6 +1,8 @@
 /** `properties` - the Properties/Inspector panel and its per-type property editors. */
 export const properties = {
     saving: "Saving…",
+    saveFailed: "The change was not saved",
+    nameRequired: "A name is required",
     preview: "Preview",
     select: "Select",
     panel: {

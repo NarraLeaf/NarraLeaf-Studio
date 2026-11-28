@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { getInterface } from "@/lib/app/bridge";
 import { Button, Select } from "@/lib/components/elements";
+import { ConfirmModal } from "@/lib/components/elements/Modal";
 import { cn } from "@/lib/utils/cn";
 import { applyImport, backupToTeam, exportSettings, planImport, planTeamRestore } from "@/lib/settings/transferSettings";
 import type { SettingsImportPlan } from "@shared/utils/settingsDocument";
@@ -34,6 +35,9 @@ export function SettingsTransferPanel() {
     const [plan, setPlan] = useState<SettingsImportPlan | null>(null);
     const [servers, setServers] = useState<VcsServerSession[]>([]);
     const [server, setServer] = useState<string | null>(null);
+    // Backup replaces what the server keeps, and sits beside Restore in the same style: on a new
+    // machine the slip is to overwrite the good copy with this one's defaults.
+    const [confirmBackup, setConfirmBackup] = useState(false);
 
     useEffect(() => {
         let live = true;
@@ -175,7 +179,7 @@ export function SettingsTransferPanel() {
                                 onChange={value => setServer(String(value))}
                             />
                         )}
-                        <Button size="sm" variant="secondary" className="h-7" disabled={busy || server === null} onClick={() => void runBackup()}>
+                        <Button size="sm" variant="secondary" className="h-7" disabled={busy || server === null} onClick={() => setConfirmBackup(true)}>
                             {t("settings.transfer.team.backup")}
                         </Button>
                         <Button size="sm" variant="secondary" className="h-7" disabled={busy || server === null} onClick={() => void runRestore()}>
@@ -240,6 +244,20 @@ export function SettingsTransferPanel() {
                     {message.text}
                 </p>
             )}
+
+            {confirmBackup && server !== null ? (
+                <ConfirmModal
+                    isOpen
+                    onClose={() => setConfirmBackup(false)}
+                    onConfirm={() => {
+                        setConfirmBackup(false);
+                        void runBackup();
+                    }}
+                    title={t("settings.transfer.team.backupConfirmTitle", { server: serverLabel(server) })}
+                    message={t("settings.transfer.team.backupConfirmMessage")}
+                    confirmText={t("settings.transfer.team.backupConfirmAction")}
+                />
+            ) : null}
         </div>
     );
 }

@@ -109,6 +109,10 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
     );
     const [progressByChannel, setProgressByChannel] = useState<Record<ConsoleChannelId, ConsoleProgress | null>>({});
     const scrollRef = useRef<HTMLDivElement | null>(null);
+    // Whether the view follows new lines: true while the author is at the bottom, false once they
+    // scroll up to read something. Following unconditionally dragged them back down on every line
+    // a running game logged.
+    const followTailRef = useRef(true);
     const pageStripRef = useRef<HTMLDivElement | null>(null);
     const [pageStripOverflow, setPageStripOverflow] = useState<StripOverflow>({ left: false, right: false });
     const filterMenuRef = useRef<HTMLDivElement | null>(null);
@@ -222,9 +226,13 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
         [channelEntries, visibleLevelKey, visibleLevels],
     );
 
+    // A channel switch always lands at the newest line; new lines only while following.
+    useEffect(() => {
+        followTailRef.current = true;
+    }, [activeChannel]);
     useEffect(() => {
         const el = scrollRef.current;
-        if (el) {
+        if (el && followTailRef.current) {
             el.scrollTop = el.scrollHeight;
         }
     }, [activeChannel, visibleEntries]);
@@ -455,6 +463,10 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
 
             <div
                 ref={scrollRef}
+                onScroll={event => {
+                    const el = event.currentTarget;
+                    followTailRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+                }}
                 className={`${visibleEntries.length > 0 ? "nl-selectable-text cursor-text" : "cursor-default select-none"} min-h-0 flex-1 overflow-auto overscroll-contain py-1 font-mono text-2xs leading-relaxed`}
             >
                 {visibleEntries.length === 0 ? (

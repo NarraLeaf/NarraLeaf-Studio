@@ -272,7 +272,17 @@ export function SavesDebugPanel(props: SavesDebugPanelProps): ReactNode {
         }
     }, [decode, recordResult, saves, storyRuntime]);
 
+    // Deleting is asked twice, the way Settings asks before a sign-out: the first press arms the bin
+    // and says so, the second deletes. The bin sits beside Load and a save does not come back.
+    const [armedDeleteId, setArmedDeleteId] = useState<string | null>(null);
+    useEffect(() => {
+        if (armedDeleteId === null) return;
+        const timer = window.setTimeout(() => setArmedDeleteId(null), 3000);
+        return () => window.clearTimeout(timer);
+    }, [armedDeleteId]);
+
     const remove = useCallback(async (id: string) => {
+        setArmedDeleteId(null);
         setBusy(true);
         setListError(null);
         try {
@@ -380,12 +390,17 @@ export function SavesDebugPanel(props: SavesDebugPanelProps): ReactNode {
                                             </ToolbarButton>
                                             <ToolbarButton
                                                 size="xs"
-                                                aria-label={t("devMode.saves.delete")}
-                                                data-tip={t("devMode.saves.delete")}
+                                                aria-label={armedDeleteId === id ? t("devMode.saves.deleteArmed") : t("devMode.saves.delete")}
+                                                data-tip={armedDeleteId === id ? t("devMode.saves.deleteArmed") : t("devMode.saves.delete")}
+                                                className={armedDeleteId === id ? "text-danger" : undefined}
                                                 disabled={busy || readOnly}
                                                 onClick={event => {
                                                     event.stopPropagation();
-                                                    void remove(id);
+                                                    if (armedDeleteId === id) {
+                                                        void remove(id);
+                                                    } else {
+                                                        setArmedDeleteId(id);
+                                                    }
                                                 }}
                                             >
                                                 <Trash2 className="h-3 w-3" aria-hidden />

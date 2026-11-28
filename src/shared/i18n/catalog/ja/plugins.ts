@@ -21,6 +21,8 @@ export const plugins = {
     emptyFiltered: "「{query}」に一致するプラグインがない",
     authorize: "承認する",
     uninstall: "アンインストール",
+    uninstallConfirm: "プラグイン「{name}」をアンインストールするか",
+    uninstallDetail: "使うには再インストールが必要になる",
     builtIn: "組み込み",
     permissions: "権限",
     noPermissions: "特別な権限なし",

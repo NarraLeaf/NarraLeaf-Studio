@@ -47,6 +47,7 @@ export const actions = {
         resetDevModeConfirm: "開発モードのプレイヤーデータをリセットするか",
         resetPreviewConfirm: "プレビューのプレイヤーデータをリセットするか",
         resetDetail: "このプロジェクトのすべてのセーブと永続データが削除される",
+        flushFailed: "インターフェースの最新の変更を保存できなかった。開発モードは最後に保存した版で動いている",
         resetDone: "プレイヤーデータをリセットした",
         resetFailed: "プレイヤーデータをリセットできなかった",
     },

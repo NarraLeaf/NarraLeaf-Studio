@@ -773,6 +773,7 @@ export const assets = {
         cut: "Cut selected assets",
         paste: "Paste assets",
         delete: "Delete selected assets or groups",
+        deleteBackspace: "Delete selected assets or groups (Backspace)",
         rename: "Rename selected asset or group",
     },
     previewEditor: {
@@ -796,6 +797,7 @@ export const assets = {
     textEditor: {
         loadFailed: "Failed to read this file.",
         saveFailed: "Failed to save this file.",
+        unsavedHeld: "Your changes to \"{name}\" could not be saved. They are kept for now; open the file again to get them back.",
         caret: "Ln {line}, Col {column}",
         // Appended to the caret read-out while something is selected, VS Code's wording. The
         // multi-range form exists because a bare character count under three cursors is a number

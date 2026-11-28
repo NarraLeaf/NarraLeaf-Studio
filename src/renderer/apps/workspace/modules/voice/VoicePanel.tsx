@@ -336,9 +336,10 @@ export function VoicePanel({ panelId }: PanelComponentProps) {
         if (!voiceService || !uiService) {
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("workspace.voice.panel.removeConfirm", { name: displayName }),
             t("workspace.voice.panel.removeConfirmDetail"),
+            t("common.remove"),
         );
         if (!confirmed) {
             return;
