@@ -4334,7 +4334,10 @@ export function CharacterSelectTrigger(props: {
             beginEditing();
         };
         return (
-            <div ref={rootRef} className={["relative overflow-hidden", props.column ? "max-w-full" : "shrink-0"].join(" ")}>
+            // Never `overflow-hidden`: the chip reaches 4px out to the left (`-ml-1` below) and its
+            // focus ring is drawn outside its box, so a clipping wrapper sheared the chip's leading
+            // corners square and cut the ring. The chip truncates itself.
+            <div ref={rootRef} className={["relative min-w-0", props.column ? "max-w-full" : "shrink-0"].join(" ")}>
                 {/* A `<span role="button">` rather than a `<button>`, which is the same move
                     `lib/components/elements/InspectOnlyButton` makes and for the same reason: this one
                     control is two things at once, and `disabled` is all-or-nothing. The picker behind
@@ -4374,7 +4377,9 @@ export function CharacterSelectTrigger(props: {
                         // `width: fit-content` resolves to the GLYPHS' width and the chip's `px-1` then
                         // eats 8px out of it, so the name the column was measured from is the first one
                         // to truncate. Sizing the content box instead puts the padding outside it.
-                        props.column ? "box-content -ml-1 w-fit font-medium" : "h-full min-h-[28px] text-sm",
+                        // `max-w` takes the padding back off the column too, so content + padding is
+                        // never wider than the column and nothing has to clip the overflow.
+                        props.column ? "box-content -ml-1 w-fit max-w-[calc(100%-0.5rem)] font-medium" : "h-full min-h-[28px] text-sm",
                         // The speaker's own colour, through the one seam the gutter's marks use — so
                         // the name and the face beside it cannot disagree about whose line this is.
                         speakerPaint ? speakerPaint.className : "",

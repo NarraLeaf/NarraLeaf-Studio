@@ -3,7 +3,7 @@ import { Aperture, Blocks,
     AppWindow, Bookmark, Clock, CornerUpLeft, Eye, FileText, FlagTriangleRight, Gamepad2, GitBranch, Image, PictureInPicture2,
  Layers, LogOut, MessageSquare, Minus, Move, Music, Puzzle, Route, SeparatorHorizontal, Settings2, Sparkles, SquareFunction, StickyNote, TriangleAlert, Type, UserRound, Variable, Vibrate, Video, Wind } from "lucide-react";
 import { resolveBrandColorValue } from "@shared/brand/brandRegistry";
-import type { StoryBlock, StoryBlockId, StoryRichRun, StoryScene, StorySceneId, StoryTextSegment } from "@shared/types/story";
+import type { StoryBlock, StoryBlockId, StoryDialogueSpeaker, StoryRichRun, StoryScene, StorySceneId, StoryTextSegment } from "@shared/types/story";
 import { resolveStoryGroupRunMode, storyGroupKindOfMode, storyVariableRefKey } from "@shared/types/story";
 import type { VariableRegistryEntry } from "@shared/types/variables/registry";
 import { richIfMeaningful } from "./richText";
@@ -339,6 +339,28 @@ function mergeSegment(text: StoryTextSegment, value: string, rich: StoryRichRun[
         delete next.rich;
     }
     return next;
+}
+
+/**
+ * A narration row's payload as the same line spoken by `speaker`, or null for any other row.
+ *
+ * Narration and dialogue are one line with and without a speaker, so naming who says it keeps the
+ * text, its formatting, its translations and whether it sets off character behaviours. Written as a payload for the
+ * row's own block: the row keeps its id, and with it the comments and history that find it by id.
+ */
+export function narrationAsDialogue(block: StoryBlock, speaker: StoryDialogueSpeaker): StoryBlock["payload"] | null {
+    if (block.kind !== "nodeAction" || block.payload.action !== "narration") {
+        return null;
+    }
+    const { text, skipCharacterBehaviours } = block.payload;
+    return {
+        action: "dialogue",
+        ...("characterId" in speaker ? { characterId: speaker.characterId } : { speakerName: speaker.speakerName }),
+        // Same `textId`, so its translations follow the line; the role is what readers (voice
+        // scripts, translation units) go by to tell a spoken line from narration.
+        text: { ...structuredClone(text), role: "dialogue" },
+        ...(skipCharacterBehaviours ? { skipCharacterBehaviours } : {}),
+    };
 }
 
 export function updateTextPayload(block: StoryBlock, value: string, rich?: StoryRichRun[]): StoryBlock["payload"] | null {

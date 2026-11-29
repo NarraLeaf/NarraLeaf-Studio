@@ -92,6 +92,7 @@ import {
     isTextEditableBlock,
     selectRange,
     updateTextPayload,
+    narrationAsDialogue,
 } from "./storySceneBlockUtils";
 import { isInteractiveTarget, isTextInputActive } from "./storySceneDom";
 import { clickSelectsRow, isPlainRowPress, nextRowSelection, pressSelectsRow, rowDragEngaged } from "./storyRowSelectionGesture";
@@ -1752,6 +1753,37 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
      *
      * Returns whether it took the keystroke, so the row's ordinary text path runs when it did not.
      */
+    /**
+     * The `#` speaker picker standing in place of a line, holding the `#` the author just typed.
+     * Backing out (Escape, or Backspace over the `#`) gives the line back untouched.
+     */
+    const openSpeakerSwitchSlot = useCallback((block: StoryBlock) => {
+        if (!scene) {
+            return;
+        }
+        const siblings = block.parentId ? scene.blocks[block.parentId]?.childrenIds ?? [] : scene.rootBlockIds;
+        const index = siblings.indexOf(block.id);
+        slotDiscardedRef.current = false;
+        insertDraftRef.current = "#";
+        setEditorMode({
+            kind: "insert",
+            slot: {
+                afterBlockId: index > 0 ? siblings[index - 1] : null,
+                focusToken: Date.now(),
+                target: { parentId: block.parentId, beforeBlockId: block.id },
+                replaceBlockId: block.id,
+                speakerSwitch: true,
+            },
+            initialValue: "#",
+        });
+        setActiveBlockId(block.id);
+        window.requestAnimationFrame(() => {
+            const input = insertInputRef.current;
+            input?.focus();
+            input?.setSelectionRange(1, 1);
+        });
+    }, [scene]);
+
     const startCharacterActionSlot = useCallback((blockId: StoryBlockId, value: string): boolean => {
         // The row has to have been EMPTY: `@` is only a trigger where there is nothing else on the
         // line, so "@everyone, run!" stays the line of dialogue the author is typing.
@@ -1774,6 +1806,26 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
         const base = rowCompositionBaseRef.current?.blockId === blockId ? rowCompositionBaseRef.current.value : draft.value;
         rowCompositionBaseRef.current = null;
+        // `#` in front of a narration line, written or not yet, is the author giving that line a
+        // speaker: narration is dialogue nobody says, and deleting the row to retype it as dialogue
+        // was the only way there. The words so far land on the row first (without the `#`), so the
+        // picker stands in front of the finished line and backing out hands that line back.
+        if (value === `#${base}` || value === `＃${base}`) {
+            const block = scene.blocks[blockId];
+            if (block?.kind === "nodeAction" && block.payload.action === "narration") {
+                cancelTextSettle();
+                // Unchanged words are left alone: rebuilding them from a draft with no runs would
+                // drop the line's formatting on the way to giving it a speaker.
+                const unchanged = base === block.payload.text.value;
+                const payload = unchanged ? null : updateTextPayload(block, base, draft.value === base ? draft.rich : undefined);
+                if (payload && JSON.stringify(payload) !== JSON.stringify(block.payload) && storyService && storyId && sceneId) {
+                    recordTextEditHistoryOnce();
+                    storyService.updateBlock(storyId, sceneId, blockId, payload);
+                }
+                openSpeakerSwitchSlot(block);
+                return true;
+            }
+        }
         if (base !== "") {
             return false;
         }
@@ -1786,27 +1838,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             if (block?.kind !== "nodeAction" || block.payload.action !== "dialogue") {
                 return false;
             }
-            const siblings = block.parentId ? scene.blocks[block.parentId]?.childrenIds ?? [] : scene.rootBlockIds;
-            const index = siblings.indexOf(blockId);
-            slotDiscardedRef.current = false;
-            insertDraftRef.current = "#";
-            setEditorMode({
-                kind: "insert",
-                slot: {
-                    afterBlockId: index > 0 ? siblings[index - 1] : null,
-                    focusToken: Date.now(),
-                    target: { parentId: block.parentId, beforeBlockId: blockId },
-                    replaceBlockId: blockId,
-                    speakerSwitch: true,
-                },
-                initialValue: "#",
-            });
-            setActiveBlockId(blockId);
-            window.requestAnimationFrame(() => {
-                const input = insertInputRef.current;
-                input?.focus();
-                input?.setSelectionRange(1, 1);
-            });
+            openSpeakerSwitchSlot(block);
             return true;
         }
         // The trigger as the author typed it, or what an input method typed for it (`・`, or `・表示`
@@ -1868,7 +1900,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             input.setSelectionRange(line.length, line.length);
         });
         return true;
-    }, [characters, commandAbbreviations, editorMode, readTextDraft, scene, slashAtAlias]);
+    }, [cancelTextSettle, characters, commandAbbreviations, editorMode, openSpeakerSwitchSlot, readTextDraft, recordTextEditHistoryOnce, scene, sceneId, slashAtAlias, storyId, storyService]);
 
     /**
      * Give the line back to the dialogue row a character-scoped slot is standing in for.
@@ -2698,8 +2730,33 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
     }, []);
 
+    /**
+     * A speaker picked in front of a narration line (`#` typed at its start) is that line's speaker:
+     * the row becomes dialogue where it stands, keeping its words, and the caret goes back to where
+     * the `#` was typed. Returns false for every other slot, which builds a new row instead.
+     */
+    const giveNarrationASpeaker = useCallback((speaker: StoryDialogueSpeaker): boolean => {
+        if (editorMode.kind !== "insert" || !editorMode.slot.speakerSwitch || !storyService || !storyId || !sceneId) {
+            return false;
+        }
+        const blockId = editorMode.slot.replaceBlockId;
+        const block = blockId ? scene?.blocks[blockId] : null;
+        const payload = block ? narrationAsDialogue(block, speaker) : null;
+        if (!blockId || !payload) {
+            return false;
+        }
+        recordHistory();
+        storyService.updateBlock(storyId, sceneId, blockId, payload);
+        const text = getTextSegment({ ...block!, payload } as StoryBlock);
+        setActiveBlockId(blockId);
+        setSelectedBlockIds(new Set([blockId]));
+        selectionAnchorRef.current = blockId;
+        setEditorMode({ kind: "text", blockId, value: text?.value ?? "", rich: text?.rich, caret: "start" });
+        return true;
+    }, [editorMode, recordHistory, scene, sceneId, storyId, storyService]);
+
     const chooseCharacterForInsert = useCallback((characterId: string) => {
-        if (editorMode.kind !== "insert") {
+        if (editorMode.kind !== "insert" || giveNarrationASpeaker({ characterId })) {
             return;
         }
         const target = editorMode.slot.target;
@@ -2712,7 +2769,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             inheritOffer(replaceBlockId, block.id);
             setEditorMode({ kind: "text", blockId: block.id, value: getTextSegment(block)?.value ?? "" });
         }
-    }, [createBlock, editorMode, inheritOffer, insertBlock]);
+    }, [createBlock, editorMode, giveNarrationASpeaker, inheritOffer, insertBlock]);
 
     const commitCommandFromInsert = useCallback((value: string): boolean => {
         if (editorMode.kind !== "insert") {
@@ -2982,11 +3039,17 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
         if (value.startsWith("#")) {
             // A `#` line only becomes dialogue by picking a speaker; there is nothing else to resolve.
+            // In front of a narration line that means no speaker was picked, so the line goes back
+            // as it was rather than being replaced by the `#` the author typed.
+            const covered = editorMode.slot.speakerSwitch && editorMode.slot.replaceBlockId ? scene?.blocks[editorMode.slot.replaceBlockId] : null;
+            if (covered?.kind === "nodeAction" && covered.payload.action === "narration" && returnFromCharacterActionSlot()) {
+                return;
+            }
             commitInvalidFromInsert();
             return;
         }
         commitNarrationFromInsert(true);
-    }, [commitBlankRowFromInsert, commitCommandFromInsert, commitInvalidFromInsert, commitNarrationFromInsert, commitPluginActionFromInsert, editorMode, settleAbbreviation, slashAtAlias]);
+    }, [commitBlankRowFromInsert, commitCommandFromInsert, commitInvalidFromInsert, commitNarrationFromInsert, commitPluginActionFromInsert, editorMode, returnFromCharacterActionSlot, scene, settleAbbreviation, slashAtAlias]);
 
     /**
      * Pick a speaker that no Studio character backs. Valid, not a fallback: NLR's dialogue box only
@@ -2998,7 +3061,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             return;
         }
         const name = speakerName.trim();
-        if (!name) {
+        if (!name || giveNarrationASpeaker({ speakerName: name })) {
             return;
         }
         const target = editorMode.slot.target;
@@ -3011,7 +3074,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         insertBlock(block, editorMode.slot.afterBlockId, false, { target, replaceBlockId });
         inheritOffer(replaceBlockId, block.id);
         setEditorMode({ kind: "text", blockId: block.id, value: getTextSegment(block)?.value ?? "" });
-    }, [createBlock, editorMode, inheritOffer, insertBlock]);
+    }, [createBlock, editorMode, giveNarrationASpeaker, inheritOffer, insertBlock]);
 
     /**
      * A pick from the sidebar. The sidebar lists SPECS, so this is the same build the typed
@@ -3198,9 +3261,18 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         const edits = setSpeakerOnBlocks(document, blockIds, speaker)
             .filter(edit => edit.sceneId === sceneId)
             .map(edit => ({ blockId: edit.blockId, payload: edit.payload }));
+        // Narration in the selection is a line with no speaker yet, so it takes this one too and
+        // becomes dialogue - in the same revision, so one undo step brings every row back.
+        for (const blockId of blockIds) {
+            const block = scene?.blocks[blockId];
+            const payload = block ? narrationAsDialogue(block, speaker) : null;
+            if (payload) {
+                edits.push({ blockId, payload });
+            }
+        }
         updateBlockPayloads(edits);
         return edits.length;
-    }, [document, sceneId, updateBlockPayloads]);
+    }, [document, scene, sceneId, updateBlockPayloads]);
 
 
     /**

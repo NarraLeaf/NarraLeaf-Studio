@@ -2380,11 +2380,11 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
     // Who the selected lines could speak as: the cast, and the bare names already in this story.
     // A name that is not in the document yet is not offered here - inventing one is what the `#`
     // chooser on a single line is for, and a bulk change is not the place to name somebody new.
-    // Only lines that HAVE a speaker can change it: offered over a narration or an action row, the
-    // submenu used to open, take a pick and change nothing, which read as a broken menu.
+    // Only lines can take a speaker: dialogue changes who says it, and narration - a line nobody says
+    // yet - becomes dialogue spoken by the pick. Over action rows alone the menu is not offered.
     const menuHasDialogue = menuSelectionIds.some(id => {
         const block = scene.blocks[id];
-        return block?.kind === "nodeAction" && block.payload.action === "dialogue";
+        return block?.kind === "nodeAction" && (block.payload.action === "dialogue" || block.payload.action === "narration");
     });
     const menuSpeakerChoices = menuTarget && menuHasDialogue
         ? [

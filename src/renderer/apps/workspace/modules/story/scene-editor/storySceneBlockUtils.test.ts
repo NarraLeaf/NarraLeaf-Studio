@@ -3,7 +3,7 @@ import { setActiveBrandPalette } from "@shared/brand/brandRegistry";
 import { BUILTIN_BRAND_COLORS } from "@shared/types/brand";
 import type { StoryBlock, StoryScene } from "@shared/types/story";
 import { canPlaceBlockUnder, deleteBlockFromScene, insertBlockInScene, moveBlocksInScene } from "@/lib/workspace/services/story/storyModel";
-import { annotateDialogueGroups, annotateNestingBranches, buildDialogueAppearances, buildVisibleRows, getContainerHeaderInfo, isContainerBlock, isReadableAccentColor, nextSelectionAfterDelete, planBlockGroupMove, planRowBackspaceReplacement, planSelectionNudge, readableAccentColor, resolveInsertSlotPlacement, rewritesRowInPlace, storyRowActivation, storyRowLineEdit, characterRowAppearances, characterRowLook, getDefaultAppendTarget, containerExitedByEmptyLine, emptyLineEnterAction, fitTargetForRow, planBranchBelow, structuralBodyTarget } from "./storySceneBlockUtils";
+import { annotateDialogueGroups, annotateNestingBranches, buildDialogueAppearances, buildVisibleRows, getContainerHeaderInfo, isContainerBlock, isReadableAccentColor, nextSelectionAfterDelete, planBlockGroupMove, planRowBackspaceReplacement, planSelectionNudge, readableAccentColor, resolveInsertSlotPlacement, rewritesRowInPlace, storyRowActivation, storyRowLineEdit, characterRowAppearances, characterRowLook, narrationAsDialogue, getDefaultAppendTarget, containerExitedByEmptyLine, emptyLineEnterAction, fitTargetForRow, planBranchBelow, structuralBodyTarget } from "./storySceneBlockUtils";
 import { dialogueOnlyStoryRowFilter, storyRowPassesFilter } from "./storyRowFilter";
 import type { VisibleStoryRow } from "./storySceneEditorTypes";
 
@@ -909,5 +909,34 @@ describe("lines written around a menu's options and a condition's branches", () 
         expect(emptyLineEnterAction(nested, { parentId: "r", beforeBlockId: null })).toEqual({ kind: "exit", containerId: "r" });
         expect(emptyLineEnterAction(nested, { parentId: "a", beforeBlockId: "a1" })).toBeNull();
         expect(emptyLineEnterAction(nested, { parentId: null, beforeBlockId: null })).toBeNull();
+    });
+});
+
+describe("narrationAsDialogue", () => {
+    it("keeps the line, its formatting and its text id when narration takes a speaker", () => {
+        const block: StoryBlock = {
+            id: "n", kind: "nodeAction", parentId: null, childrenIds: [],
+            payload: {
+                action: "narration",
+                text: { textId: "n-t", role: "narration", value: "Hello", rich: [{ text: "Hello", marks: { bold: true } }] as never },
+                skipCharacterBehaviours: true,
+            },
+        };
+        expect(narrationAsDialogue(block, { characterId: "c1" })).toEqual({
+            action: "dialogue",
+            characterId: "c1",
+            text: { textId: "n-t", role: "dialogue", value: "Hello", rich: [{ text: "Hello", marks: { bold: true } }] },
+            skipCharacterBehaviours: true,
+        });
+        expect(narrationAsDialogue(narration("x"), { speakerName: "Guard" })).toEqual({
+            action: "dialogue",
+            speakerName: "Guard",
+            text: { textId: "x-t", role: "dialogue", value: "x" },
+        });
+    });
+
+    it("leaves every other row alone", () => {
+        expect(narrationAsDialogue(dialogue("d"), { characterId: "c1" })).toBeNull();
+        expect(narrationAsDialogue(control({ type: "label", name: "a" } as never), { characterId: "c1" })).toBeNull();
     });
 });

@@ -74,6 +74,18 @@ gives the line back rather than leaving a row nobody finished:
   after which a line of dialogue is never reached.
 - `#` (or `＃`) opens the speaker picker: the row becomes the picked speaker's, opening a new paragraph.
 
+**Narration takes a speaker where it stands.** Narration is dialogue nobody says, so it never has to
+be deleted and retyped to become dialogue:
+
+- `#` (or `＃`) typed at the very start of a narration row, written or empty, lands the words so far
+  (without the `#`) and opens the speaker picker in place of the row. A pick turns the row into that
+  speaker's line - same block id, text, formatting, translations (`textId`) and behaviour opt-out -
+  with the caret back where the `#` went. `Escape`, backspacing the `#` away, or `Enter` with no
+  speaker picked hands the narration back unchanged; it never becomes an invalid `#` row.
+- The row menu's speaker submenu is offered whenever the selection holds a line; narration rows in it
+  become dialogue spoken by the pick, dialogue rows change speaker, action rows are skipped. One undo
+  step brings every row back.
+
 **An offered row that is never used goes away.** The empty row Enter opens (and the one a scoped
 action hands the caret back to) is the editor's offer. Leaving it without a word - `Escape`, an
 arrow, a click elsewhere - removes it with no undo step of its own, so the scene does not collect
