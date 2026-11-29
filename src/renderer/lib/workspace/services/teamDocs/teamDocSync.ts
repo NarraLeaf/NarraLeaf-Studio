@@ -1141,7 +1141,7 @@ export class TeamDocSync {
 
     /* -------------------------------------------------------------- sending */
 
-    private readonly handler: TeamDocHandler = (document, op, derived) => {
+    private readonly handler: TeamDocHandler = (document, op, derived, sent) => {
         if (!this.online || !this.view.mayEdit) {
             return false;
         }
@@ -1161,6 +1161,7 @@ export class TeamDocSync {
         }
         const clientId = this.mintClientId();
         this.ports.undo?.intended(clientId, document);
+        sent?.(clientId);
         void this.send(document, op, derived, undefined, clientId).then(answer => {
             if (answer.kind === "refusal" && answer.reason === "unreachable") {
                 // Never reached the server (the connection went, or the new one has not agreed):
@@ -1170,14 +1171,23 @@ export class TeamDocSync {
                         this.applyOwn(clientId, document as LiveDocument, op, derived);
                     } catch (error) {
                         this.ports.undo?.abandoned(clientId);
-                        this.ports.notify({ kind: "refused", reason: "unreachable", detail: error instanceof Error ? error.message : String(error) });
+                        const withdrawn = this.ports.documents.abandoned?.(document as LiveDocument, clientId) ?? false;
+                        this.ports.notify({ kind: "refused", reason: "unreachable", detail: error instanceof Error ? error.message : String(error), withdrawn });
                     }
                 });
                 return;
             }
             if (answer.kind === "refusal") {
                 this.ports.undo?.abandoned(clientId);
-                this.ports.notify({ kind: "refused", reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) });
+                // Drawn before the answer came (a story row shows the moment Enter is pressed): it
+                // comes off the screen, and the author is told it did.
+                const withdrawn = this.ports.documents.abandoned?.(document as LiveDocument, clientId) ?? false;
+                this.ports.notify({
+                    kind: "refused",
+                    reason: answer.reason,
+                    ...(answer.detail === undefined ? {} : { detail: answer.detail }),
+                    ...(withdrawn ? { withdrawn } : {}),
+                });
             }
         });
         return true;
@@ -1207,11 +1217,11 @@ export class TeamDocSync {
     private applyOwn(clientId: string, document: LiveDocument, op: ProjectOp, derived?: LiveDerived): void {
         const undo = this.ports.undo;
         if (!undo?.tracks(clientId)) {
-            this.ports.documents.apply(document, op, derived);
+            this.ports.documents.apply(document, op, derived, clientId);
             return;
         }
         const before = undo.before(document, op);
-        this.ports.documents.apply(document, op, derived);
+        this.ports.documents.apply(document, op, derived, clientId);
         undo.landed(clientId, { document, op, ...(derived === undefined ? {} : { derived }) }, before);
     }
 
@@ -1468,7 +1478,8 @@ export type TeamDocOutcome<T> = { ok: true; value: T } | { ok: false; problem: {
 type TeamDocAnswer = { kind: "effect" } | { kind: "refusal"; reason: string; detail?: string };
 
 export type TeamDocNotice =
-    | { kind: "refused"; reason: string; detail?: string }
+    /** `withdrawn`: the edit was already on screen and has been taken back off it. */
+    | { kind: "refused"; reason: string; detail?: string; withdrawn?: boolean }
     | { kind: "version-saved"; revision: string; seq: number; label?: string }
     | { kind: "restored"; revision: string; by?: string }
     | { kind: "diverged"; detail: string }
@@ -1503,8 +1514,16 @@ export type TeamDocPorts = {
     documents: {
         /** Hand every document service's edits to `handler`, or (null) give them back. */
         install(handler: TeamDocHandler | null): void;
-        /** Apply one effect to the service that owns its document (not recorded in anybody's undo). */
-        apply(document: LiveDocument, op: ProjectOp, derived?: LiveDerived): void;
+        /**
+         * Apply one effect to the service that owns its document (not recorded in anybody's undo).
+         * `clientId` is the id it was sent under, when it is one of this window's own.
+         */
+        apply(document: LiveDocument, op: ProjectOp, derived?: LiveDerived, clientId?: string): void;
+        /**
+         * One of this window's own edits was refused: take it back if it was drawn before the answer
+         * came. True when something on screen was taken back.
+         */
+        abandoned?(document: LiveDocument, clientId: string): boolean;
     };
     story: {
         /** Copies of every story document, loaded. */

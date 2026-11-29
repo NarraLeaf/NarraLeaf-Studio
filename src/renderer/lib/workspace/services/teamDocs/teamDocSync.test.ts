@@ -59,6 +59,8 @@ class FakeServer {
     readonly agreed = new Set<string>();
     /** Every method asked, with the session it came in on. */
     readonly asked: Array<{ method: string; link: string | undefined }> = [];
+    /** Refuse the next story intent with this reason, once. */
+    refuseNext: string | null = null;
 
     /**
      * Answer one call. `link` is the connection it came in on; a test speaking as another author
@@ -107,6 +109,11 @@ class FakeServer {
             }
             case "doc.intent": {
                 if ((params.document as { doc: string }).doc === "file") return this.putFile(by, params);
+                if (this.refuseNext !== null) {
+                    const reason = this.refuseNext;
+                    this.refuseNext = null;
+                    return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason } };
+                }
                 const op = params.op as LiveStoryOp;
                 const keys = opClaimKeys(op);
                 const basedOn = params.basedOn as number | undefined;
@@ -176,6 +183,10 @@ class Window {
     failStateWhen: ((state: TeamDocState) => boolean) | null = null;
     beforeStateSave: ((state: TeamDocState) => Promise<void>) | null = null;
     readonly notices: TeamDocNotice[] = [];
+    /** The id each effect applied here was sent under, when it was one of this window's own. */
+    readonly appliedAs: Array<string | undefined> = [];
+    /** Each of this window's own edits the server refused, by the id it was sent under. */
+    readonly abandoned: string[] = [];
     /** The link session this window's calls go out on now; a new one on every reconnect. */
     link: string;
     private links = 0;
@@ -275,8 +286,13 @@ class Window {
                 install: handler => {
                     this.sink = handler;
                 },
-                apply: (_document, op) => {
+                apply: (_document, op, _derived, clientId) => {
+                    this.appliedAs.push(clientId);
                     applyStoryOpToDocument(this.document, structuredClone(op) as LiveStoryOp, { now: NOW });
+                },
+                abandoned: (_document, clientId) => {
+                    this.abandoned.push(clientId);
+                    return true;
                 },
             },
             story: {
@@ -483,6 +499,27 @@ describe("following a team project", () => {
         expect(bob.rows()).toEqual(["a", "b"]);
         expect(ada.sync.getView()).toMatchObject({ state: "online", seq: 2 });
         expect(ada.state?.seq).toBe(2);
+    });
+
+    it("tells the story service the id each edit went out under, and settles it by that id", async () => {
+        // What lets a story row show the moment Enter is pressed: the service draws it under this id,
+        // and the effect or refusal that answers the id settles it.
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+
+        const ids: string[] = [];
+        expect(ada.sink?.({ doc: "story", storyId: STORY }, insert("a"), undefined, id => ids.push(id))).toBe(true);
+        expect(ids).toHaveLength(1);
+        await settle();
+        expect(ada.appliedAs).toEqual([ids[0]]);
+
+        server.refuseNext = "not-allowed";
+        ada.sink?.({ doc: "story", storyId: STORY }, insert("b"), undefined, id => ids.push(id));
+        await settle();
+        expect(ada.abandoned).toEqual([ids[1]]);
+        expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", reason: "not-allowed", withdrawn: true });
+        expect(ada.rows()).toEqual(["a"]);
     });
 
     it("takes back this window's own edit through the server, and refuses once somebody else has changed it", async () => {

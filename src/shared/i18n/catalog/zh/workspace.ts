@@ -675,6 +675,7 @@ export const workspace = {
     team: {
         docs: {
             refused: "服务器未接受该修改",
+            refusedWithdrawn: "服务器未接受该修改，已从编辑器中撤回",
             areaRefused: "无权修改项目的该部分",
             areaRefusedDetail: "项目所有者允许修改的范围：{areas}",
             areaNames: {

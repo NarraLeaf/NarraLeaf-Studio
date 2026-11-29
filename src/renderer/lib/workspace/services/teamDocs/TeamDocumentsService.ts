@@ -484,7 +484,8 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
                     // The editors' own snapshots describe nothing while the server owns the documents.
                     undo.setActive(handler !== null);
                 },
-                apply: (document, op, derived) => wiring.apply(document, op, derived),
+                apply: (document, op, derived, clientId) => wiring.apply(document, op, derived, clientId),
+                abandoned: (document, clientId) => wiring.abandoned(document, clientId),
             },
             story: {
                 snapshot: () => story.snapshotLoadedDocuments(),
@@ -601,7 +602,10 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
                     );
                     return;
                 }
-                notifications.warning(translate("workspace.shell.team.docs.refused"), notice.detail ?? notice.reason);
+                notifications.warning(
+                    translate(notice.withdrawn ? "workspace.shell.team.docs.refusedWithdrawn" : "workspace.shell.team.docs.refused"),
+                    notice.detail ?? notice.reason,
+                );
                 return;
             case "restored":
                 notifications.info(translate("workspace.shell.team.docs.restored", { by: notice.by ?? "" }));

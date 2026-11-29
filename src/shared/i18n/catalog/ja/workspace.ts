@@ -684,6 +684,7 @@ export const workspace = {
     team: {
         docs: {
             refused: "サーバーがこの編集を受け付けませんでした",
+            refusedWithdrawn: "サーバーがこの編集を受け付けなかったため、エディターから取り消しました",
             areaRefused: "プロジェクトのこの部分は変更できません",
             areaRefusedDetail: "プロジェクトのオーナーが編集を許可している範囲：{areas}",
             areaNames: {

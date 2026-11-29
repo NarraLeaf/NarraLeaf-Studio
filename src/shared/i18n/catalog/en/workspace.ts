@@ -726,6 +726,7 @@ export const workspace = {
     team: {
         docs: {
             refused: "The server did not take that edit",
+            refusedWithdrawn: "The server did not take that edit, so it has been taken back out of the editor",
             areaRefused: "You may not change this part of the project",
             areaRefusedDetail: "The project's owners let you edit: {areas}",
             areaNames: {
