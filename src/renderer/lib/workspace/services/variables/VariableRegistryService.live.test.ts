@@ -98,11 +98,13 @@ describe("the variable registry inside a live session", () => {
         service.setEntryDescription(entry.id, "spending money");
 
         expect(handled.map(op => op.op)).toEqual(Array(4).fill("update-variable"));
+        // Each states the whole entry with every edit before it, which have not come back yet: built
+        // from the registry's copy alone, the server would keep only the last field.
         expect(handled.map(op => (op.op === "update-variable" ? op.entry : null))).toEqual([
             { ...entry, name: "Coins" },
-            { ...entry, valueType: "string" },
-            { ...entry, defaultValue: "none" },
-            { ...entry, description: "spending money" },
+            { ...entry, name: "Coins", valueType: "string" },
+            { ...entry, name: "Coins", valueType: "string", defaultValue: "none" },
+            { ...entry, name: "Coins", valueType: "string", defaultValue: "none", description: "spending money" },
         ]);
         // Nothing moved locally. The row moves when the effect comes back.
         expect(service.getEntry(entry.id)).toEqual(entry);
@@ -251,5 +253,35 @@ describe("retyping a variable, which is one gesture", () => {
             variableId: entry.id,
             entry: { ...entry, valueType: "number" },
         }]);
+    });
+});
+
+describe("registry edits a team server has not confirmed yet", () => {
+    it("states each edit on top of the last one still on its way, so one call keeps every field", async () => {
+        const { service, handled } = await createHarness();
+        service.setOperationSink(null);
+        const entry = service.createEntry("saved", { name: "Gold", valueType: "number" });
+        service.setOperationSink({ handle: op => (handled.push(op), true), canDelete: () => true });
+
+        service.renameEntry(entry.id, "Coins");
+        service.setEntryDescription(entry.id, "Money in the purse");
+
+        expect(handled.map(op => op.op)).toEqual(["update-variable", "update-variable"]);
+        expect(handled[1]).toMatchObject({ entry: { name: "Coins", description: "Money in the purse" } });
+        expect(service.isEntryInFlight(entry.id)).toBe(true);
+        for (const op of handled) {
+            service.applyLiveOp(op);
+        }
+        expect(service.getEntry(entry.id)).toMatchObject({ name: "Coins", description: "Money in the purse" });
+        expect(service.isEntryInFlight(entry.id)).toBe(false);
+    });
+
+    it("lets an entry be edited before its creation comes back", async () => {
+        const { service, handled } = await createHarness();
+        const entry = service.createEntry("saved", { name: "Gold", valueType: "number" });
+        service.setEntryDescription(entry.id, "Money");
+
+        expect(handled.map(op => op.op)).toEqual(["create-variable", "update-variable"]);
+        expect(handled[1]).toMatchObject({ entry: { id: entry.id, name: "Gold", description: "Money" } });
     });
 });

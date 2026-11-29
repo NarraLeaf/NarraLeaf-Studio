@@ -45,6 +45,7 @@ import {
 } from "../agentCall";
 import { assetsService, resolveAsset } from "../agentLookups";
 import { assertAgentMayStillWrite } from "../agentCommitGate";
+import { awaitLanded } from "../awaitLanded";
 import { blueprintReferencesTo, formatReferrers, storyReferencesTo, storyUsesNotFitting, uiReferencesTo } from "../agentReferences";
 import { opaqueImageWarning } from "../imageAlpha";
 import { drawnBoxAtCenter, framedEntrance, standingEntrance, type EntranceMatch, type PixelSize, type SpriteMeasure } from "../spriteStage";
@@ -648,6 +649,14 @@ function findVariable(registry: VariableRegistryService, ref: string): VariableR
 }
 
 /**
+ * In a team project, wait until the server's effect of this call's edit to `id` has come back, so the
+ * entry the answer describes is the one now in the registry. At once everywhere else.
+ */
+function variableLanded(registry: VariableRegistryService, id: string): Promise<boolean> {
+    return awaitLanded(() => !registry.isEntryInFlight(id), listener => registry.onRegistryChanged(listener));
+}
+
+/**
  * Registry edits ride the blueprint history channel, under the same scope the Variables panel uses,
  * so one call is one step of undo there - a rename, a retype and a description together included.
  */
@@ -705,6 +714,7 @@ export const variableUpsert: AgentToolHandler = async (args, { ctx, request, fol
         const scope = scopeArg ?? "saved";
         const defaultValue = checkDefault(valueType, args.defaultValue);
         const made = inVariableHistory(ctx, () => registry.createEntry(scope, { name: name!, valueType, defaultValue, description }));
+        await variableLanded(registry, made.id);
         const stored = registry.getEntry(made.id) ?? made;
         return answerJson({ created: true, variable: describeVariable(stored) }, `Created ${scope} variable "${stored.name}". One step of undo in Studio.`);
     }
@@ -738,6 +748,7 @@ export const variableUpsert: AgentToolHandler = async (args, { ctx, request, fol
             registry.setEntryDescription(target.id, description || undefined);
         }
     });
+    await variableLanded(registry, target.id);
     const updated = registry.getEntry(target.id) ?? target;
     // A retype rewrites the variable and nothing that uses it: a `/set` still writing the old type,
     // or a branch still testing it as one, is left as it was and goes wrong at play time. Said here,

@@ -38,6 +38,7 @@ import {
 } from "../agentCall";
 import { AGENT_HISTORY_LABEL, assetsService, listAssets, resolveAsset, resolveComponent, resolveSurface, resolveSurfaceOrComponent } from "../agentLookups";
 import { applyUiPatch, readUiPatchOps, type UIPatchTarget } from "../uiPatch";
+import { awaitLanded } from "../awaitLanded";
 import { countNodes } from "@/lib/blueprint-cli/core";
 import { listUiSubtree, resolveUiElementRef, uiElementPath, type UIElementPool } from "../uiElementRefs";
 import { designRectFromClientRects, drawnBounds, planScreenshot, type ClientBox, type DrawnBox, type ScreenshotRect } from "../screenshotGeometry";
@@ -100,9 +101,6 @@ export function uiContentRevision(ctx: WorkspaceContext, target: UIPatchTarget):
     return target.kind === "surface" ? uidoc.getSurfaceContentRevision(target.surfaceId) : uidoc.getComponentContentRevision(target.componentId);
 }
 
-/** How long a team project's interface write may take to come back from the server before the agent is told. */
-const SINK_WRITE_WAIT_MS = 10_000;
-
 /** Said to the agent when a team project's write has not come back within the wait. */
 export const UI_WRITE_NOT_LANDED =
     "Sent to the team server, but the page did not read as written within 10 seconds: the server may be slow, or it refused the edit (Studio shows the author why). Call ui_show to see what landed before writing again.";
@@ -115,22 +113,9 @@ export const UI_WRITE_NOT_LANDED =
  */
 export function awaitUiWritesLanded(ctx: WorkspaceContext, sent: readonly LiveUIParts[]): Promise<boolean> {
     const uidoc = uiDocumentService(ctx);
-    if (sent.length === 0 || uidoc.sinkWritesLanded(sent)) {
-        return Promise.resolve(true);
-    }
-    return new Promise(resolve => {
-        const finish = (landed: boolean) => {
-            clearTimeout(timer);
-            unsubscribe();
-            resolve(landed);
-        };
-        const timer = setTimeout(() => finish(false), SINK_WRITE_WAIT_MS);
-        const unsubscribe = uidoc.onDocumentChanged(() => {
-            if (uidoc.sinkWritesLanded(sent)) {
-                finish(true);
-            }
-        });
-    });
+    return sent.length === 0
+        ? Promise.resolve(true)
+        : awaitLanded(() => uidoc.sinkWritesLanded(sent), listener => uidoc.onDocumentChanged(listener));
 }
 
 /** Refuse a write against a page or component that changed since the agent read it. */

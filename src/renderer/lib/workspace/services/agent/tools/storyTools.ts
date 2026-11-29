@@ -19,6 +19,7 @@ import { Services } from "../../services";
 import type { HistoryService } from "../../history/HistoryService";
 import { projectHistoryScope } from "../../history/historyScopes";
 import { liveBlueprintDocument, loadAllStories, uiDocumentService } from "./textFormat";
+import { awaitLanded } from "../awaitLanded";
 
 function rowCount(scene: StoryScene): number {
     return Object.keys(scene.blocks ?? {}).length;
@@ -341,32 +342,13 @@ export function writeSceneForAgent(
     return sent ? null : story.getSceneContentRevision(input.storyId, input.sceneId);
 }
 
-/** How long a team project's write may take to come back from the server before the agent is told. */
-const SESSION_WRITE_WAIT_MS = 10_000;
-
 /**
  * Wait until the server's effects of {@link writeSceneForAgent}'s operations have landed - the scene
- * reads as `scene` - and answer whether they did within the wait. A refused operation never lands,
- * so a false answer is either a slow server or a refusal (Studio shows the author which).
+ * reads as `scene` - answering whether they did within the wait.
  */
 export function waitForSceneToLand(ctx: AgentToolContext["ctx"], storyId: string, sceneId: string, scene: StoryScene): Promise<boolean> {
     const story = storyService(ctx);
-    if (story.sceneMatches(storyId, sceneId, scene)) {
-        return Promise.resolve(true);
-    }
-    return new Promise(resolve => {
-        const finish = (landed: boolean) => {
-            clearTimeout(timer);
-            unsubscribe();
-            resolve(landed);
-        };
-        const timer = setTimeout(() => finish(false), SESSION_WRITE_WAIT_MS);
-        const unsubscribe = story.onDocumentChanged(event => {
-            if (event.storyId === storyId && story.sceneMatches(storyId, sceneId, scene)) {
-                finish(true);
-            }
-        });
-    });
+    return awaitLanded(() => story.sceneMatches(storyId, sceneId, scene), listener => story.onDocumentChanged(listener));
 }
 
 /** A chapter of `document` by name or id, or a refusal listing the chapters there are. */
