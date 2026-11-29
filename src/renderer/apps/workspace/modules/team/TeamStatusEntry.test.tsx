@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VcsServerSession } from "@shared/types/vcs";
 import { TeamStatusEntry } from "./TeamStatusEntry";
+import { StatusBarAgentContext } from "../status-bar/StatusEntry";
 import { isTeamPresenceReachable, openTeamPresence } from "./teamPresenceController";
 import type { VersionSurface } from "../../hooks/useVersionSurface";
 
@@ -67,7 +68,7 @@ afterEach(() => {
 
 const ONE = "lore://one.example.lan:41337";
 
-function cell(overrides: Partial<VersionSurface> = {}) {
+function cell(overrides: Partial<VersionSurface> = {}, { agent = false }: { agent?: boolean } = {}) {
     surface.current = {
         state: { kind: "current", head: "abc1234", number: 3 },
         authorName: "Ada Blackwood",
@@ -85,7 +86,11 @@ function cell(overrides: Partial<VersionSurface> = {}) {
         signOutOfServer: vi.fn(() => Promise.resolve()),
         ...overrides,
     } as unknown as VersionSurface;
-    render(<TeamStatusEntry />);
+    render(
+        <StatusBarAgentContext.Provider value={agent}>
+            <TeamStatusEntry />
+        </StatusBarAgentContext.Provider>,
+    );
 }
 
 function signedIn(): VcsServerSession {
@@ -182,6 +187,21 @@ describe("the round trip", () => {
         const figure = document.querySelector("[data-team-latency]");
         expect(figure?.getAttribute("data-team-latency")).toBe("bad");
         expect(figure?.className).toContain("text-danger");
+    });
+
+    it("takes the cell's ink over an agent wash, where its colours cannot be read", () => {
+        latency.current = { median: 120, last: 110 };
+        cell({ serverSession: signedIn() }, { agent: true });
+        expect(document.querySelector("[data-team-latency]")?.className)
+            .not.toMatch(/text-(fg-subtle|warning|danger)/);
+        cleanup();
+
+        latency.current = { median: 420, last: 380 };
+        cell({ serverSession: signedIn() }, { agent: true });
+        const bad = document.querySelector("[data-team-latency]");
+        expect(bad?.getAttribute("data-team-latency")).toBe("bad");
+        expect(bad?.className).not.toContain("text-danger");
+        expect(bad?.className).toContain("font-semibold");
     });
 
     it("is not drawn while there is no figure", () => {

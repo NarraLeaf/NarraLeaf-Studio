@@ -6,7 +6,7 @@ import { resolveOnByDefault, TEAM_LATENCY_VISIBLE_KEY } from "@/lib/settings/tea
 import { teamLatencyTone, useTeamLatency } from "@/lib/team/useTeamLatency";
 import { cn } from "@/lib/utils/cn";
 import { serverDisplayName, serverHost } from "@/lib/vcs/servers";
-import { StatusEntry } from "../status-bar/StatusEntry";
+import { StatusEntry, useStatusBarWashed } from "../status-bar/StatusEntry";
 import { useVersionSurface } from "../../hooks/useVersionSurface";
 import { isVersionSurfaceVisible } from "../../components/layout/versionRailModel";
 import { teamServerFace } from "./teamFace";
@@ -64,6 +64,10 @@ export function TeamStatusEntry() {
      */
     const latencyShown = useGlobalSetting(TEAM_LATENCY_VISIBLE_KEY, resolveOnByDefault);
     const latency = useTeamLatency(drawn ? team.remoteOrigin : null, latencyShown);
+    // Over a wash (an agent at work, a run, experimental mode) the figure takes the cell's ink:
+    // grey, amber and red all fall to about 2:1 on the agent green. A slow or bad figure keeps its
+    // weight so it still stands apart from the name.
+    const washed = useStatusBarWashed();
     useEffect(() => {
         if (!drawn) {
             return;
@@ -124,9 +128,13 @@ export function TeamStatusEntry() {
                         data-team-latency={latencyTone ?? undefined}
                         className={cn(
                             "tabular-nums",
-                            latencyTone === "ok" && "text-fg-subtle",
-                            latencyTone === "slow" && "text-warning",
-                            latencyTone === "bad" && "text-danger",
+                            washed
+                                ? latencyTone !== "ok" && "font-semibold"
+                                : cn(
+                                    latencyTone === "ok" && "text-fg-subtle",
+                                    latencyTone === "slow" && "text-warning",
+                                    latencyTone === "bad" && "text-danger",
+                                ),
                         )}
                     >
                         {t("workspace.shell.team.latency.value", { ms: String(latency.median) })}
