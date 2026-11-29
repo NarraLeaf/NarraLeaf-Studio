@@ -1655,7 +1655,7 @@ export const story = {
             done: {
                 other: "{count} 行を {scene} へ移動した",
             },
-            refused: "ライブセッション中は利用できない",
+            refused: "完了できない：対象のシーンまたは行が変更されている",
         },
         splitScene: {
             title: "シーンの分割",

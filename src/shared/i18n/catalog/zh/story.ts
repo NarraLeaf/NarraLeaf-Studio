@@ -1608,7 +1608,7 @@ export const story = {
             done: {
                 other: "已将 {count} 行移动到 {scene}",
             },
-            refused: "实时会话期间不可用",
+            refused: "未完成：相关场景或行已发生变化",
         },
         splitScene: {
             title: "拆分场景",

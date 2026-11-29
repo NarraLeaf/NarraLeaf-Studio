@@ -134,6 +134,12 @@ type BlockTarget = {
  * spell one of them. `false` is the ordinary answer for a story the sink does not speak for, and the
  * service then does precisely what it does with no sink at all.
  */
+/**
+ * How long a whole-scene send stands as the base of the next send to the same scene while its effects
+ * have not come back. A refused operation never lands, so this is what stops it being the base forever.
+ */
+const SCENE_IN_FLIGHT_MS = 10_000;
+
 export type StoryOpSink = {
     /**
      * Take one operation, or decline it.
@@ -186,6 +192,8 @@ export class StoryService extends Service<StoryService> implements IStoryService
     private readonly events = new EventEmitter<StoryServiceEvents>();
     /** Where edits go instead of into the document, when something else owns them. See {@link StoryOpSink}. */
     private opSink: StoryOpSink | null = null;
+    /** What a whole-scene send left each scene as, until its effects land. See {@link sendSceneThroughSession}. */
+    private readonly scenesInFlight = new Map<string, { scene: StoryScene; at: number }>();
     /**
      * While a step recorded offline is worked out for the server (see {@link sendStepThroughSink}):
      * the copy of one story its writes land on, and the operations they made, in order.
@@ -2196,18 +2204,13 @@ export class StoryService extends Service<StoryService> implements IStoryService
     /**
      * Put a whole scene in the document, rows and all.
      *
-     * ⚠ **Refused while a session owns the story, and that is a ruling rather than a gap.** This is
-     * the one write here that states a scene without stating what changed in it: a script import and
-     * a NarraLang commit both print a document, parse it back and hand over the result, so the rows
-     * that "changed" are every row - including the ones somebody else has been writing while the
-     * buffer sat open. A verb for it would be whole-document last-writer-wins over the largest unit
-     * in the project, which is the one shape the vocabulary refuses; and the losing author would lose
-     * a scene rather than a word.
-     *
-     * The two surfaces that reach it say so on screen before the write - the script editor is
-     * read-only with the reason on it, and the import dialog names the session - so this is the
-     * second enforcement point rather than the only one: both of them commit from timers and blur
-     * handlers that can be in flight when a session opens. False means nothing was written.
+     * ⚠ **Refused while a session owns the story.** A whole scene written over the server's copy is
+     * whole-scene last-writer-wins: every row somebody else changed while the buffer sat open would be
+     * put back. The surfaces that commit a whole scene (a script import, a NarraLang commit, a history
+     * restore, an agent's write) go through {@link commitSceneReplacement} instead, which in a session
+     * sends only what changed from the scene the edit was made from. This refusal is what is left for
+     * a caller that states a scene with no base - the scene editor's own snapshot undo, which a team
+     * project does not record. False means nothing was written.
      */
     public replaceScene(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene): boolean {
         if (this.opSink !== null) {
@@ -2256,11 +2259,27 @@ export class StoryService extends Service<StoryService> implements IStoryService
         }
     }
 
-    /** Commit a whole-scene edit with the scene's own undo scope, including when its editor is closed. */
-    public commitSceneReplacement(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene, historyEntry: HistoryPushRequest): boolean {
+    /**
+     * Commit a whole-scene edit with the scene's own undo scope, including when its editor is closed.
+     *
+     * While a team project's server (or a live session) owns the story, the edit goes out instead as
+     * the operations that turn `base` - the scene the edit was made from - into `scene`
+     * ({@link sendSceneThroughSession}), and the team's own undo records it. Without `base` the scene
+     * as it stands is the base.
+     */
+    public commitSceneReplacement(
+        storyId: StoryId,
+        sceneId: StorySceneId,
+        scene: StoryScene,
+        historyEntry: HistoryPushRequest,
+        base?: StoryScene,
+    ): boolean {
         const current = this.getStoryDocument(storyId).scenes[sceneId];
-        if (!current || this.opSink !== null) {
+        if (!current) {
             return false;
+        }
+        if (this.opSink !== null) {
+            return this.sendSceneThroughSession(storyId, sceneId, scene, base);
         }
         const history = this.getHistoryService();
         const scope = storySceneHistoryScope(storyId, sceneId);
@@ -2299,29 +2318,61 @@ export class StoryService extends Service<StoryService> implements IStoryService
 
     /**
      * Send a whole-scene edit to whoever owns the story's edits, as the row and field operations that
-     * turn the scene as it stands into `scene` - the agent's write in a team project.
+     * turn `base` into `scene` - an agent's write, a script import, a NarraLang commit or a history
+     * restore in a team project.
      *
-     * {@link replaceScene} refuses here because its callers (a script import, a NarraLang commit)
-     * print and re-parse a scene, so every row would read as changed. An agent's write is checked
-     * against the revision it read first, so the scene it replaces is the scene on screen and the
-     * diff holds only what the agent changed: rows nobody touched send nothing. The team's undo
-     * makes one step of what one call sends (`teamUndo.ts`).
+     * {@link replaceScene} refuses here: a whole scene written over the server's copy would put back
+     * every row somebody else changed meanwhile. The diff is taken from the scene the edit was made
+     * from rather than from the document now, so a row the edit did not touch sends nothing even
+     * when another author has changed it since - their change stands. Omitted, the scene as it
+     * stands is the base.
      *
-     * Nothing lands here until the server's effects come back; {@link sceneMatches} tells when. An
-     * operation the sink declines (the connection just went) is applied to this copy instead, as any
-     * edit is. False when there is no such scene or nobody owns the edits.
+     * Nothing lands here until the server's effects come back; {@link sceneMatches} tells when.
+     * Until then the scene this send leaves is the base of the next one for the same scene, so a
+     * second edit made from the not-yet-updated document (the script view commits on every pause)
+     * does not send the first one again. An operation the sink declines (the connection just went)
+     * is applied to this copy instead, as any edit is. False when there is no such scene or nobody
+     * owns the edits.
      */
-    public sendSceneThroughSession(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene): boolean {
+    public sendSceneThroughSession(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene, base?: StoryScene): boolean {
         const current = this.getStoryDocument(storyId);
         if (this.opSink === null || !current.scenes[sceneId]) {
             return false;
         }
-        for (const op of storyDiffToOps(current, this.withScene(current, sceneId, scene))) {
+        const key = `${storyId}\u0000${sceneId}`;
+        const inFlight = this.scenesInFlight.get(key);
+        const from = inFlight && Date.now() - inFlight.at < SCENE_IN_FLIGHT_MS && !this.sceneMatches(storyId, sceneId, inFlight.scene)
+            ? inFlight.scene
+            : base ?? current.scenes[sceneId];
+        const ops = storyDiffToOps(this.withScene(current, sceneId, from), this.withScene(current, sceneId, scene));
+        this.sendThroughSink(storyId, ops);
+        if (ops.length > 0) {
+            this.scenesInFlight.set(key, { scene: this.cloneScene({ ...scene, id: sceneId }), at: Date.now() });
+        }
+        return true;
+    }
+
+    /**
+     * Run a structural edit against a copy of the story and send what it changed, as operations -
+     * how moving rows to another scene, splitting and merging reach a team project's server, whose
+     * vocabulary has no verb for any of them. A row that changes scenes is an insert into one and a
+     * delete from the other; ids are unique per scene, so the two cannot collide. The team's undo
+     * makes one step of what one call sends. Answers what `edit` answered.
+     */
+    private sendDocumentEditThroughSink<T>(storyId: StoryId, edit: (draft: StoryDocument) => T): T {
+        const current = this.getStoryDocument(storyId);
+        const draft = JSON.parse(JSON.stringify(current)) as StoryDocument;
+        const result = edit(draft);
+        this.sendThroughSink(storyId, storyDiffToOps(current, draft));
+        return result;
+    }
+
+    private sendThroughSink(storyId: StoryId, ops: readonly LiveStoryOp[]): void {
+        for (const op of ops) {
             if (!this.handedToSink(storyId, op)) {
                 this.applyOp(storyId, op);
             }
         }
-        return true;
     }
 
     /** Whether the scene in the document already reads as `scene` (no operation would change it). */
@@ -2370,10 +2421,10 @@ export class StoryService extends Service<StoryService> implements IStoryService
      * The three operations that reshape a story rather than a row - moving rows to another scene,
      * splitting a scene, merging two - each as one document revision and one undo step.
      *
-     * None of them is in the live-session vocabulary, so each refuses while a session holds the
-     * story, exactly as {@link replaceScene} does and for the same reason: the effect the other
-     * machines would receive does not exist, so the write can only be a local divergence. A refusal
-     * is returned rather than thrown; the caller says so on screen.
+     * None of them is in the live-session vocabulary, so while a session (a team project's server)
+     * holds the story each runs against a copy and sends the row and scene operations it amounts to
+     * ({@link sendDocumentEditThroughSink}); the document changes when their effects come back, and
+     * the team's undo takes the whole operation back as one step.
      *
      * `scopeId` names the stack the step lands on. The scene editor passes its own scene's scope so
      * Ctrl+Z there takes the operation back; callers with no editor in front of them leave it out
@@ -2388,7 +2439,8 @@ export class StoryService extends Service<StoryService> implements IStoryService
         options?: { scopeId?: HistoryScopeId },
     ): number {
         if (this.opSink !== null) {
-            return 0;
+            return this.sendDocumentEditThroughSink(storyId, draft =>
+                moveBlocksToScene(draft, sourceSceneId, targetSceneId, blockIds, placement));
         }
         const before = this.captureStoryStructure(storyId);
         let moved = 0;
@@ -2426,9 +2478,6 @@ export class StoryService extends Service<StoryService> implements IStoryService
         name: string,
         options?: { scopeId?: HistoryScopeId },
     ): { sceneId: StorySceneId; movedRowCount: number; jumpAdded: boolean } | null {
-        if (this.opSink !== null) {
-            return null;
-        }
         const document = this.getStoryDocument(storyId);
         const source = document.scenes[sceneId];
         if (!source) {
@@ -2458,9 +2507,8 @@ export class StoryService extends Service<StoryService> implements IStoryService
             }
             : null;
         const chapterId = chapterOfScene(document, sceneId);
-        const before = this.captureStoryStructure(storyId);
         let movedRowCount = 0;
-        this.mutateDocument(storyId, target => {
+        const split = (target: StoryDocument) => {
             const scene = this.getSceneOrThrow(target, sceneId);
             const scenes = target.scenes as Record<StorySceneId, StoryScene>;
             scenes[created.id] = {
@@ -2484,7 +2532,13 @@ export class StoryService extends Service<StoryService> implements IStoryService
             if (jumpBlock) {
                 insertBlockInScene(scene, jumpBlock, { parentId: null, beforeBlockId: null });
             }
-        });
+        };
+        if (this.opSink !== null) {
+            this.sendDocumentEditThroughSink(storyId, split);
+            return { sceneId: created.id, movedRowCount, jumpAdded: Boolean(jumpBlock) };
+        }
+        const before = this.captureStoryStructure(storyId);
+        this.mutateDocument(storyId, split);
         this.recordStructuralChange(
             storyId,
             { key: "workspace.history.entry.storySplitScene" },
@@ -2509,11 +2563,12 @@ export class StoryService extends Service<StoryService> implements IStoryService
         externalReferrers: readonly StorySceneReferrer[] = [],
         options?: { scopeId?: HistoryScopeId },
     ): StorySceneMergePlan | null {
-        if (this.opSink !== null) {
-            return null;
-        }
         const plan = planSceneMerge(this.getStoryDocument(storyId), survivingSceneId, mergedSceneId, externalReferrers);
         if (!plan || plan.blockers.length > 0) {
+            return plan;
+        }
+        if (this.opSink !== null) {
+            this.sendDocumentEditThroughSink(storyId, draft => applySceneMerge(draft, plan));
             return plan;
         }
         const before = this.captureStoryStructure(storyId);

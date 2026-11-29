@@ -435,9 +435,9 @@ describe("a story service whose sink takes a structural gesture", () => {
     });
 
     it("writes nothing when a whole scene is replaced, and says so", async () => {
-        // The one story gesture with no verb. A script import and a NarraLang commit both end here,
-        // and what they state - "here is the scene now" - is the whole-document last-writer-wins the
-        // vocabulary refuses. False is the answer, and the document is untouched.
+        // A whole scene with no base to diff from - "here is the scene now" - is the whole-scene
+        // last-writer-wins the vocabulary refuses. The surfaces that do have a base go through
+        // `commitSceneReplacement` (below). False is the answer, and the document is untouched.
         const { service } = harness;
         const ids = await seed(service);
         const sink = takingSink();
@@ -450,6 +450,115 @@ describe("a story service whose sink takes a structural gesture", () => {
         expect(wrote).toBe(false);
         expect(sink.ops).toEqual([]);
         expect(JSON.stringify(service.getStoryDocument(ids.storyId))).toBe(before);
+    });
+});
+
+/** The shape of a story without its timestamps: chapters, and each scene's rows in order. */
+function outline(document: StoryDocument) {
+    return {
+        chapters: document.chapters.map(chapter => ({ name: chapter.name, sceneIds: chapter.sceneIds })),
+        scenes: Object.fromEntries(Object.values(document.scenes).map(scene => [scene.id, {
+            name: scene.name,
+            rootBlockIds: scene.rootBlockIds,
+            blocks: Object.fromEntries(Object.values(scene.blocks).map(block => [block.id, { kind: block.kind, payload: block.payload }])),
+        }])),
+    };
+}
+
+/** Put every operation a sink took into the document, as the server's effects would. */
+function land(service: StoryService, sink: ReturnType<typeof takingSink>): void {
+    for (const { storyId, op } of sink.ops.splice(0)) {
+        service.applyLiveOp(storyId, op);
+    }
+}
+
+/**
+ * The whole-scene and structural edits that have no verb of their own - a script import, a NarraLang
+ * commit, an agent's write, a history restore; moving rows, splitting, merging - reaching a sink as
+ * the row and scene operations they amount to, and landing as the same story they make offline.
+ */
+describe("a story service whose sink takes a whole-scene or structural edit", () => {
+    let harness: ReturnType<typeof createHarness>;
+
+    beforeEach(() => {
+        harness = createHarness();
+    });
+
+    it("sends only what changed from the scene the edit was made from, keeping another author's row", async () => {
+        const { service } = harness;
+        const ids = await seed(service);
+        const base = structuredClone(service.getStoryDocument(ids.storyId).scenes[ids.sceneId]);
+        // Somebody else edits row b while the import dialog is open.
+        service.updateBlock(ids.storyId, ids.sceneId, "b", note("b", "theirs").payload);
+        const sink = takingSink();
+        service.setOperationSink(sink);
+
+        const edited = structuredClone(base);
+        edited.blocks.a = note("a", "mine");
+        expect(service.commitSceneReplacement(ids.storyId, ids.sceneId, edited, { label: { key: "x" as never } }, base)).toBe(true);
+
+        expect(sink.ops.map(entry => entry.op)).toEqual([
+            { op: "update-block", sceneId: ids.sceneId, blockId: "a", payload: note("a", "mine").payload },
+        ]);
+        land(service, sink);
+        const blocks = service.getStoryDocument(ids.storyId).scenes[ids.sceneId].blocks;
+        expect(blocks.a.payload).toEqual(note("a", "mine").payload);
+        expect(blocks.b.payload).toEqual(note("b", "theirs").payload);
+    });
+
+    it("does not send an edit again when the next one is made before its effects come back", async () => {
+        const { service } = harness;
+        const ids = await seed(service);
+        const sink = takingSink();
+        service.setOperationSink(sink);
+        const stale = structuredClone(service.getStoryDocument(ids.storyId).scenes[ids.sceneId]);
+
+        const first = structuredClone(stale);
+        first.blocks.a = note("a", "one");
+        service.commitSceneReplacement(ids.storyId, ids.sceneId, first, { label: { key: "x" as never } }, stale);
+        // The script view commits again from the document it still shows, which has not changed yet.
+        const second = structuredClone(first);
+        second.rootBlockIds = [...second.rootBlockIds, "d"];
+        second.blocks.d = note("d");
+        service.commitSceneReplacement(ids.storyId, ids.sceneId, second, { label: { key: "x" as never } }, stale);
+
+        expect(sink.ops.map(entry => entry.op.op)).toEqual(["update-block", "insert-block"]);
+        land(service, sink);
+        expect(outline(service.getStoryDocument(ids.storyId)).scenes[ids.sceneId].rootBlockIds).toEqual(["a", "b", "c", "d"]);
+    });
+
+    it("moves rows, splits and merges as operations that land as the story the same gesture makes offline", async () => {
+        const online = harness;
+        const offline = createHarness();
+        const ids = await seed(online.service);
+        await seed(offline.service);
+        const sink = takingSink();
+        online.service.setOperationSink(sink);
+        const untouched = JSON.stringify(online.service.getStoryDocument(ids.storyId));
+
+        // Move one row to the other scene.
+        expect(online.service.moveBlocksToScene(ids.storyId, ids.sceneId, ids.otherSceneId, ["c"], { parentId: null, beforeBlockId: null })).toBe(1);
+        expect(JSON.stringify(online.service.getStoryDocument(ids.storyId))).toBe(untouched);
+        land(online.service, sink);
+        offline.service.moveBlocksToScene(ids.storyId, ids.sceneId, ids.otherSceneId, ["c"], { parentId: null, beforeBlockId: null });
+        expect(outline(online.service.getStoryDocument(ids.storyId))).toEqual(outline(offline.service.getStoryDocument(ids.storyId)));
+
+        // Split the first scene at row b.
+        const split = online.service.splitScene(ids.storyId, ids.sceneId, "b", "Second half");
+        expect(split).not.toBeNull();
+        expect(sink.ops.map(entry => entry.op.op)).toContain("create-scene");
+        land(online.service, sink);
+        const splitOffline = offline.service.splitScene(ids.storyId, ids.sceneId, "b", "Second half");
+        expect(splitOffline?.sceneId).toBe(split?.sceneId);
+        expect(outline(online.service.getStoryDocument(ids.storyId))).toEqual(outline(offline.service.getStoryDocument(ids.storyId)));
+
+        // And merge the halves back.
+        const merged = online.service.mergeScenes(ids.storyId, ids.sceneId, split!.sceneId);
+        expect(merged?.blockers).toEqual([]);
+        expect(sink.ops.map(entry => entry.op.op)).toContain("delete-scene");
+        land(online.service, sink);
+        offline.service.mergeScenes(ids.storyId, ids.sceneId, split!.sceneId);
+        expect(outline(online.service.getStoryDocument(ids.storyId))).toEqual(outline(offline.service.getStoryDocument(ids.storyId)));
     });
 });
 

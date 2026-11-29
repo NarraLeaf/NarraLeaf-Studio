@@ -326,9 +326,7 @@ export function writeSceneForAgent(
     // In a team project the server owns the story: the write goes out as the operations it amounts
     // to and lands when their effects come back, so there is no revision to answer yet.
     const sent = story.hasOperationSink();
-    const written = sent
-        ? story.sendSceneThroughSession(input.storyId, input.sceneId, input.scene)
-        : story.commitSceneReplacement(input.storyId, input.sceneId, input.scene, { label: AGENT_HISTORY_LABEL });
+    const written = story.commitSceneReplacement(input.storyId, input.sceneId, input.scene, { label: AGENT_HISTORY_LABEL });
     if (!written) {
         throw refuse("unavailable", `The scene could not be written: it is no longer in the story.`, "Call story_list, then story_show the scene again.");
     }

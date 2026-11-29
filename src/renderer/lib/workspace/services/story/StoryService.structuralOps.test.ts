@@ -220,7 +220,7 @@ describe("StoryService structural operations", () => {
         expect(snapshot(service, story.id)).toBe(before);
     });
 
-    it("refuses every structural operation while a live session owns the story", async () => {
+    it("sends every structural operation to a session that owns the story, writing nothing here and recording no step", async () => {
         const { service, history } = harness;
         const story = await seedStory(service, history);
         const chapter = service.createChapter(story.id, "One");
@@ -228,12 +228,19 @@ describe("StoryService structural operations", () => {
         const b = service.createScene(story.id, { chapterId: chapter.id, name: "B" });
         addRows(service, story.id, a.id, ["r1", "r2"]);
         const before = snapshot(service, story.id);
-        service.setOperationSink({ handle: () => true });
+        const undoBefore = history.canUndo(projectHistoryScope());
+        const sent: string[] = [];
+        service.setOperationSink({ handle: (_storyId, op) => (sent.push(op.op), true) });
 
-        expect(service.moveBlocksToScene(story.id, a.id, b.id, ["r2"], { parentId: null, beforeBlockId: null })).toBe(0);
-        expect(service.splitScene(story.id, a.id, "r2", "A 2")).toBeNull();
-        expect(service.mergeScenes(story.id, a.id, b.id)).toBeNull();
+        expect(service.moveBlocksToScene(story.id, a.id, b.id, ["r2"], { parentId: null, beforeBlockId: null })).toBe(1);
+        expect([...sent].sort()).toEqual(["delete-block", "insert-block"]);
+        expect(service.splitScene(story.id, a.id, "r2", "A 2")).not.toBeNull();
+        expect(sent).toContain("create-scene");
+        expect(service.mergeScenes(story.id, a.id, b.id)?.blockers).toEqual([]);
+        expect(sent).toContain("delete-scene");
+        // Nothing lands until the server's effects come back, and the team's undo records the step.
         expect(snapshot(service, story.id)).toBe(before);
+        expect(history.canUndo(projectHistoryScope())).toBe(undoBefore);
     });
 });
 

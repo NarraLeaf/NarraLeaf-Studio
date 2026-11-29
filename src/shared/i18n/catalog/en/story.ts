@@ -1797,7 +1797,7 @@ export const story = {
                 one: "{count} row moved to {scene}",
                 other: "{count} rows moved to {scene}",
             },
-            refused: "Not available during a live session",
+            refused: "Not done: the scene or rows have changed",
         },
         splitScene: {
             title: "Split Scene",

@@ -27,8 +27,9 @@ export type NarralangCommitKind =
     /** The text does not read as a script. The document is untouched. */
     | "refused"
     /**
-     * No scene, no document, the view is closed, the scene is one the script cannot write, or a
-     * live session owns the story - a whole-scene rewrite is not something a session can carry.
+     * No scene, no document, the view is closed, or the scene is one the script cannot write. In a
+     * team project the edit is sent as what changed and is "committed" here; it lands when the
+     * server's effects come back.
      */
     | "unavailable";
 
@@ -153,7 +154,9 @@ export function useNarralangCommit(
         const sceneId = state.scene.id;
         // Spread rather than rebuilt: the service stores what it is handed, so anything left out
         // here - `runtimeName`, `bgm`, the scene's snapshots - would be dropped. The block tree is
-        // all a script edit may change, and the name is deliberately not part of it.
+        // all a script edit may change, and the name is deliberately not part of it. The last argument
+        // is the scene this buffer was printed from: in a team project only what the buffer changed
+        // from it is sent, so a row another author edited meanwhile keeps their edit.
         const committed = storyService.commitSceneReplacement(storyId, sceneId, {
             ...state.scene,
             rootBlockIds: result.rootBlockIds,
@@ -162,7 +165,7 @@ export function useNarralangCommit(
             label: { key: "workspace.history.entry.storyEdit" as TranslationKey },
             mergeKey: narralangHistoryMergeKey(sceneId),
             mergeWindowMs: NARRALANG_HISTORY_MERGE_WINDOW_MS,
-        });
+        }, state.scene);
         return { kind: committed ? "committed" : "unavailable", diagnostics: [], renameIgnored };
     }, []);
 

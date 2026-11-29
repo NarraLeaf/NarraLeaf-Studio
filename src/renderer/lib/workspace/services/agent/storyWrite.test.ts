@@ -151,13 +151,15 @@ describe("whole-scene edit commits", () => {
         expect(service.getStoryDocument(storyId).scenes[sceneId].rootBlockIds).toEqual(["a"]);
     });
 
-    it("leaves both document and undo unchanged while a session owns edits", () => {
+    it("sends the edit to a session that owns edits, leaving document and undo for its effects", () => {
         const { service, history, storyId, sceneId } = createHarness();
         const scope = storySceneHistoryScope(storyId, sceneId);
         history.clearScope(scope);
         const before = structuredClone(service.getStoryDocument(storyId).scenes[sceneId]);
-        service.setOperationSink({ handle: () => true });
-        expect(service.commitSceneReplacement(storyId, sceneId, withRows(before, [note("new")]), { label: LABEL })).toBe(false);
+        const sent: string[] = [];
+        service.setOperationSink({ handle: (_storyId, op) => (sent.push(op.op), true) });
+        expect(service.commitSceneReplacement(storyId, sceneId, withRows(before, [note("a", "first"), note("new")]), { label: LABEL })).toBe(true);
+        expect(sent).toEqual(["insert-block"]);
         expect(service.getStoryDocument(storyId).scenes[sceneId]).toEqual(before);
         expect(history.canUndo(scope)).toBe(false);
     });
