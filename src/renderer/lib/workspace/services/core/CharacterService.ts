@@ -33,6 +33,7 @@ import { ServiceAssetsService } from "./ServiceAssetsService";
 import { UIService } from "./UIService";
 import { reportWorkspaceAnomaly } from "@/lib/workspace/recovery/anomalyLog";
 import { sameRecord } from "@/lib/live/recordRestore";
+import { InFlightRecords, rebaseRecord } from "@/lib/live/inFlightRecords";
 import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
 
 /**
@@ -165,6 +166,12 @@ export class CharacterService extends Service<CharacterService> implements IChar
      */
     private readonly lastKnown = new Map<string, StoredCharacter>();
     /**
+     * Records stated to a team server whose effects have not come back, by id. An edit made before
+     * then is carried onto the record still on its way rather than stated from the server's copy,
+     * which would put back what the earlier edit changed. See `@/lib/live/inFlightRecords`.
+     */
+    private readonly inFlight = new InFlightRecords<StoredCharacter>();
+    /**
      * True while an arriving operation is being applied.
      *
      * The applier writes through the same setters an author does, so without this every effect would
@@ -226,6 +233,7 @@ export class CharacterService extends Service<CharacterService> implements IChar
         // {@link applyLiveOp} - and callers that need it immediately are the reason this still hands
         // back an object rather than nothing.
         if (this.handedToSink({ op: "create-character", character: record })) {
+            this.inFlight.note(id, record, { created: true });
             return Character.fromJSON(record);
         }
         const character = Character.fromJSON(record);
@@ -271,8 +279,22 @@ export class CharacterService extends Service<CharacterService> implements IChar
         // Normalised through the model's own clone, so the comparison below and the record put in
         // place are the shape `toJSON` would produce - not whatever the caller happened to build.
         const after = Character.fromJSON(structuredClone(record) as StoredCharacter).toJSON() as StoredCharacter;
+        if (!existing && this.opSink) {
+            // A character created a moment ago and not back yet: this record replaces that one.
+            const created = this.inFlight.base(id, undefined);
+            if (created) {
+                if (sameRecord(created, after)) {
+                    return false;
+                }
+                if (this.handedToSink({ op: "update-character", characterId: id, character: after })) {
+                    this.inFlight.note(id, after, { created: true });
+                    return true;
+                }
+            }
+        }
         if (!existing) {
             if (this.handedToSink({ op: "create-character", character: after })) {
+                this.inFlight.note(id, after, { created: true });
                 return true;
             }
             const index = this.characterOrder.length;
@@ -306,11 +328,21 @@ export class CharacterService extends Service<CharacterService> implements IChar
             return true;
         }
         const before = existing.toJSON() as StoredCharacter;
+        if (this.opSink) {
+            // Built on the record still on its way, when there is one: `after` was shaped on the
+            // server's copy, which does not have the earlier edit yet.
+            const base = this.inFlight.base(id, before) ?? before;
+            const stated = base === before ? after : rebaseRecord(base, before, after);
+            if (sameRecord(base, stated)) {
+                return false;
+            }
+            if (this.handedToSink({ op: "update-character", characterId: id, character: stated })) {
+                this.inFlight.note(id, stated);
+                return true;
+            }
+        }
         if (JSON.stringify(before) === JSON.stringify(after)) {
             return false;
-        }
-        if (this.handedToSink({ op: "update-character", characterId: id, character: after })) {
-            return true;
         }
         // The caller shaped `after` on a copy of the live record, so its stamps are the live ones but
         // where it dropped one on purpose - an override replaces its differential's entry, bake and
@@ -357,7 +389,11 @@ export class CharacterService extends Service<CharacterService> implements IChar
         }
         if (this.opSink) {
             for (const change of changes) {
-                this.handedToSink({ op: "update-character", characterId: change.id, character: change.after });
+                const base = this.inFlight.base(change.id, change.before) ?? change.before;
+                const stated = base === change.before ? change.after : rebaseRecord(base, change.before, change.after);
+                if (this.handedToSink({ op: "update-character", characterId: change.id, character: stated })) {
+                    this.inFlight.note(change.id, stated);
+                }
             }
             return changes.length;
         }
@@ -1058,6 +1094,7 @@ export class CharacterService extends Service<CharacterService> implements IChar
     public setOperationSink(sink: CharacterOpSink | null): void {
         this.opSink = sink;
         this.lastKnown.clear();
+        this.inFlight.clear();
         if (!sink) {
             return;
         }
@@ -1219,20 +1256,30 @@ export class CharacterService extends Service<CharacterService> implements IChar
      * Returns true when the change has been handed over and must not be saved.
      */
     private interceptChange(id: string, character: Character): boolean {
-        const next = character.toJSON();
+        const previous = this.lastKnown.get(id);
+        // The setter ran on the server's copy; a record still on its way gets this edit laid over it.
+        const edited = character.toJSON() as StoredCharacter;
+        const base = previous ? this.inFlight.base(id, previous) : undefined;
+        const next = base && previous && base !== previous ? rebaseRecord(base, previous, edited) : edited;
         if (!this.handedToSink({ op: "update-character", characterId: id, character: next })) {
             if (this.opSink) {
                 // Declined - not this sink's document - so the edit stands and becomes the baseline
                 // the next interception measures against.
-                this.lastKnown.set(id, next);
+                this.lastKnown.set(id, edited);
             }
             return false;
         }
-        const previous = this.lastKnown.get(id);
+        this.inFlight.note(id, next);
         if (previous) {
             character.adopt(previous);
         }
         return true;
+    }
+
+    /** Whether an edit this window stated for `id` has not come back from the server yet. */
+    public isCharacterInFlight(id: string): boolean {
+        const current = this.characters[id];
+        return this.inFlight.isInFlight(id, current ? current.toJSON() as StoredCharacter : undefined);
     }
 
     /** Re-read every record, after an operation that could have touched more than one of them. */

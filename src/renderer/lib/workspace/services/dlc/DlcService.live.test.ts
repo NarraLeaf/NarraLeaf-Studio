@@ -92,6 +92,19 @@ describe("DlcService inside a live session", () => {
         expect(files.get(DOCUMENT)).toBeUndefined();
     });
 
+    it("builds a second edit on the record still on its way, so the server keeps both", async () => {
+        const { service } = await createHarness();
+        const created = service.create({ name: "Side Story" });
+        const taken = sink();
+        service.setOperationSink(taken);
+
+        service.rename(created.id, "Side Chapter");
+        service.setAttachTo(created.id, "demo");
+
+        const second = taken.ops[1];
+        expect(second.op === "update-dlc" && second.dlc).toMatchObject({ name: "Side Chapter", attachTo: "demo" });
+    });
+
     it("states a change of id as one operation, because changing the filename is one gesture", async () => {
         // ⚠ Addressed by the id the row has now and carrying the id it will have. Splitting it into
         // a delete and a create would be two operations, two undo steps, and - between them - a

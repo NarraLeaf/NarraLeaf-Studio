@@ -470,6 +470,18 @@ describe("the live-session seam", () => {
         expect(service.getTrack(AUDIO_TRACK_ID_BGM)!.name).not.toBe("Score");
     });
 
+    it("builds a second field edit on the record still on its way, so the server keeps both", async () => {
+        const { service } = await createHarness();
+        const stated: LiveAudioTrackOp[] = [];
+        service.setOperationSink({ handle: op => (stated.push(op), true) });
+
+        service.renameTrack(AUDIO_TRACK_ID_BGM, "Score");
+        service.updateTrack(AUDIO_TRACK_ID_BGM, { volume: 0.5 });
+
+        const second = stated[1];
+        expect(second.op === "update-audio-track" && second.track).toMatchObject({ name: "Score", volume: 0.5 });
+    });
+
     it("moves the mixer when the effect comes back, and leaves the project stack alone", async () => {
         // ⚠ No undo step: inside a session undo sends the inverse of this window's own operation,
         // and an entry on the project stack would be a whole-document snapshot taken before anybody

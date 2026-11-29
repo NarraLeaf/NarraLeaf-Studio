@@ -32,6 +32,7 @@ import { projectHistoryScope } from "../history/historyScopes";
 import { EventEmitter } from "../ui/EventEmitter";
 import { planRecordRestore } from "@/lib/live/recordRestore";
 import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
+import { InFlightRecords } from "@/lib/live/inFlightRecords";
 
 type DlcServiceEvents = {
     dlcChanged: ProjectDlc[];
@@ -103,6 +104,8 @@ export class DlcService extends Service<DlcService> implements IDlcService {
     private revision = 0;
     /** Where DLC edits go instead of into the document, when something else owns them. */
     private opSink: DlcOpSink | null = null;
+    /** Records stated to a team server and not back yet; see {@link editable}. */
+    private readonly inFlight = new InFlightRecords<ProjectDlc>();
     private readonly autoSaver = new DebouncedSaver({
         delayMs: DEFAULT_AUTOSAVE_DELAY_MS,
         maxWaitMs: DEFAULT_AUTOSAVE_MAX_WAIT_MS,
@@ -237,6 +240,7 @@ export class DlcService extends Service<DlcService> implements IDlcService {
             attachTo: input?.attachTo?.trim() || APP_TAG_ID_RELEASE,
         };
         if (this.offer({ op: "create-dlc", dlc })) {
+            this.inFlight.note(dlc.id, dlc, { created: true });
             // ⚠ Inside a session the record handed back is NOT in the list yet - it is what this
             // window has asked for, and it lands when the effect comes back. Callers that only read
             // its id (the panel opens the row it just asked for) are unaffected; a caller that went
@@ -256,15 +260,16 @@ export class DlcService extends Service<DlcService> implements IDlcService {
      */
     public rename(id: string, name: string): boolean {
         const next = name.trim();
-        if (!next || !this.resolve(id)) {
+        if (!next || !this.editable(id)) {
             return false;
         }
         const unique = uniqueDlcName(
             this.list().filter(entry => entry.id !== id).map(entry => entry.name),
             next,
         );
-        const updated: ProjectDlc = { ...this.resolve(id)!, name: unique };
+        const updated: ProjectDlc = { ...this.editable(id)!, name: unique };
         if (this.offer({ op: "update-dlc", dlcId: id, dlc: updated })) {
+            this.inFlight.note(id, updated);
             return true;
         }
         this.applyMutation(
@@ -285,7 +290,7 @@ export class DlcService extends Service<DlcService> implements IDlcService {
      * current one when nothing usable was typed.
      */
     public changeId(id: string, nextId: string): string {
-        const current = this.resolve(id);
+        const current = this.editable(id);
         if (!current) {
             return id;
         }
@@ -295,6 +300,9 @@ export class DlcService extends Service<DlcService> implements IDlcService {
         }
         const unique = uniqueDlcId(this.list().filter(entry => entry.id !== id).map(entry => entry.id), folded);
         if (this.offer({ op: "update-dlc", dlcId: id, dlc: { ...current, id: unique } })) {
+            // Held under the id it will have, so an edit made under that id before the effect comes
+            // back starts from it rather than finding nothing.
+            this.inFlight.note(unique, { ...current, id: unique }, { created: true });
             // The id in force, exactly as outside a session: the field puts back what it is told, and
             // what it is told is what this window asked for. The operation may still be refused, and
             // the field is corrected when the effect that answers it does or does not arrive.
@@ -310,11 +318,12 @@ export class DlcService extends Service<DlcService> implements IDlcService {
     /** Which variant's builds this DLC loads into. An unknown id is refused, not stored. */
     public setAttachTo(id: string, appTagId: string): boolean {
         const next = appTagId.trim();
-        const current = this.resolve(id);
+        const current = this.editable(id);
         if (!next || !current) {
             return false;
         }
         if (this.offer({ op: "update-dlc", dlcId: id, dlc: { ...current, attachTo: next } })) {
+            this.inFlight.note(id, { ...current, attachTo: next });
             return true;
         }
         this.applyMutation(
@@ -341,6 +350,17 @@ export class DlcService extends Service<DlcService> implements IDlcService {
     /** Send DLC edits somewhere else, or take them back. Null restores the ordinary behaviour exactly. */
     public setOperationSink(sink: DlcOpSink | null): void {
         this.opSink = sink;
+        this.inFlight.clear();
+    }
+
+    /**
+     * The record an edit to `id` starts from: while a team server owns the list, the one this window
+     * last stated until its effect comes back - every update states the whole record, and one built
+     * from the server's copy alone would put back an earlier edit still on its way.
+     */
+    private editable(id: string): ProjectDlc | null {
+        const current = this.resolve(id);
+        return this.opSink ? this.inFlight.base(id, current ?? undefined) ?? null : current;
     }
 
     /**

@@ -188,6 +188,14 @@ export async function coldSwitchCheck(
     return [summary];
 }
 
+/**
+ * In a team project, wait until the server's effect of this call's edit to character `id` has come
+ * back, so what the answer describes is the character now in the cast. At once everywhere else.
+ */
+export function characterLanded(cast: CharacterService, id: string): Promise<boolean> {
+    return awaitLanded(() => !cast.isCharacterInFlight(id), listener => cast.subscribe(listener));
+}
+
 /** Land a shaped record as one step of undo, labelled for what it did. False when nothing changed. */
 export function commitRecord(cast: CharacterService, record: StoredCharacter, created: boolean): boolean {
     return cast.commitCharacterRecord(record, characterStepLabel(created, record.profile.name));
@@ -540,6 +548,7 @@ export const characterUpsert: AgentToolHandler = async (args, { ctx, request, fo
         groupNote = ` Created the character group "${groupTarget.name}" (undo leaves the group, empty).`;
     }
     const changed = commitRecord(cast, draft.toJSON() as StoredCharacter, created);
+    await characterLanded(cast, profile.getId());
     const current = cast.getCharacter(profile.getId()) ?? draft;
     return answerJson(
         {

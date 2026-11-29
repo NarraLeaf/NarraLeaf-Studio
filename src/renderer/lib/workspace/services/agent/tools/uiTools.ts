@@ -660,9 +660,19 @@ export const brandSet: AgentToolHandler = async (args, { ctx, request, follow })
         }
     }
     if (fonts) {
-        const document = brand.getDocument();
-        brand.replaceDocument({ ...document, fonts: normalizeProjectFontStack(fontIds.map(assetId => ({ assetId }))) });
+        // Not `replaceDocument`: that writes this window's copy alone, behind a team server's back.
+        brand.setFontStack(normalizeProjectFontStack(fontIds.map(assetId => ({ assetId }))));
     }
+    // In a team project the palette moves when the server's effects come back.
+    const written = [...added, ...updated];
+    await awaitLanded(() => !brand.hasEditsInFlight(written, Boolean(fonts)), listener => {
+        const offColors = brand.onColorsChanged(listener);
+        const offFonts = brand.onFontsChanged(listener);
+        return () => {
+            offColors();
+            offFonts();
+        };
+    });
     return answerJson(
         { added, updated, ...describeBrand(brand, ctx) },
         `Palette: ${added.length} added, ${updated.length} changed${fonts ? `; font stack set to ${fontIds.length} font(s)` : ""}.`,
