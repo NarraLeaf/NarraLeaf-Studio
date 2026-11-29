@@ -313,7 +313,7 @@ export const sceneDelete: AgentToolHandler = async (args, { ctx, request, follow
 export function writeSceneForAgent(
     tool: Pick<AgentToolContext, "ctx" | "follow">,
     input: { storyId: string; sceneId: string; scene: StoryScene; baseRevision?: number; changedBlockIds?: readonly string[] },
-): number {
+): number | null {
     const story = storyService(tool.ctx);
     const current = story.getSceneContentRevision(input.storyId, input.sceneId);
     if (input.baseRevision !== undefined && input.baseRevision !== current) {
@@ -323,8 +323,14 @@ export function writeSceneForAgent(
             "Call story_show again, redo the edit on what it prints, and pass the new revision.",
         );
     }
-    if (!story.commitSceneReplacement(input.storyId, input.sceneId, input.scene, { label: AGENT_HISTORY_LABEL })) {
-        throw refuse("unavailable", "The scene could not be written (a live session may own the story).");
+    // In a team project the server owns the story: the write goes out as the operations it amounts
+    // to and lands when their effects come back, so there is no revision to answer yet.
+    const sent = story.hasOperationSink();
+    const written = sent
+        ? story.sendSceneThroughSession(input.storyId, input.sceneId, input.scene)
+        : story.commitSceneReplacement(input.storyId, input.sceneId, input.scene, { label: AGENT_HISTORY_LABEL });
+    if (!written) {
+        throw refuse("unavailable", `The scene could not be written: it is no longer in the story.`, "Call story_list, then story_show the scene again.");
     }
     const document = story.getStoryDocument(input.storyId);
     tool.follow.noteWrite({
@@ -334,7 +340,35 @@ export function writeSceneForAgent(
         name: document.scenes[input.sceneId]?.name ?? input.scene.name,
         blockIds: input.changedBlockIds,
     });
-    return story.getSceneContentRevision(input.storyId, input.sceneId);
+    return sent ? null : story.getSceneContentRevision(input.storyId, input.sceneId);
+}
+
+/** How long a team project's write may take to come back from the server before the agent is told. */
+const SESSION_WRITE_WAIT_MS = 10_000;
+
+/**
+ * Wait until the server's effects of {@link writeSceneForAgent}'s operations have landed - the scene
+ * reads as `scene` - and answer whether they did within the wait. A refused operation never lands,
+ * so a false answer is either a slow server or a refusal (Studio shows the author which).
+ */
+export function waitForSceneToLand(ctx: AgentToolContext["ctx"], storyId: string, sceneId: string, scene: StoryScene): Promise<boolean> {
+    const story = storyService(ctx);
+    if (story.sceneMatches(storyId, sceneId, scene)) {
+        return Promise.resolve(true);
+    }
+    return new Promise(resolve => {
+        const finish = (landed: boolean) => {
+            clearTimeout(timer);
+            unsubscribe();
+            resolve(landed);
+        };
+        const timer = setTimeout(() => finish(false), SESSION_WRITE_WAIT_MS);
+        const unsubscribe = story.onDocumentChanged(event => {
+            if (event.storyId === storyId && story.sceneMatches(storyId, sceneId, scene)) {
+                finish(true);
+            }
+        });
+    });
 }
 
 /** A chapter of `document` by name or id, or a refusal listing the chapters there are. */
