@@ -1321,6 +1321,9 @@ interface IStoryService extends IService {
     deleteBlock(storyId: StoryId, sceneId: StorySceneId, blockId: StoryBlockId): void;
     replaceScene(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene): boolean;
     commitSceneReplacement(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene, historyEntry: import("./history/HistoryService").HistoryPushRequest): boolean;
+    hasOperationSink(): boolean;
+    sendSceneThroughSession(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene): boolean;
+    sceneMatches(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene): boolean;
     moveBlock(
         storyId: StoryId,
         sceneId: StorySceneId,

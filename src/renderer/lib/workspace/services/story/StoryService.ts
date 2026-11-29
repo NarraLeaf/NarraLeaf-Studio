@@ -2292,6 +2292,49 @@ export class StoryService extends Service<StoryService> implements IStoryService
         return true;
     }
 
+    /** True while a team project's server (or a live session) owns this window's story edits. */
+    public hasOperationSink(): boolean {
+        return this.opSink !== null;
+    }
+
+    /**
+     * Send a whole-scene edit to whoever owns the story's edits, as the row and field operations that
+     * turn the scene as it stands into `scene` - the agent's write in a team project.
+     *
+     * {@link replaceScene} refuses here because its callers (a script import, a NarraLang commit)
+     * print and re-parse a scene, so every row would read as changed. An agent's write is checked
+     * against the revision it read first, so the scene it replaces is the scene on screen and the
+     * diff holds only what the agent changed: rows nobody touched send nothing. The team's undo
+     * makes one step of what one call sends (`teamUndo.ts`).
+     *
+     * Nothing lands here until the server's effects come back; {@link sceneMatches} tells when. An
+     * operation the sink declines (the connection just went) is applied to this copy instead, as any
+     * edit is. False when there is no such scene or nobody owns the edits.
+     */
+    public sendSceneThroughSession(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene): boolean {
+        const current = this.getStoryDocument(storyId);
+        if (this.opSink === null || !current.scenes[sceneId]) {
+            return false;
+        }
+        for (const op of storyDiffToOps(current, this.withScene(current, sceneId, scene))) {
+            if (!this.handedToSink(storyId, op)) {
+                this.applyOp(storyId, op);
+            }
+        }
+        return true;
+    }
+
+    /** Whether the scene in the document already reads as `scene` (no operation would change it). */
+    public sceneMatches(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene): boolean {
+        const current = this.getStoryDocument(storyId);
+        return current.scenes[sceneId] !== undefined
+            && storyDiffToOps(current, this.withScene(current, sceneId, scene)).length === 0;
+    }
+
+    private withScene(document: StoryDocument, sceneId: StorySceneId, scene: StoryScene): StoryDocument {
+        return { ...document, scenes: { ...document.scenes, [sceneId]: this.cloneScene({ ...scene, id: sceneId }) } };
+    }
+
     public moveBlock(storyId: StoryId, sceneId: StorySceneId, blockId: StoryBlockId, target: BlockTarget): void {
         if (this.handedToSink(storyId, { op: "move-block", sceneId, blockId, target })) {
             return;
