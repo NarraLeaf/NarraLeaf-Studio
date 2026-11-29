@@ -4377,9 +4377,12 @@ export function CharacterSelectTrigger(props: {
                         // `width: fit-content` resolves to the GLYPHS' width and the chip's `px-1` then
                         // eats 8px out of it, so the name the column was measured from is the first one
                         // to truncate. Sizing the content box instead puts the padding outside it.
-                        // `max-w` takes the padding back off the column too, so content + padding is
-                        // never wider than the column and nothing has to clip the overflow.
-                        props.column ? "box-content -ml-1 w-fit max-w-[calc(100%-0.5rem)] font-medium" : "h-full min-h-[28px] text-sm",
+                        // No `max-w` subtracting the padding: the wrapper is sized FROM this chip, so a
+                        // percentage of it is the chip's own width minus 8px and every name lost its
+                        // last letters to an ellipsis. With `-ml-1` the margin box is exactly the
+                        // wrapper's width; only the leading 4px pokes out, which the unclipped wrapper
+                        // now lets show.
+                        props.column ? "box-content -ml-1 w-fit font-medium" : "h-full min-h-[28px] text-sm",
                         // The speaker's own colour, through the one seam the gutter's marks use — so
                         // the name and the face beside it cannot disagree about whose line this is.
                         speakerPaint ? speakerPaint.className : "",
