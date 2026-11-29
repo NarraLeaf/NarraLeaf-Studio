@@ -28,7 +28,7 @@ const state = vi.hoisted(() => ({
     documents: { view: null as unknown, target: null as { remoteOrigin: string; project: string } | null },
     visible: true,
     projectOrigin: "lore://team.example.lan:41337" as string | null,
-    servers: [] as { remoteOrigin: string; signedInAt: number; account?: { userId: string; username: string; displayName: string } }[],
+    servers: [] as { remoteOrigin: string; signedInAt: number; name?: string; account?: { userId: string; username: string; displayName: string } }[],
     calls: [] as { method: string; params: unknown }[],
 }));
 
@@ -227,6 +227,21 @@ describe("the card", () => {
         expect(card.textContent).toContain("Writes the night scenes");
         // No online list outside a team project.
         expect(card.querySelector("[data-team-account-online]")).toBeNull();
+    });
+
+    it("names the organisation under the name: the server signed in to", async () => {
+        state.servers = [{ remoteOrigin: ORIGIN, signedInAt: 1, name: "Night Studio", account: { userId: "1", username: "lightdust", displayName: "Light Dust" } }];
+        state.connection = ready();
+        const { container } = await draw();
+        fireEvent.click(container.querySelector("[data-team-account]")!);
+        expect(container.querySelector("[data-team-account-organisation]")?.textContent).toBe("Night Studio");
+    });
+
+    it("falls back to the server's address for a sign-in stored without a name", async () => {
+        state.connection = ready();
+        const { container } = await draw();
+        fireEvent.click(container.querySelector("[data-team-account]")!);
+        expect(container.querySelector("[data-team-account-organisation]")?.textContent).toBe("team.example.lan:41337");
     });
 
     it("lists each account online in the team project once", async () => {

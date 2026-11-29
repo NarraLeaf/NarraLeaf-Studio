@@ -5,7 +5,7 @@ import { getInterface } from "@/lib/app/bridge";
 import { useTranslation } from "@/lib/i18n";
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
 import { cn } from "@/lib/utils/cn";
-import { serverDisplayName, useServers } from "@/lib/vcs/servers";
+import { serverDisplayName, serverHost, useServers } from "@/lib/vcs/servers";
 import type { GlobalStateType } from "@shared/types/state/globalState";
 import type { TeamAccountProfile } from "@shared/types/team";
 import type { VcsServerSession } from "@shared/types/vcs";
@@ -23,8 +23,8 @@ export interface TeamAccountMenuState {
 }
 
 /**
- * The signed-in Team account as a face that opens a card: the face, the name, the bio, and
- * whatever the caller puts under them.
+ * The signed-in Team account as a face that opens a card: the face, the name, the server it
+ * belongs to, the bio, and whatever the caller puts under them.
  *
  * Shared by the workspace title bar and the launcher's sidebar, so that the account reads the
  * same wherever it is drawn. Each caller decides which server, where the card opens and what
@@ -61,7 +61,8 @@ export function TeamAccountMenu({
         : "workspace.shell.team.account.offline";
     // Who is signed in there, whether or not the server is answering: the live session's account
     // where there is one, and the one recorded at sign-in otherwise.
-    const account = connection.account ?? servers.find((server) => server.remoteOrigin === remoteOrigin)?.account;
+    const stored = servers.find((server) => server.remoteOrigin === remoteOrigin);
+    const account = connection.account ?? stored?.account;
 
     const [open, setOpen] = useState(false);
     const root = useRef<HTMLDivElement>(null);
@@ -106,6 +107,11 @@ export function TeamAccountMenu({
 
     const username = profile?.username ?? account.username;
     const displayName = profile?.displayName ?? account.displayName ?? username;
+    // The organisation the account belongs to is the server it signed in to: named as the status
+    // bar and the account rows below name it, so the three read the same.
+    const organisation = stored
+        ? serverDisplayName(stored)
+        : connection.serverName?.trim() || serverHost(remoteOrigin);
 
     return (
         <div ref={root} className={cn("relative", className)}>
@@ -148,6 +154,9 @@ export function TeamAccountMenu({
                         />
                         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                             <span className="truncate text-sm font-medium text-fg">{displayName}</span>
+                            <span data-team-account-organisation className="truncate text-xs text-fg-muted">
+                                {organisation}
+                            </span>
                             {profile?.bio !== undefined && (
                                 <span className="line-clamp-2 break-words text-xs text-fg-muted">{profile.bio}</span>
                             )}
