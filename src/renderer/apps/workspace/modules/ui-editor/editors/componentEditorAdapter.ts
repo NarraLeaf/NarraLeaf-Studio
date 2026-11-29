@@ -89,6 +89,8 @@ type ProjectMember =
     | "restoreDocumentFromHistory"
     | "setOperationSink"
     | "applyLiveOp"
+    | "collectSinkWrites"
+    | "sinkWritesLanded"
     | "takeTextSourceMigrationChanges"
     | "giveKeyedWidgetsTheirWords"
     | "prepareTemplateDocumentForPreview"
@@ -170,6 +172,8 @@ export class ComponentDocumentServiceAdapter implements UIDocumentServiceSurface
     public readonly restoreDocumentFromHistory = this.project("restoreDocumentFromHistory");
     public readonly setOperationSink = this.project("setOperationSink");
     public readonly applyLiveOp = this.project("applyLiveOp");
+    public readonly collectSinkWrites = this.project("collectSinkWrites");
+    public readonly sinkWritesLanded = this.project("sinkWritesLanded");
     public readonly takeTextSourceMigrationChanges = this.project("takeTextSourceMigrationChanges");
     public readonly giveKeyedWidgetsTheirWords = this.project("giveKeyedWidgetsTheirWords");
     public readonly prepareTemplateDocumentForPreview = this.project("prepareTemplateDocumentForPreview");

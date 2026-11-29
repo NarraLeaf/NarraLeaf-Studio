@@ -12,6 +12,7 @@ import { anchorComponentId, anchorSurfaceId } from "@shared/blueprint/ownerShape
 import type { BlueprintDocument } from "@shared/types/blueprint/document";
 import type { UIGraphService } from "../../ui-editor/UIGraphService";
 import type { UIComponentDefinition, UIDocument, UIElement, UISurface } from "@shared/types/ui-editor/document";
+import type { LiveUIParts } from "@shared/live/uiParts";
 import { readUIComponentEditorSurfaceComponentId } from "@shared/types/ui-editor/componentInstanceKey";
 import { parseBrandLink } from "@shared/brand/brandLink";
 import { normalizeProjectFontStack } from "@shared/types/typography";
@@ -99,6 +100,39 @@ export function uiContentRevision(ctx: WorkspaceContext, target: UIPatchTarget):
     return target.kind === "surface" ? uidoc.getSurfaceContentRevision(target.surfaceId) : uidoc.getComponentContentRevision(target.componentId);
 }
 
+/** How long a team project's interface write may take to come back from the server before the agent is told. */
+const SINK_WRITE_WAIT_MS = 10_000;
+
+/** Said to the agent when a team project's write has not come back within the wait. */
+export const UI_WRITE_NOT_LANDED =
+    "Sent to the team server, but the page did not read as written within 10 seconds: the server may be slow, or it refused the edit (Studio shows the author why). Call ui_show to see what landed before writing again.";
+
+/**
+ * Wait until the server's effects of `sent` (from `collectSinkWrites`) have landed, answering whether
+ * they did within the wait. Nothing to wait for - not a team project - is true at once. In a team
+ * project the document moves only when the effects come back, so a revision read before then is the
+ * old one, and the next write that carries it is refused as stale.
+ */
+export function awaitUiWritesLanded(ctx: WorkspaceContext, sent: readonly LiveUIParts[]): Promise<boolean> {
+    const uidoc = uiDocumentService(ctx);
+    if (sent.length === 0 || uidoc.sinkWritesLanded(sent)) {
+        return Promise.resolve(true);
+    }
+    return new Promise(resolve => {
+        const finish = (landed: boolean) => {
+            clearTimeout(timer);
+            unsubscribe();
+            resolve(landed);
+        };
+        const timer = setTimeout(() => finish(false), SINK_WRITE_WAIT_MS);
+        const unsubscribe = uidoc.onDocumentChanged(() => {
+            if (uidoc.sinkWritesLanded(sent)) {
+                finish(true);
+            }
+        });
+    });
+}
+
 /** Refuse a write against a page or component that changed since the agent read it. */
 export function assertUiRevision(ctx: WorkspaceContext, target: UIPatchTarget, baseRevision: number | undefined): void {
     if (baseRevision === undefined) {
@@ -131,7 +165,8 @@ export const uiPatch: AgentToolHandler = async (args, { ctx, request, follow }) 
     // Blueprints that hold nodes, before the patch: deleting an element takes its blueprints with it,
     // and an agent that is not told so goes looking for them afterwards.
     const blueprintsBefore = dryRun ? null : wiredBlueprints(ctx);
-    const outcome = applyUiPatch(uidoc, target, ops, AGENT_HISTORY_LABEL, { dryRun });
+    const { result: outcome, sent } = uidoc.collectSinkWrites(() => applyUiPatch(uidoc, target, ops, AGENT_HISTORY_LABEL, { dryRun }));
+    const landed = await awaitUiWritesLanded(ctx, sent);
     const applied = ops.length - outcome.skipped.length;
     // Said in the sentence, not only in the JSON: "Applied 25" when one of them did nothing is the
     // count an agent believes.
@@ -173,6 +208,7 @@ export const uiPatch: AgentToolHandler = async (args, { ctx, request, follow }) 
             ...notes,
         },
         `Applied ${applied} operation(s) to "${name}" as one undo step.${skippedLine}${warningLine}`
+            + (landed ? "" : ` ${UI_WRITE_NOT_LANDED}`)
             + (deletedBlueprints.length > 0
                 ? ` The deleted elements took ${deletedBlueprints.length} blueprint(s) with them: ${deletedBlueprints.map(item => `"${item.name}"`).join(", ")}.`
                 : "")

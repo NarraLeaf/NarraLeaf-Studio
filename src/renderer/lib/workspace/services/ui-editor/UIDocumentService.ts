@@ -1071,7 +1071,15 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
      */
     private readonly unsettledTeamSteps = new Set<UITeamStep>();
     /** What the edits inside the outermost history transaction sent, recorded as one team step at its end. */
-    private teamTransaction: { surfaceId: string; label?: HistoryLabel; parts: UITeamStepParts | null } | null = null;
+    /**
+     * The team half of a history transaction. `original` is set while a team server owns the
+     * interface: the edits inside then run against a copy of the document that stands in for it (see
+     * {@link beginTeamTransaction}), and `original` is the document they are measured against when the
+     * transaction ends.
+     */
+    private teamTransaction: { surfaceId: string; label?: HistoryLabel; parts: UITeamStepParts | null; original?: UIDocument } | null = null;
+    /** What {@link collectSinkWrites} is collecting, while it runs. */
+    private sinkWriteCollector: LiveUIParts[] | null = null;
     /** How deep inside {@link runDetachedDraft} this is: edits then land on a private copy and nowhere else. */
     private draftDepth = 0;
     private readonly contentRevisions = new UIDocumentContentRevisions();
@@ -1354,15 +1362,22 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         // In a team project the edits made before a failure have already been sent and cannot be
         // called back; the step is recorded all the same, so the author can take them back.
         const openedTeam = this.beginTeamTransaction(surfaceId, options.label);
+        // Edits drafted for a team server have touched nothing yet: a failure throws the copy away
+        // and sends none of them, which is the all-or-nothing this method promises.
+        const drafted = openedTeam && this.teamTransaction?.original !== undefined;
+        let failed = false;
         this.historySuppressionDepth += 1;
         try {
             action();
         } catch (error) {
-            historyService.restoreSnapshot(surfaceId, beforeHistory);
+            failed = true;
+            if (!drafted) {
+                historyService.restoreSnapshot(surfaceId, beforeHistory);
+            }
             throw error;
         } finally {
             this.historySuppressionDepth -= 1;
-            this.endTeamTransaction(openedTeam);
+            this.endTeamTransaction(openedTeam, failed);
         }
         historyService.record({
             surfaceId,
@@ -2807,18 +2822,103 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             return false;
         }
         this.teamTransaction = { surfaceId, label, parts: null };
+        if (this.opSink && this.document && this.draftDepth === 0) {
+            // ⚠ The edits inside run against one copy and leave as one write. Sent one by one, each
+            // would be measured against the document as the server last confirmed it - which none of
+            // them has changed yet - and carry its element's whole record as it stood then: a second
+            // edit to the same element would put back what the first one changed, and the server
+            // would keep only the last. The copy is also what the edits read, so each one sees the
+            // ones before it, as it does outside a team project.
+            this.teamTransaction.original = this.document;
+            this.document = cloneUIHistoryDocument(this.document);
+        }
         return true;
     }
 
-    private endTeamTransaction(opened: boolean): void {
+    /** Close what {@link beginTeamTransaction} opened; a `failed` transaction's drafted edits are dropped. */
+    private endTeamTransaction(opened: boolean, failed = false): void {
         if (!opened) {
             return;
         }
         const transaction = this.teamTransaction;
         this.teamTransaction = null;
+        if (transaction?.original !== undefined) {
+            const draft = this.getDocument();
+            this.document = transaction.original;
+            if (failed) {
+                return;
+            }
+            const sent = this.stateThroughSink(transaction.original, draft);
+            if (sent.kind === "sent") {
+                this.pushTeamStep(transaction.surfaceId, sent.step, { label: transaction.label });
+            } else if (sent.kind === "declined") {
+                // The connection went: the edits are this copy's, replayed when it reconnects. The
+                // transaction around this records the step, from snapshots taken either side.
+                const parts = sent.parts;
+                this.mutateDocument(document => applyUIParts(document, JSON.parse(JSON.stringify(parts)) as LiveUIParts), { live: true });
+            }
+            return;
+        }
         if (transaction?.parts) {
             this.pushTeamStep(transaction.surfaceId, transaction.parts, { label: transaction.label });
         }
+    }
+
+    /**
+     * Hand the sink what turns `current` into `draft`, as one `write-ui`.
+     *
+     * "unchanged" when nothing differs - a mutation that changed nothing must not become a message:
+     * several of this service's methods are no-ops against the wrong element, and a room full of
+     * empty operations would cost a broadcast, a sequence number and an undo step each. "declined"
+     * when the sink does not take it (the connection just went), and the caller applies it here.
+     */
+    private stateThroughSink(
+        current: UIDocument,
+        draft: UIDocument,
+    ): { kind: "unchanged" } | { kind: "declined"; parts: LiveUIParts } | { kind: "sent"; step: UITeamStepParts } {
+        const parts = diffUIParts(current, draft);
+        if (parts === null || !this.opSink) {
+            return { kind: "unchanged" };
+        }
+        // ⚠ Which of the records were already here travels with the delta. Nothing in a delta's
+        // shape distinguishes a new element from one somebody deleted while it was being dragged,
+        // and applied blind the second of those puts a deleted element back on every screen in the
+        // room with every machine agreeing about it.
+        const updates = uiPartsUpdates(current, parts);
+        // Read before the send: the records as they stand now are what undo puts back.
+        const before = uiPartsBefore(current, parts);
+        if (!this.opSink.handle({ op: "write-ui", parts, ...(updates.length === 0 ? {} : { updates }) })) {
+            return { kind: "declined", parts };
+        }
+        this.sinkWriteCollector?.push(parts);
+        return { kind: "sent", step: { before, after: parts } };
+    }
+
+    /**
+     * Run `action` and answer the writes it handed a team server, in order - empty when nobody owns
+     * the interface and every edit landed here. What an agent waits on before it answers (see
+     * {@link sinkWritesLanded}): until the server's effects come back the document has not moved.
+     */
+    public collectSinkWrites<T>(action: () => T): { result: T; sent: LiveUIParts[] } {
+        const outer = this.sinkWriteCollector;
+        const sent: LiveUIParts[] = [];
+        this.sinkWriteCollector = sent;
+        try {
+            return { result: action(), sent };
+        } finally {
+            this.sinkWriteCollector = outer;
+            outer?.push(...sent);
+        }
+    }
+
+    /** Whether the document already holds every record `sent` wrote - their effects have come back. */
+    public sinkWritesLanded(sent: readonly LiveUIParts[]): boolean {
+        const current = this.getDocument();
+        const expected = cloneUIHistoryDocument(current);
+        for (const parts of sent) {
+            applyUIParts(expected, JSON.parse(JSON.stringify(parts)) as LiveUIParts);
+        }
+        return diffUIParts(current, expected) === null;
     }
 
     private mutateDocument(mutator: (document: UIDocument) => void, options: UIDocumentMutationOptions = {}): void {
@@ -2828,30 +2928,25 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             return;
         }
         if (this.opSink && !options.live) {
+            if (this.teamTransaction?.original !== undefined) {
+                // Inside a transaction the document is the transaction's own copy: the edit lands
+                // there, and the transaction states all of them as one write when it ends.
+                mutator(this.getDocument());
+                return;
+            }
             // Run the gesture against a copy and state what it did to the document, rather than
             // doing it. Nothing here reads the gesture: the comparison *is* the statement, which is
             // what makes a verb impossible to forget. See {@link UIOpSink}.
             const current = this.getDocument();
             const draft = cloneUIHistoryDocument(current);
             mutator(draft);
-            const parts = diffUIParts(current, draft);
-            if (parts === null) {
-                // A mutation that changed nothing must not become a message: several of this
-                // service's methods are no-ops against the wrong element, and a room full of empty
-                // operations would cost a broadcast, a sequence number and an undo step each.
-                return;
-            }
-            // ⚠ Which of the records were already here travels with the delta. Nothing in a delta's
-            // shape distinguishes a new element from one somebody deleted while it was being
-            // dragged, and applied blind the second of those puts a deleted element back on every
-            // screen in the room with every machine agreeing about it.
-            const updates = uiPartsUpdates(current, parts);
-            // Read before the send: the records as they stand now are what undo puts back.
-            const before = uiPartsBefore(current, parts);
-            if (this.opSink.handle({ op: "write-ui", parts, ...(updates.length === 0 ? {} : { updates }) })) {
+            const sent = this.stateThroughSink(current, draft);
+            if (sent.kind === "sent") {
                 // Nothing changed here, so the snapshot below would record nothing: the step this edit
                 // leaves is the delta's own two sides instead. See `uiTeamUndo.ts`.
-                this.recordTeamStep({ before, after: parts }, options);
+                this.recordTeamStep(sent.step, options);
+            }
+            if (sent.kind !== "declined") {
                 return;
             }
         }

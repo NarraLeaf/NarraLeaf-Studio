@@ -49,7 +49,7 @@ import { assertAgentMayStillWrite } from "../agentCommitGate";
 import type { UIPatchTarget } from "../uiPatch";
 import { readSource } from "./storyTextTools";
 import { checkUiShowParts, uiShowPart } from "./uiShowPaging";
-import { assertUiRevision, uiContentRevision } from "./uiTools";
+import { assertUiRevision, awaitUiWritesLanded, UI_WRITE_NOT_LANDED, uiContentRevision } from "./uiTools";
 import {
     AGENT_TEXT_LIMIT,
     capText,
@@ -302,6 +302,7 @@ export const uiApply: AgentToolHandler = async (args, { ctx, request, follow }) 
         ...compiled.components.filter(item => item.dropped.length > 0).map(item => ({ component: item.component.name, names: item.dropped.map(entry => entry.name) })),
     ];
     let changes = preview;
+    let landed = true;
     if (!dryRun) {
         assertAgentMayStillWrite({ ctx, request, follow });
         const single = singleScopeOf(compiled, targets, preview);
@@ -309,16 +310,19 @@ export const uiApply: AgentToolHandler = async (args, { ctx, request, follow }) 
         const mutate = (document: UIDocument) => {
             applied = applyCompiledUi(document, compiled);
         };
-        if (single) {
-            uidoc.applyCompiledUi({
-                surfaceIds: single.kind === "surface" ? [single.surfaceId] : [],
-                componentIds: single.kind === "component" ? [single.componentId] : [],
-                label: AGENT_HISTORY_LABEL,
-                mutate,
-            });
-        } else {
-            uidoc.applyAgentMutation(null, AGENT_HISTORY_LABEL, mutate);
-        }
+        const { sent } = uidoc.collectSinkWrites(() => {
+            if (single) {
+                uidoc.applyCompiledUi({
+                    surfaceIds: single.kind === "surface" ? [single.surfaceId] : [],
+                    componentIds: single.kind === "component" ? [single.componentId] : [],
+                    label: AGENT_HISTORY_LABEL,
+                    mutate,
+                });
+            } else {
+                uidoc.applyAgentMutation(null, AGENT_HISTORY_LABEL, mutate);
+            }
+        });
+        landed = await awaitUiWritesLanded(ctx, sent);
         changes = applied ?? preview;
         const first = targets.existing[0] ?? targets.added[0];
         if (first) {
@@ -341,7 +345,9 @@ export const uiApply: AgentToolHandler = async (args, { ctx, request, follow }) 
     for (const item of dropped) {
         lines.push(`Deleted from ${"surface" in item ? `page "${item.surface}"` : `component "${item.component}"`}: ${item.names.join(", ")}`);
     }
-    if (revisions.length > 0) {
+    if (!landed) {
+        lines.push(UI_WRITE_NOT_LANDED);
+    } else if (revisions.length > 0) {
         lines.push(`Revision: ${revisions.map(item => `"${item.name}" ${item.revision}`).join(", ")}.`);
     }
     return answer(capText(lines.join("\n"), "Apply one page per call."), {
