@@ -57,7 +57,7 @@ import {
 } from "../agentCall";
 import { assertAgentMayStillWrite } from "../agentCommitGate";
 import { AGENT_HISTORY_LABEL } from "../agentLookups";
-import { awaitLanded } from "../awaitLanded";
+import { awaitLanded, writeForAgent } from "../awaitLanded";
 import { readSource } from "./storyTextTools";
 import { blueprintInputOf, capText, checkFailed, cloneJson, liveBlueprintDocument, revisionComment, uiDocumentService } from "./textFormat";
 
@@ -259,10 +259,10 @@ export const blueprintApply: AgentToolHandler = async (args, { ctx, request, fol
         // Building the check's input read every story; the author may have paused meanwhile.
         assertAgentMayStillWrite({ ctx, request, follow });
         const graph = ctx.services.get<UIGraphService>(Services.UIGraph);
-        const { sent } = graph.collectSinkWrites(() => commitBlueprints(ctx, blueprints));
+        const { result: { sent }, landed: answered } = await writeForAgent(ctx, () => graph.collectSinkWrites(() => commitBlueprints(ctx, blueprints)));
         // In a team project the document moves when the server's effects come back: a revision read
         // before then is the old one, and the next write carrying it would be refused as stale.
-        landed = sent.length === 0 || await awaitLanded(() => graph.sinkWritesLanded(sent), listener => graph.onGraphsChanged(listener));
+        landed = answered && (sent.length === 0 || await awaitLanded(() => graph.sinkWritesLanded(sent), listener => graph.onGraphsChanged(listener)));
         follow.noteWrite({ kind: "blueprint", blueprintId: blueprints[0].id, name: blueprints[0].name });
     }
     const quote = (names: readonly string[]) => names.map(name => `"${name}"`).join(", ");

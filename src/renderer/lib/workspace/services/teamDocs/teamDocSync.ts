@@ -3,6 +3,7 @@ import { isProjectDocumentPath, isWholeFilePath, PROJECT_AREAS, projectAreaOf, p
 import type { StoryDocument, StoryId, StoryLibraryEntry } from "@shared/types/story";
 import { storyDiffToOps } from "@shared/story/storyDiffToOps";
 import type { TeamDocHandler } from "./teamDocWiring";
+import { TeamEarlyEdits } from "./teamEarly";
 import {
     bytesOf,
     changesSince,
@@ -28,8 +29,9 @@ const SCAN_EVERY_MS = 10_000;
  * **Opening a team project is following it.** There is no room and no host: the server holds the
  * project's current state, every edit made here is sent to it as an intent, and every edit anybody
  * makes - this window's included - arrives back as an effect, numbered by the server, which this
- * applies in that order. Nothing is applied before the server has done it, so nothing ever has to
- * be taken back, and two windows that have applied the same seq hold the same documents.
+ * applies in that order, so two windows that have applied the same seq hold the same documents.
+ * This window's own edits are drawn as they go out, ahead of that order, and settled by the answer
+ * (`./teamEarly`, and the story's own two copies): a refused one is taken back off the screen.
  *
  * **Offline is a mode, not a failure.** While the server cannot be reached the author keeps
  * editing their own copy. The copy the server and this window last agreed on is kept beside it
@@ -98,8 +100,102 @@ export class TeamDocSync {
     private capturing: Promise<void> | null = null;
     /** A kernel mismatch already told to the author, so a reconnecting window does not repeat it. */
     private mismatchTold = false;
+    /** This window's edits drawn before the server answered, every document but the story. */
+    private readonly early: TeamEarlyEdits | null;
+    /** The ids minted while {@link collectSent} runs, innermost last. */
+    private readonly collecting: string[][] = [];
+    /** How each collected edit was answered (true: it is in the document), until it is asked. */
+    private readonly answered = new Map<string, boolean>();
+    private readonly answerWaiters = new Map<string, Set<() => void>>();
 
-    public constructor(private readonly ports: TeamDocPorts) {}
+    public constructor(private readonly ports: TeamDocPorts) {
+        const undo = ports.undo;
+        this.early = undo?.takeBack === undefined
+            ? null
+            : new TeamEarlyEdits({
+                apply: (document, op, derived) => this.ports.documents.apply(document, op, derived),
+                before: (document, op) => undo.before(document, op) as never,
+                takeBack: (document, op, derived, before) => undo.takeBack!(document, op, derived, before),
+                diverged: detail => {
+                    this.ports.notify({ kind: "diverged", detail });
+                    void this.persist(-1).catch(error => this.storageFailure(error));
+                },
+            });
+    }
+
+    /**
+     * Run `action`, answering the ids of the edits it sent. With {@link whenAnswered}, what an agent
+     * waits on: every edit is on screen the moment it is sent, so the screen cannot say it landed.
+     */
+    public collectSent<T>(action: () => T): { result: T; sent: string[] } {
+        const sent: string[] = [];
+        this.collecting.push(sent);
+        try {
+            return { result: action(), sent };
+        } finally {
+            this.collecting.splice(this.collecting.lastIndexOf(sent), 1);
+        }
+    }
+
+    /**
+     * Whether every edit `sent` names is in the document - its effect came back, or it was applied
+     * here to be replayed later. False as soon as one is refused, or when `timeoutMs` passes first.
+     */
+    public whenAnswered(sent: readonly string[], timeoutMs: number): Promise<boolean> {
+        return new Promise(resolve => {
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            const check = (): boolean => {
+                if (sent.some(id => this.answered.get(id) === false)) return finish(false);
+                if (sent.every(id => this.answered.get(id) === true)) return finish(true);
+                return false;
+            };
+            const finish = (landed: boolean): true => {
+                if (timer !== null) clearTimeout(timer);
+                for (const id of sent) {
+                    this.answered.delete(id);
+                    const waiters = this.answerWaiters.get(id);
+                    waiters?.delete(check);
+                    if (waiters?.size === 0) this.answerWaiters.delete(id);
+                }
+                resolve(landed);
+                return true;
+            };
+            if (check()) return;
+            for (const id of sent) {
+                const waiters = this.answerWaiters.get(id) ?? new Set();
+                waiters.add(check);
+                this.answerWaiters.set(id, waiters);
+            }
+            timer = setTimeout(() => finish(false), timeoutMs);
+        });
+    }
+
+    /** Note how a collected edit was answered. */
+    private noteAnswer(clientId: string, landed: boolean): void {
+        if (!this.answerWaiters.has(clientId) && !this.collectedIds.has(clientId)) return;
+        this.collectedIds.delete(clientId);
+        this.answered.set(clientId, landed);
+        for (const check of [...(this.answerWaiters.get(clientId) ?? [])]) check();
+    }
+
+    /** Ids collected and not answered yet. */
+    private readonly collectedIds = new Set<string>();
+
+    /** Mint the id of an edit going out, collecting it when {@link collectSent} is running. */
+    private mintSent(): string {
+        const clientId = this.mintClientId();
+        if (this.collecting.length > 0) {
+            for (const list of this.collecting) list.push(clientId);
+            this.collectedIds.add(clientId);
+        }
+        return clientId;
+    }
+
+    /** Take an edit of this window's own back off the screen. True when it was on it. */
+    private withdraw(document: LiveDocument, clientId: string): boolean {
+        if (this.early?.refuse(document, clientId)) return true;
+        return this.ports.documents.abandoned?.(document, clientId) ?? false;
+    }
 
     public getView(): TeamDocView {
         return this.view;
@@ -163,6 +259,7 @@ export class TeamDocSync {
         this.scanTimer = null;
         this.scanInterval = null;
         this.ports.documents.install(null);
+        this.early?.clear();
         this.online = false;
         this.agreed = null;
         this.started = false;
@@ -536,6 +633,7 @@ export class TeamDocSync {
             await this.writeWholeFiles(wanted);
             this.appliedSeq = read.seq;
             this.pending.clear();
+            this.early?.clear();
             return true;
         }
         return false;
@@ -1159,9 +1257,10 @@ export class TeamDocSync {
             void this.dropLink();
             return false;
         }
-        const clientId = this.mintClientId();
+        const clientId = this.mintSent();
         this.ports.undo?.intended(clientId, document);
         sent?.(clientId);
+        this.early?.show(document as LiveDocument, op, derived, clientId);
         void this.send(document, op, derived, undefined, clientId).then(answer => {
             if (answer.kind === "refusal" && answer.reason === "unreachable") {
                 // Never reached the server (the connection went, or the new one has not agreed):
@@ -1171,7 +1270,8 @@ export class TeamDocSync {
                         this.applyOwn(clientId, document as LiveDocument, op, derived);
                     } catch (error) {
                         this.ports.undo?.abandoned(clientId);
-                        const withdrawn = this.ports.documents.abandoned?.(document as LiveDocument, clientId) ?? false;
+                        this.noteAnswer(clientId, false);
+                        const withdrawn = this.withdraw(document as LiveDocument, clientId);
                         this.ports.notify({ kind: "refused", reason: "unreachable", detail: error instanceof Error ? error.message : String(error), withdrawn });
                     }
                 });
@@ -1179,9 +1279,10 @@ export class TeamDocSync {
             }
             if (answer.kind === "refusal") {
                 this.ports.undo?.abandoned(clientId);
-                // Drawn before the answer came (a story row shows the moment Enter is pressed): it
-                // comes off the screen, and the author is told it did.
-                const withdrawn = this.ports.documents.abandoned?.(document as LiveDocument, clientId) ?? false;
+                this.noteAnswer(clientId, false);
+                // Drawn before the answer came (every edit shows the moment it is made): it comes off
+                // the screen, and the author is told it did.
+                const withdrawn = this.withdraw(document as LiveDocument, clientId);
                 this.ports.notify({
                     kind: "refused",
                     reason: answer.reason,
@@ -1201,12 +1302,20 @@ export class TeamDocSync {
         if (!this.online || !this.view.mayEdit || this.agreed === null || this.agreed !== this.ports.link()) {
             return null;
         }
-        const clientId = this.mintClientId();
+        const clientId = this.mintSent();
+        // Drawn now, like any edit: an undo shows the moment it is asked for.
+        if (document.doc === "story") {
+            if (op.op !== "create-story" && op.op !== "delete-story") this.ports.documents.show?.(document, op as LiveStoryOp, clientId);
+        } else {
+            this.early?.show(document, op, derived, clientId);
+        }
         void this.send(document, op, derived, undefined, clientId).then(answer => {
             if (answer.kind === "refusal") {
                 this.ports.undo?.abandoned(clientId);
+                this.noteAnswer(clientId, false);
+                const withdrawn = this.withdraw(document, clientId);
                 if (answer.reason !== "unreachable") {
-                    this.ports.notify({ kind: "refused", reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) });
+                    this.ports.notify({ kind: "refused", reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }), ...(withdrawn ? { withdrawn } : {}) });
                 }
             }
         });
@@ -1216,13 +1325,22 @@ export class TeamDocSync {
     /** Apply an edit of this window's own here, showing it to the undo as an effect of its own. */
     private applyOwn(clientId: string, document: LiveDocument, op: ProjectOp, derived?: LiveDerived): void {
         const undo = this.ports.undo;
-        if (!undo?.tracks(clientId)) {
-            this.ports.documents.apply(document, op, derived, clientId);
-            return;
+        const land = (drawnBefore?: unknown): void => {
+            // `drawnBefore`: already on screen, drawn when it was sent, and read before it was.
+            if (!undo?.tracks(clientId)) {
+                if (drawnBefore === undefined) this.ports.documents.apply(document, op, derived, clientId);
+                return;
+            }
+            const before = drawnBefore ?? undo.before(document, op);
+            if (drawnBefore === undefined) this.ports.documents.apply(document, op, derived, clientId);
+            undo.landed(clientId, { document, op, ...(derived === undefined ? {} : { derived }) }, before);
+        };
+        if (this.early === null) {
+            land();
+        } else {
+            this.early.land(document, clientId, op, derived, land);
         }
-        const before = undo.before(document, op);
-        this.ports.documents.apply(document, op, derived, clientId);
-        undo.landed(clientId, { document, op, ...(derived === undefined ? {} : { derived }) }, before);
+        this.noteAnswer(clientId, true);
     }
 
     private mintClientId(): string {
@@ -1524,6 +1642,11 @@ export type TeamDocPorts = {
          * came. True when something on screen was taken back.
          */
         abandoned?(document: LiveDocument, clientId: string): boolean;
+        /**
+         * Draw a story operation of this window's own before the server answers it - an undo or redo
+         * step, which goes out without passing the story's sink. Settled by `apply` or `abandoned`.
+         */
+        show?(document: LiveDocument, op: LiveStoryOp, clientId: string): void;
     };
     story: {
         /** Copies of every story document, loaded. */
@@ -1557,6 +1680,11 @@ export type TeamDocUndoPort = {
     landed(clientId: string, effect: { document: LiveDocument; op: ProjectOp; derived?: LiveDerived }, before: unknown): void;
     abandoned(clientId: string): void;
     reset(): void;
+    /**
+     * The operation that takes `op` back, read immediately after it was applied with `before` read
+     * immediately before - or null when there is none. What an edit drawn early is taken back with.
+     */
+    takeBack?(document: LiveDocument, op: ProjectOp, derived: LiveDerived | undefined, before: unknown): { op: ProjectOp; derived?: LiveDerived } | null;
 };
 
 /** A file effect's address and operation, or null for any other effect. */

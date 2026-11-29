@@ -153,6 +153,11 @@ export class TeamDocWiring {
         return document.doc === "story" && this.get<StoryService>(Services.Story).abandonPending(document.storyId, clientId);
     }
 
+    /** Draw a story operation of this window's own before the server answers it (an undo step). */
+    public show(document: LiveDocument, op: LiveStoryOp, clientId: string): void {
+        if (document.doc === "story") this.get<StoryService>(Services.Story).showSent(document.storyId, op, clientId);
+    }
+
     /** Put one effect the server published into the service that owns its document. */
     public apply(document: LiveDocument, op: ProjectOp, derived?: LiveDerived, clientId?: string): void {
         switch (document.doc) {

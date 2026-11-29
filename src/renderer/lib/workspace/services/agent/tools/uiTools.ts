@@ -38,7 +38,7 @@ import {
 } from "../agentCall";
 import { AGENT_HISTORY_LABEL, assetsService, listAssets, resolveAsset, resolveComponent, resolveSurface, resolveSurfaceOrComponent } from "../agentLookups";
 import { applyUiPatch, readUiPatchOps, type UIPatchTarget } from "../uiPatch";
-import { awaitLanded } from "../awaitLanded";
+import { awaitLanded, writeForAgent } from "../awaitLanded";
 import { countNodes } from "@/lib/blueprint-cli/core";
 import { listUiSubtree, resolveUiElementRef, uiElementPath, type UIElementPool } from "../uiElementRefs";
 import { designRectFromClientRects, drawnBounds, planScreenshot, type ClientBox, type DrawnBox, type ScreenshotRect } from "../screenshotGeometry";
@@ -150,8 +150,11 @@ export const uiPatch: AgentToolHandler = async (args, { ctx, request, follow }) 
     // Blueprints that hold nodes, before the patch: deleting an element takes its blueprints with it,
     // and an agent that is not told so goes looking for them afterwards.
     const blueprintsBefore = dryRun ? null : wiredBlueprints(ctx);
-    const { result: outcome, sent } = uidoc.collectSinkWrites(() => applyUiPatch(uidoc, target, ops, AGENT_HISTORY_LABEL, { dryRun }));
-    const landed = await awaitUiWritesLanded(ctx, sent);
+    const { result: { result: outcome, sent }, landed: answered } = await writeForAgent(
+        ctx,
+        () => uidoc.collectSinkWrites(() => applyUiPatch(uidoc, target, ops, AGENT_HISTORY_LABEL, { dryRun })),
+    );
+    const landed = answered && await awaitUiWritesLanded(ctx, sent);
     const applied = ops.length - outcome.skipped.length;
     // Said in the sentence, not only in the JSON: "Applied 25" when one of them did nothing is the
     // count an agent believes.

@@ -49,6 +49,7 @@ import { assertAgentMayStillWrite } from "../agentCommitGate";
 import type { UIPatchTarget } from "../uiPatch";
 import { readSource } from "./storyTextTools";
 import { checkUiShowParts, uiShowPart } from "./uiShowPaging";
+import { writeForAgent } from "../awaitLanded";
 import { assertUiRevision, awaitUiWritesLanded, UI_WRITE_NOT_LANDED, uiContentRevision } from "./uiTools";
 import {
     AGENT_TEXT_LIMIT,
@@ -310,7 +311,7 @@ export const uiApply: AgentToolHandler = async (args, { ctx, request, follow }) 
         const mutate = (document: UIDocument) => {
             applied = applyCompiledUi(document, compiled);
         };
-        const { sent } = uidoc.collectSinkWrites(() => {
+        const { result: { sent }, landed: answered } = await writeForAgent(ctx, () => uidoc.collectSinkWrites(() => {
             if (single) {
                 uidoc.applyCompiledUi({
                     surfaceIds: single.kind === "surface" ? [single.surfaceId] : [],
@@ -321,8 +322,8 @@ export const uiApply: AgentToolHandler = async (args, { ctx, request, follow }) 
             } else {
                 uidoc.applyAgentMutation(null, AGENT_HISTORY_LABEL, mutate);
             }
-        });
-        landed = await awaitUiWritesLanded(ctx, sent);
+        }));
+        landed = answered && await awaitUiWritesLanded(ctx, sent);
         changes = applied ?? preview;
         const first = targets.existing[0] ?? targets.added[0];
         if (first) {

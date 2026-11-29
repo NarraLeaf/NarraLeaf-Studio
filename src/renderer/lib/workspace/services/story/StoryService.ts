@@ -2645,6 +2645,14 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     /**
+     * Draw an operation this window sent without passing the sink - a step of the team's undo - before
+     * the server answers it. Settled like any other: by its effect, or by {@link abandonPending}.
+     */
+    public showSent(storyId: StoryId, op: LiveStoryOp, clientId: string): void {
+        this.showPending(storyId, op, clientId);
+    }
+
+    /**
      * Draw an edit just sent to the server before it answers, keeping the server's copy apart. See
      * {@link confirmedDocs}.
      */

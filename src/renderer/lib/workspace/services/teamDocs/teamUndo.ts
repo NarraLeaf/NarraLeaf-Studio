@@ -371,6 +371,18 @@ export class TeamUndo {
         return { kind: "live", before: captureBefore(op, this.ports.read.sources(document, op)) };
     }
 
+    /**
+     * What takes `op` back, read immediately after it was applied, `before` having been read by
+     * {@link before} immediately before - or null when nothing does. See `./teamEarly`.
+     */
+    public takeBack(document: LiveDocument, op: ProjectOp, derived: LiveDerived | undefined, before: TeamBefore): { op: ProjectOp; derived?: LiveDerived } | null {
+        const answer = this.inverse({ document, op, ...(derived === undefined ? {} : { derived }), before, after: "" });
+        if ("impossible" in answer) {
+            return null;
+        }
+        return { op: answer.op, ...(answer.derived === undefined ? {} : { derived: answer.derived }) };
+    }
+
     /** One of this window's effects has been applied. `before` is what {@link before} read for it. */
     public landed(clientId: string, effect: { document: LiveDocument; op: ProjectOp; derived?: LiveDerived }, before: TeamBefore): void {
         const record: TeamRecord = {

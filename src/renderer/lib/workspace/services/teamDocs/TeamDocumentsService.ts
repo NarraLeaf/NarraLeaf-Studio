@@ -168,6 +168,17 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         return this.target;
     }
 
+    /**
+     * Run `action` and wait for the server's answer to every edit it sent: true when each is in the
+     * document, false when one was refused or `timeoutMs` passed. Outside a team project the edits
+     * landed as they were made. What an agent waits on, since every edit is drawn before it lands.
+     */
+    public async sendAndAwait<T>(action: () => T, timeoutMs: number): Promise<{ result: T; landed: boolean }> {
+        if (this.sync === null) return { result: action(), landed: true };
+        const { result, sent } = this.sync.collectSent(action);
+        return { result, landed: sent.length === 0 || await this.sync.whenAnswered(sent, timeoutMs) };
+    }
+
     public async saveVersion(label?: string) {
         if (this.sync === null) return { ok: false as const, problem: { detail: "not a team project" } };
         return this.sync.saveVersion(label);
@@ -486,6 +497,7 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
                 },
                 apply: (document, op, derived, clientId) => wiring.apply(document, op, derived, clientId),
                 abandoned: (document, clientId) => wiring.abandoned(document, clientId),
+                show: (document, op, clientId) => wiring.show(document, op, clientId),
             },
             story: {
                 snapshot: () => story.snapshotLoadedDocuments(),

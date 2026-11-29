@@ -9,8 +9,11 @@ import type { TeamFileContent } from "@shared/authority/project";
 import type { TeamFilePorts } from "./teamFileSync";
 import { KERNEL_VERSION } from "@shared/authority/kernel";
 import { HistoryService } from "../history/HistoryService";
-import { storySceneHistoryScope } from "../history/historyScopes";
+import { projectHistoryScope, storySceneHistoryScope } from "../history/historyScopes";
 import { TeamUndo } from "./teamUndo";
+import { applyDictionaryOpToDocument } from "@shared/authority/project";
+import type { LiveDictionaryOp, LiveDocument } from "@shared/live/ops";
+import type { ProjectDictionaryDocument } from "@shared/types/dictionary";
 
 const STORY = "00000000-0000-4000-8000-000000000001";
 const NOW = "2026-11-14T00:00:00.000Z";
@@ -115,6 +118,15 @@ class FakeServer {
                     return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason } };
                 }
                 const op = params.op as LiveStoryOp;
+                if ((params.document as { doc: string }).doc !== "story") {
+                    // Every other document: logged and broadcast; the windows hold their own copies.
+                    const effect = { seq: this.log.length + 1, clientId: params.clientId as string, by, document: params.document, op, at: NOW };
+                    this.log.push(effect);
+                    if (!this.deaf) {
+                        for (const listener of this.listeners) listener({ kind: "doc-effect", effect });
+                    }
+                    return { ok: true, value: { kind: "effect", effect } };
+                }
                 const keys = opClaimKeys(op);
                 const basedOn = params.basedOn as number | undefined;
                 if (basedOn !== undefined) {
@@ -187,6 +199,14 @@ class Window {
     readonly appliedAs: Array<string | undefined> = [];
     /** Each of this window's own edits the server refused, by the id it was sent under. */
     readonly abandoned: string[] = [];
+    /** The project dictionary: the document the early-drawing tests edit. */
+    dictionary: ProjectDictionaryDocument = { schemaVersion: 1, entries: [], options: { suggestReadings: false, checkVariants: false } };
+    /** Every dictionary operation applied here, in order - drawn, taken back or landed. */
+    readonly dictionaryApplied: LiveDictionaryOp[] = [];
+    /** Story operations drawn before the server answered them, by the id they went out under. */
+    readonly shown: string[] = [];
+    /** Holds every intent until it opens: a server slow to answer. */
+    answerGate: Promise<void> | null = null;
     /** The link session this window's calls go out on now; a new one on every reconnect. */
     link: string;
     private links = 0;
@@ -265,6 +285,7 @@ class Window {
                 // A round trip: the server answers later, never inside the call - and on whichever
                 // connection is current by then, as the real client sends a queued call.
                 await Promise.resolve();
+                if (method === "doc.intent") await this.answerGate;
                 if (!this.online) return { ok: false, problem: { detail: "offline" } };
                 return server.call(name, method, params, this.link);
             },
@@ -286,13 +307,13 @@ class Window {
                 install: handler => {
                     this.sink = handler;
                 },
-                apply: (_document, op, _derived, clientId) => {
-                    this.appliedAs.push(clientId);
-                    applyStoryOpToDocument(this.document, structuredClone(op) as LiveStoryOp, { now: NOW });
-                },
+                apply: (document, op, _derived, clientId) => this.applyHere(document, op as LiveStoryOp | LiveDictionaryOp, clientId),
                 abandoned: (_document, clientId) => {
                     this.abandoned.push(clientId);
                     return true;
+                },
+                show: (_document, _op, clientId) => {
+                    this.shown.push(clientId);
                 },
             },
             story: {
@@ -326,19 +347,39 @@ class Window {
                 self: name,
                 history,
                 read: {
-                    sources: () => ({ story: this.document }),
+                    sources: () => ({ story: this.document, dictionary: () => this.dictionary }),
                     context: () => ({ document: this.document }),
                     storyEntry: () => undefined,
                     story: () => this.document,
                 },
                 send: (document, op, derived) => this.sync.sendStep(document, op, derived),
-                applyLocally: (_document, op) => applyStoryOpToDocument(this.document, structuredClone(op) as LiveStoryOp, { now: NOW }),
+                applyLocally: (document, op) => this.applyHere(document, op as LiveStoryOp),
                 notify: (title, detail) => this.notices.push({ kind: "refused", reason: title, detail }),
                 translate: key => key,
             });
         }
         this.sync = new TeamDocSync(ports);
         opened.push(this.sync);
+    }
+
+    /** Apply one operation to the copy that holds its document. */
+    applyHere(document: LiveDocument, op: LiveStoryOp | LiveDictionaryOp, clientId?: string): void {
+        this.appliedAs.push(clientId);
+        if (document.doc === "dictionary") {
+            this.dictionaryApplied.push(structuredClone(op as LiveDictionaryOp));
+            applyDictionaryOpToDocument(this.dictionary, structuredClone(op as LiveDictionaryOp));
+            return;
+        }
+        applyStoryOpToDocument(this.document, structuredClone(op) as LiveStoryOp, { now: NOW });
+    }
+
+    /** A dictionary gesture, through the sink. */
+    setTerm(term: string, reading: string | null): void {
+        this.sink?.({ doc: "dictionary" }, { op: "set-dictionary-entry", term, entry: reading === null ? null : { term, reading } });
+    }
+
+    terms(): string[] {
+        return this.dictionary.entries.map(entry => `${entry.term}:${entry.reading ?? ""}`);
     }
 
     /** The author's editor writes a file, as it would in a personal project. */
@@ -1411,5 +1452,130 @@ describe("following a team project", () => {
             expect(server.files.get(SCHEMA)).toBe("personal");
             expect(again.sync.getView().conflicts).toEqual([]);
         });
+    });
+});
+
+describe("edits drawn before the server answers", () => {
+    function gate() {
+        let open!: () => void;
+        const promise = new Promise<void>(done => { open = done; });
+        return { promise, open };
+    }
+
+    it("draws a dictionary edit at once and does not apply it again when its effect comes back", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", false, true);
+        await ada.sync.start();
+        const held = gate();
+        ada.answerGate = held.promise;
+
+        ada.setTerm("Ada", "a-da");
+        await Promise.resolve();
+        // On screen while the server has not answered yet.
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+
+        held.open();
+        await settle();
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+        expect(ada.dictionaryApplied).toHaveLength(1);
+        expect(ada.notices.filter(notice => notice.kind === "refused")).toEqual([]);
+    });
+
+    it("takes a refused edit back off the screen and says so", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", false, true);
+        await ada.sync.start();
+        ada.setTerm("Ada", "a-da");
+        await settle();
+
+        const held = gate();
+        ada.answerGate = held.promise;
+        server.refuseNext = "not-allowed";
+        ada.setTerm("Ada", "changed");
+        await Promise.resolve();
+        expect(ada.terms()).toEqual(["Ada:changed"]);
+
+        held.open();
+        await settle();
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+        expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", reason: "not-allowed", withdrawn: true });
+        // Taken back by the layer that drew it, not by the story's.
+        expect(ada.abandoned).toEqual([]);
+    });
+
+    it("lays somebody else's edit under the ones still on their way", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", false, true);
+        const bob = new Window(server, "bob", false, true);
+        await ada.sync.start();
+        await bob.sync.start();
+        const held = gate();
+        ada.answerGate = held.promise;
+
+        ada.setTerm("Ada", "a-da");
+        await Promise.resolve();
+        bob.setTerm("Bob", "bo-bu");
+        await settle();
+        // Bob's landed first on the server; Ada's is still drawn over it.
+        expect(ada.terms().sort()).toEqual(["Ada:a-da", "Bob:bo-bu"]);
+
+        held.open();
+        await settle();
+        expect(ada.terms().sort()).toEqual(["Ada:a-da", "Bob:bo-bu"]);
+        expect(bob.terms().sort()).toEqual(["Ada:a-da", "Bob:bo-bu"]);
+        // Drawn, taken back, Bob's, drawn again - and nothing on landing.
+        expect(ada.dictionaryApplied.map(op => (op as { term: string }).term)).toEqual(["Ada", "Ada", "Bob", "Ada"]);
+    });
+
+    it("keeps the team's undo reading the document as it was before a drawn edit", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", false, true);
+        await ada.sync.start();
+        ada.setTerm("Ada", "a-da");
+        await settle();
+        ada.setTerm("Ada", "changed");
+        await settle();
+        expect(ada.terms()).toEqual(["Ada:changed"]);
+
+        const held = gate();
+        ada.answerGate = held.promise;
+        expect(ada.history!.undo(projectHistoryScope())).toBe(true);
+        await Promise.resolve();
+        // The undo is drawn at once too, back on the reading before the change.
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+        held.open();
+        await settle();
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+        expect(ada.notices.filter(notice => notice.kind === "refused")).toEqual([]);
+    });
+
+    it("answers an agent by the server's word, not by what the screen shows", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", false, true);
+        await ada.sync.start();
+
+        const landed = ada.sync.collectSent(() => ada.setTerm("Ada", "a-da"));
+        expect(landed.sent).toHaveLength(1);
+        await expect(ada.sync.whenAnswered(landed.sent, 1000)).resolves.toBe(true);
+
+        server.refuseNext = "not-allowed";
+        const refused = ada.sync.collectSent(() => ada.setTerm("Ada", "changed"));
+        await expect(ada.sync.whenAnswered(refused.sent, 1000)).resolves.toBe(false);
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+    });
+
+    it("draws a story undo step before the server answers it", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        const held = gate();
+        ada.answerGate = held.promise;
+
+        const clientId = ada.sync.sendStep({ doc: "story", storyId: STORY }, insert("a"));
+        expect(clientId).not.toBeNull();
+        expect(ada.shown).toEqual([clientId]);
+        held.open();
+        await settle();
+        expect(ada.appliedAs).toEqual([clientId]);
     });
 });
