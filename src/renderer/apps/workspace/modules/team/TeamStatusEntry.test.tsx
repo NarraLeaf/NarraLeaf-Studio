@@ -52,7 +52,7 @@ vi.mock("@/lib/app/bridge", () => ({
 // The cell follows the latency preference and times the server through these; neither is what
 // these assertions are about, except the one that says where the figure goes.
 vi.mock("@/lib/settings/useGlobalSetting", () => ({ useGlobalSetting: () => true }));
-const latency = vi.hoisted(() => ({ current: null as { median: number; last: number } | null }));
+const latency = vi.hoisted(() => ({ current: null as { median: number; last: number } | "reconnecting" | null }));
 vi.mock("@/lib/team/useTeamLatency", async importOriginal => ({
     ...(await importOriginal<Record<string, unknown>>()),
     useTeamLatency: () => latency.current,
@@ -202,6 +202,15 @@ describe("the round trip", () => {
         expect(bad?.getAttribute("data-team-latency")).toBe("bad");
         expect(bad?.className).not.toContain("text-danger");
         expect(bad?.className).toContain("font-semibold");
+    });
+
+    it("gives its place to a spinning icon and a word while the session is re-opened", () => {
+        latency.current = "reconnecting";
+        cell({ serverSession: signedIn() });
+        const place = document.querySelector("[data-team-latency]");
+        expect(place?.getAttribute("data-team-latency")).toBe("reconnecting");
+        expect(place?.textContent).toBe("workspace.shell.team.latency.reconnecting");
+        expect(place?.querySelector("svg")?.getAttribute("class")).toContain("animate-spin");
     });
 
     it("is not drawn while there is no figure", () => {

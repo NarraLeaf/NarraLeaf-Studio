@@ -848,6 +848,7 @@ export const workspace = {
         latency: {
             value: "{ms} ms",
             title: "サーバーまでの往復遅延：直近 5 回の中央値 {median} ms、直近 {last} ms",
+            reconnecting: "再接続中",
         },
         account: {
             history: "バージョン履歴",

@@ -912,6 +912,7 @@ export const workspace = {
         latency: {
             value: "{ms} ms",
             title: "Round trip to the server: median of the last 5 is {median} ms, the last was {last} ms",
+            reconnecting: "Reconnecting",
         },
         account: {
             history: "Version history",

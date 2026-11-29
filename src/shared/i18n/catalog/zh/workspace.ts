@@ -840,6 +840,7 @@ export const workspace = {
         latency: {
             value: "{ms} ms",
             title: "到服务器的往返延迟：最近 5 次的中位数 {median} ms，最近一次 {last} ms",
+            reconnecting: "重连中",
         },
         account: {
             history: "历史版本",

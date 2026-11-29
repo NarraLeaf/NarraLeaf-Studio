@@ -14,9 +14,9 @@
  * ⚠ **Paused while the window is hidden.** A hidden window's timers are throttled, so a figure
  * timed then would mostly measure the throttling - and nobody is looking at it.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { TeamMethod } from "@shared/types/team";
+import { TeamMethod, type TeamConnection } from "@shared/types/team";
 
 import { teamCall } from "./teamCall";
 import { useTeamConnection } from "./useTeam";
@@ -45,13 +45,35 @@ export function medianOf(samples: readonly number[]): number {
 }
 
 /**
- * The round trip to one server, or null where there is none to show: no server, not connected,
- * switched off, or a server that does not answer `server.ping`.
+ * Whether a session that was up is on its way back: the main process alternates `offline` and
+ * `connecting` while it retries a dropped socket. An `offline` that carries a `problem` is not
+ * coming back on its own (the token was refused, the record is gone), so it is not "reconnecting".
+ * A session that was never ready is still connecting for the first time, which is not this either.
  */
-export function useTeamLatency(remoteOrigin: string | null, enabled: boolean): TeamLatency | null {
+export function isTeamReconnecting(connection: Pick<TeamConnection, "state" | "problem">, wasReady: boolean): boolean {
+    if (!wasReady) return false;
+    return connection.state === "connecting" || (connection.state === "offline" && connection.problem === undefined);
+}
+
+/**
+ * The round trip to one server, `"reconnecting"` while a session that was up is being re-opened,
+ * or null where there is nothing to show: no server, not connected yet, switched off, or a server
+ * that does not answer `server.ping`.
+ */
+export function useTeamLatency(remoteOrigin: string | null, enabled: boolean): TeamLatency | "reconnecting" | null {
     const connection = useTeamConnection(enabled ? remoteOrigin : null);
     const ready = connection.state === "ready";
     const [latency, setLatency] = useState<TeamLatency | null>(null);
+    // Per server and per switch-on: a different server, or the figure turned off and on again, is
+    // a first connection again rather than a reconnect.
+    const wasReady = useRef(false);
+    const readyKey = enabled ? remoteOrigin : null;
+    const lastKey = useRef(readyKey);
+    if (lastKey.current !== readyKey) {
+        lastKey.current = readyKey;
+        wasReady.current = false;
+    }
+    if (ready) wasReady.current = true;
 
     useEffect(() => {
         setLatency(null);
@@ -100,5 +122,6 @@ export function useTeamLatency(remoteOrigin: string | null, enabled: boolean): T
         };
     }, [enabled, ready, remoteOrigin, connection.since]);
 
+    if (readyKey !== null && isTeamReconnecting(connection, wasReady.current)) return "reconnecting";
     return latency;
 }
