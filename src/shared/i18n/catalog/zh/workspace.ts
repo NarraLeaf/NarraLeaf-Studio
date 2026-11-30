@@ -676,6 +676,12 @@ export const workspace = {
         docs: {
             refused: "服务器未接受该修改",
             refusedWithdrawn: "服务器未接受该修改，已从编辑器中撤回",
+            refusedReasons: {
+                nothingThere: "修改涉及的内容在服务器上不存在，或修改没有带来任何变化",
+                conflict: "相关内容已被其他成员修改",
+                rejected: "该修改不适用于服务器上的当前内容",
+                unreachable: "未能连接到服务器",
+            },
             areaRefused: "无权修改项目的该部分",
             areaRefusedDetail: "项目所有者允许修改的范围：{areas}",
             areaNames: {

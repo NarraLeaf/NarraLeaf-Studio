@@ -39,6 +39,7 @@ import {
 } from "../agentCall";
 import { AGENT_HISTORY_LABEL } from "../agentLookups";
 import { assertAgentMayStillWrite } from "../agentCommitGate";
+import { writeForAgent } from "../awaitLanded";
 import {
     AGENT_UNIT_ORIGINS,
     collectAgentTranslationUnits,
@@ -452,7 +453,14 @@ export const localizationSet: AgentToolHandler = async (args, { ctx, request, fo
     if (!dryRun && written > 0) {
         assertAgentMayStillWrite({ ctx, request, follow });
         const service = localizationService(ctx);
-        service.applyUnitEdits(code, editFor(after));
+        const { landed } = await writeForAgent(ctx, () => service.applyUnitEdits(code, editFor(after)));
+        if (!landed) {
+            throw refuse(
+                "unavailable",
+                "Sent to the team server, but it did not take the translations within 10 seconds - it refused them (Studio shows the author why) or it is slow.",
+                "Call localization_list to see what is there before trying again.",
+            );
+        }
         ctx.services.get<HistoryService>(Services.History).pushCommand(projectHistoryScope(), {
             label: AGENT_HISTORY_LABEL,
             undo: () => service.applyUnitEdits(code, editFor(before)),

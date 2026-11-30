@@ -433,6 +433,17 @@ export class TeamUndo {
     }
 
     /** An operation of ours was refused or never reached the server. */
+    /** An edit sent again under a new id (`TeamDocSync`'s library repair): its place in the turn follows it. */
+    public rekey(from: string, to: string): void {
+        const group = this.fresh.get(from);
+        if (group) {
+            this.fresh.delete(from);
+            group.intents.delete(from);
+            group.intents.add(to);
+            this.fresh.set(to, group);
+        }
+    }
+
     public abandoned(clientId: string): void {
         const waiter = this.awaiting.get(clientId);
         if (waiter) {

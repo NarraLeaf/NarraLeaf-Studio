@@ -118,6 +118,11 @@ class FakeServer {
                     return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason } };
                 }
                 const op = params.op as LiveStoryOp;
+                if ((params.document as { doc: string }).doc === "voice"
+                    && !this.files.has(`editor/voice/${(params.document as { locale: string }).locale}.json`)) {
+                    // A language's library the server does not hold: its applier makes the edit a no-op.
+                    return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "nothing-there" } };
+                }
                 if ((params.document as { doc: string }).doc !== "story") {
                     // Every other document: logged and broadcast; the windows hold their own copies.
                     const effect = { seq: this.log.length + 1, clientId: params.clientId as string, by, document: params.document, op, at: NOW };
@@ -347,7 +352,11 @@ class Window {
                 self: name,
                 history,
                 read: {
-                    sources: () => ({ story: this.document, dictionary: () => this.dictionary }),
+                    sources: () => ({
+                        story: this.document,
+                        dictionary: () => this.dictionary,
+                        takes: locale => (JSON.parse(this.disk.get(`editor/voice/${locale}.json`) ?? `{"units":{}}`) as { units: Record<string, never> }).units,
+                    }),
                     context: () => ({ document: this.document }),
                     storyEntry: () => undefined,
                     story: () => this.document,
@@ -365,6 +374,15 @@ class Window {
     /** Apply one operation to the copy that holds its document. */
     applyHere(document: LiveDocument, op: LiveStoryOp | LiveDictionaryOp, clientId?: string): void {
         this.appliedAs.push(clientId);
+        if (document.doc === "voice") {
+            const voice = op as unknown as { op: "set-take"; unitId: string; unit: unknown };
+            const path = `editor/voice/${document.locale}.json`;
+            const held = JSON.parse(this.disk.get(path) ?? `{"schemaVersion":1,"locale":"${document.locale}","units":{}}`) as { units: Record<string, unknown> };
+            if (voice.unit === null) delete held.units[voice.unitId];
+            else held.units[voice.unitId] = voice.unit;
+            this.disk.set(path, JSON.stringify(held));
+            return;
+        }
         if (document.doc === "dictionary") {
             this.dictionaryApplied.push(structuredClone(op as LiveDictionaryOp));
             applyDictionaryOpToDocument(this.dictionary, structuredClone(op as LiveDictionaryOp));
@@ -1577,5 +1595,52 @@ describe("edits drawn before the server answers", () => {
         held.open();
         await settle();
         expect(ada.appliedAs).toEqual([clientId]);
+    });
+});
+
+describe("a language added to a team project after it was set up", () => {
+    const LIBRARY = "editor/voice/ja.json";
+    const take = (unitId: string, assetId: string) => ({
+        op: "set-take" as const,
+        locale: "ja",
+        unitId,
+        unit: { assetId, sourceHash: "h", status: "recorded" } as never,
+    });
+    const takes = (window: Window) => Object.keys((JSON.parse(window.disk.get(LIBRARY) ?? `{"units":{}}`) as { units: object }).units);
+
+    it("puts the language's library up whole when the server holds none, and keeps the take", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", true, true);
+        await ada.sync.start();
+
+        const sent = ada.sync.collectSent(() => ada.sink?.({ doc: "voice", locale: "ja" }, take("u1", "clip-1")));
+        await expect(ada.sync.whenAnswered(sent.sent, 2000)).resolves.toBe(true);
+        await settle();
+
+        expect(takes(ada)).toEqual(["u1"]);
+        expect(JSON.parse(server.files.get(LIBRARY) ?? "null")).toMatchObject({ units: { u1: { assetId: "clip-1" } } });
+        expect(ada.notices.filter(notice => notice.kind === "refused")).toEqual([]);
+
+        // The library is there now: the next take goes as an ordinary edit.
+        ada.sink?.({ doc: "voice", locale: "ja" }, take("u2", "clip-2"));
+        await settle();
+        expect(takes(ada)).toEqual(["u1", "u2"]);
+        expect(server.log.filter(effect => (effect.document as { doc: string }).doc === "file")).toHaveLength(1);
+    });
+
+    it("lets the refusal stand when the server already holds the library", async () => {
+        const server = new FakeServer();
+        server.files.set(LIBRARY, `{"schemaVersion":1,"locale":"ja","units":{}}`);
+        const ada = new Window(server, "ada", true, true);
+        await ada.sync.start();
+
+        server.refuseNext = "nothing-there";
+        ada.sink?.({ doc: "voice", locale: "ja" }, take("u1", "clip-1"));
+        await settle();
+        await settle();
+
+        expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", reason: "nothing-there", withdrawn: true });
+        expect(takes(ada)).toEqual([]);
+        expect(server.log.filter(effect => (effect.document as { doc: string }).doc === "file")).toHaveLength(0);
     });
 });

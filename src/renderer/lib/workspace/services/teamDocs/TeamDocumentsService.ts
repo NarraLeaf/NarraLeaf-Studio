@@ -616,7 +616,7 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
                 }
                 notifications.warning(
                     translate(notice.withdrawn ? "workspace.shell.team.docs.refusedWithdrawn" : "workspace.shell.team.docs.refused"),
-                    notice.detail ?? notice.reason,
+                    refusalDetail(notice.reason, notice.detail),
                 );
                 return;
             case "restored":
@@ -646,4 +646,19 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         const view = this.getView();
         for (const listener of this.listeners) listener(view);
     }
+}
+
+/** The server's reason for refusing an edit, as the author reads it - with what it said, when it said more. */
+const REFUSAL_REASON_KEYS: Readonly<Record<string, TranslationKey>> = {
+    "nothing-there": "workspace.shell.team.docs.refusedReasons.nothingThere" as TranslationKey,
+    conflict: "workspace.shell.team.docs.refusedReasons.conflict" as TranslationKey,
+    rejected: "workspace.shell.team.docs.refusedReasons.rejected" as TranslationKey,
+    unreachable: "workspace.shell.team.docs.refusedReasons.unreachable" as TranslationKey,
+};
+
+function refusalDetail(reason: string, detail: string | undefined): string {
+    const key = REFUSAL_REASON_KEYS[reason];
+    if (key === undefined) return detail ?? reason;
+    const said = translate(key);
+    return detail === undefined || detail === reason ? said : `${said}: ${detail}`;
 }

@@ -149,6 +149,27 @@ export class TeamEarlyEdits {
         return wasDrawn;
     }
 
+    /** An edit sent again under a new id: it is settled by that id from now on. */
+    public rekey(document: LiveDocument, from: string, to: string): void {
+        const path = pathOf(document);
+        const edit = path === null ? undefined : this.edits.get(path)?.find(candidate => candidate.clientId === from);
+        if (edit !== undefined) edit.clientId = to;
+    }
+
+    /**
+     * An edit the server holds without an effect of its own - it arrived inside a whole document put
+     * up for it. It stays on screen as it is; nothing is applied and nothing is taken back.
+     */
+    public keep(document: LiveDocument, clientId: string): void {
+        this.flush();
+        const path = pathOf(document);
+        const list = path === null ? undefined : this.edits.get(path);
+        const index = list?.findIndex(edit => edit.clientId === clientId) ?? -1;
+        if (path === null || list === undefined || index < 0) return;
+        list.splice(index, 1);
+        if (list.length === 0) this.edits.delete(path);
+    }
+
     /** Forget every edit - the documents were just replaced, so none of them is on screen any more. */
     public clear(): void {
         this.edits.clear();
