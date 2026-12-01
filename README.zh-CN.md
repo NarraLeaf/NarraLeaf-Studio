@@ -16,9 +16,9 @@
 
 <p align="center"><a href="https://www.bilibili.com/video/BV1uSYA6VEBq/">在 BiliBili 观看（2:48）</a></p>
 
-![NarraLeaf Studio 预览](https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/studio-preview-wide.png)
+![NarraLeaf Studio 预览](https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/studio-workspace-zh.webp)
 
-![NarraLeaf Studio 截图](https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/screenshots-grid.png)
+![NarraLeaf Studio 截图](https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/studio-screenshots-zh.webp)
 
 视觉小说引擎的开发长期受制于笨拙的交互体验与有限的团队协作能力，NarraLeaf Studio 提供更直观的解决方案
 
