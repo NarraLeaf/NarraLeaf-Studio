@@ -2,6 +2,7 @@ import type { LiveDerived, LiveDocument, LiveStoryOp } from "@shared/live/ops";
 import { isProjectDocumentPath, isWholeFilePath, PROJECT_AREAS, projectAreaOf, projectDocumentPath, type ProjectArea, type ProjectOp, type TeamFileContent, type TeamFileDocument, type TeamFileOp, type TeamStoryLibraryOp } from "@shared/authority/project";
 import type { StoryDocument, StoryId, StoryLibraryEntry } from "@shared/types/story";
 import { storyDiffToOps } from "@shared/story/storyDiffToOps";
+import { applyStoryOpToDocument } from "@shared/story/applyStoryOp";
 import type { TeamDocHandler } from "./teamDocWiring";
 import {
     bytesOf,
@@ -64,6 +65,18 @@ export class TeamDocSync {
     private offlineBase: TeamDocOfflineBase | null = null;
     /** Offline story operations and the complete documents they came from, until replay finishes. */
     private replay: TeamDocReplay | null = null;
+    /**
+     * This window's story edits sent live whose answer never came back, by the id each went out
+     * under, in the order they were made. Each went into the copy to be replayed; the server may
+     * have applied it all the same. The next follow takes them into its replay (see
+     * {@link TeamDocReplay.ifLanded}) and clears this.
+     */
+    private readonly unanswered = new Map<string, { storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp }>();
+    /**
+     * While a follow brings this window in step: the id of each effect applied, by seq, so the
+     * replay can tell which of {@link unanswered} the server applied. Null outside a follow.
+     */
+    private seen: Map<number, string> | null = null;
     /** State writes share one order with conflict additions and removals. */
     private stateQueue: Promise<void> = Promise.resolve();
     private persistenceBlocked = false;
@@ -229,6 +242,7 @@ export class TeamDocSync {
                 // A follow that stopped short without going offline (lost to a newer connection, or
                 // thrown) leaves edits going into the copy, as before it began - never held for good.
                 if (this.sink === this.holding) this.install(null);
+                this.seen = null;
             }
         });
         this.following = run.catch(() => undefined);
@@ -320,8 +334,9 @@ export class TeamDocSync {
                     const stories = this.ports.story.snapshot();
                     // Each operation's id is minted once, here, and kept with the replay: see TeamDocReplay.
                     const operations = this.offlineOps(offline, stories).map(entry => ({ ...entry, clientId: this.mintClientId() }));
-                    if (operations.length > 0) {
-                        this.replay = { basedOn: offline.seq, stories, operations };
+                    const ifLanded = this.ifLanded(offline, stories);
+                    if (operations.length > 0 || ifLanded !== undefined) {
+                        this.replay = { basedOn: offline.seq, stories, operations, ...(ifLanded === undefined ? {} : { ifLanded }) };
                         try {
                             await this.persist();
                         } catch (error) {
@@ -330,8 +345,14 @@ export class TeamDocSync {
                         }
                     }
                 }
+                this.unanswered.clear();
+                // Read from here: the log from the base on is applied again, which shows what landed.
+                this.seen = new Map();
                 this.ports.story.restore(offline.stories);
                 this.appliedSeq = offline.seq;
+            } else {
+                // No base to replay against: nothing of these is replayed either way.
+                this.unanswered.clear();
             }
 
             // A refused file is recorded before any server version can replace the author's copy.
@@ -378,6 +399,10 @@ export class TeamDocSync {
             // what is on disk now is taken as agreed.
             this.known = await manifestOf(files, "whole");
             this.knownLoaded = true;
+        }
+        if (this.replay?.ifLanded !== undefined) {
+            await this.settleIfLanded(this.replay.ifLanded);
+            if (this.persistenceBlocked || this.lost(generation, link)) return;
         }
         while (this.replay !== null && this.replay.operations.length > 0) {
             const { storyId, op } = this.replay.operations[0]!;
@@ -1144,6 +1169,7 @@ export class TeamDocSync {
     }
 
     private apply(effect: TeamDocEffect): void {
+        this.seen?.set(effect.seq, effect.clientId);
         const document = effect.document as LiveDocument | { doc?: unknown } | null;
         if (document === null || typeof document !== "object" || typeof document.doc !== "string" || document.doc === "project") {
             // A restore's own step in the log: it arrives as a reset, not as an effect to apply.
@@ -1232,9 +1258,13 @@ export class TeamDocSync {
                 // Never reached the server (the connection went, or the new one has not agreed):
                 // it goes into this window's copy and is replayed, rather than lost.
                 void this.dropLink().then(() => {
+                    // The server may have applied it and only the answer been lost: kept, so the
+                    // replay can tell which it was (see TeamDocReplay.ifLanded).
+                    if (document.doc === "story") this.unanswered.set(clientId, { storyId: document.storyId, op: op as LiveStoryOp | TeamStoryLibraryOp });
                     try {
                         this.applyOwn(clientId, document as LiveDocument, op, derived);
                     } catch (error) {
+                        this.unanswered.delete(clientId);
                         this.ports.undo?.abandoned(clientId);
                         this.ports.notify({ kind: "refused", reason: "unreachable", detail: error instanceof Error ? error.message : String(error) });
                     }
@@ -1313,6 +1343,79 @@ export class TeamDocSync {
         const reason = readText(answered.value, "reason") ?? "refused";
         const detail = readText(answered.value, "detail");
         return { kind: "refusal", reason, ...(detail === undefined ? {} : { detail }) };
+    }
+
+    /**
+     * The replay to send instead if the server applied every one of {@link unanswered}: what changed
+     * since the base with those edits in it. Undefined when there are none, or one cannot be put
+     * into the base (the replay is then the plain one, as before).
+     *
+     * Worked out here, before the copy is replaced, because a story made offline is replayed from
+     * its library entry, which is only there until then.
+     */
+    private ifLanded(base: TeamDocOfflineBase, now: Record<StoryId, StoryDocument>): TeamDocReplay["ifLanded"] {
+        if (this.unanswered.size === 0) return undefined;
+        const stories = { ...base.stories };
+        const at = new Date().toISOString();
+        for (const { storyId, op } of this.unanswered.values()) {
+            try {
+                if (op.op === "create-story") {
+                    if (stories[storyId] !== undefined) return undefined;
+                    stories[storyId] = structuredClone(op.document);
+                } else if (op.op === "delete-story") {
+                    if (stories[storyId] === undefined) return undefined;
+                    delete stories[storyId];
+                } else {
+                    const was = stories[storyId];
+                    if (was === undefined) return undefined;
+                    const document = structuredClone(was);
+                    applyStoryOpToDocument(document, structuredClone(op), { now: at });
+                    stories[storyId] = document;
+                }
+            } catch {
+                return undefined;
+            }
+        }
+        return {
+            clientIds: [...this.unanswered.keys()],
+            operations: this.offlineOps({ ...base, stories }, now).map(entry => ({ ...entry, clientId: this.mintClientId() })),
+        };
+    }
+
+    /**
+     * Once the log since the base has been applied again: replay without the unanswered edits if the
+     * server applied all of them, or as it was if not. Kept before anything is sent, so a replay
+     * still carrying `ifLanded` has sent nothing yet.
+     */
+    private async settleIfLanded(ifLanded: NonNullable<TeamDocReplay["ifLanded"]>): Promise<void> {
+        const replay = this.replay!;
+        const seen = new Set(this.seen?.values() ?? []);
+        const landed = ifLanded.clientIds.every(id => seen.has(id));
+        const next: TeamDocReplay = landed
+            ? { basedOn: this.ownPrefix(replay.basedOn, new Set(ifLanded.clientIds)), stories: replay.stories, operations: ifLanded.operations }
+            : { basedOn: replay.basedOn, stories: replay.stories, operations: replay.operations };
+        this.replay = next;
+        try {
+            await this.persist();
+        } catch (error) {
+            this.replay = replay;
+            throw error;
+        }
+    }
+
+    /**
+     * `basedOn` moved past every effect right after it that is one of `own`: edits of this window's
+     * that the author made the rest on top of. Nobody else wrote anything in between, so a later
+     * edit to the same rows is not a conflict with the author's own. Stops at the first effect that
+     * is anybody else's, or that this follow did not see applied.
+     */
+    private ownPrefix(basedOn: number, own: ReadonlySet<string>): number {
+        let at = basedOn;
+        for (;;) {
+            const clientId = this.seen?.get(at + 1);
+            if (clientId === undefined || !own.has(clientId)) return at;
+            at += 1;
+        }
     }
 
     /**
@@ -1495,6 +1598,17 @@ type TeamDocReplay = {
      * than refused as a conflict with itself. Absent in a replay an older Studio saved.
      */
     operations: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp; clientId?: string }>;
+    /**
+     * Edits this window sent live whose answers were lost (`clientIds`), and the replay to send
+     * instead of `operations` if the server applied all of them: the changes made since on top of
+     * them. Settled once the log since `basedOn` has been applied again, before anything is sent,
+     * by looking for those ids in it. Without this, an edit that did land went out again in the
+     * replay and was refused as a conflict with itself.
+     */
+    ifLanded?: {
+        clientIds: string[];
+        operations: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp; clientId: string }>;
+    };
 };
 
 type StoredTeamDocConflict =

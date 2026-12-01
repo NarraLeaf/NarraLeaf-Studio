@@ -191,6 +191,8 @@ class Window {
     answerGate: Promise<void> | null = null;
     /** Intents the server applies whose answers never arrive (a timeout), counted down. */
     loseAnswers = 0;
+    /** With `loseAnswers`: the connection dies with the answer, before this window hears of it. */
+    dropWithAnswer = false;
     /** The link session this window's calls go out on now; a new one on every reconnect. */
     link: string;
     private links = 0;
@@ -274,6 +276,7 @@ class Window {
                 const answer = server.call(name, method, params, this.link);
                 if (method === "doc.intent" && this.loseAnswers > 0) {
                     this.loseAnswers -= 1;
+                    if (this.dropWithAnswer) this.online = false;
                     return { ok: false, problem: { detail: "timed out" } };
                 }
                 return answer;
@@ -1535,5 +1538,141 @@ describe("following a team project", () => {
             expect(server.files.get(SCHEMA)).toBe("personal");
             expect(again.sync.getView().conflicts).toEqual([]);
         });
+    });
+});
+
+describe("an edit whose answer was lost", () => {
+    /** Ada sends `op` live; the server applies it, and neither the answer nor the topic push arrives. */
+    async function landsUnheard(server: FakeServer, ada: Window, op: LiveStoryOp): Promise<void> {
+        server.deaf = true;
+        ada.loseAnswers = 1;
+        ada.dropWithAnswer = true;
+        ada.edit(op);
+        for (let i = 0; i < 3; i += 1) await settle();
+        server.deaf = false;
+        expect(ada.sync.getView().state).toBe("offline");
+    }
+
+    async function reconnect(ada: Window): Promise<void> {
+        ada.setOnline(true);
+        for (let i = 0; i < 8; i += 1) await settle();
+        expect(ada.sync.getView().state).toBe("online");
+    }
+
+    it("is not sent again once the log shows it landed, so it is no conflict with itself", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        ada.edit(insert("a", "one"));
+        await settle();
+        await landsUnheard(server, ada, update("a", "two"));
+
+        await reconnect(ada);
+
+        // Before, it went out again in the replay under a new id and was refused against its own landing.
+        expect(ada.sync.getView().conflicts).toEqual([]);
+        expect(server.log.filter(effect => effect.op.op === "update-block")).toHaveLength(1);
+        expect(server.intentIds).toHaveLength(2);
+        expect(ada.text("a")).toBe("two");
+        expect(ada.state?.replay).toBeUndefined();
+    });
+
+    it("lets an edit made on top of it offline land, rather than conflict with the author's own", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        const bob = new Window(server, "bob");
+        await ada.sync.start();
+        await bob.sync.start();
+        await landsUnheard(server, ada, insert("b", "first"));
+        ada.edit(update("b", "second"));
+
+        await reconnect(ada);
+        await settle();
+
+        expect(ada.sync.getView().conflicts).toEqual([]);
+        expect(server.log.map(effect => effect.op.op)).toEqual(["insert-block", "update-block"]);
+        expect(ada.rows()).toEqual(["b"]);
+        expect(ada.text("b")).toBe("second");
+        expect(bob.text("b")).toBe("second");
+    });
+
+    it("still finds a conflict with somebody else's edit made after it", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        const bob = new Window(server, "bob");
+        await ada.sync.start();
+        await bob.sync.start();
+        await landsUnheard(server, ada, insert("b", "first"));
+        await settle();
+        bob.edit(update("b", "bob's"));
+        await settle();
+        ada.edit(update("b", "ada's"));
+
+        await reconnect(ada);
+
+        expect(ada.sync.getView().conflicts).toMatchObject([{ kind: "story", op: { op: "update-block" }, reason: "conflict" }]);
+        expect(ada.text("b")).toBe("bob's");
+    });
+
+    it("moves past it but no further when somebody else's edit came after it", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        const bob = new Window(server, "bob");
+        await ada.sync.start();
+        ada.edit(insert("a", "one"));
+        await settle();
+        await bob.sync.start();
+        await landsUnheard(server, ada, insert("b", "first"));
+        await settle();
+        bob.edit(update("a", "bob's"));
+        await settle();
+        ada.edit(update("b", "second"));
+
+        await reconnect(ada);
+
+        expect(ada.sync.getView().conflicts).toEqual([]);
+        expect(ada.text("a")).toBe("bob's");
+        expect(ada.text("b")).toBe("second");
+    });
+
+    it("sends what the author took back offline, which the server holds", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        ada.edit(insert("a", "one"));
+        await settle();
+        await landsUnheard(server, ada, update("a", "two"));
+        ada.edit(update("a", "one"));
+
+        await reconnect(ada);
+
+        // Before, the copy matched the base, so nothing was replayed and the server kept "two".
+        expect(ada.sync.getView().conflicts).toEqual([]);
+        expect(ada.text("a")).toBe("one");
+        expect(server.log.at(-1)?.op).toMatchObject({ op: "update-block", blockId: "a" });
+    });
+
+    it("is replayed as before when it never reached the server", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        // The connection goes while the intent is on its way: the server never sees it.
+        let open!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (open = resolve));
+        ada.edit(insert("b", "first"));
+        await settle();
+        ada.setOnline(false);
+        open();
+        ada.answerGate = null;
+        for (let i = 0; i < 3; i += 1) await settle();
+        ada.edit(update("b", "second"));
+
+        ada.setOnline(true);
+        for (let i = 0; i < 8; i += 1) await settle();
+
+        expect(ada.sync.getView().state).toBe("online");
+        expect(ada.sync.getView().conflicts).toEqual([]);
+        expect(server.log.map(effect => effect.op.op)).toEqual(["insert-block"]);
+        expect(ada.text("b")).toBe("second");
     });
 });
