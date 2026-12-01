@@ -453,6 +453,7 @@ export const workspace = {
             changed: "This content has been changed since this step. Taking it would overwrite those changes.",
             gone: "The content this step changed has been deleted.",
             pending: "This step is still waiting for the server. Try again in a moment.",
+            syncing: "The project is syncing with the server. Try again in a moment.",
             unavailable: "This step has no record of what it replaced.",
             offline: "This step was recorded offline, and the files it changed cannot be brought back through the server.",
         },
@@ -723,6 +724,8 @@ export const workspace = {
         docs: {
             refused: "The server did not take that edit",
             areaRefused: "You may not change this part of the project",
+            syncingRefused: "Edits are paused while syncing with the server",
+            syncingRefusedDetail: "That edit was not made. Make it again once syncing has finished",
             areaRefusedDetail: "The project's owners let you edit: {areas}",
             areaNames: {
                 story: "story",

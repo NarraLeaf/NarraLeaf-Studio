@@ -59,6 +59,14 @@ class FakeServer {
     readonly agreed = new Set<string>();
     /** Every method asked, with the session it came in on. */
     readonly asked: Array<{ method: string; link: string | undefined }> = [];
+    /**
+     * Keep one effect per intent id, as the real server does (`doc_effects_once`): an id it already
+     * applied is answered with that effect. Off by default - windows of the same name started in the
+     * same millisecond would mint the same ids here, which the real windows' UUIDs never do.
+     */
+    oncePerId = false;
+    /** The id of every intent asked, in order. */
+    readonly intentIds: string[] = [];
 
     /**
      * Answer one call. `link` is the connection it came in on; a test speaking as another author
@@ -106,6 +114,9 @@ class FakeServer {
                 return { ok: true, value: { seq: this.log.length, path, size: bytes.length, offset: 0, chunk: btoa(String.fromCharCode(...bytes)) } };
             }
             case "doc.intent": {
+                this.intentIds.push(params.clientId as string);
+                const earlier = this.oncePerId ? this.log.find(effect => effect.clientId === params.clientId) : undefined;
+                if (earlier !== undefined) return { ok: true, value: { kind: "effect", effect: earlier } };
                 if ((params.document as { doc: string }).doc === "file") return this.putFile(by, params);
                 const op = params.op as LiveStoryOp;
                 const keys = opClaimKeys(op);
@@ -176,6 +187,10 @@ class Window {
     failStateWhen: ((state: TeamDocState) => boolean) | null = null;
     beforeStateSave: ((state: TeamDocState) => Promise<void>) | null = null;
     readonly notices: TeamDocNotice[] = [];
+    /** Holds every intent until it opens: a server slow to answer. */
+    answerGate: Promise<void> | null = null;
+    /** Intents the server applies whose answers never arrive (a timeout), counted down. */
+    loseAnswers = 0;
     /** The link session this window's calls go out on now; a new one on every reconnect. */
     link: string;
     private links = 0;
@@ -254,8 +269,14 @@ class Window {
                 // A round trip: the server answers later, never inside the call - and on whichever
                 // connection is current by then, as the real client sends a queued call.
                 await Promise.resolve();
+                if (method === "doc.intent") await this.answerGate;
                 if (!this.online) return { ok: false, problem: { detail: "offline" } };
-                return server.call(name, method, params, this.link);
+                const answer = server.call(name, method, params, this.link);
+                if (method === "doc.intent" && this.loseAnswers > 0) {
+                    this.loseAnswers -= 1;
+                    return { ok: false, problem: { detail: "timed out" } };
+                }
+                return answer;
             },
             listen: onEvent => {
                 this.deliverRaw = onEvent;
@@ -732,6 +753,142 @@ describe("following a team project", () => {
         expect(server.document.scenes[SCENE].blocks.a.payload).toEqual(row("a", "author offline change").payload);
     });
 
+    it("refuses an edit made while it is being brought in step, rather than losing it", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        ada.edit(insert("a", "one"));
+        await settle();
+        ada.setOnline(false);
+        await settle();
+        ada.edit(update("a", "offline"));
+
+        // Back online, with the server slow to answer the replay: the follow is under way.
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.setOnline(true);
+        for (let i = 0; i < 5; i += 1) await settle();
+        expect(ada.sync.getView().state).toBe("syncing");
+        expect(ada.sync.isHolding()).toBe(true);
+
+        // Before, these went into the copy: on screen, never sent, never replayed.
+        const asked = server.intentIds.length;
+        ada.edit(insert("during"));
+        ada.edit(insert("again"));
+        expect(ada.rows()).toEqual(["a"]);
+        expect(server.intentIds).toHaveLength(asked);
+        // Told once, not once an edit.
+        expect(ada.notices.filter(notice => notice.kind === "refused")).toEqual([{ kind: "refused", reason: "syncing" }]);
+
+        ada.answerGate = null;
+        release();
+        for (let i = 0; i < 5; i += 1) await settle();
+        expect(ada.sync.getView().state).toBe("online");
+        expect(ada.sync.isHolding()).toBe(false);
+        expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["a"]);
+        expect(ada.rows()).toEqual(["a"]);
+        expect(ada.text("a")).toBe("offline");
+
+        // And edits go to the server again.
+        ada.edit(insert("after"));
+        for (let i = 0; i < 3; i += 1) await settle();
+        expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["a", "after"]);
+        expect(ada.rows()).toEqual(["a", "after"]);
+    });
+
+    it("lets edits into the copy again when a follow is cut short by a new connection", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        ada.edit(insert("a", "one"));
+        await settle();
+        ada.setOnline(false);
+        await settle();
+        ada.edit(update("a", "offline"));
+
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.setOnline(true);
+        for (let i = 0; i < 5; i += 1) await settle();
+        expect(ada.sync.isHolding()).toBe(true);
+        // The socket is replaced under the follow, and nobody says so.
+        ada.swapLinkSilently();
+        ada.answerGate = null;
+        release();
+        for (let i = 0; i < 5; i += 1) await settle();
+        expect(ada.sync.isHolding()).toBe(false);
+    });
+
+    it("sends a replayed edit again under the id it first went out under, so one whose answer was lost lands once", async () => {
+        const server = new FakeServer();
+        server.oncePerId = true;
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        ada.edit(insert("a", "one"));
+        await settle();
+        ada.setOnline(false);
+        await settle();
+        ada.edit(update("a", "offline"));
+
+        // Back online: the replay reaches the server and is applied, but its answer never arrives.
+        ada.loseAnswers = 1;
+        ada.setOnline(true);
+        for (let i = 0; i < 5; i += 1) await settle();
+        expect(ada.sync.getView().state).toBe("offline");
+        expect(ada.state?.replay?.operations).toHaveLength(1);
+
+        ada.setOnline(false);
+        ada.setOnline(true);
+        for (let i = 0; i < 5; i += 1) await settle();
+
+        expect(ada.sync.getView().state).toBe("online");
+        const [sent, resent] = server.intentIds.slice(1);
+        expect(resent).toBe(sent);
+        expect(server.log.filter(effect => effect.op.op === "update-block")).toHaveLength(1);
+        // Before, the resend was a new intent, refused as a conflict with the first.
+        expect(ada.sync.getView().conflicts).toEqual([]);
+        expect(ada.text("a")).toBe("offline");
+        expect(ada.state?.replay).toBeUndefined();
+    });
+
+    it("gives a replay an older Studio saved an id before sending it, and keeps it for the resend", async () => {
+        const server = new FakeServer();
+        server.oncePerId = true;
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        ada.edit(insert("a", "one"));
+        await settle();
+        ada.setOnline(false);
+        await settle();
+        ada.edit(update("a", "offline"));
+        // The server never answers: the follow saves its replay and waits at it, until closed.
+        ada.answerGate = new Promise<void>(() => undefined);
+        ada.setOnline(true);
+        for (let i = 0; i < 5; i += 1) await settle();
+        expect(ada.state?.replay?.operations).toHaveLength(1);
+        ada.sync.stop();
+
+        // The same replay as an older Studio saved it: no ids.
+        const saved = structuredClone(ada.state)!;
+        for (const entry of saved.replay!.operations) delete entry.clientId;
+        const again = new Window(server, "ada-again");
+        again.document = structuredClone(ada.document);
+        again.state = saved;
+        again.loseAnswers = 1;
+        await again.sync.start();
+        for (let i = 0; i < 5; i += 1) await settle();
+        expect(again.state?.replay?.operations[0]?.clientId).toBe(server.intentIds.at(-1));
+
+        again.setOnline(false);
+        again.setOnline(true);
+        for (let i = 0; i < 5; i += 1) await settle();
+        const [sent, resent] = server.intentIds.slice(-2);
+        expect(resent).toBe(sent);
+        expect(server.log.filter(effect => effect.op.op === "update-block")).toHaveLength(1);
+        expect(again.sync.getView().conflicts).toEqual([]);
+        expect(again.state?.replay).toBeUndefined();
+    });
+
     it("keeps a full story when a refused move carries no row contents", async () => {
         const server = new FakeServer();
         const ada = new Window(server, "ada");
@@ -837,7 +994,7 @@ describe("following a team project", () => {
             expect(clone.sync.getView().state).toBe("online");
         });
 
-        it("records edits made while the record was being made, and takes over only the copy it kept", async () => {
+        it("records what changed while the record was being made, refuses editing meanwhile, and takes over only the copy it kept", async () => {
             const server = await teamWithOneRow();
             const bob = new Window(server, "bob");
             bob.document.scenes[SCENE].rootBlockIds.push("before");
@@ -845,11 +1002,15 @@ describe("following a team project", () => {
             bob.duringKeep = () => {
                 if (!once) return;
                 once = false;
-                bob.edit(insert("late"));
+                // A save reaching the copy while the record is made: recorded on the next pass.
+                bob.document.scenes[SCENE].rootBlockIds.push("late");
+                // An edit in the editor meanwhile is refused, not recorded and then taken off the screen.
+                bob.edit(insert("refused"));
             };
             await bob.sync.start();
             expect(bob.rows()).toEqual(["a"]);
             expect(JSON.parse(bob.kept.at(-1)!).scenes[SCENE].rootBlockIds).toEqual(["before", "late"]);
+            expect(bob.notices).toContainEqual({ kind: "refused", reason: "syncing" });
             expect(bob.sync.getView().state).toBe("online");
         });
 
