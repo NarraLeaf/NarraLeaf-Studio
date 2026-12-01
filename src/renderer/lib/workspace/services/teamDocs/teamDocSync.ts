@@ -96,6 +96,10 @@ export class TeamDocSync {
     private following: Promise<void> = Promise.resolve();
     /** An offline base being captured after a connection was found gone mid-edit. */
     private capturing: Promise<void> | null = null;
+    /** The sink the document services hand their edits to now. See {@link install}. */
+    private sink: TeamDocHandler | null = null;
+    /** Whether the author has been told, while {@link holding} is up, that an edit was not taken. */
+    private holdingTold = false;
     /** A kernel mismatch already told to the author, so a reconnecting window does not repeat it. */
     private mismatchTold = false;
 
@@ -162,7 +166,7 @@ export class TeamDocSync {
         if (this.scanInterval !== null) clearInterval(this.scanInterval);
         this.scanTimer = null;
         this.scanInterval = null;
-        this.ports.documents.install(null);
+        this.install(null);
         this.online = false;
         this.agreed = null;
         this.started = false;
@@ -221,6 +225,10 @@ export class TeamDocSync {
             } catch (error) {
                 if (!(error instanceof TeamDocStateError)) throw error;
                 this.storageFailure(error);
+            } finally {
+                // A follow that stopped short without going offline (lost to a newer connection, or
+                // thrown) leaves edits going into the copy, as before it began - never held for good.
+                if (this.sink === this.holding) this.install(null);
             }
         });
         this.following = run.catch(() => undefined);
@@ -284,6 +292,9 @@ export class TeamDocSync {
         const seq = readNumber(head.value, "seq") ?? 0;
         const mayEdit = readBoolean(head.value, "mayEdit") ?? true;
         const prunedThrough = readNumber(head.value, "prunedThrough") ?? 0;
+        // From here to the end of the follow nothing is edited: see `holding`. Edits made before this
+        // line are in the copy, and so in the replay taken from it below.
+        this.install(mayEdit ? this.holding : null);
         this.set({ state: "syncing", mayEdit, areas: readAreas(head.value) });
 
         // Files changed here since this window and the server last agreed - offline, or while this
@@ -307,7 +318,8 @@ export class TeamDocSync {
             if (offline !== null) {
                 if (this.replay === null) {
                     const stories = this.ports.story.snapshot();
-                    const operations = this.offlineOps(offline, stories);
+                    // Each operation's id is minted once, here, and kept with the replay: see TeamDocReplay.
+                    const operations = this.offlineOps(offline, stories).map(entry => ({ ...entry, clientId: this.mintClientId() }));
                     if (operations.length > 0) {
                         this.replay = { basedOn: offline.seq, stories, operations };
                         try {
@@ -346,7 +358,7 @@ export class TeamDocSync {
                     if (generation !== this.startGeneration) return;
                     this.online = false;
                     this.agreed = null;
-                    this.ports.documents.install(null);
+                    this.install(null);
                     this.set({ state: "offline" });
                     return;
                 }
@@ -369,7 +381,16 @@ export class TeamDocSync {
         }
         while (this.replay !== null && this.replay.operations.length > 0) {
             const { storyId, op } = this.replay.operations[0]!;
-            const answer = await this.send({ doc: "story", storyId }, op, undefined, this.replay.basedOn);
+            let clientId = this.replay.operations[0]!.clientId;
+            if (clientId === undefined) {
+                // A replay an older Studio saved, whose operations carry no id: given one now, and
+                // kept before it goes out, so that a resend is the same intent.
+                clientId = this.mintClientId();
+                this.replay = { ...this.replay, operations: [{ storyId, op, clientId }, ...this.replay.operations.slice(1)] };
+                await this.persist();
+                if (this.persistenceBlocked || this.lost(generation, link)) return;
+            }
+            const answer = await this.send({ doc: "story", storyId }, op, undefined, this.replay.basedOn, clientId);
             if (answer.kind === "refusal" && answer.reason === "unreachable") {
                 // Not sent: the replay stays as it is, for the next follow.
                 if (!this.lost(generation, link)) await this.goOffline();
@@ -390,7 +411,7 @@ export class TeamDocSync {
             throw error;
         }
         if (this.lost(generation, link)) return;
-        this.ports.documents.install(mayEdit ? this.handler : null);
+        this.install(mayEdit ? this.handler : null);
         this.set({ state: "online", seq: this.appliedSeq });
     }
 
@@ -409,7 +430,7 @@ export class TeamDocSync {
         if (this.online || this.agreed !== null) {
             this.online = false;
             this.agreed = null;
-            this.ports.documents.install(null);
+            this.install(null);
             this.set({ state: "offline" });
         }
         if (this.offlineBase === null && this.appliedSeq >= 0 && this.capturing === null) {
@@ -439,7 +460,7 @@ export class TeamDocSync {
         this.online = false;
         this.agreed = null;
         // Edits go straight into this window's copy from here on.
-        this.ports.documents.install(null);
+        this.install(null);
         if (this.offlineBase === null && this.appliedSeq >= 0) {
             // ❗ **Tracked as `capturing`, which a follow waits for before it agrees.** Taking the base
             // reads the whole project and is slow; waking from sleep drops the socket and opens a new
@@ -825,13 +846,25 @@ export class TeamDocSync {
         if (!this.online) {
             return;
         }
-        this.ports.documents.install(null);
+        // Held, not offline: the copy is being replaced, so an edit made meanwhile would be read over
+        // by the adoption or left unsent. See `holding`.
+        this.install(this.view.mayEdit ? this.holding : null);
         this.pending.clear();
         // Every step was about documents that have just been replaced.
         this.ports.undo?.reset();
-        await this.adoptBase();
-        await this.catchUp(seq);
-        this.ports.documents.install(this.view.mayEdit ? this.handler : null);
+        let adopted = false;
+        try {
+            await this.adoptBase();
+            await this.catchUp(seq);
+            adopted = true;
+        } finally {
+            if (this.sink === this.holding) {
+                // Online, edits go to the server again; still in a follow, they stay held until it ends
+                // (it installs the live sink itself); gone offline or failed, they go into the copy.
+                const live = adopted && this.online && this.view.state === "online" && this.view.mayEdit;
+                this.install(live ? this.handler : this.view.state === "syncing" ? this.holding : null);
+            }
+        }
         await this.persist();
         this.set({ seq: this.appliedSeq });
         this.ports.notify({ kind: "restored", revision, ...(by === undefined ? {} : { by }) });
@@ -1141,6 +1174,39 @@ export class TeamDocSync {
 
     /* -------------------------------------------------------------- sending */
 
+    /**
+     * Give the document services a sink: the live {@link handler}, {@link holding}, or none (null), in
+     * which case every edit goes straight into this window's copy, as offline.
+     */
+    private install(sink: TeamDocHandler | null): void {
+        if (sink === this.holding && this.sink !== this.holding) this.holdingTold = false;
+        this.sink = sink;
+        this.ports.documents.install(sink);
+    }
+
+    /** Whether edits are being refused while this window is brought in step. See {@link holding}. */
+    public isHolding(): boolean {
+        return this.sink === this.holding;
+    }
+
+    /**
+     * The sink while this window is being brought in step with the server: a follow after connecting,
+     * or a version somebody restored. Every edit is refused on the spot, and the author told once.
+     *
+     * ❗ **Not "into the copy, as offline".** For the whole of a follow the copy is the follow's to
+     * set: the agreed base is restored over it, the log is read into it, the replay lands in it. An
+     * edit made meanwhile is in neither the offline base nor the replay (both were taken before it),
+     * so it would be written over by the restore, or stay on screen without ever being sent. The window
+     * is a few round trips long; holding edits for it is far simpler than reconciling a third source.
+     */
+    private readonly holding: TeamDocHandler = () => {
+        if (!this.holdingTold) {
+            this.holdingTold = true;
+            this.ports.notify({ kind: "refused", reason: "syncing" });
+        }
+        return true;
+    };
+
     private readonly handler: TeamDocHandler = (document, op, derived) => {
         if (!this.online || !this.view.mayEdit) {
             return false;
@@ -1333,7 +1399,7 @@ export class TeamDocSync {
         }
         this.persistenceBlocked = true;
         this.online = false;
-        this.ports.documents.install(null);
+        this.install(null);
         this.set({ state: "offline", mayEdit: false });
     }
 
@@ -1422,7 +1488,13 @@ export type TeamDocOfflineBase = {
 type TeamDocReplay = {
     basedOn: number;
     stories: Record<StoryId, StoryDocument>;
-    operations: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp }>;
+    /**
+     * `clientId`: the id the operation goes out under, minted once when the replay is built and kept
+     * with it. An answer can be lost after the server applied the intent; sent again under the same
+     * id, it is answered with the effect it already made (the server keeps one effect per id) rather
+     * than refused as a conflict with itself. Absent in a replay an older Studio saved.
+     */
+    operations: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp; clientId?: string }>;
 };
 
 type StoredTeamDocConflict =
