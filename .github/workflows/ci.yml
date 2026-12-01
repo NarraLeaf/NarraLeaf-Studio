@@ -157,9 +157,6 @@ jobs:
           - name: windows-x64
             os: windows-latest
             args: --win --x64
-          - name: macos-arm64
-            os: macos-latest
-            args: --mac --arm64
 
     name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
