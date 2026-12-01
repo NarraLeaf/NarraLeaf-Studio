@@ -142,7 +142,9 @@ async function runChecks() {
         typecheck("shared"),
         // Counts the hard-coded styling patterns docs/design-system.md is retiring and fails if any
         // count rises above scripts/style-ratchet.baseline.json. A rise is argued for in the change
-        // that causes it, with `--save`, not discovered months later.
+        // that causes it, with `--save`, not discovered months later. The [hard] metrics (an
+        // `uppercase` label, a focus ring on a native control that draws nothing) cannot be argued
+        // for: `--save` never raises them.
         { name: "Style ratchet", args: ["scripts/style-ratchet.mjs"] },
         // The Chinese and Japanese starter projects are generated from the English one and checked
         // in; this regenerates them in memory and fails on any file that differs, or on an English

@@ -165,11 +165,14 @@ token 定义在 [tailwind.config.js](../tailwind.config.js),值在 [src/renderer
 ## 5. 交互态（统一写法）
 
 - **hover**：行 / 图标按钮一律 `hover:bg-fill`——共享 `Button` 的 ghost 变体内部就是它,手写行照抄这一档才与组件对齐;要更轻一档(密集列表、已有底色上再叠一层)用 `hover:bg-fill-subtle`。**hover 底不写 `edge` 系**:`edge` 只给 `border-`/`divide-`(见 §1),本条早先误写成 `hover:bg-edge-subtle` / `hover:bg-edge`,全仓没有一处是照它写的。
-- **focus**：统一 `focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50`;容器型输入用 `focus-within:` 变体。禁止 `focus:border-*` 与裸 hex ring。
+- **focus**：按元素分两种写法。
+  - **原生控件**（`<button>` / `<input>` / `<select>` / `<textarea>`）：`focus:border-primary`,共享组件就是这么写的;要可见焦点圈用 `.nl-focus-ring`。**不写 `focus:ring-*`**,原因见下面的警告框,ratchet 的 `native-control-ring` 会拦。
+  - **非原生元素**（`<div tabIndex>` / `<span role="button">`、容器型输入的 `focus-within:`）：`focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50`。
+  - 两种都禁止裸 hex ring。
 - **selected / active**：填充式 `bg-primary/15 text-fg`;导航类列表可加左竖条 `border-l-2 border-primary`;tab 用底部下划线 `bg-primary`。
 - **disabled**：统一 `disabled:opacity-50 disabled:cursor-not-allowed`。
 
-> ⚠️ **focus 那条在原生控件上是够不着的。** `styles.css` 里 `input:focus, textarea:focus, button:focus, select:focus { outline: none !important; box-shadow: none !important }` 会把 Tailwind 的 `focus:ring-*` / `focus-visible:ring-*` 整个吃掉（ring 就是 box-shadow）。所以 `<button>` / `<input>` / `<select>` 上写 ring 是**静默无效**的死代码,共享组件里改用 `focus:border-primary`（border-color 不受那条规则管）。真要给某个控件一个可见焦点圈,用 `.nl-focus-ring`（同样 `!important` 的 outline）。非原生控件（`<div>` / `<span role="button">`）不受影响,ring 照常生效。
+> ⚠️ **focus 那条在原生控件上是够不着的。** `styles.css` 里 `input:focus, textarea:focus, button:focus, select:focus { outline: none !important; box-shadow: none !important }` 会把 Tailwind 的 `focus:ring-*` / `focus-visible:ring-*` 整个吃掉（ring 就是 box-shadow）。所以 `<button>` / `<input>` / `<select>` / `<textarea>` 上写 ring 是**静默无效**的死代码,共享组件里改用 `focus:border-primary`（border-color 不受那条规则管）。真要给某个控件一个可见焦点圈,用 `.nl-focus-ring`（同样 `!important` 的 outline）。非原生控件（`<div>` / `<span role="button">`）不受影响,ring 照常生效。
 
 ## 6. 间距与动效
 
@@ -245,6 +248,24 @@ Phase 2 新增(用来替换各处手写模式):
 
 扫描范围见 [scripts/style-scan.mjs](../scripts/style-scan.mjs)：**只数字符串字面量,跳过测试文件、注释内容与标识符**。这不是图省事——组件库的 JSDoc 里写着它取代的手写模式（`Badge` 的注释就含 `rounded px-1.5 …`）,把注释算进债务等于让组件库为它消灭的债务背锅,唯一"修法"是删文档。标识符同理：类名只有进了字符串才到得了 DOM,所以一个**以类名命名的声明**不输出任何 CSS。`PluginInstallPermissions` 有个开关 `rounded-md` 的 `rounded?: boolean` prop,把它的每次出现都算成裸圆角债务,等于让门禁要求为迁就正则而改 prop 名。
 
+### 指标一览
+
+| 指标 | 拦什么 | 规范出处 |
+|---|---|---|
+| `arbitrary-hex` / `raw-neutral-palette` / `raw-white-black-alpha` / `raw-accent` | 绕过语义 token 的颜色 | §1 |
+| `arbitrary-px-font` | `text-[Npx]` | §4 |
+| `bare-or-arbitrary-rounded` | 裸 `rounded`、`rounded-[Npx]` | §2 |
+| `arbitrary-min-height` | `min-h-[Npx]`,刻度之外手钉的高度 | §3 |
+| `edge-as-hover-fill` | `hover:bg-edge*`,hover 底应为 `hover:bg-fill*` | §1、§5 |
+| `uppercase-label` **[hard]** | 类名里的 `uppercase` | §9、[help-system.md](help-system.md) |
+| `native-control-ring` **[hard]** | 原生控件上的 `focus:ring-*` / `focus-visible:ring-*` | §5 警告框 |
+
+后两项要看语法树：`uppercase` 只在**类名列表**里算（`className`、`cn()` 参数、名字像 class 的绑定、或多于一个词的字面量）,所以蓝图节点关键词表里的 `"uppercase"` 不算;ring 只在 `<button>` / `<input>` / `<select>` / `<textarea>` 的 `className` 上算,字面量、`cn()` 与同文件常量三条来路都会跟进去。
+
+**[hard] 指标是缺陷,不是债务**：`--save` 只会把它们的基线往下收,永远不会往上抬,所以升了只能修。`native-control-ring` 的基线是现存的死代码,删一处就降一处,不改任何视觉。
+
+ratchet 失败时会把升高那一项的**每一处**位置按文件列出来（基线不存位置,无法只指出新增的那条）,新增的那条就在这次改动碰过的文件里。
+
 **三个指标有"合法地板",不可能降到 0**,升了要按 §0 逐条核对是不是真的属于这些豁免：
 
 | 指标 | 地板来自 |
@@ -263,12 +284,12 @@ Phase 2 新增(用来替换各处手写模式):
 
 一句话的规矩：**界面只说当前状态、作者该做什么、做完会得到什么。不说机制,不说路线图,不跟人聊天。**
 
-两条可以直接跑的检查,与 §8 的门禁一样是机械的：
+破折号已经进了测试：[noDashes.test.ts](../src/shared/i18n/catalog/noDashes.test.ts) 拦三种语言 catalog 里的 `—`（区间用的 en dash `–` 不拦）,唯一放行的是粘贴向导分隔符的格式示例;中文句尾句号由 [zhPunctuation.test.ts](../src/shared/i18n/catalog/zhPunctuation.test.ts) 拦。
+
+描述实现的说法**没有进门禁**：真实 catalog 里有不少合理的 `because`（说明某项为什么没生效）,机械拦截只会制造豁免清单。写完文案手动跑一次,命中要逐条看：
 
 ```sh
-grep -nE '"[^"]*(—|——)[^"]*"' src/shared/i18n/catalog/*/*.ts
 grep -nE '"[^"]*(the engine|internally|because |which means)' src/shared/i18n/catalog/*/*.ts
 ```
 
-第一条命中的破折号**只在格式示例里合法**,别处一律拆成两句;第二条命中即是这条字符串在描述自己的
-实现,删掉那半句,不要改写。
+命中的那句如果是在描述自己的实现,删掉那半句,不要改写;说的是作者眼前的状态（「因为填充设成了颜色,所以没画出来」）就留着。

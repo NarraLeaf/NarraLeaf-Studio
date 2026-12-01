@@ -1574,7 +1574,7 @@ export const story = {
         // first thing an author reads about the camera in the slash menu and the command reference.
         // The one writing verb: every channel of the prop bag, on every subject, including the
         // camera (which is a reserved target name, not a command of its own).
-        transform: { label: "Transform", detail: "Move, scale, rotate, mask, filter or fade anything on stage \u2014 or the camera" },
+        transform: { label: "Transform", detail: "Move, scale, rotate, mask, filter or fade anything on stage, including the camera" },
         // The detail says "mirror", not "flip", because the word the command is named after is the
         // one thing it cannot explain: an author who is unsure what /flip does needs the other word.
         // The token is `mirror` because `flip` is a live alias of `/toggle`; the label follows the
