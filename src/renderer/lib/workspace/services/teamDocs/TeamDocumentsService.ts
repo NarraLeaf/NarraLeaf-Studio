@@ -439,6 +439,7 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
             read: createTeamUndoReaders(ctx),
             send: (document, op, derived) => this.sync?.sendStep(document, op, derived) ?? null,
             applyLocally: (document, op, derived) => wiring.apply(document, op, derived),
+            busy: () => this.sync?.isHolding() ?? false,
             notify: (title, detail) => ctx.services.get<UIService>(Services.UI).notifications.warning(title, detail),
             translate: key => translate(key as TranslationKey),
         });
@@ -611,6 +612,13 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
                     notifications.warning(
                         translate("workspace.shell.team.docs.areaRefused"),
                         translate("workspace.shell.team.docs.areaRefusedDetail", { areas: allowed || "-" }),
+                    );
+                    return;
+                }
+                if (notice.reason === "syncing") {
+                    notifications.warning(
+                        translate("workspace.shell.team.docs.syncingRefused"),
+                        translate("workspace.shell.team.docs.syncingRefusedDetail"),
                     );
                     return;
                 }

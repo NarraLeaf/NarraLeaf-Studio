@@ -101,6 +101,12 @@ export type TeamUndoPorts = {
     send(document: LiveDocument, op: ProjectOp, derived?: LiveDerived): string | null;
     /** Apply one operation of a step to this window's copy, for when nothing can be sent. */
     applyLocally(document: LiveDocument, op: ProjectOp, derived?: LiveDerived): void;
+    /**
+     * True while this window is being brought in step with the server (`TeamDocSync.isHolding`):
+     * a step is refused then, as an edit is. Its inverse is read off a copy that is being replaced
+     * under it, and would go out in the middle of the replay.
+     */
+    busy?(): boolean;
     notify(title: string, detail: string): void;
     translate(key: TranslationKey): string;
     /** For tests: how long a step's answer may take before the step gives up. */
@@ -235,9 +241,14 @@ function isLiveOp(op: ProjectOp): op is LiveOp {
     return op.op !== "create-story" && op.op !== "delete-story" && op.op !== "put-file";
 }
 
+/** Why a step will not move: what its inverse found, or how the step itself stands. */
+type StepRefusal = LiveInverseReason | "changed" | "pending" | "broken" | "syncing";
+
 /** Why a step was refused, in the author's words. */
-function refusalDetail(reason: LiveInverseReason | "changed" | "pending" | "broken"): TranslationKey {
+function refusalDetail(reason: StepRefusal): TranslationKey {
     switch (reason) {
+        case "syncing":
+            return "workspace.history.team.syncing" as TranslationKey;
         case "changed":
         case "scene-restored":
         case "chapter-restored":
@@ -504,6 +515,9 @@ export class TeamUndo {
      * than guessing where it stands.
      */
     private take(step: TeamUndoStep, direction: "undo" | "redo"): Promise<void> | void {
+        if (this.ports.busy?.() === true) {
+            this.refuse(direction, "syncing");
+        }
         if (step.pending) {
             this.refuse(direction, "pending");
         }
@@ -638,12 +652,12 @@ export class TeamUndo {
         return canonical(captureBefore(op, this.ports.read.sources(document, op)));
     }
 
-    private refuse(direction: "undo" | "redo", reason: LiveInverseReason | "changed" | "pending" | "broken"): never {
+    private refuse(direction: "undo" | "redo", reason: StepRefusal): never {
         this.notifyRefusal(direction, reason);
         throw new TeamUndoRefusal(reason);
     }
 
-    private notifyRefusal(direction: "undo" | "redo", reason: LiveInverseReason | "changed" | "pending" | "broken"): void {
+    private notifyRefusal(direction: "undo" | "redo", reason: StepRefusal): void {
         const title = direction === "undo" ? "workspace.history.team.undoRefused" : "workspace.history.team.redoRefused";
         this.ports.notify(this.ports.translate(title as TranslationKey), this.ports.translate(refusalDetail(reason)));
     }

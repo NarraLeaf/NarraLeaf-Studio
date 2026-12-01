@@ -415,6 +415,7 @@ export const workspace = {
             changed: "该步骤之后相关内容已被修改，继续操作将覆盖这些修改",
             gone: "该步骤涉及的内容已被删除",
             pending: "该步骤尚待服务器确认，请稍后再试",
+            syncing: "项目正在与服务器同步，请稍后再试",
             unavailable: "该步骤缺少撤销所需的记录",
             offline: "该步骤记录于离线期间，涉及的文件无法经服务器恢复",
         },
@@ -683,6 +684,8 @@ export const workspace = {
                 unreachable: "未能连接到服务器",
             },
             areaRefused: "无权修改项目的该部分",
+            syncingRefused: "正在与服务器同步，编辑已暂停",
+            syncingRefusedDetail: "该修改未生效，请在同步完成后重新操作",
             areaRefusedDetail: "项目所有者允许修改的范围：{areas}",
             areaNames: {
                 story: "故事",

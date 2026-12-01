@@ -65,6 +65,7 @@ function createHarness(options: { online?: boolean } = {}) {
     const queue: Array<{ clientId: string; document: LiveDocument; op: ProjectOp }> = [];
     const notify = vi.fn();
     let online = options.online ?? true;
+    let busy = false;
     let next = 0;
 
     const applyOp = (op: ProjectOp) => {
@@ -98,6 +99,7 @@ function createHarness(options: { online?: boolean } = {}) {
             return clientId;
         },
         applyLocally: (_target, op) => applyOp(op),
+        busy: () => busy,
         notify,
         translate: key => key,
         answerTimeoutMs: 1000,
@@ -150,6 +152,10 @@ function createHarness(options: { online?: boolean } = {}) {
         goOffline: () => {
             online = false;
         },
+        /** The sync bringing the window in step with the server (`TeamDocSync.isHolding`), or done. */
+        setBusy: (value: boolean) => {
+            busy = value;
+        },
     };
 }
 
@@ -176,6 +182,23 @@ describe("the team's undo", () => {
         expect(await h.step("redo")).toBe(true);
         expect(text(h.doc(), "a")).toBe("Hello");
         expect(h.notify).not.toHaveBeenCalled();
+    });
+
+    it("refuses a step while the window is being brought in step with the server, and keeps it for after", async () => {
+        const h = createHarness();
+        h.edit(setText("a", "Hello"));
+        await h.deliver();
+
+        h.setBusy(true);
+        expect(await h.step("undo")).toBe(false);
+        expect(h.queue).toEqual([]);
+        expect(text(h.doc(), "a")).toBe("Hello");
+        expect(h.notify).toHaveBeenCalledWith("workspace.history.team.undoRefused", "workspace.history.team.syncing");
+        expect(h.history.canUndo(SCENE)).toBe(true);
+
+        h.setBusy(false);
+        expect(await h.step("undo")).toBe(true);
+        expect(text(h.doc(), "a")).toBe("a");
     });
 
     it("refuses, and keeps the step, when somebody changed the row since", async () => {
