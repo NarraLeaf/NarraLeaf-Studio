@@ -431,7 +431,7 @@ function SplitRow({
             aria-label={action.label}
             onClick={action.onSelect}
             className={cn(
-                "w-full rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+                "w-full rounded-md text-left focus-visible:outline-none",
                 action.selected ? "bg-primary/10 ring-1 ring-primary/40" : "hover:bg-surface-raised",
             )}
         >

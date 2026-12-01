@@ -318,7 +318,7 @@ function BehaviourEventSection(props: {
                 ) : (
                     <button
                         type="button"
-                        className="flex min-h-[var(--nl-story-row-box)] w-full items-center gap-2 px-2 py-1 text-left text-sm text-fg-subtle hover:bg-fill focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50"
+                        className="flex min-h-[var(--nl-story-row-box)] w-full items-center gap-2 px-2 py-1 text-left text-sm text-fg-subtle hover:bg-fill focus-visible:outline-none"
                         // Opened on the trigger, so the command menu is up at once: a behaviour line is
                         // a command and nothing else.
                         onClick={() => open(null, trigger)}
@@ -354,7 +354,7 @@ function BehaviourRow(props: {
         <div className="group flex min-w-0 items-center gap-1 border-b border-edge px-2 py-1 hover:bg-fill">
             <button
                 type="button"
-                className="min-w-0 flex-1 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50"
+                className="min-w-0 flex-1 text-left focus-visible:outline-none"
                 onClick={props.onOpen}
             >
                 <StoryCommandLineBox>

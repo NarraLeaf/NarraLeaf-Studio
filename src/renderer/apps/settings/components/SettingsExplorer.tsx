@@ -809,7 +809,7 @@ export function SettingsExplorer<T>({
                                     data-tip={t("settings.resetToDefault")}
                                     aria-label={t("settings.resetToDefault")}
                                     onClick={() => void handleResetRow(entry)}
-                                    className="rounded-md p-0.5 text-fg-subtle opacity-0 transition-opacity hover:bg-fill hover:text-fg focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50 group-hover/setting:opacity-100"
+                                    className="rounded-md p-0.5 text-fg-subtle opacity-0 transition-opacity hover:bg-fill hover:text-fg focus-visible:opacity-100 focus-visible:outline-none group-hover/setting:opacity-100"
                                 >
                                     <RotateCcw className="h-3 w-3" />
                                 </button>

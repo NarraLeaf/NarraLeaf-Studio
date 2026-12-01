@@ -313,7 +313,7 @@ export function PluginPermissionApp() {
                             type="button"
                             onClick={handleDeny}
                             autoFocus
-                            className="no-drag flex h-9 min-w-0 items-center justify-center gap-2 rounded-md border border-edge bg-fill-subtle px-3 text-sm font-medium text-fg hover:bg-fill focus:outline-none focus:ring-2 focus:ring-primary/60"
+                            className="no-drag flex h-9 min-w-0 items-center justify-center gap-2 rounded-md border border-edge bg-fill-subtle px-3 text-sm font-medium text-fg hover:bg-fill focus:outline-none"
                         >
                             <X size={15} className="shrink-0" />
                             <span className="whitespace-nowrap">{request.kind === "install" ? t("pluginPermission.button.dontAllow") : t("pluginPermission.button.deny")}</span>

@@ -554,7 +554,7 @@ export function BuildDialogContent({
                             className={cn(
                                 "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs",
                                 "transition-colors duration-150",
-                                "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50",
+                                "focus-visible:outline-none",
                                 page === id ? "bg-primary/15 text-fg" : "text-fg-muted hover:bg-fill",
                             )}
                         >

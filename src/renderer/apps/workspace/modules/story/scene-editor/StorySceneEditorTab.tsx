@@ -345,7 +345,7 @@ export function StorySceneOverviewBlock(props: {
                 onClick={toggleCollapsed}
                 aria-expanded={!collapsed}
                 data-tip={collapsed ? t("common.expand") : t("common.collapse")}
-                className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-fill focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/60"
+                className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-fill"
             >
                 {collapsed ? (
                     <ChevronRight className="h-4 w-4 shrink-0 text-fg-subtle" />
@@ -389,7 +389,7 @@ export function StorySceneOverviewBlock(props: {
             >
                 <button
                     type="button"
-                    className="group relative aspect-[16/9] min-h-40 overflow-hidden rounded-md border border-edge bg-surface text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/70 disabled:cursor-not-allowed"
+                    className="group relative aspect-[16/9] min-h-40 overflow-hidden rounded-md border border-edge bg-surface text-left focus-visible:outline-none disabled:cursor-not-allowed"
                     onClick={() => setSelectorOpen(true)}
                     {...writes.writes(false, backgroundAssetId ? t("story.sceneEditor.changeBackgroundTitle") : t("story.sceneEditor.selectBackgroundTitle"))}
                 >

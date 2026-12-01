@@ -153,7 +153,7 @@ export function FontAssetField<TData extends UIInspectorData>({
                     type="button"
                     ref={previewRef}
                     onClick={() => setSelectorOpen(true)}
-                    className="relative mt-1 w-full rounded-xl border border-edge bg-surface px-3 py-3 text-left focus:outline-none focus:ring-2 focus:ring-primary/70"
+                    className="relative mt-1 w-full rounded-xl border border-edge bg-surface px-3 py-3 text-left focus:outline-none"
                     {...freeze.writes()}
                 >
                     <div className="flex items-center gap-2 text-xs text-fg-muted">

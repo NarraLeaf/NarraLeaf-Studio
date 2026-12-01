@@ -222,7 +222,7 @@ function AnomalyRow({ anomaly }: { anomaly: WorkspaceAnomaly }) {
             <button
                 type="button"
                 onClick={() => void copy()}
-                className="absolute right-1 top-1 rounded-md p-1 text-fg-subtle opacity-0 transition-colors duration-150 hover:bg-fill hover:text-fg focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50 group-hover:opacity-100"
+                className="absolute right-1 top-1 rounded-md p-1 text-fg-subtle opacity-0 transition-colors duration-150 hover:bg-fill hover:text-fg focus-visible:opacity-100 focus-visible:outline-none group-hover:opacity-100"
                 aria-label={t("workspace.recovery.problems.copy")}
                 data-tip={copied ? t("workspace.recovery.problems.copied") : t("workspace.recovery.problems.copy")}
             >
@@ -268,7 +268,7 @@ function ProbeRow({
                     type="button"
                     onClick={onRun}
                     disabled={busy}
-                    className="rounded-md px-1.5 py-0.5 text-2xs text-fg-muted transition-colors duration-150 hover:bg-fill hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="rounded-md px-1.5 py-0.5 text-2xs text-fg-muted transition-colors duration-150 hover:bg-fill hover:text-fg focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                 >
                     {probe.status === "untried"
                         ? t("workspace.recovery.probes.run")

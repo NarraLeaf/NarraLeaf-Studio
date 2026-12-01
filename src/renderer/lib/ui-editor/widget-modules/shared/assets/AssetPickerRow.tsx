@@ -131,7 +131,7 @@ export function AssetPickerRow({
                     disabled={readOnly}
                     onClick={() => setSelectorOpen(true)}
                     data-tip={assetName ?? undefined}
-                    className="flex w-full items-center gap-2 rounded-md border border-edge bg-surface px-2 py-1.5 text-left text-xs text-fg focus:outline-none focus:ring-1 focus:ring-primary/40 disabled:cursor-default"
+                    className="flex w-full items-center gap-2 rounded-md border border-edge bg-surface px-2 py-1.5 text-left text-xs text-fg focus:outline-none disabled:cursor-default"
                 >
                     <Icon className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                     <span className={assetId || onClearEmpty ? "min-w-0 flex-1 truncate" : "min-w-0 flex-1 truncate text-fg-subtle"}>

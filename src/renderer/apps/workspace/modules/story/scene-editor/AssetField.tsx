@@ -104,7 +104,7 @@ export function AssetField(props: {
             {previewUrl ? (
                 <button
                     type="button"
-                    className="group relative mb-2 block w-full overflow-hidden rounded-md border border-edge bg-surface focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/70"
+                    className="group relative mb-2 block w-full overflow-hidden rounded-md border border-edge bg-surface focus-visible:outline-none"
                     onClick={() => setSelectorOpen(true)}
                     aria-label={t("storyInspector.asset.selectTitle", { label: props.label ?? "" })}
                 >

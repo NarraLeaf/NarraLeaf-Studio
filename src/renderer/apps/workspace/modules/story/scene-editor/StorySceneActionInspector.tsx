@@ -3487,7 +3487,7 @@ function BackgroundActionEditor(props: {
                     <button
                         ref={imageButtonRef}
                         type="button"
-                        className="group relative aspect-[16/9] min-h-32 overflow-hidden rounded-md border border-edge bg-surface text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/70"
+                        className="group relative aspect-[16/9] min-h-32 overflow-hidden rounded-md border border-edge bg-surface text-left focus-visible:outline-none"
                         onClick={() => setSelectorOpen(true)}
                     >
                         {url ? (

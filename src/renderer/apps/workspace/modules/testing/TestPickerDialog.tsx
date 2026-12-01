@@ -263,7 +263,7 @@ function TestRow({
                 // Without it this row is the one hand cursor in the window.
                 "grid min-w-0 cursor-default gap-0.5 rounded-md px-2 py-1.5 text-left",
                 "transition-colors duration-150",
-                "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50",
+                "focus-visible:outline-none",
                 !available
                     ? "cursor-not-allowed text-fg-subtle"
                     : selected

@@ -678,7 +678,7 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
                                     const rect = e.currentTarget.getBoundingClientRect();
                                     setRowMenu({ project, x: rect.right, y: rect.bottom + 4 });
                                 }}
-                                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-edge-strong transition-opacity cursor-default"
+                                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none transition-opacity cursor-default"
                                 data-tip={t("launcher.projects.moreActions")}
                                 aria-label={t("launcher.projects.moreActionsNamed", { name: project.name })}
                             >
@@ -878,7 +878,7 @@ function UnclonedGroup({
                                 const rect = e.currentTarget.getBoundingClientRect();
                                 onMenu(project, rect.right, rect.bottom + 4);
                             }}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-edge-strong transition-opacity cursor-default"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none transition-opacity cursor-default"
                             data-tip={t("launcher.projects.moreActions")}
                             aria-label={t("launcher.projects.moreActionsNamed", { name: project.name })}
                         >

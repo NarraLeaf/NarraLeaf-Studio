@@ -533,7 +533,7 @@ function ListToggleControl({
     return (
         <button
             type="button"
-            className="flex h-9 w-full items-center justify-between gap-3 rounded-md border border-edge bg-transparent px-2.5 text-left text-xs font-medium text-fg transition hover:bg-fill-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+            className="flex h-9 w-full items-center justify-between gap-3 rounded-md border border-edge bg-transparent px-2.5 text-left text-xs font-medium text-fg transition hover:bg-fill-subtle focus:outline-none"
             aria-pressed={checked}
             onClick={() => onChange(!checked)}
         >

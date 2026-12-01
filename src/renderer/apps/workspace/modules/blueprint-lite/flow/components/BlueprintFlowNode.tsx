@@ -1263,7 +1263,7 @@ function KeyboardBindingCardControl({
             ) : null}
             <button
                 type="button"
-                className={`flex min-h-[26px] w-full min-w-0 items-center gap-1.5 rounded-md border px-2 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50 ${
+                className={`flex min-h-[26px] w-full min-w-0 items-center gap-1.5 rounded-md border px-2 py-1 text-left transition-colors focus-visible:outline-none ${
                     listening
                         ? "border-primary/45 bg-primary/10 text-primary"
                         : "border-edge bg-surface text-fg hover:border-primary/35 hover:bg-fill-subtle"
@@ -1288,7 +1288,7 @@ function KeyboardBindingCardControl({
             {displayValue ? (
                 <button
                     type="button"
-                    className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-fg-subtle hover:bg-fill hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-fg-subtle hover:bg-fill hover:text-fg focus-visible:outline-none"
                     data-tip={t("blueprint.keyboard.clear")}
                     aria-label={t("blueprint.keyboard.clear")}
                     onMouseDown={event => {
@@ -1351,7 +1351,7 @@ function NodeFamilySwitch({
             <button
                 ref={buttonRef}
                 type="button"
-                className="nodrag -my-1 grid h-5 w-5 shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-fill hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50"
+                className="nodrag -my-1 grid h-5 w-5 shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-fill hover:text-fg focus-visible:outline-none"
                 aria-label={label}
                 aria-haspopup="menu"
                 aria-expanded={menuAt !== null}
@@ -2533,7 +2533,7 @@ function BlueprintElementLiteralNodeCard({
             <div className="mx-2 my-1.5">
                 <button
                     type="button"
-                    className="nodrag block w-full overflow-hidden rounded-md border border-edge bg-fill-subtle p-1.5 text-left transition-colors hover:border-primary/35 hover:bg-fill focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50"
+                    className="nodrag block w-full overflow-hidden rounded-md border border-edge bg-fill-subtle p-1.5 text-left transition-colors hover:border-primary/35 hover:bg-fill focus-visible:outline-none"
                     aria-label={elementPreview ? t("blueprint.element.selectNamed", { name: boundLabel }) : t("blueprint.element.select")}
                     onMouseDown={stopFlowNodePointerBubble}
                     onPointerDown={stopFlowNodePointerBubble}
