@@ -47,6 +47,8 @@ class FakeServer {
     readonly listeners = new Set<Listener>();
     /** Drop topic deliveries, to make a window find a gap. */
     deaf = false;
+    /** Answer the next `doc.intent` as if the connection died after the server applied it. */
+    dropIntentAnswers = 0;
     prunedThrough = 0;
     /** Whole files, as text, and the seq that last wrote each. */
     readonly files = new Map<string, string>();
@@ -59,6 +61,8 @@ class FakeServer {
     readonly agreed = new Set<string>();
     /** Every method asked, with the session it came in on. */
     readonly asked: Array<{ method: string; link: string | undefined }> = [];
+    /** The client id of every `doc.intent`, in the order the server saw them. */
+    readonly intentIds: string[] = [];
 
     /**
      * Answer one call. `link` is the connection it came in on; a test speaking as another author
@@ -106,8 +110,16 @@ class FakeServer {
                 return { ok: true, value: { seq: this.log.length, path, size: bytes.length, offset: 0, chunk: btoa(String.fromCharCode(...bytes)) } };
             }
             case "doc.intent": {
+                this.intentIds.push(params.clientId as string);
                 if ((params.document as { doc: string }).doc === "file") return this.putFile(by, params);
                 const op = params.op as LiveStoryOp;
+                // The server answers a resend of an intent it already applied with the first effect
+                // (`doc_effects_once` in NarraLeaf-Team); a window that minted a new id per attempt
+                // would never see this branch.
+                const earlier = this.log.find(effect => effect.clientId === params.clientId);
+                if (earlier !== undefined) {
+                    return { ok: true, value: { kind: "effect", effect: earlier } };
+                }
                 const keys = opClaimKeys(op);
                 const basedOn = params.basedOn as number | undefined;
                 if (basedOn !== undefined) {
@@ -122,6 +134,11 @@ class FakeServer {
                 const effect = { seq: this.log.length + 1, clientId: params.clientId as string, by, document: params.document, op, at: NOW };
                 this.log.push(effect);
                 for (const key of keys) this.written.set(key, effect.seq);
+                if (this.dropIntentAnswers > 0) {
+                    // Applied, and the socket died before anything came back: no answer, no topic push.
+                    this.dropIntentAnswers -= 1;
+                    return { ok: false, problem: { detail: "connection lost after the intent was applied", code: "refused" } };
+                }
                 if (!this.deaf) {
                     for (const listener of this.listeners) listener({ kind: "doc-effect", effect });
                 }
@@ -1011,6 +1028,27 @@ describe("following a team project", () => {
             expect(ada.rows()).toEqual(["a", "queued"]);
             expect(ada.sync.getView().state).toBe("online");
             expect(ada.notices.filter(notice => notice.kind === "refused")).toEqual([]);
+        });
+
+        it("replays an intent whose answer was lost under the id it was first sent with", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada");
+            await ada.sync.start();
+
+            // The server applies the edit and the answer is lost on the way back.
+            server.dropIntentAnswers = 1;
+            ada.edit(insert("once", "once"));
+            await settle();
+            ada.setOnline(false);
+            ada.setOnline(true);
+            for (let i = 0; i < 12; i += 1) await settle();
+
+            // The retry carried the first id, which is what lets the server answer it with the effect
+            // it already holds (`doc_effects_once`) instead of applying the edit a second time.
+            expect(server.intentIds).toHaveLength(2);
+            expect(server.intentIds[1]).toBe(server.intentIds[0]);
+            expect(server.log).toHaveLength(1);
+            expect(ada.rows()).toEqual(["once"]);
         });
 
         it("does not send an edit made after the connection changed but before it was told", async () => {

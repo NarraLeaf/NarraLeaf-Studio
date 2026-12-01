@@ -69,6 +69,18 @@ export class TeamDocSync {
     private persistenceBlocked = false;
     /** While true, arriving effects wait in {@link pending}. See {@link holdEffects}. */
     private held = false;
+    /**
+     * Client ids this window has already applied to its own copy. An intent that landed but whose
+     * answer was lost is applied here once (see the `unreachable` branch of {@link handler}) and then
+     * arrives again as its own effect; that second arrival must move the seq without applying twice.
+     */
+    private readonly ownApplied = new Set<string>();
+    /**
+     * Intents this window put into its copy because their answer was lost, by client id. A replay
+     * sends these as they were, so the server answers with the effect it already holds instead of
+     * applying the edit a second time.
+     */
+    private readonly unconfirmed = new Map<string, { document: LiveDocument; op: ProjectOp; derived?: LiveDerived }>();
     /** Holds taken while a file is put back from the server; effects wait while any is up. */
     private fileHolds = 0;
     /** What this window and the server last agreed each whole file is: its digest, by path. */
@@ -320,6 +332,9 @@ export class TeamDocSync {
                 }
                 this.ports.story.restore(offline.stories);
                 this.appliedSeq = offline.seq;
+                // The copy below is the agreed base, so an intent applied here earlier is no longer in
+                // it. Replaying that intent must apply its effect when it comes back.
+                this.ownApplied.clear();
             }
 
             // A refused file is recorded before any server version can replace the author's copy.
@@ -368,8 +383,13 @@ export class TeamDocSync {
             this.knownLoaded = true;
         }
         while (this.replay !== null && this.replay.operations.length > 0) {
-            const { storyId, op } = this.replay.operations[0]!;
-            const answer = await this.send({ doc: "story", storyId }, op, undefined, this.replay.basedOn);
+            const { storyId, op, clientId } = this.replay.operations[0]!;
+            // An operation whose earlier attempt may have landed is resent exactly as it was, under
+            // the same id, so the server answers with the first effect rather than applying it again.
+            const unconfirmed = this.unconfirmed.get(clientId);
+            const answer = unconfirmed === undefined
+                ? await this.send({ doc: "story", storyId }, op, undefined, this.replay.basedOn, clientId)
+                : await this.send(unconfirmed.document, unconfirmed.op, unconfirmed.derived, this.replay.basedOn, clientId);
             if (answer.kind === "refusal" && answer.reason === "unreachable") {
                 // Not sent: the replay stays as it is, for the next follow.
                 if (!this.lost(generation, link)) await this.goOffline();
@@ -1111,6 +1131,11 @@ export class TeamDocSync {
     }
 
     private apply(effect: TeamDocEffect): void {
+        if (this.ownApplied.delete(effect.clientId)) {
+            // This window already put this intent into its copy when the answer was lost. The effect
+            // is that same edit coming back: take it as confirmed, not as a second edit.
+            return;
+        }
         const document = effect.document as LiveDocument | { doc?: unknown } | null;
         if (document === null || typeof document !== "object" || typeof document.doc !== "string" || document.doc === "project") {
             // A restore's own step in the log: it arrives as a reset, not as an effect to apply.
@@ -1167,7 +1192,7 @@ export class TeamDocSync {
                 // it goes into this window's copy and is replayed, rather than lost.
                 void this.dropLink().then(() => {
                     try {
-                        this.applyOwn(clientId, document as LiveDocument, op, derived);
+                        this.applyUnconfirmed(clientId, document as LiveDocument, op, derived);
                     } catch (error) {
                         this.ports.undo?.abandoned(clientId);
                         this.ports.notify({ kind: "refused", reason: "unreachable", detail: error instanceof Error ? error.message : String(error) });
@@ -1215,6 +1240,22 @@ export class TeamDocSync {
         undo.landed(clientId, { document, op, ...(derived === undefined ? {} : { derived }) }, before);
     }
 
+    /**
+     * Put one of this window's own intents into the copy when its answer was lost, remembering the id
+     * so that the effect it produces on the way back is not applied a second time.
+     */
+    private applyUnconfirmed(clientId: string, document: LiveDocument, op: ProjectOp, derived?: LiveDerived): void {
+        this.ownApplied.add(clientId);
+        this.unconfirmed.set(clientId, { document, op, ...(derived === undefined ? {} : { derived }) });
+        try {
+            this.applyOwn(clientId, document, op, derived);
+        } catch (error) {
+            this.ownApplied.delete(clientId);
+            this.unconfirmed.delete(clientId);
+            throw error;
+        }
+    }
+
     private mintClientId(): string {
         return `${this.ports.instance}:${Date.now().toString(36)}:${(this.nextClient++).toString(36)}`;
     }
@@ -1254,23 +1295,32 @@ export class TeamDocSync {
      * story made or removed here as making or removing it.
      */
     private offlineOps(base: TeamDocOfflineBase, now: Record<StoryId, StoryDocument>): TeamDocReplay["operations"] {
-        const ops: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp }> = [];
+        const ops: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp; clientId: string }> = [];
+        // An edit this window applied because its answer was lost is sent again under the id it first
+        // carried, so the server answers with the effect it already holds. Anything else is a new
+        // intent and gets a new id, minted once here and kept for every attempt.
+        const unconfirmed = new Map([...this.unconfirmed].map(([id, intent]) => [intentKey(intent.document, intent.op), id]));
+        const push = (storyId: StoryId, op: LiveStoryOp | TeamStoryLibraryOp) => {
+            const reused = unconfirmed.get(intentKey({ doc: "story", storyId }, op));
+            if (reused !== undefined) unconfirmed.delete(intentKey({ doc: "story", storyId }, op));
+            ops.push({ storyId, op, clientId: reused ?? this.mintClientId() });
+        };
         for (const [storyId, mine] of Object.entries(now)) {
             const was = base.stories[storyId];
             if (was === undefined) {
                 const entry = this.ports.story.entry?.(storyId);
                 if (entry !== undefined) {
-                    ops.push({ storyId, op: { op: "create-story", entry, document: structuredClone(mine) } });
+                    push(storyId, { op: "create-story", entry, document: structuredClone(mine) });
                 }
                 continue;
             }
             for (const op of storyDiffToOps(was, mine)) {
-                ops.push({ storyId, op });
+                push(storyId, op);
             }
         }
         if (this.ports.story.entry !== undefined) {
             for (const storyId of Object.keys(base.stories)) {
-                if (now[storyId] === undefined) ops.push({ storyId, op: { op: "delete-story" } });
+                if (now[storyId] === undefined) push(storyId, { op: "delete-story" });
             }
         }
         return ops;
@@ -1402,6 +1452,27 @@ export type TeamDocConflict =
 /** A file a listing names without its bytes: held as a note by the server. */
 type TeamFileNote = { path: string; digest: string; size: number; transferId?: string };
 
+/**
+ * What identifies an intent for reuse across attempts: the document it is about and the operation,
+ * with keys in a fixed order so the same intent always reads the same.
+ */
+function intentKey(document: LiveDocument, op: ProjectOp): string {
+    return JSON.stringify([document, sortKeys(op)]);
+}
+
+function sortKeys(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(sortKeys);
+    if (value === null || typeof value !== "object") return value;
+    return Object.fromEntries(
+        Object.entries(value as Record<string, unknown>)
+            // A missing key and one set to null mean the same thing to every operation, and the two
+            // spellings differ between the live edit and the one `storyDiffToOps` derives from it.
+            .filter(([, inner]) => inner !== null && inner !== undefined)
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([key, inner]) => [key, sortKeys(inner)]),
+    );
+}
+
 export type TeamDocEffect = {
     seq: number;
     clientId: string;
@@ -1422,7 +1493,13 @@ export type TeamDocOfflineBase = {
 type TeamDocReplay = {
     basedOn: number;
     stories: Record<StoryId, StoryDocument>;
-    operations: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp }>;
+    /**
+     * Each operation keeps the client id it is sent under, for as long as it is replayed. The server
+     * dedupes intents by `(project, clientId)`, so an attempt whose answer was lost is answered with
+     * the first effect instead of landing a second time. Minting a fresh id per attempt would walk
+     * straight past that index.
+     */
+    operations: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp; clientId: string }>;
 };
 
 type StoredTeamDocConflict =
