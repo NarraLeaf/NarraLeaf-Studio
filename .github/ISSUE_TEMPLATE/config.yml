@@ -1,0 +1,20 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://www.narraleaf.com/docs/studio
+    about: Guides and reference for NarraLeaf Studio
+  - name: 使用文档
+    url: https://www.narraleaf.com/zh/docs/studio
+    about: NarraLeaf Studio 的使用指南与参考
+  - name: Submit Plugin
+    url: https://github.com/NarraLeaf/Plugins/blob/master/CONTRIBUTING.md
+    about: Plugins are submitted to the NarraLeaf/Plugins repository
+  - name: 提交插件
+    url: https://github.com/NarraLeaf/Plugins/blob/master/README.zh-CN.md#参与贡献
+    about: 插件请提交到 NarraLeaf/Plugins 仓库
+  - name: Report a Security Vulnerability
+    url: https://github.com/NarraLeaf/NarraLeaf-Studio/security/advisories/new
+    about: Report it privately; do not open a public issue
+  - name: 报告安全漏洞
+    url: https://github.com/NarraLeaf/NarraLeaf-Studio/security/advisories/new
+    about: 请私密报告，不要公开提交 Issue
