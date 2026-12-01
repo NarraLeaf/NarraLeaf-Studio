@@ -8,10 +8,10 @@ contact_links:
     about: NarraLeaf Studio 的使用指南与参考
   - name: Submit Plugin
     url: https://github.com/NarraLeaf/Plugins/blob/master/CONTRIBUTING.md
-    about: Plugins are submitted to the NarraLeaf/Plugins repository
+    about: Publish the plugin from your own repository, then register it in NarraLeaf/Plugins with a pull request
   - name: 提交插件
-    url: https://github.com/NarraLeaf/Plugins/blob/master/README.zh-CN.md#参与贡献
-    about: 插件请提交到 NarraLeaf/Plugins 仓库
+    url: https://github.com/NarraLeaf/Plugins/blob/master/CONTRIBUTING.zh-CN.md
+    about: 在自己的仓库发布插件后，向 NarraLeaf/Plugins 提交登记 PR
   - name: Report a Security Vulnerability
     url: https://github.com/NarraLeaf/NarraLeaf-Studio/security/advisories/new
     about: Report it privately; do not open a public issue
