@@ -29,8 +29,21 @@ export function resolveBuildTargets(selection: readonly GameBuildTarget[] | unde
     const mobileTargets = targets.filter(isMobileTarget);
     const webTarget = targets.find(target => target.platform === "web");
     const webFormats = webTarget?.formats.filter(format => GAME_BUILD_FORMATS_BY_PLATFORM.web.includes(format)) ?? [];
+    const playerTarget = targets.find(target => target.platform === "player");
+    const playerFormats = playerTarget?.formats.filter(format =>
+        GAME_BUILD_FORMATS_BY_PLATFORM.player.includes(format)) ?? [];
     const unknownTargets = targets.filter(target =>
-        !isDesktopTarget(target) && !isMobileTarget(target) && target.platform !== "web",
+        !isDesktopTarget(target) && !isMobileTarget(target)
+        && target.platform !== "web" && target.platform !== "player",
     );
-    return { targets, desktopTargets, mobileTargets, webTarget, webFormats, unknownTargets };
+    return {
+        targets,
+        desktopTargets,
+        mobileTargets,
+        webTarget,
+        webFormats,
+        playerTarget,
+        playerFormats,
+        unknownTargets,
+    };
 }

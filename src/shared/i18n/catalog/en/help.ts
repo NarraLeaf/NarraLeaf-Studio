@@ -1303,6 +1303,15 @@ export const help = {
                 + "- Icons come from Project ▸ App. A platform whose icon has not been generated builds with the "
                 + "NarraLeaf icon.",
         },
+        playerExport: {
+            title: "NarraLeaf Player exports",
+            body:
+                "NarraLeaf Player is a launcher that runs many games. A Player build wraps the web export in one .nlgame file.\n"
+                + "\n"
+                + "- The publisher ID and the game's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.\n"
+                + "- A wide or large tile image replaces the generated tile in the launcher. Leave both empty to use the project icon.\n"
+                + "- Quick start skips the title screen and enters the Start Game target. Turn it off when the title screen does setup the story needs.",
+        },
         saveLocation: {
             title: "Where saves are kept",
             body:

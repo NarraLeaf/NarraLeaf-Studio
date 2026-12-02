@@ -170,6 +170,24 @@ async function buildRuntime(options = {}) {
         plugins: [thirdPartyNoticesPlugin()],
     });
 
+    // Player runtime shell: the same page-side contract as web.js, but saves, persistence and
+    // window control go through `window.__NL_PLAYER_HOST__` instead of IndexedDB and a browser
+    // tab. It ships inside every .nlgame next to the renderer bundle, so a studio upgrade cannot
+    // change how an already-exported game runs.
+    await esbuild.build({
+        entryPoints: [path.join(runtimeSourceDir, 'player', 'player.ts')],
+        outfile: path.join(runtimeOutDir, 'player.js'),
+        platform: 'browser',
+        format: 'iife',
+        bundle: true,
+        sourcemap: dev,
+        minify: true,
+        define: productionDefine,
+        target: ['chrome114'],
+        tsconfig: runtimeTsconfig,
+        plugins: [thirdPartyNoticesPlugin()],
+    });
+
     fs.writeFileSync(path.join(runtimeOutDir, 'index.html'), runtimeHtml(), 'utf-8');
 
     copyRuntimeSupportSidecar(runtimeOutDir);

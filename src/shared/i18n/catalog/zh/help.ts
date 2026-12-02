@@ -1025,6 +1025,15 @@ export const help = {
                 + "- 未签名的构建可以运行，但首次打开时 Windows 和 macOS 会显示安全提示\n"
                 + "- 图标取自「项目 ▸ 应用」；某个平台的图标未生成时，该平台使用 NarraLeaf 的图标",
         },
+        playerExport: {
+            title: "NarraLeaf Player 导出",
+            body:
+                "NarraLeaf Player 是运行多个游戏的启动器；Player 构建把 Web 导出包进一个 .nlgame 文件\n"
+                + "\n"
+                + "- 发行者 ID 与游戏的 identifier 组成 gameId，格式为 @发行者/游戏；存档绑定它，发布后不要修改\n"
+                + "- 宽图或大图会替代启动器自动生成的磁贴；都留空时使用项目图标\n"
+                + "- 快速开始会跳过标题页，直接进入「开始游戏」指向的位置；标题页需要做初始化时请关闭",
+        },
         saveLocation: {
             title: "存档放在哪里",
             body:

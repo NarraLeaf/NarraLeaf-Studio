@@ -66,6 +66,7 @@ export const project = {
         crash: "Crashes",
         letterbox: "Letterbox",
         mobile: "Mobile",
+        player: "NarraLeaf Player",
     },
     /** The two ways a track's settings can be stated. */
     compressionMode: {
@@ -552,6 +553,19 @@ export const project = {
         // label a second line in a 318px panel.
         orientationTitle: "Orientation",
         orientationDescription: "The orientation mobile builds lock the game to when it starts.",
+        publisherTitle: "Publisher ID",
+        publisherDescription: "The first half of the game id. Leave it empty to use the author line.",
+        publisherPlaceholder: "mewbaka",
+        playerGameIdPreview: "Game id: {gameId}",
+        playerWideTileTitle: "Wide tile",
+        playerWideTileDescription: "Shown as a 2:1 tile in NarraLeaf Player. Leave it empty to use the project icon.",
+        playerLargeTileTitle: "Large tile",
+        playerLargeTileDescription: "Shown as a 4:3 tile in NarraLeaf Player. Leave it empty to use the project icon.",
+        playerTileChoose: "Choose image",
+        playerTileReplace: "Replace image",
+        playerTileRemove: "Remove tile image",
+        quickStartTitle: "Quick start",
+        quickStartDescription: "Let NarraLeaf Player skip the title screen and start at the Start Game target.",
         orientation: {
             landscape: "Landscape",
             portrait: "Portrait",

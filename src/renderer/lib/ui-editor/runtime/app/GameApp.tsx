@@ -5798,6 +5798,25 @@ export function GameApp(props: GameAppProps): ReactNode {
         }
     };
 
+    /**
+     * The slot a Player `continue` should load when the launcher named none.
+     *
+     * Headers rather than records: the answer only needs each slot's id and timestamp, and reading
+     * every playthrough to sort them would make a continue pay for the whole save directory.
+     */
+    const newestSaveId = async (): Promise<string | null> => {
+        const headers = await host.saveStore.listHeaders();
+        let newest: { id: string; updatedAt: number } | null = null;
+        for (const header of headers) {
+            const parsed = Date.parse(header.updatedAt ?? "");
+            const updatedAt = Number.isFinite(parsed) ? parsed : 0;
+            if (!newest || updatedAt > newest.updatedAt) {
+                newest = { id: header.id, updatedAt };
+            }
+        }
+        return newest?.id ?? null;
+    };
+
     // Boot the NarraLeaf React environment as a load step BEFORE the surface system starts:
     // preload the configured default scene (or launch directly into a story entry), otherwise
     // boot an empty NLR environment. gameReady fires here, once, at boot.
@@ -5829,10 +5848,24 @@ export function GameApp(props: GameAppProps): ReactNode {
                 startBlockId: host.bootAction.startBlockId,
                 snapshotId: host.bootAction.snapshotId,
             });
+        } else if (host.bootAction.kind === "continue") {
+            // The launcher asked for the most recent slot. The environment has to be up before a
+            // save can be applied over it, so mount the title/empty environment first, then load.
+            // The host usually names the slot it read; falling back to the newest header keeps a
+            // launcher that only passed the mode working without a second query.
+            await mountMenuEnvironment();
+            const saveId = host.bootAction.saveId ?? await newestSaveId();
+            if (saveId) {
+                const outcome = await loadSave(saveId);
+                if (outcome.status !== "loaded") {
+                    host.log("warning", `Player continue did not load ${saveId}`);
+                }
+            }
         } else {
             await mountMenuEnvironment();
         }
     };
+
 
     /**
      * The same menu launch, for the page a run was just quit to.

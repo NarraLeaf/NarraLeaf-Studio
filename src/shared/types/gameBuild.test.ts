@@ -58,6 +58,15 @@ describe("predictGameBuildArtifacts", () => {
         ]);
     });
 
+    it("names the Player package without an os or arch token", () => {
+        const [predicted] = predictGameBuildArtifacts({
+            ...base,
+            targets: [{ platform: "player", formats: ["nlgame"] }],
+        });
+        expect(predicted.name).toBe("MyGame-1.2.0.nlgame");
+        expect(predicted.kind).toBe("file");
+    });
+
     it("uses win, not windows, as the os token", () => {
         const [predicted] = predictGameBuildArtifacts({
             ...base,
@@ -317,12 +326,12 @@ describe("mobileExportFileName", () => {
 
 describe("platform membership predicates", () => {
     it("classifies every platform exactly once", () => {
-        const all: GameBuildPlatform[] = ["windows", "macos", "linux", "web", "android", "ios"];
+        const all: GameBuildPlatform[] = ["windows", "macos", "linux", "web", "player", "android", "ios"];
         expect(all.filter(isDesktopBuildPlatform)).toEqual(["windows", "macos", "linux"]);
         expect(all.filter(isMobileBuildPlatform)).toEqual(["android", "ios"]);
-        // web is neither - the old `platform !== "web"` desktop test would
+        // web and player are neither - the old `platform !== "web"` desktop test would
         // have claimed android/ios here.
-        expect(all.filter(p => !isDesktopBuildPlatform(p) && !isMobileBuildPlatform(p))).toEqual(["web"]);
+        expect(all.filter(p => !isDesktopBuildPlatform(p) && !isMobileBuildPlatform(p))).toEqual(["web", "player"]);
     });
 });
 

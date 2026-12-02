@@ -552,8 +552,8 @@ export const internalBuild: AgentToolHandler = async (args, { ctx, request, foll
     const target = readOptionalString(args, "target") ?? "current";
     const output = readOptionalString(args, "output");
     const platform: GameBuildPlatform = target === "current" ? currentPlatform() : (target as GameBuildPlatform);
-    if (!["windows", "macos", "linux", "web"].includes(platform)) {
-        throw refuse("invalid_args", "`target` must be current, windows, macos, linux or web.");
+    if (!["windows", "macos", "linux", "web", "player"].includes(platform)) {
+        throw refuse("invalid_args", "`target` must be current, windows, macos, linux, web or player.");
     }
     const build = ctx.services.get<BuildService>(Services.Build);
     if (build.isBuilding()) {
@@ -561,7 +561,13 @@ export const internalBuild: AgentToolHandler = async (args, { ctx, request, foll
     }
     // The platform as the build dialog names it, not its id.
     follow.describeCall(request.callId, translateForAuthor(`build.platform.${platform}`));
-    let state = await build.start({ targets: [{ platform, formats: ["dir"] }], ...(output ? { outputDir: output } : {}) });
+    let state = await build.start({
+        targets: [{
+            platform,
+            formats: platform === "player" ? ["nlgame"] : ["dir"],
+        }],
+        ...(output ? { outputDir: output } : {}),
+    });
     const finished = (snapshot: GameBuildStateSnapshot) => snapshot.status === "done" || snapshot.status === "error" || snapshot.status === "idle";
     if (!finished(state)) {
         const settled = await waitFor<GameBuildStateSnapshot>(

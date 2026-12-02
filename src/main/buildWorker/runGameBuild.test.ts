@@ -5,8 +5,9 @@ import { LinuxPackager, type AfterPackContext } from "electron-builder";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LINUX_PROGRAM_SUFFIX, renderLinuxLauncher } from "./linuxLauncher";
 import { compute7zCompressArgs } from "app-builder-lib/out/targets/archive";
-import { builderConfiguration, electronFuseConfig, extraFilesFor, studioWritesZip, withArchiveCompressionLevel } from "./runGameBuild";
+import { builderConfiguration, electronFuseConfig, extraFilesFor, runGameBuild, studioWritesZip, withArchiveCompressionLevel } from "./runGameBuild";
 import type { GameBuildWorkerConfig, GameBuildWorkerFuses, GameBuildWorkerTarget } from "./protocol";
+import { buildPlayerIndexHtml, buildPlayerManifest } from "@shared/player/playerPackage";
 
 const config = {
     appId: "com.narraleaf.games.example",
@@ -220,5 +221,44 @@ describe("the Linux afterPack step", () => {
         expect(binary.subarray(at, at + 8).toString()).toBe("01010110");
         expect(fs.readFileSync(path.join(appOutDir, "demo"), "utf-8")).toBe(renderLinuxLauncher("demo"));
         expect(logged.some(line => line.includes(`demo${LINUX_PROGRAM_SUFFIX}`))).toBe(true);
+    });
+});
+
+describe("runGameBuild player package", () => {
+    it("writes the .nlgame and its checksums without touching a desktop target", async () => {
+        const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), "nl-player-build-"));
+        const sourceDir = path.join(root, "site");
+        await fs.promises.mkdir(path.join(sourceDir, "assets"), { recursive: true });
+        await fs.promises.writeFile(
+            path.join(sourceDir, "index.html"),
+            '<!doctype html><script src="./web.js"></script>',
+        );
+        await fs.promises.writeFile(path.join(sourceDir, "player.js"), "/* player */");
+        await fs.promises.writeFile(path.join(sourceDir, "assets", "a.txt"), "a");
+        const manifest = buildPlayerManifest({
+            gameId: "@narraleaf/run-game-build",
+            title: "Run Game Build",
+            author: "NarraLeaf",
+            version: "1.0.0",
+            allowQuickStart: true,
+        });
+        try {
+            const artifacts = await runGameBuild({
+                ...config,
+                outputDir: root,
+                player: {
+                    sourceDir,
+                    fileName: "RunGame-1.0.0.nlgame",
+                    manifest,
+                    indexHtml: buildPlayerIndexHtml('<script src="./web.js"></script>'),
+                },
+            }, () => undefined);
+            const packagePath = path.join(root, "RunGame-1.0.0.nlgame");
+            expect(artifacts).toContain(packagePath);
+            expect(fs.readFileSync(packagePath).subarray(0, 8).toString("latin1")).toBe("NLGAME\0\x01");
+            expect(fs.existsSync(path.join(root, "SHA256SUMS"))).toBe(true);
+        } finally {
+            await fs.promises.rm(root, { recursive: true, force: true });
+        }
     });
 });

@@ -9,8 +9,10 @@
  * which is what keeps all of this off the Game page.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Select, type SelectOption } from "@/lib/components/elements";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Image as ImageIcon, Loader2, X } from "lucide-react";
+import { Button, IconButton, Select, type SelectOption } from "@/lib/components/elements";
+import { EnhancedInput } from "@/lib/components/inputs/EnhancedInput";
 import { HelpTrigger } from "@/lib/help";
 import { useTranslation } from "@/lib/i18n";
 import type { TranslationKey } from "@shared/i18n/catalog";
@@ -66,6 +68,14 @@ import {
     type AssetCompressionTrack,
 } from "@/lib/workspace/project/configuration";
 import { GAME_CRASH_POLICIES } from "@shared/types/gameRuntime";
+import {
+    derivePlayerGameId,
+    PLAYER_TILE_KINDS,
+    playerImageMediaType,
+    readPlayerProjectSettings,
+    type PlayerProjectSettings,
+    type PlayerTileKind,
+} from "@shared/player/playerPackage";
 import type { ProjectSectionProps } from "./types";
 
 /**
@@ -95,6 +105,7 @@ export function ProjectSettingsSection(props: ProjectSectionProps) {
     const storedCompression = useMemo(() => readAssetCompressionConfiguration(app), [app]);
     const storedCrash = useMemo(() => normalizeCrashConfiguration(app?.crash), [app?.crash]);
     const storedPreload = useMemo(() => normalizePreloadConfiguration(app?.preload), [app?.preload]);
+    const storedPlayer = useMemo(() => readPlayerProjectSettings(app), [app]);
 
     const { value: network, commit: commitNetwork } = useConfigSlice<NetworkConfiguration>({
         stored: storedNetwork,
@@ -134,6 +145,113 @@ export function ProjectSettingsSection(props: ProjectSectionProps) {
         onConfigChange,
         uiService,
     });
+    const { value: player, commit: commitPlayer } = useConfigSlice<PlayerProjectSettings>({
+        stored: storedPlayer,
+        write: patch => projectService.updatePlayerSettings(patch),
+        onConfigChange,
+        uiService,
+    });
+    // The publisher id is typed, not toggled, so it keeps a draft and writes on blur. A write still
+    // in flight lands through `player`, but must not overwrite what is under the author's cursor.
+    const [publisherDraft, setPublisherDraft] = useState(player.publisherId);
+    const publisherFocused = useRef(false);
+    const publisherAbandoning = useRef(false);
+    useEffect(() => {
+        if (!publisherFocused.current) {
+            setPublisherDraft(player.publisherId);
+        }
+    }, [player.publisherId]);
+    const commitPublisher = useCallback(() => {
+        publisherFocused.current = false;
+        if (publisherAbandoning.current) {
+            publisherAbandoning.current = false;
+            setPublisherDraft(player.publisherId);
+            return;
+        }
+        if (publisherDraft.trim() === player.publisherId) {
+            return;
+        }
+        void commitPlayer({ publisherId: publisherDraft.trim() });
+    }, [commitPlayer, player.publisherId, publisherDraft]);
+    const playerGameIdPreview = derivePlayerGameId({
+        publisherId: publisherDraft,
+        identifier: config.identifier,
+        author: typeof config.metadata?.author === "string" ? config.metadata.author : "",
+        projectName: config.name,
+    });
+    // Tile previews are project files, not asset URLs: read the bytes and hold an object URL for as
+    // long as this effect's render is the current one.
+    const [tileBusy, setTileBusy] = useState<PlayerTileKind | null>(null);
+    const [tilePreviews, setTilePreviews] = useState<Partial<Record<PlayerTileKind, string>>>({});
+    useEffect(() => {
+        let cancelled = false;
+        const created: string[] = [];
+        void (async () => {
+            const next: Partial<Record<PlayerTileKind, string>> = {};
+            for (const kind of PLAYER_TILE_KINDS) {
+                const path = player.tiles?.[kind];
+                if (!path) {
+                    continue;
+                }
+                const bytes = await projectService.readProjectIconFile(path);
+                if (!bytes) {
+                    continue;
+                }
+                const buffer = new ArrayBuffer(bytes.byteLength);
+                new Uint8Array(buffer).set(bytes);
+                const url = URL.createObjectURL(new Blob([buffer], {
+                    type: playerImageMediaType(path) ?? "image/png",
+                }));
+                created.push(url);
+                next[kind] = url;
+            }
+            if (cancelled) {
+                created.forEach(url => URL.revokeObjectURL(url));
+                return;
+            }
+            setTilePreviews(next);
+        })().catch(() => {
+            created.forEach(url => URL.revokeObjectURL(url));
+            if (!cancelled) {
+                setTilePreviews({});
+            }
+        });
+        return () => {
+            cancelled = true;
+            created.forEach(url => URL.revokeObjectURL(url));
+        };
+    }, [player.tiles?.wide, player.tiles?.large, projectService]);
+
+    const importTile = useCallback(async (kind: PlayerTileKind) => {
+        setTileBusy(kind);
+        try {
+            const next = await projectService.importPlayerTile(kind);
+            if (next) {
+                onConfigChange(next);
+            }
+        } catch (error) {
+            uiService?.showNotification(
+                error instanceof Error ? error.message : t("project.assets.failed"),
+                "error",
+            );
+        } finally {
+            setTileBusy(null);
+        }
+    }, [onConfigChange, projectService, t, uiService]);
+
+    const removeTile = useCallback(async (kind: PlayerTileKind) => {
+        setTileBusy(kind);
+        try {
+            onConfigChange(await projectService.removePlayerTile(kind));
+        } catch (error) {
+            uiService?.showNotification(
+                error instanceof Error ? error.message : t("project.assets.failed"),
+                "error",
+            );
+        } finally {
+            setTileBusy(null);
+        }
+    }, [onConfigChange, projectService, t, uiService]);
     const [pluginNetwork, setPluginNetwork] = useState<readonly NetworkPluginAllowlistEntry[]>([]);
 
     /**
@@ -714,6 +832,139 @@ export function ProjectSettingsSection(props: ProjectSectionProps) {
                         </SettingStack>
                     </>
                 ) : null}
+            </SettingsGroup>
+
+            {/* What a NarraLeaf Player export is called on a player's machine. Separate from the
+                phone group: this is the export identity, and a desktop-only project still has one. */}
+            <SettingsGroup
+                title={t("project.group.player")}
+                helpTopic="playerExport"
+                trailing={<HelpTrigger topic="playerExport" />}
+            >
+                <SettingStack
+                    title={t("project.settings.publisherTitle")}
+                    description={t("project.settings.publisherDescription")}
+                    tooltip={freeze.writes()["data-tip"]}
+                >
+                    <EnhancedInput
+                        value={publisherDraft}
+                        onChange={setPublisherDraft}
+                        onFocus={() => {
+                            publisherFocused.current = true;
+                        }}
+                        onBlur={commitPublisher}
+                        onKeyDown={event => {
+                            if (event.key === "Enter") {
+                                event.currentTarget.blur();
+                            }
+                            if (event.key === "Escape") {
+                                publisherAbandoning.current = true;
+                                event.currentTarget.blur();
+                            }
+                        }}
+                        disabled={freeze.writes().disabled}
+                        size="sm"
+                        placeholder={t("project.settings.publisherPlaceholder")}
+                    />
+                    <span className="text-2xs text-fg-subtle">
+                        {t("project.settings.playerGameIdPreview", { gameId: playerGameIdPreview })}
+                    </span>
+                </SettingStack>
+
+                <SettingStack
+                    title={t("project.settings.playerWideTileTitle")}
+                    description={t("project.settings.playerWideTileDescription")}
+                    tooltip={freeze.writes()["data-tip"]}
+                >
+                    <div className="flex items-center gap-3">
+                        <button
+                            type="button"
+                            className="grid h-14 w-28 place-items-center overflow-hidden rounded-md border border-dashed border-edge-strong bg-fill-subtle transition-colors hover:border-primary"
+                            onClick={() => void importTile("wide")}
+                            disabled={freeze.writes().disabled}
+                            aria-label={t("project.settings.playerWideTileTitle")}
+                        >
+                            {tileBusy === "wide"
+                                ? <Loader2 className="h-4 w-4 animate-spin text-fg-subtle" />
+                                : tilePreviews.wide
+                                    ? <img src={tilePreviews.wide} alt="" className="h-full w-full object-cover" />
+                                    : <ImageIcon className="h-4 w-4 text-fg-subtle" />}
+                        </button>
+                        <div className="flex items-center gap-2">
+                            <Button
+                                size="sm"
+                                onClick={() => void importTile("wide")}
+                                disabled={freeze.writes().disabled}
+                            >
+                                {player.tiles?.wide
+                                    ? t("project.settings.playerTileReplace")
+                                    : t("project.settings.playerTileChoose")}
+                            </Button>
+                            {player.tiles?.wide ? (
+                                <IconButton
+                                    size="sm"
+                                    variant="ghost"
+                                    aria-label={t("project.settings.playerTileRemove")}
+                                    onClick={() => void removeTile("wide")}
+                                    disabled={freeze.writes().disabled}
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                </IconButton>
+                            ) : null}
+                        </div>
+                    </div>
+                </SettingStack>
+
+                <SettingStack
+                    title={t("project.settings.playerLargeTileTitle")}
+                    description={t("project.settings.playerLargeTileDescription")}
+                    tooltip={freeze.writes()["data-tip"]}
+                >
+                    <div className="flex items-center gap-3">
+                        <button
+                            type="button"
+                            className="grid h-14 w-20 place-items-center overflow-hidden rounded-md border border-dashed border-edge-strong bg-fill-subtle transition-colors hover:border-primary"
+                            onClick={() => void importTile("large")}
+                            disabled={freeze.writes().disabled}
+                            aria-label={t("project.settings.playerLargeTileTitle")}
+                        >
+                            {tileBusy === "large"
+                                ? <Loader2 className="h-4 w-4 animate-spin text-fg-subtle" />
+                                : tilePreviews.large
+                                    ? <img src={tilePreviews.large} alt="" className="h-full w-full object-cover" />
+                                    : <ImageIcon className="h-4 w-4 text-fg-subtle" />}
+                        </button>
+                        <div className="flex items-center gap-2">
+                            <Button
+                                size="sm"
+                                onClick={() => void importTile("large")}
+                                disabled={freeze.writes().disabled}
+                            >
+                                {player.tiles?.large
+                                    ? t("project.settings.playerTileReplace")
+                                    : t("project.settings.playerTileChoose")}
+                            </Button>
+                            {player.tiles?.large ? (
+                                <IconButton
+                                    size="sm"
+                                    variant="ghost"
+                                    aria-label={t("project.settings.playerTileRemove")}
+                                    onClick={() => void removeTile("large")}
+                                    disabled={freeze.writes().disabled}
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                </IconButton>
+                            ) : null}
+                        </div>
+                    </div>
+                </SettingStack>
+
+                <SettingRow
+                    title={t("project.settings.quickStartTitle")}
+                    description={t("project.settings.quickStartDescription")}
+                    checked={player.allowQuickStart}
+                    onChange={next => void commitPlayer({ allowQuickStart: next })}
+                />
             </SettingsGroup>
         </div>
     );

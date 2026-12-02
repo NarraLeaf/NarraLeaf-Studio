@@ -28,8 +28,8 @@ running the command twice. One variant, one platform, one format, one exit code.
 | --- | --- | --- |
 | `--build` | A project folder, or the name of a recently-opened project | — (required) |
 | `--build-variant` | A build variant's name | `main`, the release variant |
-| `--build-target` | `windows`, `macos`, `linux`, `web`, `android`, `ios` | the host's own platform |
-| `--build-format` | One format of that platform | the platform's first (`zip` for the desktops and the web, `apk`, `ipa`) |
+| `--build-target` | `windows`, `macos`, `linux`, `web`, `player`, `android`, `ios` | the host's own platform |
+| `--build-format` | One format of that platform | the platform's first (`zip` for the desktops and the web, `nlgame` for Player, `apk`, `ipa`) |
 | `--build-arch` | `x64`, `arm64`, `universal`; desktop only | the host's arch for a host build, `universal` for macOS built elsewhere, `x64` otherwise |
 | `--build-output` | Where the artifacts land; relative to the working directory | `<project>/dist` |
 | `--build-report` | Where to write the JSON report | no report file |

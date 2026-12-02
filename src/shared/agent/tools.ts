@@ -1048,7 +1048,7 @@ export const AGENT_TOOLS: readonly AgentToolDescriptor[] = [
         "Builds a playable package of the project. Runs the same pipeline as Studio's Build menu. Returns the output directory and, in `artifacts`, what was built (the `.app` bundle or the app folder) - the thing to open.",
         {
             project: PROJECT_ARG,
-            target: { type: "string", enum: ["current", "windows", "macos", "linux", "web"], default: "current" },
+            target: { type: "string", enum: ["current", "windows", "macos", "linux", "web", "player"], default: "current" },
             output: { type: "string", description: "Absolute output directory; defaults to the project's build directory." },
         },
         [],

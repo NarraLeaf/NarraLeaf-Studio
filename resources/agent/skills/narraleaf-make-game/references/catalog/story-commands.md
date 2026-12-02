@@ -143,7 +143,7 @@ Draw a character or a stage object in front of the rest of its layer
 
 移动、缩放、旋转、遮罩、添加滤镜或淡入淡出舞台上的任何对象，包括镜头
 
-Move, scale, rotate, mask, filter or fade anything on stage — or the camera
+Move, scale, rotate, mask, filter or fade anything on stage, including the camera
 
 - 也可以写 · Also typed as：`/displayabletransform`
 - `target`（目标 · Target）：target；按位置填写 · positional
