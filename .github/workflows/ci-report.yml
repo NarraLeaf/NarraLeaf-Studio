@@ -1,0 +1,60 @@
+# Reports a failed CI run where people will see it: which checks failed, the file and line of each
+# error, and a likely cause inferred by GitHub Models from the log and the change. A pull request
+# run reports on the pull request; a push run, such as a merge into develop, reports on the merged
+# pull request, or on the commit when there is none. The logic and every comment it writes are in
+# .github/scripts/ci-report.mjs.
+#
+# workflow_run workflows run from the default branch only, so changes here take effect once they
+# reach master. It never checks out or runs the tested code: it reads logs and annotations through
+# the API, so a pull request from a fork cannot reach the write token.
+#
+# It comments as the NarraLeaf bot app when the ISSUE_BOT_APP_ID variable and ISSUE_BOT_PRIVATE_KEY
+# secret are set (the app needs Issues, Pull requests and Contents: read and write), and as
+# github-actions[bot] otherwise.
+name: CI report
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: read
+  checks: read
+  contents: write # commit comments, for a push no pull request led to
+  issues: write
+  pull-requests: write
+  models: read
+
+concurrency:
+  group: ci-report-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    if: ${{ contains(fromJSON('["push","pull_request"]'), github.event.workflow_run.event) && contains(fromJSON('["failure","success"]'), github.event.workflow_run.conclusion) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - id: app
+        if: ${{ vars.ISSUE_BOT_APP_ID != '' }}
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.ISSUE_BOT_APP_ID }}
+          private-key: ${{ secrets.ISSUE_BOT_PRIVATE_KEY }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - run: node .github/scripts/ci-report.mjs
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          READ_TOKEN: ${{ github.token }}
+          MODELS_TOKEN: ${{ github.token }}
+          CI_REPORT_LANG: zh
