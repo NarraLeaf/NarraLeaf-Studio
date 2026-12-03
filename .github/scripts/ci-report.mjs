@@ -31,6 +31,7 @@ const TEXT = {
     noDetail: '没能从日志里提取到具体错误，请查看运行记录',
     more: (n) => `另有 ${n} 处未列出`,
     passed: (sha, shaUrl, runUrl) => `### CI 已通过\n最新一次运行（提交 [${sha}](${shaUrl})）已全部通过 · [查看运行记录](${runUrl})`,
+    awaitMerge: '请等待维护者确认并合并',
     sep: '：',
     listSep: '、',
   },
@@ -47,6 +48,7 @@ const TEXT = {
     noDetail: "Couldn't pick a specific error out of the log. See the run for details.",
     more: (n) => `${n} more not listed`,
     passed: (sha, shaUrl, runUrl) => `### CI passed\nThe latest run (commit [${sha}](${shaUrl})) passed · [View the run](${runUrl})`,
+    awaitMerge: 'Please wait for a maintainer to review and merge it.',
     sep: ': ',
     listSep: ', ',
   },
@@ -59,6 +61,7 @@ const LANG = process.env.CI_REPORT_LANG === 'en' ? 'en' : 'zh';
 const MODELS_API = process.env.CI_REPORT_MODELS_URL || 'https://models.github.ai/inference';
 const CHAT_MODEL = process.env.CI_REPORT_CHAT_MODEL || 'openai/gpt-4.1-mini';
 const MAX_LOCATIONS = 8;
+const MAINTAINERS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const MAX_EXCERPT_LINES = 60;
 
 const DRY_RUN = process.env.DRY_RUN === '1';
@@ -311,9 +314,14 @@ const kind = run.event === 'push' ? `push-${run.head_branch}` : 'pr';
 const t = TEXT[LANG];
 
 if (run.conclusion === 'success') {
-  // A green pull request run retires the failure report rather than leaving it up.
-  if (run.event === 'pull_request' && pull && (await findComment(pull.number, kind))) {
-    await upsertComment(pull.number, kind, t.passed(run.head_sha.slice(0, 7), `${SERVER}/${REPO}/commit/${run.head_sha}`, run.html_url));
+  // A green pull request run tells a contributor it now waits on a maintainer, and retires any
+  // failure report rather than leaving it up. Maintainers' own pull requests only get the latter.
+  if (run.event === 'pull_request' && pull && pull.state === 'open') {
+    const external = !MAINTAINERS.has(pull.author_association);
+    if (external || (await findComment(pull.number, kind))) {
+      const passed = t.passed(run.head_sha.slice(0, 7), `${SERVER}/${REPO}/commit/${run.head_sha}`, run.html_url);
+      await upsertComment(pull.number, kind, external ? `${passed}\n\n${t.awaitMerge}` : passed);
+    }
   }
   process.exit(0);
 }
