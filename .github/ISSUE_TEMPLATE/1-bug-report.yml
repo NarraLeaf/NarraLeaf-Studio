@@ -1,0 +1,108 @@
+name: 🐛 Bug Report
+description: Report a problem in NarraLeaf Studio
+title: "[Bug] "
+labels: ["bug"]
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem. Please search the [existing issues](https://github.com/NarraLeaf/NarraLeaf-Studio/issues) first.
+
+        **Security vulnerabilities must not be reported here.** Use [private vulnerability reporting](https://github.com/NarraLeaf/NarraLeaf-Studio/security/advisories/new) instead.
+  - type: input
+    id: version
+    attributes:
+      label: Studio version
+      description: Shown in the About window
+      placeholder: "2.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - macOS (Apple silicon)
+        - Windows
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version
+      placeholder: "macOS 26.1 / Windows 11 24H2"
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      multiple: true
+      options:
+        - Story editor
+        - UI editor and blueprints
+        - Characters and sprites
+        - Assets and media
+        - Audio and voice
+        - Localisation
+        - Dev Mode playtesting
+        - Building and exporting (desktop, web, Android, iOS)
+        - Plugins
+        - Team projects and version control
+        - Project wizard and settings
+        - Agent (MCP)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often does it happen
+      options:
+        - Every time
+        - Sometimes
+        - Only once so far
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Settings → Data → Cache and logs → Studio's log files → Open folder. Remove personal information and unreleased work before pasting.
+      render: text
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Screenshots, recordings or a sample project
+      description: A minimal project that reproduces the problem can be zipped and dragged in here
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I have searched the existing issues
+          required: true
+        - label: I have confirmed this on the latest version
+        - label: I am willing to submit a pull request to fix it
