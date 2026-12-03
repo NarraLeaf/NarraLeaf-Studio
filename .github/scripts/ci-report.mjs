@@ -90,7 +90,7 @@ async function gh(method, path, body, { raw = false } = {}) {
       'X-GitHub-Api-Version': '2022-11-28',
       'User-Agent': 'narraleaf-ci-report',
     },
-    body: body ? JSON.stringify(body) : undefined,
+    ...(body ? { body: JSON.stringify(body) } : {}),
   });
   if (!res.ok) {
     const error = new Error(`${method} ${path} -> ${res.status} ${(await res.text()).slice(0, 300)}`);
@@ -118,10 +118,10 @@ async function paginate(path, pick = (x) => x, limit = 1000) {
 const clean = (line) =>
   line
     .replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, '') // timestamp
-    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '') // colour codes
+    .replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]`, 'g'), '') // colour codes
     .replace(/\s+$/, '');
 
-const isNoise = (line) => /^##\[error\]Process completed with exit code/.test(line);
+const isNoise = (line) => line.startsWith('##[error]Process completed with exit code');
 
 function readLog(text) {
   const lines = text.split(/\r?\n/).map(clean);
@@ -139,7 +139,7 @@ function readLog(text) {
     const end = lines.findIndex((l, i) => i > start && /^\s*Test Files\s/.test(l));
     excerpt = lines.slice(start, end > start ? end + 2 : start + MAX_EXCERPT_LINES);
   } else {
-    excerpt = lines.filter((l) => (/^##\[error\]/.test(l) && !isNoise(l)) || /^✗ /.test(l)).map((l) => l.replace(/^##\[error\]/, ''));
+    excerpt = lines.filter((l) => (l.startsWith('##[error]') && !isNoise(l)) || l.startsWith('✗ ')).map((l) => l.replace(/^##\[error\]/, ''));
   }
   excerpt = excerpt.filter((l, i, all) => l.trim() || all[i - 1]?.trim()).slice(0, MAX_EXCERPT_LINES);
   return { failed: [...failed], excerpt };
@@ -152,7 +152,7 @@ async function readJob(job) {
   ]);
   const { failed, excerpt } = readLog(log);
   const locations = annotations
-    .filter((a) => a.annotation_level === 'failure' && a.path && a.path !== '.github' && !/^Process completed/.test(a.message))
+    .filter((a) => a.annotation_level === 'failure' && a.path && a.path !== '.github' && !(a.message ?? '').startsWith('Process completed'))
     .map((a) => ({ path: a.path, line: a.start_line, message: a.message.split('\n')[0].replace(new RegExp(`^${escapeRegExp(a.path)}:\\d+(:\\d+)?:\\s*`), '') }));
   const failedStep = job.steps?.find((s) => s.conclusion === 'failure')?.name;
   return { name: job.name, url: job.html_url, failedStep, failed, excerpt, locations };
@@ -234,7 +234,7 @@ async function diagnose(jobs, files) {
 const sanitize = (s) =>
   String(s ?? '')
     .replace(/https?:\/\/\S+/g, '')
-    .replace(/[<>\[\]]/g, '')
+    .replace(/[<>[\]]/g, '')
     .replace(/@/g, '@​')
     .replace(/\s+/g, ' ')
     .trim()
@@ -243,7 +243,7 @@ const sanitize = (s) =>
 // Log text quoted outside a code block: plain text only.
 const escapeText = (s) =>
   String(s ?? '')
-    .replace(/[\\`*_{}\[\]()<>#|~!]/g, '\\$&')
+    .replace(/[\\`*_{}[\]()<>#|~!]/g, '\\$&')
     .replace(/@/g, '@​')
     .replace(/:\/\//g, ':/​/')
     .slice(0, 200);
