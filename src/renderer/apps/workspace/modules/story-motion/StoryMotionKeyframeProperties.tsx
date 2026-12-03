@@ -270,10 +270,28 @@ function createStoryMotionKeyframeSchema(
                         },
                     }),
                     defineField<StoryMotionKeyframeInspectorData, FieldDefinition<StoryMotionKeyframeInspectorData>>({
+                        id: "choice",
+                        type: "select",
+                        label: t("motion.keyframe.value"),
+                        hidden: data => !getStoryMotionPropertyMeta(data.track.property).options,
+                        options: data => (getStoryMotionPropertyMeta(data.track.property).options ?? [])
+                            .map(option => ({ value: option, label: option })),
+                        getValue: data => typeof data.keyframe.value === "string" ? data.keyframe.value : "",
+                        setValue: (_data, value) => {
+                            updateKeyframe(keyframe => ({
+                                ...keyframe,
+                                value: String(value),
+                            }));
+                        },
+                    }),
+                    defineField<StoryMotionKeyframeInspectorData, FieldDefinition<StoryMotionKeyframeInspectorData>>({
                         id: "text",
                         type: "text",
                         label: t("motion.keyframe.value"),
-                        hidden: data => getStoryMotionPropertyMeta(data.track.property).valueKind !== "text",
+                        hidden: data => {
+                            const meta = getStoryMotionPropertyMeta(data.track.property);
+                            return meta.valueKind !== "text" || Boolean(meta.options);
+                        },
                         getValue: data => typeof data.keyframe.value === "string" ? data.keyframe.value : "",
                         setValue: (_data, value) => {
                             updateKeyframe(keyframe => ({

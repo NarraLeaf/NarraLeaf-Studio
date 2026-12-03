@@ -1,10 +1,16 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-transparent.png">
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-light.png">
-  <img alt="narraleaf banner" src="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-light.png">
+  <img alt="NarraLeaf Project" src="https://raw.githubusercontent.com/NarraLeaf/.github/refs/heads/master/doc/banner-md-light.png">
 </picture>
 
-# NarraLeaf-Skills
+<h1 align="center">NarraLeaf Skills</h1>
+
+<h4 align="center">Skills that let AI agents make complete visual novels in NarraLeaf Studio over MCP</h4>
+
+<p align="center"><a href="https://www.narraleaf.com/docs/studio/agent">Documentation</a></p>
+
+<p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
 > This project is currently in the early stages of development.
 

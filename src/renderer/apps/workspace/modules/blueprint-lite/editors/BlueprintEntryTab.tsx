@@ -946,9 +946,9 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
      * fragment to another project's window.
      */
     const fillGraphClipboard = useCallback(
-        (activeIr: BlueprintGraphIr): BlueprintGraphClipboardPayload | null => {
+        (activeIr: BlueprintGraphIr, nodeIds: readonly string[] = editor.selectedNodeIds): BlueprintGraphClipboardPayload | null => {
             const environment = readGraphClipboard();
-            const clipboard = buildBlueprintGraphClipboardPayload(activeIr, editor.selectedNodeIds, {
+            const clipboard = buildBlueprintGraphClipboardPayload(activeIr, nodeIds, {
                 copyId: uuid.generate(),
                 ...(environment ? { source: graphClipboardSourceStamp(environment) } : {}),
             });
@@ -1003,7 +1003,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
         copyGraphNodesAsText(editor.selectedNodeIds);
     }, [copyGraphNodesAsText, editor.selectedNodeIds]);
 
-    const cutSelectedGraphNodes = useCallback(() => {
+    const cutSelectedGraphNodes = useCallback((nodeIds?: readonly string[]) => {
         if (isTypingInField()) {
             return;
         }
@@ -1011,7 +1011,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
         if (!activeIr) {
             return;
         }
-        const clipboard = fillGraphClipboard(activeIr);
+        const clipboard = fillGraphClipboard(activeIr, nodeIds);
         if (!clipboard) {
             return;
         }
@@ -1031,6 +1031,36 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
      * are refused at the file-system boundary, and are gone again at the thaw. The graph is read
      * from the ref rather than captured, so the paste lands on what the editor holds now.
      */
+    /**
+     * Copies of the selection beside it, without going through either clipboard - Ctrl+D leaves what
+     * the author copied where it was. One commit, so one undo step, and the copies are selected.
+     */
+    const duplicateSelectedGraphNodes = useCallback((nodeIds?: readonly string[]) => {
+        if (isTypingInField()) {
+            return;
+        }
+        const activeIr = activeIrRef.current;
+        const ids = nodeIds ?? editor.selectedNodeIds;
+        if (!activeIr || ids.length === 0) {
+            return;
+        }
+        const copied = buildBlueprintGraphClipboardPayload(activeIr, ids, { copyId: uuid.generate() });
+        if (!copied) {
+            return;
+        }
+        const pasted = pasteBlueprintGraphClipboardPayload({
+            ir: activeIr,
+            payload: copied,
+            generateId: () => uuid.generate(),
+            targetBlueprintId: payload.blueprintId,
+        });
+        if (!pasted) {
+            return;
+        }
+        commitIr(pasted.ir);
+        editor.setSelectedNodeIds(pasted.newNodeIds);
+    }, [commitIr, editor, payload.blueprintId, uuid]);
+
     const pasteGraphNodes = useCallback(() => {
         if (isTypingInField()) {
             return;
@@ -1136,15 +1166,45 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
             {
                 id: "cut",
                 key: "mod+x",
-                handler: freeze.run(cutSelectedGraphNodes),
+                handler: freeze.run(() => cutSelectedGraphNodes()),
             },
             {
                 id: "paste",
                 key: "mod+v",
                 handler: freeze.run(pasteGraphNodes),
             },
+            {
+                id: "duplicate",
+                key: "mod+d",
+                handler: freeze.run(() => duplicateSelectedGraphNodes()),
+            },
+            {
+                id: "select-all",
+                key: "mod+a",
+                handler: () => {
+                    if (isTypingInField()) {
+                        return;
+                    }
+                    const ids = Object.keys(activeIrRef.current?.nodes ?? {});
+                    if (ids.length > 0) {
+                        editor.setSelectedNodeIds(ids);
+                    }
+                },
+            },
+            {
+                id: "deselect",
+                key: "escape",
+                handler: () => {
+                    if (isTypingInField() || editor.selectedNodeIds.length === 0) {
+                        return;
+                    }
+                    editor.setSelectedNodeIds([]);
+                },
+            },
         ],
         [
+            duplicateSelectedGraphNodes,
+            editor,
             copySelectedGraphNodes,
             copySelectedGraphNodesAsText,
             cutSelectedGraphNodes,
@@ -2552,6 +2612,16 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
                         resolveCallableFnSignature={resolveCallableFnSignature}
                         onCreateGroupFrame={onCreateGroupFrame}
                         onCopyNodesAsText={copyGraphNodesAsText}
+                        onNodeMenuCommand={(command, nodeIds) => {
+                            const activeIr = activeIrRef.current;
+                            if (command === "copy") {
+                                if (activeIr) fillGraphClipboard(activeIr, nodeIds);
+                            } else if (command === "cut") {
+                                freeze.run(() => cutSelectedGraphNodes(nodeIds))();
+                            } else {
+                                freeze.run(() => duplicateSelectedGraphNodes(nodeIds))();
+                            }
+                        }}
                         structTypeContext={structTypeContext}
                     />
                 </div>

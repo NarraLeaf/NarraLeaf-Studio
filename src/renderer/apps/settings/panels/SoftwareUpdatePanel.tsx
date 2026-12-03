@@ -53,8 +53,13 @@ export function SoftwareUpdatePanel() {
         setBusy(false);
     }, []);
 
+    // Held once pressed: the app is about to quit, and a second press while it does started the
+    // installer twice.
+    const [installing, setInstalling] = useState(false);
     const install = useCallback(async () => {
-        await getInterface().app.update.install().catch(() => null);
+        setInstalling(true);
+        const result = await getInterface().app.update.install().catch(() => null);
+        if (!result?.success) setInstalling(false);
     }, []);
 
     const cancel = useCallback(async () => {
@@ -139,7 +144,7 @@ export function SoftwareUpdatePanel() {
                     )}
 
                     {state.status === "ready" && (
-                        <Button size="sm" variant="primary" className="h-7" onClick={() => void install()}>
+                        <Button size="sm" variant="primary" className="h-7" disabled={installing} onClick={() => void install()}>
                             {t(state.fastRestart ? "update.actions.restart" : "update.actions.install")}
                         </Button>
                     )}

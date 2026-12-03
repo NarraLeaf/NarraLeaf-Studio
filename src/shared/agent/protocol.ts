@@ -170,7 +170,7 @@ export const AGENT_INTERNAL_TOOL_TEST = "__test";
  * Build the project in a workspace that already has it open, through its own `BuildService` - the
  * pipeline the Build menu runs, checks and all. Main has already refused an untrusted project.
  *
- * Args: `{ target: "current" | "windows" | "macos" | "linux" | "web"; output?: string }`. Answer: an
+ * Args: `{ target: "current" | "windows" | "macos" | "linux" | "web" | "player"; output?: string }`. Answer: an
  * ordinary {@link AgentCallResult}; `structured` should carry `{ outputDir, artifacts }` on success.
  */
 export const AGENT_INTERNAL_TOOL_BUILD = "__build";

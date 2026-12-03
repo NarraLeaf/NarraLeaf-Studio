@@ -6,7 +6,8 @@ import { storySceneHistoryScope } from "../history/historyScopes";
 import { Services } from "../services";
 import { StoryService } from "../story/StoryService";
 import { AgentFollowService, type AgentWriteTarget } from "./AgentFollowService";
-import { writeSceneForAgent } from "./tools/storyTools";
+import { waitForSceneToLand, writeSceneForAgent } from "./tools/storyTools";
+import type { LiveStoryOp } from "@shared/live/ops";
 
 vi.mock("@/lib/app/writeFreeze", () => ({ getProjectWriteFreeze: () => null }));
 
@@ -150,14 +151,59 @@ describe("whole-scene edit commits", () => {
         expect(service.getStoryDocument(storyId).scenes[sceneId].rootBlockIds).toEqual(["a"]);
     });
 
-    it("leaves both document and undo unchanged while a session owns edits", () => {
+    it("sends the edit to a session that owns edits, leaving document and undo for its effects", () => {
         const { service, history, storyId, sceneId } = createHarness();
         const scope = storySceneHistoryScope(storyId, sceneId);
         history.clearScope(scope);
         const before = structuredClone(service.getStoryDocument(storyId).scenes[sceneId]);
-        service.setOperationSink({ handle: () => true });
-        expect(service.commitSceneReplacement(storyId, sceneId, withRows(before, [note("new")]), { label: LABEL })).toBe(false);
+        const sent: string[] = [];
+        service.setOperationSink({ handle: (_storyId, op) => (sent.push(op.op), true) });
+        expect(service.commitSceneReplacement(storyId, sceneId, withRows(before, [note("a", "first"), note("new")]), { label: LABEL })).toBe(true);
+        expect(sent).toEqual(["insert-block"]);
         expect(service.getStoryDocument(storyId).scenes[sceneId]).toEqual(before);
         expect(history.canUndo(scope)).toBe(false);
+    });
+});
+
+describe("writeSceneForAgent in a team project", () => {
+    it("sends only the rows the agent changed, and the scene lands when the server's effects come back", async () => {
+        const { service, history, context, storyId, sceneId, follow, writes } = createHarness();
+        service.insertBlock(storyId, sceneId, note("b", "kept"), { parentId: null });
+        const read = service.getSceneContentRevision(storyId, sceneId);
+        const sent: LiveStoryOp[] = [];
+        service.setOperationSink({ handle: (_storyId, op) => { sent.push(structuredClone(op)); return true; } });
+
+        const scene = service.getStoryDocument(storyId).scenes[sceneId];
+        const next = withRows(scene, [note("a", "rewritten"), note("b", "kept"), note("c", "added")]);
+        const revision = writeSceneForAgent({ ctx: context, follow }, { storyId, sceneId, scene: next, baseRevision: read });
+
+        expect(revision).toBeNull();
+        expect(sent.map(op => op.op).sort()).toEqual(["insert-block", "update-block"]);
+        expect(service.getStoryDocument(storyId).scenes[sceneId].rootBlockIds).toEqual(["a", "b"]);
+        expect(history.canUndo(storySceneHistoryScope(storyId, sceneId))).toBe(false);
+        expect(writes).toEqual([expect.objectContaining({ kind: "scene", storyId, sceneId })]);
+
+        const landed = waitForSceneToLand(context, storyId, sceneId, next);
+        for (const op of sent) {
+            service.applyLiveOp(storyId, op);
+        }
+        await expect(landed).resolves.toBe(true);
+        expect(service.getStoryDocument(storyId).scenes[sceneId].rootBlockIds).toEqual(["a", "b", "c"]);
+        expect(service.getSceneContentRevision(storyId, sceneId)).toBeGreaterThan(read);
+    });
+
+    it("answers false when the effects never come back", async () => {
+        vi.useFakeTimers();
+        try {
+            const { service, context, storyId, sceneId, follow } = createHarness();
+            service.setOperationSink({ handle: () => true });
+            const next = withRows(service.getStoryDocument(storyId).scenes[sceneId], [note("z")]);
+            writeSceneForAgent({ ctx: context, follow }, { storyId, sceneId, scene: next });
+            const landed = waitForSceneToLand(context, storyId, sceneId, next);
+            await vi.advanceTimersByTimeAsync(10_000);
+            await expect(landed).resolves.toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

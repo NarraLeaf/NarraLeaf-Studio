@@ -2,6 +2,8 @@ import type { LocaleNamespace } from "../types";
 
 export const properties = {
     saving: "正在保存…",
+    saveFailed: "修改未能保存",
+    nameRequired: "名称不能为空",
     preview: "预览",
     select: "选择",
     panel: {
@@ -69,6 +71,8 @@ export const properties = {
         unlockAspect: "解锁纵横比",
         resetRotation: "重置旋转",
         toggleVisibility: "切换可见性",
+        mixed: "混合",
+        opacity: "不透明度",
         animation: "动画",
         uiElement: "界面元素",
         linkedComponent: "关联组件",

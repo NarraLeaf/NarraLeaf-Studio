@@ -94,7 +94,8 @@ it("hides the expand action once the expanded result cap has been reached", asyn
     await act(async () => { await vi.advanceTimersByTimeAsync(150); });
     fireEvent.click(screen.getByRole("button", { name: "workspace.shell.search.more" }));
     expect(screen.queryByRole("button", { name: "workspace.shell.search.more" })).toBeNull();
-    expect(screen.getByText("workspace.shell.search.more")).toBeTruthy();
+    // Past the cap the rest is named as something to narrow, not offered as a dead "more".
+    expect(screen.getByText("workspace.shell.search.moreRefine")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: /^Match \d+$/ })).toHaveLength(500);
     expect(screen.queryByRole("button", { name: "Match 500" })).toBeNull();
 });

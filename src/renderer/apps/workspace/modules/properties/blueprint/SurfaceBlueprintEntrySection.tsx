@@ -67,7 +67,7 @@ export const SurfaceBlueprintEntrySection = selfReadOnly(function SurfaceBluepri
         <div className="rounded-lg border border-edge bg-surface px-3 py-3 space-y-2">
             <button
                 type="button"
-                className="block w-full rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/70 disabled:cursor-default"
+                className="block w-full rounded-md text-left outline-none disabled:cursor-default"
                 disabled={!canOpenEntry}
                 onClick={() => openEntry()}
                 onContextMenu={blueprintEntryContextMenu(openEntry)}

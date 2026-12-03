@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { Badge, Button, EmptyState, IconButton, Input } from "@/lib/components/elements";
+import { ConfirmModal } from "@/lib/components/elements/Modal";
 import { cn } from "@/lib/utils/cn";
 import { PluginAvatar, PluginStatusBadge, hasUpdate, isCompatible } from "@/lib/plugins/ui/pluginPresentation";
 import { pluginRecordActions } from "@/lib/plugins/ui/pluginRecordActions";
@@ -42,11 +43,19 @@ export function PluginsTab() {
     const visibleStore = useMemo(() => filterStore(registry ?? [], query), [registry, query]);
     const q = query.trim();
 
-    const uninstall = (pluginId: string) => {
+    // Asked first: the bin sits in the row's hover strip beside Enable, and an uninstall cannot be
+    // taken back from here.
+    const [uninstallTarget, setUninstallTarget] = useState<string | null>(null);
+    const uninstall = (pluginId: string) => setUninstallTarget(pluginId);
+    const confirmUninstall = () => {
+        const pluginId = uninstallTarget;
+        setUninstallTarget(null);
+        if (!pluginId) return;
         catalog.uninstall(pluginId);
         // Close the detail modal unless the plugin lives on as a store entry.
         setDetailId(current => (current && registry?.some(entry => entry.id === current) ? current : null));
     };
+    const uninstallManifest = uninstallTarget ? installedById.get(uninstallTarget)?.manifest ?? null : null;
 
     const detailInstalled = detailId ? installedById.get(detailId) ?? null : null;
     const detailEntry = detailId ? registryById.get(detailId) ?? null : null;
@@ -187,6 +196,19 @@ export function PluginsTab() {
                     onInstall={catalog.installFromStore}
                 />
             ) : null}
+
+            {uninstallTarget ? (
+                <ConfirmModal
+                    isOpen
+                    onClose={() => setUninstallTarget(null)}
+                    onConfirm={confirmUninstall}
+                    title={t("plugins.uninstallConfirm", {
+                        name: uninstallManifest ? pluginDisplayName(uninstallManifest, locale) : uninstallTarget,
+                    })}
+                    message={t("plugins.uninstallDetail")}
+                    confirmText={t("plugins.uninstall")}
+                />
+            ) : null}
         </div>
     );
 }
@@ -234,13 +256,16 @@ function InstalledRow({
                         the publisher, so a row said who made a plugin but never what it is for. */}
                     <span className="flex min-w-0 items-center gap-1.5">
                         <span className="truncate text-sm text-fg">{name}</span>
-                        <span className="shrink-0 text-2xs text-fg-subtle">{plugin.manifest.publisher || plugin.pluginId}</span>
+                        {/* No publisher, no line: the raw plugin ID in its place read as one. */}
+                        {plugin.manifest.publisher ? (
+                            <span className="shrink-0 text-2xs text-fg-subtle">{plugin.manifest.publisher}</span>
+                        ) : null}
                         {plugin.builtIn ? <Badge tone="primary">{t("plugins.builtIn")}</Badge> : null}
                         <PluginStatusBadge status={plugin.status} />
                         {updateAvailable ? <Badge tone="warning">{t("plugins.updateAvailable")}</Badge> : null}
                     </span>
                     <span className="block truncate text-xs text-fg-subtle">
-                        {pluginDisplayDescription(plugin.manifest, locale) || plugin.pluginId}
+                        {pluginDisplayDescription(plugin.manifest, locale) || t("plugins.noDescription")}
                     </span>
                 </span>
             </button>
@@ -314,7 +339,7 @@ function StoreRow({
                         <span className="shrink-0 text-2xs text-fg-subtle">{entry.publisher}</span>
                     </span>
                     <span className="block truncate text-xs text-fg-subtle">
-                        {entry.description || entry.id}
+                        {entry.description || t("plugins.noDescription")}
                     </span>
                 </span>
             </button>

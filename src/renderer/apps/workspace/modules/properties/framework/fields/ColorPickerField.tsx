@@ -8,6 +8,7 @@ import {
     type ChangeEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import { useFieldSaveFailure } from "./fieldSaveFailure";
 import { EnhancedInput } from "@/lib/components/inputs/EnhancedInput";
 import { useFloatingLayer, useHostWindow } from "@/lib/components/layout";
 import { useTranslation } from "@/lib/i18n";
@@ -337,6 +338,8 @@ export function ColorPickerTrigger({
     const colorStateRef = useRef(colorState);
     const onCommitRef = useRef(onCommit);
     onCommitRef.current = onCommit;
+    const onChangeRef = useRef(onChange);
+    onChangeRef.current = onChange;
     const pendingPushHexRef = useRef<string | null>(null);
     /** The colour the panel opened on, or null while it is closed. See {@link closePicker}. */
     const openedValueRef = useRef<string | null>(null);
@@ -535,9 +538,30 @@ export function ColorPickerTrigger({
         // What the panel opened on, so closing it can tell "the author chose this colour" from "the
         // author looked at it". See `closePicker`.
         openedValueRef.current = committedValueKey(colorStateRef.current, activeBrandLinkRef.current);
+        openedColorRef.current = { state: colorStateRef.current, link: activeBrandLinkRef.current };
+        revertOnCloseRef.current = false;
         syncAnchorRect();
         setIsOpen(true);
     }, [disabled, syncAnchorRect]);
+
+    /**
+     * Escape puts back the colour the panel opened on. It used to close the panel the way a click
+     * outside does - keeping whatever was last tried - so the one key that means "never mind" wrote
+     * the colour in. Read on the window in the capture phase, ahead of the floating layer's own
+     * Escape, which closes the panel straight away.
+     */
+    const openedColorRef = useRef<{ state: typeof colorState; link: string | undefined } | null>(null);
+    const revertOnCloseRef = useRef(false);
+    useEffect(() => {
+        if (!isOpen) return;
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape") {
+                revertOnCloseRef.current = true;
+            }
+        };
+        hostWindow.addEventListener("keydown", onKeyDown, true);
+        return () => hostWindow.removeEventListener("keydown", onKeyDown, true);
+    }, [hostWindow, isOpen]);
 
     const closePicker = useCallback(() => {
         if (mapDragNotifyRafRef.current != null || isDraggingMapRef.current) {
@@ -547,6 +571,27 @@ export function ColorPickerTrigger({
         setIsDragging(false);
         setIsOpen(false);
         setAnchorRect(null);
+        const openedColor = openedColorRef.current;
+        openedColorRef.current = null;
+        if (revertOnCloseRef.current && openedColor) {
+            revertOnCloseRef.current = false;
+            const changed = openedValueRef.current !== committedValueKey(colorStateRef.current, activeBrandLinkRef.current);
+            openedValueRef.current = null;
+            colorStateRef.current = openedColor.state;
+            activeBrandLinkRef.current = openedColor.link;
+            setColorState(openedColor.state);
+            setActiveBrandLink(openedColor.link);
+            // Written back only when something was tried: the live preview has already put the
+            // tried colours into the document.
+            if (changed) {
+                onChangeRef.current({
+                    hex: openedColor.state.hex,
+                    alpha: openedColor.state.alpha,
+                    ...(openedColor.link ? { link: openedColor.link } : {}),
+                });
+            }
+            return;
+        }
         const value: ColorValue = {
             hex: colorStateRef.current.hex,
             alpha: colorStateRef.current.alpha,
@@ -1136,10 +1181,10 @@ export function ColorPickerTrigger({
                 isBareSwatch
                     // No box, no padding: the caller frames this one itself. It still needs a focus
                     // ring of its own - the frame around it is decoration and does not react to focus.
-                    ? "nodrag nowheel block h-5 w-5 rounded-full transition focus:outline-none focus-visible:ring-2 focus-visible:ring-fg/70"
+                    ? "nodrag nowheel block h-5 w-5 rounded-full transition focus:outline-none"
                     : `
                 nodrag nowheel flex items-center rounded-md border border-edge-strong bg-surface-raised px-3 py-2 text-sm
-                text-fg transition focus:outline-none focus:ring-2 focus:ring-primary/50
+                text-fg transition focus:outline-none
                 ${displayMode === "icon" ? "gap-2" : "gap-3"}
             `
             }
@@ -1185,6 +1230,7 @@ interface ColorPickerFieldProps<TData> {
 
 export function ColorPickerField<TData>({ field, data, onSaving }: ColorPickerFieldProps<TData>) {
     const currentValue = field.getValue(data);
+    const reportFailure = useFieldSaveFailure();
 
     const handleChange = useCallback(
         async (next: ColorValue) => {
@@ -1192,12 +1238,12 @@ export function ColorPickerField<TData>({ field, data, onSaving }: ColorPickerFi
             try {
                 await field.setValue(data, next);
             } catch (error) {
-                console.error("ColorPickerField: failed to save color", error);
+                reportFailure(field.id, error);
             } finally {
                 onSaving(false);
             }
         },
-        [data, field, onSaving]
+        [data, field, onSaving, reportFailure]
     );
 
     return (
@@ -1229,6 +1275,7 @@ export function ColorPickerGroupField<TData>({
 }: ColorPickerGroupFieldProps<TData>) {
     const currentValue = field.getValue(data);
     const alphaPercent = Math.round((currentValue.alpha ?? 1) * 100);
+    const reportFailure = useFieldSaveFailure();
 
     const setColor = useCallback(
         async (value: ColorValue) => {
@@ -1236,12 +1283,12 @@ export function ColorPickerGroupField<TData>({
             try {
                 await field.setValue(data, value);
             } catch (error) {
-                console.error("ColorPickerGroupField: failed to save color", error);
+                reportFailure(field.id, error);
             } finally {
                 onSaving(false);
             }
         },
-        [data, field, onSaving]
+        [data, field, onSaving, reportFailure]
     );
 
     const handleAlphaChange = useCallback(

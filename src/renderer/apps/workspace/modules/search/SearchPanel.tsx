@@ -140,6 +140,8 @@ export function SearchPanel() {
     const freeze = useFreezeGuard();
     const [query, setQuery] = useState("");
     const [building, setBuilding] = useState(true);
+    // An index that failed to build answers every query with nothing, which read as "no matches".
+    const [indexFailed, setIndexFailed] = useState(false);
     const [results, setResults] = useState<SearchGroupResult[]>([]);
     const [activeGroups, setActiveGroups] = useState<SearchGroup[]>([]);
     const [expandedGroups, setExpandedGroups] = useState<SearchGroup[]>([]);
@@ -164,6 +166,7 @@ export function SearchPanel() {
     const queryRef = useRef(query);
     queryRef.current = query;
     const queryInputRef = useRef<HTMLInputElement | null>(null);
+    const resultsRef = useRef<HTMLDivElement | null>(null);
     const expandedRef = useRef(expandedGroups);
     expandedRef.current = expandedGroups;
 
@@ -251,12 +254,15 @@ export function SearchPanel() {
             .then(() => {
                 if (mounted) {
                     setBuilding(false);
+                    setIndexFailed(false);
                     runQuery();
                 }
             })
-            .catch(() => {
+            .catch(error => {
+                console.warn("[Search] could not build the index", error);
                 if (mounted) {
                     setBuilding(false);
+                    setIndexFailed(true);
                 }
             });
         const unsubscribe = searchService.onIndexChanged(runQuery);
@@ -272,8 +278,9 @@ export function SearchPanel() {
     }, [query, matcher, refined, runQuery]);
 
     // A new query is a new question: stop carrying the previous one's chips and expansions.
+    // The group chips the author picked stay picked as the query is refined - typing one more
+    // letter used to throw them away. Expansions are per result list and go with it.
     useEffect(() => {
-        setActiveGroups([]);
         setExpandedGroups([]);
     }, [query]);
 
@@ -351,6 +358,24 @@ export function SearchPanel() {
         [announceReplace, context],
     );
 
+    /**
+     * "Replace all" across the project asks first, with the count: it was the one write in the panel
+     * that reached every scene on a single click, with only a toast afterwards to say it had.
+     */
+    const confirmReplaceAll = useCallback(async (target: ReplacePlan | null) => {
+        if (!context || !target) {
+            return;
+        }
+        const confirmed = await context.services.get<UIService>(Services.UI).showDestructiveConfirm(
+            t("workspace.shell.search.replaceAllConfirm", { count: target.occurrences }),
+            t("workspace.shell.search.replaceAllConfirmDetail"),
+            t("workspace.shell.search.replaceAll"),
+        );
+        if (confirmed) {
+            applyPlan(target, true);
+        }
+    }, [applyPlan, context, t]);
+
     const toggleGroup = useCallback((group: SearchGroup) => {
         setActiveGroups(current =>
             current.includes(group) ? current.filter(name => name !== group) : [...current, group],
@@ -418,6 +443,11 @@ export function SearchPanel() {
                         size="sm"
                         placeholder={t("workspace.shell.search.placeholder")}
                         className="min-w-[7.5rem] flex-1"
+                        // Down from the query goes into the results, as it does in the command palette.
+                        onArrowDown={() => {
+                            const first = resultsRef.current?.querySelector<HTMLButtonElement>("button[data-search-hit]");
+                            first?.focus();
+                        }}
                     />
                     <TooltipGroup className="flex shrink-0 items-center gap-1.5">
                         <ToolbarButton
@@ -497,7 +527,7 @@ export function SearchPanel() {
                         />
                         <button
                             type="button"
-                            onClick={() => applyPlan(plan, true)}
+                            onClick={() => void confirmReplaceAll(plan)}
                             {...freeze.writes(!replaceReady, replaceTitle)}
                             className={cn(
                                 "inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-md",
@@ -546,9 +576,11 @@ export function SearchPanel() {
                 </div>
             )}
 
-            <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+            <div ref={resultsRef} className="min-h-0 flex-1 overflow-y-auto pb-2">
                 {building ? (
                     <div className="px-3 py-4 text-sm text-fg-subtle">{t("workspace.shell.search.building")}</div>
+                ) : indexFailed && results.length === 0 ? (
+                    <div className="px-3 py-4 text-sm text-danger">{t("workspace.shell.search.indexFailed")}</div>
                 ) : trimmed && results.length === 0 ? (
                     <div className="px-3 py-4 text-sm text-fg-subtle">{t("workspace.shell.search.empty")}</div>
                 ) : !trimmed ? (
@@ -571,7 +603,18 @@ export function SearchPanel() {
                                     <div key={hit.entry.id} className="group relative">
                                         <button
                                             type="button"
+                                            data-search-hit=""
                                             onClick={() => handleJump(hit.entry.target)}
+                                            onKeyDown={event => {
+                                                // Up and down move between results once the list has the keyboard.
+                                                if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                                                event.preventDefault();
+                                                const hits = Array.from(resultsRef.current?.querySelectorAll<HTMLButtonElement>("button[data-search-hit]") ?? []);
+                                                const index = hits.indexOf(event.currentTarget);
+                                                const next = hits[index + (event.key === "ArrowDown" ? 1 : -1)];
+                                                if (next) next.focus();
+                                                else if (event.key === "ArrowUp") queryInputRef.current?.focus();
+                                            }}
                                             className={cn(
                                                 "block w-full px-3 py-1.5 text-left transition-colors hover:bg-fill-subtle",
                                                 edit && "pr-10",
@@ -632,8 +675,10 @@ export function SearchPanel() {
                                 </button>
                             )}
                             {group.total > group.hits.length && expandedGroups.includes(group.group) && (
+                                // Expanded and still capped: say what to do, rather than repeat a
+                                // "N more" that can no longer be clicked.
                                 <div className="px-3 py-1 text-xs text-fg-subtle">
-                                    {t("workspace.shell.search.more", { count: group.total - group.hits.length })}
+                                    {t("workspace.shell.search.moreRefine", { count: group.total - group.hits.length })}
                                 </div>
                             )}
                         </div>

@@ -21,6 +21,8 @@ export const blueprint = {
     breakpoint: {
         add: "ブレークポイントを追加",
         remove: "ブレークポイントを取り除く",
+        dotTip: "ブレークポイント：クリックで取り除き、右クリックで編集",
+        dotTipConditional: "条件付きブレークポイント：クリックで取り除き、右クリックで条件を編集",
         enable: "ブレークポイントを有効にする",
         disable: "ブレークポイントを無効にする",
         edit: "ブレークポイントを編集…",
@@ -674,6 +676,7 @@ export const blueprint = {
     tool: {
         select: "選択ツール",
         pan: "キャンバスを動かす",
+        addNode: "ノードを追加（キャンバスの空いた所を右クリックしても可）",
     },
     minimap: {
         label: "グラフ全体図",

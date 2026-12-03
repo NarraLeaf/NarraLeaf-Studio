@@ -87,6 +87,8 @@ export const devMode = {
         noStory: "ストーリーが動いていない",
         noVariables: "宣言された変数がない",
         noRows: "このシーンに行がない",
+        jumpFailed: "その行へ移動できませんでした。ゲームは元の位置のままです",
+        openRowFailed: "Studio でその行を開けませんでした。ワークスペースが開いているか確認してください",
         // 実行の文脈。動いているシーン、再生位置が入っている入れ物、並列の各枝。
         // いずれも見出しで、すぐ後ろに答えが続く。
         contextScene: "シーン",
@@ -143,6 +145,7 @@ export const devMode = {
         noSaves: "セーブがない",
         load: "セーブを読み込む",
         delete: "セーブを削除",
+        deleteArmed: "もう一度クリックすると削除する",
         selectSlot: "中身を見るにはセーブを選ぶ",
         unreadable: "このセーブは読めなかった",
         contents: "中身",

@@ -1,8 +1,10 @@
 import { PROPERTIES_PANEL_ID } from "@/apps/workspace/modules/properties/propertiesPanelId";
 import { SEARCH_PANEL_ID } from "@/apps/workspace/modules/search/searchPanelId";
+import { STORY_VARIABLES_PANEL_ID } from "@/apps/workspace/modules/story-variables/storyVariablesPanelId";
+import { VARIABLE_PANEL_HISTORY_SCOPE_ID } from "../ui-editor/variablePanelHistory";
 import { FocusArea, type FocusContext } from "../ui/types";
 import type { HistoryScopeId } from "./historyModel";
-import { projectHistoryScope, searchReplaceHistoryScope } from "./historyScopes";
+import { blueprintHistoryScope, projectHistoryScope, searchReplaceHistoryScope } from "./historyScopes";
 import type { HistoryService } from "./HistoryService";
 
 /**
@@ -49,8 +51,9 @@ export function isSearchPanelFocus(focus: FocusContext): boolean {
  * in the assets panel rewrites a scene the author is not looking at. "Nothing to undo here" is the
  * correct answer to that keystroke.
  *
- * One panel has a stack of its own: the Search panel, whose replaces are taken back there, across
- * every scene each one touched (`storyReplace.applyStoryReplace`). It is the panel's own undo, as an
+ * Two panels have a stack of their own: the Search panel, whose replaces are taken back there, across
+ * every scene each one touched (`storyReplace.applyStoryReplace`), and the variables panel, whose
+ * edits are kept under `VARIABLE_PANEL_HISTORY_SCOPE_ID`. Each is the panel's own undo, as an
  * editor's is, so the project's steps stay with the other panels.
  */
 export function resolveWorkspaceUndoScope(history: HistoryService, focus: FocusContext): HistoryScopeId {
@@ -60,5 +63,18 @@ export function resolveWorkspaceUndoScope(history: HistoryService, focus: FocusC
     if (isSearchPanelFocus(focus)) {
         return searchReplaceHistoryScope();
     }
+    if (isVariablesPanelFocus(focus)) {
+        return blueprintHistoryScope(VARIABLE_PANEL_HISTORY_SCOPE_ID);
+    }
     return projectHistoryScope();
+}
+
+/**
+ * Whether focus is on the variables panel, whose edits ride the blueprint history channel under
+ * {@link VARIABLE_PANEL_HISTORY_SCOPE_ID}. Without this the panel's Ctrl+Z went to the project stack,
+ * which never holds them: a renamed or deleted variable could only be taken back from inside a
+ * blueprint editor, nowhere near where the edit was made.
+ */
+export function isVariablesPanelFocus(focus: FocusContext): boolean {
+    return focus.area !== FocusArea.Editor && focus.targetId === STORY_VARIABLES_PANEL_ID;
 }

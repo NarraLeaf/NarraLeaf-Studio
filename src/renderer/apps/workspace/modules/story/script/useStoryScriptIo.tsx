@@ -39,6 +39,12 @@ export type StoryScriptExportTarget = {
 type ImportRequest = {
     storyId: StoryId;
     plan: StoryScriptImportPlan;
+    /**
+     * The story the plan was built against. In a team project each scene is sent as what the file
+     * changed from this, so a row another author edited while the dialog was open, and the file did
+     * not touch, keeps their edit.
+     */
+    live: StoryDocument;
 };
 
 export type StoryScriptIo = {
@@ -206,7 +212,7 @@ export function useStoryScriptIo(): StoryScriptIo {
                 console.error("Story script: planning the import failed", error);
                 throw new Error(t("story.script.planFailed"));
             }
-            setImportRequest({ storyId, plan });
+            setImportRequest({ storyId, plan, live });
         } catch (error) {
             report(error);
         }
@@ -229,7 +235,7 @@ export function useStoryScriptIo(): StoryScriptIo {
             const outcome = applyStoryScriptScenes(scenes, scene => {
                 if (!storyService.commitSceneReplacement(importRequest.storyId, scene.sceneId, scene.scene, {
                     label: { key: "workspace.history.entry.storyEdit" as TranslationKey },
-                })) throw new Error("Scene replacement refused");
+                }, importRequest.live.scenes[scene.sceneId])) throw new Error("Scene replacement refused");
             });
             if (outcome.failed) {
                 // A scene the plan was built against is gone (deleted while this dialog was open), so

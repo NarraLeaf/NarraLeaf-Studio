@@ -140,7 +140,7 @@ function CommandCard(props: {
                 onClick={() => setCollapsed(value => !value)}
                 aria-expanded={!collapsed}
                 data-tip={collapsed ? t("common.expand") : t("common.collapse")}
-                className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-fill focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/60"
+                className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-fill"
             >
                 {collapsed ? (
                     <ChevronRight className="h-4 w-4 shrink-0 text-fg-subtle" />

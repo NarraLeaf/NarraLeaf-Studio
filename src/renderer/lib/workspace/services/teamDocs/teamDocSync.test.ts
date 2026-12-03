@@ -9,8 +9,11 @@ import type { TeamFileContent } from "@shared/authority/project";
 import type { TeamFilePorts } from "./teamFileSync";
 import { KERNEL_VERSION } from "@shared/authority/kernel";
 import { HistoryService } from "../history/HistoryService";
-import { storySceneHistoryScope } from "../history/historyScopes";
+import { projectHistoryScope, storySceneHistoryScope } from "../history/historyScopes";
 import { TeamUndo } from "./teamUndo";
+import { applyDictionaryOpToDocument } from "@shared/authority/project";
+import type { LiveDictionaryOp, LiveDocument } from "@shared/live/ops";
+import type { ProjectDictionaryDocument } from "@shared/types/dictionary";
 
 const STORY = "00000000-0000-4000-8000-000000000001";
 const NOW = "2026-11-14T00:00:00.000Z";
@@ -59,6 +62,8 @@ class FakeServer {
     readonly agreed = new Set<string>();
     /** Every method asked, with the session it came in on. */
     readonly asked: Array<{ method: string; link: string | undefined }> = [];
+    /** Refuse the next story intent with this reason, once. */
+    refuseNext: string | null = null;
     /**
      * Keep one effect per intent id, as the real server does (`doc_effects_once`): an id it already
      * applied is answered with that effect. Off by default - windows of the same name started in the
@@ -118,7 +123,26 @@ class FakeServer {
                 const earlier = this.oncePerId ? this.log.find(effect => effect.clientId === params.clientId) : undefined;
                 if (earlier !== undefined) return { ok: true, value: { kind: "effect", effect: earlier } };
                 if ((params.document as { doc: string }).doc === "file") return this.putFile(by, params);
+                if (this.refuseNext !== null) {
+                    const reason = this.refuseNext;
+                    this.refuseNext = null;
+                    return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason } };
+                }
                 const op = params.op as LiveStoryOp;
+                if ((params.document as { doc: string }).doc === "voice"
+                    && !this.files.has(`editor/voice/${(params.document as { locale: string }).locale}.json`)) {
+                    // A language's library the server does not hold: its applier makes the edit a no-op.
+                    return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "nothing-there" } };
+                }
+                if ((params.document as { doc: string }).doc !== "story") {
+                    // Every other document: logged and broadcast; the windows hold their own copies.
+                    const effect = { seq: this.log.length + 1, clientId: params.clientId as string, by, document: params.document, op, at: NOW };
+                    this.log.push(effect);
+                    if (!this.deaf) {
+                        for (const listener of this.listeners) listener({ kind: "doc-effect", effect });
+                    }
+                    return { ok: true, value: { kind: "effect", effect } };
+                }
                 const keys = opClaimKeys(op);
                 const basedOn = params.basedOn as number | undefined;
                 if (basedOn !== undefined) {
@@ -187,6 +211,16 @@ class Window {
     failStateWhen: ((state: TeamDocState) => boolean) | null = null;
     beforeStateSave: ((state: TeamDocState) => Promise<void>) | null = null;
     readonly notices: TeamDocNotice[] = [];
+    /** The id each effect applied here was sent under, when it was one of this window's own. */
+    readonly appliedAs: Array<string | undefined> = [];
+    /** Each of this window's own edits the server refused, by the id it was sent under. */
+    readonly abandoned: string[] = [];
+    /** The project dictionary: the document the early-drawing tests edit. */
+    dictionary: ProjectDictionaryDocument = { schemaVersion: 1, entries: [], options: { suggestReadings: false, checkVariants: false } };
+    /** Every dictionary operation applied here, in order - drawn, taken back or landed. */
+    readonly dictionaryApplied: LiveDictionaryOp[] = [];
+    /** Story operations drawn before the server answered them, by the id they went out under. */
+    readonly shown: string[] = [];
     /** Holds every intent until it opens: a server slow to answer. */
     answerGate: Promise<void> | null = null;
     /** Intents the server applies whose answers never arrive (a timeout), counted down. */
@@ -299,8 +333,13 @@ class Window {
                 install: handler => {
                     this.sink = handler;
                 },
-                apply: (_document, op) => {
-                    applyStoryOpToDocument(this.document, structuredClone(op) as LiveStoryOp, { now: NOW });
+                apply: (document, op, _derived, clientId) => this.applyHere(document, op as LiveStoryOp | LiveDictionaryOp, clientId),
+                abandoned: (_document, clientId) => {
+                    this.abandoned.push(clientId);
+                    return true;
+                },
+                show: (_document, _op, clientId) => {
+                    this.shown.push(clientId);
                 },
             },
             story: {
@@ -334,19 +373,52 @@ class Window {
                 self: name,
                 history,
                 read: {
-                    sources: () => ({ story: this.document }),
+                    sources: () => ({
+                        story: this.document,
+                        dictionary: () => this.dictionary,
+                        takes: locale => (JSON.parse(this.disk.get(`editor/voice/${locale}.json`) ?? `{"units":{}}`) as { units: Record<string, never> }).units,
+                    }),
                     context: () => ({ document: this.document }),
                     storyEntry: () => undefined,
                     story: () => this.document,
                 },
                 send: (document, op, derived) => this.sync.sendStep(document, op, derived),
-                applyLocally: (_document, op) => applyStoryOpToDocument(this.document, structuredClone(op) as LiveStoryOp, { now: NOW }),
+                applyLocally: (document, op) => this.applyHere(document, op as LiveStoryOp),
                 notify: (title, detail) => this.notices.push({ kind: "refused", reason: title, detail }),
                 translate: key => key,
             });
         }
         this.sync = new TeamDocSync(ports);
         opened.push(this.sync);
+    }
+
+    /** Apply one operation to the copy that holds its document. */
+    applyHere(document: LiveDocument, op: LiveStoryOp | LiveDictionaryOp, clientId?: string): void {
+        this.appliedAs.push(clientId);
+        if (document.doc === "voice") {
+            const voice = op as unknown as { op: "set-take"; unitId: string; unit: unknown };
+            const path = `editor/voice/${document.locale}.json`;
+            const held = JSON.parse(this.disk.get(path) ?? `{"schemaVersion":1,"locale":"${document.locale}","units":{}}`) as { units: Record<string, unknown> };
+            if (voice.unit === null) delete held.units[voice.unitId];
+            else held.units[voice.unitId] = voice.unit;
+            this.disk.set(path, JSON.stringify(held));
+            return;
+        }
+        if (document.doc === "dictionary") {
+            this.dictionaryApplied.push(structuredClone(op as LiveDictionaryOp));
+            applyDictionaryOpToDocument(this.dictionary, structuredClone(op as LiveDictionaryOp));
+            return;
+        }
+        applyStoryOpToDocument(this.document, structuredClone(op) as LiveStoryOp, { now: NOW });
+    }
+
+    /** A dictionary gesture, through the sink. */
+    setTerm(term: string, reading: string | null): void {
+        this.sink?.({ doc: "dictionary" }, { op: "set-dictionary-entry", term, entry: reading === null ? null : { term, reading } });
+    }
+
+    terms(): string[] {
+        return this.dictionary.entries.map(entry => `${entry.term}:${entry.reading ?? ""}`);
     }
 
     /** The author's editor writes a file, as it would in a personal project. */
@@ -507,6 +579,27 @@ describe("following a team project", () => {
         expect(bob.rows()).toEqual(["a", "b"]);
         expect(ada.sync.getView()).toMatchObject({ state: "online", seq: 2 });
         expect(ada.state?.seq).toBe(2);
+    });
+
+    it("tells the story service the id each edit went out under, and settles it by that id", async () => {
+        // What lets a story row show the moment Enter is pressed: the service draws it under this id,
+        // and the effect or refusal that answers the id settles it.
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+
+        const ids: string[] = [];
+        expect(ada.sink?.({ doc: "story", storyId: STORY }, insert("a"), undefined, id => ids.push(id))).toBe(true);
+        expect(ids).toHaveLength(1);
+        await settle();
+        expect(ada.appliedAs).toEqual([ids[0]]);
+
+        server.refuseNext = "not-allowed";
+        ada.sink?.({ doc: "story", storyId: STORY }, insert("b"), undefined, id => ids.push(id));
+        await settle();
+        expect(ada.abandoned).toEqual([ids[1]]);
+        expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", reason: "not-allowed", withdrawn: true });
+        expect(ada.rows()).toEqual(["a"]);
     });
 
     it("takes back this window's own edit through the server, and refuses once somebody else has changed it", async () => {
@@ -1538,6 +1631,178 @@ describe("following a team project", () => {
             expect(server.files.get(SCHEMA)).toBe("personal");
             expect(again.sync.getView().conflicts).toEqual([]);
         });
+    });
+});
+
+describe("edits drawn before the server answers", () => {
+    function gate() {
+        let open!: () => void;
+        const promise = new Promise<void>(done => { open = done; });
+        return { promise, open };
+    }
+
+    it("draws a dictionary edit at once and does not apply it again when its effect comes back", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", false, true);
+        await ada.sync.start();
+        const held = gate();
+        ada.answerGate = held.promise;
+
+        ada.setTerm("Ada", "a-da");
+        await Promise.resolve();
+        // On screen while the server has not answered yet.
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+
+        held.open();
+        await settle();
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+        expect(ada.dictionaryApplied).toHaveLength(1);
+        expect(ada.notices.filter(notice => notice.kind === "refused")).toEqual([]);
+    });
+
+    it("takes a refused edit back off the screen and says so", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", false, true);
+        await ada.sync.start();
+        ada.setTerm("Ada", "a-da");
+        await settle();
+
+        const held = gate();
+        ada.answerGate = held.promise;
+        server.refuseNext = "not-allowed";
+        ada.setTerm("Ada", "changed");
+        await Promise.resolve();
+        expect(ada.terms()).toEqual(["Ada:changed"]);
+
+        held.open();
+        await settle();
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+        expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", reason: "not-allowed", withdrawn: true });
+        // Taken back by the layer that drew it, not by the story's.
+        expect(ada.abandoned).toEqual([]);
+    });
+
+    it("lays somebody else's edit under the ones still on their way", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", false, true);
+        const bob = new Window(server, "bob", false, true);
+        await ada.sync.start();
+        await bob.sync.start();
+        const held = gate();
+        ada.answerGate = held.promise;
+
+        ada.setTerm("Ada", "a-da");
+        await Promise.resolve();
+        bob.setTerm("Bob", "bo-bu");
+        await settle();
+        // Bob's landed first on the server; Ada's is still drawn over it.
+        expect(ada.terms().sort()).toEqual(["Ada:a-da", "Bob:bo-bu"]);
+
+        held.open();
+        await settle();
+        expect(ada.terms().sort()).toEqual(["Ada:a-da", "Bob:bo-bu"]);
+        expect(bob.terms().sort()).toEqual(["Ada:a-da", "Bob:bo-bu"]);
+        // Drawn, taken back, Bob's, drawn again - and nothing on landing.
+        expect(ada.dictionaryApplied.map(op => (op as { term: string }).term)).toEqual(["Ada", "Ada", "Bob", "Ada"]);
+    });
+
+    it("keeps the team's undo reading the document as it was before a drawn edit", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", false, true);
+        await ada.sync.start();
+        ada.setTerm("Ada", "a-da");
+        await settle();
+        ada.setTerm("Ada", "changed");
+        await settle();
+        expect(ada.terms()).toEqual(["Ada:changed"]);
+
+        const held = gate();
+        ada.answerGate = held.promise;
+        expect(ada.history!.undo(projectHistoryScope())).toBe(true);
+        await Promise.resolve();
+        // The undo is drawn at once too, back on the reading before the change.
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+        held.open();
+        await settle();
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+        expect(ada.notices.filter(notice => notice.kind === "refused")).toEqual([]);
+    });
+
+    it("answers an agent by the server's word, not by what the screen shows", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", false, true);
+        await ada.sync.start();
+
+        const landed = ada.sync.collectSent(() => ada.setTerm("Ada", "a-da"));
+        expect(landed.sent).toHaveLength(1);
+        await expect(ada.sync.whenAnswered(landed.sent, 1000)).resolves.toBe(true);
+
+        server.refuseNext = "not-allowed";
+        const refused = ada.sync.collectSent(() => ada.setTerm("Ada", "changed"));
+        await expect(ada.sync.whenAnswered(refused.sent, 1000)).resolves.toBe(false);
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+    });
+
+    it("draws a story undo step before the server answers it", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        const held = gate();
+        ada.answerGate = held.promise;
+
+        const clientId = ada.sync.sendStep({ doc: "story", storyId: STORY }, insert("a"));
+        expect(clientId).not.toBeNull();
+        expect(ada.shown).toEqual([clientId]);
+        held.open();
+        await settle();
+        expect(ada.appliedAs).toEqual([clientId]);
+    });
+});
+
+describe("a language added to a team project after it was set up", () => {
+    const LIBRARY = "editor/voice/ja.json";
+    const take = (unitId: string, assetId: string) => ({
+        op: "set-take" as const,
+        locale: "ja",
+        unitId,
+        unit: { assetId, sourceHash: "h", status: "recorded" } as never,
+    });
+    const takes = (window: Window) => Object.keys((JSON.parse(window.disk.get(LIBRARY) ?? `{"units":{}}`) as { units: object }).units);
+
+    it("puts the language's library up whole when the server holds none, and keeps the take", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", true, true);
+        await ada.sync.start();
+
+        const sent = ada.sync.collectSent(() => ada.sink?.({ doc: "voice", locale: "ja" }, take("u1", "clip-1")));
+        await expect(ada.sync.whenAnswered(sent.sent, 2000)).resolves.toBe(true);
+        await settle();
+
+        expect(takes(ada)).toEqual(["u1"]);
+        expect(JSON.parse(server.files.get(LIBRARY) ?? "null")).toMatchObject({ units: { u1: { assetId: "clip-1" } } });
+        expect(ada.notices.filter(notice => notice.kind === "refused")).toEqual([]);
+
+        // The library is there now: the next take goes as an ordinary edit.
+        ada.sink?.({ doc: "voice", locale: "ja" }, take("u2", "clip-2"));
+        await settle();
+        expect(takes(ada)).toEqual(["u1", "u2"]);
+        expect(server.log.filter(effect => (effect.document as { doc: string }).doc === "file")).toHaveLength(1);
+    });
+
+    it("lets the refusal stand when the server already holds the library", async () => {
+        const server = new FakeServer();
+        server.files.set(LIBRARY, `{"schemaVersion":1,"locale":"ja","units":{}}`);
+        const ada = new Window(server, "ada", true, true);
+        await ada.sync.start();
+
+        server.refuseNext = "nothing-there";
+        ada.sink?.({ doc: "voice", locale: "ja" }, take("u1", "clip-1"));
+        await settle();
+        await settle();
+
+        expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", reason: "nothing-there", withdrawn: true });
+        expect(takes(ada)).toEqual([]);
+        expect(server.log.filter(effect => (effect.document as { doc: string }).doc === "file")).toHaveLength(0);
     });
 });
 

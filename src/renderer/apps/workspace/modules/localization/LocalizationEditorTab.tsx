@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import {
+    AlertTriangle,
     BookOpenText,
     CheckCircle2,
     ClipboardCheck,
@@ -216,6 +217,9 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
     const [characters, setCharacters] = useState<{ id: string; name: string }[]>([]);
     const [sourceValue, setSourceValue] = useState<string | null>(null);
     const [rows, setRows] = useState<TableRow[]>([]);
+    // Set when the story could not be read: an empty table then means "unreadable", not "nothing to
+    // translate", and the two must not look the same.
+    const [rowsFailed, setRowsFailed] = useState(false);
     const [locDocument, setLocDocument] = useState<LocalizationDocument | null>(null);
     const [mode, setMode] = useState<EditorMode>("translate");
     const [filter, setFilter] = useState<RowFilter>("all");
@@ -417,15 +421,22 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
                     speaker: speakerNameFor(row),
                 }));
                 setRows([...characterRows, ...renameRows, ...sceneRows, ...endingRows, ...storyRows]);
-            } catch {
+                setRowsFailed(false);
+            } catch (error) {
+                console.warn("[Localization] could not extract rows", error);
                 setRows([]);
+                setRowsFailed(true);
             }
         };
         void storyService.loadStory(storyId).then(() => {
             if (!disposed) {
                 extract();
             }
-        }).catch(() => setRows([]));
+        }).catch(error => {
+            console.warn("[Localization] could not load the story", error);
+            setRows([]);
+            setRowsFailed(true);
+        });
         const unsubscribe = storyService.onDocumentChanged(event => {
             if (event.storyId === storyId) {
                 extract();
@@ -879,9 +890,10 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
             return;
         }
         const name = row.keyName;
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("workspace.localization.table.removeKeyConfirm", { name }),
             describeKeyRemoval(name),
+            t("common.remove"),
         );
         if (!confirmed) {
             return;
@@ -933,9 +945,10 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
         const selected = new Map(unitIds
             .filter(unitId => Object.hasOwn(locDocument.units, unitId))
             .map(unitId => [unitId, locDocument.units[unitId]]));
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             tn("workspace.localization.table.orphans.deleteConfirm", unitIds.length),
             t("workspace.localization.table.orphans.deleteDetail"),
+            t("common.delete"),
         );
         if (!confirmed || orphanScopeRef.current !== scope) {
             return;
@@ -1202,6 +1215,11 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
                     )
                 ) : stories.length === 0 && sourceValue !== UI_SOURCE_VALUE ? (
                     <EmptyMessage icon={<BookOpenText className="h-5 w-5" />} text={t("workspace.localization.table.noStories")} />
+                ) : rows.length === 0 && rowsFailed && sourceValue !== UI_SOURCE_VALUE ? (
+                    <EmptyMessage
+                        icon={<AlertTriangle className="h-5 w-5 text-danger" />}
+                        text={t("workspace.localization.table.loadFailed")}
+                    />
                 ) : rows.length === 0 && !showKeysExtras ? (
                     // Interface text: nothing here is marked for localization, and nothing in this
                     // tab can mark it — the switch lives on the widget, in the UI editor. So the

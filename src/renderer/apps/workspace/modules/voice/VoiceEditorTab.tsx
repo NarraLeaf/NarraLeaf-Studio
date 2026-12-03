@@ -888,9 +888,10 @@ export function VoiceEditorTab({ tabId, payload, active }: EditorComponentProps<
         const selected = new Map(unitIds
             .filter(unitId => Object.hasOwn(voiceDoc.units, unitId))
             .map(unitId => [unitId, voiceDoc.units[unitId]]));
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             tn("workspace.voice.table.orphans.removeConfirm", unitIds.length),
             t("workspace.voice.table.orphans.removeDetail"),
+            t("common.remove"),
         );
         if (!confirmed || orphanScopeRef.current !== scope) return;
         const blocked = () => {

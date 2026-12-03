@@ -29,6 +29,7 @@ import type { HistoryLabel } from "../history/historyModel";
 import { projectHistoryScope } from "../history/historyScopes";
 import { EventEmitter } from "../ui/EventEmitter";
 import { planRecordRestore } from "@/lib/live/recordRestore";
+import { InFlightRecords } from "@/lib/live/inFlightRecords";
 import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
 
 /**
@@ -109,6 +110,8 @@ export class AudioTrackService extends Service<AudioTrackService> implements IAu
     private revision = 0;
     /** Where mixer edits go instead of into the document, when something else owns them. */
     private opSink: AudioTrackOpSink | null = null;
+    /** Tracks stated to a team server and not back yet; see {@link stateRecord}. */
+    private readonly inFlight = new InFlightRecords<ProjectAudioTrack>();
     private readonly autoSaver = new DebouncedSaver({
         delayMs: DEFAULT_AUTOSAVE_DELAY_MS,
         maxWaitMs: DEFAULT_AUTOSAVE_MAX_WAIT_MS,
@@ -314,6 +317,7 @@ export class AudioTrackService extends Service<AudioTrackService> implements IAu
         // Appended, which is what `beforeId: null` says. The sink is asked with the record as it
         // WOULD have been written; see {@link AudioTrackOpSink}.
         if (this.opSink?.handle({ op: "create-audio-track", track, beforeId: null })) {
+            this.inFlight.note(id, track, { created: true });
             return track;
         }
         this.applyTrackMutation(tracks => [...tracks, track], audioTrackLabel("add", track.name));
@@ -343,6 +347,7 @@ export class AudioTrackService extends Service<AudioTrackService> implements IAu
             loop: source.loop,
         };
         if (this.opSink?.handle({ op: "create-audio-track", track: copy, beforeId: this.trackAfter(id) })) {
+            this.inFlight.note(copy.id, copy, { created: true });
             return copy;
         }
         this.applyTrackMutation(tracks => {
@@ -385,11 +390,21 @@ export class AudioTrackService extends Service<AudioTrackService> implements IAu
      * record that falls behind the one the mutator writes.
      */
     private stateRecord(id: string, edit: (track: ProjectAudioTrack) => ProjectAudioTrack): boolean {
-        const existing = this.getTrack(id);
-        if (!this.opSink || !existing) {
+        if (!this.opSink) {
             return false;
         }
-        return this.opSink.handle({ op: "update-audio-track", trackId: id, track: edit({ ...existing }) });
+        // The record still on its way, when there is one: built from the server's copy, a second
+        // field edit before the first one's effect comes back would state the track without it.
+        const existing = this.inFlight.base(id, this.getTrack(id));
+        if (!existing) {
+            return false;
+        }
+        const track = edit({ ...existing });
+        if (!this.opSink.handle({ op: "update-audio-track", trackId: id, track })) {
+            return false;
+        }
+        this.inFlight.note(id, track);
+        return true;
     }
 
     /** Rename. Blank is refused rather than stored, because the normalizer would fall it back to the id. */
@@ -503,6 +518,7 @@ export class AudioTrackService extends Service<AudioTrackService> implements IAu
     /** Send mixer edits somewhere else, or take them back. Null restores ordinary behaviour. */
     public setOperationSink(sink: AudioTrackOpSink | null): void {
         this.opSink = sink;
+        this.inFlight.clear();
     }
 
     /** The tracks as they stand, or null before this window has read them. What a digest reads. */

@@ -9,6 +9,7 @@ const ROOT = "/projects/demo";
 const OLD = join(ROOT, "resources/icons/source/master.png");
 const NEW = join(ROOT, "resources/icons/source/master.svg");
 const PICKED = "/picked/master.svg";
+const PICKED_TILE = "/picked/wide.png";
 const selectFile = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/app/bridge", () => ({
@@ -20,6 +21,7 @@ function mount(failWrite: boolean, root = ROOT) {
     const files = new Map<string, Uint8Array>([
         [join(root, "resources/icons/source/master.png"), new Uint8Array([1, 2, 3])],
         [PICKED, new Uint8Array([4, 5, 6])],
+        [PICKED_TILE, new Uint8Array([7, 8, 9])],
     ]);
     const config = encodeProjectConfig({ name: "Demo", identifier: "demo", metadata: {} } as never);
     const filesystem = {
@@ -148,5 +150,35 @@ describe("ProjectService icon import", () => {
         expect(await importing).toBeInstanceOf(Error);
         expect(current.files.get(OLD)).toEqual(new Uint8Array([1, 2, 3]));
         expect(current.files.has(NEW)).toBe(false);
+    });
+});
+
+describe("ProjectService player tiles", () => {
+    beforeEach(() => {
+        selectFile.mockReset();
+        selectFile.mockResolvedValue({ success: true, data: { ok: true, data: [PICKED_TILE] } });
+    });
+
+    it("copies a tile into resources/player and records its project path", async () => {
+        const { ctx, files } = mount(false);
+        const service = new ProjectService();
+        await service.initialize(ctx, async () => undefined);
+
+        await service.importPlayerTile("wide");
+
+        expect(files.get(join(ROOT, "resources/player/wide.png"))).toEqual(new Uint8Array([7, 8, 9]));
+        expect(service.getPlayerSettings().tiles).toEqual({ wide: "resources/player/wide.png" });
+    });
+
+    it("removes the file and the setting together", async () => {
+        const { ctx, files } = mount(false);
+        const service = new ProjectService();
+        await service.initialize(ctx, async () => undefined);
+        await service.importPlayerTile("wide");
+
+        await service.removePlayerTile("wide");
+
+        expect(files.has(join(ROOT, "resources/player/wide.png"))).toBe(false);
+        expect(service.getPlayerSettings().tiles).toBeUndefined();
     });
 });

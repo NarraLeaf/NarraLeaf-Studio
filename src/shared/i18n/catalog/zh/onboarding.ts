@@ -13,6 +13,7 @@ import type { LocaleNamespace } from "../types";
 export const onboarding = {
     windowTitle: "欢迎使用 {name}",
     progress: "进度 {current}/{total}",
+    saveFailed: "设置未能保存，请重试",
     steps: {
         welcome: "欢迎",
         language: "语言",

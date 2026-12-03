@@ -7,6 +7,18 @@ import type { LocaleNamespace } from "../types";
  * ここに無いとネイティブメニューだけアプリ内の言語設定を無視する。`{name}` はアプリの表示名。
  */
 export const menu = {
+    windowTitle: {
+        launcher: "ランチャー",
+        settings: "設定",
+        workspace: "ワークスペース",
+        projectWizard: "プロジェクトを追加",
+        devMode: "開発モード",
+        pluginPermission: "プラグインの権限",
+        projectTrust: "プロジェクトの信頼",
+        serverSignIn: "サーバーへのサインイン",
+        agentAccess: "Agent の接続",
+        serverTrust: "サーバーの信頼",
+    },
     app: {
         about: "{name} について",
         preferences: "環境設定…",

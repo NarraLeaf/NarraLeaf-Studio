@@ -89,12 +89,13 @@ const BlueprintWallTileCard = memo(function BlueprintWallTileCard({
         <button
             ref={ref}
             type="button"
-            className="group flex min-w-0 flex-col rounded-md border border-edge bg-surface-raised p-1.5 text-left transition-colors duration-150 hover:border-edge-strong hover:bg-fill-subtle focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50"
+            className="group flex min-w-0 flex-col rounded-md border border-edge bg-surface-raised p-1.5 text-left transition-colors duration-150 hover:border-edge-strong hover:bg-fill-subtle focus-visible:outline-none"
             onClick={() => open()}
             // Double click is the intent a preview tab waits for: keep this one.
             onDoubleClick={() => open({ preview: false })}
             onContextMenu={blueprintEntryContextMenu(open)}
-            data-tip={t("blueprint.entry.openInWindow")}
+            // The name first, which the card truncates; the window hint after it.
+            data-tip={`${tile.title} · ${t("blueprint.entry.openInWindow")}`}
         >
             <div className="h-24 w-full overflow-hidden rounded-sm bg-surface-canvas">
                 <BlueprintWallThumbnail model={model} />

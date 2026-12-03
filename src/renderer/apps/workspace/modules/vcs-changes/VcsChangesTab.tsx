@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Columns2, Loader2, RotateCcw } from "lucide-react";
+import { Columns2, Loader2, RefreshCw } from "lucide-react";
 import type { Translator } from "@shared/i18n";
 import type { RevisionId } from "@shared/types/vcs";
 import { cn } from "@/lib/utils/cn";
@@ -199,7 +199,9 @@ function DocumentComparison({ mode }: { mode: Exclude<VcsChangesPayload, { mode:
                     >
                         {diff.loading
                             ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            : <RotateCcw className="h-3.5 w-3.5" />}
+                            // The refresh arrow, as on every other panel: this one's undo arrow sat
+                            // beside a list of changes and read as "discard them".
+                            : <RefreshCw className="h-3.5 w-3.5" />}
                     </ToolbarButton>
                 )}
                 <HelpTrigger topic="versionChanges" />

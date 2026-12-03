@@ -14,7 +14,7 @@
  * Comments in English per project convention.
  */
 
-import { ChevronDown, Group, Hand, Map, MoveDown, MoveRight, MousePointer2, Wand2 } from "lucide-react";
+import { ChevronDown, Group, Hand, Map, MoveDown, MoveRight, MousePointer2, Plus, Wand2 } from "lucide-react";
 import { TooltipGroup } from "@/lib/tooltip";
 import { CANVAS_CORNER_CHROME_MAX_WIDTH } from "@/lib/components/layout/editorSidebarInset";
 import { useTranslation } from "@/lib/i18n";
@@ -65,6 +65,12 @@ export type BlueprintCanvasToolbarProps = {
     /** Whether the graph overview is up, and how large. */
     minimap: BlueprintMinimapPreference;
     onMinimapChange: (preference: BlueprintMinimapPreference) => void;
+    /**
+     * Open the add-node menu in the middle of the canvas. An empty graph offered no visible way to
+     * add the first node: the menu was reachable only by right-clicking empty canvas or dragging a
+     * wire off a pin, and neither is something a new author tries first.
+     */
+    onAddNode?: () => void;
 };
 
 export function BlueprintCanvasToolbar({
@@ -78,6 +84,7 @@ export function BlueprintCanvasToolbar({
     canFormat = false,
     minimap,
     onMinimapChange,
+    onAddNode,
 }: BlueprintCanvasToolbarProps) {
     const { t } = useTranslation();
     const freeze = useFreezeGuard(interfaceDocumentFreezeScope());
@@ -133,6 +140,15 @@ export function BlueprintCanvasToolbar({
             >
                 <Map className="h-4 w-4" />
             </SurfaceEditorToolbarButton>
+            {onAddNode ? (
+                <SurfaceEditorToolbarButton
+                    aria-label={t("blueprint.tool.addNode")}
+                    {...freeze.writes(false, t("blueprint.tool.addNode"))}
+                    onClick={onAddNode}
+                >
+                    <Plus className="h-4 w-4" />
+                </SurfaceEditorToolbarButton>
+            ) : null}
             {onCreateGroup ? (
                 <>
             {/* The button groups in the colour the author last chose, and the chevron is where a

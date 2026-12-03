@@ -1,6 +1,18 @@
 import type { LocaleNamespace } from "../types";
 
 export const menu = {
+    windowTitle: {
+        launcher: "启动器",
+        settings: "设置",
+        workspace: "工作区",
+        projectWizard: "添加项目",
+        devMode: "开发模式",
+        pluginPermission: "插件权限",
+        projectTrust: "信任项目",
+        serverSignIn: "服务器登录",
+        agentAccess: "Agent 接入",
+        serverTrust: "信任服务器",
+    },
     app: {
         about: "关于 {name}",
         preferences: "偏好设置…",

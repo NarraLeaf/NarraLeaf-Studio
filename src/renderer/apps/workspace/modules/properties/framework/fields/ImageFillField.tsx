@@ -465,7 +465,7 @@ export function ImageFillField<TData extends UIInspectorData>({
                                   ref={previewRef}
                                   type="button"
                                   onClick={() => setSelectorOpen(true)}
-                                  className="relative mt-2 w-full aspect-[4/3] rounded-xl border border-edge bg-surface overflow-hidden focus:outline-none focus:ring-2 focus:ring-primary/70"
+                                  className="relative mt-2 w-full aspect-[4/3] rounded-xl border border-edge bg-surface overflow-hidden focus:outline-none"
                               >
                                   {url && normalizedFill.mode === "nineSlice" && imageWidth > 0 && imageHeight > 0 ? (
                                       <div className="absolute inset-2 flex items-center justify-center">

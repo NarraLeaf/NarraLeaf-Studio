@@ -2,6 +2,7 @@ import React from "react";
 import { cn } from "../../utils/cn";
 import { guardImeKeys } from "../../utils/imeComposition";
 import { CONTROL_SIZE_CLASS, type ControlSize } from "./controlSize";
+import { translate } from "@/lib/i18n";
 
 export type InputVariant = "default" | "error" | "success";
 export type InputSize = ControlSize;
@@ -199,19 +200,44 @@ export function TextArea({
 }
 
 /**
- * Search input with built-in search icon
+ * Search input with built-in search icon.
+ *
+ * With text in it, it shows a clear button and Escape empties it, as the asset panel's and the
+ * Search panel's boxes always did; the dictionary's, the build report's and the voice table's had
+ * neither, so the same gesture worked in some search boxes and not in others. Escape on an empty
+ * box is left to whatever is around it (closing a dialog, leaving a panel).
  */
 export function SearchInput({
     size = "md",
     className = "",
     fullWidth = false,
+    onKeyDown,
     ...props
 }: Omit<BaseInputProps, "leftIcon" | "rightIcon" | "onRightIconClick">) {
+    const hasText = typeof props.value === "string" && props.value.length > 0;
+    const clear = () => {
+        props.onChange?.({ target: { value: "" }, currentTarget: { value: "" } } as React.ChangeEvent<HTMLInputElement>);
+    };
     return (
         <Input
             size={size}
             fullWidth={fullWidth}
             className={className}
+            onKeyDown={event => {
+                onKeyDown?.(event);
+                if (!event.defaultPrevented && event.key === "Escape" && hasText && props.onChange) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    clear();
+                }
+            }}
+            rightIcon={hasText && props.onChange ? (
+                <svg className={size === "sm" ? "w-3 h-3" : "w-3.5 h-3.5"} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+            ) : undefined}
+            onRightIconClick={hasText && props.onChange ? clear : undefined}
+            rightIconLabel={hasText && props.onChange ? translate("common.clear") : undefined}
             leftIcon={
                 <svg
                     className={size === "sm" ? "w-3.5 h-3.5" : "w-4 h-4"}

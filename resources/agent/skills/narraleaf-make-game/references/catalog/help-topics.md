@@ -32,7 +32,7 @@ Dialogs, the groups on the Project panel, the blueprint editor and the version r
 相关快捷键 · Shortcuts：
 
 - 当前位置的帮助 · Help for What Is Focused：`F1`
-- 显示并运行命令 · Show and Run Commands：`⌘⇧P`（macOS）/ `Ctrl+Shift+P`（Windows）
+- 显示并运行命令 · Show and Run Commands：`⇧⌘P`（macOS）/ `Ctrl+Shift+P`（Windows）
 
 相关主题 · Related：工作区布局 · Workspace layout、键盘与鼠标 · Keyboard and Mouse、查找 · Search
 
@@ -53,7 +53,7 @@ The rail on the left switches the side panel, among them story, characters, sear
 相关快捷键 · Shortcuts：
 
 - 向右拆分编辑器 · Split Editor Right：`⌘\`（macOS）/ `Ctrl+\`（Windows）
-- 向下拆分编辑器 · Split Editor Down：`⌘⌥\`（macOS）/ `Ctrl+Alt+\`（Windows）
+- 向下拆分编辑器 · Split Editor Down：`⌥⌘\`（macOS）/ `Ctrl+Alt+\`（Windows）
 - 平分编辑区 · Split the Editor Area Evenly：双击分隔条 · Double-click the divider
 - 切换到下一个编辑器标签 · Switch to Next Editor Tab：`⌃Tab`（macOS）/ `Ctrl+Tab`（Windows）
 
@@ -132,7 +132,7 @@ Shortcuts and Mouse Actions lists every shortcut and mouse action in Studio, gro
 相关快捷键 · Shortcuts：
 
 - 显示快捷键与鼠标操作 · Show Shortcuts and Mouse Actions：`⇧?`（macOS）/ `Shift+?`（Windows）
-- 显示并运行命令 · Show and Run Commands：`⌘⇧P`（macOS）/ `Ctrl+Shift+P`（Windows）
+- 显示并运行命令 · Show and Run Commands：`⇧⌘P`（macOS）/ `Ctrl+Shift+P`（Windows）
 
 相关主题 · Related：工作区布局 · Workspace layout、Studio 设置 · Studio settings
 
@@ -160,11 +160,11 @@ The Search panel and the search box in the title bar search the whole project: t
 
 相关快捷键 · Shortcuts：
 
-- 显示并运行命令 · Show and Run Commands：`⌘⇧P`（macOS）/ `Ctrl+Shift+P`（Windows）
+- 显示并运行命令 · Show and Run Commands：`⇧⌘P`（macOS）/ `Ctrl+Shift+P`（Windows）
 - 快速打开 · Quick Open：`⌘P`（macOS）/ `Ctrl+P`（Windows）
 - 查找和替换 · Find and replace：`⌘F`（macOS）/ `Ctrl+F`（Windows）
 - 撤销替换 · Undo Replace：`⌘Z`（macOS）/ `Ctrl+Z`（Windows）
-- 重做替换 · Redo Replace：`⌘⇧Z`（macOS）/ `Ctrl+Shift+Z`（Windows）
+- 重做替换 · Redo Replace：`⇧⌘Z`（macOS）/ `Ctrl+Shift+Z`（Windows）
 
 相关主题 · Related：场景与行 · Scenes and rows
 
@@ -187,8 +187,8 @@ Undo reverses the last change, in the editor that made it. The editor with focus
 相关快捷键 · Shortcuts：
 
 - 撤销 · Undo：`⌘Z`（macOS）/ `Ctrl+Z`（Windows）
-- 重做 · Redo：`⌘⇧Z`（macOS）/ `Ctrl+Shift+Z`（Windows）
-- 重新打开关闭的标签 · Reopen Closed Tab：`⌘⇧T`（macOS）/ `Ctrl+Shift+T`（Windows）
+- 重做 · Redo：`⇧⌘Z`（macOS）/ `Ctrl+Shift+Z`（Windows）
+- 重新打开关闭的标签 · Reopen Closed Tab：`⇧⌘T`（macOS）/ `Ctrl+Shift+T`（Windows）
 
 相关主题 · Related：工作区布局 · Workspace layout、版本控制 · Version control
 
@@ -272,7 +272,7 @@ Typing writes a line. Typing a slash at the start of a row selects a command ins
 
 相关快捷键 · Shortcuts：
 
-- 编辑当前行（或打开其检查器） · Edit the active row (or open its inspector)：`Enter`
+- 编辑当前行（或打开其属性编辑器） · Edit the active row (or open its inspector)：`Enter`
 - 以文本形式编辑当前行 · Edit the active row as text：`F2`
 - 提交并新建同类行 · Commit and Continue With the Same Kind of Row：Enter
 - 在当前行下方插入新的故事行 · Insert a new story row below the active row：`⇧Enter`（macOS）/ `Shift+Enter`（Windows）
@@ -732,7 +732,7 @@ Everything the game loads is an asset: images, audio and video, data files, font
 - 复制选中的资产 · Copy selected assets：`⌘C`（macOS）/ `Ctrl+C`（Windows）
 - 粘贴资产 · Paste assets：`⌘V`（macOS）/ `Ctrl+V`（Windows）
 - 选择连续多个资产 · Select a Range of Assets：Shift+单击资产 · Shift+Click an asset
-- 返回上级分组 · Back to parent group：Backspace；Alt+↑
+- 返回上级分组 · Back to parent group：Alt+↑；Ctrl+↑
 
 相关主题 · Related：资产的来源 · Where an asset's file comes from、资产集 · Asset sets、角色 · Characters、音频轨道 · Audio tracks、项目检查 · Project checks
 
@@ -850,8 +850,8 @@ A character has a name, a color and a set of appearances. An appearance is the c
 
 角色行为是角色在开始说话或停止说话时自动执行的命令，在角色属性的「角色行为」中设置，写法与故事编辑器的命令相同
 
-- 说话人换人时，上一位说话人执行「停止说话时」，新说话人执行「开始说话时」；同一角色连续说话只在第一句执行一次
-- 旁白视为无人说话，上一位说话人执行「停止说话时」
+- 每句对白把在场角色分为说话与未说话两种状态：说话人进入说话状态，执行「开始说话时」；其他在场角色进入未说话状态，执行「停止说话时」。已处于该状态的角色不重复执行，因此同一角色连续说话只执行一次，刚登场还未说话的角色在别人说话时也会执行「停止说话时」
+- 旁白视为无人说话，所有在场角色进入未说话状态
 - 只有在舞台上的角色执行行为；角色登场前和退场后不执行
 - 行为中的命令与对白同时开始，不延迟文字显示；作用于同一对象的命令依次执行
 - 只能使用舞台类命令：变换、表情与外观、置于最前、镜头和音效；不能登场、退场、更换音乐或跳转
@@ -864,8 +864,8 @@ A character has a name, a color and a set of appearances. An appearance is the c
 
 Behaviours are commands a character runs automatically when it starts or stops speaking. They are set under Behaviours in the character's properties and written like commands in the story editor.
 
-- When the speaker changes, the previous speaker runs "When stopping speaking" and the new speaker runs "When starting to speak". Consecutive lines by one character run it once, on the first line
-- Narration counts as nobody speaking: the previous speaker runs "When stopping speaking"
+- Every line puts each character on stage into one of two states. The speaker starts speaking and runs "When starting to speak"; every other character on stage stops speaking and runs "When stopping speaking". A character already in that state runs nothing, so consecutive lines by one character run it once, and a character that has just entered and not spoken yet runs "When stopping speaking" as soon as someone else speaks
+- Narration counts as nobody speaking: every character on stage stops speaking
 - Only characters on stage run behaviours. Nothing runs before a character enters or after it exits
 - Behaviour commands start together with the line and do not delay its text. Commands on the same object run in order
 - Only stage commands are allowed: transforms, expressions and appearance, bring to front, the camera and sound effects. A behaviour cannot enter, exit, change the music or jump
@@ -967,7 +967,7 @@ Opening an audio asset shows its waveform, where three marks can be set: the in 
 - 设置入点 · Set in point：`I`
 - 设置循环点 · Set loop point：`L`
 - 设置出点 · Set out point：`O`
-- 清除全部标记 · Clear all markers：`⌘⇧Backspace`（macOS）/ `Ctrl+Shift+Backspace`（Windows）
+- 清除全部标记 · Clear all markers：`⇧⌘Backspace`（macOS）/ `Ctrl+Shift+Backspace`（Windows）
 - 在时间方向缩放波形 · Zoom the Waveform in Time：Ctrl+滚动滚轮 · Ctrl+Scroll
 
 相关主题 · Related：音频轨道 · Audio tracks、资产 · Assets
@@ -1083,6 +1083,9 @@ A color or a font decided here can be used anywhere in the project. A field set 
 
 - 画布按游戏实际绘制的尺寸显示，编辑结果与玩家所见一致
 - 画布上的内容属于游戏，修改画布即修改发布的游戏，而非 Studio 本身
+- 选中元素后，选框下方显示其宽和高；拖动时对齐参考线只画到对齐的元素，并标出与最近一个的间距
+- 按住 Alt（Option）悬停在其他图层上，显示选中元素与该图层的距离；悬停在空白处，显示与所在容器的距离
+- 将指针移到选框四角的外侧即可拖动旋转，按住 Shift 以 15° 为步长旋转
 - 编辑游戏界面时，画布工具栏的「游戏界面参考」可淡显其他游戏界面，位置与叠放顺序与游戏一致；参考内容不可选中或编辑
 - 编辑游戏界面时，画布工具栏的「在实时预览中查看此界面」在显示该界面的故事行处打开实时预览，对话框对应一句对白，选项对应一个菜单；画布上的修改随即显示在预览中
 - 吸附设置中开启「网格」后，移动元素时其左上角、缩放时被拖动的边落在网格上；网格从画布左上角起算，间距在同一菜单中设置，按项目保存
@@ -1092,6 +1095,9 @@ The UI editor builds the game's own screens: the main menu, save and load, the d
 
 - The surface is drawn at the size the game draws it, so the placement matches what players see.
 - A surface belongs to the game. Changing one changes the shipped game, not Studio.
+- The selection's width and height show under it. While dragging, an alignment guide runs only as far as what it lines up, and labels the gap to the nearest of those.
+- Hold Alt (Option) over another layer to see the distances from the selection to it; over empty space, to the container the selection sits in.
+- Drag just outside a corner of the selection to rotate it; hold Shift to turn in 15° steps.
 - On a game UI surface, Game UI reference in the canvas toolbar shows the other game UI faintly, in the place and stacking order the game draws it. The reference cannot be selected or edited.
 - On a game UI surface, Show this interface in the live preview in the canvas toolbar opens the live preview at a story row that shows it: a line for the dialogue box, a menu for the choices. Edits on the canvas appear in the preview as they are made.
 - With Grid on in the snap settings, a moved element's top-left corner and a resized edge land on the grid, which starts at the surface's top-left corner. The grid size is set in the same menu and kept per project.
@@ -1099,11 +1105,11 @@ The UI editor builds the game's own screens: the main menu, save and load, the d
 
 相关快捷键 · Shortcuts：
 
-- 平移画布 · Pan the Canvas：中键拖动 · Middle-drag；滚动滚轮 · Scroll；Shift+滚动滚轮 · Shift+Scroll
+- 平移画布 · Pan the Canvas：空格键+拖动 · Space+Drag；中键拖动 · Middle-drag；滚动滚轮 · Scroll；Shift+滚动滚轮 · Shift+Scroll
 - 以指针为中心缩放 · Zoom at the Pointer：Ctrl+滚动滚轮 · Ctrl+Scroll
 - 选择容器内的元素 · Select Inside a Container：双击容器 · Double-click a container
 - 直接编辑文字 · Edit Text in Place：双击文本或按钮 · Double-click text or a button
-- 暂停智能吸附 · Suspend Smart Snap：Alt+拖动 · Alt+Drag
+- 暂停智能吸附 · Suspend Smart Snap：Ctrl+拖动 · Ctrl+Drag
 - 吸附到网格 · Snap to grid：`R`
 
 相关主题 · Related：可复用的部件 · Reusable parts、蓝图 · Blueprints、输入意图 · Input actions、焦点导航 · Focus navigation
@@ -1450,10 +1456,10 @@ Execution follows the wires between the nodes. One kind of wire sets the order o
 - 添加节点 · Add a Node：右键单击画布 · Right-click the canvas
 - 添加并连接节点 · Add a Connected Node：从引脚拖到画布空白处 · Drag from a pin onto empty canvas
 - 删除连线 · Delete a Wire：双击连线 · Double-click a wire
-- 平移画布 · Pan the Canvas：中键拖动 · Middle-drag；Ctrl+拖动 · Ctrl+Drag；滚动滚轮 · Scroll
+- 平移画布 · Pan the Canvas：中键拖动 · Middle-drag；空格键+拖动 · Space+Drag；Ctrl+拖动 · Ctrl+Drag；滚动滚轮 · Scroll
 - 复制节点 · Copy Nodes：`⌘C`（macOS）/ `Ctrl+C`（Windows）
 - 粘贴节点 · Paste Nodes：`⌘V`（macOS）/ `Ctrl+V`（Windows）
-- 将节点复制为文本 · Copy Nodes as Text：`⌘⇧C`（macOS）/ `Ctrl+Shift+C`（Windows）
+- 将节点复制为文本 · Copy Nodes as Text：`⇧⌘C`（macOS）/ `Ctrl+Shift+C`（Windows）
 - 撤销 · Undo：`⌘Z`（macOS）/ `Ctrl+Z`（Windows）
 
 相关主题 · Related：脚本 · Scripts、界面上的值 · Values on a screen、游戏界面 · Game screens、变量 · Variables
@@ -1817,6 +1823,22 @@ A build produces the files delivered to players. Choose the target platforms and
 相关主题 · Related：补丁 · Patches、图标 · Icons、给构建签名 · Signing a build、资产保护 · Asset protection
 
 详细说明 · Learn more：https://www.narraleaf.com/docs/studio
+
+### NarraLeaf Player 导出 · NarraLeaf Player exports
+
+NarraLeaf Player 是运行多个游戏的启动器；Player 构建把 Web 导出包进一个 .nlgame 文件
+
+- 发行者 ID 与游戏的 identifier 组成 gameId，格式为 @发行者/游戏；存档绑定它，发布后不要修改
+- 宽图或大图会替代启动器自动生成的磁贴；都留空时使用项目图标
+- 快速开始会跳过标题页，直接进入「开始游戏」指向的位置；标题页需要做初始化时请关闭
+
+NarraLeaf Player is a launcher that runs many games. A Player build wraps the web export in one .nlgame file.
+
+- The publisher ID and the game's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.
+- A wide or large tile image replaces the generated tile in the launcher. Leave both empty to use the project icon.
+- Quick start skips the title screen and enters the Start Game target. Turn it off when the title screen does setup the story needs.
+
+相关主题 · Related：构建 · Builds、图标 · Icons、存档放在哪里 · Where saves are kept
 
 ### 存档放在哪里 · Where saves are kept
 

@@ -34,6 +34,21 @@ export const StatusBarAgentContext = createContext(false);
  * cell is worse than no hook - it is how a verification run goes green having measured a thing that
  * was never drawn.
  */
+/**
+ * True while any of the three washes is painting the whole bar (run, experimental, agent).
+ *
+ * For a cell that colours a *part* of itself - a figure beside a label - rather than handing a tone
+ * to {@link StatusEntry}: the semantic colours are picked against the resting `bg-surface-sunken`,
+ * and over a wash they fall to about 2:1 (grey and red on the agent green alike). Under a wash such
+ * a part takes the cell's own ink instead, which each wash has already chosen to be readable.
+ */
+export function useStatusBarWashed(): boolean {
+    const running = useContext(StatusBarRunningContext);
+    const experimental = useContext(StatusBarExperimentalContext);
+    const agent = useContext(StatusBarAgentContext);
+    return running || experimental || agent;
+}
+
 export const StatusBarEntryIdContext = createContext<string | undefined>(undefined);
 
 /**
@@ -62,8 +77,9 @@ export function StatusEntry({
     /**
      * A tailwind text-colour class that replaces the cell's resting ink, for a value that is
      * *wrong* rather than merely notable - today only the text editor's encoding token, which turns
-     * `text-danger` when the file did not survive the decode. Ignored while a run mode is painting
-     * the whole bar, because on-primary ink over the theme wash is the only readable option there.
+     * `text-danger` when the file did not survive the decode. Ignored while a run mode or an agent
+     * is painting the whole bar: warning and danger ink fall to about 2.4:1 over either wash, so the
+     * wash's own ink is the only readable option there.
      */
     tone?: string;
     /** For a cell whose visible text is a bare value that reads as nothing to a screen reader. */
@@ -88,9 +104,10 @@ export function StatusEntry({
             }`
             // Body ink rather than success ink: at the depth the agent wash is drawn, green text on
             // green wash falls to about 3:1, below what 2xs text needs. The wash carries the colour;
-            // the words only have to be read.
+            // the words only have to be read. The override goes for the same reason - warning and
+            // danger ink sit near 2.4:1 on this green in both themes.
             : agent
-                ? `${toneOverride ?? (emphasis ? "text-fg" : "text-fg/80")} ${
+                ? `${emphasis ? "text-fg" : "text-fg/80"} ${
                     onClick ? "cursor-default hover:bg-success/30 hover:text-fg" : ""
                 }`
                 : `${toneOverride ?? (emphasis ? "text-fg-muted" : "text-fg-subtle")} ${

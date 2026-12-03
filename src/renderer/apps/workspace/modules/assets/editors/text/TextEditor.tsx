@@ -43,6 +43,7 @@ import {
     type TextPreferenceIntent,
 } from "./textDocumentPreferences";
 import type { TextEditorTabPayload } from "./textEditorTabId";
+import { holdUnsavedText, takeUnsavedText } from "./unsavedTextBuffers";
 
 /** The caret, before the first read lands and after a reopen swaps the model. */
 const NO_SELECTION: TextDocumentSelection = { line: 1, column: 1, characters: 0, ranges: 0 };
@@ -213,6 +214,8 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
      */
     const recordedRef = useRef(recorded);
     recordedRef.current = recorded;
+    const assetRef = useRef(asset);
+    assetRef.current = asset;
 
     const assetPath = useMemo(
         () => (context && asset ? context.project.resolve(ProjectNameConvention.AssetsDataShard(asset.id)) : null),
@@ -221,8 +224,11 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
 
     // ---- save ---------------------------------------------------------------
 
+    // Read by the unmount path, which runs after React has let go of the state.
+    const modifiedRef = useRef(false);
     const setModified = useCallback(
         (modified: boolean) => {
+            modifiedRef.current = modified;
             const uiService = context?.services.get<UIService>(Services.UI);
             uiService?.editor.setModified(tabId, modified);
             if (modified) {
@@ -302,6 +308,8 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
             void saveRef.current();
         }, AUTOSAVE_DEBOUNCE_MS);
     }, [cancelPendingSave, setModified]);
+    const scheduleSaveRef = useRef(scheduleSave);
+    scheduleSaveRef.current = scheduleSave;
 
     /**
      * The one handler on Monaco's content change: schedule the write, and - only while a preview
@@ -421,13 +429,31 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
 
         return () => {
             cancelled = true;
-            // The pending save reads the model synchronously, so start it before disposing the editor.
-            if (saveTimerRef.current !== null || saveNeedsRetryRef.current) {
+            // Read before the editor goes: whatever happens to the write below, these are the
+            // characters the author typed.
+            const unsaved = modifiedRef.current ? editorRef.current?.getModel()?.getValue() : undefined;
+            const hold = () => {
+                const current = assetRef.current;
+                if (unsaved === undefined || !current) return;
+                holdUnsavedText(current.id, unsaved);
+                context?.services.get<UIService>(Services.UI).showNotification(
+                    t("assets.textEditor.unsavedHeld", { name: current.name }),
+                    "warning",
+                    { sticky: true },
+                );
+            };
+            if (lossyRef.current && unsaved !== undefined) {
+                // Never written automatically (see `lossyDecode`), so nothing below would save it.
+                hold();
+            } else if (saveTimerRef.current !== null || saveNeedsRetryRef.current) {
+                // The pending save reads the model synchronously, so start it before disposing the editor.
                 if (saveTimerRef.current !== null) {
                     window.clearTimeout(saveTimerRef.current);
                 }
                 saveTimerRef.current = null;
-                void saveRef.current();
+                void saveRef.current().then(saved => {
+                    if (!saved) hold();
+                });
             }
             dispose?.();
         };
@@ -511,7 +537,10 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
             // A fresh model rather than `setValue`: swapping the model resets the undo stack, which
             // is what a reopen means, and it does not fire `onDidChangeModelContent` - so loading a
             // document never schedules a save of what was just read.
-            const next = studio.monaco.editor.createModel(text.data, language);
+            // Edits a previous tab on this file could not write come back in place of the file's
+            // text, still unsaved (see `unsavedTextBuffers`).
+            const heldText = takeUnsavedText(asset.id);
+            const next = studio.monaco.editor.createModel(heldText ?? text.data, language);
             next.setEOL(
                 ending === "CRLF"
                     ? studio.monaco.editor.EndOfLineSequence.CRLF
@@ -532,6 +561,15 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
             setPreviewText(text.data);
             saveNeedsRetryRef.current = false;
             setModified(false);
+            if (heldText !== undefined) {
+                // Unsaved again, and written on the usual timer unless the file still cannot be
+                // written automatically - in which case it stays marked and waits, as before.
+                if (text.data.includes("\uFFFD")) {
+                    setModified(true);
+                } else {
+                    scheduleSaveRef.current();
+                }
+            }
             setLoading(false);
         })();
 
@@ -822,7 +860,7 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
                             aria-pressed={previewId === preview.id}
                             data-tip={contributionTitle(preview)} aria-label={contributionTitle(preview)}
                             data-text-editor-preview-id={preview.id}
-                            className={`flex items-center gap-1 rounded-md px-1 -mx-1 transition-colors hover:bg-fill hover:text-fg focus:outline-none focus-visible:ring-1 focus-visible:ring-primary/50${
+                            className={`flex items-center gap-1 rounded-md px-1 -mx-1 transition-colors hover:bg-fill hover:text-fg focus:outline-none${
                                 previewId === preview.id ? " bg-fill text-fg" : ""
                             }`}
                         >
@@ -836,7 +874,7 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
                             onClick={() => runAction(action)}
                             {...freeze.writes(false, contributionTitle(action))}
                             data-text-editor-action-id={action.id}
-                            className="flex items-center gap-1 rounded-md px-1 -mx-1 transition-colors hover:bg-fill hover:text-fg focus:outline-none focus-visible:ring-1 focus-visible:ring-primary/50 disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-fg-subtle"
+                            className="flex items-center gap-1 rounded-md px-1 -mx-1 transition-colors hover:bg-fill hover:text-fg focus:outline-none disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-fg-subtle"
                         >
                             {action.icon ?? contributionTitle(action)}
                         </button>

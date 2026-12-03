@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setActiveBrandPalette } from "@shared/brand/brandRegistry";
 import { BUILTIN_BRAND_COLORS } from "@shared/types/brand";
 import type { StoryBlock, StoryScene } from "@shared/types/story";
-import { deleteBlockFromScene, insertBlockInScene, moveBlocksInScene } from "@/lib/workspace/services/story/storyModel";
-import { annotateDialogueGroups, annotateNestingBranches, buildDialogueAppearances, buildVisibleRows, getContainerHeaderInfo, isContainerBlock, isReadableAccentColor, nextSelectionAfterDelete, planBlockGroupMove, planRowBackspaceReplacement, planSelectionNudge, readableAccentColor, rewritesRowInPlace, storyRowActivation, storyRowLineEdit, characterRowAppearances, characterRowLook, getDefaultAppendTarget } from "./storySceneBlockUtils";
+import { canPlaceBlockUnder, deleteBlockFromScene, insertBlockInScene, moveBlocksInScene } from "@/lib/workspace/services/story/storyModel";
+import { annotateDialogueGroups, annotateNestingBranches, buildDialogueAppearances, buildVisibleRows, getContainerHeaderInfo, isContainerBlock, isReadableAccentColor, nextSelectionAfterDelete, planBlockGroupMove, planRowBackspaceReplacement, planSelectionNudge, readableAccentColor, resolveInsertSlotPlacement, rewritesRowInPlace, storyRowActivation, storyRowLineEdit, characterRowAppearances, characterRowLook, narrationAsDialogue, getDefaultAppendTarget, containerExitedByEmptyLine, emptyLineEnterAction, fitTargetForRow, planBranchBelow, structuralBodyTarget } from "./storySceneBlockUtils";
 import { dialogueOnlyStoryRowFilter, storyRowPassesFilter } from "./storyRowFilter";
 import type { VisibleStoryRow } from "./storySceneEditorTypes";
 
@@ -537,6 +537,36 @@ describe("planRowBackspaceReplacement", () => {
     });
 });
 
+describe("canPlaceBlockUnder", () => {
+    const condition = control({ control: "condition" });
+    const branch = control({ control: "conditionBranch", branch: "if" });
+    const choice = nodeAction({ action: "choice" } as Extract<StoryBlock, { kind: "nodeAction" }>["payload"]);
+    const option = nodeAction({ action: "choiceOption" } as Extract<StoryBlock, { kind: "nodeAction" }>["payload"]);
+    const line = narration("n");
+
+    it("keeps lines out of a condition and a choice, which hold only branches and options", () => {
+        expect(canPlaceBlockUnder(condition, line)).toBe(false);
+        expect(canPlaceBlockUnder(choice, line)).toBe(false);
+        expect(canPlaceBlockUnder(condition, branch)).toBe(true);
+        expect(canPlaceBlockUnder(choice, option)).toBe(true);
+    });
+
+    it("keeps branches and options inside their own container and nowhere else", () => {
+        expect(canPlaceBlockUnder(null, branch)).toBe(false);
+        expect(canPlaceBlockUnder(null, option)).toBe(false);
+        expect(canPlaceBlockUnder(group("g", []), branch)).toBe(false);
+        expect(canPlaceBlockUnder(choice, branch)).toBe(false);
+    });
+
+    it("lets a line into a branch, an option, a group and the top level", () => {
+        expect(canPlaceBlockUnder(branch, line)).toBe(true);
+        expect(canPlaceBlockUnder(option, line)).toBe(true);
+        expect(canPlaceBlockUnder(group("g", []), line)).toBe(true);
+        expect(canPlaceBlockUnder(null, line)).toBe(true);
+        expect(canPlaceBlockUnder(narration("leaf"), line)).toBe(false);
+    });
+});
+
 describe("planBlockGroupMove", () => {
     /** Four rows at the top level: the shape most drags happen in. */
     const flat = () => scene([narration("a"), narration("b"), narration("c"), narration("d")], ["a", "b", "c", "d"]);
@@ -550,6 +580,14 @@ describe("planBlockGroupMove", () => {
         moveBlocksInScene(live, [plan]);
         return live.rootBlockIds;
     }
+
+    it("refuses a drop that would put a line straight under a condition", () => {
+        const cond: StoryBlock = { id: "if", kind: "control", parentId: null, childrenIds: ["br"], payload: { control: "condition" } };
+        const br: StoryBlock = { id: "br", kind: "control", parentId: "if", childrenIds: [], payload: { control: "conditionBranch", branch: "if" } };
+        const live = scene([cond, br, narration("x")], ["if", "x"]);
+        // Dropping onto the branch header makes the line the branch's sibling: a child of the condition.
+        expect(planBlockGroupMove(live, ["x"], "x", "br")).toBeNull();
+    });
 
     it("drops the whole group after the target when the grabbed row came from above it", () => {
         expect(applied(flat(), ["a", "b"], "a", "d")).toEqual(["c", "d", "a", "b"]);
@@ -741,6 +779,44 @@ describe("where rows land that nothing anchors", () => {
     });
 });
 
+describe("where an insert slot is drawn", () => {
+    /**
+     * Rows as the list projects them: the block and its nesting depth. Anything under a container is
+     * the row directly after it with a greater depth.
+     */
+    const rows = (entries: Array<[string, number]>): Pick<VisibleStoryRow, "block" | "depth">[] =>
+        entries.map(([id, depth]) => ({ block: narration(id), depth }));
+
+    it("draws an ordinary row's slot under that row, at its own depth", () => {
+        expect(resolveInsertSlotPlacement({ afterBlockId: "a" }, rows([["a", 0], ["b", 0]])))
+            .toEqual({ hostId: "a", depth: 0 });
+    });
+
+    it("draws a container header's slot under its last visible row, at the header's depth", () => {
+        // The line lands as a sibling of the menu, so the slot belongs where that line will be seen:
+        // below the option's own rows, not between the header and its first child.
+        expect(resolveInsertSlotPlacement({ afterBlockId: "menu" }, rows([["menu", 0], ["option", 1], ["line", 2], ["after", 0]])))
+            .toEqual({ hostId: "line", depth: 0 });
+    });
+
+    it("keeps a collapsed container's slot on the header itself", () => {
+        expect(resolveInsertSlotPlacement({ afterBlockId: "menu" }, rows([["menu", 0], ["after", 0]])))
+            .toEqual({ hostId: "menu", depth: 0 });
+    });
+
+    it("nests a slot with an explicit inside-target one level under its host", () => {
+        expect(resolveInsertSlotPlacement(
+            { afterBlockId: "option", target: { parentId: "option", beforeBlockId: null } },
+            rows([["option", 1], ["next", 1]]),
+        )).toEqual({ hostId: "option", depth: 2 });
+    });
+
+    it("has nothing to place when the anchor row is not visible", () => {
+        expect(resolveInsertSlotPlacement({ afterBlockId: "folded" }, rows([["a", 0]]))).toBeNull();
+        expect(resolveInsertSlotPlacement({ afterBlockId: null }, rows([["a", 0]]))).toBeNull();
+    });
+});
+
 describe("editing a row as text", () => {
     /**
      * A committed command row could not be continued at its end: a click only selected it, and
@@ -768,5 +844,99 @@ describe("editing a row as text", () => {
         expect(rewritesRowInPlace(row, rebuilt)).toBe(true);
         expect(rewritesRowInPlace(row, narration("n"))).toBe(false);
         expect(rewritesRowInPlace(group("g", []), group("h", []))).toBe(false);
+    });
+});
+
+describe("lines written around a menu's options and a condition's branches", () => {
+    const opt = (id: string, parentId: string, childrenIds: string[] = []): StoryBlock =>
+        ({ id, kind: "nodeAction", parentId, childrenIds, payload: { action: "choiceOption", text: { textId: `${id}-t`, role: "choiceText", value: id } } });
+    const menuBlock = (id: string, childrenIds: string[]): StoryBlock =>
+        ({ id, kind: "nodeAction", parentId: null, childrenIds, payload: { action: "choice" } } as unknown as StoryBlock);
+    const branch = (id: string, parentId: string, kind: "if" | "elseIf" | "else", childrenIds: string[] = []): StoryBlock =>
+        ({ id, kind: "control", parentId, childrenIds, payload: { control: "conditionBranch", branch: kind } } as unknown as StoryBlock);
+    const cond = (id: string, childrenIds: string[]): StoryBlock =>
+        ({ id, kind: "control", parentId: null, childrenIds, payload: { control: "condition" } });
+    const repeatBlock = (id: string, childrenIds: string[]): StoryBlock =>
+        ({ id, kind: "control", parentId: null, childrenIds, payload: { control: "repeat", times: 2 } } as unknown as StoryBlock);
+
+    const menuScene = scene([menuBlock("m", ["a", "b"]), opt("a", "m", ["a1"]), narration("a1", "a"), opt("b", "m")], ["m"]);
+
+    it("puts a line inserted below an option at the top of that option's body", () => {
+        expect(structuralBodyTarget(menuScene, "a")).toEqual({ parentId: "a", beforeBlockId: "a1" });
+        expect(structuralBodyTarget(menuScene, "b")).toEqual({ parentId: "b", beforeBlockId: null });
+        expect(structuralBodyTarget(menuScene, "a1")).toBeNull();
+        expect(structuralBodyTarget(menuScene, "m")).toBeNull();
+    });
+
+    it("moves a row its container would not hold into the option above the spot", () => {
+        expect(fitTargetForRow(menuScene, { parentId: "m", beforeBlockId: "b" }, narration("x")))
+            .toEqual({ parentId: "a", beforeBlockId: null });
+        // An option between options is exactly what a menu holds.
+        expect(fitTargetForRow(menuScene, { parentId: "m", beforeBlockId: "b" }, opt("y", "m")))
+            .toEqual({ parentId: "m", beforeBlockId: "b" });
+        expect(fitTargetForRow(menuScene, { parentId: null, beforeBlockId: null }, narration("x")))
+            .toEqual({ parentId: null, beforeBlockId: null });
+    });
+
+    it("adds the fallback under the last branch, and an else-if anywhere else", () => {
+        const two = scene([cond("c", ["i", "e"]), branch("i", "c", "if"), branch("e", "c", "elseIf")], ["c"]);
+        expect(planBranchBelow(two, "e")).toEqual({ conditionId: "c", branch: "else", beforeBlockId: null });
+        expect(planBranchBelow(two, "i")).toEqual({ conditionId: "c", branch: "elseIf", beforeBlockId: "e" });
+        const withElse = scene([cond("c", ["i", "z"]), branch("i", "c", "if"), branch("z", "c", "else")], ["c"]);
+        expect(planBranchBelow(withElse, "i")).toEqual({ conditionId: "c", branch: "elseIf", beforeBlockId: "z" });
+        expect(planBranchBelow(withElse, "z")).toEqual({ conditionId: "c", branch: "elseIf", beforeBlockId: "z" });
+        expect(planBranchBelow(withElse, "c")).toBeNull();
+    });
+
+    it("steps an empty last line out one block at a time", () => {
+        const nested = scene([
+            cond("c", ["i"]), branch("i", "c", "if", ["r"]), repeatBlock("r", ["r1"]), narration("r1", "r"),
+            menuBlock("m", ["a"]), opt("a", "m", ["a1"]), narration("a1", "a"),
+        ], ["c", "m"]);
+        (nested.blocks.r as { parentId: string }).parentId = "i";
+        (nested.blocks.m as { parentId: string | null }).parentId = null;
+        // End of a loop body: out of the loop. End of a branch: out of the whole condition.
+        expect(containerExitedByEmptyLine(nested, { parentId: "r", beforeBlockId: null })).toBe("r");
+        expect(containerExitedByEmptyLine(nested, { parentId: "i", beforeBlockId: null })).toBe("c");
+        // End of an option: out of the whole menu.
+        expect(containerExitedByEmptyLine(nested, { parentId: "a", beforeBlockId: null })).toBe("m");
+        // Mid-body and scene level stay plain empty lines.
+        expect(containerExitedByEmptyLine(nested, { parentId: "r", beforeBlockId: "r1" })).toBeNull();
+        expect(containerExitedByEmptyLine(nested, { parentId: null, beforeBlockId: null })).toBeNull();
+        // What Enter actually does there: an option's last line becomes the next option, the rest step out.
+        expect(emptyLineEnterAction(nested, { parentId: "a", beforeBlockId: null })).toEqual({ kind: "option", optionId: "a", menuId: "m" });
+        expect(emptyLineEnterAction(nested, { parentId: "i", beforeBlockId: null })).toEqual({ kind: "exit", containerId: "c" });
+        expect(emptyLineEnterAction(nested, { parentId: "r", beforeBlockId: null })).toEqual({ kind: "exit", containerId: "r" });
+        expect(emptyLineEnterAction(nested, { parentId: "a", beforeBlockId: "a1" })).toBeNull();
+        expect(emptyLineEnterAction(nested, { parentId: null, beforeBlockId: null })).toBeNull();
+    });
+});
+
+describe("narrationAsDialogue", () => {
+    it("keeps the line, its formatting and its text id when narration takes a speaker", () => {
+        const block: StoryBlock = {
+            id: "n", kind: "nodeAction", parentId: null, childrenIds: [],
+            payload: {
+                action: "narration",
+                text: { textId: "n-t", role: "narration", value: "Hello", rich: [{ text: "Hello", marks: { bold: true } }] as never },
+                skipCharacterBehaviours: true,
+            },
+        };
+        expect(narrationAsDialogue(block, { characterId: "c1" })).toEqual({
+            action: "dialogue",
+            characterId: "c1",
+            text: { textId: "n-t", role: "dialogue", value: "Hello", rich: [{ text: "Hello", marks: { bold: true } }] },
+            skipCharacterBehaviours: true,
+        });
+        expect(narrationAsDialogue(narration("x"), { speakerName: "Guard" })).toEqual({
+            action: "dialogue",
+            speakerName: "Guard",
+            text: { textId: "x-t", role: "dialogue", value: "x" },
+        });
+    });
+
+    it("leaves every other row alone", () => {
+        expect(narrationAsDialogue(dialogue("d"), { characterId: "c1" })).toBeNull();
+        expect(narrationAsDialogue(control({ type: "label", name: "a" } as never), { characterId: "c1" })).toBeNull();
     });
 });

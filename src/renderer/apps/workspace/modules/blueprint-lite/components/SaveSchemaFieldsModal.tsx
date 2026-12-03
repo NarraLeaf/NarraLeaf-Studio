@@ -61,6 +61,15 @@ export function SaveSchemaFieldsModal({ isOpen, onClose }: { isOpen: boolean; on
         }
     }, [service]);
 
+    // Removing a field is asked twice - first press arms the bin, the second removes - because the
+    // schema keeps no undo history: a field removed by a slip could not be had back.
+    const [armedRemoveId, setArmedRemoveId] = useState<string | null>(null);
+    useEffect(() => {
+        if (armedRemoveId === null) return;
+        const timer = window.setTimeout(() => setArmedRemoveId(null), 3000);
+        return () => window.clearTimeout(timer);
+    }, [armedRemoveId]);
+
     return (
         <Modal isOpen={isOpen} onClose={onClose} title={t("saveSchema.title")} size="lg">
             <ModalBody>
@@ -85,22 +94,51 @@ export function SaveSchemaFieldsModal({ isOpen, onClose }: { isOpen: boolean; on
                                 ariaLabel={t("saveSchema.field.type")}
                                 onChange={value => retypeField(field.id, String(value))}
                             />
-                            <SaveSchemaTextInput
-                                className="w-40"
-                                value={formatDefaultValue(field)}
-                                placeholder={t("saveSchema.field.defaultPlaceholder")}
-                                ariaLabel={t("saveSchema.field.default")}
-                                readOnly={freeze.frozen}
-                                tip={freeze.frozen ? freeze.reason : undefined}
-                                onChange={value => setDefault(field, value)}
-                            />
+                            {field.valueType === "boolean" ? (
+                                // A choice, not a box to type "true" into: anything else typed there
+                                // was dropped without a word.
+                                <Select
+                                    size="sm"
+                                    className="w-40"
+                                    value={field.defaultValue === true ? "true" : field.defaultValue === false ? "false" : ""}
+                                    options={[
+                                        { value: "true", label: t("storyVars.value.true") },
+                                        { value: "false", label: t("storyVars.value.false") },
+                                    ]}
+                                    placeholder={t("saveSchema.field.defaultPlaceholder")}
+                                    portalMenu
+                                    disabled={freeze.frozen}
+                                    ariaLabel={t("saveSchema.field.default")}
+                                    onChange={value => setDefault(field, String(value))}
+                                />
+                            ) : (
+                                <SaveSchemaTextInput
+                                    className="w-40"
+                                    value={formatDefaultValue(field)}
+                                    placeholder={t("saveSchema.field.defaultPlaceholder")}
+                                    ariaLabel={t("saveSchema.field.default")}
+                                    readOnly={freeze.frozen}
+                                    tip={freeze.frozen ? freeze.reason : undefined}
+                                    onChange={value => setDefault(field, value)}
+                                />
+                            )}
                             <IconButton
                                 size="sm"
                                 variant="ghost"
-                                aria-label={t("saveSchema.field.remove")}
+                                aria-label={armedRemoveId === field.id ? t("saveSchema.field.removeArmed") : t("saveSchema.field.remove")}
                                 disabled={freeze.frozen}
-                                data-tip={freeze.frozen ? freeze.reason : t("saveSchema.field.remove")}
-                                onClick={() => service?.deleteField(field.id)}
+                                className={armedRemoveId === field.id ? "text-danger" : undefined}
+                                data-tip={freeze.frozen
+                                    ? freeze.reason
+                                    : armedRemoveId === field.id ? t("saveSchema.field.removeArmed") : t("saveSchema.field.remove")}
+                                onClick={() => {
+                                    if (armedRemoveId === field.id) {
+                                        setArmedRemoveId(null);
+                                        service?.deleteField(field.id);
+                                    } else {
+                                        setArmedRemoveId(field.id);
+                                    }
+                                }}
                             >
                                 <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden />
                             </IconButton>

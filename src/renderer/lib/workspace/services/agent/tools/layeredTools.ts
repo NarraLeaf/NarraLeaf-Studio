@@ -87,6 +87,7 @@ import {
     entranceNeedsFit,
     readEntranceFit,
     coldSwitchCheck,
+    characterLanded,
     commitRecord,
     describeCharacter,
     findCharacter,
@@ -300,6 +301,7 @@ async function writeLayered(tool: Pick<AgentToolContext, "ctx" | "request" | "fo
     // Measuring every image and reading the stories took a while; the author may have paused meanwhile.
     assertAgentMayStillWrite(tool);
     const changed = commitRecord(cast, record, created);
+    await characterLanded(cast, record.profile.id);
     const live = cast.getCharacter(record.profile.id) ?? draft;
     return answerJson(
         structured(live),

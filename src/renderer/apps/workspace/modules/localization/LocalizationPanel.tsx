@@ -273,9 +273,10 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
             );
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("workspace.localization.panel.removeConfirm", { name: displayName }),
             t("workspace.localization.panel.removeConfirmDetail"),
+            t("common.remove"),
         );
         if (!confirmed) {
             return;

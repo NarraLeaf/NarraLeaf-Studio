@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button, ConfirmModal, ProgressCircle } from "@/lib/components/elements";
@@ -21,17 +21,18 @@ import { StoryStep } from "./steps/StoryStep";
 import { TeamStep } from "./steps/TeamStep";
 import { WelcomeStep } from "./steps/WelcomeStep";
 import { ZoomStep } from "./steps/ZoomStep";
+import { onPreferenceWriteFailed } from "./useGlobalPreference";
 
 const STEPS = ["welcome", "language", "appearance", "zoom", "identity", "team", "story", "agent", "done"] as const;
 
 /**
- * What the count counts: screens behind you, not the screen you are on.
+ * What the count counts: the questions behind you, not the screen you are on.
  *
  * The welcome screen is the way in rather than a question, so it reads 0 - nothing has been
- * answered yet, and a run that says "1 of 9" before asking anything overstates itself. The last
- * screen reads 8 of 8, which is the one place a progress count should be full.
+ * answered yet. Neither it nor the closing screen is a question, so the total is the seven the
+ * welcome text promises; the last question and the closing screen both read 7 of 7.
  */
-const PROGRESS_TOTAL = STEPS.length - 1;
+const PROGRESS_TOTAL = STEPS.length - 2;
 
 /**
  * How far a screen travels as it arrives and leaves, and how long it takes.
@@ -206,6 +207,9 @@ export function OnboardingFlow({ onFinish }: OnboardingFlowProps) {
      * ends the run for good should not cost what a press that advances it costs.
      */
     const [confirmingSkip, setConfirmingSkip] = useState(false);
+    /** A choice on this screen that the store refused, so the control that snapped back is explained. */
+    const [saveFailed, setSaveFailed] = useState(false);
+    useEffect(() => onPreferenceWriteFailed(() => setSaveFailed(true)), []);
 
     const step = STEPS[index];
     const screen = SCREENS[step];
@@ -213,6 +217,7 @@ export function OnboardingFlow({ onFinish }: OnboardingFlowProps) {
     const isLast = index === STEPS.length - 1;
 
     const goTo = useCallback((target: number) => {
+        setSaveFailed(false);
         setScreen(current => {
             const clamped = Math.min(STEPS.length - 1, Math.max(0, target));
             return clamped === current.index
@@ -222,6 +227,24 @@ export function OnboardingFlow({ onFinish }: OnboardingFlowProps) {
     }, []);
     const back = useCallback(() => goTo(index - 1), [goTo, index]);
     const next = useCallback(() => goTo(index + 1), [goTo, index]);
+
+    // Return moves on, as the footer's primary button does - except where Return already means
+    // something: a field, a button or link in focus, or a dialog open over the screen.
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== "Enter" || event.isComposing || event.defaultPrevented) return;
+            if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+            if (confirmingSkip) return;
+            const target = event.target instanceof Element ? event.target : null;
+            if (target?.closest("input, textarea, select, button, a, [contenteditable=\"true\"], [role=\"dialog\"], [role=\"textbox\"], [role=\"option\"], [role=\"radio\"]")) return;
+            if (document.querySelector("[role=\"dialog\"]")) return;
+            event.preventDefault();
+            if (isLast) onFinish();
+            else next();
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    }, [confirmingSkip, isLast, next, onFinish]);
 
     return (
         <AppLayout
@@ -289,14 +312,14 @@ export function OnboardingFlow({ onFinish }: OnboardingFlowProps) {
                                         list, so anything larger would read as a heading over the
                                         list rather than the last entry of it. */}
                                     <ProgressCircle
-                                        value={index}
+                                        value={Math.min(index, PROGRESS_TOTAL)}
                                         max={PROGRESS_TOTAL}
                                         size={12}
                                         strokeWidth={2}
                                         className="shrink-0"
                                     />
                                     <span className="truncate text-xs tabular-nums text-fg-subtle">
-                                        {t("onboarding.progress", { current: index, total: PROGRESS_TOTAL })}
+                                        {t("onboarding.progress", { current: Math.min(index, PROGRESS_TOTAL), total: PROGRESS_TOTAL })}
                                     </span>
                                 </div>
                             </nav>
@@ -389,6 +412,9 @@ export function OnboardingFlow({ onFinish }: OnboardingFlowProps) {
                                     <Button variant="ghost" onClick={() => setConfirmingSkip(true)}>
                                         {t("onboarding.nav.skip")}
                                     </Button>
+                                )}
+                                {saveFailed && (
+                                    <span className="truncate text-xs text-danger" role="alert">{t("onboarding.saveFailed")}</span>
                                 )}
                             </div>
 

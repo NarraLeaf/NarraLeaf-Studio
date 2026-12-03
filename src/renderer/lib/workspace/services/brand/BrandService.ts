@@ -33,12 +33,16 @@ import { DEFAULT_AUTOSAVE_DELAY_MS, DEFAULT_AUTOSAVE_MAX_WAIT_MS, DebouncedSaver
 import { registerAutoSaver, reportUnreadableDocument } from "../autosave/SaveStatusService";
 import { UuidService } from "../core/UuidService";
 import { EventEmitter } from "../ui/EventEmitter";
+import { InFlightRecords } from "@/lib/live/inFlightRecords";
 
 type BrandServiceEvents = {
     colorsChanged: BrandColor[];
     fontsChanged: ProjectFontEntry[];
     dirtyChanged: boolean;
 };
+
+/** The one key the font stack is held under while it is on its way to a team server. */
+const FONT_STACK_KEY = "fonts";
 
 /**
  * Somewhere a palette edit can go instead of into the document.
@@ -101,6 +105,13 @@ export class BrandService extends Service<BrandService> implements IBrandService
     private revision = 0;
     /** Where palette edits go instead of into the document, when something else owns them. */
     private opSink: BrandOpSink | null = null;
+    /**
+     * Colours, and the font stack (under one key), stated to a team server and not back yet. Every
+     * edit states the whole record, so one built from the server's copy alone would put back an
+     * earlier edit still on its way. See `@/lib/live/inFlightRecords`.
+     */
+    private readonly colorsInFlight = new InFlightRecords<BrandColor>();
+    private readonly fontsInFlight = new InFlightRecords<ProjectFontEntry[]>();
     /** Unsubscribe from the localization config; see {@link watchProjectLocale}. */
     private stopLocaleWatch: (() => void) | null = null;
     private readonly autoSaver = new DebouncedSaver({
@@ -288,6 +299,23 @@ export class BrandService extends Service<BrandService> implements IBrandService
      * two ends have to be no-ops rather than wraps - a font already at the top pressed upwards must
      * not appear at the bottom, which is the one outcome the author cannot have meant.
      */
+    /**
+     * Replace the whole font stack - an agent stating the stack it wants. Through the one write path
+     * the stack has, so a team server is handed it like any other font edit.
+     */
+    public setFontStack(fonts: readonly ProjectFontEntry[]): void {
+        this.applyFontMutation(() => fonts.map(entry => ({ ...entry })));
+    }
+
+    /**
+     * Whether any of `colorIds`, or (when `fonts`) the font stack, was stated to a team server and has
+     * not come back yet - what an agent waits on before it describes the palette.
+     */
+    public hasEditsInFlight(colorIds: readonly string[], fonts: boolean): boolean {
+        return colorIds.some(id => this.colorsInFlight.isInFlight(id, this.getColor(id)))
+            || (fonts && this.fontsInFlight.isInFlight(FONT_STACK_KEY, this.getDocument().fonts));
+    }
+
     public moveFont(assetId: string, offset: number): boolean {
         const entries = this.getDocument().fonts;
         const from = entries.findIndex(entry => entry.assetId === assetId);
@@ -334,6 +362,7 @@ export class BrandService extends Service<BrandService> implements IBrandService
         if (this.offer({ op: "create-brand-color", color })) {
             // ⚠ Inside a session the colour handed back is NOT in the palette yet - it is what this
             // window has asked for, and it lands when the effect comes back.
+            this.colorsInFlight.note(color.id, color, { created: true });
             return color;
         }
         this.applyColorMutation(colors => [...colors, color]);
@@ -365,7 +394,9 @@ export class BrandService extends Service<BrandService> implements IBrandService
                 value: source.value.trim() || NEW_BRAND_COLOR_VALUE,
             };
             added += 1;
-            if (!this.offer({ op: "create-brand-color", color })) {
+            if (this.offer({ op: "create-brand-color", color })) {
+                this.colorsInFlight.note(color.id, color, { created: true });
+            } else {
                 local.push(color);
             }
         }
@@ -392,15 +423,17 @@ export class BrandService extends Service<BrandService> implements IBrandService
      * A seeded slot is patchable like any other - re-pointing `button.primary` is the whole feature.
      */
     public updateColor(id: string, patch: { name?: string; value?: string }): void {
-        const current = this.getColor(id);
+        const confirmed = this.getColor(id);
+        const current = this.opSink ? this.colorsInFlight.base(id, confirmed) : confirmed;
         if (!current) {
             return;
         }
         const next = patchedColor(current, patch);
         if (this.offer({ op: "update-brand-color", colorId: id, color: next })) {
+            this.colorsInFlight.note(id, next);
             return;
         }
-        this.applyColorMutation(colors => colors.map(color => (color.id === id ? next : color)));
+        this.applyColorMutation(colors => colors.map(color => (color.id === id ? patchedColor(color, patch) : color)));
     }
 
     /**
@@ -532,8 +565,10 @@ export class BrandService extends Service<BrandService> implements IBrandService
      */
     private applyFontMutation(mutator: (fonts: ProjectFontEntry[]) => ProjectFontEntry[]): void {
         const document = this.getDocument();
-        const fonts = normalizeProjectFontStack(mutator([...document.fonts]));
+        const base = this.opSink ? this.fontsInFlight.base(FONT_STACK_KEY, document.fonts) ?? document.fonts : document.fonts;
+        const fonts = normalizeProjectFontStack(mutator([...base]));
         if (this.offer({ op: "set-brand-fonts", fonts })) {
+            this.fontsInFlight.note(FONT_STACK_KEY, fonts);
             return;
         }
         document.fonts = fonts;
@@ -548,6 +583,8 @@ export class BrandService extends Service<BrandService> implements IBrandService
     /** Send palette edits somewhere else, or take them back. Null restores the ordinary behaviour. */
     public setOperationSink(sink: BrandOpSink | null): void {
         this.opSink = sink;
+        this.colorsInFlight.clear();
+        this.fontsInFlight.clear();
     }
 
     /**

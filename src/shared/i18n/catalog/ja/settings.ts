@@ -12,6 +12,7 @@ export const settings = {
     persistFailed: "設定を保存できなかった",
     resetToDefault: "既定に戻す",
     customColor: "カスタムカラー…",
+    actionDone: "完了",
     // ダウンロード元の選択（SettingValueType.Source）。住所が分かっている配布元を並べ、
     // 最後に自分で指定するための欄を出す。
     source: {
@@ -468,6 +469,7 @@ export const settings = {
         update: "更新",
         downloading: "ダウンロードしています…",
         failed: "辞書の一覧を取得できませんでした。設定のネットワークポリシーを確認してください。",
+        removeFailed: "辞書を削除できませんでした。もう一度お試しください",
         installed: {
             title: "インストール済み",
             emptyTitle: "辞書がインストールされていません",
@@ -640,6 +642,10 @@ export const settings = {
             trust: "信頼する",
             revoke: "解除",
             delete: "一覧から削除",
+            revokeConfirm: "解除する",
+            deleteConfirm: "削除する",
+            failed: "失敗しました。もう一度お試しください",
+            loadFailed: "信頼済みプロジェクトの一覧を読み込めません",
             deleteCovered: "信頼済みのプロジェクト内にあるため削除できない",
             reloadNote: "開いているプロジェクトは、信頼の状態が変わると読み込み直される。",
             origin: {
@@ -656,6 +662,8 @@ export const settings = {
             unavailable: "取得不可",
             clear: "消去",
             clearAll: "すべて消去",
+            clearAllConfirm: "{size} を消去",
+            clearFailed: "消去できませんでした。使用中のファイルがある可能性があります",
             refresh: "再計測",
             freed: "{size} を解放した",
             buckets: {
@@ -732,6 +740,9 @@ export const settings = {
             hint: "Team にサインインしていれば、この設定をサーバーに保存し、別の端末で同じアカウントにサインインして復元できる",
             server: "Team サーバー",
             backup: "Team に保存",
+            backupConfirmTitle: "{server} に保存するか",
+            backupConfirmMessage: "サーバーにあるこのアカウントの設定は、この端末の現在の設定で置き換えられる",
+            backupConfirmAction: "置き換える",
             restore: "Team から復元…",
             backedUp: "{server} に保存した",
             nothingKept: "{server} にはこのアカウントの設定がまだない",

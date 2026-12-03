@@ -2,6 +2,13 @@ import type { LocaleNamespace } from "../types";
 
 export const wizard = {
     appTitle: "添加项目",
+    versionControlFailed: "项目已创建，但版本控制未能启用：{error}",
+    openCreatedProject: "打开项目",
+    cancelConfirm: {
+        title: "放弃添加项目",
+        message: "已填写的内容不会保留",
+        confirm: "放弃",
+    },
     steps: {
         origin: "来源",
         project: "项目",
@@ -19,11 +26,13 @@ export const wizard = {
         creating: "正在创建…",
         cloneProject: "开始克隆",
         cloning: "正在克隆…",
+        pickTemplate: "选择一个模板以继续",
         importProject: "开始导入",
         importing: "正在导入…",
     },
     error: {
         closeError: "关闭错误提示",
+        listSeparator: "；",
     },
     fields: {
         appId: "应用 ID",
@@ -77,11 +86,12 @@ export const wizard = {
         validatingDirectory: "正在检查该文件夹…",
         directoryWillBeCreated: "创建项目时一并创建该文件夹",
         versionControlLoreHint: "在项目文件夹内建立版本历史，创建时的状态记为第一个版本。之后可以发送到 Team 服务器",
+        versionControlLore: "版本历史（NarraLeaf Team）",
         versionControlUnavailablePlatform: "本机不支持版本控制，项目不带版本控制创建",
         versionControlUnavailableInstallation: "当前安装的 Studio 不含版本控制，项目不带版本控制创建",
         moreDetails: "更多信息",
         versionHelper: "缺少项目版本时无法构建",
-        authorPlaceholder: "作者邮箱 / 组织 / 项目",
+        authorPlaceholder: "姓名、邮箱或组织",
         descriptionPlaceholder: "项目简介",
     },
     stage: {
@@ -163,10 +173,12 @@ export const wizard = {
         notEmpty: "该目录不为空；换一个空目录，或新建一个",
         validationFailed: "目录校验失败",
         failedToValidate: "校验目录失败",
+        selectFailed: "无法打开文件夹选择窗口，请重试",
         checkExistenceFailed: "检查目录是否存在失败",
         checkIsDirFailed: "检查路径是否为目录失败",
         listContentsFailed: "列出目录内容失败",
         selectDirectoryFailed: "选择目录失败",
         createFailed: "创建项目失败",
+        pickToGrantAccess: "无法访问该位置，请点击右侧按钮选择文件夹",
     },
 } satisfies LocaleNamespace<"wizard">;

@@ -13,12 +13,15 @@ export const build = {
         runningBody: "このプロジェクトのビルドはすでに走っている。進み具合はコンソールに出る",
         viewConsole: "コンソールを見る",
         cancelBuild: "ビルドを中止",
+        cancelBuildConfirm: "進行中のビルドを中止するか",
+        cancelBuildDetail: "ここまでの成果は破棄され、次はやり直しになる",
     },
     platform: {
         windows: "Windows",
         macos: "macOS",
         linux: "Linux",
         web: "Web",
+        player: "Player",
         android: "Android",
         ios: "iOS",
     },
@@ -27,6 +30,7 @@ export const build = {
         macos: "この端末では macOS 向けにビルドできない",
         linux: "この端末では Linux 向けにビルドできない",
         web: "Web 向けのビルドはどの端末でもできる",
+        player: "Player 向けのビルドはどの端末でもできる",
         android: "Android 向けのビルドはどの端末でもできる",
         ios: "iOS 向けのビルドはどの端末でもできる",
     },
@@ -35,6 +39,7 @@ export const build = {
         macos: "Mac でのビルドが必要",
         linux: "Windows では使えない",
         web: "この端末では使えない",
+        player: "この端末では使えない",
         android: "この端末では使えない",
         ios: "この端末では使えない",
     },
@@ -44,6 +49,7 @@ export const build = {
         dmg: "ディスクイメージ",
         appimage: "AppImage",
         dir: "フォルダ",
+        nlgame: "Player ゲームパッケージ",
         apk: "APK",
         aab: "AAB",
         ipa: "IPA",
@@ -373,6 +379,7 @@ export const build = {
         "output-not-empty": "出力フォルダが空ではない。このビルドは名前の一致するファイルを上書きする",
     },
     webStaticNotice: "Web ビルドは、どのウェブサーバーにも置ける静的サイト。アセットの暗号化と HTTP の制限は効かない",
+    playerStaticNotice: "Player ビルドは NarraLeaf Player がインストールする単一の .nlgame ファイル。アセットの暗号化と HTTP の制限は効かない",
     toast: {
         submitted: "ビルドを開始した。進み具合はコンソールに出る",
         done: "ビルドが完了した",
@@ -391,6 +398,7 @@ export const build = {
      */
     report: {
         title: "ビルドレポート",
+        loadFailed: "前回のビルドの記録を読み込めなかった",
         empty: "報告できるビルドはない",
         outcome: {
             done: "成功",

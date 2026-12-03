@@ -108,6 +108,7 @@ export const HELP_TOPIC_IDS = [
     "teamProject",
     "freeze",
     "build",
+    "playerExport",
     "saveLocation",
     "olderSaves",
     "saveSameStory",
@@ -652,6 +653,13 @@ export const HELP_TOPICS: readonly HelpTopic[] = [
         clip: true,
         related: ["patches", "icons", "signing", "assetProtection"],
         learnMore: DOCS_URL,
+    },
+    // The build target that is not an installer: a multi-game launcher reads one package, so its
+    // identity, tile art and start behaviour are answered here rather than in the platform rows.
+    {
+        id: "playerExport",
+        section: "ship",
+        related: ["build", "icons", "saveLocation"],
     },
     // Where those saves are in the first place. Its own topic rather than a note under the two
     // below: it is answered once per project and the answer is what a player has to be able to find

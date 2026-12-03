@@ -53,6 +53,8 @@ export function useProjectWizard() {
     const [locationInputFocused, setLocationInputFocused] = useState(false);
     const [isCreatingProject, setIsCreatingProject] = useState(false);
     const [creationError, setCreationError] = useState<string | null>(null);
+    // The project was written but its repository was not: the window stays to say so.
+    const [versionControlWarning, setVersionControlWarning] = useState<{ error: string; open: () => void } | null>(null);
     const [locationManuallyEdited, setLocationManuallyEdited] = useState(false);
     const [cloneStatus, setCloneStatus] = useState<CloneStatus>("idle");
     const [cloneFailure, setCloneFailure] = useState<CloneFailure | null>(null);
@@ -184,8 +186,8 @@ export function useProjectWizard() {
             if (result.success && result.data?.dir) {
                 setDefaultLocation(result.data.dir);
             } else {
-                console.warn("Failed to get platform-specific directory, using fallback");
-                setDefaultLocation("~/Projects");
+                // Left empty: the location is then the author's to pick with Browse.
+                setDefaultLocation("");
             }
         };
 
@@ -368,11 +370,13 @@ export function useProjectWizard() {
             if (result.data) {
                 setDirectoryValidation(result.data);
             }
+            return !result.errors.location && !result.errors.directory;
         } catch (error) {
             setValidationErrors(prev => ({
                 ...prev,
                 directory: translate("wizard.validation.failedToValidate")
             }));
+            return false;
         } finally {
             setIsValidatingDirectory(false);
         }
@@ -407,17 +411,19 @@ export function useProjectWizard() {
     /**
      * Handle location blur
      */
-    const handleLocationBlur = useCallback(async () => {
+    const handleLocationBlur = useCallback(async (): Promise<boolean> => {
         setLocationInputFocused(false);
         const error = ValidationService.validateLocation(projectData.location || "");
         setValidationErrors(prev => ({
             ...prev,
             location: error
         }));
+        let valid = !error;
         if (!error && projectData.location) {
-            await validateProjectDirectory(projectData.location);
+            valid = await validateProjectDirectory(projectData.location);
         }
         setLocationInputDirty(false);
+        return valid;
     }, [projectData.location, validateProjectDirectory]);
 
     /**
@@ -486,6 +492,7 @@ export function useProjectWizard() {
             }
         } catch (error) {
             console.error("Failed to select directory:", error);
+            setValidationErrors(prev => ({ ...prev, location: translate("wizard.validation.selectFailed") }));
         } finally {
             setIsSelectingDirectory(false);
         }
@@ -520,12 +527,41 @@ export function useProjectWizard() {
     /**
      * Navigate to next step
      */
-    const nextStep = useCallback(() => goToAdjacentStep(1), [goToAdjacentStep]);
+    const nextStep = useCallback(async () => {
+        // A location typed and not yet checked is checked here, on the press, rather than the
+        // button staying grey until the box lost focus: that made the author click somewhere else
+        // first, with nothing on screen saying so.
+        if (ownsLocation(currentStep) && locationInputDirty) {
+            const valid = await handleLocationBlur();
+            if (!valid) {
+                return;
+            }
+        }
+        goToAdjacentStep(1);
+    }, [currentStep, goToAdjacentStep, handleLocationBlur, locationInputDirty]);
 
     /**
      * Navigate to previous step
      */
     const prevStep = useCallback(() => goToAdjacentStep(-1), [goToAdjacentStep]);
+
+    /**
+     * Back to a page already passed, from the step rail. Only backwards: the pages ahead are gated
+     * by the ones before them, and going back never invalidates what was answered there.
+     */
+    const goBackTo = useCallback((target: WizardStep) => {
+        const currentIndex = steps.indexOf(currentStep);
+        const targetIndex = steps.indexOf(target);
+        if (targetIndex < 0 || targetIndex >= currentIndex) {
+            return;
+        }
+        setCurrentStep(target);
+        if (ownsLocation(currentStep) && !ownsLocation(target)) {
+            setValidationErrors(prev => ({ ...prev, location: undefined, directory: undefined }));
+            setLocationInputDirty(false);
+            setLocationInputFocused(false);
+        }
+    }, [currentStep, steps]);
 
     /**
      * Check if current step is valid
@@ -538,20 +574,17 @@ export function useProjectWizard() {
      * Check if can proceed to next step
      */
     const canProceed = useCallback(() => {
-        // UX: Prevent proceeding if input is focused (user is typing) or dirty (modified but not validated)
-        // Only check location validation errors on the page that owns the location field
+        // Only check location validation errors on the page that owns the location field. A location
+        // typed and not yet checked does not hold the button: `nextStep` checks it on the press.
         const locationValid = !ownsLocation(currentStep) ||
-            (!validationErrors.location &&
-             !validationErrors.directory &&
-             !locationInputDirty &&
-             !locationInputFocused);
+            (!validationErrors.location && !validationErrors.directory);
 
         // An ID another project here uses is refused on the page that has the field and on the page
         // with the button that writes, which is reachable by walking back and forth.
         const appIdFree = flow !== "create" || (currentStep !== "project" && currentStep !== "review") || appIdTakenBy === null;
 
         return isStepValid() && locationValid && appIdFree;
-    }, [isStepValid, validationErrors, locationInputDirty, locationInputFocused, currentStep, flow, appIdTakenBy]);
+    }, [isStepValid, validationErrors, currentStep, flow, appIdTakenBy]);
 
     /**
      * Create project
@@ -559,7 +592,8 @@ export function useProjectWizard() {
     const createProject = useCallback(async (): Promise<{ success: boolean; error?: string }> => {
         const validation = ProjectService.validateProjectData(projectData);
         if (!validation.isValid) {
-            const error = validation.errors.join(", ");
+            // Joined in the language's own way: a Chinese list is not separated by an English comma.
+            const error = validation.errors.join(translate("wizard.error.listSeparator"));
             setCreationError(error);
             return { success: false, error };
         }
@@ -570,6 +604,8 @@ export function useProjectWizard() {
             const result = await ProjectService.createProject(projectData);
             if (!result.success) {
                 setCreationError(result.error || translate("wizard.validation.createFailed"));
+            } else if (result.versionControlError !== undefined && result.open) {
+                setVersionControlWarning({ error: result.versionControlError, open: result.open });
             }
             return result;
         } catch (error) {
@@ -683,6 +719,7 @@ export function useProjectWizard() {
         isSelectingPackage,
         isCreatingProject,
         creationError,
+        versionControlWarning,
         cloneStatus,
         cloneFailure,
         importStatus,
@@ -709,6 +746,7 @@ export function useProjectWizard() {
         selectPackage,
         nextStep,
         prevStep,
+        goBackTo,
         createProject,
         validateProjectDirectory,
         clearCreationError: () => setCreationError(null),

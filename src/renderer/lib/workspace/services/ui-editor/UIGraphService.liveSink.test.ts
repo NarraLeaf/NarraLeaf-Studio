@@ -127,3 +127,69 @@ describe("the blueprint editor's operation sink", () => {
         expect(ops).toHaveLength(1);
     });
 });
+
+describe("writes a team server has not confirmed yet", () => {
+    it("builds the next write on the one still on its way, so the server keeps both", () => {
+        const service = createService();
+        const { sink, ops } = recordingSink();
+        const blueprintId = firstBlueprintId(service);
+        service.setOperationSink(sink);
+
+        // The first half of one gesture, then the second, before the first has come back.
+        service.applyGraphMutation(document => {
+            document.blueprintDocument.blueprints[blueprintId].name = "Renamed";
+        });
+        service.applyGraphMutation(document => {
+            const blueprint = document.blueprintDocument.blueprints[blueprintId];
+            // Reads what the first wrote, as it would outside a team project.
+            expect(blueprint.name).toBe("Renamed");
+            blueprint.members = { variables: { gold: { id: "gold", name: "Gold" } }, fields: {}, functions: {} };
+        });
+
+        expect(ops).toHaveLength(2);
+        // The second states the blueprint's record with the first edit in it, not without.
+        expect(ops[1].parts.blueprints?.[blueprintId]).toMatchObject({ name: "Renamed", members: { variables: { gold: { name: "Gold" } } } });
+        const { sent } = service.collectSinkWrites(() => undefined);
+        expect(sent).toEqual([]);
+        for (const op of ops) {
+            service.applyLiveOp(op);
+        }
+        expect(service.getDocument().blueprintDocument.blueprints[blueprintId]).toMatchObject({ name: "Renamed", members: { variables: { gold: { name: "Gold" } } } });
+    });
+
+    it("answers what an action sent, and when it has landed", () => {
+        const service = createService();
+        const { sink, ops } = recordingSink();
+        const blueprintId = firstBlueprintId(service);
+        service.setOperationSink(sink);
+
+        const { sent } = service.collectSinkWrites(() => service.applyGraphMutation(document => {
+            document.blueprintDocument.blueprints[blueprintId].name = "Renamed";
+        }));
+        expect(sent).toHaveLength(1);
+        expect(service.sinkWritesLanded(sent)).toBe(false);
+        service.applyLiveOp(ops[0]);
+        expect(service.sinkWritesLanded(sent)).toBe(true);
+    });
+
+    it("stops building on a write that never came back", () => {
+        vi.useFakeTimers();
+        try {
+            const service = createService();
+            const { sink, ops } = recordingSink();
+            const blueprintId = firstBlueprintId(service);
+            service.setOperationSink(sink);
+            service.applyGraphMutation(document => {
+                document.blueprintDocument.blueprints[blueprintId].name = "Refused";
+            });
+            vi.advanceTimersByTime(10_000);
+            service.applyGraphMutation(document => {
+                expect(document.blueprintDocument.blueprints[blueprintId].name).not.toBe("Refused");
+                document.blueprintDocument.blueprints[blueprintId].members = { variables: { gold: { id: "gold", name: "Gold" } }, fields: {}, functions: {} };
+            });
+            expect(ops[1].parts.blueprints?.[blueprintId]?.name).not.toBe("Refused");
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});

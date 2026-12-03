@@ -28,7 +28,7 @@ const state = vi.hoisted(() => ({
     documents: { view: null as unknown, target: null as { remoteOrigin: string; project: string } | null },
     visible: true,
     projectOrigin: "lore://team.example.lan:41337" as string | null,
-    servers: [] as { remoteOrigin: string; signedInAt: number; account?: { userId: string; username: string; displayName: string } }[],
+    servers: [] as { remoteOrigin: string; signedInAt: number; name?: string; account?: { userId: string; username: string; displayName: string } }[],
     calls: [] as { method: string; params: unknown }[],
 }));
 
@@ -192,6 +192,19 @@ describe("while the server is not answering", () => {
         expect(card.querySelector("[data-team-account-offline]")).not.toBeNull();
     });
 
+    it("says the sign-in has expired when the server refused the token kept here", async () => {
+        state.servers = [signedIn];
+        state.connection = { remoteOrigin: ORIGIN, state: "offline", capabilities: [], problem: { kind: "signed-out" }, since: 1 };
+        const { container } = await draw();
+        const button = container.querySelector("[data-team-account]");
+        expect(button?.getAttribute("data-team-account")).toBe("offline");
+        expect(button?.getAttribute("data-tip")).toContain("workspace.shell.team.account.signedOut");
+        fireEvent.click(button!);
+        const line = container.querySelector("[data-team-account-offline]");
+        expect(line?.getAttribute("data-team-account-offline")).toBe("signed-out");
+        expect(line?.textContent).toContain("workspace.shell.team.account.signedOut");
+    });
+
     it("lists nobody online, since it cannot know", async () => {
         state.servers = [signedIn];
         state.documents = { view: {}, target: { remoteOrigin: ORIGIN, project: "p1" } };
@@ -214,6 +227,21 @@ describe("the card", () => {
         expect(card.textContent).toContain("Writes the night scenes");
         // No online list outside a team project.
         expect(card.querySelector("[data-team-account-online]")).toBeNull();
+    });
+
+    it("names the organisation under the name: the server signed in to", async () => {
+        state.servers = [{ remoteOrigin: ORIGIN, signedInAt: 1, name: "Night Studio", account: { userId: "1", username: "lightdust", displayName: "Light Dust" } }];
+        state.connection = ready();
+        const { container } = await draw();
+        fireEvent.click(container.querySelector("[data-team-account]")!);
+        expect(container.querySelector("[data-team-account-organisation]")?.textContent).toBe("Night Studio");
+    });
+
+    it("falls back to the server's address for a sign-in stored without a name", async () => {
+        state.connection = ready();
+        const { container } = await draw();
+        fireEvent.click(container.querySelector("[data-team-account]")!);
+        expect(container.querySelector("[data-team-account-organisation]")?.textContent).toBe("team.example.lan:41337");
     });
 
     it("lists each account online in the team project once", async () => {

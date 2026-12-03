@@ -32,6 +32,7 @@ import { Services, WorkspaceContext } from "../services";
 import { EventEmitter } from "../ui/EventEmitter";
 import { planRecordRestore } from "@/lib/live/recordRestore";
 import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
+import { InFlightRecords } from "@/lib/live/inFlightRecords";
 import type { AssetType } from "./assetTypes";
 
 /**
@@ -106,6 +107,8 @@ export class AssetSetService extends Service<AssetSetService> {
     private revision = 0;
     /** Where set edits go instead of into the document, when something else owns them. */
     private opSink: AssetSetOpSink | null = null;
+    /** Sets stated to a team server and not back yet; see {@link updateSet}. */
+    private readonly inFlight = new InFlightRecords<AssetSet>();
     private readonly autoSaver = new DebouncedSaver({
         delayMs: DEFAULT_AUTOSAVE_DELAY_MS,
         maxWaitMs: DEFAULT_AUTOSAVE_MAX_WAIT_MS,
@@ -234,16 +237,17 @@ export class AssetSetService extends Service<AssetSetService> {
 
     /** Replace one set, leaving the others where they are. The shape every field edit uses. */
     public updateSet(id: string, update: (set: AssetSet) => AssetSet, label?: HistoryLabel): void {
-        const existing = this.getSet(id);
         // The sink is asked with the record as it WOULD have been written, never with the edit that
         // produced it: an edit states an intention and every machine would resolve it against its
-        // own copy. See {@link AssetSetOpSink}.
-        if (existing && this.opSink?.handle({
-            op: "update-asset-set",
-            setId: id,
-            set: update(structuredClone(existing)),
-        })) {
-            return;
+        // own copy. See {@link AssetSetOpSink}. Built on the record still on its way, when there is
+        // one, so a second edit before the first one's effect comes back does not put it back.
+        const existing = this.opSink ? this.inFlight.base(id, this.getSet(id)) : undefined;
+        if (existing) {
+            const set = update(structuredClone(existing));
+            if (this.opSink?.handle({ op: "update-asset-set", setId: id, set })) {
+                this.inFlight.note(id, set);
+                return;
+            }
         }
         this.applySetMutation(
             sets => sets.map(set => (set.id === id ? update(structuredClone(set)) : set)),
@@ -282,6 +286,7 @@ export class AssetSetService extends Service<AssetSetService> {
         };
         // Appended, which is what `beforeId: null` says.
         if (this.opSink?.handle({ op: "create-asset-sets", creates: [{ set, beforeId: null }] })) {
+            this.inFlight.note(set.id, set, { created: true });
             return set;
         }
         this.applySetMutation(sets => [...sets, set], assetSetLabel("add", set.name));
@@ -506,6 +511,7 @@ export class AssetSetService extends Service<AssetSetService> {
     /** Send set edits somewhere else, or take them back. Null restores ordinary behaviour. */
     public setOperationSink(sink: AssetSetOpSink | null): void {
         this.opSink = sink;
+        this.inFlight.clear();
     }
 
     /** The sets as they stand, or null before this window has read them. What a digest reads. */

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Services } from "@/lib/workspace/services/services";
+import type { UIService } from "@/lib/workspace/services/core/UIService";
 import { RefreshCw } from "lucide-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Badge, Select, type BadgeTone, type SelectOption } from "@/lib/components/elements";
@@ -137,8 +139,14 @@ export function TestReportTab({ payload }: EditorTabComponentProps<TestReportPay
         // again, and a walkthrough restarted against a different ending is a different check.
         void testRun.start(record.testId, record.parameters).catch(error => {
             console.warn("[TestReportTab] starting the test again failed", error);
+            // Said, not only logged: the button otherwise looked like it did nothing.
+            context?.services.get<UIService>(Services.UI).showNotification(
+                t("test.report.rerunFailed"),
+                "error",
+                { detail: error instanceof Error ? error.message : String(error) },
+            );
         });
-    }, [testRun, record]);
+    }, [testRun, record, context, t]);
 
     const counts = record ? countTestFindings(record.findings) : null;
     const summary = record ? resolveTestText(record.summary, t) : "";

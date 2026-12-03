@@ -33,6 +33,7 @@ export const characters = {
         // 取り返しのつかなさではなく結果のほう。しかもその結果は行ごとに違う。セリフは名前だけを
         // 残して話者になるが、キャラクターを舞台に出す行にはその形がなく、解決できない参照が残る。
         deleteCharacterDetail: "セリフは名前のまま残る。舞台に出す行は解決できなくなる",
+        deleteFailed: "キャラクター「{name}」を削除できなかった",
         deleteGroupConfirm: "グループ「{name}」を削除するか",
         deleteGroupDetail: "このグループのキャラクターは未分類になる",
     },

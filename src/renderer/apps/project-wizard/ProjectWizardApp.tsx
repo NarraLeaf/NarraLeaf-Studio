@@ -1,8 +1,9 @@
-import { useMemo } from "react";
-import { AlertCircle, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { AlertCircle, AlertTriangle, X } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { AppLayout } from "@/lib/components/layout";
-import { IconButton } from "@/lib/components/elements";
+import { Button, IconButton } from "@/lib/components/elements";
+import { ConfirmModal } from "@/lib/components/elements/Modal";
 import { WizardNavigation, WizardSteps } from "./components";
 import { useProjectWizard } from "./hooks/useProjectWizard";
 import { useProjectTemplates } from "./bundledProjectTemplates";
@@ -53,6 +54,7 @@ export function ProjectWizardApp() {
         isSelectingPackage,
         isCreatingProject,
         creationError,
+        versionControlWarning,
         cloneStatus,
         cloneFailure,
         importStatus,
@@ -72,6 +74,7 @@ export function ProjectWizardApp() {
         selectPackage,
         nextStep,
         prevStep,
+        goBackTo,
         createProject,
         canProceed,
         clearCreationError,
@@ -116,6 +119,11 @@ export function ProjectWizardApp() {
      * it, and those are the pages that have it.
      */
     const handleFinish = () => {
+        // The project is already on disk; the last button now only opens it.
+        if (versionControlWarning) {
+            versionControlWarning.open();
+            return;
+        }
         if (flow === "clone") {
             void cloneProject();
             return;
@@ -126,6 +134,54 @@ export function ProjectWizardApp() {
         }
         void handleCreateProject();
     };
+
+    const busy = isCreatingProject || cloneStatus !== "idle" || importStatus !== "idle";
+    const proceedable = canProceed();
+    const isLastStep = stepKeys.indexOf(currentStep) === stepKeys.length - 1;
+
+    // Something typed or picked that closing the window would throw away.
+    const filledIn = Boolean(
+        projectData.name.trim() || projectData.description.trim() || projectData.author.trim()
+        || projectData.remoteUrl.trim() || projectData.packagePath.trim(),
+    );
+    const [confirmingCancel, setConfirmingCancel] = useState(false);
+    const cancel = () => {
+        if (busy) return;
+        if (filledIn) {
+            setConfirmingCancel(true);
+            return;
+        }
+        window.close();
+    };
+
+    // Why the primary button is grey, where there is a reason the page does not already show.
+    const blockedHint = currentStep === "origin" && flow === "create" && !projectData.template
+        ? t("wizard.nav.pickTemplate")
+        : null;
+
+    // Return moves on and Escape cancels, as in any dialog - except inside a multi-line field or on
+    // a focused control, where those keys already mean something, or while a dialog is open on top.
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.isComposing || event.defaultPrevented || confirmingCancel) return;
+            if (event.metaKey || event.ctrlKey || event.altKey) return;
+            if (document.querySelector("[role=\"dialog\"], [role=\"listbox\"], [role=\"menu\"]")) return;
+            const target = event.target instanceof Element ? event.target : null;
+            if (event.key === "Escape") {
+                event.preventDefault();
+                cancel();
+                return;
+            }
+            if (event.key !== "Enter" || event.shiftKey) return;
+            if (target?.closest("textarea, button, a, select, [role=\"combobox\"], [contenteditable=\"true\"]")) return;
+            if (!proceedable || busy) return;
+            event.preventDefault();
+            if (isLastStep) handleFinish();
+            else void nextStep();
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    });
 
     const renderStepContent = () => {
         switch (currentStep) {
@@ -219,9 +275,21 @@ export function ProjectWizardApp() {
         <AppLayout title={t("wizard.appTitle")}>
             <div className="flex h-full flex-col">
                 <div className="flex min-h-0 flex-1">
-                    <WizardSteps steps={steps} currentStep={currentStep} />
+                    <WizardSteps steps={steps} currentStep={currentStep} onGoBack={busy ? undefined : goBackTo} />
                     <div className="flex min-w-0 flex-1 flex-col">
                         <div className="min-h-0 flex-1">{renderStepContent()}</div>
+
+                        {versionControlWarning && (
+                            <div className="mx-5 mb-3 flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 p-3">
+                                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                                <p className="min-w-0 flex-1 break-words text-xs text-fg">
+                                    {t("wizard.versionControlFailed", { error: versionControlWarning.error })}
+                                </p>
+                                <Button size="sm" variant="primary" onClick={versionControlWarning.open}>
+                                    {t("wizard.openCreatedProject")}
+                                </Button>
+                            </div>
+                        )}
 
                         {creationError && (
                             <div className="mx-5 mb-3 flex items-start gap-2 rounded-md border border-danger/20 bg-danger/10 p-3">
@@ -244,12 +312,22 @@ export function ProjectWizardApp() {
                     steps={steps}
                     currentStep={currentStep}
                     flow={flow}
-                    canProceed={canProceed()}
-                    isBusy={isCreatingProject || cloneStatus !== "idle" || importStatus !== "idle"}
+                    canProceed={proceedable}
+                    isBusy={busy}
                     onPrevStep={prevStep}
                     onNextStep={nextStep}
                     onFinish={handleFinish}
-                    onCancel={() => window.close()}
+                    onCancel={cancel}
+                    blockedHint={blockedHint}
+                />
+                <ConfirmModal
+                    isOpen={confirmingCancel}
+                    onClose={() => setConfirmingCancel(false)}
+                    onConfirm={() => window.close()}
+                    variant="primary"
+                    title={t("wizard.cancelConfirm.title")}
+                    message={t("wizard.cancelConfirm.message")}
+                    confirmText={t("wizard.cancelConfirm.confirm")}
                 />
             </div>
         </AppLayout>

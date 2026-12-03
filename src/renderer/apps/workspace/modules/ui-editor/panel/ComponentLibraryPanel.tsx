@@ -270,9 +270,10 @@ export function ComponentLibraryPanel({
             0,
         );
         if (usageCount > 0 && uiService) {
-            const confirmed = await uiService.showConfirm(
+            const confirmed = await uiService.showDestructiveConfirm(
                 t("uiEditor.componentLibrary.deleteReferencedTitle"),
                 tn("uiEditor.componentLibrary.deleteReferencedDetail", usageCount),
+                t("common.delete"),
             );
             if (!confirmed) {
                 return;

@@ -29,6 +29,7 @@ import { packWithoutPlatformTools } from "./crossHost/packWithoutPlatformTools";
 import { signArtifactsWithGpg } from "./gpgSign";
 import { runMobileRepack } from "./mobile/runMobileRepack";
 import { packageWebSite } from "./packageWebSite";
+import { packagePlayerGame } from "./packagePlayerGame";
 import type { GameBuildWorkerConfig, GameBuildWorkerFuses, GameBuildWorkerTarget } from "./protocol";
 import { ensureWinCodeSignCache, withBinariesMirrorEnv } from "./winCodeSignCache";
 import { writeFolderZip } from "./desktopZip";
@@ -52,10 +53,11 @@ const BUILDER_PLATFORMS: Record<GameBuildDesktopPlatform, Platform> = {
 const BUILDER_TARGET_NAMES: Record<GameBuildFormat, string> = {
     dir: "dir",
     zip: "zip",
+    nlgame: "nlgame",
     nsis: "nsis",
     dmg: "dmg",
     appimage: "AppImage",
-    // The mobile formats never reach electron-builder (desktop worker targets
+    // The non-desktop formats never reach electron-builder (desktop worker targets
     // are typed GameBuildDesktopPlatform); listed to keep the map total.
     apk: "apk",
     aab: "aab",
@@ -307,6 +309,18 @@ export async function runGameBuild(config: GameBuildWorkerConfig, log: GameBuild
     // desktop target fails.
     if (config.web) {
         artifacts.push(...await packageWebSite(config.web, config.outputDir, log));
+    }
+    if (config.player) {
+        const packagePath = path.resolve(config.outputDir, config.player.fileName);
+        await fsPromises.mkdir(config.outputDir, { recursive: true });
+        log("info", `packaging NarraLeaf Player game (${config.player.fileName})`);
+        await packagePlayerGame({
+            sourceDir: config.player.sourceDir,
+            packagePath,
+            manifest: config.player.manifest,
+            indexHtml: config.player.indexHtml,
+        });
+        artifacts.push(packagePath);
     }
     if (config.mobile) {
         artifacts.push(...await runMobileRepack(config.mobile, config.outputDir, log));

@@ -13,7 +13,7 @@ interface SourceStepProps {
     directoryValidation: DirectoryValidationResult | null;
     isValidatingDirectory: boolean;
     onLocationChange: (value: string) => void;
-    onLocationBlur: () => Promise<void>;
+    onLocationBlur: () => Promise<unknown>;
     onLocationFocus: () => void;
     onSelectDirectory: () => Promise<void>;
     isSelectingDirectory: boolean;

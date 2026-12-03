@@ -49,6 +49,7 @@ export const actions = {
         resetDevModeConfirm: "重置开发模式的玩家数据",
         resetPreviewConfirm: "重置预览的玩家数据",
         resetDetail: "该项目的所有存档与持久化数据将被清除",
+        flushFailed: "界面的最新修改未能保存，开发模式运行的是上次保存的版本",
         resetDone: "玩家数据已重置",
         resetFailed: "无法重置玩家数据",
     },

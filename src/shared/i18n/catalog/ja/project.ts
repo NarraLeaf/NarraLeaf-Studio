@@ -65,6 +65,7 @@ export const project = {
         crash: "クラッシュ",
         letterbox: "黒帯",
         mobile: "モバイル",
+        player: "NarraLeaf Player",
     },
     compressionMode: {
         auto: "自動",
@@ -501,6 +502,19 @@ export const project = {
         // ラベルが 2 行になる。
         orientationTitle: "画面の向き",
         orientationDescription: "モバイル向けのビルドが起動時に固定する向き",
+        publisherTitle: "発行者 ID",
+        publisherDescription: "ゲーム ID の前半。空欄なら作者名から作る",
+        publisherPlaceholder: "mewbaka",
+        playerGameIdPreview: "ゲーム ID: {gameId}",
+        playerWideTileTitle: "ワイドタイル",
+        playerWideTileDescription: "NarraLeaf Player では 2:1 のタイルとして表示する。空欄ならプロジェクトのアイコンを使う",
+        playerLargeTileTitle: "ラージタイル",
+        playerLargeTileDescription: "NarraLeaf Player では 4:3 のタイルとして表示する。空欄ならプロジェクトのアイコンを使う",
+        playerTileChoose: "画像を選ぶ",
+        playerTileReplace: "画像を差し替える",
+        playerTileRemove: "タイル画像を削除",
+        quickStartTitle: "クイックスタート",
+        quickStartDescription: "NarraLeaf Player がタイトル画面を飛ばし、「ゲーム開始」の位置から始められるようにする",
         orientation: {
             landscape: "横向き",
             portrait: "縦向き",

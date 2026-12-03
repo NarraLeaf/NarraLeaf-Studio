@@ -23,6 +23,7 @@ const STORY_ROWS = `${WORKSPACE}/modules/story/scene-editor`;
 const UI_INTERACTION = `${R}/lib/ui-editor/interaction`;
 const BLUEPRINT_FLOW = `${WORKSPACE}/modules/blueprint-lite/flow`;
 const MOTION = `${WORKSPACE}/modules/story-motion/StoryMotionEditorTab.tsx`;
+const SCENE_FLOW = `${WORKSPACE}/modules/story-flow/SceneFlowCanvas.tsx`;
 const MOTION_TIMELINE = `${WORKSPACE}/modules/story-motion/StoryMotionTimelineView.tsx`;
 const MOTION_LIBRARY = `${WORKSPACE}/modules/story-motion/StoryMotionPanel.tsx`;
 const MOTION_TILE = `${WORKSPACE}/modules/story-motion/StoryMotionLibraryTile.tsx`;
@@ -93,29 +94,34 @@ const ANCHORS: Record<string, Anchor[]> = {
     ],
     "story.easing.snap": [{ file: EASING, present: ["moveHandle(handle, snap(x, moveEvent.shiftKey), snap(y, moveEvent.shiftKey));"] }],
     "story.easing.nudge": [{ file: EASING, present: ["const delta = ARROW_DELTAS[event.key];"] }],
+    "story.flow.pan": [{ file: SCENE_FLOW, present: ["selectionOnDrag\n            panOnDrag={[1]}\n            panOnScroll"] }],
+    "story.flow.zoom": [{ file: SCENE_FLOW, present: ["zoomOnScroll={false}\n            zoomOnPinch"] }],
 
     "ui-editor.pan": [
         {
             file: `${UI_INTERACTION}/useSurfaceInteractionEvents.ts`,
-            present: ["const isMiddleMouse = event.button === 1;", "const panY = event.shiftKey ? 0 : -panDeltaY;"],
+            present: [
+                "const isMiddleMouse = event.button === 1;",
+                "const panY = event.shiftKey ? 0 : -panDeltaY;",
+                "if (event.code !== \"Space\" || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target)) {",
+            ],
         },
     ],
     "ui-editor.zoom": [
-        { file: `${UI_INTERACTION}/useSurfaceInteractionEvents.ts`, present: ["const isZoomInteraction = event.ctrlKey ||"] },
+        { file: `${UI_INTERACTION}/useSurfaceInteractionEvents.ts`, present: ["const isZoomInteraction = event.ctrlKey || event.metaKey;"] },
     ],
     "ui-editor.toggle-select": [
         {
             file: `${UI_INTERACTION}/useSurfaceInteractionEvents.ts`,
-            present: ["if ((event.metaKey || event.ctrlKey) && selectionData && selectionData.surfaceId === surfaceId) {"],
+            present: ["if (event.shiftKey && selectionData && selectionData.surfaceId === surfaceId && selectionData.elementIds.length > 0) {"],
         },
-        { file: `${UI_INTERACTION}/outline/LayerOutlinePanel.tsx`, present: ["} else if (event.metaKey || event.ctrlKey) {"] },
     ],
-    "ui-editor.add-select": [
-        {
-            file: `${UI_INTERACTION}/useSurfaceInteractionEvents.ts`,
-            present: ["} else if (event.shiftKey && selectionData && selectionData.surfaceId === surfaceId) {"],
-        },
-        { file: `${UI_INTERACTION}/outline/LayerOutlinePanel.tsx`, present: ["if (event.shiftKey && selectionData?.surfaceId === surfaceId) {"] },
+    "ui-editor.deep-select": [
+        { file: `${UI_INTERACTION}/useSurfaceInteractionEvents.ts`, present: ["const deep = event.metaKey || event.ctrlKey;", "} else if (deep) {"] },
+    ],
+    "ui-editor.select-layer": [
+        { file: `${R}/lib/ui-editor/context-menu/buildCanvasContextMenu.ts`, present: ["id: \"select-layer\","] },
+        { file: `${WORKSPACE}/modules/ui-editor/editors/useSurfaceCanvasContextMenu.ts`, present: ["const layersAtPoint = collectLayersAtPoint({"] },
     ],
     "ui-editor.select-inside": [
         { file: `${UI_INTERACTION}/useSurfaceInteractionEvents.ts`, present: ["const allowDrillIntoChild = detail >= 2 || rapidSameTarget;"] },
@@ -127,15 +133,34 @@ const ANCHORS: Record<string, Anchor[]> = {
     "ui-editor.discard-text": [
         {
             file: `${R}/lib/ui-editor/widget-modules/builtin/text/renderer.tsx`,
-            present: ["if (e.key === \"Escape\") {\n                e.preventDefault();\n                skipBlurCommitRef.current = true;"],
+            present: ["if (e.key === \"Escape\" || (e.key === \"Enter\" && (e.metaKey || e.ctrlKey))) {", "e.currentTarget.blur();"],
         },
     ],
     "ui-editor.crop": [
         { file: `${UI_INTERACTION}/UIEditorInteractionLayer.tsx`, present: ["source: \"moveableDoubleClick\","] },
     ],
     "ui-editor.suspend-snap": [
-        { file: `${UI_INTERACTION}/UIEditorInteractionLayer.tsx`, present: ["const transformSnapSuspended = useCallback(() => altKeyRef.current, []);"] },
-        { file: `${UI_INTERACTION}/useSurfaceInteractionEvents.ts`, present: ["const suspendSnap = (insertSnapSuspended?.() ?? false) || event.altKey;"] },
+        { file: `${UI_INTERACTION}/UIEditorInteractionLayer.tsx`, present: ["snapSuspendKeyRef.current = e.metaKey || e.ctrlKey;", "const transformSnapSuspended = useCallback(() => snapSuspendKeyRef.current, []);"] },
+        { file: `${UI_INTERACTION}/useSurfaceInteractionEvents.ts`, present: ["const suspendSnap = (insertSnapSuspended?.() ?? false) || event.metaKey || event.ctrlKey;"] },
+    ],
+    "ui-editor.duplicate-drag": [
+        { file: `${UI_INTERACTION}/useMoveableHandlers.ts`, present: ["finalizeDrag(inputHas(e, \"altKey\"));"] },
+        { file: `${UI_INTERACTION}/UIEditorInteractionLayer.tsx`, present: ["return uiEditorDuplicateSelectionAt("] },
+    ],
+    "ui-editor.axis-drag": [
+        { file: `${UI_INTERACTION}/useMoveableHandlers.ts`, present: ["inputHas(e, \"shiftKey\"),"] },
+    ],
+    "ui-editor.keep-ratio": [
+        { file: `${UI_INTERACTION}/useMoveableHandlers.ts`, present: ["initialLayout.lockAspectRatio === true || Boolean((e.inputEvent as MouseEvent | undefined)?.shiftKey);"] },
+    ],
+    "ui-editor.rotate": [
+        { file: `${UI_INTERACTION}/controllers/TransformController.ts`, present: ["rotationPosition: \"none\",", "rotateAroundControls: true,"] },
+    ],
+    "ui-editor.rotate-steps": [
+        { file: `${UI_INTERACTION}/useMoveableHandlers.ts`, present: ["const rotation = inputHas(e, \"shiftKey\") && Number.isFinite(rawRotation)"] },
+    ],
+    "ui-editor.measure": [
+        { file: `${UI_INTERACTION}/measure/CanvasMeasureLayer.tsx`, present: ["alt = event.altKey;", "measureBetween(selectionBox, target)"] },
     ],
     "ui-editor.drop-image": [
         { file: `${WORKSPACE}/modules/ui-editor/editors/useSurfaceImageDrop.ts`, present: ["onDrop: handleImageAssetsDropped,"] },
@@ -224,9 +249,9 @@ const ANCHORS: Record<string, Anchor[]> = {
     "story-motion.zoom": [
         {
             file: MOTION,
-            present: ["const handlePreviewWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {\n        if (!event.ctrlKey) {"],
+            present: ["const handlePreviewWheel = useCallback((event: WheelEvent) => {\n        if (!event.ctrlKey && !event.metaKey) {"],
         },
-        { file: MOTION_TIMELINE, present: ["if (event.ctrlKey) {\n            event.preventDefault();\n            zoomAround("] },
+        { file: MOTION_TIMELINE, present: ["if (event.ctrlKey || event.metaKey) {\n            event.preventDefault();\n            zoomAround("] },
     ],
     "story-motion.scroll-timeline": [{ file: MOTION_TIMELINE, present: ["const horizontalIntent = event.shiftKey ||"] }],
     "story-motion.easing.snap": [{ file: EASING, present: ["moveHandle(handle, snap(x, moveEvent.shiftKey), snap(y, moveEvent.shiftKey));"] }],
@@ -242,7 +267,7 @@ const ANCHORS: Record<string, Anchor[]> = {
     "assets.up": [
         {
             file: `${ASSETS}/browser/AssetBrowserView.tsx`,
-            present: ["if (event.key === \"Backspace\" || (event.altKey && event.key === \"ArrowUp\")) {"],
+            present: ["const modUp = event.key === \"ArrowUp\" && (isMacPlatform() ? event.metaKey : event.ctrlKey);", "(event.altKey && event.key === \"ArrowUp\") || modUp"],
         },
     ],
     "assets.step-selection": [

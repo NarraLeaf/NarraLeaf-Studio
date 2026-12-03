@@ -1061,6 +1061,15 @@ input[type="radio"]:focus {
         -webkit-user-select: none;
     }
 
+    /* Find-in-scene hits, painted over the row text through the CSS Custom Highlight API so the rows'
+       DOM is never touched (see `useStoryFindHighlights`). The current hit takes the accent. */
+    ::highlight(nl-story-find) {
+        background-color: rgb(var(--nl-warning) / 0.35);
+    }
+    ::highlight(nl-story-find-active) {
+        background-color: rgb(var(--nl-primary) / 0.45);
+    }
+
     .nl-window-content-layer {
         position: fixed;
         left: 0;
@@ -1282,6 +1291,13 @@ input[type="radio"]:focus {
 
 .moveable.narraleaf-moveable {
     will-change: transform;
+}
+
+/* Rotation is taken from just outside a corner (`rotateAroundControls`). Moveable puts a zone beside
+   every handle; the ones beside an edge's midpoint would turn the element from the middle of a side,
+   where a press is far more often meant for whatever lies next to it. */
+.moveable.narraleaf-moveable .moveable-around-control:is([data-direction="n"], [data-direction="s"], [data-direction="e"], [data-direction="w"]) {
+    display: none;
 }
 
 .moveable.narraleaf-moveable--inline-text-target .moveable-control-box,

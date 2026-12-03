@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { Cloud, CloudOff } from "lucide-react";
+import { Cloud, CloudOff, RefreshCw } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
 import { resolveOnByDefault, TEAM_LATENCY_VISIBLE_KEY } from "@/lib/settings/teamAvatarOptions";
 import { teamLatencyTone, useTeamLatency } from "@/lib/team/useTeamLatency";
 import { cn } from "@/lib/utils/cn";
 import { serverDisplayName, serverHost } from "@/lib/vcs/servers";
-import { StatusEntry } from "../status-bar/StatusEntry";
+import { StatusEntry, useStatusBarWashed } from "../status-bar/StatusEntry";
 import { useVersionSurface } from "../../hooks/useVersionSurface";
 import { isVersionSurfaceVisible } from "../../components/layout/versionRailModel";
 import { teamServerFace } from "./teamFace";
@@ -63,7 +63,15 @@ export function TeamStatusEntry() {
      * the project's session with its server is up - see `useTeamLatency`.
      */
     const latencyShown = useGlobalSetting(TEAM_LATENCY_VISIBLE_KEY, resolveOnByDefault);
-    const latency = useTeamLatency(drawn ? team.remoteOrigin : null, latencyShown);
+    const reading = useTeamLatency(drawn ? team.remoteOrigin : null, latencyShown);
+    // While a dropped session is being re-opened the figure's place says so instead: the last
+    // figure belongs to a socket that is gone, and an empty place would read as "switched off".
+    const reconnecting = reading === "reconnecting";
+    const latency = reconnecting ? null : reading;
+    // Over a wash (an agent at work, a run, experimental mode) the figure takes the cell's ink:
+    // grey, amber and red all fall to about 2:1 on the agent green. A slow or bad figure keeps its
+    // weight so it still stands apart from the name.
+    const washed = useStatusBarWashed();
     useEffect(() => {
         if (!drawn) {
             return;
@@ -119,14 +127,24 @@ export function TeamStatusEntry() {
             >
                 {remote === null ? <CloudOff className="h-3 w-3" /> : <Cloud className="h-3 w-3" />}
                 {name !== null && <span className="max-w-[18ch] truncate">{name}</span>}
+                {reconnecting && (
+                    <span data-team-latency="reconnecting" className="flex items-center gap-1">
+                        <RefreshCw className="h-3 w-3 animate-spin" />
+                        {t("workspace.shell.team.latency.reconnecting")}
+                    </span>
+                )}
                 {latency !== null && (
                     <span
                         data-team-latency={latencyTone ?? undefined}
                         className={cn(
                             "tabular-nums",
-                            latencyTone === "ok" && "text-fg-subtle",
-                            latencyTone === "slow" && "text-warning",
-                            latencyTone === "bad" && "text-danger",
+                            washed
+                                ? latencyTone !== "ok" && "font-semibold"
+                                : cn(
+                                    latencyTone === "ok" && "text-fg-subtle",
+                                    latencyTone === "slow" && "text-warning",
+                                    latencyTone === "bad" && "text-danger",
+                                ),
                         )}
                     >
                         {t("workspace.shell.team.latency.value", { ms: String(latency.median) })}

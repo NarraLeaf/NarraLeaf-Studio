@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { settingDisplayName } from "@/lib/settings/registry";
 import { Upload } from "lucide-react";
 import { Modal, dialogFooterButtonClass } from "@/lib/components/elements";
 import { useTranslation } from "@/lib/i18n";
@@ -137,7 +138,7 @@ export function ImportSettingsAction({ onImported }: ImportSettingsActionProps) 
                             <div className="max-h-56 overflow-y-auto rounded-md border border-edge bg-fill-subtle p-2">
                                 {plan.applicable.map(entry => (
                                     <div key={entry.key} className="flex h-5 items-center gap-2 text-2xs">
-                                        <span className="min-w-0 flex-1 truncate text-fg-muted">{entry.key}</span>
+                                        <span className="min-w-0 flex-1 truncate text-fg-muted" data-tip={entry.key}>{settingDisplayName(entry.key, t)}</span>
                                         <span className="min-w-0 max-w-40 truncate text-fg">{formatValue(entry.incoming)}</span>
                                     </div>
                                 ))}

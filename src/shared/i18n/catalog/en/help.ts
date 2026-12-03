@@ -590,8 +590,8 @@ export const help = {
                 "Behaviours are commands a character runs automatically when it starts or stops speaking. "
                 + "They are set under Behaviours in the character's properties and written like commands in the story editor.\n"
                 + "\n"
-                + "- When the speaker changes, the previous speaker runs \"When stopping speaking\" and the new speaker runs \"When starting to speak\". Consecutive lines by one character run it once, on the first line\n"
-                + "- Narration counts as nobody speaking: the previous speaker runs \"When stopping speaking\"\n"
+                + "- Every line puts each character on stage into one of two states. The speaker starts speaking and runs \"When starting to speak\"; every other character on stage stops speaking and runs \"When stopping speaking\". A character already in that state runs nothing, so consecutive lines by one character run it once, and a character that has just entered and not spoken yet runs \"When stopping speaking\" as soon as someone else speaks\n"
+                + "- Narration counts as nobody speaking: every character on stage stops speaking\n"
                 + "- Only characters on stage run behaviours. Nothing runs before a character enters or after it exits\n"
                 + "- Behaviour commands start together with the line and do not delay its text. Commands on the same object run in order\n"
                 + "- Only stage commands are allowed: transforms, expressions and appearance, bring to front, the camera and sound effects. A behaviour cannot enter, exit, change the music or jump\n"
@@ -925,6 +925,11 @@ export const help = {
                 + "- The surface is drawn at the size the game draws it, so the placement matches what players "
                 + "see.\n"
                 + "- A surface belongs to the game. Changing one changes the shipped game, not Studio.\n"
+                + "- The selection's width and height show under it. While dragging, an alignment guide runs only "
+                + "as far as what it lines up, and labels the gap to the nearest of those.\n"
+                + "- Hold Alt (Option) over another layer to see the distances from the selection to it; over empty "
+                + "space, to the container the selection sits in.\n"
+                + "- Drag just outside a corner of the selection to rotate it; hold Shift to turn in 15° steps.\n"
                 + "- On a game UI surface, Game UI reference in the canvas toolbar shows the other game UI faintly, "
                 + "in the place and stacking order the game draws it. The reference cannot be selected or edited.\n"
                 + "- On a game UI surface, Show this interface in the live preview in the canvas toolbar opens the live "
@@ -1297,6 +1302,15 @@ export const help = {
                 + "- An unsigned build runs, but the first launch shows a security prompt on Windows and macOS.\n"
                 + "- Icons come from Project ▸ App. A platform whose icon has not been generated builds with the "
                 + "NarraLeaf icon.",
+        },
+        playerExport: {
+            title: "NarraLeaf Player exports",
+            body:
+                "NarraLeaf Player is a launcher that runs many games. A Player build wraps the web export in one .nlgame file.\n"
+                + "\n"
+                + "- The publisher ID and the game's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.\n"
+                + "- A wide or large tile image replaces the generated tile in the launcher. Leave both empty to use the project icon.\n"
+                + "- Quick start skips the title screen and enters the Start Game target. Turn it off when the title screen does setup the story needs.",
         },
         saveLocation: {
             title: "Where saves are kept",

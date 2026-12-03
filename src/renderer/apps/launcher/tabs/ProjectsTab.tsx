@@ -5,7 +5,7 @@ import { Button, ConfirmModal, ContextMenu, IconButton, Input, Modal, dialogFoot
 import type { ContextMenuDef } from "@/lib/components/elements";
 import { cn } from "@/lib/utils/cn";
 import { useTranslation } from "@/lib/i18n";
-import { AlertTriangle, CloudDownload, FolderOpen, MoreVertical, Plus, Search, Users, X } from "lucide-react";
+import { AlertTriangle, CloudDownload, FolderOpen, Loader2, MoreVertical, Plus, Search, Users, X } from "lucide-react";
 import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { collapseHomePath, normalizeProjectPath } from "@shared/utils/recentProject";
 import { isMacPlatform, revealInFileManagerKey } from "@/lib/app/platform";
@@ -32,10 +32,16 @@ import {
     useServerProjectList,
 } from "./teamProjectShared";
 
-export function ProjectsTab() {
+export function ProjectsTab({ incomingError = null }: { incomingError?: { message: string; at: number } | null } = {}) {
     const { t } = useTranslation();
     const [isOpening, setIsOpening] = useState(false);
+    // The row being opened, so it alone shows that something is happening: the whole list used to
+    // fade at once, with nothing saying which project had been clicked.
+    const [openingPath, setOpeningPath] = useState<string | null>(null);
     const [operationError, setOperationError] = useState<string | null>(null);
+    useEffect(() => {
+        if (incomingError) setOperationError(incomingError.message);
+    }, [incomingError]);
     // Live, so a project opened or removed from another window shows up here too.
     const recentProjects = useRecentProjects();
     const removeRecentProject = useRemoveRecentProject();
@@ -192,6 +198,7 @@ export function ProjectsTab() {
         }
 
         setIsOpening(true);
+        setOpeningPath(project.path);
         setOperationError(null);
         try {
             // A team project opens only while this machine is connected to its server. Read afresh
@@ -210,6 +217,7 @@ export function ProjectsTab() {
             setOperationError(error instanceof Error ? error.message : String(error));
         } finally {
             setIsOpening(false);
+            setOpeningPath(null);
         }
     };
 
@@ -459,7 +467,21 @@ export function ProjectsTab() {
     if (recentProjects.length === 0 && unclonedProjects.length === 0) {
         return (
             <div className="h-full w-full flex flex-col pt-4 px-6 pb-6 text-fg">
-                {operationError && <OperationError message={operationError} />}
+                {operationError && <OperationError message={operationError} onDismiss={() => setOperationError(null)} />}
+                {/* Team projects are still being read: say so, rather than a blank page that might
+                    as well be an empty account. */}
+                {listedSession !== null && serverList.problem && (
+                    <div className="mb-3 flex items-center gap-2 text-xs text-fg-muted" data-team-list-problem>
+                        <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                        <span className="nl-selectable-text">{t("launcher.projects.team.listFailed", { reason: t(serverList.problem) })}</span>
+                    </div>
+                )}
+                {listedSession !== null && serverList.reading && (
+                    <div className="flex flex-1 items-center justify-center gap-2 text-sm text-fg-muted">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        {t("common.loading")}
+                    </div>
+                )}
                 {!(listedSession !== null && serverList.reading) && (
                     <WelcomePane
                         isBusy={isBusy}
@@ -532,9 +554,15 @@ export function ProjectsTab() {
                 </Button>
             </div>
 
-            {operationError && <OperationError message={operationError} />}
+            {operationError && <OperationError message={operationError} onDismiss={() => setOperationError(null)} />}
             {/* A conversion asked for from a row's menu has no dialog left open to answer in. */}
-            {teamError && !teamGate && <OperationError message={teamError} />}
+            {listedSession !== null && serverList.problem && (
+                <div className="mb-3 flex items-center gap-2 text-xs text-fg-muted" data-team-list-problem>
+                    <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                    <span className="nl-selectable-text">{t("launcher.projects.team.listFailed", { reason: t(serverList.problem) })}</span>
+                </div>
+            )}
+            {teamError && !teamGate && <OperationError message={teamError} onDismiss={() => setTeamError(null)} />}
 
             <div className="flex-1 min-h-0 overflow-y-auto">
                 {visibleProjects.length === 0 && visibleUncloned.length === 0 && (
@@ -549,12 +577,24 @@ export function ProjectsTab() {
                     const icon = iconsByPath.get(identity);
                     const team = missingEntry ? undefined : teamProjects.get(identity);
                     return (
-                        <div key={`${project.path}-${index}`} className="relative group">
+                        <div
+                            key={`${project.path}-${index}`}
+                            className="relative group"
+                            // The same menu as the row's ⋮ button, at the pointer - as the
+                            // not-yet-fetched team rows below already do.
+                            onContextMenu={(e) => {
+                                e.preventDefault();
+                                setRowMenu({ project, x: e.clientX, y: e.clientY });
+                            }}
+                        >
                             <button
                                 type="button"
                                 onClick={() => handleOpenRecentProject(project)}
                                 disabled={isOpening}
-                                className="w-full flex items-center gap-3 rounded-md px-3 py-2.5 pr-11 text-left hover:bg-fill transition-colors cursor-default disabled:opacity-50 disabled:cursor-not-allowed"
+                                className={cn(
+                                    "w-full flex items-center gap-3 rounded-md px-3 py-2.5 pr-11 text-left hover:bg-fill transition-colors cursor-default disabled:cursor-wait",
+                                    openingPath === project.path && "bg-fill",
+                                )}
                                 data-tip={t("launcher.projects.openNamed", { name: project.name })}
                             >
                                 {/* The project's own app icon when it has one, and the two letters of
@@ -583,6 +623,12 @@ export function ProjectsTab() {
                                         <span className={cn("text-sm truncate", missingEntry ? "text-fg-muted" : "text-fg")}>
                                             {project.name}
                                         </span>
+                                        {openingPath === project.path && (
+                                            <Loader2
+                                                aria-label={t("common.loading")}
+                                                className="w-3.5 h-3.5 flex-shrink-0 self-center animate-spin text-fg-subtle"
+                                            />
+                                        )}
                                         {/* Plain words beside the name rather than a chip: it is a
                                             fact about the project, read once, and the server it is
                                             on is one hover away. */}
@@ -632,7 +678,7 @@ export function ProjectsTab() {
                                     const rect = e.currentTarget.getBoundingClientRect();
                                     setRowMenu({ project, x: rect.right, y: rect.bottom + 4 });
                                 }}
-                                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-edge-strong transition-opacity cursor-default"
+                                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none transition-opacity cursor-default"
                                 data-tip={t("launcher.projects.moreActions")}
                                 aria-label={t("launcher.projects.moreActionsNamed", { name: project.name })}
                             >
@@ -676,6 +722,8 @@ export function ProjectsTab() {
                     isOpen
                     onClose={() => setRemoveTarget(null)}
                     onConfirm={() => void handleConfirmRemoveRecentProject()}
+                    // Removes the entry, not the folder: a blue default, not a red one.
+                    variant="primary"
                     title={t("launcher.projects.removeConfirm.title")}
                     message={t("launcher.projects.removeConfirm.message", { name: removeTarget.name })}
                     confirmText={t("launcher.projects.removeConfirm.confirm")}
@@ -708,6 +756,7 @@ export function ProjectsTab() {
                         setDetachTarget(null);
                         void handleDetach(target.project);
                     }}
+                    variant="primary"
                     title={t("launcher.projects.team.detachConfirm.title")}
                     message={t("launcher.projects.team.detachConfirm.message", {
                         name: detachTarget.project.name,
@@ -829,7 +878,7 @@ function UnclonedGroup({
                                 const rect = e.currentTarget.getBoundingClientRect();
                                 onMenu(project, rect.right, rect.bottom + 4);
                             }}
-                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-edge-strong transition-opacity cursor-default"
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none transition-opacity cursor-default"
                             data-tip={t("launcher.projects.moreActions")}
                             aria-label={t("launcher.projects.moreActionsNamed", { name: project.name })}
                         >
@@ -890,10 +939,21 @@ function ServerProjectDetailModal({
     );
 }
 
-function OperationError({ message }: { message: string }) {
+/** A failure from the last action, selectable to copy into a report, and closable. */
+function OperationError({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+    const { t } = useTranslation();
     return (
-        <div className="mb-3 rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-sm text-danger">
-            {message}
+        <div className="mb-3 flex items-start gap-2 rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-sm text-danger">
+            <span className="nl-selectable-text min-w-0 flex-1 break-words">{message}</span>
+            <button
+                type="button"
+                className="shrink-0 rounded-md p-0.5 text-danger/80 hover:bg-danger/10 hover:text-danger"
+                aria-label={t("common.close")}
+                data-tip={t("common.close")}
+                onClick={onDismiss}
+            >
+                <X className="h-3.5 w-3.5" />
+            </button>
         </div>
     );
 }

@@ -122,6 +122,7 @@ export const workspace = {
             clearStyleShort: "纯文本",
             runTagHint: "将 ‹n› 标记添加到对应词上，并保留样式、停顿与立绘切换",
             emptyStory: "该故事没有可翻译的文本",
+            loadFailed: "无法读取该故事，暂时显示不了要翻译的文本",
             emptyFilter: "没有符合当前筛选的条目",
             noStories: "创建故事后，故事中的对白将显示在此处以供翻译",
             statusUntranslated: "未翻译",
@@ -353,6 +354,9 @@ export const workspace = {
             message: "该项目未能正常加载",
             detailOne: "有一个文件无法读取，本窗口中缺少项目的一部分内容；此时继续编辑可能把残缺的状态写回磁盘，覆盖仍然完好的文件",
             detailMany: "有 {count} 个文件无法读取，本窗口中缺少项目的一部分内容；此时继续编辑可能把残缺的状态写回磁盘，覆盖仍然完好的文件",
+            // {operation} 取自下面的 `operations`，读作「当时在做什么」
+            detailOneNamed: "{operation}时出错：“{file}”无法读取，本窗口中缺少项目的一部分内容；此时继续编辑可能把残缺的状态写回磁盘，覆盖仍然完好的文件",
+            detailManyNamed: "{operation}时出错：“{file}”等 {count} 个文件无法读取，本窗口中缺少项目的一部分内容；此时继续编辑可能把残缺的状态写回磁盘，覆盖仍然完好的文件",
             enter: "以恢复模式打开",
         },
         operations: {
@@ -672,6 +676,13 @@ export const workspace = {
     team: {
         docs: {
             refused: "服务器未接受该修改",
+            refusedWithdrawn: "服务器未接受该修改，已从编辑器中撤回",
+            refusedReasons: {
+                nothingThere: "修改涉及的内容在服务器上不存在，或修改没有带来任何变化",
+                conflict: "相关内容已被其他成员修改",
+                rejected: "该修改不适用于服务器上的当前内容",
+                unreachable: "未能连接到服务器",
+            },
             areaRefused: "无权修改项目的该部分",
             syncingRefused: "正在与服务器同步，编辑已暂停",
             syncingRefusedDetail: "该修改未生效，请在同步完成后重新操作",
@@ -757,6 +768,8 @@ export const workspace = {
         //「未检查」就不再是事实了。
         connected: "已连接",
         unreachable: "该服务器没有响应",
+        // 服务器有响应，但不接受本机的登录（令牌过期或被注销）
+        signedOut: "该服务器上的登录已失效",
         // 谁在场、开着什么的小标题。
         presence: "协作",
         hereAlone: "只有本机",
@@ -837,6 +850,7 @@ export const workspace = {
         latency: {
             value: "{ms} ms",
             title: "到服务器的往返延迟：最近 5 次的中位数 {median} ms，最近一次 {last} ms",
+            reconnecting: "重连中",
         },
         account: {
             history: "历史版本",
@@ -845,6 +859,8 @@ export const workspace = {
             online: "在线 {count}",
             onlineEmpty: "暂无在线成员",
             offline: "未连接到 Team 服务器",
+            // 服务器拒绝了本机保存的令牌：过期或被服务器注销。等待不会恢复，只能重新登录。
+            signedOut: "登录已失效，请重新登录",
         },
         notifications: {
             label: "通知",
@@ -934,6 +950,9 @@ export const workspace = {
         logoAlt: "NarraLeaf Studio 徽标",
         editorTabsLabel: "编辑器标签页",
         // 可搜索的命令面板（Cmd/Ctrl+Shift+P）：把所有动作、菜单命令与带说明的快捷键汇成一个列表，随输入过滤。
+        quickSwitch: {
+            group: "编辑器组 {number}",
+        },
         commandPalette: {
             title: "命令面板",
             placeholder: "输入命令…",
@@ -1175,6 +1194,7 @@ export const workspace = {
                 assets: "资产库",
                 // Studio 自身的状态，不属于作者的项目；用于「无法保存」的提示。
                 projectIcon: "项目图标",
+                playerTile: "Player 磁贴图",
                 panelLayout: "面板布局",
                 recentColors: "最近使用的颜色",
                 teamDocs: "团队项目的同步位置",
@@ -1559,6 +1579,7 @@ export const workspace = {
             recording: "按下新的快捷键…",
             reset: "恢复默认",
             resetAll: "全部重置",
+            resetAllConfirm: "重置 {count} 个自定义快捷键",
             customized: "已自定义",
             conflict: "与「{name}」冲突",
             empty: "没有匹配的快捷键",
@@ -1615,7 +1636,7 @@ export const workspace = {
                     selectAll: "全选",
                     delete: "删除所选",
                     rename: "重命名",
-                    escape: "关闭菜单 / 退出编辑",
+                    escape: "关闭菜单 / 退出编辑 / 选中父级",
                     alignLeft: "左对齐",
                     alignHorizontalCenter: "水平居中",
                     alignRight: "右对齐",
@@ -1633,6 +1654,21 @@ export const workspace = {
                     nudgeUpLarge: "上移 10 像素",
                     nudgeDownLarge: "下移 10 像素",
                     snapToGrid: "吸附到网格",
+                    bringForward: "上移一层",
+                    sendBackward: "下移一层",
+                    bringToFront: "置于顶层",
+                    sendToBack: "置于底层",
+                    zoomIn: "放大",
+                    zoomOut: "缩小",
+                    zoomActual: "缩放到 100%",
+                    zoomFit: "适应编辑区",
+                    zoomSelection: "缩放到所选",
+                    toolSelect: "选择工具",
+                    toolHand: "抓手工具",
+                    selectChildren: "选中子级或编辑文字",
+                    selectParent: "选中父级",
+                    selectNextSibling: "选中下一个图层",
+                    selectPreviousSibling: "选中上一个图层",
                 },
                 blueprint: {
                     undo: "撤销",
@@ -1641,6 +1677,9 @@ export const workspace = {
                     cut: "剪切节点",
                     paste: "粘贴节点",
                     copyAsText: "将节点复制为文本",
+                    duplicate: "创建所选节点的副本",
+                    selectAll: "选中图层中的全部节点",
+                    deselect: "取消选择节点",
                 },
                 // 搜索面板：撤销或重做一次替换，涉及它改过的每个场景。
                 search: {
@@ -1706,6 +1745,8 @@ export const workspace = {
                 dragImageAsset: "把图片资产拖到画布上",
                 doubleClickOutlineItem: "双击大纲中的元素",
                 dragOutlineItem: "拖动大纲中的元素",
+                hoverElement: "悬停在图层上",
+                dragOutsideCorner: "在角的外侧拖动",
                 clickNode: "单击节点",
                 rightClickCanvas: "右键单击画布",
                 dragPinToCanvas: "从引脚拖到画布空白处",
@@ -1752,9 +1793,17 @@ export const workspace = {
                 uiEditor: {
                     selectInside: "选择容器内的元素",
                     editText: "直接编辑文字",
-                    discardText: "放弃正在编辑的文字",
+                    discardText: "完成编辑文字",
                     crop: "裁剪图片",
                     suspendSnap: "暂停智能吸附",
+                    selectDeepest: "选中最深层元素",
+                    selectLayer: "选择指针下的图层",
+                    dragCopy: "拖出副本",
+                    moveOnOneAxis: "沿单轴移动",
+                    keepProportions: "等比缩放",
+                    measureDistance: "测量到图层的距离",
+                    rotate: "旋转",
+                    rotateInSteps: "按 15° 旋转",
                     dropImage: "添加图片元素",
                     reorder: "调整顺序或移入其他元素",
                 },
@@ -1802,9 +1851,13 @@ export const workspace = {
             // 顶栏搜索 pill 上的文案（点击后打开搜索模式的命令面板）。`{name}` 为当前项目名。
             titleBarPlaceholder: "在 {name} 中搜索",
             building: "正在建立搜索索引…",
+            indexFailed: "无法建立搜索索引，搜索结果可能不完整",
             idle: "可搜索场景、角色、剧情文本、界面文本、资产与蓝图",
             empty: "没有匹配结果",
             more: "还有 {count} 条",
+            moreRefine: "另有 {count} 条未列出，请缩小搜索范围",
+            replaceAllConfirm: "替换全部 {count} 处匹配",
+            replaceAllConfirmDetail: "会修改项目中所有匹配的文本，可以撤销",
             // 与场景查找栏共用的三个匹配开关，同一条查询在两处含义一致。
             caseSensitive: "区分大小写",
             wholeWord: "全词匹配",

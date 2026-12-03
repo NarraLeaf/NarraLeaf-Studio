@@ -36,6 +36,18 @@ type VariableRegistryServiceEvents = {
     dirtyChanged: boolean;
 };
 
+
+/**
+ * How long an entry stated to a team server stands as the base of the next edit while its effect has
+ * not come back. A refused update never lands; this is what stops it being built on for ever.
+ */
+const VARIABLE_IN_FLIGHT_MS = 10_000;
+
+/** Two entries alike field for field, whatever order their keys were written in. */
+function sameEntry(left: VariableRegistryEntry, right: VariableRegistryEntry): boolean {
+    return encodeCanonicalJson(left) === encodeCanonicalJson(right);
+}
+
 /**
  * Somewhere a registry edit can go instead of into the registry.
  *
@@ -121,6 +133,11 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
     private savedContentKey: string | null = null;
     /** Where registry edits go instead of into the registry, when something else owns them. */
     private opSink: VariableOpSink | null = null;
+    /**
+     * Entries handed to the sink whose effects have not come back yet, by id, as they were stated.
+     * See {@link entryToEdit}.
+     */
+    private readonly inFlight = new Map<string, { entry: VariableRegistryEntry; at: number }>();
     private dirty = false;
     private revision = 0;
     private readonly autoSaver = new DebouncedSaver({
@@ -323,6 +340,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
             ...(input?.description?.trim() ? { description: input.description.trim() } : {}),
         };
         if (this.opSink?.handle({ op: "create-variable", entry })) {
+            this.noteInFlight(entry);
             // ⚠ The entry is returned but is NOT in the registry: it arrives when the effect does.
             // A caller that goes on to edit what it was handed - `createEntry(...)` then a setter -
             // would be writing to an object nobody holds, exactly as creating a character inside a
@@ -346,6 +364,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
         }
         const copy = JSON.parse(JSON.stringify(entry)) as VariableRegistryEntry;
         if (this.opSink?.handle({ op: "create-variable", entry: copy })) {
+            this.noteInFlight(copy);
             return;
         }
         this.applyRegistryMutation(registry => {
@@ -354,7 +373,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
     }
 
     public renameEntry(id: string, name: string): void {
-        const entry = this.getEntry(id);
+        const entry = this.entryToEdit(id);
         const next = name.trim();
         // Nothing is stated for a name the registry is about to refuse: an emptied box leaves the
         // entry exactly as it was, and an operation saying so would be an effect for a change nobody
@@ -389,7 +408,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
         valueType: StoryVariableValueType,
         defaultValue?: StoryLiteralValue,
     ): void {
-        const entry = this.getEntry(id);
+        const entry = this.entryToEdit(id);
         if (entry) {
             const next: VariableRegistryEntry = defaultValue === undefined
                 ? { ...entry, valueType }
@@ -411,7 +430,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
     }
 
     public setEntryDefault(id: string, defaultValue: StoryLiteralValue | undefined): void {
-        const entry = this.getEntry(id);
+        const entry = this.entryToEdit(id);
         if (entry) {
             // Built the way the mutation below writes it: clearing removes the key rather than
             // assigning `undefined`, which the canonical encoder refuses by name - and an operation
@@ -441,7 +460,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
     }
 
     public setEntryDescription(id: string, description: string | undefined): void {
-        const entry = this.getEntry(id);
+        const entry = this.entryToEdit(id);
         if (entry) {
             const trimmed = description?.trim();
             const { description: _cleared, ...rest } = entry;
@@ -537,6 +556,7 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
     /** Send registry edits somewhere else, or take them back. Null restores ordinary behaviour. */
     public setOperationSink(sink: VariableOpSink | null): void {
         this.opSink = sink;
+        this.inFlight.clear();
     }
 
     /**
@@ -581,7 +601,47 @@ export class VariableRegistryService extends Service<VariableRegistryService> im
      * the same document and none of them can come to send a patch instead.
      */
     private stated(next: VariableRegistryEntry): boolean {
-        return this.opSink?.handle({ op: "update-variable", variableId: next.id, entry: next }) === true;
+        if (this.opSink?.handle({ op: "update-variable", variableId: next.id, entry: next }) !== true) {
+            return false;
+        }
+        this.noteInFlight(next);
+        return true;
+    }
+
+    private noteInFlight(entry: VariableRegistryEntry): void {
+        this.inFlight.set(entry.id, { entry: JSON.parse(JSON.stringify(entry)) as VariableRegistryEntry, at: Date.now() });
+    }
+
+    /**
+     * The entry an edit starts from: the registry's, or - while a team server owns it - the one this
+     * window last stated, until its effect comes back.
+     *
+     * ⚠ Every update states the whole entry. Built from the registry's copy alone, a second edit
+     * made before the first one's effect arrives (a rename, a retype and a description in one call)
+     * would state the entry without the first edit, and the server would keep only the last. An entry
+     * created and not yet back is here too, so it can be edited straight away.
+     */
+    private entryToEdit(id: string): VariableRegistryEntry | undefined {
+        const current = this.getEntry(id);
+        return this.inFlightEntry(id, current) ?? current;
+    }
+
+    /** What this window last stated about `id`, while that has neither landed nor expired. */
+    private inFlightEntry(id: string, current = this.getEntry(id)): VariableRegistryEntry | undefined {
+        const held = this.inFlight.get(id);
+        if (!held) {
+            return undefined;
+        }
+        if (Date.now() - held.at >= VARIABLE_IN_FLIGHT_MS || (current !== undefined && sameEntry(current, held.entry))) {
+            this.inFlight.delete(id);
+            return undefined;
+        }
+        return held.entry;
+    }
+
+    /** Whether an entry this window stated has not come back from the server yet. */
+    public isEntryInFlight(id: string): boolean {
+        return this.inFlightEntry(id) !== undefined;
     }
 
     private scheduleAutoSave(): void {

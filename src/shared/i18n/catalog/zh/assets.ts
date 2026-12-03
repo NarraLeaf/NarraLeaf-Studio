@@ -409,7 +409,7 @@ export const assets = {
         },
     },
     selector: {
-        selectType: "选择 {type}",
+        selectType: "选择{type}",
         importFromDisk: "从磁盘导入",
         noAssets: "没有符合当前筛选的资产",
         selectedCount: "已选 {count} 项",
@@ -585,6 +585,7 @@ export const assets = {
         cut: "剪切选中的资产",
         paste: "粘贴资产",
         delete: "删除选中的资产或分组",
+        deleteBackspace: "删除选中的资产或分组（退格键）",
         rename: "重命名选中的资产或分组",
     },
     previewEditor: {
@@ -601,6 +602,7 @@ export const assets = {
     textEditor: {
         loadFailed: "无法读取此文件",
         saveFailed: "无法保存此文件",
+        unsavedHeld: "「{name}」的修改没能保存，已暂存，重新打开该文件即可找回",
         caret: "行 {line}，列 {column}",
         selected: "（已选 {count} 个字符）",
         selectedInRanges: "（已选 {count} 个字符，共 {ranges} 处）",

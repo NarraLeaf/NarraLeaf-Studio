@@ -137,6 +137,7 @@ export const workspace = {
             clearStyleShort: "Plain",
             runTagHint: "Copy the ‹n› tags onto the words they belong on. They carry the styling, the pauses and the portrait changes.",
             emptyStory: "This story has no translatable lines yet.",
+            loadFailed: "This story could not be read, so its lines cannot be shown.",
             emptyFilter: "Nothing matches this filter.",
             noStories: "Create a story first. Its lines appear here for translation.",
             statusUntranslated: "Untranslated",
@@ -391,6 +392,9 @@ export const workspace = {
             // plural in a data-loss warning reads as a placeholder nobody finished.
             detailOne: "A file could not be read, so part of the project is missing from this window. Editing now can write this incomplete state over the files that are still intact.",
             detailMany: "{count} files could not be read, so part of the project is missing from this window. Editing now can write this incomplete state over the files that are still intact.",
+            // {operation} is one of `operations` below, so it reads as what the workspace was doing.
+            detailOneNamed: "{operation} failed: “{file}” could not be read, so part of the project is missing from this window. Editing now can write this incomplete state over the files that are still intact.",
+            detailManyNamed: "{operation} failed: {count} files could not be read, starting with “{file}”, so part of the project is missing from this window. Editing now can write this incomplete state over the files that are still intact.",
             enter: "Open in recovery mode",
         },
         // Each key names what the workspace was doing, not what went wrong: the error itself is
@@ -723,6 +727,13 @@ export const workspace = {
     team: {
         docs: {
             refused: "The server did not take that edit",
+            refusedWithdrawn: "The server did not take that edit, so it has been taken back out of the editor",
+            refusedReasons: {
+                nothingThere: "What it changes is not on the server, or it changed nothing",
+                conflict: "Somebody else changed it first",
+                rejected: "It does not apply to the project as the server holds it",
+                unreachable: "The server could not be reached",
+            },
             areaRefused: "You may not change this part of the project",
             syncingRefused: "Edits are paused while syncing with the server",
             syncingRefusedDetail: "That edit was not made. Make it again once syncing has finished",
@@ -828,6 +839,8 @@ export const workspace = {
         // workspace began checking on its own.
         connected: "Connected",
         unreachable: "That server is not answering.",
+        // Answering, and refusing the sign-in kept here: the token expired or was revoked.
+        signedOut: "The sign-in to that server has expired.",
         // The eyebrow over who is here and what is open.
         presence: "Collaboration",
         // How many installations have this project open, this one included.
@@ -909,6 +922,7 @@ export const workspace = {
         latency: {
             value: "{ms} ms",
             title: "Round trip to the server: median of the last 5 is {median} ms, the last was {last} ms",
+            reconnecting: "Reconnecting",
         },
         account: {
             history: "Version history",
@@ -917,6 +931,9 @@ export const workspace = {
             online: "Online {count}",
             onlineEmpty: "Nobody is online",
             offline: "Not connected to the Team server",
+            // The server refused the token kept here: it expired, or the server ended this
+            // device's sign-in. Waiting does not bring it back; signing in again does.
+            signedOut: "This sign-in has expired. Sign in again",
         },
         notifications: {
             label: "Notifications",
@@ -1021,6 +1038,9 @@ export const workspace = {
         editorTabsLabel: "Editor tabs",
         // The searchable command palette (Cmd/Ctrl+Shift+P): one list of every action, menu
         // command, and described shortcut, filtered as you type.
+        quickSwitch: {
+            group: "Editor group {number}",
+        },
         commandPalette: {
             title: "Command Palette",
             placeholder: "Type a command…",
@@ -1296,6 +1316,7 @@ export const workspace = {
                 // Studio's own state rather than the author's project, named for the notice that
                 // says one of them could not be saved.
                 projectIcon: "project icon",
+                playerTile: "Player tile image",
                 panelLayout: "panel layout",
                 recentColors: "recent colors",
                 teamDocs: "your place in the team project",
@@ -1828,6 +1849,7 @@ export const workspace = {
             recording: "Press the new shortcut…",
             reset: "Reset to default",
             resetAll: "Reset All",
+            resetAllConfirm: "Reset {count} custom shortcuts",
             customized: "Customized",
             conflict: "Also bound to {name}",
             empty: "No matching shortcuts",
@@ -1884,7 +1906,7 @@ export const workspace = {
                     selectAll: "Select All",
                     delete: "Delete Selection",
                     rename: "Rename",
-                    escape: "Close Menu / Exit Edit",
+                    escape: "Close Menu / Exit Edit / Select Parent",
                     alignLeft: "Align left",
                     alignHorizontalCenter: "Center horizontally",
                     alignRight: "Align right",
@@ -1902,6 +1924,21 @@ export const workspace = {
                     nudgeUpLarge: "Move up 10 px",
                     nudgeDownLarge: "Move down 10 px",
                     snapToGrid: "Snap to grid",
+                    bringForward: "Bring forward",
+                    sendBackward: "Send backward",
+                    bringToFront: "Bring to front",
+                    sendToBack: "Send to back",
+                    zoomIn: "Zoom in",
+                    zoomOut: "Zoom out",
+                    zoomActual: "Zoom to 100%",
+                    zoomFit: "Zoom to fit",
+                    zoomSelection: "Zoom to selection",
+                    toolSelect: "Select tool",
+                    toolHand: "Hand tool",
+                    selectChildren: "Select children or edit text",
+                    selectParent: "Select parent",
+                    selectNextSibling: "Select next layer",
+                    selectPreviousSibling: "Select previous layer",
                 },
                 blueprint: {
                     undo: "Undo",
@@ -1910,6 +1947,9 @@ export const workspace = {
                     cut: "Cut Nodes",
                     paste: "Paste Nodes",
                     copyAsText: "Copy Nodes as Text",
+                    duplicate: "Duplicate Selected Nodes",
+                    selectAll: "Select All Nodes in the Layer",
+                    deselect: "Deselect Nodes",
                 },
                 // The Search panel: its replaces, each taken back across every scene it touched.
                 search: {
@@ -1976,6 +2016,8 @@ export const workspace = {
                 dragImageAsset: "Drag an image asset onto the canvas",
                 doubleClickOutlineItem: "Double-click an outline item",
                 dragOutlineItem: "Drag an outline item",
+                hoverElement: "Hover a layer",
+                dragOutsideCorner: "Drag just outside a corner",
                 clickNode: "Click a node",
                 rightClickCanvas: "Right-click the canvas",
                 dragPinToCanvas: "Drag from a pin onto empty canvas",
@@ -2023,9 +2065,17 @@ export const workspace = {
                 uiEditor: {
                     selectInside: "Select Inside a Container",
                     editText: "Edit Text in Place",
-                    discardText: "Discard the Text Being Edited",
+                    discardText: "Finish Editing Text",
                     crop: "Crop an Image",
                     suspendSnap: "Suspend Smart Snap",
+                    selectDeepest: "Select the Deepest Element",
+                    selectLayer: "Select a Layer Under the Pointer",
+                    dragCopy: "Drag a Copy",
+                    moveOnOneAxis: "Move Along One Axis",
+                    keepProportions: "Resize Keeping Proportions",
+                    measureDistance: "Measure Distance to a Layer",
+                    rotate: "Rotate",
+                    rotateInSteps: "Rotate in 15° Steps",
                     dropImage: "Add an Image Element",
                     reorder: "Reorder or Move Into Another Element",
                 },
@@ -2074,11 +2124,15 @@ export const workspace = {
             // current project's name.
             titleBarPlaceholder: "Search in {name}",
             building: "Building search index…",
+            indexFailed: "The search index could not be built. Results may be incomplete.",
             // Shown before anything is typed. "Building" and "no results" both had a line; this
             // state fell through to an empty list and rendered a blank panel.
             idle: "Search scenes, characters, story text, interface text, assets and blueprints.",
             empty: "No results",
             more: "{count} more",
+            moreRefine: "{count} more not listed. Narrow the search to see them.",
+            replaceAllConfirm: "Replace all {count} matches?",
+            replaceAllConfirmDetail: "Every matching text in the project is changed. You can undo this.",
             // Refined matching, shared with the scene find bar so the same query means one thing.
             caseSensitive: "Match case",
             wholeWord: "Match whole word",

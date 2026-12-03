@@ -34,6 +34,7 @@ export const onboarding = {
      * screen is none of them - "Step 0 of 7" would be a screen that does not exist.
      */
     progress: "Progress {current}/{total}",
+    saveFailed: "The setting couldn't be saved. Try again",
     /**
      * The rail down the left, naming the screens and leading to any of them.
      *

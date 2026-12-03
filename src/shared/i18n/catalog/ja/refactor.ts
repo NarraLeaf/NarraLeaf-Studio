@@ -2,6 +2,7 @@
 export const refactor = {
     command: {
         renameScene: "シーン名を変更して参照を更新",
+        renameSceneNeedsScene: "先に名前を変更するシーンを開く",
     },
     menu: {
         rename: "名前を変更…",
@@ -28,6 +29,7 @@ export const refactor = {
         failures: "次の式は自動で書き換えられない。手動で修正してから名前を変更し直す",
         reformatted: "空白を統一",
         required: "常に変更",
+        applyFailed: "名前を変更できなかった",
     },
     problem: {
         empty: "名前を入力",

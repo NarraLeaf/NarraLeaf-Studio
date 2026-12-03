@@ -17,6 +17,13 @@
  */
 export const wizard = {
     appTitle: "Add Project",
+    versionControlFailed: "The project was created, but version control could not be turned on: {error}",
+    openCreatedProject: "Open Project",
+    cancelConfirm: {
+        title: "Discard This Project?",
+        message: "What you have filled in will not be kept.",
+        confirm: "Discard",
+    },
     steps: {
         origin: "Source",
         project: "Project",
@@ -35,11 +42,13 @@ export const wizard = {
         creating: "Creating…",
         cloneProject: "Start Clone",
         cloning: "Cloning…",
+        pickTemplate: "Pick a template to continue",
         importProject: "Start Import",
         importing: "Importing…",
     },
     error: {
         closeError: "Close error",
+        listSeparator: "; ",
     },
     fields: {
         appId: "App ID",
@@ -96,11 +105,12 @@ export const wizard = {
         validatingDirectory: "Checking the folder…",
         directoryWillBeCreated: "This folder is created together with the project",
         versionControlLoreHint: "A version history is created inside the project folder, recording the project as its first version. The project can be sent to a Team server afterwards.",
+        versionControlLore: "Version history (NarraLeaf Team)",
         versionControlUnavailablePlatform: "Version control is not available on this machine. The project is created without it.",
         versionControlUnavailableInstallation: "Version control is not available in this Studio build. The project is created without it.",
         moreDetails: "More details",
         versionHelper: "A build cannot start without one.",
-        authorPlaceholder: "Author email / organization / project",
+        authorPlaceholder: "Name, email or organization",
         descriptionPlaceholder: "Project description",
     },
     stage: {
@@ -200,10 +210,12 @@ export const wizard = {
         notEmpty: "That directory is not empty. Choose an empty one, or create a new one.",
         validationFailed: "Directory validation failed",
         failedToValidate: "Failed to validate directory",
+        selectFailed: "The folder picker could not be opened. Try again.",
         checkExistenceFailed: "Failed to check directory existence",
         checkIsDirFailed: "Failed to check if path is directory",
         listContentsFailed: "Failed to list directory contents",
         selectDirectoryFailed: "Failed to select directory",
         createFailed: "Failed to create project",
+        pickToGrantAccess: "This location cannot be accessed. Choose the folder with the button beside the box.",
     },
 } as const;

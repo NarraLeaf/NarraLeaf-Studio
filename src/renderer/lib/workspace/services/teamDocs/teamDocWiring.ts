@@ -40,7 +40,12 @@ import { VariableRegistryService } from "../variables/VariableRegistryService";
 import { VoiceService } from "../voice/VoiceService";
 
 /** Where an edit goes: the document it is about, the operation, and what a paste derived. */
-export type TeamDocHandler = (document: LiveDocument, op: ProjectOp, derived?: LiveDerived) => boolean;
+/**
+ * Take one edit for the server, or decline it. `sent` is called, before this returns, with the id the
+ * edit went out under - when it did go out; an edit refused on the spot (an area this editor may not
+ * touch) is taken without being sent.
+ */
+export type TeamDocHandler = (document: LiveDocument, op: ProjectOp, derived?: LiveDerived, sent?: (clientId: string) => void) => boolean;
 
 /**
  * The address of the document an operation is about. Read off the operation where it names its
@@ -111,7 +116,7 @@ export class TeamDocWiring {
         }
         const plain = { handle: (op: LiveOp) => handler(documentForOp(op), op) };
         story.setOperationSink({
-            handle: (storyId, op, derived) => handler({ doc: "story", storyId }, op, derived),
+            handle: (storyId, op, derived, sent) => handler({ doc: "story", storyId }, op, derived, sent),
             library: (storyId, op: TeamStoryLibraryOp) => handler({ doc: "story", storyId }, op),
         });
         this.get<CharacterService>(Services.Character).setOperationSink(plain);
@@ -140,15 +145,28 @@ export class TeamDocWiring {
         });
     }
 
+    /**
+     * Take back an edit of this window's own that was drawn before the server answered and that the
+     * server refused. True when there was one on screen to take back.
+     */
+    public abandoned(document: LiveDocument, clientId: string): boolean {
+        return document.doc === "story" && this.get<StoryService>(Services.Story).abandonPending(document.storyId, clientId);
+    }
+
+    /** Draw a story operation of this window's own before the server answers it (an undo step). */
+    public show(document: LiveDocument, op: LiveStoryOp, clientId: string): void {
+        if (document.doc === "story") this.get<StoryService>(Services.Story).showSent(document.storyId, op, clientId);
+    }
+
     /** Put one effect the server published into the service that owns its document. */
-    public apply(document: LiveDocument, op: ProjectOp, derived?: LiveDerived): void {
+    public apply(document: LiveDocument, op: ProjectOp, derived?: LiveDerived, clientId?: string): void {
         switch (document.doc) {
             case "story": {
                 const story = this.get<StoryService>(Services.Story);
                 if (op.op === "create-story" || op.op === "delete-story") {
                     story.applyTeamLibraryOp(document.storyId, op);
                 } else {
-                    story.applyLiveOp(document.storyId, op as LiveStoryOp);
+                    story.applyLiveOp(document.storyId, op as LiveStoryOp, clientId);
                 }
                 break;
             }

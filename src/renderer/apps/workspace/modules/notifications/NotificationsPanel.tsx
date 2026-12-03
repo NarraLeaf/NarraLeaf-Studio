@@ -77,7 +77,9 @@ export function NotificationsPanel() {
                                     <div className="min-w-0 flex-1">
                                         <div className="nl-selectable-text text-sm text-fg-muted">{entry.message}</div>
                                         {entry.detail && (
-                                            <div className="mt-0.5 text-xs leading-5 text-fg-subtle">
+                                            // Selectable like the message: the detail is usually the error
+                                            // itself, the line worth copying into a report.
+                                            <div className="nl-selectable-text mt-0.5 whitespace-pre-wrap break-words text-xs leading-5 text-fg-subtle">
                                                 {entry.detail}
                                             </div>
                                         )}

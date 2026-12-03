@@ -11,6 +11,7 @@ export const settings = {
     persistFailed: "保存设置失败",
     resetToDefault: "恢复默认值",
     customColor: "自定义颜色…",
+    actionDone: "已完成",
     source: {
         official: "官方源",
         noMirror: "不使用镜像",
@@ -433,10 +434,10 @@ export const settings = {
             confirm: "还原布局",
         },
         resetAllPreferences: {
-            label: "还原所有设置",
+            label: "全部恢复默认值",
             description: "把所有设置恢复为默认值；项目、项目历史和统计数据不受影响",
-            action: "还原",
-            confirm: "全部还原",
+            action: "恢复",
+            confirm: "全部恢复",
         },
     },
     dictionaries: {
@@ -449,6 +450,7 @@ export const settings = {
         update: "更新",
         downloading: "正在下载…",
         failed: "无法获取词典列表。检查设置中的网络策略",
+        removeFailed: "无法删除该词典，请重试",
         installed: {
             title: "已安装",
             emptyTitle: "尚未安装词典",
@@ -624,6 +626,10 @@ export const settings = {
             trust: "信任",
             revoke: "取消信任",
             delete: "从列表中移除",
+            revokeConfirm: "确认取消信任",
+            deleteConfirm: "确认移除",
+            failed: "操作失败，请重试",
+            loadFailed: "无法读取受信任项目列表",
             deleteCovered: "位于已信任的项目内，无法移除",
             reloadNote: "已打开的项目在信任状态变更时重新载入",
             origin: {
@@ -640,6 +646,8 @@ export const settings = {
             unavailable: "无法读取",
             clear: "清理",
             clearAll: "全部清理",
+            clearAllConfirm: "确认清理 {size}",
+            clearFailed: "清理失败，部分文件可能正在使用",
             refresh: "重新统计",
             freed: "已释放 {size}",
             buckets: {
@@ -716,6 +724,9 @@ export const settings = {
             hint: "已登录 Team 时，可以把这些设置备份到服务器；换电脑后登录同一个账号即可恢复",
             server: "Team 服务器",
             backup: "备份到 Team",
+            backupConfirmTitle: "备份到 {server}",
+            backupConfirmMessage: "服务器上该账号已有的设置备份会被本机当前的设置替换",
+            backupConfirmAction: "替换备份",
             restore: "从 Team 恢复…",
             backedUp: "已备份到 {server}",
             nothingKept: "{server} 上还没有这个账号的设置备份",

@@ -155,11 +155,18 @@ export function PluginPermissionApp() {
                     return;
                 }
                 setProps(result.data);
-                getInterface().window.ready();
             })
             .catch(err => {
                 if (mounted) {
                     setError(err instanceof Error ? err.message : String(err));
+                }
+            })
+            .finally(() => {
+                // Shown either way, as the other prompt windows are: one that stayed hidden because
+                // it could not read its props left the plugin waiting on an answer nobody could see
+                // to give, behind a modal child of the window that asked.
+                if (mounted) {
+                    getInterface().window.ready();
                 }
             });
 
@@ -189,6 +196,17 @@ export function PluginPermissionApp() {
             persistence: request.persistence ?? "temporary",
         });
     };
+
+    // Escape is "Deny", as it is "Don't trust" in the project trust prompt. Nothing is granted by it.
+    useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape" && !busy) {
+                handleDeny();
+            }
+        };
+        window.addEventListener("keydown", onKeyDown);
+        return () => window.removeEventListener("keydown", onKeyDown);
+    });
 
     const handleApprove = async (persistence?: PluginPermissionPersistence) => {
         if (!request || busy) {
@@ -295,7 +313,7 @@ export function PluginPermissionApp() {
                             type="button"
                             onClick={handleDeny}
                             autoFocus
-                            className="no-drag flex h-9 min-w-0 items-center justify-center gap-2 rounded-md border border-edge bg-fill-subtle px-3 text-sm font-medium text-fg hover:bg-fill focus:outline-none focus:ring-2 focus:ring-primary/60"
+                            className="no-drag flex h-9 min-w-0 items-center justify-center gap-2 rounded-md border border-edge bg-fill-subtle px-3 text-sm font-medium text-fg hover:bg-fill focus:outline-none"
                         >
                             <X size={15} className="shrink-0" />
                             <span className="whitespace-nowrap">{request.kind === "install" ? t("pluginPermission.button.dontAllow") : t("pluginPermission.button.deny")}</span>

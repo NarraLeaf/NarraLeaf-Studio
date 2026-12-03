@@ -49,7 +49,11 @@ describe("settings panel persistence", () => {
         render(<DownloadSourcesPanel />);
         await screen.findByDisplayValue(original.to);
         fixture.fail = true;
-        fireEvent.change(screen.getByDisplayValue(original.to), { target: { value: "https://new.example/" } });
+        // Written when the box is left, not on every key.
+        const box = screen.getByDisplayValue(original.to);
+        fireEvent.change(box, { target: { value: "https://new.example/" } });
+        expect(fixture.writes).toHaveLength(0);
+        fireEvent.blur(box);
         await screen.findByRole("alert");
         expect(fixture.stored[DOWNLOAD_REWRITES_KEY]).toEqual([original]);
         expect(screen.getByDisplayValue("https://new.example/")).toBeTruthy();
@@ -65,7 +69,10 @@ describe("settings panel persistence", () => {
         render(<KeybindingsPanel />);
         await screen.findByText("workspace.shell.keybindings.resetAll");
         fixture.fail = true;
+        // The first press asks; the second, on the confirming button, resets.
         fireEvent.click(screen.getByText("workspace.shell.keybindings.resetAll"));
+        expect(fixture.stored["keybindings.overrides"]).toEqual({ "plugin.action": "ctrl+k" });
+        fireEvent.click(screen.getByText("workspace.shell.keybindings.resetAllConfirm"));
         await screen.findByRole("alert");
         expect(fixture.stored["keybindings.overrides"]).toEqual({ "plugin.action": "ctrl+k" });
         fixture.fail = false;

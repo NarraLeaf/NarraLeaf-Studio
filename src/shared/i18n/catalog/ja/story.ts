@@ -6,6 +6,14 @@ import type { LocaleNamespace } from "../types";
  * 停止と値の差し込みのポップオーバー、そして実況プレビュー。
  */
 export const story = {
+    /** Names a new story, chapter or scene is given when none is typed. */
+    defaultNames: {
+        story: "無題のストーリー",
+        chapter: "新しい章",
+        firstChapter: "第 1 章",
+        scene: "新しいシーン",
+        firstScene: "シーン 1",
+    },
     panel: {
         storiesCount: "ストーリー（{count}）",
         stories: "ストーリー",
@@ -23,6 +31,7 @@ export const story = {
         loadingStory: "ストーリーを読み込んでいる…",
         chapterTitle: "{name}（{count}）",
         emptyScenes: "シーンがない",
+        emptyChapters: "チャプターがない",
         lineCount: {
             other: "{count} 行",
         },
@@ -38,14 +47,14 @@ export const story = {
         newSceneTitle: "新規シーン",
         newScenePlaceholder: "シーン名を入力",
         deleteStoryConfirm: "ストーリー「{name}」を削除するか",
-        deleteStoryDetail: "このストーリーのドキュメントをプロジェクトから取り除く",
+        deleteStoryDetail: "このストーリーのドキュメントをプロジェクトから取り除く。あとで元に戻せる",
         deleteChapterConfirm: "チャプター「{name}」を削除するか",
         // 数を出す。行は開くまで中身を言わないうえ、シーンはチャプターと一緒に消えるから。
         deleteChapterDetail: {
-            other: "中の {count} 個のシーンも一緒に削除される",
+            other: "中の {count} 個のシーンも一緒に削除される。あとで元に戻せる",
         },
         deleteSceneConfirm: "シーン「{name}」を削除するか",
-        deleteSceneDetail: "このシーンとその中の行を取り除く。ここへの飛び先は解決できなくなる",
+        deleteSceneDetail: "このシーンとその中の行を取り除く。ここへの飛び先は解決できなくなる。あとで元に戻せる",
     },
     // シーンをテキストファイルとして Studio の外に出し、また戻す。`parseError` と `diag` は
     // 変換側のコードをキーにしているので、新しいコードは、生の識別子として作者に届く前に
@@ -56,6 +65,7 @@ export const story = {
         named: "ストーリー「{name}」を読み込めない",
     },
     script: {
+        importIntoStory: "このストーリーにスクリプトを読み込む…",
         exportScene: "スクリプトとして書き出す…",
         exportStory: "ストーリーをスクリプトとして書き出す…",
         import: "スクリプトを読み込む…",
@@ -181,6 +191,7 @@ export const story = {
     // 文のかたまりをシーンに貼り付ける。ウィザードが尋ねるのは誰が話しているかの 1 点だけで、
     // 答えはプロジェクトごとに覚えるので、第 2 章は第 1 章の判断が入った状態で開く。
     paste: {
+        pastePlain: "プレーンテキストとして貼り付け",
         title: "行として貼り付け",
         action: "貼り付け",
         totalCounts: "台詞 {dialogue} · 地の文 {narration} · {created}",
@@ -367,6 +378,8 @@ export const story = {
         },
         action: {
             resetLayout: "配置をリセット",
+            resetLayoutConfirm: "シーンフローの配置をリセットするか",
+            resetLayoutDetail: "手動で置いた位置はすべて自動配置に戻る。元に戻せない",
             openFlow: "シーンフローを開く",
         },
         empty: {
@@ -515,6 +528,7 @@ export const story = {
         bold: "太字",
         italic: "イタリック",
         textColor: "文字色 {color}",
+        clearTextColor: "文字色を外す",
         moreColors: "プロジェクトのパレットから他の色",
         insertPause: "停止を差し込む（クリックを待つ）",
         insertValue: "行の中に値を差し込む",
@@ -815,7 +829,7 @@ export const story = {
             /** パネルの先頭の 2 つ。1 つはプリセット、もう 1 つは抜け道。 */
             dialogueOnly: "台詞だけ",
             clear: "絞り込みを解除",
-            sectionScript: "台本",
+            sectionScript: "テキスト",
             sectionStaging: "演出",
             sectionCast: "配役",
             facet: {
@@ -855,6 +869,12 @@ export const story = {
         replace: "置換",
         replaceAll: "すべて置換",
         open: "検索と置換",
+        hidden: {
+            other: "ほかに {count} 件が非表示の行にあり、検索も置換もされない",
+        },
+        replaced: {
+            other: "{count} 件を置換した",
+        },
     },
     commandManual: {
         open: "コマンドの手引き",
@@ -936,6 +956,8 @@ export const story = {
         right: "右",
     },
     rows: {
+        expand: "展開",
+        collapse: "折りたたむ",
         placeholderDialogue: "台詞…",
         // 話者の言葉を待っている行の先は 2 通り。言葉を続けるか、その人に何かをさせるか。
         // だから両方を促し文に入れる。動詞は段落のどこにいるかで変わる。始まりの行は「書き始める」、
@@ -945,6 +967,7 @@ export const story = {
         placeholderNarration: "地の文…",
         placeholderChoicePrompt: "選択の問いかけ…",
         placeholderChoiceText: "選択肢の文…",
+        placeholderChoiceTextKeys: "選択肢の文。{body} で中身を書く、{end} でメニューを終える",
         placeholderNote: "メモ…",
         placeholderText: "テキスト…",
         dragRow: "行をドラッグ",
@@ -960,6 +983,8 @@ export const story = {
         playFromRow: "この行から再生",
         playBranch: "この枝を再生",
         insertPlaceholder: "地の文を書く。{trigger} でアクション、# でキャラクター…",
+        insertPlaceholderNewOption: "地の文を書く。{trigger} でアクション、{enter} で次の選択肢",
+        insertPlaceholderExit: "地の文を書く。{trigger} でアクション、{enter} で{container}を抜ける",
         insertPlaceholderCharacter: "{name} のアクションを選ぶ…",
         // A slot that writes commands only (a character's behaviours): no narration, no speaker
         insertPlaceholderCommand: "{trigger} でコマンドを選択…",
@@ -1048,7 +1073,7 @@ export const story = {
         viewLayers: "レイヤー",
         gizmo: {
             snap: "中央線・三分割線・セーフエリアにスナップ",
-            hint: "ドラッグで移動、角のハンドルで拡大縮小。Shift で縦横を個別に、Alt で中心から、Cmd または Ctrl でスナップを一時解除",
+            hint: "ドラッグで移動、角のハンドルで拡大縮小。Shift で縦横を個別に、Alt で中心から、{mod} でスナップを一時解除",
             readoutPosition: "x {x}  y {y}",
             readoutZoom: "ズーム {zoom}",
             readoutScaleXY: "スケール {x} × {y}",
@@ -1269,8 +1294,6 @@ export const story = {
     container: {
         addOption: "選択肢を追加",
         addAction: "アクションを追加",
-        addOptionInside: "中に選択肢を追加",
-        addActionInside: "中にアクションを追加",
         elseIf: "そうでなくもし",
         elseBranch: "それ以外",
     },
@@ -1309,7 +1332,7 @@ export const story = {
         importFile: "ファイルから",
         importClipboard: "クリップボードから",
         empty: "カスタムコマンドはまだありません",
-        emptyHint: "複数のコマンド行を 1 つのコマンドとして保存し、ストーリーエディターで @ から呼び出します",
+        emptyHint: "複数のコマンド行を 1 つのコマンドとして保存し、ストーリーエディターで {trigger} から呼び出す",
         search: "コマンドを検索",
         noMatches: "一致するコマンドはありません",
         open: "開く",
@@ -1408,7 +1431,7 @@ export const story = {
         toggle: { label: "反転", detail: "真偽の変数をひっくり返す" },
         reset: { label: "リセット", detail: "元の状態に戻す：変数は初期値へ、舞台のオブジェクトは素の見た目へ" },
         declareLocal: { label: "シーン変数", detail: "このシーンだけで有効な変数を宣言する" },
-        if: { label: "条件", detail: "条件で分岐する" },
+        if: { label: "条件", detail: "条件で分岐する", alias: "もし" },
         menu: { label: "メニュー", detail: "プレイヤーに選択肢を提示する" },
         repeat: { label: "繰り返し", detail: "中のアクションを決めた回数だけ実行する。条件で回すなら /until を使う" },
         // 詳細だけが、語そのものでは言えない 1 点を言う。`until` は *止まる* ときを言うので、
@@ -1494,12 +1517,12 @@ export const story = {
         empty: "空行",
     },
     emptyPlaceholder: {
-        narration: "ダブルクリックで地の文を入力",
-        option: "ダブルクリックで選択肢の文を入力",
-        choice: "ダブルクリックで選択の問いかけを入力",
-        note: "ダブルクリックでメモを入力",
+        narration: "クリックして地の文を入力",
+        option: "クリックして選択肢の文を入力",
+        choice: "クリックして選択の問いかけを入力",
+        note: "クリックしてメモを入力",
         blank: "クリックして入力",
-        text: "ダブルクリックでテキストを入力",
+        text: "クリックしてテキストを入力",
     },
     characterName: {
         unassigned: "キャラクター未指定",
@@ -1595,6 +1618,10 @@ export const story = {
         insertAbove: "上に挿入",
         insertBelow: "下に挿入",
         duplicate: "複製",
+        copy: "コピー",
+        cut: "切り取り",
+        indent: "インデント",
+        outdent: "インデント解除",
         disable: "無効にする",
         saveAsCommand: "カスタムコマンドとして保存",
         enable: "有効にする",
@@ -1628,7 +1655,7 @@ export const story = {
             done: {
                 other: "{count} 行を {scene} へ移動した",
             },
-            refused: "ライブセッション中は利用できない",
+            refused: "完了できない：対象のシーンまたは行が変更されている",
         },
         splitScene: {
             title: "シーンの分割",
@@ -1666,6 +1693,8 @@ export const story = {
         find: "検索と置換",
         deleteRows: "選択中のストーリーの行を削除",
         deleteRowsConfirm: "選択中のストーリーの行を、複数選択の確認つきで削除",
+        foldRow: "選択中のコンテナ行を折りたたむ",
+        unfoldRow: "選択中のコンテナ行を展開",
         undo: "ストーリーのシーンの編集を元に戻す",
         redo: "ストーリーのシーンの編集をやり直す",
         editRow: "現在の行を編集する、またはそのインスペクタを開く",

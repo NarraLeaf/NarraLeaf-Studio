@@ -473,7 +473,7 @@ function ActionCreatorRow(props: {
         <div className="group flex items-center rounded-md transition-colors hover:bg-fill">
             <button
                 type="button"
-                className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50"
+                className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 py-2 text-left focus-visible:outline-none"
                 onClick={() => props.onOpen(props.command.id)}
             >
                 <span className="grid h-8 w-8 shrink-0 place-items-center rounded-md border border-edge bg-fill-subtle">
@@ -492,7 +492,7 @@ function ActionCreatorRow(props: {
             <button
                 type="button"
                 className={cn(
-                    "grid h-7 w-7 shrink-0 place-items-center rounded-md transition hover:bg-fill-strong focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50",
+                    "grid h-7 w-7 shrink-0 place-items-center rounded-md transition hover:bg-fill-strong focus-visible:opacity-100 focus-visible:outline-none",
                     props.starred ? "text-warning" : "text-fg-subtle opacity-0 hover:text-warning group-hover:opacity-100",
                 )}
                 data-tip={props.starred ? t("story.actionCreator.removeStarred") : t("story.actionCreator.addStarred")}
@@ -504,7 +504,7 @@ function ActionCreatorRow(props: {
             </button>
             <button
                 type="button"
-                className="mr-1 grid h-7 w-7 shrink-0 place-items-center rounded-md text-fg-subtle opacity-0 transition hover:bg-fill-strong hover:text-primary focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50 group-hover:opacity-100"
+                className="mr-1 grid h-7 w-7 shrink-0 place-items-center rounded-md text-fg-subtle opacity-0 transition hover:bg-fill-strong hover:text-primary focus-visible:opacity-100 focus-visible:outline-none group-hover:opacity-100"
                 data-tip={t("story.manual.insert")}
                 aria-label={t("story.manual.insert")}
                 onClick={() => props.onCreate(props.command.id)}

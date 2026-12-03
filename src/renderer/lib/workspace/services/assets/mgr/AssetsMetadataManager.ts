@@ -11,6 +11,7 @@ import { Services, WorkspaceContext } from "../../services";
 import { AssetType, categoryOfAssetType, isBundleAssetType } from "../assetTypes";
 import { Asset, AssetExtras, AssetResolveMeta, AssetSource, AssetsMap } from "../types";
 import { RequestStatus } from "@shared/types/ipcEvents";
+import { translate } from "@/lib/i18n";
 import { AssetsService } from "../../core/AssetsService";
 import { reconcileAssetOrder } from "../assetOrder";
 import { reportWorkspaceAnomaly } from "@/lib/workspace/recovery/anomalyLog";
@@ -216,14 +217,22 @@ export class AssetsMetadataManager {
         asset: Asset<T, AssetSource>,
         newName: string
     ): Promise<RequestStatus<void>> {
+        // An empty name is refused here rather than only in the inspector: every caller (the rename
+        // dialog, the inspector field, an agent tool) reaches this, and a nameless row in the asset
+        // list cannot be told apart from its neighbours.
+        if (newName.trim().length === 0) {
+            return { success: false, error: translate("properties.nameRequired") };
+        }
         return this.editRecord(asset, record => {
             record.name = newName;
 
-            // Update extension if the new name has a different extension
+            // Take a new extension when the new name spells one. A name without one keeps the
+            // extension the record had: renaming "hall.png" to "Night hall" used to clear it, and the
+            // build reads the file's type from it.
             const nameParts = newName.toLowerCase().split('.');
             const newExtension = nameParts.length > 1 ? nameParts[nameParts.length - 1] : '';
-            if (newExtension !== (record.ext || '')) {
-                setAssetExtension(record, newExtension || undefined);
+            if (newExtension !== '' && newExtension !== (record.ext || '')) {
+                setAssetExtension(record, newExtension);
             }
         });
     }

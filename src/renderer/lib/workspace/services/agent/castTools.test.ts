@@ -49,6 +49,9 @@ function fakeRegistry(entries: VariableRegistryEntry[]) {
             if (description) entry.description = description; else delete entry.description;
         },
         remove: (id: string) => map.delete(id),
+        // Not a team project: every edit has landed by the time it returns.
+        isEntryInFlight: () => false,
+        onRegistryChanged: () => () => undefined,
     };
 }
 

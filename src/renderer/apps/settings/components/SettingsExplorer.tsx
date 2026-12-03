@@ -5,7 +5,7 @@ import { Slider } from "@/lib/components/elements/Slider";
 import { Switch } from "@/lib/components/elements/Switch";
 import { Button } from "@/lib/components/elements/Button";
 import { SearchBox } from "@/apps/workspace/modules/assets/components/SearchBox";
-import { Loader2, RotateCcw } from "lucide-react";
+import { Check, Loader2, RotateCcw } from "lucide-react";
 import { SettingValueType } from "@/lib/settings/types";
 import { SettingCategory, SettingDescriptor } from "@/lib/settings/models";
 import { filterCategoryEntries } from "@/lib/settings/searchSettings";
@@ -198,6 +198,7 @@ export function SettingsExplorer<T>({
     const [pendingBooleans, setPendingBooleans] = useState<Record<string, boolean>>({});
     /** Action ids awaiting their second, confirming click. */
     const [confirmingActions, setConfirmingActions] = useState<Set<string>>(new Set());
+    const [actionsDone, setActionsDone] = useState<Set<string>>(new Set());
     /** The row a navigation click just landed on; cleared on a timer so the tint is a hint, not a state. */
     const [flashedSettingId, setFlashedSettingId] = useState<string | null>(null);
     /** The `Custom` panel another window opened Settings at, marked until its own timer runs out. */
@@ -371,6 +372,14 @@ export function SettingsExplorer<T>({
             handleSavingState(id, true);
             try {
                 await onInvokeAction?.(entry.source, entry.descriptor);
+                // Said where it was pressed: a reset or a clear otherwise looks exactly like
+                // nothing having happened.
+                setActionsDone(prev => new Set(prev).add(id));
+                setTimeout(() => setActionsDone(prev => {
+                    const next = new Set(prev);
+                    next.delete(id);
+                    return next;
+                }), 2500);
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error);
                 setErrors(prev => ({ ...prev, [id]: message }));
@@ -476,6 +485,14 @@ export function SettingsExplorer<T>({
                 // Two-step inline confirm rather than a modal: the settings window hosts no dialog
                 // container, and an in-place "are you sure" reads better in a settings row anyway.
                 const isConfirming = confirmingActions.has(descriptor.id);
+                if (!isConfirming && actionsDone.has(descriptor.id)) {
+                    return (
+                        <span className="flex items-center gap-1 text-xs text-fg-muted" role="status">
+                            <Check className="h-3.5 w-3.5 text-success" />
+                            {t("settings.actionDone")}
+                        </span>
+                    );
+                }
                 if (!isConfirming) {
                     return (
                         <Button
@@ -576,7 +593,7 @@ export function SettingsExplorer<T>({
                         options={selectOptions}
                         value={displayValue}
                         onChange={(value) => handleEnumChange(entry, value as string)}
-                        disabled={options.length === 0}
+                        disabled={options.length === 0 || descriptor.disabled}
                         placeholder={descriptor.optionLabels?.[displayValue] ?? displayValue}
                     />
                 );
@@ -604,6 +621,7 @@ export function SettingsExplorer<T>({
                             presetLabels={descriptor.optionLabels}
                             presetStacks={descriptor.optionFontStacks}
                             onChange={(next) => handleEnumChange(entry, next)}
+                            disabled={descriptor.disabled}
                             ariaLabel={descriptor.label}
                         />
                     </div>
@@ -637,6 +655,7 @@ export function SettingsExplorer<T>({
                                     aria-checked={selected}
                                     aria-label={name}
                                     data-tip={name}
+                                    disabled={descriptor.disabled}
                                     onClick={() => handleEnumChange(entry, option)}
                                     // The ring sits outside the swatch so the color the user is
                                     // judging is never overlaid by the selection indicator.
@@ -656,6 +675,7 @@ export function SettingsExplorer<T>({
                                     hex={effectiveHex}
                                     selected={isCustom}
                                     label={t("settings.customColor")}
+                                    disabled={descriptor.disabled}
                                     // Live preview while dragging, one write on release: a
                                     // commit persists and broadcasts to every window, and the
                                     // picker's map emits on every pointer move.
@@ -789,7 +809,7 @@ export function SettingsExplorer<T>({
                                     data-tip={t("settings.resetToDefault")}
                                     aria-label={t("settings.resetToDefault")}
                                     onClick={() => void handleResetRow(entry)}
-                                    className="rounded-md p-0.5 text-fg-subtle opacity-0 transition-opacity hover:bg-fill hover:text-fg focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50 group-hover/setting:opacity-100"
+                                    className="rounded-md p-0.5 text-fg-subtle opacity-0 transition-opacity hover:bg-fill hover:text-fg focus-visible:opacity-100 focus-visible:outline-none group-hover/setting:opacity-100"
                                 >
                                     <RotateCcw className="h-3 w-3" />
                                 </button>

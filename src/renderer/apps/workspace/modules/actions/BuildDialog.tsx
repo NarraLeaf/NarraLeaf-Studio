@@ -554,7 +554,7 @@ export function BuildDialogContent({
                             className={cn(
                                 "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs",
                                 "transition-colors duration-150",
-                                "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50",
+                                "focus-visible:outline-none",
                                 page === id ? "bg-primary/15 text-fg" : "text-fg-muted hover:bg-fill",
                             )}
                         >
@@ -1293,6 +1293,7 @@ export function ContentSection({
     // desktop game; the web export is a static site and honours neither, which is worth a line when
     // web is in the selection and is noise on every other build.
     const buildsWeb = state.formats.web.size > 0;
+    const buildsPlayer = state.formats.player.size > 0;
     const networkPolicyOptions: SelectOption[] = useMemo(
         () => NETWORK_ACCESS_POLICIES.map(value => ({
             value,
@@ -1322,6 +1323,9 @@ export function ContentSection({
             />
             {buildsWeb && (
                 <p className="text-2xs leading-relaxed text-fg-subtle">{t("build.webStaticNotice")}</p>
+            )}
+            {buildsPlayer && (
+                <p className="text-2xs leading-relaxed text-fg-subtle">{t("build.playerStaticNotice")}</p>
             )}
 
             <PluginList
@@ -1648,7 +1652,25 @@ export function OutputSection({
  * small status dialog with cancel). Committing starts the build, remembers the
  * selection, and streams progress to the console.
  */
+/**
+ * Set while the dialog is being prepared. Opening it waits on a manifest read, the platform and the
+ * plugin list with nothing on screen, and a second click in that time opened a second dialog.
+ */
+let buildDialogOpening = false;
+
 export async function openBuildDialog(workspace: Workspace): Promise<void> {
+    if (buildDialogOpening) {
+        return;
+    }
+    buildDialogOpening = true;
+    try {
+        await openBuildDialogNow(workspace);
+    } finally {
+        buildDialogOpening = false;
+    }
+}
+
+async function openBuildDialogNow(workspace: Workspace): Promise<void> {
     const context = workspace.getContext();
     const services = context.services;
     const uiService = services.get<UIService>(Services.UI);
@@ -1861,8 +1883,9 @@ export async function openBuildDialog(workspace: Workspace): Promise<void> {
                     uiService.dialogs.close(dialogId);
                     openProjectPanel(context, { section: "settings" });
                 }}
+                // Cancel keeps the choices, as closing with the corner button always did: the two ways
+                // out used to differ, one restoring the dialog next time and the other emptying it.
                 onCancel={() => {
-                    buildService.clearDraft();
                     uiService.dialogs.close(dialogId);
                 }}
                 onCommit={async committed => {
@@ -1898,9 +1921,18 @@ function openBuildInProgressDialog(uiService: UIService, buildService: BuildServ
             },
             {
                 label: translate("build.dialog.cancelBuild"),
+                danger: true,
                 onClick: async () => {
                     uiService.dialogs.close(dialogId);
-                    await buildService.cancel();
+                    // A build can be minutes in; stopping it is asked rather than done on one click.
+                    const confirmed = await uiService.showDestructiveConfirm(
+                        translate("build.dialog.cancelBuildConfirm"),
+                        translate("build.dialog.cancelBuildDetail"),
+                        translate("build.dialog.cancelBuild"),
+                    );
+                    if (confirmed) {
+                        await buildService.cancel();
+                    }
                 },
             },
         ],

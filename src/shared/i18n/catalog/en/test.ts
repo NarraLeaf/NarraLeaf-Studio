@@ -61,6 +61,7 @@ export const test = {
     },
     report: {
         title: "Test Report",
+        rerunFailed: "Could not run the test again.",
         // Two different silences: a finished run that found nothing, and a tab with no run behind it.
         empty: "No findings",
         none: "No run yet",

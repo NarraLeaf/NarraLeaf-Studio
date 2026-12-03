@@ -5,6 +5,10 @@ import { useStore } from "@xyflow/react";
 import { useTranslation } from "@/lib/i18n";
 import { LivePreviewFrame } from "../ui-editor/panel/LivePreviewFrame";
 import { beginOverviewDrag, endOverviewDrag, moveOverviewDrag, type OverviewDrag, type OverviewEditServices } from "./pageOverviewEdits";
+import { UIEditorStateService } from "@/lib/workspace/services/ui-editor/UIEditorStateService";
+
+/** How far the pointer travels, in screen pixels, before a press on a control becomes a drag. */
+const DRAG_THRESHOLD_PX = 4;
 
 type HitBox = { elementId: string; left: number; top: number; width: number; height: number };
 
@@ -128,11 +132,13 @@ export function OverviewPagePreview({
         onPins(boxes.map(box => ({ elementId: box.elementId, y: Math.round(offset + box.top + box.height / 2) })));
     }, [boxes, onPins]);
 
-    const dragRef = useRef<{ drag: OverviewDrag; pointerId: number; x: number; y: number } | null>(null);
+    const dragRef = useRef<{ drag: OverviewDrag | null; elementId: string; pointerId: number; x: number; y: number } | null>(null);
 
+    // A locked element stays put here as it does on the canvas.
     const draggable = (elementId: string): boolean => {
         const element = document.elements[elementId];
-        return Boolean(edit && element && !isUIElementFlowLayoutChild(document, element));
+        return Boolean(edit && element && !isUIElementFlowLayoutChild(document, element)
+            && !UIEditorStateService.getInstance().isElementLocked(elementId));
     };
 
     const handlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>, elementId: string) => {
@@ -143,12 +149,11 @@ export function OverviewPagePreview({
         if (!edit || !draggable(elementId)) {
             return;
         }
-        const drag = beginOverviewDrag(edit, surface.id, elementId);
-        if (!drag) {
-            return;
-        }
+        // The drag begins only once the pointer has travelled a few pixels: the preview is drawn
+        // about a fifth of the page's size, so the tremor of a click moved the control five design
+        // pixels when all the author meant was to select it.
         event.currentTarget.setPointerCapture(event.pointerId);
-        dragRef.current = { drag, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+        dragRef.current = { drag: null, elementId, pointerId: event.pointerId, x: event.clientX, y: event.clientY };
     };
 
     const handlePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -156,6 +161,16 @@ export function OverviewPagePreview({
         const factor = scale * (zoom > 0 ? zoom : 1);
         if (!current || !edit || current.pointerId !== event.pointerId || factor <= 0) {
             return;
+        }
+        if (!current.drag) {
+            if (Math.hypot(event.clientX - current.x, event.clientY - current.y) < DRAG_THRESHOLD_PX) {
+                return;
+            }
+            current.drag = beginOverviewDrag(edit, surface.id, current.elementId);
+            if (!current.drag) {
+                dragRef.current = null;
+                return;
+            }
         }
         moveOverviewDrag(edit, current.drag, (event.clientX - current.x) / factor, (event.clientY - current.y) / factor);
     };
@@ -166,7 +181,7 @@ export function OverviewPagePreview({
             return;
         }
         dragRef.current = null;
-        if (edit) {
+        if (edit && current.drag) {
             endOverviewDrag(edit, current.drag);
         }
     };

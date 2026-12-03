@@ -1,4 +1,5 @@
 import { AgentEditorLockClamp } from "../agent/AgentEditorLockClamp";
+import { createMultiElementDocumentService } from "./multiElementDocumentService";
 import { startTransition, useDeferredValue, useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
     ArrowLeftRight,
@@ -147,11 +148,40 @@ export function createLayoutInspectorSchema(
 ): PropertyEditorSchema<UIInspectorData> {
     const primaryId = elements.map(element => element.id).join("-");
     const linkedOnly = options.linkedOnly === true;
+    /**
+     * One edit for every selected element, one undo step for all of them. Writing them one by one
+     * gave each element its own step, so undoing a width typed for three elements put back one.
+     */
+    const inOneStep = (apply: () => void) => {
+        if (elements.length > 1 && surfaceId) {
+            documentService.runSurfaceHistoryTransaction(surfaceId, apply);
+        } else {
+            apply();
+        }
+    };
     const applyLayoutPatch = (patch: Partial<UIElement["layout"]>) => {
-        elements.forEach(element => {
-            documentService.updateElementLayout(element.id, patch);
+        inOneStep(() => {
+            elements.forEach(element => {
+                documentService.updateElementLayout(element.id, patch);
+            });
         });
     };
+    /**
+     * What a field shows for the selection: the value, when every selected element has the same one,
+     * and nothing (with "Mixed" as the placeholder) when they differ. Showing the first element's
+     * figure as though it were everyone's invited typing over values the author could not see.
+     */
+    const sharedDisplay = (read: (element: UIElement) => number | undefined, fallback: number): string => {
+        const values = elements.map(element => {
+            const value = read(element);
+            return Number.isFinite(value) ? (value as number) : fallback;
+        });
+        if (values.length === 0) {
+            return String(fallback);
+        }
+        return values.every(value => value === values[0]) ? String(values[0]) : "";
+    };
+    const mixedPlaceholder = t("properties.layout.mixed");
 
     const toNumber = (value: string | number) => {
         const next = Number(value);
@@ -163,9 +193,11 @@ export function createLayoutInspectorSchema(
         if (next === null) {
             return;
         }
-        elements.forEach(element => {
-            const patch = pairLayoutDimensionsForLock(element.layout, key, next);
-            documentService.updateElementLayout(element.id, patch);
+        inOneStep(() => {
+            elements.forEach(element => {
+                const patch = pairLayoutDimensionsForLock(element.layout, key, next);
+                documentService.updateElementLayout(element.id, patch);
+            });
         });
     };
 
@@ -218,10 +250,11 @@ export function createLayoutInspectorSchema(
                 id: "layout.width",
                 className: "min-w-0 flex-1 basis-0",
                 render: ({ data, onSaving }: InlineRowItemContext<UIInspectorData>) => {
-                    const w = getPrimaryLayout(data)?.width ?? 0;
+                    void data;
                     return (
                         <NumericDraftEnhancedInput
-                            committedDisplay={String(w)}
+                            committedDisplay={sharedDisplay(element => element.layout.width, 0)}
+                            placeholder={mixedPlaceholder}
                             draftResetKey={`${primaryId}-w`}
                             onFiniteNumber={value => {
                                 onSaving(true);
@@ -247,10 +280,11 @@ export function createLayoutInspectorSchema(
                 id: "layout.height",
                 className: "min-w-0 flex-1 basis-0",
                 render: ({ data, onSaving }: InlineRowItemContext<UIInspectorData>) => {
-                    const h = getPrimaryLayout(data)?.height ?? 0;
+                    void data;
                     return (
                         <NumericDraftEnhancedInput
-                            committedDisplay={String(h)}
+                            committedDisplay={sharedDisplay(element => element.layout.height, 0)}
+                            placeholder={mixedPlaceholder}
                             draftResetKey={`${primaryId}-h`}
                             onFiniteNumber={value => {
                                 onSaving(true);
@@ -286,11 +320,7 @@ export function createLayoutInspectorSchema(
                         const nextLocked = !allLocked;
                         onSaving(true);
                         try {
-                            elements.forEach(el => {
-                                documentService.updateElementLayout(el.id, {
-                                    lockAspectRatio: nextLocked,
-                                });
-                            });
+                            applyLayoutPatch({ lockAspectRatio: nextLocked });
                         } finally {
                             onSaving(false);
                         }
@@ -375,9 +405,10 @@ export function createLayoutInspectorSchema(
                     type: "number",
                     precision: 2,
                     getValue: (data: UIInspectorData) => {
-                        const element = data.elements[0];
-                        return String(element ? readElementSurfaceTopLeft(element).x : 0);
+                        void data;
+                        return sharedDisplay(element => readElementSurfaceTopLeft(element).x, 0);
                     },
+                    placeholder: mixedPlaceholder,
                     setValue: (_data: UIInspectorData, raw: string) => {
                         const number = toNumber(raw);
                         if (number === null) {
@@ -394,9 +425,10 @@ export function createLayoutInspectorSchema(
                     type: "number",
                     precision: 2,
                     getValue: (data: UIInspectorData) => {
-                        const element = data.elements[0];
-                        return String(element ? readElementSurfaceTopLeft(element).y : 0);
+                        void data;
+                        return sharedDisplay(element => readElementSurfaceTopLeft(element).y, 0);
                     },
+                    placeholder: mixedPlaceholder,
                     setValue: (_data: UIInspectorData, raw: string) => {
                         const number = toNumber(raw);
                         if (number === null) {
@@ -447,11 +479,11 @@ export function createLayoutInspectorSchema(
                     id: "layout.rotationValue",
                     className: "flex-1 min-w-0",
                     render: ({ data, onSaving }: InlineRowItemContext<UIInspectorData>) => {
-                        const layoutRotation = getPrimaryLayout(data)?.rotation;
-                        const rotationValue = Number.isFinite(layoutRotation) ? layoutRotation! : 0;
+                        void data;
                         return (
                             <NumericDraftEnhancedInput
-                                committedDisplay={String(rotationValue)}
+                                committedDisplay={sharedDisplay(element => element.layout.rotation, 0)}
+                                placeholder={mixedPlaceholder}
                                 draftResetKey={primaryId}
                                 onFiniteNumber={value => {
                                     const clamped = Math.min(360, Math.max(-360, value));
@@ -520,13 +552,8 @@ export function createLayoutInspectorSchema(
                     id: "layout.opacity-inline",
                     className: "flex-1",
                     render: ({ data, onSaving }: InlineRowItemContext<UIInspectorData>) => {
-                        const layout = getPrimaryLayout(data);
-                        const percent = Math.round(((layout?.opacity ?? 1) * 10000)) / 100;
-                        const handleChange = (next: string) => {
-                            const number = toNumber(next);
-                            if (number === null) {
-                                return;
-                            }
+                        void data;
+                        const commitPercent = (number: number) => {
                             const clamped = Math.min(100, Math.max(0, number));
                             onSaving(true);
                             try {
@@ -536,19 +563,23 @@ export function createLayoutInspectorSchema(
                             }
                         };
 
+                        // A draft field like the size fields: a decimal can be typed (the `.` of
+                        // `33.5` used to vanish on the redraw), and clearing the field no longer
+                        // writes 0% and makes the element disappear while the author types.
                         return (
-                            <EnhancedInput
-                                value={String(percent)}
-                                onChange={handleChange}
+                            <NumericDraftEnhancedInput
+                                committedDisplay={sharedDisplay(element => Math.round((element.layout.opacity ?? 1) * 10000) / 100, 100)}
+                                placeholder={mixedPlaceholder}
+                                draftResetKey={`${primaryId}-opacity`}
+                                onFiniteNumber={commitPercent}
                                 inputMode="decimal"
                                 unit="%"
-                                min={0}
-                                max={100}
-                                precision={null}
                                 popoverWhenNarrow
                                 popoverThreshold={124}
                                 leftIcon={<Droplets className="w-4 h-4 text-fg-muted" />}
                                 className="w-full min-w-0"
+                                selectAllOnFocus
+                                aria-label={t("properties.layout.opacity")}
                             />
                         );
                     },
@@ -801,6 +832,10 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
     const assetLibraryRevision = useAssetLibraryRevision();
     const [characterVersion, setCharacterVersion] = useState(0);
     const [uiSelection, setUISelection] = useState<UIElementSelection | null>(null);
+    /** The editor tab in front when the interface selection was made. */
+    const [uiSelectionTabId, setUISelectionTabId] = useState<string | null>(null);
+    const [activeEditorTab, setActiveEditorTab] = useState<{ id: string; payload?: unknown } | null>(null);
+    const activeEditorTabId = activeEditorTab?.id ?? null;
     const [activeSceneId, setActiveSceneId] = useState<string | null>(null);
     const [storyMotionSelection, setStoryMotionSelection] = useState<StoryMotionKeyframeSelection | null>(null);
     const [storyMotionAsset, setStoryMotionAsset] = useState<StoryMotionAssetSelection | null>(null);
@@ -835,6 +870,21 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
         if (!context || !isInitialized) return null;
         return context.services.get<UIService>(Services.UI);
     }, [context, isInitialized]);
+
+    // Which editor tab is in front, so an interface selection can be set aside while another one is.
+    useEffect(() => {
+        if (!uiService) return;
+        const resolve = () => {
+            const store = uiService.getStore();
+            const tabId = store.getActiveEditorTabId();
+            const tab = tabId ? store.getEditorTabs().find(entry => entry.id === tabId) ?? null : null;
+            setActiveEditorTab(previous => (previous?.id === tab?.id && previous?.payload === tab?.payload
+                ? previous
+                : tab ? { id: tab.id, payload: tab.payload } : null));
+        };
+        resolve();
+        return uiService.getEvents().on("editorLayoutChanged", resolve);
+    }, [uiService]);
 
     // The position fields read the state an element is being shown in, so entering one has to rebuild
     // the schema the same way a document edit does.
@@ -875,7 +925,18 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
     }, [context, isInitialized]);
     const documentVersion = useUIDocumentRevision(documentService);
     const [graphVersion, setGraphVersion] = useState(0);
-    const deferredUiSelection = useDeferredValue(uiSelection);
+    // An interface selection belongs to the tab it was made in. Switched to a blueprint, the scene
+    // flow or a picture, the panel went on showing the element picked in the interface editor - a
+    // subject the author can no longer see. It is hidden rather than cleared, so going back to that
+    // tab (or any tab on the same page) brings it back.
+    const uiSelectionInView = uiSelection
+        && (uiSelectionTabId === null
+            || activeEditorTabId === null
+            || activeEditorTabId === uiSelectionTabId
+            || (activeEditorTab?.payload as { surfaceId?: string } | undefined)?.surfaceId === uiSelection.surfaceId)
+        ? uiSelection
+        : null;
+    const deferredUiSelection = useDeferredValue(uiSelectionInView);
     const deferredDocumentVersion = useDeferredValue(documentVersion);
     const deferredGraphVersion = useDeferredValue(graphVersion);
 
@@ -1104,6 +1165,7 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
             setActiveSetId(setId);
             setActiveCharacter(character);
             setUISelection(uiSelection);
+            setUISelectionTabId(uiSelection ? store.getActiveEditorTabId() : null);
             setActiveSceneId(sceneId);
             setComparisonSelection(comparison);
         };
@@ -1177,6 +1239,29 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
                     data={guardInspectorDataForPluginWidget({ element, elements, documentService: inspectorDocumentService, surfaceId: deferredUiSelection.surfaceId })}
                 />
             );
+        }
+
+        // Several elements of one widget type: that widget's own inspector, writing to all of them.
+        // Linked placements keep to layout, as they do one at a time.
+        const primary = elements.find(element => element.id === deferredUiSelection.primaryId) ?? elements[0];
+        const sameType = elements.every(element => element.type === primary.type);
+        if (sameType && !linkedLayoutOnly) {
+            const multiService = createMultiElementDocumentService(
+                inspectorDocumentService,
+                elements.map(element => element.id),
+                primary.id,
+                deferredUiSelection.surfaceId,
+            );
+            const inspectorSchema = getElementInspector(primary, multiService);
+            if (inspectorSchema) {
+                const combinedSchema = mergeInspectorWithLayoutSchema(layoutSchema, inspectorSchema, primary, t);
+                return (
+                    <PropertyEditor
+                        schema={combinedSchema}
+                        data={guardInspectorDataForPluginWidget({ element: primary, elements, documentService: multiService, surfaceId: deferredUiSelection.surfaceId })}
+                    />
+                );
+            }
         }
 
         return (
@@ -1372,9 +1457,15 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
 
             try {
                 switch (field) {
-                    case "name":
-                        await assetsService.renameAsset(asset, value);
+                    case "name": {
+                        // Refused renames come back as a status, not a throw; the field only puts the
+                        // old name back and says why when it sees one.
+                        const status = await assetsService.renameAsset(asset, value);
+                        if (!status.success) {
+                            throw new Error(status.error);
+                        }
                         break;
+                    }
                     case "tags":
                         await assetsService.updateAssetTags(asset, value);
                         break;
@@ -1390,6 +1481,9 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
                 }
             } catch (err) {
                 console.error(`Failed to update ${field}:`, err);
+                // Rethrown so the field that asked reverts and reports it, rather than keeping a
+                // value that never reached the record.
+                throw err;
             }
         },
         [assetsService]

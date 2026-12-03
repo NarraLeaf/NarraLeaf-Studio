@@ -24,6 +24,7 @@ import { sceneNeighbours } from "@/lib/workspace/services/story/storyStructuralO
 import type { LocalBlueprintService } from "@/lib/workspace/services/ui-editor/LocalBlueprintService";
 import { createStorySceneEditorTab } from "../scene-editor/openStorySceneEditorTab";
 import { getStorySceneEditorTabId } from "../scene-editor/storySceneEditorTabId";
+import { useActiveEditorTab } from "@/apps/workspace/hooks/useUIService";
 import { storyDocumentFreezeScope } from "../scene-editor/storySceneReadOnly";
 import { syncEditorTabTitle } from "@/lib/workspace/services/ui/editorTabTitle";
 import { requestRename } from "../../refactor/renameRequests";
@@ -104,6 +105,9 @@ function TitleWithCount(props: { title: string; count: number }) {
 
 export function StoryPanel({ panelId }: PanelComponentProps) {
     const { t, tn } = useTranslation();
+    // Which scene the editor area is showing, so the outline can say so. Switching tabs used to leave
+    // no trace here: the outline never told the author where they were.
+    const { tabId: activeEditorTabId } = useActiveEditorTab();
     const { context, isInitialized } = useWorkspace();
     const { openEditorTab } = useRegistry();
     // Opening a scene, opening the flow, exporting a script and picking which story is selected write
@@ -500,9 +504,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         if (!storyService || !uiService) {
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("story.panel.deleteStoryConfirm", { name: entry.name }),
             t("story.panel.deleteStoryDetail"),
+            t("common.delete"),
         );
         if (!confirmed) {
             return;
@@ -679,8 +684,13 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         if (!name) {
             return;
         }
-        storyService.createScene(selectedStoryId, { chapterId, name });
-    }, [inputDialog, selectedStoryId, storyService, t]);
+        // A scene is made to be written: open it, rather than leave the author to find the row they
+        // just named and click it.
+        const scene = storyService.createScene(selectedStoryId, { chapterId, name });
+        if (scene) {
+            openEditorTab(createStorySceneEditorTab({ storyId: selectedStoryId, sceneId: scene.id }, scene.name));
+        }
+    }, [inputDialog, openEditorTab, selectedStoryId, storyService, t]);
 
     const handleRenameChapter = useCallback(async (chapter: StoryChapter) => {
         if (!storyService || !inputDialog || !selectedStoryId) {
@@ -702,9 +712,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         if (!storyService || !uiService || !selectedStoryId) {
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("story.panel.deleteChapterConfirm", { name: chapter.name }),
             tn("story.panel.deleteChapterDetail", chapter.sceneIds.length),
+            t("common.delete"),
         );
         if (!confirmed) {
             return;
@@ -736,9 +747,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         if (!storyService || !uiService || !selectedStoryId) {
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("story.panel.deleteSceneConfirm", { name: scene.name }),
             t("story.panel.deleteSceneDetail"),
+            t("common.delete"),
         );
         if (!confirmed) {
             return;
@@ -946,7 +958,8 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                 // file on this machine's disk, and inside a live session the other participants have
                 // nothing to derive that from. Left conservative until a session has a way to carry it.
                 id: "import-scene-script",
-                label: t("story.script.import"),
+                // Says where it writes: on a scene row "Import Script…" read as "into this scene".
+                label: t("story.script.importIntoStory"),
                 ...freeze.menuRow(),
                 onClick: () => {
                     if (selectedStoryId) {
@@ -1258,6 +1271,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                                     <RefreshCw className="h-4 w-4 animate-spin" />
                                     {t("story.panel.loadingStory")}
                                 </div>
+                            ) : document && document.chapters.length === 0 ? (
+                                // With the last chapter deleted the outline used to be blank, which
+                                // read as "still loading" rather than as an outline with nothing in it.
+                                <div className="border-t border-edge-subtle px-3 py-4 text-center text-xs text-fg-subtle">{t("story.panel.emptyChapters")}</div>
                             ) : document ? (
                                 <Accordion
                                     key={document.id}
@@ -1355,8 +1372,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                                                             return (
                                                                 <div
                                                                     key={scene.id}
+                                                                    aria-current={selectedStoryId && activeEditorTabId === getStorySceneEditorTabId(selectedStoryId, scene.id) ? "page" : undefined}
                                                                     className={cn(
                                                                         "group/scene relative flex cursor-default items-center gap-2 px-3 py-1.5 hover:bg-fill",
+                                                                        selectedStoryId && activeEditorTabId === getStorySceneEditorTabId(selectedStoryId, scene.id) && "bg-fill",
                                                                         // See the chapter header: `draggable` alone is inert.
                                                                         !outlineFreeze.frozen && "nl-drag-source",
                                                                         outlineDrag?.kind === "scene" && outlineDrag.sceneId === scene.id && "opacity-50",

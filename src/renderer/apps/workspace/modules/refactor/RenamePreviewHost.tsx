@@ -140,10 +140,13 @@ export function RenamePreviewHost() {
                 const payload = active?.payload as { storyId?: string; sceneId?: string } | undefined;
                 if (active?.id.startsWith("story:scene:") && payload?.storyId && payload.sceneId) {
                     requestRename({ kind: "scene", storyId: payload.storyId, sceneId: payload.sceneId });
+                } else {
+                    // Run from anywhere but a scene, it did nothing at all.
+                    context.services.get<UIService>(Services.UI).showNotification(t("refactor.command.renameSceneNeedsScene"), "info");
                 }
             },
         });
-    }, [context]);
+    }, [context, t]);
 
     const close = useCallback(() => {
         if (!busy) {
@@ -164,8 +167,9 @@ export function RenamePreviewHost() {
             return;
         }
         setBusy(true);
+        let applied = false;
         try {
-            const applied = await applyRenamePlan(context, plan, excluded);
+            applied = await applyRenamePlan(context, plan, excluded);
             // Tab strips hold the title a tab was opened under.
             const ui = context.services.get<UIService>(Services.UI);
             if (applied && plan.subject.kind === "scene") {
@@ -173,11 +177,19 @@ export function RenamePreviewHost() {
             } else if (applied && plan.subject.kind === "character") {
                 syncCharacterEditorTabTitle(ui, plan.subject.characterId, plan.newName);
             }
+            if (!applied) {
+                // A refused rename (the project frozen while the dialog was open, a document that
+                // moved under the plan) used to close the dialog as if it had worked. It stays open
+                // and says so, the name the author typed still in it.
+                ui.showNotification(t("refactor.dialog.applyFailed"), "error");
+            }
         } finally {
             setBusy(false);
-            setResolved(null);
+            if (applied) {
+                setResolved(null);
+            }
         }
-    }, [context, plan, blocked, excluded]);
+    }, [context, plan, blocked, excluded, t]);
 
     const toggle = useCallback((id: string, checked: boolean) => {
         setExcluded(current => {
@@ -227,6 +239,8 @@ export function RenamePreviewHost() {
                     <FieldLabel>{t("refactor.dialog.newName" as TranslationKey)}</FieldLabel>
                     <Input
                         autoFocus
+                        // The old name arrives selected, as in the plain rename dialog, so typing replaces it.
+                        onFocus={event => event.currentTarget.select()}
                         value={name}
                         variant={problemText ? "error" : "default"}
                         onChange={event => setName(event.target.value)}

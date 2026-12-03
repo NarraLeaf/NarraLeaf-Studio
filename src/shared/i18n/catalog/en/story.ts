@@ -2,6 +2,14 @@
  *  rows, rich-text toolbar, character/layer/target pickers, pause & interpolation
  *  popovers, and the live preview pane. */
 export const story = {
+    /** Names a new story, chapter or scene is given when none is typed. */
+    defaultNames: {
+        story: "Untitled Story",
+        chapter: "New Chapter",
+        firstChapter: "Chapter 1",
+        scene: "New Scene",
+        firstScene: "Scene 1",
+    },
     panel: {
         storiesCount: "Stories ({count})",
         stories: "Stories",
@@ -20,6 +28,7 @@ export const story = {
         loadingStory: "Loading story…",
         chapterTitle: "{name} ({count})",
         emptyScenes: "No scenes.",
+        emptyChapters: "No chapters",
         lineCount: {
             one: "{count} line",
             other: "{count} lines",
@@ -36,16 +45,16 @@ export const story = {
         newSceneTitle: "New Scene",
         newScenePlaceholder: "Enter scene name",
         deleteStoryConfirm: "Delete story \"{name}\"?",
-        deleteStoryDetail: "This removes the story document from the project.",
+        deleteStoryDetail: "This removes the story document from the project. You can undo it.",
         deleteChapterConfirm: "Delete chapter \"{name}\"?",
         // Counted, because the row does not say what is inside it until it is expanded — and the
         // scenes go with the chapter.
         deleteChapterDetail: {
-            one: "Its {count} scene is deleted with it.",
-            other: "Its {count} scenes are deleted with it.",
+            one: "Its {count} scene is deleted with it. You can undo it.",
+            other: "Its {count} scenes are deleted with it. You can undo it.",
         },
         deleteSceneConfirm: "Delete scene \"{name}\"?",
-        deleteSceneDetail: "This removes the scene and all its rows. Jumps to it will stop resolving.",
+        deleteSceneDetail: "This removes the scene and all its rows. Jumps to it will stop resolving. You can undo it.",
     },
     // Taking a scene out of Studio as a text file and bringing it back. `parseError` and `diag` are
     // keyed by the codec's own codes (see `storyScriptTypes`), so a new code fails the parity test
@@ -57,6 +66,7 @@ export const story = {
         named: "The story “{name}” could not be read.",
     },
     script: {
+        importIntoStory: "Import Script into This Story…",
         exportScene: "Export as Script…",
         exportStory: "Export Story as Script…",
         import: "Import Script…",
@@ -202,6 +212,7 @@ export const story = {
     // Pasting a wall of prose into a scene. The wizard asks one question — who is speaking — and
     // remembers the answer per project, so chapter two opens with chapter one's decisions filled in.
     paste: {
+        pastePlain: "Paste as plain text",
         title: "Paste as Rows",
         action: "Paste",
         // `{created}` is a whole count with its noun, from `newCharacterCount`.
@@ -418,6 +429,8 @@ export const story = {
         },
         action: {
             resetLayout: "Reset Layout",
+            resetLayoutConfirm: "Reset the scene flow layout?",
+            resetLayoutDetail: "Every box you placed goes back to the automatic arrangement. This cannot be undone.",
             openFlow: "Open Scene Flow",
         },
         empty: {
@@ -574,6 +587,7 @@ export const story = {
         bold: "Bold",
         italic: "Italic",
         textColor: "Text color {color}",
+        clearTextColor: "Remove the text color",
         moreColors: "More colors from the project palette",
         insertPause: "Insert pause (waits for a click)",
         insertValue: "Insert inline value",
@@ -892,7 +906,7 @@ export const story = {
             /** The two at the top of the panel: one preset, one way out. */
             dialogueOnly: "Dialogue only",
             clear: "Clear filter",
-            sectionScript: "Script",
+            sectionScript: "Text",
             sectionStaging: "Directions",
             sectionCast: "Cast",
             facet: {
@@ -932,6 +946,14 @@ export const story = {
         replace: "Replace",
         replaceAll: "Replace all",
         open: "Find and replace",
+        hidden: {
+            one: "{count} more match is in a hidden row and is not searched or replaced",
+            other: "{count} more matches are in hidden rows and are not searched or replaced",
+        },
+        replaced: {
+            one: "Replaced {count} match",
+            other: "Replaced {count} matches",
+        },
     },
     commandManual: {
         open: "Command manual",
@@ -1013,6 +1035,8 @@ export const story = {
         right: "Right",
     },
     rows: {
+        expand: "Expand",
+        collapse: "Collapse",
         placeholderDialogue: "Dialogue…",
         // A row waiting for a speaker's words can go two ways — more words, or something done to
         // them — so both halves belong in the prompt. The verb tracks which end of the paragraph the
@@ -1022,6 +1046,7 @@ export const story = {
         placeholderNarration: "Narration…",
         placeholderChoicePrompt: "Choice prompt…",
         placeholderChoiceText: "Option text…",
+        placeholderChoiceTextKeys: "Option text, {body} to write what it leads to, {end} to end the menu",
         placeholderNote: "Note…",
         placeholderText: "Text…",
         dragRow: "Drag row",
@@ -1040,7 +1065,9 @@ export const story = {
         delete: "Delete this row",
         playFromRow: "Play from this row",
         playBranch: "Play this branch",
-        insertPlaceholder: "Type narration, {trigger} for actions, # for characters…",
+        insertPlaceholder: "Type narration, {trigger} for commands, # for characters…",
+        insertPlaceholderNewOption: "Type narration, {trigger} for commands, {enter} for the next option",
+        insertPlaceholderExit: "Type narration, {trigger} for commands, {enter} to step out of {container}",
         insertPlaceholderCharacter: "Pick an action for {name}…",
         // A slot that writes commands only (a character's behaviours): no narration, no speaker
         insertPlaceholderCommand: "Type {trigger} to choose a command…",
@@ -1133,7 +1160,7 @@ export const story = {
         viewLayers: "Layers",
         gizmo: {
             snap: "Snap to centre, thirds and safe area",
-            hint: "Drag to move. Drag a corner to resize: Shift for each axis on its own, Alt about the centre. Hold Cmd or Ctrl to drop snapping",
+            hint: "Drag to move. Drag a corner to resize: Shift for each axis on its own, Alt about the centre. Hold {mod} to drop snapping",
             readoutPosition: "x {x}  y {y}",
             readoutZoom: "Zoom {zoom}",
             readoutScaleXY: "Scale {x} × {y}",
@@ -1373,8 +1400,6 @@ export const story = {
     container: {
         addOption: "Add option",
         addAction: "Add action",
-        addOptionInside: "Add option inside",
-        addActionInside: "Add action inside",
         elseIf: "Else if",
         elseBranch: "Else",
     },
@@ -1413,7 +1438,7 @@ export const story = {
         importFile: "From file",
         importClipboard: "From clipboard",
         empty: "No custom commands yet",
-        emptyHint: "Save a few rows as one command and call it with @ in the story editor",
+        emptyHint: "Save a few rows as one command and call it with {trigger} in the story editor",
         search: "Search commands",
         noMatches: "No matching commands",
         open: "Open",
@@ -1513,7 +1538,7 @@ export const story = {
         toggle: { label: "Toggle", detail: "Flip a true/false variable" },
         reset: { label: "Reset", detail: "Put something back the way it was: a variable to its default, or a stage object to its neutral look" },
         declareLocal: { label: "Local variable", detail: "Declare a scene variable" },
-        if: { label: "If", detail: "Branch on a condition" },
+        if: { label: "If", detail: "Branch on a condition", alias: "" },
         menu: { label: "Menu", detail: "Present a set of options to the player" },
         repeat: { label: "Repeat", detail: "Run the enclosed actions a set number of times. For a condition instead, use /until" },
         // The detail carries the one thing the token cannot: `until` says when to STOP, so the group
@@ -1549,7 +1574,7 @@ export const story = {
         // first thing an author reads about the camera in the slash menu and the command reference.
         // The one writing verb: every channel of the prop bag, on every subject, including the
         // camera (which is a reserved target name, not a command of its own).
-        transform: { label: "Transform", detail: "Move, scale, rotate, mask, filter or fade anything on stage \u2014 or the camera" },
+        transform: { label: "Transform", detail: "Move, scale, rotate, mask, filter or fade anything on stage, including the camera" },
         // The detail says "mirror", not "flip", because the word the command is named after is the
         // one thing it cannot explain: an author who is unsure what /flip does needs the other word.
         // The token is `mirror` because `flip` is a live alias of `/toggle`; the label follows the
@@ -1611,11 +1636,11 @@ export const story = {
         empty: "Blank line",
     },
     emptyPlaceholder: {
-        narration: "Double-click to enter narration",
-        option: "Double-click to enter option text",
-        choice: "Double-click to enter choice prompt",
-        note: "Double-click to enter a note",
-        text: "Double-click to enter text",
+        narration: "Click to enter narration",
+        option: "Click to enter option text",
+        choice: "Click to enter choice prompt",
+        note: "Click to enter a note",
+        text: "Click to enter text",
         /** A blank row. Shown on hover only, so the line reads blank until it is pointed at. */
         blank: "Click to type",
     },
@@ -1721,6 +1746,10 @@ export const story = {
         insertAbove: "Insert above",
         insertBelow: "Insert below",
         duplicate: "Duplicate",
+        copy: "Copy",
+        cut: "Cut",
+        indent: "Indent",
+        outdent: "Outdent",
         disable: "Disable",
         saveAsCommand: "Save as custom command",
         enable: "Enable",
@@ -1768,7 +1797,7 @@ export const story = {
                 one: "{count} row moved to {scene}",
                 other: "{count} rows moved to {scene}",
             },
-            refused: "Not available during a live session",
+            refused: "Not done: the scene or rows have changed",
         },
         splitScene: {
             title: "Split Scene",
@@ -1818,6 +1847,8 @@ export const story = {
         find: "Find and replace",
         deleteRows: "Delete selected story rows",
         deleteRowsConfirm: "Delete selected story rows with multi-select confirmation",
+        foldRow: "Collapse the selected container row",
+        unfoldRow: "Expand the selected container row",
         undo: "Undo story scene edit",
         redo: "Redo story scene edit",
         editRow: "Edit the active row (or open its inspector)",

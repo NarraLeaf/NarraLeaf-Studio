@@ -27,6 +27,12 @@ import { storeWrite } from "../autosave/writeReport";
 import { UuidService } from "../core/UuidService";
 import { EventEmitter } from "../ui/EventEmitter";
 
+/**
+ * How long a write handed to a team server stands as part of the base of the next one while its
+ * effect has not come back. A refused write never lands; this is what stops it being built on for ever.
+ */
+const IN_FLIGHT_MS = 10_000;
+
 type UIGraphServiceEvents = {
     graphsChanged: UIGraphDocument;
     dirtyChanged: boolean;
@@ -50,6 +56,10 @@ export class UIGraphService extends Service<UIGraphService> implements IUIGraphS
     private readonly events = new EventEmitter<UIGraphServiceEvents>();
     /** Where edits go instead of into the document, when something else owns them. */
     private opSink: UIGraphOpSink | null = null;
+    /** Writes handed to the sink whose effects have not come back yet, oldest first. See {@link sinkBase}. */
+    private inFlight: { parts: LiveUIGraphParts; at: number }[] = [];
+    /** What {@link collectSinkWrites} is collecting, while it runs. */
+    private sinkWriteCollector: LiveUIGraphParts[] | null = null;
     /** How deep inside {@link holdDerived} this is, so that reconciliation never becomes a message. */
     private derivedDepth = 0;
     private dirty = false;
@@ -202,6 +212,7 @@ export class UIGraphService extends Service<UIGraphService> implements IUIGraphS
     /** Send blueprint edits somewhere else, or take them back. Null restores ordinary behaviour. */
     public setOperationSink(sink: UIGraphOpSink | null): void {
         this.opSink = sink;
+        this.inFlight = [];
     }
 
     /**
@@ -272,7 +283,7 @@ export class UIGraphService extends Service<UIGraphService> implements IUIGraphS
         if (this.opSink && !options.live && this.derivedDepth === 0) {
             // Run the gesture against a copy and state what it did, rather than doing it. See
             // {@link UIGraphOpSink}.
-            const current = this.getDocument();
+            const current = this.sinkBase();
             const draft = JSON.parse(JSON.stringify(current)) as UIGraphDocument;
             mutator(draft);
             const parts = diffUIGraphParts(current, draft);
@@ -287,6 +298,8 @@ export class UIGraphService extends Service<UIGraphService> implements IUIGraphS
             // than the one node.
             const updates = uiGraphPartsUpdates(current, parts);
             if (this.opSink.handle({ op: "write-ui-graphs", parts, ...(updates.length === 0 ? {} : { updates }) })) {
+                this.inFlight.push({ parts: JSON.parse(JSON.stringify(parts)) as LiveUIGraphParts, at: Date.now() });
+                this.sinkWriteCollector?.push(parts);
                 return;
             }
         }
@@ -296,6 +309,69 @@ export class UIGraphService extends Service<UIGraphService> implements IUIGraphS
         this.setDirty(true);
         this.scheduleAutoSave();
         this.events.emit("graphsChanged", document);
+    }
+
+    /**
+     * The document a gesture is measured against while a team server owns it: the server's copy as
+     * it last came back, with every write still on its way laid over it.
+     *
+     * ⚠ Measured against the server's copy alone, a second write made before the first one's effect
+     * comes back - the second half of one gesture (a layer template makes its graph, then fills it),
+     * or the next gesture - would be built on a document without the first: it finds no graph to
+     * fill, or states the graph's whole wire list without the wire the first one added, and the
+     * server keeps only what came last.
+     */
+    private sinkBase(): UIGraphDocument {
+        const current = this.getDocument();
+        const now = Date.now();
+        this.inFlight = this.inFlight.filter(entry => now - entry.at < IN_FLIGHT_MS);
+        if (this.inFlight.length === 0) {
+            return current;
+        }
+        const base = this.withWrites(current, this.inFlight.map(entry => entry.parts));
+        if (base === null || diffUIGraphParts(current, base) === null) {
+            // Every write is already in (or no longer applies to) the server's copy.
+            this.inFlight = [];
+            return current;
+        }
+        return base;
+    }
+
+    /** `document` with `writes` applied, as a copy; null when one no longer applies to it. */
+    private withWrites(document: UIGraphDocument, writes: readonly LiveUIGraphParts[]): UIGraphDocument | null {
+        const copy = JSON.parse(JSON.stringify(document)) as UIGraphDocument;
+        try {
+            for (const parts of writes) {
+                applyUIGraphParts(copy, JSON.parse(JSON.stringify(parts)) as LiveUIGraphParts);
+            }
+        } catch {
+            return null;
+        }
+        return copy;
+    }
+
+    /**
+     * Run `action` and answer the writes it handed a team server, in order - empty when nobody owns
+     * the blueprints and every edit landed here. What an agent waits on before it answers (see
+     * {@link sinkWritesLanded}): until the server's effects come back the document has not moved.
+     */
+    public collectSinkWrites<T>(action: () => T): { result: T; sent: LiveUIGraphParts[] } {
+        const outer = this.sinkWriteCollector;
+        const sent: LiveUIGraphParts[] = [];
+        this.sinkWriteCollector = sent;
+        try {
+            return { result: action(), sent };
+        } finally {
+            this.sinkWriteCollector = outer;
+            outer?.push(...sent);
+        }
+    }
+
+    /** Whether the document already holds every record `sent` wrote - their effects have come back. */
+    public sinkWritesLanded(sent: readonly LiveUIGraphParts[]): boolean {
+        const current = this.getDocument();
+        const expected = this.withWrites(current, sent);
+        return expected !== null && diffUIGraphParts(current, expected) === null;
     }
 
     private scheduleAutoSave(): void {

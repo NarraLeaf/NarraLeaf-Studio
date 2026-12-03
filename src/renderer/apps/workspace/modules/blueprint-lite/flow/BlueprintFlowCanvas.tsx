@@ -27,6 +27,7 @@ import {
     type Edge,
     type FinalConnectionState,
     type Node,
+    type NodeChange,
     type OnNodeDrag,
     type Viewport,
 } from "@xyflow/react";
@@ -184,13 +185,16 @@ import {
 
 /** The node menu's Delete runs what the canvas's Delete key runs (a fixed key: React Flow owns it). */
 const BLUEPRINT_NODE_MENU_SHORTCUTS: Readonly<Record<string, string>> = {
+    "blueprint.node.copy": "blueprint.copy",
+    "blueprint.node.cut": "blueprint.cut",
+    "blueprint.node.duplicate": "blueprint.duplicate",
     "blueprint.node.copyAsText": "blueprint.copy-as-text",
     "blueprint.node.delete": "blueprint.delete",
 };
 
 const NODE_MENU_COPY_AS_TEXT = "blueprint.node.copyAsText";
 /** Rows a frozen project leaves live: the debugger's, and copying, which writes only the clipboard. */
-const NODE_MENU_READ_ONLY_ROW_IDS: ReadonlySet<string> = new Set([...BREAKPOINT_MENU_ROW_IDS, NODE_MENU_COPY_AS_TEXT]);
+const NODE_MENU_READ_ONLY_ROW_IDS: ReadonlySet<string> = new Set([...BREAKPOINT_MENU_ROW_IDS, NODE_MENU_COPY_AS_TEXT, "blueprint.node.copy"]);
 
 /** Ephemeral React Flow node while choosing drop position — not in BlueprintGraphIr until commit. */
 const BP_PLACEMENT_PREVIEW_ID = "__bp_placement_preview__";
@@ -549,6 +553,8 @@ type BlueprintFlowCanvasInnerProps = {
     }) => string | undefined;
     /** Puts these nodes on the clipboard as blueprint text. Withheld where the menu should not offer it. */
     onCopyNodesAsText?: (nodeIds: readonly string[]) => void;
+    /** Copy, cut and duplicate from a card's context menu, on the cards the menu was opened on. */
+    onNodeMenuCommand?: (command: "copy" | "cut" | "duplicate", nodeIds: readonly string[]) => void;
     /**
      * Where this graph's struct types come from: the document's list shapes and the row in scope.
      * Without it, pins are typed by the engine's own shapes only.
@@ -667,6 +673,7 @@ function BlueprintFlowCanvasInner({
     resolveCallableFnSignature,
     onCreateGroupFrame,
     onCopyNodesAsText,
+    onNodeMenuCommand,
     structTypeContext,
 }: BlueprintFlowCanvasInnerProps) {
     // React Flow derives document-wide ids from this (the dot-grid `<pattern>`, edge
@@ -882,10 +889,16 @@ function BlueprintFlowCanvasInner({
 
     const patchNodeParamRef = useRef(patchNodeParam);
     patchNodeParamRef.current = patchNodeParam;
-    /** Stable identity so IR sync effect does not re-run on every parent render (reduces jank). */
+    /**
+     * Stable identity so IR sync effect does not re-run on every parent render (reduces jank).
+     *
+     * A patch that names no history options merges with the previous patch of the same pin. The
+     * inline text and number boxes on a card patch on every keystroke, and with nothing to merge on
+     * each character was its own undo step: "Hello" took five Ctrl+Z to take back.
+     */
     const stablePatchNodeParam = useCallback(
         (nodeId: string, key: string, value: unknown, history?: BlueprintNodeParamHistoryOptions) => {
-            patchNodeParamRef.current(nodeId, key, value, history);
+            patchNodeParamRef.current(nodeId, key, value, history ?? { mergeKey: `node-param:${nodeId}:${key}` });
         },
         [],
     );
@@ -1778,6 +1791,33 @@ function BlueprintFlowCanvasInner({
     );
 
     /**
+     * Cards moved with the arrow keys. React Flow moves a selected, focused card itself and reports
+     * it as a position change, but only a drag ever wrote positions back to the graph - so the card
+     * moved on screen and snapped back at the next rebuild (switching layers did it). A change that
+     * arrives while no drag is under way is that move; it is written once the nodes have taken it,
+     * and a run of presses merges into one undo step.
+     */
+    const pendingKeyboardMoveRef = useRef(false);
+    const handleNodesChange = useCallback((changes: NodeChange<Node<BlueprintFlowNodeData>>[]) => {
+        onNodesChange(changes);
+        if (
+            !isNodeDragActiveRef.current
+            && changes.some(change => change.type === "position" && change.position !== undefined && !change.dragging)
+        ) {
+            pendingKeyboardMoveRef.current = true;
+        }
+    }, [onNodesChange]);
+    useEffect(() => {
+        if (!pendingKeyboardMoveRef.current) {
+            return;
+        }
+        pendingKeyboardMoveRef.current = false;
+        const next = cloneBlueprintIr(irRef.current);
+        applyFlowPositionsToIr(next, nodes as Node[]);
+        commitBlueprintIr(next, { mergeKey: "keyboard-move" });
+    }, [nodes, commitBlueprintIr]);
+
+    /**
      * Draw a frame around a set of cards.
      *
      * The rectangle is worked out here because only the canvas knows how big those cards measured;
@@ -2521,6 +2561,19 @@ function BlueprintFlowCanvasInner({
         }
         const { breakpointNodeId, targetIds, frameIds } = nodeMenu;
         const items: ContextMenuDef = [];
+        // The menu had Copy as Text and Delete but not the plain Copy, Cut and Duplicate every other
+        // editor's menu offers.
+        if (onNodeMenuCommand) {
+            const run = (command: "copy" | "cut" | "duplicate") => () => {
+                setNodeMenu(null);
+                onNodeMenuCommand(command, targetIds);
+            };
+            items.push(
+                { id: "blueprint.node.copy", label: t("common.copy"), onClick: run("copy") },
+                { id: "blueprint.node.cut", label: t("common.cut"), onClick: run("cut") },
+                { id: "blueprint.node.duplicate", label: t("common.duplicate"), onClick: run("duplicate") },
+            );
+        }
         if (onCopyNodesAsText) {
             items.push(
                 {
@@ -2671,6 +2724,7 @@ function BlueprintFlowCanvasInner({
         groupColor,
         nodeMenu,
         onCopyNodesAsText,
+        onNodeMenuCommand,
         onCreateGroupFrame,
         t,
     ]);
@@ -2701,6 +2755,19 @@ function BlueprintFlowCanvasInner({
         },
         [onAddNodeAtFlowPositionAndConnect, onSelectNodeIds],
     );
+
+    /** The toolbar's Add Node: the same menu as a right-click, opened at the middle of the canvas. */
+    const openAddMenuAtCenter = useCallback(() => {
+        const rect = store.getState().domNode?.getBoundingClientRect();
+        if (!rect) {
+            return;
+        }
+        const clientX = rect.left + rect.width / 2;
+        const clientY = rect.top + rect.height / 3;
+        lastPointerClientRef.current = { x: clientX, y: clientY };
+        const flow = screenToFlowPosition({ x: clientX, y: clientY });
+        addMenuRef.current?.open({ clientX, clientY, flow: { x: flow.x, y: flow.y } });
+    }, [screenToFlowPosition, store]);
 
     const onPaneContextMenu = useCallback(
         (e: MouseEvent | ReactMouseEvent<Element>) => {
@@ -2738,11 +2805,15 @@ function BlueprintFlowCanvasInner({
         >
             <ReactFlow
                 ariaLabelConfig={flowAriaLabels}
+                // React Flow's own floor is 0.5, which left a large graph unable to fit even after
+                // "Fit". The UI editor goes down to 10% and the page overview to 15%.
+                minZoom={0.1}
+                maxZoom={2}
                 key={graphKey}
                 nodes={nodes}
                 edges={edges}
                 nodeTypes={blueprintFlowNodeTypes}
-                onNodesChange={onNodesChange}
+                onNodesChange={handleNodesChange}
                 onEdgesChange={onEdgesChange}
                 isValidConnection={isValidConnection}
                 onConnect={onConnect}
@@ -2815,6 +2886,7 @@ function BlueprintFlowCanvasInner({
                     canFormat={canFormat}
                     minimap={minimap}
                     onMinimapChange={applyMinimapPreference}
+                    onAddNode={onAddNodeAtFlowPosition ? openAddMenuAtCenter : undefined}
                 />
                 {/* Shown unless the author closed it. A node-count threshold was tried first and
                     taken back out: guessing when an overview is worth its corner reads as the

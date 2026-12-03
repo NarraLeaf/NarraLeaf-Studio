@@ -248,7 +248,7 @@ export const OverviewGroupCard = memo(function OverviewGroupCard({
                             // the blueprint on the step the first pin names.
                             <button
                                 type="button"
-                                className="block w-full rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-primary/70"
+                                className="block w-full rounded-md text-left outline-none"
                                 onClick={() => onOpenLogic(exits[0])}
                                 data-tip={t("uiEditor.pageOverview.group.editInBlueprint")}
                                 aria-label={t("uiEditor.pageOverview.group.editInBlueprint")}

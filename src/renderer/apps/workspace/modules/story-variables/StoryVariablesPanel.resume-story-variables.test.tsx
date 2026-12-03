@@ -69,16 +69,32 @@ async function renderPanel(
 afterEach(cleanup);
 
 describe("editing a project variable in the panel", () => {
-    it("accepts spaces while typing a name", async () => {
+    it("keeps a typed name as a draft and writes it once, on blur", async () => {
         const { variableRegistry, id } = await renderPanel("number", 0);
         const input = screen.getByLabelText(storyVars.row.nameAria) as HTMLInputElement;
         fireEvent.focus(input);
         fireEvent.change(input, { target: { value: "Player " } });
         expect(input.value).toBe("Player ");
         expect(variableRegistry.getEntry(id)?.name).toBe("Player");
+        // A cleared box stays cleared while the author types, rather than snapping back.
+        fireEvent.change(input, { target: { value: "" } });
+        expect(input.value).toBe("");
         fireEvent.change(input, { target: { value: "Player HP" } });
+        expect(variableRegistry.getEntry(id)?.name).toBe("Player");
+        fireEvent.blur(input);
         expect(variableRegistry.getEntry(id)?.name).toBe("Player HP");
         await variableRegistry.flushPendingChanges();
+    });
+
+    it("puts the name back on Escape", async () => {
+        const { variableRegistry, id } = await renderPanel("number", 0);
+        const input = screen.getByLabelText(storyVars.row.nameAria) as HTMLInputElement;
+        fireEvent.focus(input);
+        fireEvent.change(input, { target: { value: "Something else" } });
+        fireEvent.keyDown(input, { key: "Escape" });
+        fireEvent.blur(input);
+        expect(input.value).toBe("Player");
+        expect(variableRegistry.getEntry(id)?.name).toBe("Player");
     });
 
     it("accepts negative and fractional defaults one character at a time", async () => {
@@ -133,6 +149,8 @@ describe("editing a project variable in the panel", () => {
         expect(input.value).toBe("Player ");
         expect(operations).toHaveLength(0);
         fireEvent.change(input, { target: { value: "Player HP" } });
+        expect(operations).toHaveLength(0);
+        fireEvent.blur(input);
         expect(operations).toHaveLength(1);
         expect(input.value).toBe("Player");
         act(() => variableRegistry.applyLiveOp(operations[0]));

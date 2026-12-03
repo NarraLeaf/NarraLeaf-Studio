@@ -107,7 +107,14 @@ function createHarness() {
                     case Services.UIDocument: return uidoc;
                     case Services.UIEditorHistory: return uiHistory;
                     case Services.UIGraph:
-                        return { getDocument: () => graphDocument, applyGraphMutation: (mutator: (document: typeof graphDocument) => void) => mutator(graphDocument) };
+                        return {
+                            getDocument: () => graphDocument,
+                            applyGraphMutation: (mutator: (document: typeof graphDocument) => void) => mutator(graphDocument),
+                            // Not a team project: nothing is sent, so there is nothing to wait for.
+                            collectSinkWrites: <T,>(action: () => T) => ({ result: action(), sent: [] }),
+                            sinkWritesLanded: () => true,
+                            onGraphsChanged: () => () => undefined,
+                        };
                     case Services.LocalBlueprint: return local;
                     case Services.UIBlueprintLifecycle: return { syncFromUidoc: () => undefined };
                     case Services.Assets: return { getAssets: () => ({}) };

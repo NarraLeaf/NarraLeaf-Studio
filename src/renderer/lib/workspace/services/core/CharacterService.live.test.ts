@@ -109,6 +109,47 @@ describe("the cast's live-session seam", () => {
                 .toBe("The one who arrives late.");
         });
 
+        it("carries a second field onto the record still on its way, so the server keeps both", () => {
+            // The setter runs on the record the room agreed, which does not have the first edit yet:
+            // stated as it stands, the second operation would put the name back.
+            const { service, sink, taken, declining } = createHarness();
+            service.setOperationSink(declining);
+            const ada = service.createCharacter("Ada");
+            service.setOperationSink(sink);
+
+            ada.profile.setName("Ada Lovelace");
+            ada.profile.setDescription("The one who arrives late.");
+
+            expect(taken).toHaveLength(2);
+            const second = taken[1];
+            expect(second.op === "update-character" && second.character.profile).toMatchObject({
+                name: "Ada Lovelace",
+                description: "The one who arrives late.",
+            });
+            expect(service.isCharacterInFlight(ada.profile.getId())).toBe(true);
+            for (const op of taken) {
+                service.applyLiveOp(op);
+            }
+            expect(ada.profile.getName()).toBe("Ada Lovelace");
+            expect(ada.profile.getDescription()).toBe("The one who arrives late.");
+            expect(service.isCharacterInFlight(ada.profile.getId())).toBe(false);
+        });
+
+        it("builds a whole record an agent shaped on the server's copy onto the one still on its way", () => {
+            const { service, sink, taken, declining } = createHarness();
+            service.setOperationSink(declining);
+            const ada = service.createCharacter("Ada");
+            service.setOperationSink(sink);
+            const read = structuredClone(ada.toJSON());
+
+            service.commitCharacterRecord({ ...read, profile: { ...read.profile, name: "Ada Lovelace" } }, { key: "x" as never });
+            // Shaped from the same read, before the first came back.
+            service.commitCharacterRecord({ ...read, profile: { ...read.profile, description: "Late" } }, { key: "x" as never });
+
+            const second = taken[1];
+            expect(second.op === "update-character" && second.character.profile).toMatchObject({ name: "Ada Lovelace", description: "Late" });
+        });
+
         it("puts the record back before anything is told, so nothing is applied optimistically", () => {
             const { service, sink, declining } = createHarness();
             service.setOperationSink(declining);

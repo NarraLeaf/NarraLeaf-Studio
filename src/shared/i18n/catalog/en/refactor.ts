@@ -8,6 +8,7 @@
 export const refactor = {
     command: {
         renameScene: "Rename scene and update references",
+        renameSceneNeedsScene: "Open the scene to rename first.",
     },
     menu: {
         rename: "Rename…",
@@ -36,6 +37,7 @@ export const refactor = {
         failures: "These expressions cannot be rewritten. Edit them by hand, then rename again.",
         reformatted: "spacing normalised",
         required: "Always changed",
+        applyFailed: "The rename did not go through.",
     },
     problem: {
         empty: "Enter a name",

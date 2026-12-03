@@ -122,7 +122,7 @@ const REQUIRED_RUNTIME_FILES = ["main.js", "bindings.js", "vendor.js", "preload.
 // The web shell replaces the Electron trio with the browser bridge bundle; the
 // renderer pair is shared verbatim. Its index.html is generated per pack (see
 // webShell.ts), not copied from the runtime dist.
-const WEB_REQUIRED_RUNTIME_FILES = ["renderer.js", "renderer.css", "web.js"] as const;
+const WEB_REQUIRED_RUNTIME_FILES = ["renderer.js", "renderer.css", "web.js", "player.js"] as const;
 
 /**
  * The runtime files a pack for this shell carries, whether loose or sealed into the store. The

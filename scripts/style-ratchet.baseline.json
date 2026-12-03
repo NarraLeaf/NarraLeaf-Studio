@@ -1,8 +1,12 @@
 {
-  "arbitrary-hex": 5,
+  "arbitrary-hex": 4,
   "raw-neutral-palette": 0,
   "raw-white-black-alpha": 65,
   "arbitrary-px-font": 0,
   "bare-or-arbitrary-rounded": 0,
-  "raw-accent": 8
+  "raw-accent": 8,
+  "arbitrary-min-height": 29,
+  "edge-as-hover-fill": 8,
+  "uppercase-label": 0,
+  "native-control-ring": 2
 }

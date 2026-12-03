@@ -15,6 +15,7 @@ export const common = {
     edit: "编辑",
     duplicate: "创建副本",
     copy: "复制",
+    copied: "已复制",
     revealInFinder: "在访达中打开",
     revealInExplorer: "在资源管理器中打开",
     revealInFileManager: "在文件管理器中打开",

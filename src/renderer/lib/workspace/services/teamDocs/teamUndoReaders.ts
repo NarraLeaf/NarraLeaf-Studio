@@ -33,7 +33,9 @@ export function createTeamUndoReaders(ctx: WorkspaceContext): TeamUndoReaders {
             return null;
         }
     };
-    const story = (storyId: string) => orNull(() => get<StoryService>(Services.Story).getStoryDocument(storyId));
+    // The server's copy, not the one drawn: an edit drawn before the server answered is not in it yet,
+    // and the "before" of an effect is read immediately before that effect lands in the server's copy.
+    const story = (storyId: string) => orNull(() => get<StoryService>(Services.Story).getConfirmedStoryDocument(storyId));
     const assets = () => get<AssetsService>(Services.Assets);
     const assetsByType = (category: string) => {
         const out: Record<string, Readonly<Record<string, LiveAssetRecord>>> = {};

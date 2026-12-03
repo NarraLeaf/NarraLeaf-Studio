@@ -240,6 +240,9 @@ export class App extends BaseApp {
             // Whether a project uses the sign-in held for its server is asked in a window of its
             // own, over the project's workspace, and the manager records the answer.
             (request) => this.askServerSessionUse(request.projectPath, request.session),
+            // A server's token was replaced - signed in again, or renewed - so a Team session
+            // still holding the old one presents the new one rather than its refusal.
+            (remoteOrigin) => this.teamManager.tokenChanged(remoteOrigin),
         );
 
         // A server is now a place Studio holds a session with, and that is a thing of
@@ -280,6 +283,15 @@ export class App extends BaseApp {
         // The tray comes first: the updater rebuilds the tray menu on every state change, and
         // its launch check is scheduled by `initialize()`.
         this.onReady(() => {
+            // Before anything can reach the version-control library: on macOS it points the
+            // library's token store at a directory of Studio's own, and it starts renewing
+            // browser sign-ins. ⚠ Nothing called this when both were written, so neither
+            // happened: every browser sign-in lapsed when its token did, and the keychain kept
+            // asking. See `VcsManager.initialize`.
+            void this.vcsManager.initialize().catch(error => {
+                this.logger.warn(`[Vcs] Version control could not start: ${String(error)}`);
+            });
+
             // Not in a command-line run, which leaves nothing on the machine - an icon in an
             // operator's notification area for the few seconds a job takes, offering a launcher
             // and a Settings panel belonging to a process on its way out, least of all. See
@@ -311,6 +323,15 @@ export class App extends BaseApp {
                 });
             }
         });
+    }
+
+    /**
+     * A system window title in the interface language: "Settings - NarraLeaf Studio" was English in
+     * the Window menu, the Dock and the task switcher whatever language Studio was set to.
+     */
+    private windowTitle(key: "launcher" | "settings" | "workspace" | "projectWizard" | "devMode" | "pluginPermission" | "projectTrust" | "serverSignIn" | "agentAccess" | "serverTrust"): string {
+        const { t } = getMainTranslator(this);
+        return `${t(`menu.windowTitle.${key}`)} - NarraLeaf Studio`;
     }
 
     private readonly devModeManager: DevModeManager;
@@ -481,7 +502,7 @@ export class App extends BaseApp {
             // This window, and only it, is setup until the marker is written (`isFirstRunSetupWindow`).
             this.firstRunSetupGate.open(window);
         }
-        window.setTitle("Launcher - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("launcher"));
         this.applyWindowIcon(window);
         if (unattended) {
             // Nothing to hold back: this one is never anybody's home screen.
@@ -1804,7 +1825,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.Settings>(this, config, props);
-        window.setTitle("Settings - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("settings"));
         this.applyWindowIcon(window);
         window.showWhenReady();
 
@@ -2000,7 +2021,7 @@ export class App extends BaseApp {
         // is a lifecycle nobody is keeping, and the next reader would have to prove the id-reuse
         // claim to themselves before touching anything near it.
         window.onClose(() => devModeNetworkPolicy.releaseConfined(workspaceWebContentsId));
-        window.setTitle("Workspace - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("workspace"));
         this.applyWindowIcon(window);
         // Maximized right here rather than once the page reports ready: the window is on screen
         // from the moment it is constructed, so anything later is the author watching a small
@@ -2459,7 +2480,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow(this, config, props);
-        window.setTitle("Project Wizard - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("projectWizard"));
         this.applyWindowIcon(window);
         window.showWhenReady();
 
@@ -2502,7 +2523,7 @@ export class App extends BaseApp {
         if (hidden) {
             window.win.webContents.setBackgroundThrottling(false);
         }
-        window.setTitle("Dev Mode - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("devMode"));
         this.applyWindowIcon(window);
 
         // Confine the preview renderer the way a build would: to the app
@@ -2578,7 +2599,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.PluginPermissionPrompt>(this, config, promptProps);
-        window.setTitle("Plugin Permission - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("pluginPermission"));
         this.applyWindowIcon(window);
         window.showWhenReady();
 
@@ -2620,7 +2641,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.ProjectTrustPrompt>(this, config, props);
-        window.setTitle("Project Trust - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("projectTrust"));
         this.applyWindowIcon(window);
         window.showWhenReady();
 
@@ -2662,7 +2683,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.ServerSessionPrompt>(this, config, props);
-        window.setTitle("Server Sign-in - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("serverSignIn"));
         this.applyWindowIcon(window);
         window.showWhenReady();
 
@@ -2744,7 +2765,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.AgentAccessPrompt>(this, config, props);
-        window.setTitle("Agent Access - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("agentAccess"));
         this.applyWindowIcon(window);
         window.onReady(() => {
             if (window.isClosed()) {
@@ -2808,7 +2829,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.ServerTrustPrompt>(this, config, props);
-        window.setTitle("Server Trust - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("serverTrust"));
         this.applyWindowIcon(window);
         window.showWhenReady();
 

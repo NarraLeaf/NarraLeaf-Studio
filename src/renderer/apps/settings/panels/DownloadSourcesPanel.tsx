@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { getInterface } from "@/lib/app/bridge";
@@ -26,6 +26,43 @@ type ProbeState =
  * answering, and a dead entry that came with the product reads as the product being broken - so
  * the author supplies the address and the Test button is what tells them it works.
  */
+/**
+ * One address of a rule, written when the author is done with it - Return or leaving the box - not
+ * on every key. Each write rewrote the rule list and took effect at once, so a half-typed prefix
+ * briefly rerouted downloads. Escape puts back what was there.
+ */
+function RuleAddressField({ value, placeholder, onCommit }: { value: string; placeholder: string; onCommit: (value: string) => void }) {
+    const [draft, setDraft] = useState(value);
+    const skipCommit = useRef(false);
+    useEffect(() => setDraft(value), [value]);
+    return (
+        <Input
+            size="sm"
+            className="h-7 min-w-0 flex-1"
+            value={draft}
+            placeholder={placeholder}
+            onChange={event => setDraft(event.target.value)}
+            onBlur={() => {
+                if (skipCommit.current) {
+                    skipCommit.current = false;
+                    return;
+                }
+                if (draft !== value) onCommit(draft);
+            }}
+            onKeyDown={event => {
+                if (event.key === "Enter") {
+                    event.currentTarget.blur();
+                } else if (event.key === "Escape") {
+                    event.stopPropagation();
+                    skipCommit.current = true;
+                    setDraft(value);
+                    event.currentTarget.blur();
+                }
+            }}
+        />
+    );
+}
+
 export function DownloadSourcesPanel() {
     const { t } = useTranslation();
     const { value: rules, failed, retry, update: persist } = useGlobalSettingDraft(DOWNLOAD_REWRITES_KEY, normalizeRewriteRules);
@@ -87,20 +124,16 @@ export function DownloadSourcesPanel() {
                                     onCheckedChange={enabled => updateRule(index, { enabled })}
                                     aria-label={t("settings.network.rewrites.enabled")}
                                 />
-                                <Input
-                                    size="sm"
-                                    className="h-7 min-w-0 flex-1"
+                                <RuleAddressField
                                     value={rule.from}
                                     placeholder={t("settings.network.rewrites.fromPlaceholder")}
-                                    onChange={event => updateRule(index, { from: event.target.value })}
+                                    onCommit={value => updateRule(index, { from: value })}
                                 />
                                 <span className="shrink-0 text-xs text-fg-subtle">{"→"}</span>
-                                <Input
-                                    size="sm"
-                                    className="h-7 min-w-0 flex-1"
+                                <RuleAddressField
                                     value={rule.to}
                                     placeholder={t("settings.network.rewrites.toPlaceholder")}
-                                    onChange={event => updateRule(index, { to: event.target.value })}
+                                    onCommit={value => updateRule(index, { to: value })}
                                 />
                                 <Button
                                     size="sm"

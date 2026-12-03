@@ -109,7 +109,7 @@ describe("orphan translation deletion", () => {
 
         act(() => story.setBlockDisabled(storyId, sceneId, "block", false));
         await waitFor(() => expect(story.getStoryDocument(storyId).scenes[sceneId].blocks.block.disabled).not.toBe(true));
-        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.ok") })); });
+        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.delete") })); });
 
         expect(localization.getDocumentIfLoaded("ja")?.units.orphan?.target).toBe("訳文");
         expect(notify).toHaveBeenCalledWith(translate("workspace.localization.table.orphans.changed"), "warning");
@@ -128,7 +128,7 @@ describe("orphan translation deletion", () => {
         fireEvent.click(await screen.findByRole("button", { name: translate("workspace.localization.table.orphans.deleteAll") }));
         const dialog = await screen.findByRole("dialog");
         act(() => story.setBlockDisabled(storyId, sceneId, "block", false));
-        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.ok") })); });
+        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.delete") })); });
         await waitFor(() => expect(localization.getDocumentIfLoaded("ja")?.units.other).toBeUndefined());
         expect(localization.getDocumentIfLoaded("ja")?.units.orphan?.target).toBe("訳文");
     });
@@ -139,7 +139,7 @@ describe("orphan translation deletion", () => {
         render(<><LocalizationEditorTab payload={{ locale: "ja", orphans: { token: 1 } }} active tabId="translation" /><DialogContainer /></>);
         fireEvent.click(await screen.findByRole("button", { name: translate("workspace.localization.table.orphans.delete") }));
         const dialog = await screen.findByRole("dialog");
-        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.ok") })); });
+        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.delete") })); });
         await waitFor(() => expect(localization.getDocumentIfLoaded("ja")?.units.orphan).toBeUndefined());
         await localization.flushPendingChanges();
         const reopened = new LocalizationService();
@@ -156,7 +156,7 @@ describe("orphan translation deletion", () => {
         fireEvent.click(await screen.findByRole("button", { name: translate("workspace.localization.table.orphans.delete") }));
         const dialog = await screen.findByRole("dialog");
         act(() => { localization.updateUnit("ja", "orphan", "Hello", { target: "新しい訳" }); });
-        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.ok") })); });
+        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.delete") })); });
         expect(localization.getDocumentIfLoaded("ja")?.units.orphan?.target).toBe("新しい訳");
         expect(notify).toHaveBeenCalledWith(translate("workspace.localization.table.orphans.changed"), "warning");
     });
@@ -170,7 +170,7 @@ describe("orphan translation deletion", () => {
         fireEvent.click(buttons[0]);
         const dialog = await screen.findByRole("dialog");
         act(() => { localization.updateUnit("ja", "other", "Other", { target: "新しい別" }); });
-        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.ok") })); });
+        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.delete") })); });
         await waitFor(() => expect(localization.getDocumentIfLoaded("ja")?.units.orphan).toBeUndefined());
         expect(localization.getDocumentIfLoaded("ja")?.units.other.target).toBe("新しい別");
     });
@@ -193,7 +193,7 @@ describe("orphan translation deletion", () => {
         const dialog = await screen.findByRole("dialog");
         const read = vi.spyOn(story, "loadStory").mockRejectedValue(new Error("Story could not be read"));
         const showError = vi.spyOn(ui, "showError");
-        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.ok") })); });
+        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.delete") })); });
         await waitFor(() => expect(showError).toHaveBeenCalled());
         expect(localization.getDocumentIfLoaded("ja")?.units.orphan?.target).toBe("訳文");
         read.mockRestore();
@@ -206,7 +206,7 @@ describe("orphan translation deletion", () => {
         fireEvent.click(await screen.findByRole("button", { name: translate("workspace.localization.table.orphans.delete") }));
         const dialog = await screen.findByRole("dialog");
         act(() => freezeProjectWrites({ projectPath: "/project", reason: { kind: "manual" } }));
-        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.ok") })); });
+        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.delete") })); });
         expect(localization.getDocumentIfLoaded("ja")?.units.orphan?.target).toBe("訳文");
     });
 
@@ -219,7 +219,7 @@ describe("orphan translation deletion", () => {
         act(() => freezeProjectWrites({ projectPath: "/project", reason: {
             kind: "live-session", session: "room", writable: [translationDocumentFreezeScope("ja")],
         } }));
-        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.ok") })); });
+        await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: translate("common.delete") })); });
         await waitFor(() => expect(localization.getDocumentIfLoaded("ja")?.units.orphan).toBeUndefined());
     });
 
@@ -233,7 +233,7 @@ describe("orphan translation deletion", () => {
         let finish!: () => void;
         const waiting = new Promise<void>(resolve => { finish = resolve; });
         const read = vi.spyOn(story, "loadStory").mockImplementationOnce(async id => { await waiting; return original(id); });
-        fireEvent.click(within(dialog).getByRole("button", { name: translate("common.ok") }));
+        fireEvent.click(within(dialog).getByRole("button", { name: translate("common.delete") }));
         await waitFor(() => expect(read).toHaveBeenCalled());
         act(() => freezeProjectWrites({ projectPath: "/project", reason: { kind: "manual" } }));
         await act(async () => { finish(); });
@@ -251,7 +251,7 @@ describe("orphan translation deletion", () => {
         let finish!: () => void;
         const waiting = new Promise<void>(resolve => { finish = resolve; });
         const read = vi.spyOn(story, "loadStory").mockImplementationOnce(async id => { await waiting; return original(id); });
-        fireEvent.click(within(dialog).getByRole("button", { name: translate("common.ok") }));
+        fireEvent.click(within(dialog).getByRole("button", { name: translate("common.delete") }));
         await waitFor(() => expect(read).toHaveBeenCalled());
         act(() => { localization.updateUnit("ja", "orphan", "Hello", { target: "新しい訳" }); });
         await act(async () => { finish(); });
@@ -269,7 +269,7 @@ describe("orphan translation deletion", () => {
         let finish!: () => void;
         const waiting = new Promise<void>(resolve => { finish = resolve; });
         const read = vi.spyOn(story, "loadStory").mockImplementationOnce(async id => { await waiting; return original(id); });
-        fireEvent.click(within(dialog).getByRole("button", { name: translate("common.ok") }));
+        fireEvent.click(within(dialog).getByRole("button", { name: translate("common.delete") }));
         await waitFor(() => expect(read).toHaveBeenCalled());
         view.unmount();
         await act(async () => { finish(); });
@@ -288,7 +288,7 @@ describe("orphan translation deletion", () => {
         let finish!: () => void;
         const waiting = new Promise<void>(resolve => { finish = resolve; });
         const read = vi.spyOn(story, "loadStory").mockImplementationOnce(async () => { await waiting; return stale; });
-        fireEvent.click(within(dialog).getByRole("button", { name: translate("common.ok") }));
+        fireEvent.click(within(dialog).getByRole("button", { name: translate("common.delete") }));
         await waitFor(() => expect(read).toHaveBeenCalled());
         act(() => story.setBlockDisabled(storyId, sceneId, "block", false));
         await act(async () => { finish(); });

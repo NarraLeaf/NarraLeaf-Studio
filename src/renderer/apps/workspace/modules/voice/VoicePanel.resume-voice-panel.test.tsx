@@ -158,7 +158,7 @@ describe("voice editor and panel", () => {
         h.voice.updateUnit("ja", "one", "Hello", { assetId: "clip-a" });
         h.voice.updateUnit("ja", "other", "Other", { assetId: "clip-b" });
         const confirmation = deferred<boolean>();
-        vi.spyOn(h.ui, "showConfirm").mockReturnValue(confirmation.promise);
+        vi.spyOn(h.ui, "showDestructiveConfirm").mockReturnValue(confirmation.promise);
         render(<VoiceEditorTab payload={{ locale: "ja", orphans: { token: 1 } }} active tabId="voice" />);
         fireEvent.click(await screen.findByRole("button", { name: translate("workspace.voice.table.orphans.removeAll") }));
         act(() => h.story.setBlockDisabled(h.storyId, h.sceneId, "block-one", false));
@@ -327,7 +327,7 @@ describe("voice editor and panel", () => {
         h.voice.updateUnit("ja", "one", "Hello", { assetId: "clip-a" });
         h.voice.updateUnit("ja", "other", "Other", { assetId: "clip-b" });
         const confirmation = deferred<boolean>();
-        vi.spyOn(h.ui, "showConfirm").mockReturnValue(confirmation.promise);
+        vi.spyOn(h.ui, "showDestructiveConfirm").mockReturnValue(confirmation.promise);
         render(<VoiceEditorTab payload={{ locale: "ja", orphans: { token: 1 } }} active tabId="voice" />);
         fireEvent.click(await screen.findByRole("button", { name: translate("workspace.voice.table.orphans.removeAll") }));
         act(() => h.voice.updateUnit("ja", "one", "Hello", { note: "New direction" }));
@@ -343,7 +343,7 @@ describe("voice editor and panel", () => {
         h.voice.updateUnit("ja", "one", "Hello", { assetId: "clip-a" });
         h.voice.updateUnit("ja", "other", "Other", { assetId: "clip-b" });
         const confirmation = deferred<boolean>();
-        vi.spyOn(h.ui, "showConfirm").mockReturnValue(confirmation.promise);
+        vi.spyOn(h.ui, "showDestructiveConfirm").mockReturnValue(confirmation.promise);
         render(<VoiceEditorTab payload={{ locale: "ja", orphans: { token: 1 } }} active tabId="voice" />);
         fireEvent.click(await screen.findByRole("button", { name: translate("workspace.voice.table.orphans.removeAll") }));
         const staleDocument = structuredClone(h.story.getStoryDocument(h.storyId));

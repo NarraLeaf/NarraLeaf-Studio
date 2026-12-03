@@ -231,3 +231,54 @@ describe("packaged game startup failures", () => {
         }));
     });
 });
+
+describe("Player launch options", () => {
+    beforeEach(() => {
+        runtime.bridge = null;
+        runtime.host = null;
+        runtime.renderFrame = null;
+        runtime.bootColors = null;
+        resetRuntimeBootProgress();
+    });
+
+    afterEach(() => {
+        cleanup();
+        resetRuntimeBootProgress();
+    });
+
+    function packWithStory(): GameRuntimePackV1 {
+        const gamePack = pack();
+        (gamePack.bundle as unknown as Record<string, unknown>).storyLibrary = {
+            index: { defaultStoryId: "main" },
+            documents: {
+                main: {
+                    id: "main",
+                    entrySceneId: "start",
+                    scenes: { start: { id: "start", blocks: {} } },
+                },
+            },
+        };
+        return gamePack;
+    }
+
+    it("quick start enters the Start Game target instead of the entry surface", async () => {
+        const gamePack = packWithStory();
+        runtime.bridge = {
+            ...bridge(async () => gamePack),
+            launchOptions: { mode: "quickStart" },
+        } as GameRuntimePreloadBridge;
+        render(<GameRuntimeApp />);
+        await waitFor(() => expect(runtime.host?.ready).toBe(true));
+        expect(runtime.host?.bootAction).toEqual({ kind: "story", storyId: "main", sceneId: "start" });
+    });
+
+    it("continue carries the slot the launcher named", async () => {
+        runtime.bridge = {
+            ...bridge(async () => packWithStory()),
+            launchOptions: { mode: "continue", saveId: "@autosave.1" },
+        } as GameRuntimePreloadBridge;
+        render(<GameRuntimeApp />);
+        await waitFor(() => expect(runtime.host?.ready).toBe(true));
+        expect(runtime.host?.bootAction).toEqual({ kind: "continue", saveId: "@autosave.1" });
+    });
+});

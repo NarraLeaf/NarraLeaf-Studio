@@ -83,6 +83,7 @@ describe("isDesktopTarget", () => {
         expect(isDesktopTarget({ platform: "macos", ...formats })).toBe(true);
         expect(isDesktopTarget({ platform: "linux", ...formats })).toBe(true);
         expect(isDesktopTarget({ platform: "web", ...formats })).toBe(false);
+        expect(isDesktopTarget({ platform: "player", ...formats })).toBe(false);
         expect(isDesktopTarget({ platform: "android", ...formats })).toBe(false);
         expect(isDesktopTarget({ platform: "ios", ...formats })).toBe(false);
     });

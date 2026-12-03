@@ -154,6 +154,8 @@ vi.mock("@/lib/workspace/services/dictionary/dictionaryScan", async () => {
 });
 
 vi.mock("@/lib/i18n", () => ({
+    // The shared search box's clear button reads its label outside React.
+    translate: (key: string) => key,
     // The panel's own strings, resolved from the English catalog so a renamed key fails here rather
     // than rendering the key at an author.
     useTranslation: () => ({

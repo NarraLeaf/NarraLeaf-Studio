@@ -5,6 +5,7 @@ import { getInterface } from "@/lib/app/bridge";
 import { Button, FieldLabel, IconButton } from "@/lib/components/elements";
 import { PROJECT_TRUST_ORIGIN_LABEL } from "@/lib/app/projectTrustOriginLabel";
 import type { ProjectTrustRecord } from "@shared/types/projectTrust";
+import { cn } from "@/lib/utils/cn";
 
 /**
  * The projects Studio did not create, and which of them the author has vouched for.
@@ -29,13 +30,25 @@ export function ProjectTrustPanel() {
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState<string | null>(null);
     const [covered, setCovered] = useState<string | null>(null);
+    /** A failed read is not an empty list: the page says it could not look. */
+    const [loadFailed, setLoadFailed] = useState(false);
+    /** The row whose last action was refused. */
+    const [failedPath, setFailedPath] = useState<string | null>(null);
+    /**
+     * The row whose Revoke or Delete has been pressed once. Both take away an answer the author gave
+     * (the project asks again, and runs nothing until then), so the second press is the one that acts.
+     */
+    const [confirming, setConfirming] = useState<{ path: string; kind: "revoke" | "forget" } | null>(null);
 
     const load = useCallback(async () => {
         setLoading(true);
-        const result = await getInterface().projectTrust.list();
-        if (result.success) {
+        const result = await getInterface().projectTrust.list().catch(() => null);
+        if (result?.success) {
             setTrusted(result.data.trusted);
             setDistrusted(result.data.distrusted);
+            setLoadFailed(false);
+        } else {
+            setLoadFailed(true);
         }
         setLoading(false);
     }, []);
@@ -47,18 +60,30 @@ export function ProjectTrustPanel() {
     const act = useCallback(async (record: ProjectTrustRecord, grant: boolean) => {
         setBusy(record.path);
         setCovered(null);
+        setConfirming(null);
+        setFailedPath(null);
         const api = getInterface().projectTrust;
-        await (grant ? api.grant(record.displayPath) : api.revoke(record.displayPath));
+        const result = await (grant ? api.grant(record.displayPath) : api.revoke(record.displayPath)).catch(() => null);
         setBusy(null);
+        if (!result?.success) {
+            setFailedPath(record.path);
+            return;
+        }
         await load();
     }, [load]);
 
     const forget = useCallback(async (record: ProjectTrustRecord) => {
         setBusy(record.path);
         setCovered(null);
-        const result = await getInterface().projectTrust.forget(record.displayPath);
+        setConfirming(null);
+        setFailedPath(null);
+        const result = await getInterface().projectTrust.forget(record.displayPath).catch(() => null);
         setBusy(null);
-        if (result.success && result.data.result === "covered") {
+        if (!result?.success) {
+            setFailedPath(record.path);
+            return;
+        }
+        if (result.data.result === "covered") {
             setCovered(record.path);
             return;
         }
@@ -70,33 +95,58 @@ export function ProjectTrustPanel() {
             <p className="min-w-0 flex-1 truncate text-sm text-fg-muted" data-tip={record.displayPath}>
                 {record.displayPath}
             </p>
-            <span className="shrink-0 text-2xs text-fg-subtle">
-                {t(covered === record.path ? "settings.data.projectTrust.deleteCovered" : PROJECT_TRUST_ORIGIN_LABEL[record.origin])}
+            <span className={cn("shrink-0 text-2xs", failedPath === record.path ? "text-danger" : "text-fg-subtle")}>
+                {failedPath === record.path
+                    ? t("settings.data.projectTrust.failed")
+                    : t(covered === record.path ? "settings.data.projectTrust.deleteCovered" : PROJECT_TRUST_ORIGIN_LABEL[record.origin])}
             </span>
-            <Button
-                size="sm"
-                variant="ghost"
-                className="h-7 shrink-0"
-                disabled={busy !== null}
-                onClick={() => void act(record, grant)}
-            >
-                {t(grant ? "settings.data.projectTrust.trust" : "settings.data.projectTrust.revoke")}
-            </Button>
-            <IconButton
-                size="sm"
-                variant="ghost"
-                aria-label={t("settings.data.projectTrust.delete")}
-                data-tip={t("settings.data.projectTrust.delete")}
-                disabled={busy !== null}
-                onClick={() => void forget(record)}
-            >
-                <Trash2 className="h-3.5 w-3.5" />
-            </IconButton>
+            {confirming?.path === record.path ? (
+                <>
+                    <Button size="sm" variant="ghost" className="h-7 shrink-0" onClick={() => setConfirming(null)}>
+                        {t("common.cancel")}
+                    </Button>
+                    <Button
+                        size="sm"
+                        variant="danger"
+                        className="h-7 shrink-0"
+                        disabled={busy !== null}
+                        onClick={() => void (confirming.kind === "revoke" ? act(record, false) : forget(record))}
+                    >
+                        {t(confirming.kind === "revoke" ? "settings.data.projectTrust.revokeConfirm" : "settings.data.projectTrust.deleteConfirm")}
+                    </Button>
+                </>
+            ) : (
+                <>
+                    <Button
+                        size="sm"
+                        variant="ghost"
+                        className="h-7 shrink-0"
+                        disabled={busy !== null}
+                        onClick={() => (grant ? void act(record, true) : setConfirming({ path: record.path, kind: "revoke" }))}
+                    >
+                        {t(grant ? "settings.data.projectTrust.trust" : "settings.data.projectTrust.revoke")}
+                    </Button>
+                    <IconButton
+                        size="sm"
+                        variant="ghost"
+                        aria-label={t("settings.data.projectTrust.delete")}
+                        data-tip={t("settings.data.projectTrust.delete")}
+                        disabled={busy !== null}
+                        onClick={() => setConfirming({ path: record.path, kind: "forget" })}
+                    >
+                        <Trash2 className="h-3.5 w-3.5" />
+                    </IconButton>
+                </>
+            )}
         </div>
     );
 
     if (loading) {
         return <p className="text-xs text-fg-subtle">{t("settings.data.projectTrust.loading")}</p>;
+    }
+
+    if (loadFailed) {
+        return <p className="text-xs text-danger">{t("settings.data.projectTrust.loadFailed")}</p>;
     }
 
     if (trusted.length === 0 && distrusted.length === 0) {

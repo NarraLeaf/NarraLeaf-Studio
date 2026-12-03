@@ -15,6 +15,7 @@ export const saveSchema = {
         defaultPlaceholder: "default",
         add: "Add field",
         remove: "Remove field",
+        removeArmed: "Click again to remove this field",
         newName: "Field",
     },
 } as const;

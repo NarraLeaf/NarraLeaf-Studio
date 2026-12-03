@@ -227,6 +227,46 @@ describe("undo in a team project's interface editor", () => {
         expect(h.uiHistory.canUndo(PAGE)).toBe(false);
     });
 
+    it("sends a transaction's edits to one element as one write, so the server keeps every one of them", () => {
+        // Sent one by one, each edit was measured against the document the server last confirmed
+        // and carried the element's whole record as it stood then: the layout edit put the text back.
+        const h = createHarness();
+        const { sent: collected } = h.uidoc.collectSinkWrites(() => {
+            h.uidoc.runAtomicSurfaceTransaction(PAGE, () => {
+                h.uidoc.updateElementProps("start", { text: "Begin" });
+                // Read inside the transaction: the edit before it is already there.
+                expect(h.uidoc.getDocument().elements.start.props?.text).toBe("Begin");
+                h.uidoc.updateElementLayouts({ start: { x: 300 } });
+            });
+        });
+        expect(h.sent).toHaveLength(1);
+        expect(collected).toHaveLength(1);
+        // Nothing lands until the server's effect comes back.
+        expect(h.uidoc.getDocument().elements.start.props?.text).toBe("start");
+        expect(h.uidoc.sinkWritesLanded(collected)).toBe(false);
+        h.deliver();
+        expect(h.uidoc.getDocument().elements.start.props?.text).toBe("Begin");
+        expect(h.layout("start").x).toBe(300);
+        expect(h.uidoc.sinkWritesLanded(collected)).toBe(true);
+
+        expect(h.uiHistory.undo(PAGE)).toBe(true);
+        h.deliver();
+        expect(h.uidoc.getDocument().elements.start.props?.text).toBe("start");
+        expect(h.layout("start").x).toBe(10);
+    });
+
+    it("sends nothing when an all-or-nothing transaction fails part way", () => {
+        const h = createHarness();
+        expect(() => h.uidoc.runAtomicSurfaceTransaction(PAGE, () => {
+            h.uidoc.updateElementLayouts({ start: { x: 300 } });
+            throw new Error("the third operation was wrong");
+        })).toThrow("the third operation was wrong");
+        expect(h.sent).toEqual([]);
+        expect(h.layout("start").x).toBe(10);
+        expect(h.uiHistory.canUndo(PAGE)).toBe(false);
+        expect(h.warning).not.toHaveBeenCalled();
+    });
+
     it("keeps a page another author added when a rename is taken back", () => {
         const h = createHarness();
         h.uidoc.renameSurface(PAGE, "Main menu");

@@ -401,7 +401,7 @@ type PluginApp = {
 };
 ```
 
-插件 API 是一份白名单：`app.services` 只包含 `storage`、`assets`、`ui`、`widgets`、`blueprintNodes`、`story` 这些经过筛选的接口，不暴露 workspace service registry（旧版的 `app.services.get<T>(service)` 与 `app.services.workspace` 已移除）。信任模型：已安装并启用的插件被信任执行项目作用域内的 UI 与数据操作；任何越界能力（工作区之外的文件系统、bash、权限授予）都必须经由 `app.privileged`，由主进程按插件身份逐次校验。插件通过白名单 API 完成的注册（panel、action、keybinding、widget、动态选项源、story action）由宿主自动记录，插件卸载时会被强制回收，即使插件自身的 cleanup 遗漏了它们。
+插件 API 是一份白名单：`app.services` 只包含经过筛选的接口（完整列表见 [studio-api.md](./studio-api.md#appservices-一览)），不暴露 workspace service registry（旧版的 `app.services.get<T>(service)` 与通向 registry 的旧 `app.services.workspace` 已移除；现在的 `workspace` 只有冻结状态与重载登记）。信任模型：已安装并启用的插件被信任执行项目作用域内的 UI 与数据操作；任何越界能力（工作区之外的文件系统、bash、权限授予）都必须经由 `app.privileged`，由主进程按插件身份逐次校验。插件通过白名单 API 完成的注册（panel、action、keybinding、widget、行内文本效果、动态选项源、story action、文本编辑器扩展、译表登记、测试、Agent 工具、重载函数）由宿主自动记录，插件卸载时会被强制回收，即使插件自身的 cleanup 遗漏了它们。
 
 `app.services.story.actions.register(...)` 向场景编辑器的 Action Creator palette（Plugin 分类）与插入行的 `/` chooser 注册动作。动作可以创建标准故事块（文档不因此依赖插件），也可以创建插件自己的 `{action:"plugin"}` 行：这种行由 runtime entry 用同一个 id 在 `app.game.storyActions` 注册的 `run` 执行，故事等它结束再继续（见 [runtime-api.md](./runtime-api.md#gamestoryactions)）。注册里可选的 `describe(params)` 决定这一行在场景编辑器里显示的文字。
 
@@ -432,27 +432,21 @@ type PluginApp = {
 | privileged（fs/bash/permissions） | ✅ | 永不提供 |
 | transform 字段 / transition 预设 | ⬜（等待核心预设系统，见设计文档决策记录） | ⬜ |
 
-## Launcher 管理
+## 插件管理界面
 
-Launcher 的 Plugins tab 使用真实插件注册表，不再使用硬编码测试插件或 localStorage 状态。它展示：
+两处界面共用同一份插件列表与同一套操作（`lib/plugins/ui/`）：Launcher 的「插件」页，和工作区左边栏的「插件」面板
+（`apps/workspace/modules/plugins/`）。
 
-- enabled / disabled / needs authorization / load error
-- built-in 标记
-- version、publisher、description
-- install source、install path、updated time
-- manifest permissions
-- load error 文本
-
-当前动作：
-
-- Refresh：重新读取当前注册表列表。
-- Install Local：选择本地插件目录并安装。
-- Approve Permissions：弹出权限窗口并批准当前 manifest 版本。
-- Enable / Disable：启用或停用插件。
-- Revoke：撤销授权并停用。
-- Uninstall：删除非 built-in 插件。
-
-在线 GitHub manifest/feed 不属于 V2。`PluginInstallSource` 和 manager API 已经保留 source/provider 的表达空间，但当前 Launcher 只做本地安装和内建项展示。
+- **已安装 / 商店**两个分段。商店读 [NarraLeaf/Plugins](https://github.com/NarraLeaf/Plugins) `master` 的 `index.json`
+  （地址可在设置 `plugins.registryUrl` 改），安装时主进程按 id 重新取 index、只下载 index 自己给出的 zip 地址，
+  再走与本地安装相同的授权流程。index 里的 `studioVersion` 会被强制检查。
+- **从文件夹安装**：选择含 `manifest.json` 的插件目录，复制到 `userData/plugins/{pluginId}`。同 id 重装直接覆盖。
+- **授权**：记的是已批准的权限集合。更新不扩大权限就沿用原授权；扩大时重新询问，拒绝则停用。
+- 启用 / 停用、卸载（需确认，内建插件不可卸载）、有新版本时的「更新」。
+- 工作区面板另有：每个插件在本窗口的状态（正在此处运行、未在此处运行、仅游戏运行时、已为本项目停用、载入失败），
+  行菜单里的「在此工作区重新载入」（每次载入都给 `import()` 加一次性参数，重装同版本后重新载入跑的是新代码）
+  与载入失败时的「重试」，以及插件改动后出现的「重启」横幅（插件挂在 `window` 上的监听与全局补丁收不回来）。
+  启用、停用在工作区面板里即时生效；恢复模式窗口里只改记录、不载入。
 
 ## 游戏打包（pack）
 

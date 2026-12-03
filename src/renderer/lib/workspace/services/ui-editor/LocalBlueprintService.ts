@@ -99,26 +99,12 @@ import {
     setPrivateOwnerBlueprint,
 } from "./blueprint/ownerRecords";
 import { hasScriptLayer, listScriptLayers } from "@shared/blueprint/blueprintLayers";
+import { VARIABLE_PANEL_HISTORY_SCOPE_ID } from "./variablePanelHistory";
 
 const DEFAULT_BLUEPRINT_HISTORY_LIMIT = 100;
 const DEFAULT_BLUEPRINT_MERGE_WINDOW_MS = 800;
 
-/**
- * The `historyBlueprintId` a caller passes when it edits registry variables with no blueprint open -
- * the variables panel, which is a project-level surface and has no blueprint of its own.
- *
- * The registry CRUD below rides the blueprint history channel, so it needs *an* id even when there
- * is no blueprint involved. An unknown id is harmless by construction:
- * `captureBlueprintHistorySnapshot` returns `blueprint: null` for it, and
- * `restoreBlueprintHistorySnapshot` then runs `delete bpDoc.blueprints[<that id>]`, which is a no-op
- * for an id no blueprint ever had. The registry half of the snapshot still captures and restores
- * normally, which is the part these edits need.
- *
- * That safety rests entirely on the id NOT naming a real blueprint - if it did, an undo of a
- * variable edit would delete that blueprint. Hence one exported constant with a namespaced,
- * non-uuid spelling rather than a string each call site invents.
- */
-export const VARIABLE_PANEL_HISTORY_SCOPE_ID = "nls:variable-panel";
+export { VARIABLE_PANEL_HISTORY_SCOPE_ID };
 
 export type BlueprintHistoryRecordOptions = {
     mergeKey?: string;
@@ -1633,7 +1619,11 @@ export class LocalBlueprintService extends Service<LocalBlueprintService> implem
                 return;
             }
             const next = name.trim();
-            v.name = next.length > 0 ? next : v.name;
+            // A name another variable of this blueprint has is refused like an empty one: two
+            // variables called "score" cannot be told apart in a Get or Set node's picker.
+            const taken = Object.values(doc.blueprints[blueprintId]?.members?.variables ?? {})
+                .some(other => other.id !== variableId && other.name === next);
+            v.name = next.length > 0 && !taken ? next : v.name;
         }, { mergeKey: `variable-name:${blueprintId}:${variableId}` });
     }
 
@@ -1657,9 +1647,14 @@ export class LocalBlueprintService extends Service<LocalBlueprintService> implem
             if (!bp?.members?.variables?.[variableId]) {
                 return;
             }
-            {
-                for (const slot of Object.values(bp.graphs.events ?? {})) {
-                    const ir = ensureBlueprintGraphIr(slot?.graph);
+            // Every graph of the blueprint, functions and macros included: only the event graphs
+            // were swept, and a function's Get/Set kept naming a variable that no longer existed.
+            for (const graphKind of ["events", "functions", "macros"] as const) {
+                for (const slot of Object.values(bp.graphs[graphKind] ?? {})) {
+                    if (!slot?.graph) {
+                        continue;
+                    }
+                    const ir = ensureBlueprintGraphIr(slot.graph);
                     for (const node of Object.values(ir.nodes ?? {})) {
                         if (
                             (node.type === BLUEPRINT_NODE_TYPE_LOCAL_SET ||

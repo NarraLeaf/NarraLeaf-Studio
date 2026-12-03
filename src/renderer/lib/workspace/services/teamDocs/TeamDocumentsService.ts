@@ -168,6 +168,17 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         return this.target;
     }
 
+    /**
+     * Run `action` and wait for the server's answer to every edit it sent: true when each is in the
+     * document, false when one was refused or `timeoutMs` passed. Outside a team project the edits
+     * landed as they were made. What an agent waits on, since every edit is drawn before it lands.
+     */
+    public async sendAndAwait<T>(action: () => T, timeoutMs: number): Promise<{ result: T; landed: boolean }> {
+        if (this.sync === null) return { result: action(), landed: true };
+        const { result, sent } = this.sync.collectSent(action);
+        return { result, landed: sent.length === 0 || await this.sync.whenAnswered(sent, timeoutMs) };
+    }
+
     public async saveVersion(label?: string) {
         if (this.sync === null) return { ok: false as const, problem: { detail: "not a team project" } };
         return this.sync.saveVersion(label);
@@ -485,7 +496,9 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
                     // The editors' own snapshots describe nothing while the server owns the documents.
                     undo.setActive(handler !== null);
                 },
-                apply: (document, op, derived) => wiring.apply(document, op, derived),
+                apply: (document, op, derived, clientId) => wiring.apply(document, op, derived, clientId),
+                abandoned: (document, clientId) => wiring.abandoned(document, clientId),
+                show: (document, op, clientId) => wiring.show(document, op, clientId),
             },
             story: {
                 snapshot: () => story.snapshotLoadedDocuments(),
@@ -609,7 +622,10 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
                     );
                     return;
                 }
-                notifications.warning(translate("workspace.shell.team.docs.refused"), notice.detail ?? notice.reason);
+                notifications.warning(
+                    translate(notice.withdrawn ? "workspace.shell.team.docs.refusedWithdrawn" : "workspace.shell.team.docs.refused"),
+                    refusalDetail(notice.reason, notice.detail),
+                );
                 return;
             case "restored":
                 notifications.info(translate("workspace.shell.team.docs.restored", { by: notice.by ?? "" }));
@@ -638,4 +654,19 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         const view = this.getView();
         for (const listener of this.listeners) listener(view);
     }
+}
+
+/** The server's reason for refusing an edit, as the author reads it - with what it said, when it said more. */
+const REFUSAL_REASON_KEYS: Readonly<Record<string, TranslationKey>> = {
+    "nothing-there": "workspace.shell.team.docs.refusedReasons.nothingThere" as TranslationKey,
+    conflict: "workspace.shell.team.docs.refusedReasons.conflict" as TranslationKey,
+    rejected: "workspace.shell.team.docs.refusedReasons.rejected" as TranslationKey,
+    unreachable: "workspace.shell.team.docs.refusedReasons.unreachable" as TranslationKey,
+};
+
+function refusalDetail(reason: string, detail: string | undefined): string {
+    const key = REFUSAL_REASON_KEYS[reason];
+    if (key === undefined) return detail ?? reason;
+    const said = translate(key);
+    return detail === undefined || detail === reason ? said : `${said}: ${detail}`;
 }

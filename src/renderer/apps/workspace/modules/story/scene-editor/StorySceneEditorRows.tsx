@@ -75,6 +75,8 @@ import { ExpressionPopover } from "./ExpressionPopover";
 import { foldInlineFades, inlineFadesAtBlockStart } from "@shared/story/inlineExpressionFade";
 import {
     collectStoryVariableOptions,
+    defaultInterpolationForKind,
+    getLastInterpolationKind,
     resolveInterpolationName,
     type PersistentVariableOption,
     type SavedVariableOption,
@@ -92,6 +94,9 @@ import { characterSpeakerIdentity, storySpeakerPaint, type StorySpeakerIdentity 
 import type { StoryEditorDensity } from "./storyEditorSessionStore";
 import type { StoryRowHighlight } from "@/lib/settings/storyRowHighlightOptions";
 import type { CharacterAppearanceRef, EditorMode, StoryCaretTarget, StoryStagePlacement, VisibleStoryRow } from "./storySceneEditorTypes";
+import { STORY_EDIT_BRANCH_CONDITION_EVENT } from "./storySceneEditorTypes";
+import { formatKeybinding } from "@/lib/workspace/services/ui/keybindingFormat";
+import { isMacPlatform } from "@/lib/app/platform";
 import {
     canAcceptChildren,
     describeBlock,
@@ -107,7 +112,7 @@ import {
 import { ConditionPopover } from "./ConditionPopover";
 import { EMPTY_EXPRESSION_CONDITION } from "./ConditionEditor";
 import { BlockOverview } from "./storyQuickParams";
-import { actionTrigger, ACTION_TRIGGER, foldInputMethodTrigger, insertChooserType, isActionCommandLine, toCanonicalCommandLine } from "./commandTrigger";
+import { actionTrigger, ACTION_TRIGGER, ALT_ACTION_TRIGGER, foldInputMethodTrigger, insertChooserType, isActionCommandLine, toCanonicalCommandLine } from "./commandTrigger";
 import { StoryCommandLineText, useStoryCommandLineContext } from "./StoryCommandLineView";
 import { storyConditionSummary, type StoryVariableNameLookups } from "@/lib/story/storyRowProjection";
 import { useStoryRowActions } from "./storyRowActions";
@@ -163,6 +168,19 @@ type StoryBlockRowProps = {
      * one. A number rather than the selection itself, so the row stays memoised on primitives.
      */
     dragGroupSize: number;
+    /**
+     * What visually follows this row, when that is not a row of the list: the open insert slot drawn
+     * in its wrapper. The lookahead {@link annotateNestingBranches} computed is "the next ROW's depth",
+     * and a slot is not a row — so on its host, `nextRowDepth` still says the branch ends here while
+     * the slot below carries the rails on. Passing the slot's depth instead makes the host's rails run
+     * into the slot, which is where they now end and turn; without it the line breaks in two, one
+     * elbow at the host's line and another at the slot's.
+     *
+     * Deeper than the row's own depth, it also says the row is opening a block: a container with no
+     * children yet draws no rail out of its mark, because nothing could be following it — but the
+     * slot is, and its rail has to start somewhere (see `opensBlock`).
+     */
+    nextDepthOverride?: number;
     /** This row is in the air with the row being dragged, and dims with it. */
     coDragging: boolean;
     /** The scene has review comments, so every row keeps the comment column at its edge. */
@@ -356,7 +374,18 @@ const StoryBlockRowBody = memo(function StoryBlockRowBody(props: StoryBlockRowPr
      */
     const diagnostic = diagnoseRow({ block, context: props.commandContext });
     /** What the project checks found on this row; the same array until that changes. */
-    const rowProblems = useRowProblems(block.id);
+    const reportedProblems = useRowProblems(block.id);
+    /**
+     * Minus "this line has no text" while the line is open: a row Enter has just opened is empty by
+     * definition, and flagging it before the author has typed a word only reports that they are
+     * typing. It comes back the moment the row closes still empty.
+     */
+    const rowProblems = useMemo(
+        () => editing && reportedProblems.some(entry => entry.ruleId === "text/empty")
+            ? reportedProblems.filter(entry => entry.ruleId !== "text/empty")
+            : reportedProblems,
+        [editing, reportedProblems],
+    );
     const [hovered, setHovered] = useState(false);
     const [gripFocused, setGripFocused] = useState(false);
     /**
@@ -412,6 +441,15 @@ const StoryBlockRowBody = memo(function StoryBlockRowBody(props: StoryBlockRowPr
             onMouseLeave={() => setHovered(false)}
             onDoubleClick={event => {
                 event.stopPropagation();
+                // A double-click on one of the row's own controls (the fold chevron, a branch's
+                // condition chip, a value token, the nametag, the hover buttons) belongs to that
+                // control. Those stop the click but not the dblclick, so it used to reach the row as
+                // well: the chip opened its editor AND an insert slot inside the branch, the chevron
+                // folded twice and then opened the inspector.
+                const control = (event.target as HTMLElement | null)?.closest?.("button, [role='button'], input, select, a[href]");
+                if (control && control !== event.currentTarget && event.currentTarget.contains(control)) {
+                    return;
+                }
                 // Double-click is the "show me this row" gesture, so it brings the property editor out
                 // of a collapsed rail — for every kind of row, including the text ones whose second
                 // click is already spoken for below. Reveal only: focus stays in the scene, so the
@@ -461,9 +499,14 @@ const StoryBlockRowBody = memo(function StoryBlockRowBody(props: StoryBlockRowPr
             <div className="relative flex h-full items-start justify-end pr-2 pt-1 text-2xs tabular-nums text-fg-subtle/60 transition-colors group-hover:text-fg-subtle">
                 <div className="flex min-h-[var(--nl-story-row-box)] items-center gap-0.5">
                     {canFold ? (
+                        // The glyph is 14px; the press target is padded out to 22px with a negative
+                        // margin, so the row's columns do not move and the chevron stops being a
+                        // pixel hunt.
                         <button
                             type="button"
-                            className="rounded-md text-fg-subtle hover:bg-fill hover:text-primary"
+                            aria-label={collapsed ? t("story.rows.expand") : t("story.rows.collapse")}
+                            aria-expanded={!collapsed}
+                            className="-m-1 rounded-md p-1 text-fg-subtle hover:bg-fill hover:text-primary"
                             onClick={event => {
                                 event.stopPropagation();
                                 on.onToggleCollapsed();
@@ -488,7 +531,10 @@ const StoryBlockRowBody = memo(function StoryBlockRowBody(props: StoryBlockRowPr
                     aria-label={dragLabel}
                     data-tip={freeze.frozen ? freeze.reason : dragLabel}
                     className={`absolute right-2 top-1 flex h-[var(--nl-story-row-box)] w-[18px] touch-none select-none items-center justify-center rounded-md text-fg-subtle transition-opacity hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/60 ${showGrip ? "opacity-100" : "opacity-0"} ${freeze.frozen ? "cursor-not-allowed" : "hover:cursor-grab"}`}
-                    onFocus={() => setGripFocused(true)}
+                    // Only a keyboard focus holds the grip in view. A press focuses it too, and that
+                    // focus outlived the drag, keeping the row's line number hidden until something
+                    // else took focus.
+                    onFocus={event => setGripFocused(event.currentTarget.matches(":focus-visible"))}
                     onBlur={() => setGripFocused(false)}
                     onMouseDown={event => event.stopPropagation()}
                     onClick={event => event.stopPropagation()}
@@ -514,8 +560,12 @@ const StoryBlockRowBody = memo(function StoryBlockRowBody(props: StoryBlockRowPr
             <div className="nl-story-row-content relative min-w-0 py-1">
                 <RowNesting
                     depth={row.depth}
-                    nextDepth={row.nextRowDepth ?? 0}
-                    opensBlock={Boolean(containerInfo) && !collapsed && block.childrenIds.length > 0}
+                    nextDepth={props.nextDepthOverride ?? row.nextRowDepth ?? 0}
+                    // A container with children drops its rail out of its own mark. One with no
+                    // children yet normally has nothing to open — but an open slot inside it is the
+                    // first line of that block, and its deepest rail has to leave from somewhere.
+                    opensBlock={Boolean(containerInfo) && !collapsed
+                        && (block.childrenIds.length > 0 || (props.nextDepthOverride ?? -1) > row.depth)}
                     stopAt={rowTextCenter}
                     markBottom={rowMarkBottom}
                     highlight={selected || active}
@@ -689,13 +739,25 @@ const StoryBlockRowBody = memo(function StoryBlockRowBody(props: StoryBlockRowPr
                         ].join(" ")}
                     >
                         {containerInfo?.role === "condition" ? (
-                            <ConditionBranchAdds
-                                offerElse={!conditionHasElse}
-                                onAddBranch={branch => on.onAddBranch(block.id, branch)}
-                                onFocusWithin={setActionsFocused}
-                            />
+                            <>
+                                <ConditionBranchAdds
+                                    offerElse={!conditionHasElse}
+                                    onAddBranch={branch => on.onAddBranch(block.id, branch)}
+                                    onFocusWithin={setActionsFocused}
+                                />
+                                {/* A header is still a row, and the whole row goes in one step. It used
+                                    to be the one kind of row with no delete under the pointer: the
+                                    keyboard's Delete and the context menu both took it, so the header
+                                    simply outlived the editor's own affordance. */}
+                                <RowDeleteAction onDelete={on.onDeleteRow} />
+                            </>
                         ) : containerInfo ? (
-                            <ContainerHeaderAdd info={containerInfo} onAdd={() => on.onAddInside(block.id)} />
+                            <>
+                                <ContainerHeaderAdd info={containerInfo} active={active} onAdd={() => on.onAddInside(block.id)} />
+                                {/* Same operation the header's Delete key and context menu run: the
+                                    block and its descendants go together, one undo step. */}
+                                <RowDeleteAction onDelete={on.onDeleteRow} />
+                            </>
                         ) : (
                             <>
                                 {dialogueHead ? (
@@ -721,16 +783,6 @@ const StoryBlockRowBody = memo(function StoryBlockRowBody(props: StoryBlockRowPr
                         >
                             <StoryRowCommentMark storyId={document.id} sceneId={scene.id} block={block} />
                         </div>
-                    ) : null}
-                </div>
-                {/* The footer and the container's tail "+" take the same indent the row's content does. */}
-                <div style={{ paddingLeft: rowIndent(row.depth) }}>
-                    {containerInfo ? (
-                        <ContainerFooter
-                            block={block}
-                            info={containerInfo}
-                            onAddInside={() => on.onAddInside(block.id)}
-                        />
                     ) : null}
                 </div>
                 </>
@@ -806,7 +858,12 @@ function editorPlaceholder(
         }
         case "narration": return t("story.rows.placeholderNarration");
         case "choicePrompt": return t("story.rows.placeholderChoicePrompt");
-        case "choiceText": return t("story.rows.placeholderChoiceText");
+        // An option still being named says which keys go where: Shift+Enter writes what it leads to,
+        // Enter on it while empty ends the menu. Not on one that already has rows of its own, whose
+        // empty Enter does not end anything.
+        case "choiceText": return block.childrenIds.length === 0
+            ? t("story.rows.placeholderChoiceTextKeys", { body: formatKeybinding("shift+enter", isMacPlatform()), end: formatKeybinding("enter", isMacPlatform()) })
+            : t("story.rows.placeholderChoiceText");
         case "note": return t("story.rows.placeholderNote");
         default: return t("story.rows.placeholderText");
     }
@@ -984,6 +1041,14 @@ function TextEditBox(props: {
         setEventEdit(null);
         props.editorRef.current?.focus();
     };
+    // Toolbar "value" button: the chip goes in at the caret with the kind used last, and its picker
+    // opens on it so the author names the variable straight away.
+    const insertValue = () => {
+        const info = props.editorRef.current?.insertInterpolation(defaultInterpolationForKind(getLastInterpolationKind()));
+        if (info) {
+            openInterp(info);
+        }
+    };
     // Toolbar "expression" button: insert a default event (the character's default form) at the
     // caret, then open the picker on it so the author refines form/differential/SE in one motion.
     const insertEvent = () => {
@@ -1051,7 +1116,7 @@ function TextEditBox(props: {
             // the sentence because the pointer missed by two pixels.
             style={ROW_TEXT_HIT_BLEED}
         >
-            <RichTextToolbar ref={toolbarRef} editor={props.editorRef} anchorRef={containerRef} commitGuard={commitGuardRef} active={activeMarks} hasVariables={variableOptions.scene.length + variableOptions.saved.length + variableOptions.persistent.length > 0} canInsertEvent={Boolean(dialoguePayload?.characterId)} onInsertEvent={insertEvent} onReturnToText={() => props.editorRef.current?.focus()} />
+            <RichTextToolbar ref={toolbarRef} editor={props.editorRef} anchorRef={containerRef} commitGuard={commitGuardRef} active={activeMarks} hasVariables={variableOptions.scene.length + variableOptions.saved.length + variableOptions.persistent.length > 0} canInsertEvent={Boolean(dialoguePayload?.characterId)} onInsertEvent={insertEvent} onInsertValue={insertValue} onReturnToText={() => props.editorRef.current?.focus()} />
             <RichTextInput
                 ref={props.editorRef}
                 initialRuns={initialRuns}
@@ -1186,16 +1251,10 @@ function TextEditBox(props: {
  */
 function RowActions(props: { onInsertAfter: () => void; onDelete: () => void; active: boolean }) {
     const { t } = useTranslation();
-    // The two buttons that sit on every hovered row. Greyed with the freeze reason rather than hidden:
-    // a row whose end cluster vanished would read as a broken editor, not as a frozen project.
-    // Scoped: inserting and deleting a row write the story document and nothing else.
+    // Scoped: inserting a row writes the story document and nothing else.
     const freeze = useFreezeGuard(useStoryDocumentScope());
-    // Rendered from the catalog entries the two keys are bound under, so a key rebound in Settings
-    // shows rebound here too; a hint that prints the default is how it drifts from the key it names.
     const shortcuts = useShortcutLabels();
-    // A frozen button's tooltip is the freeze reason, which no key follows.
     const insertKeys = freeze.frozen ? undefined : shortcuts.forBinding("story.insert-blank-after-selection");
-    const deleteKeys = freeze.frozen ? undefined : shortcuts.forBinding("story.delete");
     return (
         <div
             className={[
@@ -1223,21 +1282,51 @@ function RowActions(props: { onInsertAfter: () => void; onDelete: () => void; ac
             >
                 <Plus className="h-3.5 w-3.5" />
             </button>
-            <button
-                type="button"
-                tabIndex={-1}
-                {...freeze.writes(false, t("story.rows.delete"))}
-                data-tip-shortcut={deleteKeys}
-                aria-label={t("story.rows.delete")}
-                className="grid h-6 w-6 place-items-center rounded-md text-fg-muted hover:bg-danger/10 hover:text-danger disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-fg-muted"
-                onClick={event => {
-                    event.stopPropagation();
-                    props.onDelete();
-                }}
-            >
-                <Trash2 className="h-3.5 w-3.5" />
-            </button>
+            <RowDeleteAction onDelete={props.onDelete} />
         </div>
+    );
+}
+
+/**
+ * The delete half of {@link RowActions}, on its own because every kind of row has it.
+ *
+ * A container header renders its own add (inside, or a branch) where the insert would be, and that
+ * cluster used to be the whole story there — so a menu, an option, a condition or a branch could be
+ * removed with the Delete key and the context menu, but not with the button that sits on every other
+ * row under the pointer. Deleting a header removes its descendants too; it is one undo step, which is
+ * what the context menu's Delete has always meant there.
+ */
+function RowDeleteAction(props: { onDelete: () => void }) {
+    const { t } = useTranslation();
+    // Greyed with the freeze reason rather than hidden: a row whose end cluster vanished would read
+    // as a broken editor, not as a frozen project.
+    const freeze = useFreezeGuard(useStoryDocumentScope());
+    // Rendered from the catalog entry the key is bound under, so a key rebound in Settings shows
+    // rebound here too; a hint that prints the default is how it drifts from the key it names.
+    const shortcuts = useShortcutLabels();
+    // A frozen button's tooltip is the freeze reason, which no key follows.
+    const deleteKeys = freeze.frozen ? undefined : shortcuts.forBinding("story.delete");
+    return (
+        <button
+            type="button"
+            tabIndex={-1}
+            {...freeze.writes(false, t("story.rows.delete"))}
+            data-tip-shortcut={deleteKeys}
+            aria-label={t("story.rows.delete")}
+            className="grid h-6 w-6 place-items-center rounded-md text-fg-muted hover:bg-danger/10 hover:text-danger disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-fg-muted"
+            onClick={event => {
+                event.stopPropagation();
+                // Only the first click of a double-click: the next row slides up under the
+                // pointer with its own delete button in the same place, and the second click
+                // took that row too.
+                if (event.detail > 1) {
+                    return;
+                }
+                props.onDelete();
+            }}
+        >
+            <Trash2 className="h-3.5 w-3.5" />
+        </button>
     );
 }
 
@@ -1391,7 +1480,8 @@ function GroupHeadPositionControl(props: { position: StoryStagePlacement | undef
  *
  * On a menu option or condition branch it is a *branch entry* — playback takes that road and keeps
  * going past the container, which is the one thing the state preview can't show you by selecting a
- * row. Those rows say so in words; ordinary rows keep the cluster quiet with an icon.
+ * row. That difference lives in the tooltip ("试玩该分支"), not in the cluster: every row's play is
+ * the same icon, so the row's controls are the same three shapes wherever they appear.
  */
 function RowPlayAction(props: { block: StoryBlock; active: boolean; onPlay: () => void }) {
     const { t } = useTranslation();
@@ -1411,7 +1501,7 @@ function RowPlayAction(props: { block: StoryBlock; active: boolean; onPlay: () =
             data-tip={label}
             aria-label={label}
             className={[
-                "flex h-6 shrink-0 cursor-default items-center gap-1 rounded-md px-1.5 text-2xs text-fg-muted transition-opacity hover:bg-fill hover:text-primary group-hover:pointer-events-auto group-hover:opacity-100",
+                "grid h-6 w-6 shrink-0 cursor-default place-items-center rounded-md text-fg-muted transition-opacity hover:bg-fill hover:text-primary group-hover:pointer-events-auto group-hover:opacity-100",
                 props.active ? "opacity-100" : "pointer-events-none opacity-0",
             ].join(" ")}
             onClick={event => {
@@ -1419,8 +1509,7 @@ function RowPlayAction(props: { block: StoryBlock; active: boolean; onPlay: () =
                 props.onPlay();
             }}
         >
-            <Play className="h-3 w-3" />
-            {branchEntry ? <span>{label}</span> : null}
+            <Play className="h-3.5 w-3.5" />
         </button>
     );
 }
@@ -1495,6 +1584,8 @@ function ConnectorSegment(props: { left: string | number; top: number; ends: boo
         return (
             <span
                 aria-hidden
+                data-story-rail=""
+                data-story-rail-elbow=""
                 className={`pointer-events-none absolute rounded-bl-md border-b border-l ${props.highlight ? CONNECTOR_EDGE_ACTIVE : CONNECTOR_EDGE}`}
                 style={{ left: props.left, top: props.top, height: props.stopAt - props.top, width: CONNECTOR_ELBOW_PX }}
             />
@@ -1503,6 +1594,7 @@ function ConnectorSegment(props: { left: string | number; top: number; ends: boo
     return (
         <span
             aria-hidden
+            data-story-rail=""
             className={`pointer-events-none absolute w-px ${props.highlight ? CONNECTOR_FILL_ACTIVE : CONNECTOR_FILL}`}
             style={props.ends
                 ? { left: props.left, top: props.top, height: props.stopAt - props.top }
@@ -1626,6 +1718,8 @@ function useConditionSummaryLookups(scene: StoryScene, document: StoryDocument):
 }
 
 /** Editable condition chip on a branch header — opens the inline condition popover. */
+export { STORY_EDIT_BRANCH_CONDITION_EVENT };
+
 function ConditionChip(props: {
     block: StoryBlock;
     scene: StoryScene;
@@ -1635,19 +1729,48 @@ function ConditionChip(props: {
     const lookups = useConditionSummaryLookups(props.scene, props.document);
     const [anchor, setAnchor] = useState<{ top: number; left: number; bottom: number } | null>(null);
     const chipRef = useRef<HTMLButtonElement | null>(null);
+    /** Opened from the keyboard (F2, or Shift+Enter adding this branch): done hands the keys back to the rows. */
+    const openedFromKeysRef = useRef(false);
     const block = props.block;
+    // F2 on the branch row asks for this editor (see `STORY_EDIT_BRANCH_CONDITION_EVENT`): the chip
+    // was mouse-only - Tab indents, the branch has no card and its Enter adds a line inside.
+    const blockId = block.id;
+    useEffect(() => {
+        const open = (event: Event) => {
+            if ((event as CustomEvent<{ blockId: string }>).detail?.blockId !== blockId || !chipRef.current) {
+                return;
+            }
+            const rect = chipRef.current.getBoundingClientRect();
+            openedFromKeysRef.current = true;
+            setAnchor({ top: rect.top, left: rect.left, bottom: rect.bottom });
+        };
+        window.addEventListener(STORY_EDIT_BRANCH_CONDITION_EVENT, open);
+        return () => window.removeEventListener(STORY_EDIT_BRANCH_CONDITION_EVENT, open);
+    }, [blockId]);
     if (block.kind !== "control" || block.payload.control !== "conditionBranch") {
         return null;
     }
     const payload = block.payload;
     const togglePopover = (event: MouseEvent) => {
-        event.stopPropagation();
+        // The click goes on up to the row, which selects it (see `selectRowFromClick`): editing a
+        // branch's condition used to leave the selection, and the rail, on whatever row was before.
         if (anchor) {
             setAnchor(null);
             return;
         }
         const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+        openedFromKeysRef.current = false;
         setAnchor({ top: rect.top, left: rect.left, bottom: rect.bottom });
+    };
+    // Enter in the editor closes it. Opened from the keyboard, the keys go back to the scene's rows
+    // (where this branch is the active one) rather than to the chip, whose own Enter would reopen it.
+    const confirm = () => {
+        const fromKeys = openedFromKeysRef.current;
+        setAnchor(null);
+        if (fromKeys) {
+            const root = chipRef.current?.closest<HTMLElement>("[data-story-density]");
+            window.requestAnimationFrame(() => root?.focus());
+        }
     };
     return (
         <>
@@ -1655,7 +1778,7 @@ function ConditionChip(props: {
                 ref={chipRef}
                 type="button"
                 aria-expanded={anchor !== null}
-                className="min-w-0 max-w-[240px] truncate rounded-md border border-edge bg-fill-subtle px-2 py-0.5 text-xs text-fg-muted transition-colors hover:border-primary/50 hover:text-fg"
+                className="min-w-0 max-w-full whitespace-normal break-words rounded-md border border-edge bg-fill-subtle px-2 py-0.5 text-left text-xs text-fg-muted transition-colors hover:border-primary/50 hover:text-fg"
                 onClick={togglePopover}
                 onMouseDown={event => event.stopPropagation()}
             >
@@ -1674,6 +1797,7 @@ function ConditionChip(props: {
                         setAnchor(null);
                     }}
                     onClose={() => setAnchor(null)}
+                    onConfirm={confirm}
                 />
             ) : null}
         </>
@@ -1708,7 +1832,7 @@ function RepeatUntilChip(props: {
                 ref={chipRef}
                 type="button"
                 aria-expanded={anchor !== null}
-                className="min-w-0 max-w-[240px] truncate rounded-md border border-edge bg-fill-subtle px-2 py-0.5 text-xs text-fg-muted transition-colors hover:border-primary/50 hover:text-fg"
+                className="min-w-0 max-w-full whitespace-normal break-words rounded-md border border-edge bg-fill-subtle px-2 py-0.5 text-left text-xs text-fg-muted transition-colors hover:border-primary/50 hover:text-fg"
                 onClick={event => {
                     event.stopPropagation();
                     if (anchor) {
@@ -1773,25 +1897,36 @@ function RepeatTimesField(props: { block: StoryBlock; onUpdatePayload: (payload:
 }
 
 /**
- * Hover "+ Add" affordance on the right of a container header (adds a child at the end). A condition
+ * Hover "+" affordance on the right of a container header (adds a child at the end). A condition
  * header carries {@link ConditionBranchAdds} in its place.
+ *
+ * One glyph, like every other row control, and the container's ONLY add: an empty container used to
+ * repeat it as a printed line under the header («在内部添加动作»), which made the header's cheap hover
+ * control and a permanent sentence say the same thing in two different places. What the plus adds (an
+ * option, an action) is in its tooltip.
  */
-function ContainerHeaderAdd(props: { info: StoryContainerHeaderInfo; onAdd: () => void }) {
+function ContainerHeaderAdd(props: { info: StoryContainerHeaderInfo; active?: boolean; onAdd: () => void }) {
     const { t } = useTranslation();
     const label = props.info.role === "menu" ? t("story.container.addOption") : t("story.container.addAction");
+    // Shown on the active row as well as on hover, like the row's own insert / delete: a keyboard
+    // author who has arrowed onto the header should not have to find the mouse to see it.
     return (
-        <div className="pointer-events-none ml-auto flex shrink-0 items-center opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100">
+        <div className={[
+            "ml-auto flex shrink-0 items-center transition-opacity group-hover:pointer-events-auto group-hover:opacity-100",
+            props.active ? "opacity-100" : "pointer-events-none opacity-0",
+        ].join(" ")}>
             <button
                 type="button"
                 tabIndex={-1}
                 data-tip={label}
-                className="rounded-md px-1.5 py-1 text-2xs text-fg-muted hover:bg-fill hover:text-primary"
+                aria-label={label}
+                className="grid h-6 w-6 place-items-center rounded-md text-fg-muted hover:bg-fill hover:text-primary"
                 onClick={event => {
                     event.stopPropagation();
                     props.onAdd();
                 }}
             >
-                + {label}
+                <Plus className="h-3.5 w-3.5" />
             </button>
         </div>
     );
@@ -1878,35 +2013,6 @@ function ConditionBranchAdds(props: {
     );
 }
 
-/** Footer affordance under a container header: the add prompt of a body with nothing in it yet. */
-function ContainerFooter(props: {
-    block: StoryBlock;
-    info: StoryContainerHeaderInfo;
-    onAddInside: () => void;
-}) {
-    const { t } = useTranslation();
-    const empty = props.block.childrenIds.length === 0;
-    // A condition's body is its branches, and the header adds those.
-    if (props.info.role === "condition" || !empty) {
-        return null;
-    }
-    const label = props.info.role === "menu" ? t("story.container.addOptionInside") : t("story.container.addActionInside");
-    return (
-        <button
-            type="button"
-            className="mt-1 flex items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-fg-subtle hover:bg-fill hover:text-fg-muted"
-            style={{ marginLeft: rowIndent(1) }}
-            onClick={event => {
-                event.stopPropagation();
-                props.onAddInside();
-            }}
-        >
-            <Plus className="h-3 w-3" />
-            {label}
-        </button>
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Parallel / race containers.
 //
@@ -1916,7 +2022,7 @@ function ContainerFooter(props: {
 // side effects outlived its usefulness and were bugs on their own — it discarded the collapse flag for
 // any container it had ever been switched on for (a permanently dead fold chevron), and it replaced a
 // container's whole subtree with one row per direct child, silently hiding grandchildren. Their
-// children are ordinary rows now, and the container's own footer carries the inside-add.
+// children are ordinary rows now, and the header's own "+" carries the inside-add.
 // ---------------------------------------------------------------------------
 
 /**
@@ -2066,9 +2172,31 @@ export function argMenuOffer(
  * the real glyphs back for the length of the composition — the one case where the mirror cannot see
  * what the field is showing, since a composition is not in `value` yet.
  */
-function CommandLineHighlight(props: { source: string; trigger: "/" | "@"; textStyle: CSSProperties }) {
+/** The viewport x of character `index` of the text laid out in `container`, or null past its end. */
+function textOffsetX(container: Element, index: number): number | null {
+    const walker = container.ownerDocument.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    let offset = 0;
+    for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+        if (index <= offset + node.data.length) {
+            const range = container.ownerDocument.createRange();
+            if (typeof range.getClientRects !== "function") {
+                // No layout to ask (a test DOM): leave the menu at the start of the line.
+                return null;
+            }
+            range.setStart(node, index - offset);
+            range.setEnd(node, index - offset);
+            const rect = range.getClientRects()[0] ?? range.getBoundingClientRect();
+            return rect.left;
+        }
+        offset += node.data.length;
+    }
+    return null;
+}
+
+function CommandLineHighlight(props: { source: string; trigger: "/" | "@"; textStyle: CSSProperties; mirrorRef?: RefObject<HTMLSpanElement | null> }) {
     return (
         <span
+            ref={props.mirrorRef}
             aria-hidden
             className="pointer-events-none absolute inset-0 select-none overflow-hidden whitespace-pre-wrap break-words"
             style={props.textStyle}
@@ -2091,7 +2219,7 @@ function CommandLineHighlight(props: { source: string; trigger: "/" | "@"; textS
  * padding, `whitespace-pre` so runs of spaces measure as typed, and `pointer-events-none` so a click
  * anywhere still lands in the field beneath.
  */
-function CommandGhostHint(props: { value: string; source: string; caret: number; textStyle: CSSProperties; commandContext: StoryCommandContext; confirmation?: string; holdsReason?: (source: string) => boolean }) {
+function CommandGhostHint(props: { value: string; source: string; caret: number; textStyle: CSSProperties; commandContext: StoryCommandContext; confirmation?: string; holdsReason?: (source: string) => boolean; hintRef?: RefObject<HTMLSpanElement | null> }) {
     const { t } = useTranslation();
     // The slot's NAME is vocabulary — the word the author may type as `位置=` — so it follows the
     // command language. The failure sentence around it is prose and stays in the interface language.
@@ -2114,9 +2242,13 @@ function CommandGhostHint(props: { value: string; source: string; caret: number;
         return null;
     }
     return (
+        // Wraps exactly as the textarea under it does, so a reason too long for the line carries on
+        // below it instead of being cut off at the right edge - which on a long line was all of it.
+        // The slot grows to fit (see the measuring effect in `InsertRow`).
         <span
+            ref={props.hintRef}
             aria-hidden
-            className="pointer-events-none absolute inset-0 select-none overflow-hidden whitespace-pre"
+            className="pointer-events-none absolute inset-0 select-none overflow-hidden whitespace-pre-wrap break-words"
             style={props.textStyle}
         >
             {/* Invisible, not `opacity-0` on the whole span: only the copy of the typed text should be
@@ -2127,7 +2259,9 @@ function CommandGhostHint(props: { value: string; source: string; caret: number;
                 // commit clears the value and the next edit strips it), so it renders flush at the start.
                 <span className="not-italic text-success/80">{props.confirmation}</span>
             ) : reason ? (
-                <span className="text-danger/80">{`  ${t(reason.key, storyCommandReasonParams(reason, t))}`}</span>
+                // The warning colour the row takes once committed invalid, so one problem does not
+                // change colour on Enter.
+                <span className="text-warning">{`  ${t(reason.key, storyCommandReasonParams(reason, t))}`}</span>
             ) : (
                 <span className="text-fg-subtle">{`<${paramHintText(ghost!.hintKey, ct as (key: never) => string)}>`}</span>
             )}
@@ -2139,6 +2273,29 @@ export function InsertRow(props: {
     mode: Extract<EditorMode, { kind: "insert" }>;
     /** Nesting depth of where the new block will land, so the slot lines up under its future siblings. */
     depth?: number;
+    /**
+     * The depth of the visible row that follows this slot, or 0 when nothing does — the slot's own
+     * copy of `nextRowDepth` (see {@link RowNesting}).
+     *
+     * Without it the slot is a line with nothing under it, so every rail it inherits would have to
+     * say "more rows follow at this level" and run straight off the bottom of the list. What the
+     * author sees while typing at the end of a block is then the opposite of what the block does:
+     * the last row of the block bends right, and the blank line offered for the next one keep-draws
+     * the same rail past it, past the menu's own edge, into nothing.
+     *
+     * Defaults to `depth`: the line this slot will commit sits exactly where a row at this depth
+     * would, which makes every rail pass through — correct for a slot drawn in front of an existing
+     * row (the row itself follows at the same depth) and for one drawn under a row that something
+     * follows.
+     */
+    nextDepth?: number;
+    /**
+     * Reading density, for the height the slot's text sits at — the rails turn into the line at that
+     * centre, so a hard-coded compact value bends above the words at every larger density. Optional
+     * because the slot also stands outside the scene editor (a behaviour's command line, a custom
+     * command's body), where the baseline compact box is what the row is set in anyway.
+     */
+    density?: StoryEditorDensity;
     characters: Character[];
     tempSpeakers: TempSpeakerRef[];
     /** What a name typed on this line may refer to — the same view the resolver reads. */
@@ -2156,10 +2313,20 @@ export function InsertRow(props: {
     /** Escape #1 — drop the candidates, keep the line. */
     onDismissChooser: () => void;
     /**
+     * What Enter does on this slot while it is empty, when that is more than a blank row: the next
+     * option, or stepping out of the named block. Named in the placeholder, beside the triggers.
+     */
+    emptyEnter?: { kind: "option" } | { kind: "exit"; container: string } | null;
+    /**
      * Escape #2 — an uncommitted slot leaves nothing behind. `lineBack` is the text a slot standing on a
      * speaker's line hands back to it (the "・" an input method typed there, see `inputMethodLine`).
      */
     onDiscardSlot: (lineBack?: string) => void;
+    /**
+     * Escape with no menu open: the scene editor lands prose and throws anything else away (see
+     * `escapeInsertSlot`). Hosts whose slot is a one-off command line leave it out and discard.
+     */
+    onEscapeSlot?: () => void;
     /** Enter / Shift+Enter with no candidate to take: the line stands on its own or becomes invalid. */
     onResolveLine: () => void;
     onCommitInvalid: () => void;
@@ -2215,8 +2382,15 @@ export function InsertRow(props: {
      */
     const [inputMethodLine, setInputMethodLine] = useState<{ typed: string; folded: string } | null>(() =>
         (props.mode.inputMethodLine ? { typed: props.mode.inputMethodLine, folded: props.mode.initialValue } : null));
+    /**
+     * The author doubled the trigger (`@@`) on a speaker's line: the whole vocabulary instead of that
+     * speaker's verbs. The line itself goes back to one `@` (a second trigger is not part of any
+     * command), and emptying the line narrows it again, so `@` typed afresh is the speaker's menu.
+     */
+    const [scopeWidened, setScopeWidened] = useState(false);
     if (seededSlot !== props.mode.slot) {
         setSeededSlot(props.mode.slot);
+        setScopeWidened(false);
         setValue(props.mode.initialValue);
         setInputMethodLine(props.mode.inputMethodLine ? { typed: props.mode.inputMethodLine, folded: props.mode.initialValue } : null);
     }
@@ -2245,14 +2419,14 @@ export function InsertRow(props: {
     // `chooserDismissed` (Escape) must not change it — the line is still a command, the menu is just shut.
     const colorLine = !composing && isActionCommandLine(value, props.slashAtAlias);
     const menuAnchorRef = useRef<HTMLDivElement | null>(null);
-    const menuFrame = useAnchoredMenuFrame(menuAnchorRef, chooser !== "none", 312);
     const pluginCommands = useStoryPluginActionCommands();
     /**
      * The speaker this slot belongs to, when it opened on top of their line (see
      * `startCharacterActionSlot`). Read as a plain name rather than as the scope object, so a fresh
      * slot object on every keystroke cannot invalidate the lists memoized against it.
      */
-    const scopeName = props.mode.slot.characterScope?.name ?? null;
+    const slotScopeName = props.mode.slot.characterScope?.name ?? null;
+    const menuScoped = slotScopeName !== null && !scopeWidened;
     // Whether a runtime draws the speaker: only then are her motions, skins and parameters hers to set.
     const scopeCharacterId = props.mode.slot.characterScope?.characterId ?? null;
     const scopeDrawnByRuntime = scopeCharacterId !== null && props.commandContext.puppetCharacterIds.includes(scopeCharacterId);
@@ -2263,7 +2437,7 @@ export function InsertRow(props: {
     const { live: abbreviations } = useStoryCommandAbbreviations();
     // The project's own commands join the lists the moment the command file changes.
     const customCommandsVersion = useCustomStoryCommandsVersion();
-    const actionOptions = useMemo<PaletteActionCommand[]>(
+    const actionOptionsScoped = useMemo<{ list: PaletteActionCommand[]; scoped: boolean }>(
         () => {
             const all = [
                 // The typing/filter tier lists one entry per spec — the ranked flat list is the right
@@ -2275,14 +2449,21 @@ export function InsertRow(props: {
                 // A plugin action carries the label its own language pack already resolved.
                 ...pluginCommands,
             ].filter(command => !commandIds || commandIds.has(command.id));
-            return searchActionCommands(
-                scopeName === null ? all : characterScopedActions(all, { drawnByRuntime: scopeDrawnByRuntime }),
-                chooserQuery,
-                abbreviations,
-            );
+            if (menuScoped) {
+                const scoped = searchActionCommands(characterScopedActions(all, { drawnByRuntime: scopeDrawnByRuntime }), chooserQuery, abbreviations);
+                // A verb the speaker's list does not have (`@bg`) is still a verb the author asked for:
+                // the line commits it either way, so an empty menu only made it look unsupported.
+                if (scoped.length > 0 || chooserQuery.trim() === "") {
+                    return { list: scoped, scoped: true };
+                }
+            }
+            return { list: searchActionCommands(all, chooserQuery, abbreviations), scoped: false };
         },
-        [abbreviations, chooserQuery, commandIds, ct, customCommandsVersion, pluginCommands, props.commandContext, scopeDrawnByRuntime, scopeName],
+        [abbreviations, chooserQuery, commandIds, ct, customCommandsVersion, menuScoped, pluginCommands, props.commandContext, scopeDrawnByRuntime],
     );
+    const actionOptions = actionOptionsScoped.list;
+    /** The speaker the menu is narrowed to and fills in - none once widened or past their verbs. */
+    const scopeName = actionOptionsScoped.scoped ? slotScopeName : null;
     // The browse is the sidebar's projection, not a second catalogue: same `accepts` classification.
     // Handed over undeduped, because the menu's category column needs both readings of it —
     // 全部 collapses to one row per command (a verb repeated under six subjects with the same sentence
@@ -2318,6 +2499,22 @@ export function InsertRow(props: {
     const actionMenu = useActionCommandMenuState(actionOptions, chooserQuery, sidebarGroups, starredCommands, abbreviations);
     const characterMenu = useCharacterPickerState(groupedCharacters.stops);
     const textStyle = useStoryEditorTextStyle();
+    // The slot grows with its line. It was one row tall whatever it held, so a long sentence scrolled
+    // inside a one-line box and then jumped to its real height on commit; on a command line, whose
+    // glyphs are transparent over a mirror that does not scroll, the scrolled text was not even the
+    // text on screen. Measured before paint so the row never shows the clipped frame.
+    const inputRef = props.inputRef;
+    const ghostHintRef = useRef<HTMLSpanElement | null>(null);
+    useLayoutEffect(() => {
+        const input = inputRef.current;
+        if (!input) {
+            return;
+        }
+        input.style.height = "auto";
+        // Tall enough for the hint laid over it, too, when the hint wraps past the typed text.
+        const hint = ghostHintRef.current?.scrollHeight ?? 0;
+        input.style.height = `${Math.max(input.scrollHeight, hint)}px`;
+    });
 
     // Where the caret is decides what the slot offers, so it has to be state: `/bg fo|` asks for an
     // image, `/bg forest_day t=|` for a transition, and only the caret tells them apart.
@@ -2325,6 +2522,28 @@ export function InsertRow(props: {
     // `ct` is a dependency here for the same reason it is one in `CommandGhostHint`: the command
     // locale is a hidden input to every parse, so a locale switch has to invalidate these too.
     const cursor = useMemo(() => getCommandCursor(source, caret), [ct, caret, source]);
+    const lineMirrorRef = useRef<HTMLSpanElement | null>(null);
+    // Where the token being completed starts on screen, for the argument menu. Read off the colour
+    // mirror, which lays the typed line out with the field's own metrics (wrapping included), so the
+    // menu lands under the word rather than at the start of the line a long command left far behind.
+    // Capped so a menu near the right edge still opens fully on screen.
+    const argTokenStart = cursor.kind === "positional" || cursor.kind === "paramName" || cursor.kind === "paramValue"
+        ? cursor.replace.start
+        : null;
+    const menuOffsetX = () => {
+        const mirror = lineMirrorRef.current;
+        const anchor = menuAnchorRef.current;
+        if (argTokenStart === null || !mirror || !anchor) {
+            return 0;
+        }
+        const x = textOffsetX(mirror, argTokenStart);
+        if (x === null) {
+            return 0;
+        }
+        const anchorRect = anchor.getBoundingClientRect();
+        return Math.min(x - anchorRect.left, Math.max(0, anchorRect.width - 320));
+    };
+    const menuFrame = useAnchoredMenuFrame(menuAnchorRef, chooser !== "none", 312, menuOffsetX, argTokenStart);
     // `form=` can only list the forms of the character this line already named, so the candidates need
     // the args resolved so far.
     const resolvedArgs = useMemo(() => {
@@ -2478,12 +2697,18 @@ export function InsertRow(props: {
             <div ref={menuAnchorRef} className="relative min-w-0 py-1">
                 {/* Mirror a row's content column so the slot lines up with its future siblings: guide
                     rails + depth indent, then the badge and name columns, so the line being typed
-                    starts on exactly the body edge the committed row will keep. */}
+                    starts on exactly the body edge the committed row will keep. The rails stop and
+                    turn here when nothing follows the slot (`nextDepth`), which is what makes the
+                    open line at the end of a block read as its last row rather than as a rail
+                    running past it. */}
                 <RowNesting
                     depth={props.depth ?? 0}
-                    nextDepth={props.depth ?? 0}
+                    nextDepth={props.nextDepth ?? props.depth ?? 0}
                     opensBlock={false}
-                    stopAt={ROW_CONTENT_PAD_PX + 14}
+                    // The centre of the line being typed — the same arithmetic a committed row does,
+                    // off the density's single-line box, so the bend lands on the words at every
+                    // density instead of at the compact box's centre on all of them.
+                    stopAt={ROW_CONTENT_PAD_PX + STORY_DENSITY_METRICS[props.density ?? "compact"].rowBox / 2}
                     markBottom={ROW_CONTENT_PAD_PX}
                     highlight={false}
                 />
@@ -2496,15 +2721,15 @@ export function InsertRow(props: {
                     anchor, so it is positioned against the field's box and inherits its exact metrics.
                     `min-w-0 flex-1` moves off the textarea onto the wrapper; the textarea then fills it. */}
                 <div className="relative flex min-w-0 flex-1">
-                {colorLine ? <CommandLineHighlight source={source} trigger={trigger} textStyle={textStyle} /> : null}
-                <CommandGhostHint value={value} source={source} caret={caret} textStyle={textStyle} commandContext={props.commandContext} confirmation={props.mode.confirmation} holdsReason={props.holdsReason} />
+                {colorLine ? <CommandLineHighlight source={source} trigger={trigger} textStyle={textStyle} mirrorRef={lineMirrorRef} /> : null}
+                <CommandGhostHint value={value} source={source} caret={caret} textStyle={textStyle} commandContext={props.commandContext} confirmation={props.mode.confirmation} holdsReason={props.holdsReason} hintRef={ghostHintRef} />
                 <textarea
                     ref={props.inputRef}
                     // Same in-place surface as an editing row (see TextEditBox): the new line reads as a
                     // line being typed, not a widget dropped into the list — which is what lets narration's
                     // Enter fall into this slot without the text visibly jumping.
                     className={[
-                        "relative min-h-[20px] w-full resize-none bg-transparent px-0 py-0 outline-none placeholder:text-fg-subtle",
+                        "relative min-h-[20px] w-full resize-none overflow-hidden bg-transparent px-0 py-0 outline-none placeholder:text-fg-subtle",
                         // Transparent glyphs, opaque caret: the colours come from the mirror behind.
                         // Prose keeps its own text — there is nothing to colour, and a line the mirror
                         // would not draw must never be invisible.
@@ -2537,13 +2762,28 @@ export function InsertRow(props: {
                         ? ""
                         : props.commandScope
                             ? t("story.rows.insertPlaceholderCommand", { trigger: props.slashAtAlias ? "@" : "/" })
-                            : scopeName !== null
-                            ? t("story.rows.insertPlaceholderCharacter", { name: scopeName })
+                            : slotScopeName !== null
+                            ? t("story.rows.insertPlaceholderCharacter", { name: slotScopeName })
+                            : props.emptyEnter?.kind === "option"
+                            ? t("story.rows.insertPlaceholderNewOption", { trigger: props.slashAtAlias ? "@" : "/", enter: formatKeybinding("enter", isMacPlatform()) })
+                            : props.emptyEnter?.kind === "exit"
+                            ? t("story.rows.insertPlaceholderExit", { trigger: props.slashAtAlias ? "@" : "/", enter: formatKeybinding("enter", isMacPlatform()), container: props.emptyEnter.container })
                             : t("story.rows.insertPlaceholder", { trigger: props.slashAtAlias ? "@" : "/" })}
                     onChange={event => {
                         const typed = event.target.value;
                         const typedCaret = event.target.selectionStart ?? typed.length;
                         setInputMethodLine(null);
+                        // `@@` on a speaker's line asks for every command, not just theirs. Only the
+                        // "@" alias doubles: with "/" as the trigger, `//` is already the note command.
+                        if (slotScopeName !== null && !scopeWidened && props.slashAtAlias && value === ALT_ACTION_TRIGGER
+                            && (typed === ALT_ACTION_TRIGGER + ALT_ACTION_TRIGGER || typed === ALT_ACTION_TRIGGER + "＠")) {
+                            setScopeWidened(true);
+                            replaceLine(ALT_ACTION_TRIGGER);
+                            return;
+                        }
+                        if (typed === "") {
+                            setScopeWidened(false);
+                        }
                         // The same reading for an input method that puts the character down without
                         // composing it. One that composes reaches `onCompositionEnd` instead.
                         if (value === "" && !(event.nativeEvent as InputEvent).isComposing && foldTypedTrigger(typed)) {
@@ -2589,8 +2829,9 @@ export function InsertRow(props: {
                             return;
                         }
                         // Escape is one ladder, one rung per press: candidates first, then the slot.
-                        // It never commits anything — that was the old behaviour that turned a
-                        // half-typed `/set` into a line of prose the author never wrote.
+                        // It never turns a command into prose — that was the old behaviour that made a
+                        // half-typed `/set` a line the author never wrote. Prose the author did write
+                        // is kept, the way Escape keeps it on a narration row.
                         if (event.key === "Escape") {
                             event.preventDefault();
                             // The first rung after an input method's "・" was read as "/": the author
@@ -2598,7 +2839,7 @@ export function InsertRow(props: {
                             // A slot standing on a speaker's line hands it back to that line.
                             if (inputMethodLine && value === inputMethodLine.folded) {
                                 setInputMethodLine(null);
-                                if (scopeName !== null) {
+                                if (slotScopeName !== null) {
                                     props.onDiscardSlot(inputMethodLine.typed);
                                 } else {
                                     replaceLine(inputMethodLine.typed);
@@ -2610,8 +2851,20 @@ export function InsertRow(props: {
                             // to take first, and a press that changed nothing visible looked dead.
                             const menuShown = argMenuOpen || actionMenuOpen || chooser === "character";
                             chooser === "none" || (props.mode.slot.rewritesRow && !menuShown)
-                                ? props.onDiscardSlot()
+                                ? (props.onEscapeSlot ?? props.onDiscardSlot)()
                                 : props.onDismissChooser();
+                            return;
+                        }
+                        // An empty slot with nothing listed: Up goes back to the line above, the
+                        // way Backspace already does here. The ArrowDown off the last row is what
+                        // opened it, so without this the way in had no way back. With a menu on
+                        // screen the arrows stay the menu's.
+                        if (
+                            event.key === "ArrowUp" && value === ""
+                            && !argMenuOpen && !actionMenuOpen && chooser === "none"
+                        ) {
+                            event.preventDefault();
+                            props.onBackspaceEmpty();
                             return;
                         }
                         if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -2692,6 +2945,11 @@ export function InsertRow(props: {
                         };
                         if (event.key === "Tab") {
                             event.preventDefault();
+                            // Shift+Tab has no meaning in the slot (see the key map); it used to fall in
+                            // here and take the highlighted candidate exactly as Tab does.
+                            if (event.shiftKey) {
+                                return;
+                            }
                             if (takeHighlighted()) {
                                 return;
                             }
@@ -2847,6 +3105,13 @@ export function getSpeakerCandidates(characters: Character[], tempSpeakers: Temp
         candidates.push({ key: tempSpeakerKey(speaker.name), kind: "temp", name: speaker.name });
         seen.add(speaker.name.toLowerCase());
     }
+    // A name typed in full is the name meant: `#Ann` with a temp speaker "Ann" and a character "Anna"
+    // highlights Ann, not the character that merely contains the letters. Only an existing speaker
+    // matched exactly moves; a partial hit keeps the order above.
+    const exact = needle ? candidates.findIndex(candidate => candidate.name.toLowerCase() === needle) : -1;
+    if (exact > 0) {
+        candidates.unshift(...candidates.splice(exact, 1));
+    }
     if (typed && !seen.has(needle)) {
         candidates.push({ key: tempSpeakerKey(typed), kind: "temp", name: typed });
     }
@@ -2883,7 +3148,18 @@ const UNMEASURED_MENU_FRAME: AnchoredMenuFrame = {
     style: { position: "fixed", top: 0, left: 0, visibility: "hidden", pointerEvents: "none" },
 };
 
-function useAnchoredMenuFrame(anchorRef: RefObject<HTMLElement | null>, open: boolean, expectedHeight: number): AnchoredMenuFrame {
+function useAnchoredMenuFrame(
+    anchorRef: RefObject<HTMLElement | null>,
+    open: boolean,
+    expectedHeight: number,
+    /**
+     * How far right of the anchor's left edge the menu should start, read each time it is placed -
+     * the argument menu opens under the word it completes rather than at the start of the line.
+     */
+    offsetX?: () => number,
+    /** Changes whenever `offsetX` would answer differently (the token being completed). */
+    offsetKey?: unknown,
+): AnchoredMenuFrame {
     const [frame, setFrame] = useState<AnchoredMenuFrame>(UNMEASURED_MENU_FRAME);
 
     // Layout, not passive: the menu mounts in the same commit that opens it, so the measure has to
@@ -2906,15 +3182,16 @@ function useAnchoredMenuFrame(anchorRef: RefObject<HTMLElement | null>, open: bo
             const spaceBelow = window.innerHeight - rect.bottom - gap;
             const spaceAbove = rect.top - gap;
             const placement: PopupPlacement = spaceBelow < expectedHeight && spaceAbove > spaceBelow ? "above" : "below";
+            const left = rect.left + Math.max(0, offsetX?.() ?? 0);
             setFrame({
                 placement,
                 style: {
                     position: "fixed",
-                    left: rect.left,
+                    left,
                     // `maxWidth` rather than a clamped `left`: the panels carry fixed widths, and one
                     // anchor serves menus of several of them, so let a panel near the edge narrow
                     // instead of teaching the anchor every width it might have to hold.
-                    maxWidth: Math.max(160, window.innerWidth - rect.left - 8),
+                    maxWidth: Math.max(160, window.innerWidth - left - 8),
                     ...(placement === "above"
                         ? { bottom: window.innerHeight - rect.top + MENU_GAP_PX }
                         : { top: rect.bottom + MENU_GAP_PX }),
@@ -2932,7 +3209,10 @@ function useAnchoredMenuFrame(anchorRef: RefObject<HTMLElement | null>, open: bo
             window.removeEventListener("resize", updateFrame);
             window.removeEventListener("scroll", updateFrame, true);
         };
-    }, [anchorRef, expectedHeight, open]);
+        // `offsetX` is read through, not depended on: it is a fresh closure every render, and the
+        // position it gives only changes when `offsetKey` does.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [anchorRef, expectedHeight, open, offsetKey]);
 
     return frame;
 }
@@ -3140,7 +3420,7 @@ function ActionCommandMenuRow(props: {
                     "flex w-full items-center gap-2 rounded-md py-2 pl-2 pr-9 text-left transition-colors",
                     props.active ? "bg-primary/15 text-fg" : props.pointer.live ? "hover:bg-fill" : "",
                 ].join(" ")}
-                onMouseDown={() => props.onChoose(command.id)}
+                onClick={() => props.onChoose(command.id)}
             >
                 <Icon className="h-4 w-4 shrink-0" style={{ color: group.iconColor }} />
                 <span className="min-w-0 flex-1">
@@ -3610,7 +3890,7 @@ function SpeakerCandidateRow(props: {
                 props.active ? "bg-primary/15 text-fg" : pointer.live ? "hover:bg-fill" : "",
             ].join(" ")}
             onMouseMove={event => pointer.move(candidate.key, event)}
-            onMouseDown={() => props.onChoose(candidate)}
+            onClick={() => props.onChoose(candidate)}
         >
             {/* A real character shows their face, exactly as the argument menu does in this same
                 slot — the two are meant to read as one menu following the caret. A temp speaker is a
@@ -3779,7 +4059,7 @@ function CharacterPicker(props: {
                                         active ? (props.activeMemberKey ? "bg-fill" : "bg-primary/15") : pointer.live && "hover:bg-fill",
                                     )}
                                     onMouseMove={event => pointer.move(key, event)}
-                                    onMouseDown={() => props.onEnterGroup(entry.groupId)}
+                                    onClick={() => props.onEnterGroup(entry.groupId)}
                                 >
                                     <span className="flex h-5 w-5 shrink-0 items-center justify-center">
                                         <Users className="h-4 w-4 text-fg-subtle" />
@@ -3999,8 +4279,20 @@ export function CharacterSelectTrigger(props: {
         close();
     };
 
+    /**
+     * Whether the author has pointed at a candidate since the field last changed - an arrow or the
+     * pointer. An emptied field lists the whole cast with the first one highlighted, and Enter there
+     * used to hand the line to whoever happened to be first; an empty name nobody pointed past now
+     * leaves the speaker as it was.
+     */
+    const pointedRef = useRef(false);
+
     /** Enter with nothing highlighted still has to mean something: keep whatever was typed. */
     const commitDraft = () => {
+        if (!trimmed && !pointedRef.current) {
+            close();
+            return;
+        }
         // On a group, the highlight moves into its column rather than committing.
         if (!picker.activeCharacter && picker.enterGroup()) {
             return;
@@ -4042,7 +4334,10 @@ export function CharacterSelectTrigger(props: {
             beginEditing();
         };
         return (
-            <div ref={rootRef} className={["relative overflow-hidden", props.column ? "max-w-full" : "shrink-0"].join(" ")}>
+            // Never `overflow-hidden`: the chip reaches 4px out to the left (`-ml-1` below) and its
+            // focus ring is drawn outside its box, so a clipping wrapper sheared the chip's leading
+            // corners square and cut the ring. The chip truncates itself.
+            <div ref={rootRef} className={["relative min-w-0", props.column ? "max-w-full" : "shrink-0"].join(" ")}>
                 {/* A `<span role="button">` rather than a `<button>`, which is the same move
                     `lib/components/elements/InspectOnlyButton` makes and for the same reason: this one
                     control is two things at once, and `disabled` is all-or-nothing. The picker behind
@@ -4082,6 +4377,11 @@ export function CharacterSelectTrigger(props: {
                         // `width: fit-content` resolves to the GLYPHS' width and the chip's `px-1` then
                         // eats 8px out of it, so the name the column was measured from is the first one
                         // to truncate. Sizing the content box instead puts the padding outside it.
+                        // No `max-w` subtracting the padding: the wrapper is sized FROM this chip, so a
+                        // percentage of it is the chip's own width minus 8px and every name lost its
+                        // last letters to an ellipsis. With `-ml-1` the margin box is exactly the
+                        // wrapper's width; only the leading 4px pokes out, which the unclipped wrapper
+                        // now lets show.
                         props.column ? "box-content -ml-1 w-fit font-medium" : "h-full min-h-[28px] text-sm",
                         // The speaker's own colour, through the one seam the gutter's marks use — so
                         // the name and the face beside it cannot disagree about whose line this is.
@@ -4147,7 +4447,10 @@ export function CharacterSelectTrigger(props: {
                     props.className ?? "",
                 ].join(" ")}
                 style={props.style}
-                onChange={event => setDraft(event.target.value)}
+                onChange={event => {
+                    pointedRef.current = false;
+                    setDraft(event.target.value);
+                }}
                 onMouseDown={event => event.stopPropagation()}
                 onKeyDown={event => {
                     event.stopPropagation();
@@ -4157,6 +4460,7 @@ export function CharacterSelectTrigger(props: {
                     }
                     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
                         event.preventDefault();
+                        pointedRef.current = true;
                         picker.moveCharacter(event.key === "ArrowDown" ? 1 : -1);
                         return;
                     }
@@ -4164,6 +4468,7 @@ export function CharacterSelectTrigger(props: {
                     // field is empty, so the caret has nothing to move across when these fire.
                     if (event.key === "ArrowRight" ? picker.enterGroup() : event.key === "ArrowLeft" && picker.leaveGroup()) {
                         event.preventDefault();
+                        pointedRef.current = true;
                         return;
                     }
                     // Same contract as the `#` slot: the highlight is what Tab and Enter both take.
@@ -4183,8 +4488,14 @@ export function CharacterSelectTrigger(props: {
                 activeKey={picker.activeStop?.key ?? null}
                 openGroup={picker.openGroup}
                 activeMemberKey={picker.activeMember?.key ?? null}
-                onHighlight={picker.selectCharacter}
-                onHighlightMember={picker.selectMember}
+                onHighlight={key => {
+                    pointedRef.current = true;
+                    picker.selectCharacter(key);
+                }}
+                onHighlightMember={key => {
+                    pointedRef.current = true;
+                    picker.selectMember(key);
+                }}
                 onEnterGroup={picker.enterGroup}
                 onChoose={choose}
                 onClear={() => {
@@ -4282,9 +4593,12 @@ function DraftRowPreview(props: { source: string; commandContext: StoryCommandCo
         // was - the line is raw text the author is in the middle of writing, and reaching a character
         // in it should not cost a double-click. The offset is measured over this whole element, so a
         // click on the reason lands past the source and `startLineEdit` clamps it to the line's end.
-        <span className="flex min-h-[var(--nl-story-row-box)] min-w-0 flex-1 cursor-text items-center gap-2 nl-selectable-text" data-story-row-text="">
-            <span className="min-w-0 truncate font-mono text-sm text-warning">{props.source}</span>
-            <span className="shrink-0 truncate text-2xs text-warning/80">{reasonText}</span>
+        // Wraps rather than truncates: the reason kept its full width and the author's own line gave
+        // way, so on a long command neither could be read in full - and there is no tooltip on an
+        // editing surface to read it from.
+        <span className="flex min-h-[var(--nl-story-row-box)] min-w-0 flex-1 cursor-text flex-wrap items-center gap-x-2 nl-selectable-text" data-story-row-text="">
+            <span className="min-w-0 break-words font-mono text-sm text-warning">{props.source}</span>
+            <span className="min-w-0 break-words text-2xs text-warning/80">{reasonText}</span>
         </span>
     );
 }

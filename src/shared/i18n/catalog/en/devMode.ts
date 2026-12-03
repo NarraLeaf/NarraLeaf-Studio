@@ -107,6 +107,8 @@ export const devMode = {
         noStory: "No story is running",
         noVariables: "No variables declared",
         noRows: "No rows in this scene",
+        jumpFailed: "Couldn't jump to that line. The game stays where it was",
+        openRowFailed: "Couldn't open that line in Studio. Check that the workspace is still open",
         // Execution context: the scene that is running, the containers the play head sits inside, and
         // the branches of a parallel. Headings only - each one is followed by the answer.
         contextScene: "Scene",
@@ -167,6 +169,7 @@ export const devMode = {
         noSaves: "No saves",
         load: "Load save",
         delete: "Delete save",
+        deleteArmed: "Click again to delete this save",
         selectSlot: "Select a save to read it",
         unreadable: "This save could not be read",
         contents: "Contents",

@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 使用文档 / Documentation
+    url: https://www.narraleaf.com/docs/studio
+    about: NarraLeaf Studio 的使用指南与参考 / Guides and reference for NarraLeaf Studio
+  - name: 提交插件 / Submit Plugin
+    url: https://github.com/NarraLeaf/Plugins/blob/master/CONTRIBUTING.md
+    about: 在自己的仓库发布插件后，向 NarraLeaf/Plugins 提交登记 PR / Publish the plugin from your own repository, then register it in NarraLeaf/Plugins with a pull request
+  - name: 报告安全漏洞 / Report a Security Vulnerability
+    url: https://github.com/NarraLeaf/NarraLeaf-Studio/security/advisories/new
+    about: 请私密报告，不要公开提交 Issue / Report it privately; do not open a public issue

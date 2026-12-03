@@ -46,7 +46,10 @@ describe("SavesDebugPanel deletion", () => {
 
         fireEvent.click(await screen.findByText("Chapter One"));
         expect(screen.getByText("game")).toBeTruthy();
+        // The first press arms the bin and deletes nothing; the second deletes.
         fireEvent.click(screen.getByRole("button", { name: "devMode.saves.delete" }));
+        expect(remove).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole("button", { name: "devMode.saves.deleteArmed" }));
 
         expect(await screen.findByText("Delete failed")).toBeTruthy();
         expect(screen.getByText("Chapter One")).toBeTruthy();
@@ -54,6 +57,7 @@ describe("SavesDebugPanel deletion", () => {
         expect(saves.listIds).toHaveBeenCalledTimes(1);
 
         fireEvent.click(screen.getByRole("button", { name: "devMode.saves.delete" }));
+        fireEvent.click(screen.getByRole("button", { name: "devMode.saves.deleteArmed" }));
         await waitFor(() => expect(screen.queryByText("Chapter One")).toBeNull());
         expect(screen.queryByText("Delete failed")).toBeNull();
         expect(screen.getByText("devMode.saves.selectSlot")).toBeTruthy();

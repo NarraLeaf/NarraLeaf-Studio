@@ -126,6 +126,7 @@ export const workspace = {
             clearStyleShort: "装飾なし",
             runTagHint: "‹n› のタグは対応する語に付け直す。文字装飾・間・立ち絵の切り替えを運ぶ",
             emptyStory: "このストーリーにはまだ翻訳できる行がない",
+            loadFailed: "このストーリーを読み込めず、翻訳する行を表示できない",
             emptyFilter: "この絞り込みに一致するものがない",
             noStories: "先にストーリーを作る。その行がここに翻訳対象として並ぶ",
             statusUntranslated: "未翻訳",
@@ -362,6 +363,9 @@ export const workspace = {
             // データ喪失の警告の中の括弧つきの複数形は、書きかけの穴埋めに読める。
             detailOne: "ファイルを 1 つ読めなかったので、このウィンドウにはプロジェクトの一部が欠けている。いま編集すると、この欠けた状態を無事なファイルの上に書いてしまうことがある",
             detailMany: "{count} 個のファイルを読めなかったので、このウィンドウにはプロジェクトの一部が欠けている。いま編集すると、この欠けた状態を無事なファイルの上に書いてしまうことがある",
+            // {operation} は下の `operations` の文で、「そのとき何をしていたか」として読む
+            detailOneNamed: "{operation}ときに失敗し、「{file}」を読めなかったので、このウィンドウにはプロジェクトの一部が欠けている。いま編集すると、この欠けた状態を無事なファイルの上に書いてしまうことがある",
+            detailManyNamed: "{operation}ときに失敗し、「{file}」など {count} 個のファイルを読めなかったので、このウィンドウにはプロジェクトの一部が欠けている。いま編集すると、この欠けた状態を無事なファイルの上に書いてしまうことがある",
             enter: "復旧モードで開く",
         },
         // 各キーは、何がおかしかったかではなく、ワークスペースが何をしていたかを言う。
@@ -681,6 +685,13 @@ export const workspace = {
     team: {
         docs: {
             refused: "サーバーがこの編集を受け付けませんでした",
+            refusedWithdrawn: "サーバーがこの編集を受け付けなかったため、エディターから取り消しました",
+            refusedReasons: {
+                nothingThere: "変更対象がサーバー上に存在しないか、変更による差分がありません",
+                conflict: "他のメンバーが先に変更しました",
+                rejected: "サーバー上の現在の内容には適用できません",
+                unreachable: "サーバーに接続できませんでした",
+            },
             areaRefused: "プロジェクトのこの部分は変更できません",
             syncingRefused: "サーバーと同期中のため、編集を一時停止しています",
             syncingRefusedDetail: "この編集は反映されていません。同期が完了してからもう一度行ってください",
@@ -765,6 +776,8 @@ export const workspace = {
         // ワークスペースが自分で確認するようになった時点で「未確認」は事実でなくなった。
         connected: "接続済み",
         unreachable: "このサーバーは応答していない",
+        // 応答はあるが、この端末のサインインを受け付けない（トークンの期限切れか失効）。
+        signedOut: "このサーバーへのサインインは期限切れ",
         // 誰がいて何が開いているかの見出し。
         presence: "コラボレーション",
         hereAlone: "この端末のみ",
@@ -845,6 +858,7 @@ export const workspace = {
         latency: {
             value: "{ms} ms",
             title: "サーバーまでの往復遅延：直近 5 回の中央値 {median} ms、直近 {last} ms",
+            reconnecting: "再接続中",
         },
         account: {
             history: "バージョン履歴",
@@ -853,6 +867,9 @@ export const workspace = {
             online: "オンライン {count}",
             onlineEmpty: "オンラインのメンバーはいません",
             offline: "Team サーバーに未接続",
+            // サーバーがこの端末のトークンを拒否した：期限切れか、サーバー側でサインインが終了した。
+            // 待っても戻らない。もう一度サインインするしかない。
+            signedOut: "サインインの有効期限が切れました。もう一度サインインしてください",
         },
         notifications: {
             label: "通知",
@@ -948,6 +965,9 @@ export const workspace = {
         editorTabsLabel: "エディタのタブ",
         // 検索できるコマンドパレット（Cmd/Ctrl+Shift+P）。すべての操作、メニューのコマンド、
         // 説明のあるショートカットを 1 つの一覧にし、打つそばから絞り込む。
+        quickSwitch: {
+            group: "エディターグループ {number}",
+        },
         commandPalette: {
             title: "コマンドパレット",
             placeholder: "コマンドを入力…",
@@ -1200,6 +1220,7 @@ export const workspace = {
                 assets: "アセットのライブラリ",
                 // Studio 自身の状態で、作者のプロジェクトではない。「保存できなかった」の通知で使う。
                 projectIcon: "プロジェクトのアイコン",
+                playerTile: "Player のタイル画像",
                 panelLayout: "パネルのレイアウト",
                 recentColors: "最近使った色",
                 teamDocs: "チームプロジェクトの同期位置",
@@ -1594,6 +1615,7 @@ export const workspace = {
             recording: "新しいショートカットを押す…",
             reset: "既定に戻す",
             resetAll: "すべて既定に戻す",
+            resetAllConfirm: "{count} 件のカスタムショートカットを戻す",
             customized: "変更済み",
             conflict: "{name} にも割り当て済み",
             empty: "一致するショートカットがない",
@@ -1650,7 +1672,7 @@ export const workspace = {
                     selectAll: "すべて選択",
                     delete: "選択を削除",
                     rename: "名前を変更",
-                    escape: "メニューを閉じる／編集を抜ける",
+                    escape: "メニューを閉じる／編集を抜ける／親を選択",
                     alignLeft: "左揃え",
                     alignHorizontalCenter: "左右中央",
                     alignRight: "右揃え",
@@ -1668,6 +1690,21 @@ export const workspace = {
                     nudgeUpLarge: "上へ 10 px 移動",
                     nudgeDownLarge: "下へ 10 px 移動",
                     snapToGrid: "グリッドに吸着",
+                    bringForward: "前面へ",
+                    sendBackward: "背面へ",
+                    bringToFront: "最前面へ",
+                    sendToBack: "最背面へ",
+                    zoomIn: "拡大",
+                    zoomOut: "縮小",
+                    zoomActual: "100% に拡大縮小",
+                    zoomFit: "編集領域に合わせる",
+                    zoomSelection: "選択範囲に拡大縮小",
+                    toolSelect: "選択ツール",
+                    toolHand: "手のひらツール",
+                    selectChildren: "子を選択またはテキストを編集",
+                    selectParent: "親を選択",
+                    selectNextSibling: "次のレイヤーを選択",
+                    selectPreviousSibling: "前のレイヤーを選択",
                 },
                 blueprint: {
                     undo: "元に戻す",
@@ -1676,6 +1713,9 @@ export const workspace = {
                     cut: "ノードを切り取り",
                     paste: "ノードを貼り付け",
                     copyAsText: "ノードをテキストとしてコピー",
+                    duplicate: "選んだノードを複製",
+                    selectAll: "レイヤーのノードをすべて選択",
+                    deselect: "ノードの選択を解除",
                 },
                 // 検索パネル：置換を、それが変えたすべてのシーンで元に戻す・やり直す。
                 search: {
@@ -1741,6 +1781,8 @@ export const workspace = {
                 dragImageAsset: "画像アセットをキャンバスへドラッグ",
                 doubleClickOutlineItem: "アウトラインの要素をダブルクリック",
                 dragOutlineItem: "アウトラインの要素をドラッグ",
+                hoverElement: "レイヤーにホバー",
+                dragOutsideCorner: "角の外側をドラッグ",
                 clickNode: "ノードをクリック",
                 rightClickCanvas: "キャンバスを右クリック",
                 dragPinToCanvas: "ピンからキャンバスの空白へドラッグ",
@@ -1787,9 +1829,17 @@ export const workspace = {
                 uiEditor: {
                     selectInside: "コンテナ内の要素を選択",
                     editText: "テキストをその場で編集",
-                    discardText: "編集中のテキストを破棄",
+                    discardText: "テキストの編集を終了",
                     crop: "画像をトリミング",
                     suspendSnap: "スマートスナップを一時停止",
+                    selectDeepest: "最も深い要素を選択",
+                    selectLayer: "ポインター下のレイヤーを選択",
+                    dragCopy: "コピーをドラッグ",
+                    moveOnOneAxis: "1 軸に沿って移動",
+                    keepProportions: "縦横比を保ってサイズ変更",
+                    measureDistance: "レイヤーまでの距離を測る",
+                    rotate: "回転",
+                    rotateInSteps: "15° 刻みで回転",
                     dropImage: "画像要素を追加",
                     reorder: "順序を変更または別の要素へ移動",
                 },
@@ -1837,10 +1887,14 @@ export const workspace = {
             // タイトルバーの検索ピルのラベル（押すとパレットが検索モードで開く）。
             titleBarPlaceholder: "{name} 内を検索",
             building: "検索の索引を作っている…",
+            indexFailed: "検索の索引を作れなかった。結果が欠けている可能性がある",
             // 何も打つ前に出る。
             idle: "シーン、キャラクター、ストーリーの文、画面のテキスト、アセット、ブループリントを検索する",
             empty: "結果なし",
             more: "ほか {count} 件",
+            moreRefine: "ほか {count} 件は表示していない。検索を絞り込むと表示される",
+            replaceAllConfirm: "一致した {count} 件をすべて置き換えるか",
+            replaceAllConfirmDetail: "プロジェクト内の一致するテキストがすべて変わる。元に戻せる",
             // 絞り込みの条件。シーン内の検索バーと共通で、同じ問いが同じ意味になる。
             caseSensitive: "大文字小文字を区別",
             wholeWord: "単語全体に一致",

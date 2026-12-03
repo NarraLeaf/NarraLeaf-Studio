@@ -559,6 +559,7 @@ const BUILD_CONFIG_PLATFORMS: Record<GameBuildPlatform, true> = {
     macos: true,
     linux: true,
     web: true,
+    player: true,
     android: true,
     ios: true,
 };

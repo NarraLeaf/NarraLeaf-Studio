@@ -145,7 +145,7 @@ function PuppetModelField(props: CustomFieldProps<UIInspectorData>) {
                     type="button"
                     ref={triggerRef}
                     onClick={() => setPicking(true)}
-                    className="flex w-full items-center gap-2 rounded-md border border-edge bg-surface px-2 py-1.5 text-left text-xs text-fg focus:outline-none focus:ring-1 focus:ring-primary/40"
+                    className="flex w-full items-center gap-2 rounded-md border border-edge bg-surface px-2 py-1.5 text-left text-xs text-fg focus:outline-none"
                 >
                     <Box className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                     <span className="min-w-0 flex-1 truncate">{valueLabel}</span>

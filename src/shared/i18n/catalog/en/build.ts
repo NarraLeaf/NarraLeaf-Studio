@@ -11,12 +11,15 @@ export const build = {
         runningBody: "A build is already running for this project. Its progress is in the console.",
         viewConsole: "View console",
         cancelBuild: "Cancel build",
+        cancelBuildConfirm: "Cancel the build in progress?",
+        cancelBuildDetail: "What has been built so far is discarded and the build starts over next time.",
     },
     platform: {
         windows: "Windows",
         macos: "macOS",
         linux: "Linux",
         web: "Web",
+        player: "Player",
         android: "Android",
         ios: "iOS",
     },
@@ -25,6 +28,7 @@ export const build = {
         macos: "Cannot build macOS apps on this machine.",
         linux: "Cannot build Linux apps on this machine.",
         web: "Web builds are available on every machine.",
+        player: "Player packages are available on every machine.",
         android: "Android builds are available on every machine.",
         ios: "iOS builds are available on every machine.",
     },
@@ -34,6 +38,7 @@ export const build = {
         macos: "Requires a Mac.",
         linux: "Not available on Windows.",
         web: "Not available on this machine.",
+        player: "Not available on this machine.",
         android: "Not available on this machine.",
         ios: "Not available on this machine.",
     },
@@ -43,6 +48,7 @@ export const build = {
         dmg: "Disk image",
         appimage: "AppImage",
         dir: "Folder",
+        nlgame: "NarraLeaf Player game",
         apk: "APK",
         aab: "AAB",
         ipa: "IPA",
@@ -406,6 +412,7 @@ export const build = {
         "output-not-empty": "The output folder is not empty. This build overwrites files with matching names.",
     },
     webStaticNotice: "The Web build is a static site for any web server. Asset encryption and the HTTP restriction do not apply to it.",
+    playerStaticNotice: "The Player build is a single .nlgame file that NarraLeaf Player installs. Asset encryption and the HTTP restriction do not apply to it.",
     toast: {
         submitted: "Build started. Progress is in the console.",
         done: "Build finished.",
@@ -424,6 +431,7 @@ export const build = {
      * an asset is an entry of the project's library. The report states both.
      */
     report: {
+        loadFailed: "The last build's record could not be read.",
         title: "Build report",
         empty: "No finished build to report.",
         outcome: {

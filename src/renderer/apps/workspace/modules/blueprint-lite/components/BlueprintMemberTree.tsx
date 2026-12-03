@@ -31,7 +31,7 @@ import { cn } from "@/lib/utils/cn";
 import { formatBlueprintValueTypeLabel } from "@/lib/ui-editor/blueprint-nodes/structTypeLabels";
 
 const FIELD_INPUT =
-    "w-full rounded-md border border-edge-strong bg-fill-subtle px-2 py-1 text-2xs text-fg outline-none transition-colors focus:border-primary focus:ring-1 focus:ring-primary/30";
+    "w-full rounded-md border border-edge-strong bg-fill-subtle px-2 py-1 text-2xs text-fg outline-none transition-colors focus:border-primary";
 
 type Props = {
     blueprint: Blueprint;
@@ -204,9 +204,10 @@ function BlueprintVariableRow({
                             return;
                         }
                         void (async () => {
-                            const ok = await uiService.showConfirm(
+                            const ok = await uiService.showDestructiveConfirm(
                                 t("blueprint.memberTree.deleteVariableConfirm", { name: v.name }),
                                 t("blueprint.memberTree.deleteVariableDetail"),
+                                t("common.delete"),
                             );
                             if (ok) {
                                 localBp.deleteBlueprintVariable(blueprintId, v.id);
@@ -344,9 +345,10 @@ function BlueprintPersistentVariableRow({
                             return;
                         }
                         void (async () => {
-                            const ok = await uiService.showConfirm(
+                            const ok = await uiService.showDestructiveConfirm(
                                 t("blueprint.memberTree.deletePersistentVariableConfirm", { name: v.name }),
                                 t("blueprint.memberTree.deletePersistentVariableDetail"),
+                                t("common.delete"),
                             );
                             if (ok) {
                                 localBp.deletePersistentVariable(historyBlueprintId, v.id);
@@ -930,9 +932,10 @@ export function BlueprintMemberTree({
                         return;
                     }
                     void (async () => {
-                        const ok = await uiService.showConfirm(
+                        const ok = await uiService.showDestructiveConfirm(
                             t("blueprint.memberTree.deleteLayerConfirm"),
                             t("blueprint.memberTree.deleteLayerDetail"),
+                            t("common.delete"),
                         );
                         if (ok) {
                             onDeleteLayer(id);
@@ -1016,7 +1019,12 @@ export function BlueprintMemberTree({
                                             }
                                         }}
                                         type="button"
-                                        className={`min-w-0 flex-1 truncate rounded-md px-2 py-1 text-left font-mono text-2xs ${
+                                        // The name truncates on its own and the problem count stays whole: on
+                                        // one truncating line a long name took "2 errors" off the end with it.
+                                        data-tip={script
+                                            ? script.scriptRef.slice(script.scriptRef.lastIndexOf("/") + 1)
+                                            : shownLayerName(id, events[id]?.name, t) ?? t("blueprint.memberTree.unnamedEvent")}
+                                        className={`flex min-w-0 flex-1 items-center rounded-md px-2 py-1 text-left font-mono text-2xs ${
                                             layerActive(id)
                                                 ? "bg-primary/15 text-fg"
                                                 : "text-fg-muted hover:bg-fill-subtle"
@@ -1038,13 +1046,15 @@ export function BlueprintMemberTree({
                                         {/* A script layer is named by its file. A name of its own
                                             would be a second thing to keep in step with the disk,
                                             and the file is what the author opens. */}
-                                        {script
-                                            ? script.scriptRef.slice(script.scriptRef.lastIndexOf("/") + 1)
-                                            : shownLayerName(id, events[id]?.name, t) ?? t("blueprint.memberTree.unnamedEvent")}
+                                        <span className="min-w-0 truncate">
+                                            {script
+                                                ? script.scriptRef.slice(script.scriptRef.lastIndexOf("/") + 1)
+                                                : shownLayerName(id, events[id]?.name, t) ?? t("blueprint.memberTree.unnamedEvent")}
+                                        </span>
                                         {errors > 0 ? (
-                                            <span className="ml-1 text-danger">{t("blueprint.memberTree.errorBadge", { count: errors })}</span>
+                                            <span className="ml-1 shrink-0 text-danger">{t("blueprint.memberTree.errorBadge", { count: errors })}</span>
                                         ) : warnings > 0 ? (
-                                            <span className="ml-1 text-warning">{t("blueprint.memberTree.warningBadge", { count: warnings })}</span>
+                                            <span className="ml-1 shrink-0 text-warning">{t("blueprint.memberTree.warningBadge", { count: warnings })}</span>
                                         ) : null}
                                     </button>
                                     <BlueprintLayerKindBadge kind={script ? "script" : "graph"} />

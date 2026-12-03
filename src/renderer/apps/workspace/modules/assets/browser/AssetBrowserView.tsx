@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { isMacPlatform } from "@/lib/app/platform";
 import { ChevronLeft, ChevronRight, FolderPlus, LayoutGrid, Link, List, Upload, AlertCircle } from "lucide-react";
 import type { AssetCategory } from "@/lib/workspace/services/assets/assetTypes";
 import type { AssetGroup } from "@/lib/workspace/services/assets/types";
@@ -370,7 +371,11 @@ export function AssetBrowserView({
     const onContentKeyDown = (event: React.KeyboardEvent) => {
         const mod = event.ctrlKey || event.metaKey;
         const step = STEP_KEYS[event.key];
-        if (event.key === "Backspace" || (event.altKey && event.key === "ArrowUp")) {
+        // Up a folder: Alt+Up, and Cmd+Up (Ctrl+Up off a Mac) as Finder does. Backspace stays "up"
+        // on Windows, as in Explorer, but not on a Mac, where the same key deletes in the asset
+        // panel beside this view - one key, opposite effects, a step apart.
+        const modUp = event.key === "ArrowUp" && (isMacPlatform() ? event.metaKey : event.ctrlKey);
+        if ((event.key === "Backspace" && !isMacPlatform()) || (event.altKey && event.key === "ArrowUp") || modUp) {
             event.preventDefault();
             event.stopPropagation();
             goUp();

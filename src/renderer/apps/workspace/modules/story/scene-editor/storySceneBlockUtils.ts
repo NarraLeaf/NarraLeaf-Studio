@@ -3,14 +3,14 @@ import { Aperture, Blocks,
     AppWindow, Bookmark, Clock, CornerUpLeft, Eye, FileText, FlagTriangleRight, Gamepad2, GitBranch, Image, PictureInPicture2,
  Layers, LogOut, MessageSquare, Minus, Move, Music, Puzzle, Route, SeparatorHorizontal, Settings2, Sparkles, SquareFunction, StickyNote, TriangleAlert, Type, UserRound, Variable, Vibrate, Video, Wind } from "lucide-react";
 import { resolveBrandColorValue } from "@shared/brand/brandRegistry";
-import type { StoryBlock, StoryBlockId, StoryRichRun, StoryScene, StorySceneId, StoryTextSegment } from "@shared/types/story";
+import type { StoryBlock, StoryBlockId, StoryDialogueSpeaker, StoryRichRun, StoryScene, StorySceneId, StoryTextSegment } from "@shared/types/story";
 import { resolveStoryGroupRunMode, storyGroupKindOfMode, storyVariableRefKey } from "@shared/types/story";
 import type { VariableRegistryEntry } from "@shared/types/variables/registry";
 import { richIfMeaningful } from "./richText";
 import { paragraphActionCharacterId } from "./storyCharacterActions";
 import type { Character } from "@/lib/workspace/services/character/Character";
-import { canAcceptChildren as modelCanAcceptChildren } from "@/lib/workspace/services/story/storyModel";
-import type { CharacterAppearanceRef, StoryBlockTarget, StoryStagePlacement, VisibleStoryRow } from "./storySceneEditorTypes";
+import { canAcceptChildren as modelCanAcceptChildren, canPlaceBlockUnder } from "@/lib/workspace/services/story/storyModel";
+import type { CharacterAppearanceRef, InsertSlot, StoryBlockTarget, StoryStagePlacement, VisibleStoryRow } from "./storySceneEditorTypes";
 import {
     describeStoryBlock,
     getStoryEmptyTextPlaceholder,
@@ -341,6 +341,28 @@ function mergeSegment(text: StoryTextSegment, value: string, rich: StoryRichRun[
     return next;
 }
 
+/**
+ * A narration row's payload as the same line spoken by `speaker`, or null for any other row.
+ *
+ * Narration and dialogue are one line with and without a speaker, so naming who says it keeps the
+ * text, its formatting, its translations and whether it sets off character behaviours. Written as a payload for the
+ * row's own block: the row keeps its id, and with it the comments and history that find it by id.
+ */
+export function narrationAsDialogue(block: StoryBlock, speaker: StoryDialogueSpeaker): StoryBlock["payload"] | null {
+    if (block.kind !== "nodeAction" || block.payload.action !== "narration") {
+        return null;
+    }
+    const { text, skipCharacterBehaviours } = block.payload;
+    return {
+        action: "dialogue",
+        ...("characterId" in speaker ? { characterId: speaker.characterId } : { speakerName: speaker.speakerName }),
+        // Same `textId`, so its translations follow the line; the role is what readers (voice
+        // scripts, translation units) go by to tell a spoken line from narration.
+        text: { ...structuredClone(text), role: "dialogue" },
+        ...(skipCharacterBehaviours ? { skipCharacterBehaviours } : {}),
+    };
+}
+
 export function updateTextPayload(block: StoryBlock, value: string, rich?: StoryRichRun[]): StoryBlock["payload"] | null {
     if (block.kind === "note") {
         return { ...block.payload, text: mergeSegment(block.payload.text, value, rich) };
@@ -355,6 +377,39 @@ export function updateTextPayload(block: StoryBlock, value: string, rich?: Story
         return { ...block.payload, prompt: mergeSegment(block.payload.prompt, value, rich) };
     }
     return null;
+}
+
+/**
+ * The row an "after" insert slot is drawn under, and the depth its line will have.
+ *
+ * `afterBlockId` names the row the new line lands after. For an ordinary row that is also the row the
+ * slot is drawn under, at the same depth. A container header is the exception: {@link
+ * getInsertionTargetAfter} makes the line a SIBLING of the container, so the slot belongs after the
+ * container's whole subtree — the last descendant visible in the list. A collapsed container has no
+ * visible descendants and hosts its own slot, which is the ordinary case again.
+ *
+ * A slot carrying an explicit target draws where the target says instead: inside the row itself one
+ * level deeper (the container's "+"), or at whatever depth the target's parent has.
+ */
+export function resolveInsertSlotPlacement(
+    slot: Pick<InsertSlot, "afterBlockId" | "target">,
+    rows: readonly Pick<VisibleStoryRow, "block" | "depth">[],
+): { hostId: StoryBlockId; depth: number } | null {
+    const anchorIndex = slot.afterBlockId ? rows.findIndex(row => row.block.id === slot.afterBlockId) : -1;
+    if (anchorIndex < 0) {
+        return null;
+    }
+    const anchor = rows[anchorIndex];
+    if (slot.target) {
+        const parentId = slot.target.parentId;
+        const parentIndex = parentId ? rows.findIndex(row => row.block.id === parentId) : -1;
+        return { hostId: anchor.block.id, depth: parentIndex >= 0 ? rows[parentIndex].depth + 1 : anchor.depth };
+    }
+    let last = anchorIndex;
+    while (last + 1 < rows.length && rows[last + 1].depth > anchor.depth) {
+        last += 1;
+    }
+    return { hostId: rows[last].block.id, depth: anchor.depth };
 }
 
 export function getInsertionTargetAfter(scene: StoryScene, afterBlockId: StoryBlockId | null): StoryBlockTarget {
@@ -374,6 +429,137 @@ export function getInsertionTargetAfter(scene: StoryScene, afterBlockId: StoryBl
         return { parentId: block.parentId };
     }
     return { parentId: block.parentId, beforeBlockId: siblings[index + 1] ?? null };
+}
+
+/** A row that exists only as a part of its container: a menu's option, a condition's branch. */
+function isStructuralChild(block: StoryBlock): boolean {
+    return (block.kind === "nodeAction" && block.payload.action === "choiceOption")
+        || (block.kind === "control" && block.payload.control === "conditionBranch");
+}
+
+/**
+ * Where a line "inserted below" a menu option or a condition branch goes: the top of that row's own
+ * body, or null for any other row (whose line goes after it, {@link getInsertionTargetAfter}).
+ *
+ * After the row is the one place it cannot go. An option's siblings are options and a branch's are
+ * branches - the menu and the condition hold nothing else, and the compiler passes over any other row
+ * under them without a word - so a narration written "after" an option was a line that never played.
+ * Inside the row is also what the author was reaching for: under an option, what happens when it is
+ * picked.
+ */
+export function structuralBodyTarget(scene: StoryScene, blockId: StoryBlockId | null): StoryBlockTarget | null {
+    const block = blockId ? scene.blocks[blockId] : null;
+    if (!block || !isStructuralChild(block)) {
+        return null;
+    }
+    return { parentId: block.id, beforeBlockId: block.childrenIds[0] ?? null };
+}
+
+/**
+ * A target corrected for the row being written there: a row its parent will not hold (anything but
+ * an option under a menu, anything but a branch under a condition) goes into the body of the option or
+ * branch just above that spot instead. Every other target comes back as it was.
+ *
+ * The last line of defence for the same silent loss {@link structuralBodyTarget} prevents at the
+ * caret: a paste or a programmatic insert "after an option" computes a sibling position too, and the
+ * compiler skips what lands there.
+ */
+export function fitTargetForRow(scene: StoryScene, target: StoryBlockTarget, row: StoryBlock): StoryBlockTarget {
+    if (!target.parentId) {
+        return target;
+    }
+    const parent = scene.blocks[target.parentId];
+    if (!parent || canPlaceBlockUnder(parent, row)) {
+        return target;
+    }
+    const siblings = parent.childrenIds;
+    const index = target.beforeBlockId ? siblings.indexOf(target.beforeBlockId) : siblings.length;
+    const above = index > 0 ? siblings[index - 1] : siblings[0] ?? null;
+    const body = structuralBodyTarget(scene, above);
+    return body ? { parentId: body.parentId, beforeBlockId: null } : target;
+}
+
+/**
+ * The branch Shift+Enter on a condition's branch adds, and where: the next branch below it.
+ *
+ * Below the last branch of a condition with no fallback, that is the fallback (`else`), which is what
+ * the second branch of nearly every condition is. Anywhere else it is an `else if` directly under the
+ * branch - or, on the `else` itself, which has nothing below it, an `else if` just above it.
+ */
+export function planBranchBelow(
+    scene: StoryScene,
+    branchId: StoryBlockId,
+): { conditionId: StoryBlockId; branch: "elseIf" | "else"; beforeBlockId: StoryBlockId | null } | null {
+    const branch = scene.blocks[branchId];
+    if (branch?.kind !== "control" || branch.payload.control !== "conditionBranch" || !branch.parentId) {
+        return null;
+    }
+    const condition = scene.blocks[branch.parentId];
+    if (!condition) {
+        return null;
+    }
+    const siblings = condition.childrenIds;
+    const index = siblings.indexOf(branchId);
+    const hasElse = siblings.some(id => {
+        const child = scene.blocks[id];
+        return child?.kind === "control" && child.payload.control === "conditionBranch" && child.payload.branch === "else";
+    });
+    if (branch.payload.branch === "else") {
+        return { conditionId: condition.id, branch: "elseIf", beforeBlockId: branchId };
+    }
+    if (!hasElse && index === siblings.length - 1) {
+        return { conditionId: condition.id, branch: "else", beforeBlockId: null };
+    }
+    return { conditionId: condition.id, branch: "elseIf", beforeBlockId: siblings[index + 1] ?? null };
+}
+
+/**
+ * The container an empty line at the very end of a body steps out of, or null where it stays a line.
+ *
+ * Enter on an empty last item ends a list in any editor; here it ends the block the caret is writing
+ * in, so a branch, an option or a loop body can be left without reaching for the mouse. The step goes
+ * one block at a time: out of an option is out of its menu, out of a branch is out of its condition
+ * (neither has room for a plain line between its parts), out of anything else is out of that block.
+ * A line in the middle of a body, or one at the scene's own level, is just an empty line.
+ */
+export function containerExitedByEmptyLine(scene: StoryScene, target: StoryBlockTarget): StoryBlockId | null {
+    if (!target.parentId || target.beforeBlockId) {
+        return null;
+    }
+    const parent = scene.blocks[target.parentId];
+    if (!parent) {
+        return null;
+    }
+    if (isStructuralChild(parent)) {
+        return parent.parentId && scene.blocks[parent.parentId] ? parent.parentId : null;
+    }
+    return parent.id;
+}
+
+/**
+ * What Enter on an empty slot does at `target` - the one answer both the commit and the slot's key
+ * hint read, so the hint cannot promise something the key does not do.
+ *
+ * - `option`: the last line of an option's body becomes the menu's next option (after `optionId`).
+ *   Stepping out of an option lands at the menu's own level, and a menu holds nothing but options, so
+ *   the line there can only be one.
+ * - `exit`: the last line of any other block steps out of it, reopening after `containerId`
+ *   ({@link containerExitedByEmptyLine}).
+ * - null: a line mid-body or at the scene's level, which stays a blank row.
+ */
+export function emptyLineEnterAction(
+    scene: StoryScene,
+    target: StoryBlockTarget,
+): { kind: "option"; optionId: StoryBlockId; menuId: StoryBlockId } | { kind: "exit"; containerId: StoryBlockId } | null {
+    if (!target.parentId || target.beforeBlockId) {
+        return null;
+    }
+    const parent = scene.blocks[target.parentId];
+    if (parent?.kind === "nodeAction" && parent.payload.action === "choiceOption" && parent.parentId && scene.blocks[parent.parentId]) {
+        return { kind: "option", optionId: parent.id, menuId: parent.parentId };
+    }
+    const exited = containerExitedByEmptyLine(scene, target);
+    return exited ? { kind: "exit", containerId: exited } : null;
 }
 
 /**
@@ -455,7 +641,8 @@ function enclosingId(scene: StoryScene, blockId: StoryBlockId, ancestors: Set<St
  * drops *before* it.
  *
  * Returns null when the drop cannot mean anything: an empty selection, a target that is one of the
- * moving rows, or a target inside a moving row's own subtree (a container cannot be moved into itself).
+ * moving rows, a target inside a moving row's own subtree (a container cannot be moved into itself),
+ * or a parent that does not take these rows (see `canPlaceBlockUnder`).
  */
 export function planBlockGroupMove(
     scene: StoryScene,
@@ -475,6 +662,13 @@ export function planBlockGroupMove(
     const siblings = target.parentId ? scene.blocks[target.parentId]?.childrenIds : scene.rootBlockIds;
     const targetIndex = siblings?.indexOf(targetBlockId) ?? -1;
     if (!siblings || targetIndex === -1) {
+        return null;
+    }
+    // A drop that would put a line straight under a condition or a choice (or a branch / option
+    // anywhere else) is refused: the rows go back where they were rather than into a tree the
+    // compiler rejects.
+    const parent = target.parentId ? scene.blocks[target.parentId] : null;
+    if (roots.some(id => { const block = scene.blocks[id]; return !block || !canPlaceBlockUnder(parent, block); })) {
         return null;
     }
     const blockIds = inDocumentOrder(scene, rootSet);
