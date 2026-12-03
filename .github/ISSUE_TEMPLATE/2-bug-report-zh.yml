@@ -2,6 +2,7 @@ name: 🐛 报告 Bug
 description: 报告 NarraLeaf Studio 中的问题
 title: "[Bug] "
 labels: ["bug"]
+type: Bug
 body:
   - type: markdown
     attributes:
@@ -23,9 +24,7 @@ body:
       label: 操作系统
       options:
         - macOS（Apple 芯片）
-        - macOS（Intel）
         - Windows
-        - Linux
     validations:
       required: true
   - type: input

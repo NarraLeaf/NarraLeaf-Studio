@@ -2,6 +2,7 @@ name: 💡 Feature Request
 description: Suggest a new feature or an improvement for NarraLeaf Studio
 title: "[Feature] "
 labels: ["enhancement"]
+type: Feature
 body:
   - type: markdown
     attributes:
