@@ -133,7 +133,7 @@ import {
 } from "../preview/compiler/gameRuntimeArtifactCompiler";
 import { compileGameRuntimeArtifactInWorker } from "../preview/compiler/compileGameRuntimeArtifactInWorker";
 import { buildWebIndexHtml, WEB_APPLE_TOUCH_FILENAME, WEB_FAVICON_FILENAME } from "../preview/compiler/webShell";
-import { copyPlayerTileImages } from "@/buildWorker/packagePlayerGame";
+import { copyPlayerTileImages } from "../../../../buildWorker/packagePlayerGame";
 import { formatPreviewProcessOutput } from "../preview/PreviewManager";
 import { selectProjectRuntimePlugins, type RuntimePluginPackSelection } from "../preview/selectRuntimePlugins";
 import type {
