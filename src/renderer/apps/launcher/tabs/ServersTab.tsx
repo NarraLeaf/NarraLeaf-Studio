@@ -11,7 +11,7 @@ import {
     TabStrip,
 } from "@/lib/components/elements";
 import { useTranslation } from "@/lib/i18n";
-import { getProfile, listProjects, useTeamCapability, useTeamConnection } from "@/lib/team";
+import { getProfile, listProjects, useRetryWhenReachable, useTeamCapability, useTeamConnection } from "@/lib/team";
 import { TeamAvatar } from "@/lib/team/TeamAvatar";
 import { useActiveSignIn } from "@/lib/team/TeamAccountMenu";
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
@@ -134,6 +134,8 @@ export function ServersTab({ onForget, deepLink, addRequest }: ServersTabProps =
     const [wizardError, setOperationError] = useState<string | null>(null);
     const [projects, setProjects] = useState<VcsServerProject[] | null>(null);
     const [problem, setProblem] = useState<TranslationKey | null>(null);
+    /** Whether the last read failed because the server could not be reached, which is worth retrying. */
+    const [unreachable, setUnreachable] = useState(false);
     const [reading, setReading] = useState(false);
     const { repositories, readLocal } = useLocalRepositories();
     /** Making a project for this server, and the dialog for one it would not take. */
@@ -192,12 +194,26 @@ export function ServersTab({ onForget, deepLink, addRequest }: ServersTabProps =
     // such as a token this installation no longer has.
     const signedInAt = servers.find(entry => entry.remoteOrigin === chosen)?.signedInAt;
 
+    /** Put what one read of the list answered on screen, unless a later read has started. */
+    const landList = useCallback((ticket: number, result: Awaited<ReturnType<typeof listProjects>>) => {
+        if (ticket !== latest.current) return;
+        setReading(false);
+        if (!result.ok) {
+            const kind = serverProblemFromTeam(result.problem).kind;
+            setUnreachable(kind === "unreachable");
+            setProblem(SERVER_PROBLEM_KEYS[kind]);
+            return;
+        }
+        setProjects(result.value.projects);
+    }, []);
+
     useEffect(() => {
         if (chosen === null) return;
         const ticket = latest.current + 1;
         latest.current = ticket;
         setReading(true);
         setProblem(null);
+        setUnreachable(false);
         setProjects(null);
         // A project open on the server being left does not stay open on the one arriving,
         // and a reader who was in the roster arrives in the list.
@@ -215,18 +231,24 @@ export function ServersTab({ onForget, deepLink, addRequest }: ServersTabProps =
                 const answered = await bridge.vcs.refreshServer(chosen).catch(() => null);
                 if (answered?.success) await reload();
             }
-            const result = await listProjects(chosen);
-            if (ticket !== latest.current) return;
-            setReading(false);
-            if (!result.ok) {
-                setProblem(SERVER_PROBLEM_KEYS[serverProblemFromTeam(result.problem).kind]);
-                return;
-            }
-            setProjects(result.value.projects);
+            landList(ticket, await listProjects(chosen));
         })();
     // `peopleMode` is read for the view to land on and is not a reason to read again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [chosen, signedInAt, reload]);
+
+    // The list again, and only the list, once a server that could not be reached comes up: the
+    // read above also resets which view and project are open, which a reconnect must not do.
+    const retryList = useCallback(() => {
+        if (chosen === null) return;
+        const ticket = latest.current + 1;
+        latest.current = ticket;
+        setReading(true);
+        setProblem(null);
+        setUnreachable(false);
+        void listProjects(chosen).then(result => landList(ticket, result));
+    }, [chosen, landList]);
+    useRetryWhenReachable(chosen, unreachable, retryList);
 
     const session = useMemo(
         () => servers.find(entry => entry.remoteOrigin === chosen) ?? null,

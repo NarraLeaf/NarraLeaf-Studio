@@ -51,6 +51,7 @@ const bridge = vi.hoisted(() => ({
     capabilities: [] as string[],
     /** Global settings by key; the tab's own tests were written for the list on this tab. */
     settings: { "team.projectsPlacement": "team" } as Record<string, unknown>,
+    connectionListeners: [] as Array<(message: { connection: Record<string, unknown> }) => void>,
 }));
 
 /**
@@ -157,7 +158,10 @@ vi.mock("@/lib/app/bridge", () => ({
             }),
             unsubscribe: () => Promise.resolve({ success: true, data: undefined }),
             onEvent: () => ({ cancel: () => undefined }),
-            onConnectionChanged: () => ({ cancel: () => undefined }),
+            onConnectionChanged: (listener: (message: { connection: Record<string, unknown> }) => void) => {
+                bridge.connectionListeners.push(listener);
+                return { cancel: () => { bridge.connectionListeners = bridge.connectionListeners.filter(entry => entry !== listener); } };
+            },
         },
     }),
 }));
@@ -198,6 +202,7 @@ function project(overrides: Partial<VcsServerProject> = {}): VcsServerProject {
 
 afterEach(() => {
     cleanup();
+    bridge.connectionListeners = [];
     bridge.servers = [];
     bridge.projects = [];
     bridge.repositories = [];
@@ -561,6 +566,39 @@ describe("reaching a server", () => {
 
         await waitFor(() => expect(document.body.textContent)
             .toContain("launcher.servers.problem.unreachable"));
+    });
+
+    it("reads the list again once a server that was not answering comes up", async () => {
+        bridge.servers = [session()];
+        bridge.listServerProjects.mockResolvedValueOnce({
+            success: true, data: { ok: false, problem: { kind: "unreachable" } },
+        });
+        render(<ServersTab />);
+        await waitFor(() => expect(document.body.textContent)
+            .toContain("launcher.servers.problem.unreachable"));
+
+        bridge.listServerProjects.mockResolvedValue({ success: true, data: { ok: true, projects: [project()] } });
+        const ready = { remoteOrigin: ORIGIN, state: "ready", capabilities: [], since: 2, session: "s-1" };
+        for (const listener of [...bridge.connectionListeners]) listener({ connection: ready });
+
+        await waitFor(() => expect(screen.getByText("Moonlit")).toBeTruthy());
+        expect(document.body.textContent).not.toContain("launcher.servers.problem.unreachable");
+        expect(bridge.listServerProjects).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not read again for a session when the server refused the account", async () => {
+        bridge.servers = [session()];
+        bridge.listServerProjects.mockResolvedValue({
+            success: true, data: { ok: false, problem: { kind: "refused" } },
+        });
+        render(<ServersTab />);
+        await waitFor(() => expect(document.body.textContent)
+            .toContain("launcher.servers.problem.refused"));
+
+        const ready = { remoteOrigin: ORIGIN, state: "ready", capabilities: [], since: 2, session: "s-1" };
+        for (const listener of [...bridge.connectionListeners]) listener({ connection: ready });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(bridge.listServerProjects).toHaveBeenCalledTimes(1);
     });
 
     it("asks again once the server is added again in another window", async () => {

@@ -79,7 +79,7 @@ interface Driven {
     events: { topic: string; seq: number; payload: unknown }[];
 }
 
-function drive(): Driven {
+function drive(log?: (line: string) => void): Driven {
     const sockets: FakeSocket[] = [];
     const states: TeamConnection["state"][] = [];
     const events: Driven["events"] = [];
@@ -91,6 +91,7 @@ function drive(): Driven {
         identity: { installation: "installation-1", label: "Nomen", agent: "Studio 0.0.0-test" },
         onEvent: (event) => events.push(event),
         onStatus: (connection) => states.push(connection.state),
+        log,
         openSocket: (options) => {
             const socket = new FakeSocket(options);
             sockets.push(socket);
@@ -234,6 +235,45 @@ describe("subscriptions", () => {
         expect(driven.events).toEqual([
             { topic: "projects", seq: 8, payload: { kind: "project-read" } },
         ]);
+    });
+
+    it("says in the log why there is no session, once per reason rather than once per retry", async () => {
+        vi.useFakeTimers();
+        try {
+            const lines: string[] = [];
+            const driven = drive((line) => lines.push(line));
+            driven.client.connect();
+            current(driven).drop({ detail: "connect EHOSTUNREACH 192.168.1.100:54080" });
+            await vi.advanceTimersByTimeAsync(1_000);
+            current(driven).drop({ detail: "connect EHOSTUNREACH 192.168.1.100:54080" });
+            await vi.advanceTimersByTimeAsync(2_000);
+            current(driven).drop({ detail: "that server answered 401", status: 401 });
+
+            const dropped = lines.filter((line) => line.startsWith("[Team] No session"));
+            expect(dropped).toEqual([
+                "[Team] No session with lore://team.example.lan:41337 at https://team.example.lan:54080: connect EHOSTUNREACH 192.168.1.100:54080",
+                "[Team] No session with lore://team.example.lan:41337 at https://team.example.lan:54080: that server answered 401 (HTTP 401)",
+            ]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("logs the same reason again once a session has opened in between", async () => {
+        vi.useFakeTimers();
+        try {
+            const lines: string[] = [];
+            const driven = drive((line) => lines.push(line));
+            driven.client.connect();
+            current(driven).drop({ detail: "the connection closed" });
+            await vi.advanceTimersByTimeAsync(1_000);
+            current(driven).greet();
+            current(driven).drop({ detail: "the connection closed" });
+
+            expect(lines.filter((line) => line.startsWith("[Team] No session"))).toHaveLength(2);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("asks for its topics again on a session it did not ask for", async () => {

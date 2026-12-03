@@ -33,6 +33,9 @@ const bridge = vi.hoisted(() => ({
     listServerProjects: vi.fn((_remoteOrigin: string) => Promise.resolve()),
     launchProjectWizard: vi.fn<(props: unknown) => Promise<unknown>>(() => Promise.resolve({ success: true, data: null })),
     settings: {} as Record<string, unknown>,
+    /** How many of the next project-list reads find the server not answering. */
+    listFailures: 0,
+    connectionListeners: [] as Array<(message: { connection: Record<string, unknown> }) => void>,
 }));
 
 vi.mock("@/lib/settings/useGlobalSetting", () => ({
@@ -57,10 +60,17 @@ vi.mock("@/lib/app/bridge", () => ({
             subscribe: () => Promise.resolve({ success: true, data: { ok: false, problem: { kind: "unsupported" } } }),
             unsubscribe: () => Promise.resolve({ success: true, data: undefined }),
             onEvent: () => ({ cancel: () => undefined }),
-            onConnectionChanged: () => ({ cancel: () => undefined }),
+            onConnectionChanged: (listener: (message: { connection: Record<string, unknown> }) => void) => {
+                bridge.connectionListeners.push(listener);
+                return { cancel: () => { bridge.connectionListeners = bridge.connectionListeners.filter(entry => entry !== listener); } };
+            },
             call: async (remoteOrigin: string, method: string) => {
                 if (method !== "projects.list") return { success: true, data: { ok: false, problem: { kind: "unsupported" } } };
                 await bridge.listServerProjects(remoteOrigin);
+                if (bridge.listFailures > 0) {
+                    bridge.listFailures -= 1;
+                    return { success: true, data: { ok: false, problem: { kind: "offline", detail: "no session with that server" } } };
+                }
                 return { success: true, data: { ok: true, value: { projects: bridge.serverProjects } } };
             },
         },
@@ -89,6 +99,8 @@ beforeEach(() => {
     bridge.listServerProjects.mockClear();
     bridge.launchProjectWizard.mockClear();
     bridge.settings = {};
+    bridge.listFailures = 0;
+    bridge.connectionListeners = [];
 });
 
 afterEach(cleanup);
@@ -203,6 +215,27 @@ describe("team projects not yet cloned", () => {
         expect(group.textContent).toContain("launcher.projects.team.uncloned(Blackwood Studio)");
         // After the row for the copy that is here, not before it.
         expect(row().compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("are read again once a server that was not answering comes up", async () => {
+        // Studio had just started: the first read gave up before the session opened.
+        bridge.listFailures = 1;
+        render(<ProjectsTab />);
+
+        await screen.findByText("launcher.projects.team.listFailed(launcher.servers.problem.unreachable)");
+        expect(bridge.listServerProjects).toHaveBeenCalledTimes(1);
+
+        const ready = { remoteOrigin: ORIGIN, state: "ready", capabilities: [], since: 2, session: "s-1" };
+        for (const listener of [...bridge.connectionListeners]) listener({ connection: ready });
+
+        await waitFor(() => expect(unclonedIds()).toEqual([NEWER_ID, OTHER_ID]));
+        expect(document.querySelector("[data-team-list-problem]")).toBeNull();
+        expect(bridge.listServerProjects).toHaveBeenCalledTimes(2);
+
+        // The same session announced again is not a reason to read again.
+        for (const listener of [...bridge.connectionListeners]) listener({ connection: { ...ready } });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(bridge.listServerProjects).toHaveBeenCalledTimes(2);
     });
 
     it("count a personal copy with the same id as not cloned", async () => {

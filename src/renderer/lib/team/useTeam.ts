@@ -1,7 +1,7 @@
 /**
  * Holding a session from a screen.
  *
- * Three hooks, and between them they are the whole of what a screen has to know about a
+ * Four hooks, and between them they are the whole of what a screen has to know about a
  * server being a live thing rather than a series of requests:
  *
  *  - {@link useTeamConnection} - open a session with one server and follow where it
@@ -13,6 +13,8 @@
  *    it with one rule.
  *  - {@link useTeamCapability} - whether this deployment offers something at all. Checked
  *    before drawing, never by calling and reading the refusal.
+ *  - {@link useRetryWhenReachable} - for a screen that reads once rather than by topic: ask
+ *    again when a server that was not answering comes up.
  *
  * What is deliberately not here is caching. A screen reads what it needs when it opens
  * and when it is told something changed, and two screens showing the same thing ask
@@ -180,4 +182,43 @@ export function useTeamTopics<T>(
     }, [remoteOrigin, ready, connection.since, refresh]);
 
     return { value, problem, loading, refresh };
+}
+
+/**
+ * Run `retry` once each time a session with the server comes up while the last read failed
+ * for want of one.
+ *
+ * For a screen that reads once when it opens rather than through {@link useTeamTopics}. The
+ * first read is often asked while the session is still opening - Studio has just started, the
+ * machine has just woken, the server is a moment from answering - and gives up after its own
+ * wait. Without this the refusal it came back with stayed on screen for as long as the screen
+ * did, beside a server that had been answering for minutes.
+ *
+ * **Keyed on the session id, not on readiness.** A reconnect is a new session with a new id, so
+ * a server that drops and comes back is retried again; one session is retried at most once, so
+ * a read that fails on a session that is up cannot turn into a loop.
+ *
+ * Only an unreachable server is worth it. A refusal of the account is answered the same way by
+ * every session, and asking again would only ask again.
+ */
+export function useRetryWhenReachable(
+    remoteOrigin: string | null,
+    unreachable: boolean,
+    retry: () => void,
+): void {
+    const connection = useTeamConnection(remoteOrigin);
+    const session = connection.state === "ready" ? connection.session ?? `since:${connection.since}` : null;
+    const retried = useRef<string | null>(null);
+    const latestRetry = useRef(retry);
+    // Before the effect below, which is the order effects run in: the retry it calls is this render's.
+    useEffect(() => {
+        latestRetry.current = retry;
+    }, [retry]);
+
+    useEffect(() => {
+        if (!unreachable || session === null) return;
+        if (retried.current === session) return;
+        retried.current = session;
+        latestRetry.current();
+    }, [unreachable, session]);
 }
