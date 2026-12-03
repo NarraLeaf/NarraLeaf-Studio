@@ -1293,6 +1293,7 @@ export function ContentSection({
     // desktop game; the web export is a static site and honours neither, which is worth a line when
     // web is in the selection and is noise on every other build.
     const buildsWeb = state.formats.web.size > 0;
+    const buildsPlayer = state.formats.player.size > 0;
     const networkPolicyOptions: SelectOption[] = useMemo(
         () => NETWORK_ACCESS_POLICIES.map(value => ({
             value,
@@ -1322,6 +1323,9 @@ export function ContentSection({
             />
             {buildsWeb && (
                 <p className="text-2xs leading-relaxed text-fg-subtle">{t("build.webStaticNotice")}</p>
+            )}
+            {buildsPlayer && (
+                <p className="text-2xs leading-relaxed text-fg-subtle">{t("build.playerStaticNotice")}</p>
             )}
 
             <PluginList

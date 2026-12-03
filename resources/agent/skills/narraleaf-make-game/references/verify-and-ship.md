@@ -224,7 +224,10 @@ clean:
 
 `build {target:"current"}` builds for the platform Studio runs on (`windows`, `macos`, `linux`,
 `web` for the others; `output` to choose the directory). It runs the same pipeline as Studio's Build
-menu and returns the output directory. It is refused when:
+menu and returns the output directory. A NarraLeaf Player package (`.nlgame`) is built from Studio's
+Build menu with the Player target; it is the same compiled site as the web export, wrapped for the
+launcher. Its publisher ID, quick start choice and wide or large tile images come from
+Project ▸ Settings ▸ NarraLeaf Player. It is refused when:
 
 - the project is not trusted (`untrusted`) - the author must trust it in Studio;
 - lint has errors - fix them;

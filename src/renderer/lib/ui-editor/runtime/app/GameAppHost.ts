@@ -139,6 +139,9 @@ export type GameAppSaveStore = {
 /** One slot as a listing sees it. */
 export type GameAppSaveHeader = {
     id: string;
+    /** The record's own clock, when the shell's header carries it. Player's continues read these. */
+    createdAt?: string;
+    updatedAt?: string;
     /** Absent on records written before the stamp existed. */
     compatibility?: SaveCompatibilityStamp;
     /** Seconds of play behind the save; absent on records written before playtime was tracked. */
@@ -156,7 +159,12 @@ export type GameAppBootAction =
           /** Scene Snapshot whose variable values seed the launch (Phase 2); omitted = declared defaults. */
           snapshotId?: string;
       }
-    | { kind: "surface" };
+    | { kind: "surface" }
+    /**
+     * NarraLeaf Player asked to resume the most recent save. `saveId` is the host's choice when it
+     * already read the slot table; absent means "read the newest header and load it".
+     */
+    | { kind: "continue"; saveId?: string };
 
 /**
  * Everything the shared game app orchestrator needs from its host

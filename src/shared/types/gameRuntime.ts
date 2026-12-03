@@ -102,6 +102,18 @@ export type GameRuntimeLaunchEntry =
           surfaceId?: UISurfaceId;
       };
 
+/**
+ * How NarraLeaf Player asked for this run.
+ *
+ * The web and desktop shells never set it. `player.js` copies the answer from the host before the
+ * renderer bundle runs, and `GameRuntimeApp` turns it into the boot action. `quickStart` skips the
+ * entry surface; `continue` additionally names the slot the launcher considers current.
+ */
+export type GameRuntimeLaunchOptions = {
+    mode: "start" | "quickStart" | "continue";
+    saveId?: string;
+};
+
 export type PreviewStatus =
     | "idle"
     | "preparing"
@@ -888,6 +900,11 @@ export type GameCrashReportResult =
 export type GameRuntimePreloadBridge = {
     readPack(): Promise<GameRuntimePackV1>;
     assetUrl(assetId: string): string;
+    /**
+     * How the host asked for this run. Absent on the desktop and web shells, which always open the
+     * entry surface; NarraLeaf Player sets it from its own launch menu.
+     */
+    launchOptions?: GameRuntimeLaunchOptions;
     /**
      * Resolve a pack plugin runtime entry (`GameRuntimePackPluginEntry.
      * entryRelativePath`) to a loadable URL. Each shell maps it onto its own

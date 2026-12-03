@@ -27,6 +27,7 @@ import { BLUEPRINT_INPUT_MISSING_MESSAGE_KEY } from "@/lib/ui-editor/blueprint-n
 import { describeAssetResolutionFailure } from "@/lib/ui-editor/runtime/assetResolution";
 import { GameApp, type GameAppTestControls } from "@/lib/ui-editor/runtime/app/GameApp";
 import type { GameAppFrameContext, GameAppHost, GameAppSaveStore } from "@/lib/ui-editor/runtime/app/GameAppHost";
+import type { GameAppBootAction } from "@/lib/ui-editor/runtime/app/GameAppHost";
 import { StageViewportFrame } from "@/lib/ui-editor/runtime/app/StageViewportFrame";
 import { GAME_STAGE_BASE_CLASS_NAME } from "@/lib/ui-editor/runtime/app/gameStageBase";
 import { StageLetterbox } from "@/lib/ui-editor/runtime/app/StageLetterbox";
@@ -41,6 +42,7 @@ import { isMobileShellDocument, resolveStageViewport } from "./stageViewportConf
 import type { GameTestCommand } from "@shared/types/gameTest";
 import { readRuntimeTestCommandSource, readRuntimeTestSignalReporter } from "../gameTestSignal";
 import { listPackPuppetBackendSources, resolvePackModelBundleUrl } from "@/lib/ui-editor/runtime/game/puppetPackRuntimes";
+import { resolveStagePreloadTarget } from "@/lib/ui-editor/runtime/game/resolveDefaultLaunchScene";
 import type { WeatherBakeSpec } from "@shared/weather/model";
 import { weatherClipAssetId } from "@shared/weather/stage";
 import {
@@ -955,6 +957,17 @@ function GameRuntimeSession() {
         if (!pack) {
             return null;
         }
+        const launchOptions = bridge?.launchOptions;
+        const quickStartTarget = launchOptions?.mode === "quickStart"
+            ? resolveStagePreloadTarget(pack.bundle)
+            : null;
+        const bootAction: GameAppBootAction = launchOptions?.mode === "quickStart" && quickStartTarget
+            ? { kind: "story", storyId: quickStartTarget.storyId, sceneId: quickStartTarget.sceneId }
+            : launchOptions?.mode === "continue"
+                ? { kind: "continue", ...(launchOptions.saveId ? { saveId: launchOptions.saveId } : {}) }
+                : pack.entry.kind === "story"
+                    ? { kind: "story", storyId: pack.entry.storyId, sceneId: pack.entry.sceneId }
+                    : { kind: "surface" };
         return {
             id: "Runtime",
             bundle: pack.bundle,
@@ -970,9 +983,7 @@ function GameRuntimeSession() {
             installedDlcIds: pack.installedDlc,
             ready: runtimeReady,
             onBootProgress,
-            bootAction: pack.entry.kind === "story"
-                ? { kind: "story", storyId: pack.entry.storyId, sceneId: pack.entry.sceneId }
-                : { kind: "surface" },
+            bootAction,
             persistenceAdapter,
             onDebugEvent,
             disposeMessage: "Preview runtime disposed",

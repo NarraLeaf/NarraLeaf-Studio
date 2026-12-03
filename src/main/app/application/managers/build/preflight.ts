@@ -407,8 +407,9 @@ export function readProjectSigningIds(projectConfig: ProjectConfigData | null): 
 
 /**
  * The signing slot a build target draws its credential from, or null when the
- * target has none to draw. Only a web export has none: it is files on a server,
- * with nothing to sign and nothing to check a signature.
+ * target has none to draw. A web export and a Player game package are files on
+ * a server or a player's library, with nothing to sign and nothing to check a
+ * signature.
  *
  * Exhaustive on purpose - the next platform addition must answer this question
  * rather than fall through to "unsigned" unnoticed.
@@ -426,6 +427,7 @@ export function signingPlatformForTarget(platform: GameBuildPlatform): SigningPl
         case "ios":
             return "ios";
         case "web":
+        case "player":
             return null;
     }
 }

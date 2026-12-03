@@ -1,4 +1,5 @@
 import { legacyAsciiName, sanitizeProjectFileName } from "@shared/utils/nlproj";
+import { playerExportFileName } from "@shared/player/playerPackage";
 import type { StudioTaskProgress } from "@shared/types/studioTask";
 
 /**
@@ -6,8 +7,11 @@ import type { StudioTaskProgress } from "@shared/types/studioTask";
  * preload bridge and workspace renderer.
  */
 
-/** Platforms a project can be packaged for. */
-export type GameBuildPlatform = "windows" | "macos" | "linux" | "web" | "android" | "ios";
+/**
+ * Platforms a project can be packaged for. "player" is the multi-game launcher: it compiles the
+ * same static site as "web" and wraps it in a `.nlgame` container instead of a folder or zip.
+ */
+export type GameBuildPlatform = "windows" | "macos" | "linux" | "web" | "player" | "android" | "ios";
 
 /**
  * Mobile platforms repack a prebuilt WebView shell template (pure TS, offline);
@@ -17,17 +21,18 @@ export type GameBuildMobilePlatform = "android" | "ios";
 
 /**
  * Desktop platforms package an Electron shell through electron-builder; the
- * "web" platform emits a static site and the mobile platforms repack a shell
- * template - neither touches the packager.
+ * "web" and "player" platforms emit a compiled site and the mobile platforms
+ * repack a shell template - none of them touches the packager.
  */
-export type GameBuildDesktopPlatform = Exclude<GameBuildPlatform, "web" | GameBuildMobilePlatform>;
+export type GameBuildDesktopPlatform = Exclude<GameBuildPlatform, "web" | "player" | GameBuildMobilePlatform>;
 
 /**
  * Distribution formats. "dir" is the unpacked folder (fast local check; for
- * web it is the deployable site folder), "zip" a portable archive,
- * "apk"/"aab"/"ipa" the mobile packages; the rest are per-platform installers.
+ * web it is the deployable site folder), "zip" a portable archive, "nlgame" the
+ * single-file package NarraLeaf Player installs, "apk"/"aab"/"ipa" the mobile
+ * packages; the rest are per-platform installers.
  */
-export type GameBuildFormat = "dir" | "zip" | "nsis" | "dmg" | "appimage" | "apk" | "aab" | "ipa";
+export type GameBuildFormat = "dir" | "zip" | "nlgame" | "nsis" | "dmg" | "appimage" | "apk" | "aab" | "ipa";
 
 /**
  * The packages a mobile platform emits. Android has two, and they are formats
@@ -603,6 +608,7 @@ export const GAME_BUILD_FORMATS_BY_PLATFORM: Record<GameBuildPlatform, GameBuild
     macos: ["zip", "dmg", "dir"],
     linux: ["zip", "appimage", "dir"],
     web: ["zip", "dir"],
+    player: ["nlgame"],
     android: ["apk", "aab"],
     ios: ["ipa"],
 };
@@ -619,6 +625,11 @@ export function isDesktopBuildPlatform(platform: GameBuildPlatform): platform is
 
 export function isMobileBuildPlatform(platform: GameBuildPlatform): platform is GameBuildMobilePlatform {
     return platform === "android" || platform === "ios";
+}
+
+/** The multi-game launcher's package target: a compiled site in a `.nlgame` container. */
+export function isPlayerBuildPlatform(platform: GameBuildPlatform): platform is "player" {
+    return platform === "player";
 }
 
 /** Reverse-domain identifiers usable as a bundle/app id verbatim. */
@@ -716,6 +727,7 @@ const BUILDER_OS_TOKEN: Record<GameBuildDesktopPlatform, string> = {
  */
 const BUILDER_EXT_TOKEN: Record<Exclude<GameBuildFormat, "dir">, string> = {
     zip: "zip",
+    nlgame: "nlgame",
     nsis: "exe",
     dmg: "dmg",
     appimage: "AppImage",
@@ -980,6 +992,19 @@ export function predictGameBuildArtifacts(input: {
             }
             continue;
         }
+        if (platform === "player") {
+            for (const format of target.formats) {
+                if (format === "nlgame") {
+                    predicted.push({
+                        name: playerExportFileName(artifactBaseName, version),
+                        kind: "file",
+                        platform: "player",
+                        format,
+                    });
+                }
+            }
+            continue;
+        }
         if (platform === "android" || platform === "ios") {
             // One artifact per selected format, not one per platform: an Android
             // target asked for both packages writes both, off the same repack.
@@ -1060,6 +1085,7 @@ export function hostPackagesWithoutPlatformTools(host: GameBuildPlatform, target
             return host === "windows";
         case "windows":
         case "web":
+        case "player":
         case "android":
         case "ios":
             return false;
@@ -1089,6 +1115,7 @@ export function hostBuildableFormats(host: GameBuildPlatform, target: GameBuildP
             return offered.filter(format => format === "zip" || format === "appimage");
         case "windows":
         case "web":
+        case "player":
         case "android":
         case "ios":
             return offered;

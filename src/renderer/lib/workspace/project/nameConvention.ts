@@ -94,6 +94,9 @@ export const ProjectNameConvention = {
      */
     ProjectIconDerived: ["resources", "icons", "derived/"],
     ProjectIconDerivedFile: (fileName: string) => ["resources", "icons", "derived", fileName],
+    /** NarraLeaf Player tile artwork, kept beside the app icons because both ride in the project. */
+    PlayerTiles: ["resources", "player/"],
+    PlayerTile: (kind: string, ext: string) => ["resources", "player", `${kind}.${ext}` as const],
     AssetsContent: ["assets", "content/"],
     AssetsDataShard: (id: string) => ["assets", "content", ...splitId(id)],
     Scripts: ["scripts/"],

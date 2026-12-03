@@ -63,6 +63,7 @@ export const project = {
         crash: "崩溃",
         letterbox: "黑边",
         mobile: "移动端",
+        player: "NarraLeaf Player",
     },
     compressionMode: {
         auto: "自动",
@@ -488,6 +489,19 @@ export const project = {
         // 不叫「移动端方向」：它就在「移动端」小标题底下，重复那个词还会让标签在 318px 面板里换行。
         orientationTitle: "屏幕方向",
         orientationDescription: "移动端构建启动时锁定的屏幕方向",
+        publisherTitle: "发行者 ID",
+        publisherDescription: "游戏 ID 的前半段；留空时按作者名生成",
+        publisherPlaceholder: "mewbaka",
+        playerGameIdPreview: "游戏 ID：{gameId}",
+        playerWideTileTitle: "宽磁贴",
+        playerWideTileDescription: "在 NarraLeaf Player 中按 2:1 显示；留空时使用项目图标",
+        playerLargeTileTitle: "大磁贴",
+        playerLargeTileDescription: "在 NarraLeaf Player 中按 4:3 显示；留空时使用项目图标",
+        playerTileChoose: "选择图片",
+        playerTileReplace: "更换图片",
+        playerTileRemove: "移除磁贴图",
+        quickStartTitle: "快速开始",
+        quickStartDescription: "允许 NarraLeaf Player 跳过标题页，从「开始游戏」指向的位置进入",
         orientation: {
             landscape: "横屏",
             portrait: "竖屏",

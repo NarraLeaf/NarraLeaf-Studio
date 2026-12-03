@@ -1194,6 +1194,7 @@ export const workspace = {
                 assets: "资产库",
                 // Studio 自身的状态，不属于作者的项目；用于「无法保存」的提示。
                 projectIcon: "项目图标",
+                playerTile: "Player 磁贴图",
                 panelLayout: "面板布局",
                 recentColors: "最近使用的颜色",
                 teamDocs: "团队项目的同步位置",

@@ -28,6 +28,7 @@ import type { SaveCompatibilityConfiguration } from "@shared/types/saveCompatibi
 import type { SaveLocationConfiguration } from "@shared/utils/userDataLocation";
 import type { LanguageChangeConfiguration } from "@shared/types/localization";
 import type { SigningPlatform } from "@shared/types/signing";
+import type { PlayerProjectSettings } from "@shared/player/playerPackage";
 import type { WindowConfiguration } from "@shared/types/appWindow";
 import type { LetterboxConfiguration } from "@shared/types/letterbox";
 import type { VfxConfiguration } from "@shared/types/vfx";
@@ -470,6 +471,8 @@ export type ProjectAppConfiguration = {
     assetCompression?: AssetCompressionConfiguration;
     /** Mobile shell behaviour; absent until configured (see the defaults). */
     mobile?: MobileConfiguration;
+    /** NarraLeaf Player export identity and launch options; absent until configured. */
+    player?: PlayerProjectSettings;
     /** What the shipped game's window does; absent until configured (see the defaults). */
     window?: WindowConfiguration;
     /** What the game shows outside its stage; absent until configured (see the defaults). */
@@ -709,7 +712,7 @@ export function lintingConfigurationForWrite(stored: unknown, patch: Partial<Lin
 }
 
 /** Platforms a stored selection may name. */
-const ALL_BUILD_PLATFORMS: GameBuildPlatform[] = ["windows", "macos", "linux", "web", "android", "ios"];
+const ALL_BUILD_PLATFORMS: GameBuildPlatform[] = ["windows", "macos", "linux", "web", "player", "android", "ios"];
 
 /** Keep only formats electron-builder supports for the given platform. */
 function sanitizeFormats(platform: GameBuildPlatform, value: unknown): GameBuildFormat[] {

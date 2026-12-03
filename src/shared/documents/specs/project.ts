@@ -151,6 +151,11 @@ const LABEL = {
     mobileCropX: "documentDiff.project.mobileCropX",
     mobileCropY: "documentDiff.project.mobileCropY",
 
+    player: "documentDiff.project.player",
+    playerPublisher: "documentDiff.project.playerPublisher",
+    playerQuickStart: "documentDiff.project.playerQuickStart",
+    playerTiles: "documentDiff.project.playerTiles",
+
     autoSave: "documentDiff.project.autoSave",
     autoSaveEnabled: "documentDiff.project.autoSaveEnabled",
     autoSaveInterval: "documentDiff.project.autoSaveInterval",
@@ -339,6 +344,14 @@ const APP_GROUPS: ReadonlyMap<string, ConfigGroup> = new Map<string, ConfigGroup
             fit: LABEL.mobileFit,
             cropAnchorX: LABEL.mobileCropX,
             cropAnchorY: LABEL.mobileCropY,
+        },
+    }],
+    ["player", {
+        label: LABEL.player,
+        fields: {
+            publisherId: LABEL.playerPublisher,
+            allowQuickStart: LABEL.playerQuickStart,
+            tiles: LABEL.playerTiles,
         },
     }],
     ["distribution", {label: LABEL.distribution, fields: {}}],

@@ -1220,6 +1220,7 @@ export const workspace = {
                 assets: "アセットのライブラリ",
                 // Studio 自身の状態で、作者のプロジェクトではない。「保存できなかった」の通知で使う。
                 projectIcon: "プロジェクトのアイコン",
+                playerTile: "Player のタイル画像",
                 panelLayout: "パネルのレイアウト",
                 recentColors: "最近使った色",
                 teamDocs: "チームプロジェクトの同期位置",

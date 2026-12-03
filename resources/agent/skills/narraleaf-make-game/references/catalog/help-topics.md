@@ -1824,6 +1824,22 @@ A build produces the files delivered to players. Choose the target platforms and
 
 详细说明 · Learn more：https://www.narraleaf.com/docs/studio
 
+### NarraLeaf Player 导出 · NarraLeaf Player exports
+
+NarraLeaf Player 是运行多个游戏的启动器；Player 构建把 Web 导出包进一个 .nlgame 文件
+
+- 发行者 ID 与游戏的 identifier 组成 gameId，格式为 @发行者/游戏；存档绑定它，发布后不要修改
+- 宽图或大图会替代启动器自动生成的磁贴；都留空时使用项目图标
+- 快速开始会跳过标题页，直接进入「开始游戏」指向的位置；标题页需要做初始化时请关闭
+
+NarraLeaf Player is a launcher that runs many games. A Player build wraps the web export in one .nlgame file.
+
+- The publisher ID and the game's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.
+- A wide or large tile image replaces the generated tile in the launcher. Leave both empty to use the project icon.
+- Quick start skips the title screen and enters the Start Game target. Turn it off when the title screen does setup the story needs.
+
+相关主题 · Related：构建 · Builds、图标 · Icons、存档放在哪里 · Where saves are kept
+
 ### 存档放在哪里 · Where saves are kept
 
 发布的桌面版游戏把玩家文件写在两处之一，Windows 与 Linux 一份答案，macOS 另一份

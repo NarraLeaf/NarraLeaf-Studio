@@ -4,6 +4,7 @@ import { ProjectDependencyTable, normalizeProjectDependencyTable } from "@shared
 import { basename, extname, join } from "@shared/utils/path";
 import { ProjectConfig, ProjectMetadata, Resolution } from "../../project/project";
 import { normalizeProjectIconSet, type ProjectIconSet, type ProjectIconSource } from "@shared/types/projectIcons";
+import { readPlayerProjectSettings, PLAYER_TILE_PICKER_EXTENSIONS, type PlayerProjectSettings, type PlayerTileImages, type PlayerTileKind } from "@shared/player/playerPackage";
 import {
     AutoSaveConfiguration,
     BuildConfiguration,
@@ -130,6 +131,8 @@ const PROJECT_FILE_WRITE = storeWrite("workspace.shell.save.stores.project", "ha
 
 /** What the icon files are to the author, for the sentence a failed write of one throws. */
 const PROJECT_ICON = { store: "workspace.shell.save.stores.projectIcon" } as const satisfies SavedFileName;
+/** The same sentence for a NarraLeaf Player tile image. */
+const PLAYER_TILE = { store: "workspace.shell.save.stores.playerTile" } as const satisfies SavedFileName;
 
 /**
  * A failure on one of the project's own files - an icon picked in, an icon or avatar baked from it -
@@ -593,6 +596,105 @@ export class ProjectService extends Service<ProjectService> implements IProjectS
                 app,
             };
         });
+    }
+
+    /** The Publisher ID and quick-start choice a Player export ships with. */
+    public getPlayerSettings(): PlayerProjectSettings {
+        return readPlayerProjectSettings(this.getProjectConfig().app);
+    }
+
+    /**
+     * Merge a patch into `app.player`. Kept whole rather than spread over an unnormalized stored
+     * value so a project that never opened the setting writes the defaults plus this change.
+     */
+    public async updatePlayerSettings(patch: Partial<PlayerProjectSettings>): Promise<ProjectConfig> {
+        return this.updateProjectConfig(config => ({
+            ...config,
+            app: {
+                ...config.app,
+                network: normalizeNetworkConfiguration(config.app?.network),
+                player: {
+                    ...readPlayerProjectSettings(config.app),
+                    ...patch,
+                },
+            },
+        }));
+    }
+
+    /**
+     * Pick an image and copy it into `resources/player/`.
+     *
+     * The file keeps its extension, so a JPEG is stored as one; a previous tile of another format is
+     * removed rather than left beside it. Returns null when the picker was dismissed.
+     */
+    public async importPlayerTile(kind: PlayerTileKind): Promise<ProjectConfig | null> {
+        const token = this.activeProjectToken;
+        this.assertProjectActive(token);
+        const ctx = this.getContext();
+        const selection = await appPrivilegedFacade.fs.selectFile([...PLAYER_TILE_PICKER_EXTENSIONS], false);
+        this.assertProjectActive(token);
+        if (!selection.success || !selection.data.ok) {
+            throw new ProjectFileAccessError(translate("project.assets.pickFailed"), {
+                cause: selection.success ? selection.data : selection.error,
+            });
+        }
+        const sourcePath = selection.data.data[0];
+        if (!sourcePath) {
+            return null;
+        }
+        const extension = normalizeIconExtension(sourcePath);
+        if (!PLAYER_TILE_PICKER_EXTENSIONS.includes(extension as typeof PLAYER_TILE_PICKER_EXTENSIONS[number])) {
+            throw new ProjectFileAccessError(translate("project.assets.unsupported", { name: basename(sourcePath) }));
+        }
+        const filesystemService = ctx.services.get<FileSystemService>(Services.FileSystem);
+        const read = await filesystemService.readRaw(sourcePath);
+        this.assertProjectActive(token);
+        if (!read.ok) {
+            throw new ProjectFileAccessError(withReadFailureReason(
+                translate("project.assets.readFailed", { name: basename(sourcePath) }),
+                read.error.code === FsRejectErrorCode.PERMISSION_DENIED ? read.error.code : undefined,
+                translate,
+            ), { cause: read.error });
+        }
+        const created = await filesystemService.createDir(ctx.project.resolve(ProjectNameConvention.PlayerTiles));
+        this.assertProjectActive(token);
+        throwWriteFailure(PLAYER_TILE, created);
+        const relativeSegments = ProjectNameConvention.PlayerTile(kind, extension);
+        const relativePath = relativeSegments.join("/");
+        const written = await filesystemService.writeRaw(
+            ctx.project.resolve(relativeSegments),
+            read.data,
+            storeWrite(PLAYER_TILE.store, "handledByWriter"),
+        );
+        this.assertProjectActive(token);
+        throwWriteFailure(PLAYER_TILE, written);
+        const current = readPlayerProjectSettings(this.getProjectConfig().app);
+        const previous = current.tiles?.[kind];
+        if (previous && previous !== relativePath) {
+            await filesystemService.deleteFile(ctx.project.resolve(previous));
+        }
+        return this.updatePlayerSettings({
+            tiles: { ...(current.tiles ?? {}), [kind]: relativePath },
+        });
+    }
+
+    /** Drop a tile image from the project and from `app.player.tiles`. */
+    public async removePlayerTile(kind: PlayerTileKind): Promise<ProjectConfig> {
+        this.assertProjectActive(this.activeProjectToken);
+        const ctx = this.getContext();
+        const current = readPlayerProjectSettings(this.getProjectConfig().app);
+        const path = current.tiles?.[kind];
+        const tiles: PlayerTileImages = { ...(current.tiles ?? {}) };
+        delete tiles[kind];
+        // The setting is what the build reads; drop it before the bytes so a failed manifest write
+        // cannot leave a path pointing at a file this call just removed.
+        const next = await this.updatePlayerSettings({ tiles });
+        if (path) {
+            const filesystemService = ctx.services.get<FileSystemService>(Services.FileSystem);
+            await filesystemService.deleteFile(ctx.project.resolve(path));
+            this.assertProjectActive(this.activeProjectToken);
+        }
+        return next;
     }
 
     /**

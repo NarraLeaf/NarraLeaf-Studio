@@ -1316,6 +1316,7 @@ export const workspace = {
                 // Studio's own state rather than the author's project, named for the notice that
                 // says one of them could not be saved.
                 projectIcon: "project icon",
+                playerTile: "Player tile image",
                 panelLayout: "panel layout",
                 recentColors: "recent colors",
                 teamDocs: "your place in the team project",

@@ -17,6 +17,13 @@ import type { GameRuntimeLaunchEntry } from "@shared/types/gameRuntime";
 import { assetCompressionDidSomething, currentGameBuildPlatform, deriveAndroidVersionCode, deriveGameAppId, deriveIosBundleVersion, gameBuildArtifactBaseName, hostBuildLimitsSentence, hostCanBuildFormat, hostCanBuildTarget, hostPackagesWithoutPlatformTools, iosAppDirectoryName, isDesktopBuildPlatform, mobileExportFileName, normalizeAndroidPackageName, normalizeGameBuildArch, normalizeIosBundleId, webExportDirName, webExportZipName, type AssetCompressionReport, type AssetCompressionTrackReport, type BuildPreflightFinding, type GameBuildArch, type GameBuildDesktopPlatform, type GameBuildFormat, type GameBuildMobilePlatform, type GameBuildPlatform, type GameBuildRequest, type GameBuildStateSnapshot, type GameBuildTarget, type GamePatchExportRequest, type GameBuildRunKind, type LastGameBuildRun, type ShippedAssetReport } from "@shared/types/gameBuild";
 import type { StudioTaskProgress } from "@shared/types/studioTask";
 import {
+    buildPlayerIndexHtml,
+    buildPlayerManifest,
+    derivePlayerGameId,
+    playerExportFileName,
+    readPlayerProjectSettings,
+} from "@shared/player/playerPackage";
+import {
     readAssetCompressionConfiguration,
     resolveAudioCompression,
     resolveImageCompression,
@@ -126,6 +133,7 @@ import {
 } from "../preview/compiler/gameRuntimeArtifactCompiler";
 import { compileGameRuntimeArtifactInWorker } from "../preview/compiler/compileGameRuntimeArtifactInWorker";
 import { buildWebIndexHtml, WEB_APPLE_TOUCH_FILENAME, WEB_FAVICON_FILENAME } from "../preview/compiler/webShell";
+import { copyPlayerTileImages } from "@/buildWorker/packagePlayerGame";
 import { formatPreviewProcessOutput } from "../preview/PreviewManager";
 import { selectProjectRuntimePlugins, type RuntimePluginPackSelection } from "../preview/selectRuntimePlugins";
 import type {
@@ -137,6 +145,7 @@ import type {
     GameBuildWorkerMacSigning,
     GameBuildWorkerMobileJob,
     GameBuildWorkerOutboundMessage,
+    GameBuildWorkerPlayerJob,
     GameBuildWorkerWindowsSigning,
 } from "@/buildWorker/protocol";
 import { currentDownloadRewrites } from "../downloadRewrites";
@@ -1971,7 +1980,7 @@ export class GameBuildManager {
         const projectConfig = await readProjectConfigFromDir(projectPath).catch(() => null);
         const debuggable = this.reportDebuggableBuild(session, this.encryptAssetsEnabled(projectConfig));
         const hostPlatform = currentGameBuildPlatform();
-        const { targets, desktopTargets, mobileTargets, webTarget, webFormats, unknownTargets } = resolveBuildTargets(request.targets);
+        const { targets, desktopTargets, mobileTargets, webTarget, webFormats, playerTarget, playerFormats, unknownTargets } = resolveBuildTargets(request.targets);
         if (targets.length === 0) {
             throw new Error("No build targets selected");
         }
@@ -1980,6 +1989,9 @@ export class GameBuildManager {
         }
         if (webTarget && webFormats.length === 0) {
             throw new Error("The web target has no usable format (expected zip or dir)");
+        }
+        if (playerTarget && playerFormats.length === 0) {
+            throw new Error("The player target has no usable format (expected nlgame)");
         }
         // Defense in depth: the dialog already hides unbuildable platforms, but a
         // stored selection carried across hosts (or any non-UI caller) could still
@@ -2024,7 +2036,7 @@ export class GameBuildManager {
             runtimeDistDir: path.join(this.app.getDistDir(), "runtime"),
             plugins: pluginSelection.selected,
             desktop: desktopTargets.length > 0,
-            web: Boolean(webTarget) || mobileTargets.length > 0,
+            web: Boolean(webTarget) || Boolean(playerTarget) || mobileTargets.length > 0,
         });
         // Only a desktop package seals its payload. The web export cannot (its files are served
         // over HTTP by nature), and the mobile packages keep that same site in a container whose
@@ -2047,11 +2059,11 @@ export class GameBuildManager {
         if (distribution && desktopTargets.length > 0) {
             this.emit(session, { level: "info", source: "Build", message: "distribution key applied; this build can accept patches" });
         }
-        if (webTarget && this.encryptAssetsEnabled(projectConfig)) {
+        if ((webTarget || playerTarget) && this.encryptAssetsEnabled(projectConfig)) {
             this.emit(session, {
                 level: "info",
                 source: "Build",
-                message: "asset protection does not apply to the web export; its files ship unprotected",
+                message: "asset protection does not apply to the web export or a Player game package; their files ship unprotected",
             });
         }
         if (mobileTargets.length > 0 && this.encryptAssetsEnabled(projectConfig)) {
@@ -2162,7 +2174,7 @@ export class GameBuildManager {
         // shells serve. A narrowed package that nothing checked is the dangerous half of trimming
         // whichever package it is, so this one is audited on its own terms.
         let webContentAudit: ShippedContentAuditReport | null = null;
-        if (webTarget || mobileTargets.length > 0) {
+        if (webTarget || playerTarget || mobileTargets.length > 0) {
             webArtifact = await compileGameRuntimeArtifactInWorker(this.app, {
                 projectPath,
                 entry,
@@ -2186,7 +2198,7 @@ export class GameBuildManager {
                 // what a platform-scoped plugin field has to agree across.
                 platforms: [
                     ...new Set([
-                        ...(webTarget ? ["web" as const] : []),
+                        ...(webTarget || playerTarget ? ["web" as const] : []),
                         ...mobileTargets.map(target => target.platform),
                     ]),
                 ],
@@ -2204,9 +2216,9 @@ export class GameBuildManager {
             this.emit(session, {
                 level: "info",
                 source: "Build",
-                message: `${webTarget ? "web export" : "game site"} compiled (${webArtifact.copiedAssetCount} asset(s))`,
+                message: `${webTarget ? "web export" : playerTarget ? "Player package site" : "game site"} compiled (${webArtifact.copiedAssetCount} asset(s))`,
             });
-            this.reportShippedContentAudit(session, webContentAudit, webTarget ? "web export" : "game site");
+            this.reportShippedContentAudit(session, webContentAudit, webTarget ? "web export" : playerTarget ? "Player package" : "game site");
             this.ensureNotCancelled(session);
         }
         // From one compile only: both read the same project under the same variant, so the second
@@ -2245,6 +2257,67 @@ export class GameBuildManager {
         // their notices to travel with every copy.
         if (thirdPartyNotices.web && webArtifact) {
             await fs.copyFile(thirdPartyNotices.web, path.join(webArtifact.appDir, THIRD_PARTY_NOTICES_FILENAME));
+        }
+        /**
+         * The Player package, described here rather than in the worker: identity, publisher and
+         * the author's quick-start choice are all things this process already resolved for the
+         * rest of the build. The worker only overlays the manifest and the player entry document.
+         */
+        let playerJob: GameBuildWorkerPlayerJob | null = null;
+        if (playerTarget && webArtifact) {
+            const settings = readPlayerProjectSettings(projectConfig?.app);
+            const author = typeof projectConfig?.metadata?.author === "string"
+                ? projectConfig.metadata.author
+                : "";
+            const gameId = derivePlayerGameId({
+                publisherId: settings.publisherId,
+                identifier: identity.identifier,
+                author,
+                projectName: projectConfig?.name ?? identity.productName,
+            });
+            const favicon = await fs.access(path.join(webArtifact.appDir, WEB_FAVICON_FILENAME))
+                .then(() => true)
+                .catch(() => false);
+            /**
+             * Tile artwork is project content, not a game asset, so it is copied beside the
+             * compiled site for this package only. The paths in the manifest are package-relative
+             * and are what the launcher draws; a missing or unreadable file leaves that tile to the
+             * launcher's generated fallback rather than failing an otherwise complete export.
+             */
+            const icons: { tile?: string; wide?: string; large?: string } = favicon
+                ? { tile: WEB_FAVICON_FILENAME }
+                : {};
+            const tileCopy = await copyPlayerTileImages({
+                projectRoot: projectPath,
+                appDir: webArtifact.appDir,
+                ...(settings.tiles ? { tiles: settings.tiles } : {}),
+            });
+            for (const warning of tileCopy.warnings) {
+                this.emit(session, { level: "warning", source: "Build", message: warning });
+            }
+            Object.assign(icons, tileCopy.icons);
+            const manifest = buildPlayerManifest({
+                gameId,
+                title: identity.productName,
+                author,
+                version: identity.version,
+                allowQuickStart: settings.allowQuickStart,
+                ...(Object.keys(icons).length > 0 ? { icons } : {}),
+            });
+            const indexHtml = buildPlayerIndexHtml(
+                await fs.readFile(path.join(webArtifact.appDir, "index.html"), "utf-8"),
+            );
+            playerJob = {
+                sourceDir: webArtifact.appDir,
+                fileName: playerExportFileName(identity.artifactBaseName, identity.version),
+                manifest,
+                indexHtml,
+            };
+            this.emit(session, {
+                level: "info",
+                source: "Build",
+                message: `Player package identity: ${gameId}`,
+            });
         }
         this.ensureNotCancelled(session);
 
@@ -2334,6 +2407,7 @@ export class GameBuildManager {
                     zipName: webExportZipName(identity.artifactBaseName, identity.version),
                 },
             } : {}),
+            ...(playerJob ? { player: playerJob } : {}),
             ...(mobileTargets.length > 0 && webArtifact ? {
                 mobile: await this.buildMobileJob(session, {
                     projectPath,
