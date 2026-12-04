@@ -354,9 +354,14 @@ function CredentialSummary({
         return <SummaryLine text={t("build.signing.keyId", { keyId: credential.keyId })} />;
     }
     if (credential.kind === "player-ed25519") {
-        // The fingerprint is what a player compares with what the author publishes, so it is the
-        // one fact worth a line. There is no certificate and nothing expires.
-        return <SummaryLine text={t("build.signing.fingerprint", { fingerprint: credential.fingerprint })} />;
+        // The fingerprint is what a player compares with what the author publishes, digit by
+        // digit, so it wraps rather than truncating like the other summary lines: a narrow panel
+        // must never hide its tail. There is no certificate and nothing expires.
+        return (
+            <p className="nl-selectable-text mt-1.5 break-words font-mono text-2xs text-fg-muted">
+                {t("build.signing.fingerprint", { fingerprint: credential.fingerprint })}
+            </p>
+        );
     }
     if (credential.kind === "windows-azure") {
         return (
