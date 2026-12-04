@@ -1,10 +1,12 @@
+import path from "path";
 import { unpatchedFsPromises as fs } from "../../../../../utils/unpatchedFs";
-import { safeStorage } from "electron";
+import { app as electronApp, safeStorage } from "electron";
 import { UserDataNamespace } from "@shared/types/constants";
 import { IPCMessageType } from "@shared/types/ipc";
 import { IPCEventType, IPCEvents, RequestStatus } from "@shared/types/ipcEvents";
 import { type SigningInspectResult } from "@shared/types/signing";
 import { listAliases } from "../../../../../buildWorker/mobile/keystoreReader";
+import { generatePlayerPublisherKeyPem } from "../../../../../buildWorker/playerSigning";
 import { findMacSigningIdentities } from "../../build/macSigningIdentity";
 import {
     certificateContainer,
@@ -13,6 +15,7 @@ import {
 } from "../../security/certificateInspect";
 import { SigningVault, type SecretSealer } from "../../security/signingVault";
 import { AppWindow } from "../appWindow";
+import { dialogTranslator, showSaveDialog } from "../fileDialog";
 import { IPCHandler } from "./IPCHandler";
 
 /**
@@ -197,3 +200,50 @@ export class PluginBuildSecretAvailableHandler extends IPCHandler<IPCEventType.p
     }
 }
 
+
+/**
+ * Make a NarraLeaf Player publisher key.
+ *
+ * The backup comes first and is not optional: the key is written to a file the author picks, and
+ * that file is what the vault imports, exactly as if they had generated it themselves. A key that
+ * only ever lived in the vault would be lost with this machine, and players who installed a signed
+ * game would see a warning on every later update.
+ *
+ * Never overwrites: a name the author confirmed replacing could be the only copy of another key.
+ */
+export class SigningGeneratePlayerKeyHandler extends IPCHandler<IPCEventType.signingGeneratePlayerKey> {
+    readonly name = IPCEventType.signingGeneratePlayerKey;
+    readonly type = IPCMessageType.request;
+
+    public async handle(
+        window: AppWindow,
+        { label }: IPCEvents[IPCEventType.signingGeneratePlayerKey]["data"],
+    ): Promise<RequestStatus<IPCEvents[IPCEventType.signingGeneratePlayerKey]["response"]>> {
+        return this.tryUse(async () => {
+            const name = typeof label === "string" ? label.trim() : "";
+            if (!name) {
+                throw new Error("A signing credential needs a name");
+            }
+            const { t } = dialogTranslator(window);
+            const stem = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "player-publisher";
+            const picked = await showSaveDialog(window, {
+                title: t("build.signing.generateKeyTitle"),
+                defaultPath: path.join(electronApp.getPath("documents"), `${stem}-player-key.pem`),
+                filters: [{ name: "PEM", extensions: ["pem"] }],
+            });
+            if (picked.canceled || !picked.filePath) {
+                return { credential: null };
+            }
+            try {
+                await fs.writeFile(picked.filePath, generatePlayerPublisherKeyPem(), { flag: "wx", mode: 0o600 });
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+                    throw new Error("That file already exists. Choose a new name so an existing key is never overwritten.");
+                }
+                throw error;
+            }
+            const credential = await vaultFor(window).import({ kind: "player-ed25519", label: name, keyFile: picked.filePath });
+            return { credential };
+        });
+    }
+}

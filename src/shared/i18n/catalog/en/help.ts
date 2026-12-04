@@ -1310,7 +1310,8 @@ export const help = {
                 + "\n"
                 + "- The publisher ID and the game's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.\n"
                 + "- A wide or large tile image replaces the generated tile in the launcher. Leave both empty to use the project icon.\n"
-                + "- Quick start skips the title screen and enters the Start Game target. Turn it off when the title screen does setup the story needs.",
+                + "- Quick start skips the title screen and enters the Start Game target. Turn it off when the title screen does setup the story needs.\n"
+                + "- Point the Player row in Project ▸ Settings ▸ Signing at a publisher key and the package is signed. The Player remembers that key on first install and warns players when a later update is signed by another key or not at all. Back up the key file, and publish its fingerprint so players can compare.",
         },
         saveLocation: {
             title: "Where saves are kept",

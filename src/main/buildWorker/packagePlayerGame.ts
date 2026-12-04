@@ -8,15 +8,18 @@ import {
     isSafePlayerPackagePath,
     playerTileExtension,
     PLAYER_PACKAGE_BODY_OFFSET,
+    PLAYER_PACKAGE_FILE_MAX,
     PLAYER_PACKAGE_FORMAT,
     PLAYER_PACKAGE_FORMAT_VERSION,
     PLAYER_PACKAGE_INDEX_LENGTH_SIZE,
+    PLAYER_PACKAGE_INDEX_MAX_BYTES,
     playerPackageMagic,
     type PlayerGameManifest,
     type PlayerPackageFileEntry,
     type PlayerPackageIndex,
     type PlayerTileImages,
 } from "@shared/player/playerPackage";
+import { loadPlayerPublisherKey, signPlayerPackageIndex, type PlayerPublisherKey } from "./playerSigning";
 
 /**
  * Write a compiled Player game into a `.nlgame` container.
@@ -29,6 +32,8 @@ export interface PlayerPackageWriteResult {
     fileCount: number;
     byteLength: number;
     skippedCount: number;
+    /** The publisher fingerprint the package was signed with, or null for an unsigned package. */
+    fingerprint: string | null;
 }
 
 /**
@@ -86,7 +91,21 @@ export async function packagePlayerGame(input: {
     /** The web entry document, already re-pointed at `player.js`. */
     indexHtml: string;
     createdAt?: string;
+    /** Absolute path of the PKCS#8 PEM publisher key to sign with; absent for an unsigned package. */
+    signingKeyFile?: string;
 }): Promise<PlayerPackageWriteResult> {
+    // Loaded before anything is written: a key that will not open is a reason not to start, not a
+    // reason to leave a half-written package behind.
+    let signingKey: PlayerPublisherKey | null = null;
+    if (input.signingKeyFile) {
+        let pem: Buffer;
+        try {
+            pem = await fs.readFile(input.signingKeyFile);
+        } catch {
+            throw new Error("The Player publisher key file could not be read; import the key again");
+        }
+        signingKey = loadPlayerPublisherKey(pem);
+    }
     const overlay = new Map<string, Uint8Array>([
         [OVERLAY_MANIFEST, new TextEncoder().encode(JSON.stringify(input.manifest))],
         [OVERLAY_INDEX, new TextEncoder().encode(input.indexHtml)],
@@ -96,6 +115,11 @@ export async function packagePlayerGame(input: {
         throw new Error("The compiled web payload has no player.js; rebuild the runtime");
     }
     const files = orderFiles(walked.files);
+    // The Player reader refuses these shapes. Refusing at export names the problem while the
+    // author can still act on it, instead of shipping a package that fails on every install.
+    if (files.length > PLAYER_PACKAGE_FILE_MAX || walked.directories.length > PLAYER_PACKAGE_FILE_MAX) {
+        throw new Error(`The build has more than ${PLAYER_PACKAGE_FILE_MAX} package entries`);
+    }
     assertCaseInsensitiveUnique([...walked.directories, ...files.map(file => file.relativePath)]);
     const out = createWriteStream(input.packagePath, { flags: "wx" });
     await once(out, "open");
@@ -121,7 +145,7 @@ export async function packagePlayerGame(input: {
             entries.push({ path: file.relativePath, size, sha256: hash.digest("hex") });
             byteLength += size;
         }
-        const index: PlayerPackageIndex = {
+        const unsigned: PlayerPackageIndex = {
             format: PLAYER_PACKAGE_FORMAT,
             version: PLAYER_PACKAGE_FORMAT_VERSION,
             gameId: input.manifest.gameId,
@@ -129,7 +153,11 @@ export async function packagePlayerGame(input: {
             directories: walked.directories,
             files: entries,
         };
+        const index = signingKey ? signPlayerPackageIndex(unsigned, signingKey) : unsigned;
         const indexBytes = encodePlayerPackageIndex(index);
+        if (indexBytes.byteLength > PLAYER_PACKAGE_INDEX_MAX_BYTES) {
+            throw new Error(`The package index is larger than ${PLAYER_PACKAGE_INDEX_MAX_BYTES} bytes`);
+        }
         await writeChunk(out, indexBytes);
         const trailer = Buffer.alloc(PLAYER_PACKAGE_INDEX_LENGTH_SIZE);
         trailer.writeUInt32LE(indexBytes.byteLength, 0);
@@ -137,7 +165,12 @@ export async function packagePlayerGame(input: {
         byteLength += indexBytes.byteLength + PLAYER_PACKAGE_INDEX_LENGTH_SIZE;
         out.end();
         await once(out, "finish");
-        return { fileCount: entries.length, byteLength, skippedCount: walked.skippedCount };
+        return {
+            fileCount: entries.length,
+            byteLength,
+            skippedCount: walked.skippedCount,
+            fingerprint: signingKey?.fingerprint ?? null,
+        };
     } catch (error) {
         out.destroy();
         await once(out, "close").catch(() => undefined);

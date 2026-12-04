@@ -16,6 +16,9 @@ export const PLAYER_PACKAGE_FORMAT = "narraleaf-player.game-package" as const;
 export const PLAYER_PACKAGE_FORMAT_VERSION = 1 as const;
 export const PLAYER_PACKAGE_BODY_OFFSET = 8;
 export const PLAYER_PACKAGE_INDEX_LENGTH_SIZE = 4;
+/** Must match `packages/package-format`'s reader: a bigger index or file count is refused. */
+export const PLAYER_PACKAGE_INDEX_MAX_BYTES = 16 * 1024 * 1024;
+export const PLAYER_PACKAGE_FILE_MAX = 100_000;
 
 const MAGIC_PREFIX = Uint8Array.from([0x4e, 0x4c, 0x47, 0x41, 0x4d, 0x45, 0x00]); // "NLGAME\0"
 const SEGMENT_MAX = 63;
@@ -27,6 +30,18 @@ export type PlayerPackageFileEntry = {
     sha256: string;
 };
 
+export const PLAYER_PACKAGE_SIGNATURE_ALGORITHM = "ed25519" as const;
+
+/**
+ * The optional publisher signature. Both values are unpadded base64url: the raw 32-byte Ed25519
+ * public key and the raw 64-byte signature over {@link playerPackageSignatureStatement}.
+ */
+export type PlayerPackageSignature = {
+    algorithm: typeof PLAYER_PACKAGE_SIGNATURE_ALGORITHM;
+    publicKey: string;
+    value: string;
+};
+
 export type PlayerPackageIndex = {
     format: typeof PLAYER_PACKAGE_FORMAT;
     version: typeof PLAYER_PACKAGE_FORMAT_VERSION;
@@ -34,6 +49,7 @@ export type PlayerPackageIndex = {
     createdAt: string;
     directories: string[];
     files: PlayerPackageFileEntry[];
+    signature?: PlayerPackageSignature;
 };
 
 export type PlayerGameManifest = {
@@ -197,6 +213,25 @@ export function buildPlayerManifest(input: {
 
 export function encodePlayerPackageIndex(index: PlayerPackageIndex): Uint8Array {
     return new TextEncoder().encode(JSON.stringify(index));
+}
+
+/**
+ * The bytes a publisher signs, byte-for-byte what the Player's reader rebuilds
+ * (`packages/package-format`'s `playerPackageSignatureStatement`): one line per fact, in index
+ * order, each ending in a newline. Paths, the gameId and createdAt carry no control characters, so
+ * the lines cannot be confused for one another. The signature field is not part of it.
+ */
+export function playerPackageSignatureStatement(
+    index: Pick<PlayerPackageIndex, "gameId" | "createdAt" | "directories" | "files">,
+): Uint8Array {
+    const lines = [
+        `${PLAYER_PACKAGE_FORMAT}/${PLAYER_PACKAGE_FORMAT_VERSION} signature`,
+        `gameId ${index.gameId}`,
+        `createdAt ${index.createdAt}`,
+        ...index.directories.map(directory => `directory ${directory}`),
+        ...index.files.map(file => `file ${file.sha256} ${file.size} ${file.path}`),
+    ];
+    return new TextEncoder().encode(`${lines.join("\n")}\n`);
 }
 
 export function playerExportFileName(artifactBaseName: string, version: string): string {

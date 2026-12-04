@@ -363,7 +363,8 @@ export type PatchConfiguration = {
  * credential to import, rather than the build silently shipping unsigned.
  *
  * Every platform but the web export has an entry; a web export is files on a
- * server, with nothing to sign.
+ * server, with nothing to sign. The Player entry signs the `.nlgame` itself: the Player pins the
+ * publisher key and warns when an update is signed by another one.
  */
 export type SigningConfiguration = {
     /** Credential id for the Windows target (Authenticode). */
@@ -376,6 +377,8 @@ export type SigningConfiguration = {
     android?: string;
     /** Credential id for the Apple identity the .ipa is signed with. */
     ios?: string;
+    /** Credential id for the NarraLeaf Player publisher key the `.nlgame` is signed with. */
+    player?: string;
 };
 
 /**
@@ -388,6 +391,7 @@ const SIGNING_PLATFORM_KEYS: Record<SigningPlatform, true> = {
     linux: true,
     android: true,
     ios: true,
+    player: true,
 };
 
 /** The platforms a project can point at a signing credential, in display order. */

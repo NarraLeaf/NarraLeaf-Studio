@@ -247,6 +247,11 @@ export const build = {
         notNotarized: "Not notarized; Gatekeeper warns players on first launch",
         // Electron can only verify app.asar on signed Windows and macOS builds.
         linuxIntegrity: "Linux builds are never integrity-checked, signed or not: anyone holding one can alter its game files and read the packed content",
+        fingerprint: "Fingerprint {fingerprint}",
+        generateKey: "Generate new key…",
+        generateKeyTitle: "Save the Player publisher key",
+        generateKeyHint: "Studio saves the private key where you choose, as your backup, then adds it to this machine's vault. Keep that file safe: installed copies of your games pin this key, and replacing it shows every player a warning on the next update.",
+        generateKeyNeedsLabel: "Enter a name first",
         kind: {
             "windows-pfx": "Certificate file",
             "windows-store": "Windows certificate store",
@@ -256,6 +261,7 @@ export const build = {
             "android-keystore": "Release keystore",
             "ios-apple": "Apple identity",
             "linux-gpg": "GPG key",
+            "player-ed25519": "Player publisher key",
         },
         field: {
             kind: "Type",
@@ -280,6 +286,7 @@ export const build = {
             notaryKey: "Notary key (.p8)",
             notaryKeyId: "Notary key ID",
             notaryIssuerId: "Notary issuer ID",
+            playerKey: "Private key (.pem)",
         },
     },
     output: {
@@ -395,6 +402,7 @@ export const build = {
         // what an author reads while they are exporting the .p12, and a leaf-only
         // export fails the signing step outright.
         "unsigned-ios": "This .ipa is unsigned, and iOS installs nothing unsigned. Choose an Apple signing credential. Export the .p12 from Keychain Access with its issuing certificate chain, or signing fails.",
+        "unsigned-player": "The Player package is unsigned. Players can install it, but cannot tell an update came from you, and a package from someone else raises no warning. Generate or import a Player publisher key in Project ▸ Settings ▸ Signing.",
         "signing-credential-missing": "The {platform} signing credential is not on this machine. Import it here, or clear the selection to build {platform} unsigned.",
         "signing-credential-expired": "The {platform} signing certificate is not valid today ({notBefore} to {notAfter}), so signing will fail. Renew it with the issuer and import the replacement.",
         "signing-credential-expiring": "The {platform} signing certificate expires on {notAfter}. Builds signed before then stay valid; later ones need a renewed certificate.",

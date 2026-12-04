@@ -151,6 +151,7 @@ import {
     SigningKeystoreAliasesHandler,
     SigningListHandler,
     SigningMacIdentitiesHandler,
+    SigningGeneratePlayerKeyHandler,
     SigningRemoveHandler,
 } from "./handlers/signingAction";
 import { DistributionCreateKeyHandler } from "./handlers/distributionAction";
@@ -433,6 +434,7 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new SigningInspectHandler(),
         new SigningKeystoreAliasesHandler(),
         new SigningMacIdentitiesHandler(),
+        new SigningGeneratePlayerKeyHandler(),
 
         // Plugin build-config secrets (same vault; the value goes up, a handle comes back)
         new PluginBuildSecretSetHandler(),

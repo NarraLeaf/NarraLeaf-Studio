@@ -40,6 +40,10 @@ beforeEach(() => {
                     return { ok: true, result: { deleted: true } };
                 case "persistence.getAll":
                     return { ok: true, result: { textRead: true } };
+                case "progress.write":
+                    return { ok: true, result: { outcome: "written", error: null } };
+                case "progress.read":
+                    return { ok: true, result: { outcome: "missing", document: null, error: null } };
                 case "window.getFullscreen":
                     return { ok: true, result: true };
                 case "window.setFullscreen":
@@ -104,6 +108,50 @@ describe("player.js", () => {
         expect(await bridge.save.delete("@autosave.1")).toEqual({ deleted: true });
         bridge.log("info", "hello");
         expect(host.request).toHaveBeenCalledWith("log.write", { level: "info", message: "hello" });
+    });
+
+    it("carries progress through the host", async () => {
+        await import("./player");
+        const bridge = (window as unknown as Record<string, unknown>)[GAME_RUNTIME_BRIDGE_KEY] as {
+            progress: {
+                write: (request: unknown) => Promise<unknown>;
+                read: () => Promise<unknown>;
+            };
+        };
+        const request = {
+            storyId: "story-1",
+            savedVariables: { points: 1 },
+            persistentVariables: {},
+            anchor: null,
+            visitedSceneIds: ["scene-1"],
+        };
+        expect(await bridge.progress.write(request)).toEqual({ outcome: "written", error: null });
+        expect(host.request).toHaveBeenCalledWith("progress.write", request);
+        expect(await bridge.progress.read()).toEqual({ outcome: "missing", document: null, error: null });
+        expect(host.request).toHaveBeenCalledWith("progress.read", undefined);
+    });
+
+    it("turns a host refusal into a failed progress result", async () => {
+        host.request = vi.fn(async () => ({
+            ok: false,
+            error: { code: "unsupported", message: "no progress host" },
+        })) as unknown as PlayerHostBridge["request"];
+        await import("./player");
+        const bridge = (window as unknown as Record<string, unknown>)[GAME_RUNTIME_BRIDGE_KEY] as {
+            progress: {
+                write: (request: unknown) => Promise<unknown>;
+                read: () => Promise<unknown>;
+            };
+        };
+        expect(await bridge.progress.write({})).toEqual({
+            outcome: "failed",
+            error: "no progress host",
+        });
+        expect(await bridge.progress.read()).toEqual({
+            outcome: "failed",
+            document: null,
+            error: "no progress host",
+        });
     });
 
     it("reads the pack from the package root", async () => {

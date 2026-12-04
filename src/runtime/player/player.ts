@@ -25,7 +25,10 @@ import { packNetworkAllowlist } from "@shared/types/networkAllowlist";
 import { installBrowserGestureGuards } from "../web/browserGestures";
 import { installHistoryGuard } from "../web/historyGuard";
 import { createWindowFocusTracker } from "../web/windowFocus";
-import { webProgressBridge } from "../web/webProgress";
+import type {
+    GameProgressExportResult,
+    GameProgressImportResult,
+} from "@shared/types/gameProgress";
 
 /**
  * Player runtime shell. Loaded before renderer.js instead of web.js, it installs the same
@@ -290,7 +293,25 @@ const bridge: GameRuntimePreloadBridge = {
                 : { outcome: "failed", error: "The window did not open the link." };
         },
     },
-    progress: webProgressBridge,
+    progress: {
+        write: async request => {
+            const response = await hostRequest<GameProgressExportResult>(
+                PLAYER_HOST_METHOD.progressWrite,
+                request,
+            );
+            return response.ok
+                ? response.result
+                : { outcome: "failed", error: response.error.message };
+        },
+        read: async () => {
+            const response = await hostRequest<GameProgressImportResult>(
+                PLAYER_HOST_METHOD.progressRead,
+            );
+            return response.ok
+                ? response.result
+                : { outcome: "failed", document: null, error: response.error.message };
+        },
+    },
 };
 
 window[GAME_RUNTIME_BRIDGE_KEY] = bridge;

@@ -4,6 +4,7 @@ import path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SigningCredentialImport } from "@shared/types/signing";
 import { SigningVault, type SecretSealer } from "./signingVault";
+import { generatePlayerPublisherKeyPem, loadPlayerPublisherKey } from "../../../../buildWorker/playerSigning";
 
 /**
  * Real temp directories, real files, no fs mocks: everything worth asserting
@@ -360,6 +361,39 @@ describe("SigningVault", () => {
             id: credential.id,
             keyId: "ABCD1234",
         });
+    });
+
+    it("derives a Player key's public half from the file, never from the payload", async () => {
+        const pem = generatePlayerPublisherKeyPem();
+        const keyPath = path.join(sourceDir, "publisher.pem");
+        await fs.writeFile(keyPath, pem);
+        const vault = makeVault();
+        const credential = await vault.import({
+            kind: "player-ed25519",
+            label: "Publisher",
+            keyFile: keyPath,
+            // Not part of the import type; a renderer that sent it anyway must not be believed.
+            ...({ fingerprint: "0000 0000 0000 0000 0000 0000 0000 0000" } as object),
+        } as SigningCredentialImport);
+        const expected = loadPlayerPublisherKey(pem);
+        expect(credential).toMatchObject({
+            kind: "player-ed25519",
+            publicKey: expected.publicKey,
+            fingerprint: expected.fingerprint,
+        });
+        const material = await vault.resolveMaterial(credential.id);
+        expect(material).toMatchObject({ kind: "player-ed25519", fingerprint: expected.fingerprint });
+        expect(await fs.readFile((material as { keyFile: string }).keyFile, "utf8")).toBe(pem);
+    });
+
+    it("refuses a Player key file that is not an Ed25519 key, leaving nothing behind", async () => {
+        const keyPath = path.join(sourceDir, "not-a-key.pem");
+        await fs.writeFile(keyPath, "-----BEGIN NOTHING-----");
+        const vault = makeVault();
+        await expect(vault.import({ kind: "player-ed25519", label: "Broken", keyFile: keyPath }))
+            .rejects.toThrow(/readable private key/);
+        expect(await vault.list()).toEqual([]);
+        await expect(fs.readdir(path.join(root, "material", "cred-1"))).rejects.toThrow();
     });
 
     it("drops unknown fields from an import payload", async () => {

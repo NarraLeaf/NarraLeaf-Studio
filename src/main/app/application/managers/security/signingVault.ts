@@ -14,6 +14,7 @@ import {
     type SigningCredentialImport,
     type SigningCredentialKind,
 } from "@shared/types/signing";
+import { loadPlayerPublisherKey } from "../../../../buildWorker/playerSigning";
 
 /**
  * The machine's secret vault, under `<userData>/signing/`:
@@ -191,9 +192,19 @@ export class SigningVault {
                     }
                 }
 
+                // A Player key's public half is a fact about the file, not something the author
+                // types: read from the copy (so a key that does not load is refused here, at
+                // import, not at the first export) and never from the payload.
+                const derived: Record<string, string> = {};
+                if (kind === "player-ed25519") {
+                    const key = loadPlayerPublisherKey(await fs.readFile(path.join(materialDir, material.keyFile!)));
+                    derived.publicKey = key.publicKey;
+                    derived.fingerprint = key.fingerprint;
+                }
+
                 const metadata: Record<string, string> = {};
                 for (const field of METADATA_FIELDS[kind]) {
-                    const value = payload[field];
+                    const value = kind === "player-ed25519" ? derived[field] : payload[field];
                     if (isBlank(value)) {
                         if (!SIGNING_OPTIONAL_FIELDS.has(field)) {
                             throw new Error(`Signing credential of kind "${kind}" requires ${field}`);

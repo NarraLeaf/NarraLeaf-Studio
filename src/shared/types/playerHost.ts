@@ -85,6 +85,8 @@ export const PLAYER_HOST_METHOD = {
     persistenceGetValue: "persistence.getValue",
     persistenceSetValue: "persistence.setValue",
     persistenceRemoveValue: "persistence.removeValue",
+    progressRead: "progress.read",
+    progressWrite: "progress.write",
     windowGetFullscreen: "window.getFullscreen",
     windowSetFullscreen: "window.setFullscreen",
     windowGetScale: "window.getScale",
