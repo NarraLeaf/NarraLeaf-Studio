@@ -6,7 +6,7 @@ import { IPCMessageType } from "@shared/types/ipc";
 import { IPCEventType, IPCEvents, RequestStatus } from "@shared/types/ipcEvents";
 import { type SigningInspectResult } from "@shared/types/signing";
 import { listAliases } from "../../../../../buildWorker/mobile/keystoreReader";
-import { generatePlayerPublisherKeyPem } from "../../../../../buildWorker/playerSigning";
+import { generatePlayerPublisherKeyPem, playerKeyBackupFileName } from "../../../../../buildWorker/playerSigning";
 import { findMacSigningIdentities } from "../../build/macSigningIdentity";
 import {
     certificateContainer,
@@ -225,10 +225,9 @@ export class SigningGeneratePlayerKeyHandler extends IPCHandler<IPCEventType.sig
                 throw new Error("A signing credential needs a name");
             }
             const { t } = dialogTranslator(window);
-            const stem = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "player-publisher";
             const picked = await showSaveDialog(window, {
                 title: t("build.signing.generateKeyTitle"),
-                defaultPath: path.join(electronApp.getPath("documents"), `${stem}-player-key.pem`),
+                defaultPath: path.join(electronApp.getPath("documents"), playerKeyBackupFileName(name)),
                 filters: [{ name: "PEM", extensions: ["pem"] }],
             });
             if (picked.canceled || !picked.filePath) {

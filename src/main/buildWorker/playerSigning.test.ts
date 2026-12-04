@@ -13,6 +13,7 @@ import { packagePlayerGame } from "./packagePlayerGame";
 import {
     generatePlayerPublisherKeyPem,
     loadPlayerPublisherKey,
+    playerKeyBackupFileName,
     playerPublisherFingerprint,
     signPlayerPackageIndex,
 } from "./playerSigning";
@@ -76,6 +77,24 @@ describe("Player publisher signatures", () => {
         expect(() => loadPlayerPublisherKey(privateKey.export({ type: "pkcs8", format: "pem" })))
             .toThrow(/Ed25519/);
         expect(() => loadPlayerPublisherKey("not a key")).toThrow(/readable private key/);
+    });
+});
+
+describe("playerKeyBackupFileName", () => {
+    it("keeps the author's own words, CJK included", () => {
+        expect(playerKeyBackupFileName("UI 测试发行者")).toBe("UI-测试发行者-player-key.pem");
+        expect(playerKeyBackupFileName("ミューバカ")).toBe("ミューバカ-player-key.pem");
+        expect(playerKeyBackupFileName("Mewbaka Games")).toBe("Mewbaka-Games-player-key.pem");
+    });
+
+    it("replaces only what a file name cannot hold", () => {
+        expect(playerKeyBackupFileName("a/b\\c:d*e?f\"g<h>i|j")).toBe("a-b-c-d-e-f-g-h-i-j-player-key.pem");
+        expect(playerKeyBackupFileName("  ..名前\t\n  ")).toBe("名前-player-key.pem");
+    });
+
+    it("falls back when nothing usable is left, and caps the length", () => {
+        expect(playerKeyBackupFileName("///")).toBe("player-publisher-player-key.pem");
+        expect(Array.from(playerKeyBackupFileName("长".repeat(200)))).toHaveLength(60 + "-player-key.pem".length);
     });
 });
 

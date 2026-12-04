@@ -32,6 +32,28 @@ export type PlayerPublisherKey = {
     fingerprint: string;
 };
 
+const BACKUP_NAME_MAX = 60;
+
+/**
+ * The file name the save picker suggests for a new key's backup, from the name the author gave it.
+ *
+ * The author's own words are kept, Chinese and Japanese included: every file system Studio runs on
+ * stores them, and "测试发行者-player-key.pem" says whose key it is where an ASCII-only slug would
+ * have shrunk it to nothing. Only what a file name cannot hold is replaced - path separators,
+ * the characters Windows reserves, control characters - along with runs of whitespace, so the name
+ * survives being typed in a terminal.
+ */
+export function playerKeyBackupFileName(label: string): string {
+    const stem = Array.from(
+        label.normalize("NFC")
+            .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, "-")
+            .replace(/\s+/g, "-")
+            .replace(/-{2,}/g, "-")
+            .replace(/^[-.]+|[-.]+$/g, ""),
+    ).slice(0, BACKUP_NAME_MAX).join("").replace(/[-.]+$/g, "");
+    return `${stem || "player-publisher"}-player-key.pem`;
+}
+
 export function generatePlayerPublisherKeyPem(): string {
     const { privateKey } = generateKeyPairSync("ed25519");
     return privateKey.export({ type: "pkcs8", format: "pem" }).toString();
