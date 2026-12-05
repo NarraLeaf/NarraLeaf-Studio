@@ -244,8 +244,13 @@ export class TeamSocket {
             }
             this.drain();
         });
-        socket.on("error", (error: Error) => {
-            this.finish({ detail: error.message });
+        socket.on("error", (error: NodeJS.ErrnoException) => {
+            // node puts the code in the message for a refused or unroutable connection but not
+            // for a certificate, and the code is what tells those apart in a log.
+            const code = error.code;
+            this.finish({
+                detail: code !== undefined && !error.message.includes(code) ? `${error.message} (${code})` : error.message,
+            });
         });
         socket.on("close", () => {
             this.finish({ detail: "the connection closed" });

@@ -292,6 +292,7 @@ export type BuildPreflightCode =
     | "unsigned"
     | "unsigned-android"
     | "unsigned-ios"
+    | "unsigned-player"
     // The project names a credential this machine does not hold - the expected
     // shape when a version-controlled project is opened somewhere else, since
     // the key material never travels with it.

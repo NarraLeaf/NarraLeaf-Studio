@@ -50,4 +50,4 @@ export {
     type ThreadPage,
     type ThreadWithComments,
 } from "./teamCall";
-export { useTeamCapability, useTeamConnection, useTeamTopics } from "./useTeam";
+export { useRetryWhenReachable, useTeamCapability, useTeamConnection, useTeamTopics } from "./useTeam";

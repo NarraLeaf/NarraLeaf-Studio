@@ -127,6 +127,11 @@ export interface CommandLineBuildProjectLookup {
  * Warnings, because an unsigned build is a legitimate thing to make - it is what every local check
  * and every unsigned release is. They stop a *command-line* build only because the acknowledgement
  * the dialog gets by being read cannot happen here.
+ *
+ * `unsigned-player` is not one of them. A `.nlgame` carries no code signature at all; its publisher
+ * signature is an optional fact the Player pins, and an unsigned package installs everywhere. Stopping
+ * every scripted Player export that predates the key would be a break for no protection gained, so
+ * the finding is printed as the warning it is and the build goes on.
  */
 const UNSIGNED_FINDING_CODES: readonly BuildPreflightCode[] = ["unsigned", "unsigned-android", "unsigned-ios"];
 

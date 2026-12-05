@@ -1469,6 +1469,8 @@ export interface RendererPreloadedInterface {
          * material is read.
          */
         macIdentities(): Promise<RequestStatus<{ identities: MacSigningIdentity[] }>>;
+        /** Generate a Player publisher key, saving a backup where the author picks. `null` when cancelled. */
+        generatePlayerKey(label: string): Promise<RequestStatus<{ credential: SigningCredential | null }>>;
     };
 
     /**

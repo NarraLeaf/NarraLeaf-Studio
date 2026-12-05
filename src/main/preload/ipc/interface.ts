@@ -1010,6 +1010,9 @@ export const IPCInterface: RendererPreloadedInterface = {
         /** The code-signing identities in this Mac's keychains; empty on other hosts. */
         macIdentities: () =>
             ipcClient.invoke(IPCEventType.signingMacIdentities, {}) as Promise<RequestStatus<{ identities: MacSigningIdentity[] }>>,
+        /** Generate a Player publisher key, saving a backup where the author picks. `null` when cancelled. */
+        generatePlayerKey: (label: string) =>
+            ipcClient.invoke(IPCEventType.signingGeneratePlayerKey, { label }) as Promise<RequestStatus<{ credential: SigningCredential | null }>>,
     },
 
     /**

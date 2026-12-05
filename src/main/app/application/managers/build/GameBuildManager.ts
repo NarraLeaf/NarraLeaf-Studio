@@ -394,6 +394,7 @@ export function signingSecretsResolved(material: ResolvedSigningMaterial): boole
         case "windows-azure":
         case "macos-keychain":
         case "linux-gpg":
+        case "player-ed25519":
             return true;
     }
 }
@@ -2307,11 +2308,13 @@ export class GameBuildManager {
             const indexHtml = buildPlayerIndexHtml(
                 await fs.readFile(path.join(webArtifact.appDir, "index.html"), "utf-8"),
             );
+            const playerSigning = signing.player?.kind === "player-ed25519" ? signing.player : null;
             playerJob = {
                 sourceDir: webArtifact.appDir,
                 fileName: playerExportFileName(identity.artifactBaseName, identity.version),
                 manifest,
                 indexHtml,
+                ...(playerSigning ? { signingKeyFile: playerSigning.keyFile } : {}),
             };
             this.emit(session, {
                 level: "info",
@@ -2802,6 +2805,11 @@ export class GameBuildManager {
             // cannot be installed at all, so this is a prerequisite the author
             // must act on, not a limitation they can ignore.
             findings.push({ code: "unsigned-ios", severity: "warning", section: "signing" });
+        }
+        if (targets.some(target => target.platform === "player") && !configured("player")) {
+            // Installs fine; what it gives up is the Player's key pinning, which is the only thing
+            // that tells a player an "update" came from someone else.
+            findings.push({ code: "unsigned-player", severity: "warning", section: "signing" });
         }
 
         const slots = new Set(

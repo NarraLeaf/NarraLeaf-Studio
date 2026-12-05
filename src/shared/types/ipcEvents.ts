@@ -413,6 +413,7 @@ export enum IPCEventType {
     signingInspect = "signing.inspect",
     signingKeystoreAliases = "signing.keystoreAliases",
     signingMacIdentities = "signing.macIdentities",
+    signingGeneratePlayerKey = "signing.generatePlayerKey",
 
     distributionCreateKey = "distribution.createKey",
 
@@ -4068,6 +4069,21 @@ export type IPCSigningEvents = {
         data: Record<string, never>,
         response: {
             identities: MacSigningIdentity[];
+        };
+    };
+    /**
+     * Create a NarraLeaf Player publisher key: ask where to save the backup, write the new private
+     * key there, then import that file into the vault. The key itself never crosses IPC; the
+     * redacted credential comes back, or `null` when the author cancelled the save picker.
+     */
+    [IPCEventType.signingGeneratePlayerKey]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: {
+            label: string;
+        },
+        response: {
+            credential: SigningCredential | null;
         };
     };
 };

@@ -228,6 +228,11 @@ export const build = {
         notarized: "Apple の公証済み",
         notNotarized: "公証していない。初回起動時に Gatekeeper がプレイヤーへ警告を出す",
         linuxIntegrity: "Linux ビルドは署名の有無にかかわらず改ざん検査が行われない。ビルドを手にした人はゲームファイルを書き換え、パックされた内容を読み出せる",
+        fingerprint: "フィンガープリント {fingerprint}",
+        generateKey: "新しいキーを生成…",
+        generateKeyTitle: "Player 発行者の秘密鍵を保存",
+        generateKeyHint: "Studio は秘密鍵を選んだ場所にバックアップとして保存してから、このマシンの資格情報庫に追加する。このファイルは大切に保管すること。インストール済みのゲームはこのキーを記憶しており、差し替えると次の更新で全員に警告が表示される",
+        generateKeyNeedsLabel: "先に名前を入力",
         kind: {
             "windows-pfx": "証明書ファイル",
             "windows-store": "Windows の証明書ストア",
@@ -237,6 +242,7 @@ export const build = {
             "android-keystore": "リリース用キーストア",
             "ios-apple": "Apple の識別情報",
             "linux-gpg": "GPG 鍵",
+            "player-ed25519": "Player 発行者キー",
         },
         field: {
             kind: "種類",
@@ -261,6 +267,7 @@ export const build = {
             notaryKey: "公証用の鍵（.p8）",
             notaryKeyId: "公証用の鍵 ID",
             notaryIssuerId: "公証の発行者 ID",
+            playerKey: "秘密鍵（.pem）",
         },
     },
     output: {
@@ -362,6 +369,7 @@ export const build = {
         // 証明書チェーンの注意はここに置く。作者が .p12 を書き出すのはこの文を読んでいる最中で、
         // 末端だけを書き出すと署名の段階でそのまま失敗する。
         "unsigned-ios": "この .ipa は署名されておらず、iOS は署名のないものを一切インストールしない。Apple の署名資格情報を選ぶ。.p12 はキーチェーンアクセスから発行元の証明書チェーンごと書き出す。そうしないと署名に失敗する",
+        "unsigned-player": "Player パッケージは未署名。インストールはできるが、更新があなたからのものか確認できず、別の発行者のパッケージでも警告が出ない。「プロジェクト ▸ 設定 ▸ 署名」で Player 発行者キーを生成またはインポートすること",
         "signing-credential-missing": "{platform} の署名資格情報がこの端末にない。ここで読み込むか、選択を外して {platform} を署名なしでビルドする",
         "signing-credential-expired": "{platform} の署名証明書は今日の時点で有効ではない（有効期間は {notBefore} から {notAfter}）ので、署名は失敗する。発行元で更新し、新しいものを読み込む",
         "signing-credential-expiring": "{platform} の署名証明書は {notAfter} に期限が切れる。それより前に署名したビルドは有効なまま。以降は更新した証明書が必要",

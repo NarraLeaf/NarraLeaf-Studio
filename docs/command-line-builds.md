@@ -166,7 +166,8 @@ overrides the project's selection for those platforms.
     "notaryKeyId": "ABCD1234",
     "notaryIssuerId": "6a0e1111-2222-3333-4444-555566667777"
   },
-  "linux": { "kind": "linux-gpg", "keyId": "8A1C0000" }
+  "linux": { "kind": "linux-gpg", "keyId": "8A1C0000" },
+  "player": { "kind": "player-ed25519", "keyFile": "certs/player-publisher.pem" }
 }
 ```
 
@@ -183,8 +184,14 @@ A file that holds secrets inline is a file with the same weight as the key besid
 logs it, never copies it, and writes no part of it into the report — but it cannot enforce its
 permissions, so that is the job's business.
 
+The `player` entry is the NarraLeaf Player publisher key that signs a `.nlgame`: an Ed25519 private
+key as PKCS#8 PEM, with no password. Only the file is named; its public half and fingerprint are read
+from it when the package is signed, and the fingerprint is printed in the build log.
+
 Whichever route it came from, a target that could carry a signature and has no credential reports an
-`unsigned` finding, and the run stops on it. The Build dialog shows that to an author before they
+`unsigned` finding, and the run stops on it. A Player package is the exception: its signature is a
+publisher signature the Player pins, not a code signature, and an unsigned `.nlgame` installs
+everywhere, so `unsigned-player` is printed as a warning and the run goes on. The Build dialog shows that to an author before they
 commit; a command line has nobody to show, so the acceptance has to be stated with
 `--build-allow-unsigned`.
 

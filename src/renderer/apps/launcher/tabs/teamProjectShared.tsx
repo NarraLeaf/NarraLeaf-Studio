@@ -11,7 +11,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { getInterface } from "@/lib/app/bridge";
 import { Button, ConfirmModal, Modal, dialogFooterButtonClass } from "@/lib/components/elements";
 import { useTranslation } from "@/lib/i18n";
-import { listProjects } from "@/lib/team";
+import { listProjects, useRetryWhenReachable } from "@/lib/team";
 import { revisionAuthorLabel } from "@/lib/vcs/identifierDisplay";
 import { serverDisplayName } from "@/lib/vcs/servers";
 import type { TranslationKey } from "@shared/i18n";
@@ -91,8 +91,9 @@ export function useLocalRepositories(): {
 }
 
 /**
- * The projects on one server, read when the server (or its sign-in) changes. Null session reads
- * nothing. `drop` takes one off the list once the server has forgotten it.
+ * The projects on one server, read when the server (or its sign-in) changes, and read again
+ * when a server that could not be reached comes up. Null session reads nothing. `drop` takes
+ * one off the list once the server has forgotten it.
  */
 export function useServerProjectList(session: VcsServerSession | null): {
     projects: VcsServerProject[] | null;
@@ -101,8 +102,10 @@ export function useServerProjectList(session: VcsServerSession | null): {
     drop: (projectId: string) => void;
 } {
     const [projects, setProjects] = useState<VcsServerProject[] | null>(null);
-    const [problem, setProblem] = useState<TranslationKey | null>(null);
+    const [problem, setProblem] = useState<VcsServerProjectsProblem["kind"] | null>(null);
     const [reading, setReading] = useState(false);
+    /** Bumped to read again without the server or its sign-in having changed. */
+    const [attempt, setAttempt] = useState(0);
     const remoteOrigin = session?.remoteOrigin ?? null;
     const signedInAt = session?.signedInAt;
 
@@ -119,7 +122,7 @@ export function useServerProjectList(session: VcsServerSession | null): {
             if (!alive) return;
             setReading(false);
             if (!result.ok) {
-                setProblem(SERVER_PROBLEM_KEYS[serverProblemFromTeam(result.problem).kind]);
+                setProblem(serverProblemFromTeam(result.problem).kind);
                 return;
             }
             setProjects(result.value.projects);
@@ -127,13 +130,16 @@ export function useServerProjectList(session: VcsServerSession | null): {
         return () => {
             alive = false;
         };
-    }, [remoteOrigin, signedInAt]);
+    }, [remoteOrigin, signedInAt, attempt]);
+
+    const retry = useCallback(() => setAttempt(current => current + 1), []);
+    useRetryWhenReachable(remoteOrigin, problem === "unreachable", retry);
 
     const drop = useCallback((projectId: string) => {
         setProjects(current => current?.filter(entry => entry.id !== projectId) ?? current);
     }, []);
 
-    return { projects, problem, reading, drop };
+    return { projects, problem: problem === null ? null : SERVER_PROBLEM_KEYS[problem], reading, drop };
 }
 
 /**

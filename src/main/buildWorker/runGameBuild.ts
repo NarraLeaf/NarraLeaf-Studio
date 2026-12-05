@@ -314,12 +314,19 @@ export async function runGameBuild(config: GameBuildWorkerConfig, log: GameBuild
         const packagePath = path.resolve(config.outputDir, config.player.fileName);
         await fsPromises.mkdir(config.outputDir, { recursive: true });
         log("info", `packaging NarraLeaf Player game (${config.player.fileName})`);
-        await packagePlayerGame({
+        const written = await packagePlayerGame({
             sourceDir: config.player.sourceDir,
             packagePath,
             manifest: config.player.manifest,
             indexHtml: config.player.indexHtml,
+            ...(config.player.signingKeyFile ? { signingKeyFile: config.player.signingKeyFile } : {}),
         });
+        log(
+            "info",
+            written.fingerprint
+                ? `Player package signed by publisher fingerprint ${written.fingerprint}`
+                : "Player package is unsigned",
+        );
         artifacts.push(packagePath);
     }
     if (config.mobile) {

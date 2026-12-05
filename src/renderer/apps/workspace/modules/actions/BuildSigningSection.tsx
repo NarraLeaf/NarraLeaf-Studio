@@ -353,6 +353,16 @@ function CredentialSummary({
     if (credential.kind === "linux-gpg") {
         return <SummaryLine text={t("build.signing.keyId", { keyId: credential.keyId })} />;
     }
+    if (credential.kind === "player-ed25519") {
+        // The fingerprint is what a player compares with what the author publishes, digit by
+        // digit, so it wraps rather than truncating like the other summary lines: a narrow panel
+        // must never hide its tail. There is no certificate and nothing expires.
+        return (
+            <p className="nl-selectable-text mt-1.5 break-words font-mono text-2xs text-fg-muted">
+                {t("build.signing.fingerprint", { fingerprint: credential.fingerprint })}
+            </p>
+        );
+    }
     if (credential.kind === "windows-azure") {
         return (
             <SummaryLine
@@ -486,6 +496,22 @@ function SigningImportForm({
         await onImported(result.data.credential);
     };
 
+    // A Player key can be made here rather than brought in: the host asks where to keep the backup,
+    // writes the key there and imports that file, so the author holds a copy before the vault does.
+    const generate = async () => {
+        setBusy(true);
+        setError(null);
+        const result = await getInterface().signing.generatePlayerKey(draft.label.trim());
+        setBusy(false);
+        if (!result.success) {
+            setError(result.error ?? null);
+            return;
+        }
+        if (result.data.credential) {
+            await onImported(result.data.credential);
+        }
+    };
+
     return (
         <div className="grid gap-3">
             <span className="text-xs text-fg">
@@ -519,6 +545,23 @@ function SigningImportForm({
                     <ImportField field={field} draft={draft} onChange={set} />
                 </ImportRow>
             ))}
+
+            {kind === "player-ed25519" && (
+                <div className="grid gap-1.5">
+                    <span className="text-2xs leading-relaxed text-fg-subtle">{t("build.signing.generateKeyHint")}</span>
+                    <div>
+                        <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={busy || !draft.label.trim()}
+                            data-tip={draft.label.trim() ? undefined : t("build.signing.generateKeyNeedsLabel")}
+                            onClick={() => { void generate(); }}
+                        >
+                            {t("build.signing.generateKey")}
+                        </Button>
+                    </div>
+                </div>
+            )}
 
             {error && <p className="whitespace-pre-wrap text-2xs leading-relaxed text-danger">{error}</p>}
 

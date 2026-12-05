@@ -226,6 +226,11 @@ export const build = {
         notarized: "已配置 Apple 公证",
         notNotarized: "未公证，玩家首次打开时会看到 Gatekeeper 警告",
         linuxIntegrity: "Linux 构建无论是否签名都不做完整性校验，持有构建的人可以改写游戏文件并读出打包的内容",
+        fingerprint: "指纹 {fingerprint}",
+        generateKey: "生成新密钥…",
+        generateKeyTitle: "保存 Player 发行者私钥",
+        generateKeyHint: "Studio 先把私钥保存到你选的位置作为备份，再放进本机的凭据库。请妥善保管这份文件：玩家安装过的游戏会认定这把密钥，换掉它，每台设备在下次更新时都会看到警告",
+        generateKeyNeedsLabel: "先填写名称",
         kind: {
             "windows-pfx": "证书文件",
             "windows-store": "Windows 证书存储",
@@ -235,6 +240,7 @@ export const build = {
             "android-keystore": "Release keystore",
             "ios-apple": "Apple 签名身份",
             "linux-gpg": "GPG 密钥",
+            "player-ed25519": "Player 发行者密钥",
         },
         field: {
             kind: "类型",
@@ -259,6 +265,7 @@ export const build = {
             notaryKey: "公证密钥（.p8）",
             notaryKeyId: "公证 Key ID",
             notaryIssuerId: "公证 Issuer ID",
+            playerKey: "私钥（.pem）",
         },
     },
     output: {
@@ -341,6 +348,7 @@ export const build = {
         unsigned: "未做代码签名；玩家首次打开时可能看到安全提示，游戏文件也不做完整性校验，持有构建的人可以改写文件并读出打包的内容",
         "unsigned-android": "使用本地调试签名，可用于旁加载安装；这样签出的 AAB 不能用作 Google Play 的上传密钥。选择 release keystore 以发行身份签名",
         "unsigned-ios": "这份 .ipa 未签名，而 iOS 不允许安装任何未签名应用；请选择一份 Apple 签名凭据；从钥匙串导出 .p12 时要连同签发链一起导出，否则签名会失败",
+        "unsigned-player": "Player 游戏包未签名；玩家能安装，但无法确认更新来自你，换了来源的包也不会触发警告。请在「项目 ▸ 设置 ▸ 签名」中生成或导入 Player 发行者密钥",
         "signing-credential-missing": "本机没有本项目为 {platform} 指定的签名凭据；请在此导入，或清除该选择以未签名方式构建 {platform}",
         "signing-credential-expired": "{platform} 签名证书不在有效期内（{notBefore} 至 {notAfter}），签名会失败；请向签发方续期并导入新证书",
         "signing-credential-expiring": "{platform} 签名证书将于 {notAfter} 到期；在此之前签出的产物仍然有效，之后的构建需要续期后的证书",

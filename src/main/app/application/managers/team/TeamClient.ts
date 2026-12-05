@@ -113,6 +113,14 @@ export class TeamClient {
     private state: TeamConnection["state"] = "idle";
     private detail: string | undefined;
     private since = Date.now();
+    /**
+     * The last reason a session could not be had that went to the log, cleared when one opens.
+     *
+     * A server that is off is retried with backoff for as long as Studio runs, so a line per
+     * attempt would bury everything else. A line per new reason is what someone reading the log
+     * afterwards needs: when it stopped, and what the transport said.
+     */
+    private loggedDrop: string | undefined;
 
     private nextId = 1;
     private readonly waiting = new Map<number, Waiting>();
@@ -322,6 +330,17 @@ export class TeamClient {
 
     private dropped(closed: TeamSocketClosed): void {
         this.socket = null;
+        // Said before anything else decides what happens next, because until this line a
+        // session that never opened left nothing in the log at all: the screens said "not
+        // answering", and nothing on disk said whether that was a refused connection, a
+        // certificate, a timeout or a 401.
+        if (!this.disposed && closed.detail !== this.loggedDrop) {
+            this.loggedDrop = closed.detail;
+            this.options.log?.(
+                `[Team] No session with ${this.options.remoteOrigin} at ${this.options.authUrl}: ${closed.detail}` +
+                    (closed.status === undefined ? "" : ` (HTTP ${closed.status})`),
+            );
+        }
         // **What the server said it serves is kept.** A dropped socket does not un-say
         // it: the capabilities describe the deployment, and the state describes the
         // connection. Clearing them made every screen drawn from a capability vanish the
@@ -556,6 +575,7 @@ export class TeamClient {
         this.hello = frame;
         this.backoff = BACKOFF_FIRST_MS;
         this.refused = false;
+        this.loggedDrop = undefined;
         this.moveTo("ready", undefined);
         this.wake(true);
         this.options.log?.(
