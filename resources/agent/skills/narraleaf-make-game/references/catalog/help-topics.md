@@ -1831,12 +1831,14 @@ NarraLeaf Player 是运行多个游戏的启动器；Player 构建把 Web 导出
 - 发行者 ID 与游戏的 identifier 组成 gameId，格式为 @发行者/游戏；存档绑定它，发布后不要修改
 - 宽图或大图会替代启动器自动生成的磁贴；都留空时使用项目图标
 - 快速开始会跳过标题页，直接进入「开始游戏」指向的位置；标题页需要做初始化时请关闭
+- 在「项目 ▸ 设置 ▸ 签名」为 Player 指定发行者密钥后，游戏包会带上签名；Player 首次安装时记住这把密钥，之后的更新换了密钥或没有签名都会警告玩家。请备份密钥文件，并公布它的指纹供玩家核对
 
 NarraLeaf Player is a launcher that runs many games. A Player build wraps the web export in one .nlgame file.
 
 - The publisher ID and the game's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.
 - A wide or large tile image replaces the generated tile in the launcher. Leave both empty to use the project icon.
 - Quick start skips the title screen and enters the Start Game target. Turn it off when the title screen does setup the story needs.
+- Point the Player row in Project ▸ Settings ▸ Signing at a publisher key and the package is signed. The Player remembers that key on first install and warns players when a later update is signed by another key or not at all. Back up the key file, and publish its fingerprint so players can compare.
 
 相关主题 · Related：构建 · Builds、图标 · Icons、存档放在哪里 · Where saves are kept
 
