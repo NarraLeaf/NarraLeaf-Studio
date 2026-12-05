@@ -2,8 +2,9 @@ name: Release
 
 # Cuts a downloadable, versioned GitHub Release from a version tag. Push a tag
 # like v0.1.1 and this builds the desktop installers — Windows x64 and macOS
-# Apple Silicon — and attaches them to a Release named for the tag, marked as
-# the latest stable.
+# Apple Silicon — and attaches them to a Release named for the tag. A version
+# without a suffix is marked as the latest stable; one with a pre-release
+# suffix (2.0.0-Beta) is marked as a pre-release.
 #
 # This release is also what installed copies of Studio update from: alongside the installers it
 # carries `latest.yml` and the `.blockmap` files electron-updater reads (see the Upload step).
@@ -283,6 +284,12 @@ jobs:
           # rather than through xargs, which would split on them.
           dupes=$(for f in "${files[@]}"; do basename "$f"; done | sort | uniq -d)
           test -z "$dupes" || { echo "::error::two platforms produced the same asset name: $(printf '%s' "$dupes" | tr '\n' ' ')"; exit 1; }
+          # A suffix marks a beta: publishing it as a pre-release keeps an installed stable
+          # Studio from picking it up as an update.
+          prerelease=()
+          if [[ "$TAG" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --repo "$REPO" --clobber
           else
@@ -290,6 +297,7 @@ jobs:
               --repo "$REPO" \
               --title "$TAG" \
               --generate-notes \
+              "${prerelease[@]}" \
               --verify-tag
           fi
 
