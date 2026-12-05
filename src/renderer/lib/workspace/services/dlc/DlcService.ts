@@ -1,3 +1,4 @@
+import { applyDlcOpToDocument } from "@shared/authority/project";
 import { loadDocument, saveDocument, type DocumentStorage } from "@shared/documents/documentIo";
 import { dlcSpec } from "@shared/documents/specs";
 import type { DocumentCorruptError } from "@shared/documents/types";
@@ -29,6 +30,9 @@ import { HistoryService } from "../history/HistoryService";
 import type { HistoryLabel } from "../history/historyModel";
 import { projectHistoryScope } from "../history/historyScopes";
 import { EventEmitter } from "../ui/EventEmitter";
+import { planRecordRestore } from "@/lib/live/recordRestore";
+import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
+import { InFlightRecords } from "@/lib/live/inFlightRecords";
 
 type DlcServiceEvents = {
     dlcChanged: ProjectDlc[];
@@ -100,6 +104,8 @@ export class DlcService extends Service<DlcService> implements IDlcService {
     private revision = 0;
     /** Where DLC edits go instead of into the document, when something else owns them. */
     private opSink: DlcOpSink | null = null;
+    /** Records stated to a team server and not back yet; see {@link editable}. */
+    private readonly inFlight = new InFlightRecords<ProjectDlc>();
     private readonly autoSaver = new DebouncedSaver({
         delayMs: DEFAULT_AUTOSAVE_DELAY_MS,
         maxWaitMs: DEFAULT_AUTOSAVE_MAX_WAIT_MS,
@@ -234,6 +240,7 @@ export class DlcService extends Service<DlcService> implements IDlcService {
             attachTo: input?.attachTo?.trim() || APP_TAG_ID_RELEASE,
         };
         if (this.offer({ op: "create-dlc", dlc })) {
+            this.inFlight.note(dlc.id, dlc, { created: true });
             // ⚠ Inside a session the record handed back is NOT in the list yet - it is what this
             // window has asked for, and it lands when the effect comes back. Callers that only read
             // its id (the panel opens the row it just asked for) are unaffected; a caller that went
@@ -253,15 +260,16 @@ export class DlcService extends Service<DlcService> implements IDlcService {
      */
     public rename(id: string, name: string): boolean {
         const next = name.trim();
-        if (!next || !this.resolve(id)) {
+        if (!next || !this.editable(id)) {
             return false;
         }
         const unique = uniqueDlcName(
             this.list().filter(entry => entry.id !== id).map(entry => entry.name),
             next,
         );
-        const updated: ProjectDlc = { ...this.resolve(id)!, name: unique };
+        const updated: ProjectDlc = { ...this.editable(id)!, name: unique };
         if (this.offer({ op: "update-dlc", dlcId: id, dlc: updated })) {
+            this.inFlight.note(id, updated);
             return true;
         }
         this.applyMutation(
@@ -282,7 +290,7 @@ export class DlcService extends Service<DlcService> implements IDlcService {
      * current one when nothing usable was typed.
      */
     public changeId(id: string, nextId: string): string {
-        const current = this.resolve(id);
+        const current = this.editable(id);
         if (!current) {
             return id;
         }
@@ -292,6 +300,9 @@ export class DlcService extends Service<DlcService> implements IDlcService {
         }
         const unique = uniqueDlcId(this.list().filter(entry => entry.id !== id).map(entry => entry.id), folded);
         if (this.offer({ op: "update-dlc", dlcId: id, dlc: { ...current, id: unique } })) {
+            // Held under the id it will have, so an edit made under that id before the effect comes
+            // back starts from it rather than finding nothing.
+            this.inFlight.note(unique, { ...current, id: unique }, { created: true });
             // The id in force, exactly as outside a session: the field puts back what it is told, and
             // what it is told is what this window asked for. The operation may still be refused, and
             // the field is corrected when the effect that answers it does or does not arrive.
@@ -307,11 +318,12 @@ export class DlcService extends Service<DlcService> implements IDlcService {
     /** Which variant's builds this DLC loads into. An unknown id is refused, not stored. */
     public setAttachTo(id: string, appTagId: string): boolean {
         const next = appTagId.trim();
-        const current = this.resolve(id);
+        const current = this.editable(id);
         if (!next || !current) {
             return false;
         }
         if (this.offer({ op: "update-dlc", dlcId: id, dlc: { ...current, attachTo: next } })) {
+            this.inFlight.note(id, { ...current, attachTo: next });
             return true;
         }
         this.applyMutation(
@@ -338,6 +350,17 @@ export class DlcService extends Service<DlcService> implements IDlcService {
     /** Send DLC edits somewhere else, or take them back. Null restores the ordinary behaviour exactly. */
     public setOperationSink(sink: DlcOpSink | null): void {
         this.opSink = sink;
+        this.inFlight.clear();
+    }
+
+    /**
+     * The record an edit to `id` starts from: while a team server owns the list, the one this window
+     * last stated until its effect comes back - every update states the whole record, and one built
+     * from the server's copy alone would put back an earlier edit still on its way.
+     */
+    private editable(id: string): ProjectDlc | null {
+        const current = this.resolve(id);
+        return this.opSink ? this.inFlight.base(id, current ?? undefined) ?? null : current;
     }
 
     /**
@@ -363,42 +386,9 @@ export class DlcService extends Service<DlcService> implements IDlcService {
      * work. Inside a session, undo is sending the inverse of one's own last operation instead.
      */
     public applyLiveOp(op: LiveDlcOp): void {
-        const document = this.getDocument();
-        switch (op.op) {
-            case "create-dlc": {
-                const dlc = structuredClone(op.dlc) as ProjectDlc;
-                document.dlcs = hasDlc(document.dlcs, dlc.id)
-                    // A creation for a record already here is a retry that escaped the receipts.
-                    // Replacing rather than appending cannot produce two rows under one id.
-                    ? document.dlcs.map(entry => (entry.id === dlc.id ? dlc : entry))
-                    : insertLiveRecordBefore(document.dlcs, dlc, op.beforeId);
-                break;
-            }
-            case "update-dlc": {
-                if (!hasDlc(document.dlcs, op.dlcId)) {
-                    // The host refuses an update naming a record it cannot find, so reaching this is
-                    // this machine having missed the creation. Creating it here would hide that; the
-                    // digest on this very effect is what reports it.
-                    break;
-                }
-                const dlc = structuredClone(op.dlc) as ProjectDlc;
-                // In place, so a change of id keeps the row where the author is looking at it.
-                document.dlcs = document.dlcs.map(entry => (entry.id === op.dlcId ? dlc : entry));
-                break;
-            }
-            case "delete-dlc":
-                document.dlcs = document.dlcs.filter(entry => entry.id !== op.dlcId);
-                break;
-            default: {
-                // ⚠ The switch is exhaustive by construction, and this is what says so. Without it a
-                // verb added to `LiveDlcOp` with no case here would be a silent no-op: the effect
-                // would land on every other machine in the room and not on this one, and the digest
-                // would only find out one message later.
-                const unapplied: never = op;
-                return unapplied;
-            }
-        }
-        document.dlcs = normalizeProjectDlcs(document.dlcs);
+        // The same applier the Team server runs over the file it holds (`@shared/authority/project`),
+        // so a document both apply one operation to comes out the same.
+        applyDlcOpToDocument(this.getDocument(), structuredClone(op));
         this.commitMutation();
     }
 
@@ -448,15 +438,42 @@ export class DlcService extends Service<DlcService> implements IDlcService {
         after: ProjectDlcDocument,
         label: HistoryLabel,
     ): void {
-        const restore = (snapshot: ProjectDlcDocument) => {
+        const restore = (snapshot: ProjectDlcDocument, expected: ProjectDlcDocument, direction: "undo" | "redo") => {
+            if (this.opSink) {
+                this.restoreThroughSink(expected, snapshot, direction);
+                return;
+            }
             this.document = structuredClone(snapshot);
             this.commitMutation();
         };
         this.getContext().services.get<HistoryService>(Services.History).pushCommand(projectHistoryScope(), {
             label,
-            undo: () => restore(before),
-            redo: () => restore(after),
+            undo: () => restore(before, after, "undo"),
+            redo: () => restore(after, before, "redo"),
         });
+    }
+
+    /*
+     * ⚠ A step recorded offline in a team project and taken after it reconnected must not write the
+     * snapshot back: the server owns the document by then, and the snapshot would overwrite every
+     * record other authors changed meanwhile, on this machine alone. What the step changed goes back
+     * through the server instead, record by record (`@/lib/live/recordRestore`), and only while those
+     * records still read as the step left them.
+     */
+    private restoreThroughSink(from: ProjectDlcDocument, to: ProjectDlcDocument, direction: "undo" | "redo"): void {
+        const plan = planRecordRestore(from.dlcs, to.dlcs, this.getDocument().dlcs);
+        if (plan.conflict) {
+            refuseTeamStep(this.getContext(), direction, "changed");
+        }
+        for (const dlcId of plan.deletes) {
+            this.offer({ op: "delete-dlc", dlcId });
+        }
+        for (const { record, beforeId } of plan.creates) {
+            this.offer({ op: "create-dlc", dlc: structuredClone(record), ...(beforeId === null ? {} : { beforeId }) });
+        }
+        for (const dlc of plan.updates) {
+            this.offer({ op: "update-dlc", dlcId: dlc.id, dlc: structuredClone(dlc) });
+        }
     }
 
     private commitMutation(): void {

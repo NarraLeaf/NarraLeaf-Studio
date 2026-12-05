@@ -25,6 +25,8 @@ export const actions = {
         // Beside Production Build because it is the same kind of thing: it produces a file
         // rather than launching anything.
         exportPatch: "Export Patch…",
+        // Opens the clean-up dialog: Studio's per-item tidying, run over the whole project.
+        cleanup: "Clean Up Project…",
         // Which build variant Dev Mode, Preview and Test assemble as. The row is only there when
         // the project has a variant to pick, so most projects never see it.
         runAs: "Run as",
@@ -32,6 +34,17 @@ export const actions = {
             // is, and DLC are what is beside it.
             runWithDlc: "Run with DLC",
             dlcCount: "{active} of {total}",
+        // Which of the project's languages a Dev Mode run is shown in, in place of the player's saved
+        // language and the system language. Only there when the project has two or more languages.
+        language: "Language",
+        languageDetail: "The language Dev Mode runs in",
+        // The default entry: the game picks the language the way it would for a player.
+        languageAuto: "Automatic",
+        // The chosen language was removed from the project, so the choice went back to the default.
+        languageRemoved: "{name} was removed from the project. Dev Mode language is now Automatic.",
+        // Said by the main process when a Dev Mode run is asked for in a language the project no
+        // longer has. The run does not start in some other language instead.
+        languageMissingRun: "The Dev Mode language {code} is not one of this project's languages. Choose another under Language in the run menu.",
         // Whether a preview of this project holds its content the way a protected build does. Only
         // offered where the project protects its assets; off unless this machine turns it on.
         previewAsShipped: "Preview as shipped",
@@ -49,8 +62,48 @@ export const actions = {
         resetDevModeConfirm: "Reset Dev Mode player data?",
         resetPreviewConfirm: "Reset Preview player data?",
         resetDetail: "Every save slot and all persistent data for this project are removed.",
+        flushFailed: "The latest interface changes could not be saved. Dev Mode is running the last saved version.",
         resetDone: "Player data reset.",
         resetFailed: "Could not reset player data.",
+    },
+    // The clean-up dialog. Each task re-runs something Studio already does one item at a time.
+    cleanup: {
+        title: "Clean up project",
+        scanning: "Checking the project",
+        scanFailed: "Could not check the project: {message}",
+        task: {
+            avatars: "Auto-frame dialog avatars",
+            projectCache: "Clear project cache",
+            blueprintLayout: "Format all blueprints",
+            danglingNodes: "Delete unwired blueprint nodes",
+            orphanComments: "Delete orphaned comments",
+            orphanTranslations: "Delete orphaned translations",
+        },
+        // Under the avatar row: whether differentials that already have a framing are framed again.
+        avatarsOverwrite: "Replace existing framings",
+        amount: {
+            differentials: { one: "{count} differential", other: "{count} differentials" },
+            blueprints: { one: "{count} blueprint", other: "{count} blueprints" },
+            nodes: { one: "{count} node", other: "{count} nodes" },
+            comments: { one: "{count} comment", other: "{count} comments" },
+            translations: { one: "{count} translation", other: "{count} translations" },
+        },
+        nothing: "Nothing to do",
+        cacheBusy: "In use by a build or preview",
+        noUndo: "Cannot be undone",
+        run: "Clean Up",
+        failed: "Clean-up stopped: {message}",
+        done: {
+            title: "Project cleaned up: {summary}.",
+            nothing: "Project cleaned up. Nothing needed changing.",
+            separator: ", ",
+            avatars: "{count} avatars framed",
+            projectCache: "{size} of cache cleared",
+            blueprintLayout: "{count} blueprints formatted",
+            danglingNodes: "{count} nodes deleted",
+            orphanComments: "{count} comments deleted",
+            orphanTranslations: "{count} translations deleted",
+        },
     },
     file: {
         label: "File",

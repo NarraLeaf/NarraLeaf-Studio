@@ -146,7 +146,12 @@ export const help = {
                 + "- A project cloned from a server stays connected to it, and the local copy is editable.\n"
                 + "- The Empty template holds the project structure only. The Skeleton template is a short story "
                 + "that runs as delivered: three scenes, one choice, and splash, title, extra, save, load, config "
-                + "and backlog screens with their blueprints already wired.",
+                + "and backlog screens with their blueprints already wired.\n"
+                + "- A template with a sample lists it under Sample content. Unticked parts are left out of the "
+                + "new project; the screens always come in.\n"
+                + "- The launcher also lists the team projects on a signed-in Team server, in the project list or "
+                + "on the Team page as set in Settings. One that is not on this machine yet is cloned from its "
+                + "row.",
         },
         undo: {
             title: "Undo and redo",
@@ -169,7 +174,29 @@ export const help = {
                 + "- Language, theme, editor text and every shortcut are set here.\n"
                 + "- Reset returns one setting, or all of them, to its default value.\n"
                 + "- Cached files can be listed and cleared. Cleared files are rebuilt when they are next needed.\n"
-                + "- Settings can be exported to a file and imported on another machine.",
+                + "- Settings can be exported to a file and imported on another machine. Signed in to Team, they "
+                + "can also be backed up to the server and restored on another computer.",
+        },
+        agents: {
+            title: "AI agents",
+            body:
+                "Studio can serve an MCP endpoint on this computer so that an AI agent, such as Claude Code or "
+                + "opencode, edits the open project directly and its changes appear in the editors at once. It is "
+                + "off until Allow agents to connect is switched on under Agent access in Settings.\n"
+                + "\n"
+                + "- With Allow agents to change projects off, an agent can read projects and every change it "
+                + "tries is refused.\n"
+                + "- Each change an agent makes is one undo step.\n"
+                + "- While an agent edits the story or the interface, that editor is read-only for the author. "
+                + "Read-write, on the notice at the top of the editor, switches it back. The lock lifts after "
+                + "five minutes without a call from the agent.\n"
+                + "- An agent imports files from inside the project. Another folder needs approval, unless full "
+                + "access is allowed.\n"
+                + "- An agent can play-test in Dev Mode. Running the game meanwhile hands Dev Mode back to the "
+                + "author and pauses the agent.\n"
+                + "- The Agent menu pauses and resumes the agent, and Agent log lists its calls.\n"
+                + "- The Agent Skill describes NarraLeaf projects to an agent. It is installed or exported on the "
+                + "same settings page.",
         },
         storyScene: {
             title: "Scenes and rows",
@@ -217,6 +244,22 @@ export const help = {
                 + "space is replaced with the command, so rows never contain it.\n"
                 + "- A row with a required value missing cannot be committed.",
         },
+        customStoryCommands: {
+            title: "Custom commands",
+            body:
+                "A custom command saves a few command rows under a name, typed in the story editor like a built-in command, for example @Shake Anyo strength=10.\n"
+                + "\n"
+                + "- Create one on the Custom Commands page, under the … menu of the left sidebar, or select rows in the story editor and choose Save as custom command.\n"
+                + "- Write <name> where a value goes to declare a parameter, for example xoffset=<strength>; -<strength> uses its negative and <strength=5> sets a default.\n"
+                + "- A parameter takes the type of the place it is written in: a number keeps its unit and range, an option keeps its choices, a character place takes characters only.\n"
+                + "- A parameter without a default is required; a row that leaves it out is shown as a draft.\n"
+                + "- Editing a command changes every row that calls it; renaming it leaves those rows working.\n"
+                + "- A command can hold stage, sound, wait and variable commands and call other custom commands; dialogue, jumps and flow commands are not allowed.\n"
+                + "\n"
+                + "Copy as text and Export to file carry the commands it calls as well. Import them in another project from the clipboard or a file; a name that is taken gets a number.\n"
+                + "\n"
+                + "A row whose command is deleted, misses a required parameter or calls itself plays nothing, and the project check reports it.",
+        },
         storyVariables: {
             title: "Variables",
             body:
@@ -231,6 +274,26 @@ export const help = {
                 + "A scene variable is declared in the scene it belongs to, as a row like any other. Saved and "
                 + "persistent variables are declared once for the whole project, in the Variables panel, and any "
                 + "scene and any blueprint can then use them. Both must hold a value that can be written to a save.",
+        },
+        renameRefactor: {
+            title: "Rename and find references",
+            body:
+                "Rename a variable, a label, a scene or a character together with every place that names it. "
+                + "Open it from the right-click menu of a Variables panel row, a story row, a scene in the Story panel or a character in the Characters panel.\n"
+                + "\n"
+                + "The preview lists each change by scene, with the text before and after. Untick a change to leave it as it is. "
+                + "Rename writes every ticked change at once, and one undo takes all of them back.\n"
+                + "\n"
+                + "What is rewritten:\n"
+                + "- the declaration, label, scene or character name\n"
+                + "- the name inside expressions: assignments, conditions, loop conditions, option conditions and inline values\n"
+                + "- goto rows that jump to a renamed label\n"
+                + "- for a character, lines that speak as its old name without being linked to it\n"
+                + "\n"
+                + "Rows that point at a variable, a scene or a character by id, and blueprint nodes, follow the rename without being rewritten; the preview lists them separately. "
+                + "Translations need no change. A name already in use, or one the expression language reserves, cannot be chosen.\n"
+                + "\n"
+                + "The arrow beside a variable in the Variables panel lists where it is read and where it is written. Click an entry to go to it.",
         },
         storyFlow: {
             title: "Branches and routes",
@@ -265,6 +328,24 @@ export const help = {
                 + "- A scene edited in Studio after the export loses those edits on import, and the import states "
                 + "this first.",
         },
+        storyManuscript: {
+            title: "Script documents",
+            body:
+                "Scripts written in Word, Fountain or a spreadsheet can be imported as scenes, and a story can be "
+                + "exported as a readable script in PDF or Word.\n"
+                + "\n"
+                + "Import reads the file, then opens the paste wizard to decide who each speaker is. A heading in "
+                + "Word, a scene heading in Fountain or a change in the scene column starts a new scene.\n"
+                + "\n"
+                + "- For a spreadsheet, choose which columns hold the speaker, the line, a note and the scene.\n"
+                + "- Rows without a speaker become narration, and notes become note rows after their line.\n"
+                + "- The new scenes are added to the story and can be removed with one undo.\n"
+                + "\n"
+                + "Export chooses the scenes, the speakers and what else to print. Filtered to one speaker, the "
+                + "script holds only that speaker's lines with the lines before them as context.\n"
+                + "\n"
+                + "- Line IDs are the same IDs the voice recording script uses.",
+        },
         storyPaste: {
             title: "Paste as Rows",
             body:
@@ -291,6 +372,50 @@ export const help = {
                 + "- A snapshot is optional. The snapshot list starts with Defaults, which applies none.\n"
                 + "- A row start uses the entry selected in the Scene Snapshots panel.\n"
                 + "- Snapshots do not affect the finished game.",
+        },
+        sceneHistory: {
+            title: "Scene history and line history",
+            body:
+                "The Scene History panel lists content snapshots of the current scene. Snapshots are kept on this "
+                + "computer, outside version control, and are not part of the finished game.\n"
+                + "\n"
+                + "- Automatic snapshots: while editing, one per changed scene at the interval set in Settings.\n"
+                + "- Manual snapshots: Save snapshot keeps the current content now. They are never removed automatically.\n"
+                + "- Older automatic snapshots are thinned to one a day and kept for two weeks.\n"
+                + "- Compare with current lists changed, added and removed lines.\n"
+                + "- Restore this snapshot first snapshots the current content, then replaces the lines in the scene. Undo reverts it.\n"
+                + "\n"
+                + "View line history in a story line's context menu shows the versions that line had in each snapshot.\n"
+                + "- Struck-through text exists only in that version; highlighted text exists only in the current one.\n"
+                + "- Recent version-control revisions can be searched as well.\n"
+                + "- Restore this version changes that line only. Undo reverts it.",
+        },
+        storyInlineExpression: {
+            title: "Expression changes inside a line",
+            body:
+                "An expression change inserted in a line of dialogue changes the speaking character's portrait when the typewriter reaches it. One line can hold several.\n"
+                + "\n"
+                + "- While editing a dialogue row, choose Insert expression change on the text toolbar. It is inserted at the caret and its settings open.\n"
+                + "- In the settings, choose the portrait or variant. A sound effect can play at the same point.\n"
+                + "- With a cross-fade above 0 the new expression fades in. At 0 it changes instantly.\n"
+                + "- A change with no cross-fade of its own uses the one set on the previous change in the scene. Changing one changes every later change that uses it, and leaves earlier changes as they are.\n"
+                + "- Clear the field, or choose Use the previous change's, to use the previous change's cross-fade again.\n"
+                + "\n"
+                + "When a line is skipped or shown all at once, every change in it takes effect immediately without the fade, and the portrait ends on the last expression.\n"
+                + "Only the speaking character of the row changes, and that character must already be on stage through /show. A build reports a warning otherwise.",
+        },
+        storyComments: {
+            title: "Comments on story rows",
+            body:
+                "A comment thread belongs to one story row. It holds replies, each with its author and time, and can be marked as resolved or as a to-do.\n"
+                + "\n"
+                + "- Right-click a row and choose Add comment to start a thread. Press Ctrl+Enter or Cmd+Enter to send.\n"
+                + "- A row with a thread shows a speech bubble at its right edge. Click it to read and reply.\n"
+                + "- The Comments panel lists every thread by scene. Filter by open, to-do, resolved or author, and click a thread to go to its row.\n"
+                + "\n"
+                + "Comments are stored in the project and shared through version control. They are not part of the game and are not counted as story text.\n"
+                + "Comments are signed with the Team account the project is signed in with, or with the author name set in Settings under Version control.\n"
+                + "A thread follows its row when the row is moved. When the row is deleted, the thread is listed under Rows not found in the panel.",
         },
         dictionary: {
             title: "Project dictionary",
@@ -338,6 +463,29 @@ export const help = {
                 + "- In the bottom panel, double-click a motion to open its editor. Its name, repeats and "
                 + "preview pictures are set in the inspector.\n"
                 + "- The preview is drawn at the size the game draws, so its timing matches playback.",
+        },
+        stageTimeline: {
+            title: "Stage timeline",
+            body:
+                "The stage timeline lists the stage after every row of the current scene, in the order the rows run: one lane per supported object, one column per row. The ruler numbers only the rows of dialogue and narration.\n"
+                + "\n"
+                + "- Lanes cover the background, characters, images and text, ambience effects, the camera, music and sounds. Objects that never appear are not shown.\n"
+                + "- A bar means the object is on stage, and a new expression or picture starts a new block. A change that keeps the name, such as a move or a zoom, shows as a diamond on the object it changes.\n"
+                + "- Clicking a column moves the editor and the preview to that row. Columns and lanes stretch to fill the panel when it is made wider or taller.\n"
+                + "- Each line is as wide as its words, and a row that only acts on the stage keeps a narrow width. The slider at the top zooms the timeline, and Show all row numbers numbers every row on the ruler.\n"
+                + "- At a menu the timeline follows the first option. The branch button on the ruler picks another. With the cursor inside an option, the timeline follows that option.\n"
+                + "- Conditions are evaluated the way the preview evaluates them. Rows after a jump, an ending or a quit are not shown.\n"
+                + "- Hold Ctrl or Command and scroll to zoom the timeline.",
+        },
+        stagePlacement: {
+            title: "Placing objects on the stage",
+            body:
+                "With the cursor on a row that shows or moves a character or an image, the story preview draws a box around that object. Dragging the box or its corners rewrites the position and size the row states.\n"
+                + "\n"
+                + "- Drag the box to move the object. Its centre snaps to the middle and thirds of the stage, and its edges snap to the stage edges and the safe area. Hold Shift to keep to one axis, and Cmd or Ctrl to move without snapping. The magnet button in the preview header turns snapping off.\n"
+                + "- Drag a corner to resize. The opposite corner stays in place and the proportions are kept. Hold Shift to resize each axis on its own, and Alt to resize about the centre.\n"
+                + "- The row is written when the pointer is released, and one drag is one undo step. Esc cancels a drag.\n"
+                + "- A row that only hides, changes an expression or plays a motion cannot be placed, and the preview names the reason.",
         },
         assets: {
             title: "Assets",
@@ -428,8 +576,31 @@ export const help = {
                 "A character has a name, a color and a set of appearances. An appearance is the character's "
                 + "form on stage, and story rows switch between appearances by name.\n"
                 + "\n"
-                + "- The portrait beside dialogue is generated from a sprite. A character drawn by a runtime shows the Default dialog avatar from its properties.\n"
+                + "- The portrait beside dialogue is generated from a sprite. A character drawn by a runtime "
+                + "shows the Default dialog avatar from its properties.\n"
+                + "- Auto-frame all dialog avatars, in the panel, places each avatar's framing on the head a "
+                + "detection model finds. Auto-frame avatar, beside a portrait's framing, does the same for one "
+                + "portrait. Adding or replacing art in the character editor frames the avatars whose pictures changed; "
+                + "a framing adjusted by hand is kept. The framing stays adjustable.\n"
                 + "- A character can speak without being on stage.",
+        },
+        characterBehaviours: {
+            title: "Character behaviours",
+            body:
+                "Behaviours are commands a character runs automatically when it starts or stops speaking. "
+                + "They are set under Behaviours in the character's properties and written like commands in the story editor.\n"
+                + "\n"
+                + "- Every line puts each character on stage into one of two states. The speaker starts speaking and runs \"When starting to speak\"; every other character on stage stops speaking and runs \"When stopping speaking\". A character already in that state runs nothing, so consecutive lines by one character run it once, and a character that has just entered and not spoken yet runs \"When stopping speaking\" as soon as someone else speaks\n"
+                + "- Narration counts as nobody speaking: every character on stage stops speaking\n"
+                + "- Only characters on stage run behaviours. Nothing runs before a character enters or after it exits\n"
+                + "- Behaviour commands start together with the line and do not delay its text. Commands on the same object run in order\n"
+                + "- Only stage commands are allowed: transforms, expressions and appearance, bring to front, the camera and sound effects. A behaviour cannot enter, exit, change the music or jump\n"
+                + "\n"
+                + "Apply preset writes a common pair of commands, such as dimming when not speaking or enlarging when speaking. The numbers are relative to the character's entrance defaults, the commands can be edited like any other, and applying a preset for the same property again replaces them. Apply to all characters writes it for every character from their own entrance defaults, as one step of undo\n"
+                + "\n"
+                + "With \"Trigger character behaviours\" turned off in a line's properties, that line runs no behaviours and the speaker is treated as unchanged\n"
+                + "\n"
+                + "When a command written above a line sets the same property of the same character as a behaviour, the written command is used and project checks show a warning on that row",
         },
         appearances: {
             title: "Character appearances",
@@ -441,6 +612,13 @@ export const help = {
                 + "- Layered sprite: layers switched by tags on axes, so a costume and an expression change "
                 + "independently.\n"
                 + "- Drawn by a runtime: a model drawn by Live2D Cubism, Spine or a custom runtime installed in this project. Story rows set its state with Motion, Appearance, Skin and Parameter; a motion loops until another row changes it and cannot be set to play once.\n"
+                + "\n"
+                + "Preset poses can be added in bulk. Add poses from images picks several images from the library; "
+                + "Add poses from a folder lists the images in a library folder you choose, subfolders included, whose names start with one of "
+                + "the character's prefixes, such as Miki_Seifuku_Frown.png for Miki. A pose is named after its file name with the "
+                + "prefix taken off, cut at the separators and joined again: Miki_Seifuku_Frown becomes Seifuku Frown. Prefixes, "
+                + "separators and the joiner can be changed in the dialog and are remembered per character, along with the folder. "
+                + "Images the character already uses start unticked, and the whole addition is one step of undo.\n"
                 + "\n"
                 + "For preset and layered sprites, the dialog avatar is generated from the drawn result and by default changes with every axis; "
                 + "an axis with Avatar varies with this axis switched off leaves it unchanged. Where no differential gives one, dialogue shows the Default dialog avatar "
@@ -747,6 +925,11 @@ export const help = {
                 + "- The surface is drawn at the size the game draws it, so the placement matches what players "
                 + "see.\n"
                 + "- A surface belongs to the game. Changing one changes the shipped game, not Studio.\n"
+                + "- The selection's width and height show under it. While dragging, an alignment guide runs only "
+                + "as far as what it lines up, and labels the gap to the nearest of those.\n"
+                + "- Hold Alt (Option) over another layer to see the distances from the selection to it; over empty "
+                + "space, to the container the selection sits in.\n"
+                + "- Drag just outside a corner of the selection to rotate it; hold Shift to turn in 15° steps.\n"
                 + "- On a game UI surface, Game UI reference in the canvas toolbar shows the other game UI faintly, "
                 + "in the place and stacking order the game draws it. The reference cannot be selected or edited.\n"
                 + "- On a game UI surface, Show this interface in the live preview in the canvas toolbar opens the live "
@@ -757,6 +940,68 @@ export const help = {
                 + "and kept per project.\n"
                 + "- Snap to grid moves each selected element's top-left corner to the nearest grid point, with grid "
                 + "snapping on or off.",
+        },
+        designImport: {
+            title: "Importing designs",
+            body:
+                "A screen drawn in another tool becomes a page in the UI editor. "
+                + "In the Interfaces panel, choose Import design and pick a Figma export, a PSD, or one or more images.\n"
+                + "\n"
+                + "- Figma: export frames with the NarraLeaf Studio Export plugin. Frames, groups and rectangles become containers, "
+                + "auto layout becomes a stack where a stack can express it, text becomes text, and vectors and masks arrive as pictures.\n"
+                + "- PSD: groups become containers and each layer becomes an image where Photoshop drew it. "
+                + "Clipped layers and layers with blend modes are merged into the layer they belong to, and hidden layers are left out.\n"
+                + "- Images: all the chosen images arrive on one page. Images the size of the largest one line up with it, "
+                + "and smaller ones are placed in the centre to be moved into place.\n"
+                + "\n"
+                + "Each page is scaled to the project resolution, and its pictures go into a new folder in the image assets. "
+                + "Everything that was simplified is listed after the import, such as PSD layer styles, which are not imported.\n"
+                + "\n"
+                + "Buttons drawn in states become working buttons. In a PSD or a Figma design, put the states in one group and name them normal, hover, pressed and disabled; "
+                + "a text layer beside them becomes the label. Image files named start.png, start_hover.png and start_pressed.png become one button. "
+                + "A Figma component with a State property becomes a button as well.\n"
+                + "\n"
+                + "A design of the running game can come in as Game UI instead of a page. Name its top-level groups for the Game UI they are: "
+                + "dialog, choice, quick menu or notification. The import dialog then offers Game UI for that frame and names the project's Game UI it replaces; "
+                + "one undo puts them back. Layers outside those groups, such as the background and sprites, are left out.\n"
+                + "\n"
+                + "- Dialogue box: a text named line becomes the sentence, a text named name shows the speaker's name, and a layer named avatar shows the speaker's avatar. "
+                + "When the name sits in a group of its own, the group is shown only while a character speaks. "
+                + "Without these names, the largest text becomes the line and the text above it the name.\n"
+                + "- Choice: the first option drawn becomes the row of the choice list, its text the option's words, and the gap to the second option the spacing.\n"
+                + "- Quick menu: buttons named auto, skip, log, save, load, config and hide do those jobs; Log, Save, Load and Config open the project's page of that name. "
+                + "A state named on is the look Auto and Skip keep while they run.\n"
+                + "- Notification: the first message drawn becomes the row of the notification list.\n"
+                + "\n"
+                + "In Figma, the plugin can mark layers instead of renaming them by hand: select layers and choose a Mark command under Plugins, NarraLeaf Studio Export in the right-click menu, "
+                + "or use Mark as in the plugin panel. A mark wins over the layer's name. A layer Figma named is renamed for its job; a name you chose is kept, with the job in front. "
+                + "The panel lists what the import will make of each frame, flags what it guessed by position and what is missing, and selects a layer on the canvas when you click its line.\n"
+                + "\n"
+                + "Text drawn into a picture cannot be translated. Keep button words as text on top of the picture.\n"
+                + "\n"
+                + "Install the Figma plugin from the Figma Community: search for NarraLeaf Studio Export, "
+                + "or open figma.com/community/plugin/1707010640966969953.",
+        },
+        pageOverview: {
+            title: "Page Overview",
+            body:
+                "Shows a page beside its controls, with a line from each control to every page, story or ending its "
+                + "logic leads to. Opened from the first card in the Pages list, a page's menu, the Blueprint Overview "
+                + "or the command palette.\n"
+                + "\n"
+                + "- The canvas works like the blueprint editor: scroll or drag with the middle button to pan, pinch to "
+                + "zoom. Nodes can be dragged; Arrange puts them back.\n"
+                + "- Show switches between one page and all pages. With all pages, a line to another page ends on that "
+                + "page's node.\n"
+                + "- Each control is a node with an exec pin per place its logic leads. Unfolded, it shows a preview "
+                + "of its blueprint, the position, the size and the text settings.\n"
+                + "- Lines are read from the blueprints. A dashed line means the target arrives on a wire and is only "
+                + "known while the game runs.\n"
+                + "- When a control's logic has one page step, Opens changes that page. Everything else is edited in "
+                + "the blueprint.\n"
+                + "- Dragging a control in the preview moves it. Controls arranged by a stack, a scroll area or a list "
+                + "are moved on the canvas.\n"
+                + "- Edits are undone with the page's own undo history.",
         },
         uiComponents: {
             title: "Reusable parts",
@@ -798,6 +1043,11 @@ export const help = {
                 + "- Several event heads can listen for the same event. They all start when it happens, and none "
                 + "waits for another to finish.\n"
                 + "- Problems are listed under the canvas, and selecting one selects what it refers to.\n"
+                + "- Pasting blueprint text, such as a layer written in the blueprint text format by an AI tool, adds "
+                + "its nodes and wires to the open graph as one undo step. Text with an error adds nothing, and a "
+                + "notification names the line.\n"
+                + "- Copy as Text, on a node's right-click menu, puts the selected nodes on the clipboard in the same "
+                + "format, ready to paste into another graph or an AI tool.\n"
                 + "- The node reference on the website lists every node and its pins. Open the full page, below, "
                 + "goes there.",
         },
@@ -833,8 +1083,8 @@ export const help = {
                 + "- Text and button labels choose between Direct, Translation key and Blueprint Value. The other "
                 + "properties have a Blueprint Value button.\n"
                 + "- Open Blueprint Value edits the graph, and a Return Value node hands back the result.\n"
-                + "- A Blueprint Value reads the variables of its page and of App logic, and saved variables, "
-                + "directly. Other variables are read through Call Fn.\n"
+                + "- A Blueprint Value reads the variables of its page and of App logic, and saved and persistent "
+                + "variables, directly. Other variables are read through Call Fn.\n"
                 + "- When a variable the Blueprint Value read is written, the widget shows the new value.\n"
                 + "- Translation Key Text gives a translation key's text in the player's language, and Format fills "
                 + "values into it. When the player changes language, the widget shows the new language.\n"
@@ -872,8 +1122,8 @@ export const help = {
                 "The source text of a story is checked for spelling. Translations are not.\n"
                 + "\n"
                 + "The language follows the project's source language, and can be set to another one, or to none, "
-                + "in Settings. A language is checked once its dictionary has been downloaded, under Spelling "
-                + "dictionaries in the same place. Until then nothing is marked.\n"
+                + "in Settings. A language is checked once its dictionary has been downloaded, under Editor › "
+                + "Spell checking in the same place. Until then nothing is marked.\n"
                 + "\n"
                 + "- A red wave marks a misspelling. Right-clicking it offers replacements, and offers to add the "
                 + "word to the project dictionary.\n"
@@ -944,7 +1194,8 @@ export const help = {
                 + "workspace closes, before a build and before a restore.\n"
                 + "\n"
                 + "- Submitting a version appends to the list. It never replaces or removes an existing version.\n"
-                + "- Changes are not detected automatically. Run a check to list them.",
+                + "- Changes are not detected automatically. Run a check to list them.\n"
+                + "- A team project keeps its history on the Team server instead, and none of this applies to it.",
         },
         versionChanges: {
             title: "Changes since the last version",
@@ -963,23 +1214,55 @@ export const help = {
                 + "side to keep. The project stays frozen until every conflict has an answer.\n"
                 + "\n"
                 + "- Both sides are shown side by side, and one side is kept per item.\n"
-                + "- Everything that merged automatically is already in place. Only the parts that "
-                + "could not be merged require an answer.\n"
+                + "- Everything that merged automatically is already in place. Only the parts that could not be "
+                + "merged require an answer.\n"
                 + "- Finishing the merge submits a version, and the result is stored in the history like any "
-                + "other.",
+                + "other.\n"
+                + "- A team project has no merge. Offline edits the server could not apply are listed in its "
+                + "version history instead.",
         },
         versionServer: {
             title: "Working with a server",
             body:
-                "A project can be connected to a version control server so that several people can work on it. "
-                + "Nothing is sent or fetched except by an explicit action.\n"
+                "A project can be connected to a version control server and exchange versions with it. Nothing "
+                + "is sent or fetched except by an explicit action.\n"
                 + "\n"
                 + "- Send uploads submitted versions to the server.\n"
                 + "- Get downloads the versions on the server and merges them into the local project.\n"
                 + "- When both sides have new versions, Get first and Send afterwards.\n"
-                + "- Checking the current state contacts the server.\n"
-                + "- The server, and the account versions are recorded under, are set from NarraLeaf Team "
-                + "in the bottom-left corner of the window.",
+                + "- The server, and the account versions are recorded under, are set in NarraLeaf Team, opened "
+                + "from the bottom-left corner of the window or from Manage Team in the title bar's account "
+                + "menu.\n"
+                + "- On a Team server that supports realtime collaboration, a project is synced while it is "
+                + "edited and has no Send or Get.\n"
+                + "- While a team project is open, its server cannot be changed or signed out of. Once it is "
+                + "closed, convert it to a personal project from the launcher, or sign out of the server in "
+                + "Settings.\n"
+                + "- After signing out of a server, the team projects that use it cannot be opened; they can only "
+                + "be deleted or converted to personal projects.",
+        },
+        teamProject: {
+            title: "Team projects",
+            body:
+                "A project on a Team server that supports realtime collaboration is a team project. Each edit "
+                + "is sent to the server as it is made, and everyone with the project open sees it.\n"
+                + "\n"
+                + "- Version history is in the account menu in the title bar. The server saves a version when the "
+                + "project is idle, and Save version marks a point by hand.\n"
+                + "- View opens a saved version without changing anything. Compare with now lists what changed "
+                + "since it.\n"
+                + "- Restore applies an earlier version for everyone. It is saved as a new version and can be "
+                + "undone the same way.\n"
+                + "- Offline, edits are kept on this machine and sent after reconnecting. Edits that could not be "
+                + "applied are listed in the version history, and each one can be applied by choice.\n"
+                + "- The project's owners decide which parts each member may edit. A read-only role edits "
+                + "nothing.\n"
+                + "- A local project cannot be uploaded as a team project from the workspace. Export it as a "
+                + "project package with File › Export Project, then upload the package with Import a project "
+                + "package on the Projects page of the Team console.\n"
+                + "- Convert to personal project, in the launcher, keeps a copy consistent with the server. "
+                + "Reconnect to the team project later sends the changes back and lists anything the team also "
+                + "changed to choose from.",
         },
         versionViewing: {
             title: "Viewing an old version",
@@ -1019,6 +1302,16 @@ export const help = {
                 + "- An unsigned build runs, but the first launch shows a security prompt on Windows and macOS.\n"
                 + "- Icons come from Project ▸ App. A platform whose icon has not been generated builds with the "
                 + "NarraLeaf icon.",
+        },
+        playerExport: {
+            title: "NarraLeaf Player exports",
+            body:
+                "NarraLeaf Player is a launcher that runs many games. A Player build wraps the web export in one .nlgame file.\n"
+                + "\n"
+                + "- The publisher ID and the game's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.\n"
+                + "- A wide or large tile image replaces the generated tile in the launcher. Leave both empty to use the project icon.\n"
+                + "- Quick start skips the title screen and enters the Start Game target. Turn it off when the title screen does setup the story needs.\n"
+                + "- Point the Player row in Project ▸ Settings ▸ Signing at a publisher key and the package is signed. The Player remembers that key on first install and warns players when a later update is signed by another key or not at all. Back up the key file, and publish its fingerprint so players can compare.",
         },
         saveLocation: {
             title: "Where saves are kept",
@@ -1070,6 +1363,20 @@ export const help = {
                 + "visited scenes are kept. The stage and the backlog are not.\n"
                 + "- Do not restore progress: the slot is absent from the save list, and a load request "
                 + "fails.",
+        },
+        projectCleanup: {
+            title: "Cleaning up a project",
+            body:
+                "Clean Up Project in the Run menu runs several tidying tasks over the whole project at once. Each row shows how much it would change; a row with nothing to change is greyed\n"
+                + "\n"
+                + "- Auto-frame dialog avatars frames avatars on the head the detector finds, as Auto-frame all in the Characters panel does. Differentials that already have a framing keep it unless Replace existing framings is ticked\n"
+                + "- Clear project cache deletes asset thumbnails and the files builds and previews leave in the project. They are made again when needed. Preview saves are kept\n"
+                + "- Format all blueprints arranges every graph as Format graph does on the canvas\n"
+                + "- Delete unwired blueprint nodes removes nodes with no wire in or out that cannot run on their own. Event heads, function entries and comments stay\n"
+                + "- Delete orphaned comments removes comment threads whose row is in no story\n"
+                + "- Delete orphaned translations removes translations of lines that are in no story. Translations of disabled lines stay\n"
+                + "\n"
+                + "Blueprint changes undo in each blueprint's editor, and deleted comments return with one undo. Deleted translations cannot be restored",
         },
         patches: {
             title: "Patches",
@@ -1167,7 +1474,9 @@ export const help = {
                 + "- Before the build starts, the dialog states whether the chosen credential can be used here "
                 + "and what is missing if it cannot.\n"
                 + "- Android with no key chosen is signed with a local debug identity, which stores do not "
-                + "accept.",
+                + "accept.\n"
+                + "- Only signed Windows and macOS builds check their game files for tampering. Unsigned builds "
+                + "and every Linux build can be altered, and their packed content read, by anyone holding them.",
         },
         networkAllowlist: {
             title: "Network request allowlist",
@@ -1179,7 +1488,8 @@ export const help = {
                 + "- The scheme, the host and the port must match exactly. https://example.com does not cover http://example.com.\n"
                 + "- Addresses a plugin declared are listed under the allowlist and are also reachable. They are the addresses approved when the plugin was installed.\n"
                 + "- A Fetch node whose address is written out and not covered is reported by project checks, and the build is refused. An address a blueprint computes is refused while the game runs.\n"
-                + "- A program a plugin ships runs outside the game process. The allowlist does not cover it.",
+                + "- A program a plugin ships runs outside the game process. The allowlist does not cover it.\n"
+                + "- Under any address, local-network, link-local and carrier-grade NAT addresses are still refused; this machine's own addresses are not. To reach one of them, switch to the allowlist and list it.",
         },
         assetProtection: {
             title: "Asset protection",
@@ -1190,7 +1500,8 @@ export const help = {
                 + "- Web, Android and iOS builds always ship without it.\n"
                 + "- It prevents the files from being opened with ordinary tools. Reading them from the running "
                 + "game is still possible.\n"
-                + "- The other switch on this page decides whether the game may use the network.",
+                + "- Whether the game may use the network is set by Network policy, in the same group of project "
+                + "settings.",
         },
         screenEffects: {
             title: "Screen effect frame rate",

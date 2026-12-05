@@ -1,6 +1,13 @@
 /** `motion` - the Story Motion editor: motion assets, timeline, keyframes, easing, and stage preview. */
 export const motion = {
     storyMotion: "Story Motion",
+    previewKind: {
+        character: "Character",
+        text: "Text",
+        layer: "Layer",
+        camera: "Camera",
+        image: "Image",
+    },
     editMotion: "Edit motion",
     clearMotion: "Clear motion",
     fallbackLabel: "Motion",

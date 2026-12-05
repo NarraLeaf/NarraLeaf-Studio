@@ -33,6 +33,7 @@ import type { TextAlign, TextVerticalAlign, TextWrapMode } from "@/lib/ui-editor
 import { i18nStore, translate } from "@/lib/i18n";
 import { TextRunMarksEditor } from "@/lib/ui-editor/widget-modules/shared/text/TextRunMarks";
 import { BUTTON_MARKED_LABEL, BUTTON_SITE, getButtonProps } from "./helpers";
+import { patchButtonAuthoringProps } from "./authoring";
 import type { ButtonWidgetProps } from "./types";
 
 /** Module-level so FieldRenderer keeps a stable component identity across schema rebuilds (preserves variant selection). */
@@ -116,10 +117,8 @@ export function createButtonInspector(ctx: InspectorContext) {
     const { element, documentService } = ctx;
 
     const patch = (partial: Partial<ButtonWidgetProps>) => {
-        documentService.updateElementProps(element.id, {
-            ...element.props,
-            ...partial,
-        });
+        const live = documentService.getDocument().elements[element.id] ?? element;
+        documentService.updateElementProps(live.id, patchButtonAuthoringProps(live, partial));
     };
 
     return createPropertyEditorSchema<D>({
@@ -197,6 +196,7 @@ export function createButtonInspector(ctx: InspectorContext) {
                                                             min={8}
                                                             max={256}
                                                             unit="px"
+                                                            className="w-full min-w-0"
                                                             leftIcon={<Type className="w-4 h-4 text-fg-muted" />}
                                                         />
                                                     );
@@ -229,6 +229,7 @@ export function createButtonInspector(ctx: InspectorContext) {
                                                             min={0.8}
                                                             max={4}
                                                             step={0.05}
+                                                            className="w-full min-w-0"
                                                             leftIcon={<Baseline className="w-4 h-4 text-fg-muted" />}
                                                             data-tip={t("widgets.typography.lineHeightHint")}
                                                         />

@@ -3,6 +3,13 @@ import type { LocaleNamespace } from "../types";
 /** `devMode` 日本語。開発モードのウィンドウとオーバーレイ。実行面、セッションの状態、実況デバッグの道具。 */
 export const devMode = {
     title: "開発モード",
+    agentHeldCapsule: "{client} が開発モードを使用中",
+    agentHeldFallbackClient: "エージェント",
+    agentHeldReadOnly: "現在は閲覧のみ",
+    agentTakeOver: "引き継ぐ",
+    agentTakenOverCapsule: "開発モードを引き継ぎました",
+    agentTakenOverPaused: "{client} は一時停止中",
+    agentHandBack: "再開",
     dismiss: "閉じる",
     surfaceUnavailable: "サーフェスが使えない",
     waitingPayload: "開発モードのペイロードを待っている…",
@@ -53,6 +60,8 @@ export const devMode = {
         closeMenu: "プレビューのデバッグ道具のメニューを閉じる",
         panelsAria: "インターフェースのパネル",
         locateRow: "この行を Studio で開く",
+        // A picture of the game sent to the workspace, which asks for a note and opens a Team thread.
+        playtestFeedback: "テストプレイのフィードバックを送る",
         skipToNextChoice: "次の選択肢まで飛ばす",
         skipToNextChoiceBusy: "飛ばしている…",
         // このウィンドウのゲームからデバッグボタンを外す。戻す手段はこのキーだけなので、
@@ -78,6 +87,8 @@ export const devMode = {
         noStory: "ストーリーが動いていない",
         noVariables: "宣言された変数がない",
         noRows: "このシーンに行がない",
+        jumpFailed: "その行へ移動できませんでした。ゲームは元の位置のままです",
+        openRowFailed: "Studio でその行を開けませんでした。ワークスペースが開いているか確認してください",
         // 実行の文脈。動いているシーン、再生位置が入っている入れ物、並列の各枝。
         // いずれも見出しで、すぐ後ろに答えが続く。
         contextScene: "シーン",
@@ -134,6 +145,7 @@ export const devMode = {
         noSaves: "セーブがない",
         load: "セーブを読み込む",
         delete: "セーブを削除",
+        deleteArmed: "もう一度クリックすると削除する",
         selectSlot: "中身を見るにはセーブを選ぶ",
         unreadable: "このセーブは読めなかった",
         contents: "中身",

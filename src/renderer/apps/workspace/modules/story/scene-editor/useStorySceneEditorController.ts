@@ -34,8 +34,6 @@ import { createInputDialog } from "@/lib/components/dialogs";
 import { planSceneSplit, type StorySceneCutTie } from "@/lib/workspace/services/story/storyStructuralOps";
 import { moveStoryRowsToScene } from "../storyStructuralGestures";
 import { isRowTextEditable, storyDocumentFreezeScope } from "./storySceneReadOnly";
-import { rowClaimHolder } from "./storyRowClaims";
-import { useStoryRowClaimHold } from "./storyRowClaimHold";
 import { Services } from "@/lib/workspace/services/services";
 import type { Character } from "@/lib/workspace/services/character/Character";
 import type { CharacterService } from "@/lib/workspace/services/core/CharacterService";
@@ -48,7 +46,6 @@ import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { UuidService } from "@/lib/workspace/services/core/UuidService";
 import type { SaveStatusService } from "@/lib/workspace/services/autosave/SaveStatusService";
 import type { StoryService } from "@/lib/workspace/services/story/StoryService";
-import type { LiveSessionService } from "@/lib/workspace/services/live/LiveSessionService";
 import { FocusArea } from "@/lib/workspace/services/ui/types";
 import type { StorySceneEditorDraftJump, StorySceneEditorTabPayload } from "./storySceneEditorTabId";
 import { writeStoryJumpLine } from "./storyJumpLine";
@@ -67,7 +64,7 @@ import { LocalBlueprintService } from "@/lib/workspace/services/ui-editor/LocalB
 import type { PuppetDescriptionService } from "@/lib/workspace/services/puppet/PuppetDescriptionService";
 import type { StoryPuppetVocabulary } from "./storyCommandValues";
 
-import { collectTempSpeakers, collectUnresolvedSpeakerRows, narrowToOneUnresolvedSpeaker, promoteTempSpeakerEdits, rebindSpeakersInBlocks, setSpeakerOnBlocks } from "@/lib/workspace/services/story/storyModel";
+import { canAcceptChildren, canPlaceBlockUnder, collectTempSpeakers, collectUnresolvedSpeakerRows, narrowToOneUnresolvedSpeaker, promoteTempSpeakerEdits, rebindSpeakersInBlocks, setSpeakerOnBlocks } from "@/lib/workspace/services/story/storyModel";
 import { CHARACTERS_PANEL_ID } from "../../characters";
 import { PROPERTIES_PANEL_ID } from "../../properties/propertiesPanelId";
 import {
@@ -75,27 +72,32 @@ import {
     annotateNestingBranches,
     buildDialogueAppearances,
     buildVisibleRows,
-    canAcceptChildren,
+    emptyLineEnterAction,
     filterOutSelectedDescendants,
     findPreviousSibling,
+    fitTargetForRow,
     nextSelectionAfterDelete,
     planBlockGroupMove,
+    planBranchBelow,
     planRowBackspaceReplacement,
     planSelectionNudge,
+    getContainerHeaderInfo,
     getInsertionTargetAfter,
     getTextSegment,
     hasInspector,
     rewritesRowInPlace,
     storyRowActivation,
     storyRowLineEdit,
+    structuralBodyTarget,
     isTextEditableBlock,
     selectRange,
     updateTextPayload,
+    narrationAsDialogue,
 } from "./storySceneBlockUtils";
 import { isInteractiveTarget, isTextInputActive } from "./storySceneDom";
 import { clickSelectsRow, isPlainRowPress, nextRowSelection, pressSelectsRow, rowDragEngaged } from "./storyRowSelectionGesture";
 import type { StoryRevealIntent, StoryRevealTarget, StoryRowRevealRequest } from "./storyRowReveal";
-import { getStoryEditorViewPrefs, getStoryEditorViewState, patchStoryEditorViewPrefs, patchStoryEditorViewState, type StoryEditorDensity } from "./storyEditorSessionStore";
+import { getStoryEditorSceneRowFilter, getStoryEditorViewPrefs, getStoryEditorViewState, patchStoryEditorViewPrefs, patchStoryEditorViewState, type StoryEditorDensity } from "./storyEditorSessionStore";
 import {
     EMPTY_STORY_ROW_FILTER,
     isStoryRowFilterActive,
@@ -104,7 +106,7 @@ import {
     tallyStoryRows,
     type StoryRowFilter,
 } from "./storyRowFilter";
-import { cloneSerializedBlock, flattenSerializedClone, listBlockTextIds, serializeBlockSubtree } from "./storySceneClipboard";
+import { cloneSerializedBlocks, flattenSerializedClone, listBlockTextIds, serializeBlockSubtree } from "./storySceneClipboard";
 import { collectSubtreeBlocks, listSerializedBlocks } from "./storyForeignPaste";
 import { giveCopiedRowsTheirBlueprints } from "./storyRowBlueprints";
 import { carryTranslationsWithinProject } from "./storyTranslationTransfer";
@@ -112,6 +114,7 @@ import { carryVoiceWithinProject } from "./storyVoiceTransfer";
 import { getSelectionUnitRange, richRunsToPlain } from "./richText";
 import type { RichTextInputHandle } from "./RichTextInput";
 import type { EditorMode, InsertSlot, StoryBlockTarget, StoryCaretTarget, StoryStagePlacement } from "./storySceneEditorTypes";
+import { STORY_EDIT_BRANCH_CONDITION_EVENT } from "./storySceneEditorTypes";
 import { useStorySceneClipboardHandlers, type StoryPasteWizardRequest } from "./useStorySceneClipboardHandlers";
 import { materializePastedRows } from "@/lib/story/paste/storyPasteModel";
 import type { PastePlan, PasteSeparatorChoice, SpeakerMappingTarget } from "@/lib/story/paste/storyPasteTypes";
@@ -128,7 +131,7 @@ import { expandCommandAbbreviation } from "./storyCommandSpelling";
 import { useStoryCommandAbbreviations } from "./useStoryCommandAbbreviations";
 import { projectStoryCommandLine } from "./storyCommandLine";
 import { noStoryRowCharacters } from "@/lib/story/storyRowProjection";
-import { dialogueActionCharacter } from "./storyCharacterActions";
+import { actionReturnsToParagraph, dialogueActionCharacter } from "./storyCharacterActions";
 
 const STORY_EDITOR_HISTORY_LIMIT = 100;
 /** Rows the selection jumps by on PageUp / PageDown. */
@@ -184,16 +187,6 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
     const localizationService = useMemo(() => (context && isInitialized ? context.services.get<LocalizationService>(Services.Localization) : null), [context, isInitialized]);
     /** Holds the recordings, so a line that is duplicated or pasted elsewhere keeps its take. */
     const voiceService = useMemo(() => (context && isInitialized ? context.services.get<VoiceService>(Services.Voice) : null), [context, isInitialized]);
-    /**
-     * The live session this window is in, which changes what undo means for this document.
-     *
-     * Two things hang off it, and both are the same statement: while a session owns this story,
-     * nothing here may record a scene snapshot ({@link captureHistoryState}) and Ctrl+Z sends the
-     * inverse of this window's last operation instead of restoring one ({@link undoEdit}). A
-     * snapshot taken during a session describes a scene as only this author had it, so restoring
-     * one would delete everything the others wrote since, with nothing on any screen saying so.
-     */
-    const liveSessionService = useMemo(() => (context && isInitialized ? context.services.get<LiveSessionService>(Services.Live) : null), [context, isInitialized]);
     /**
      * This window's own project, as the clipboard describes it.
      *
@@ -263,18 +256,6 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
 
     const storyId = payload?.storyId;
     const sceneId = payload?.sceneId;
-    /**
-     * Whether somebody else in a live session is writing this row.
-     *
-     * Read from the session rather than from the rows' own context, because this hook runs outside
-     * the provider the rows read - both go through `rowClaimHolder`, so a row cannot be marked as
-     * taken on screen and still open for typing. False for every row outside a session, which is
-     * the whole document most of the time.
-     */
-    const rowHeldByOther = useCallback((blockId: StoryBlockId): boolean => (
-        liveSessionService !== null
-        && rowClaimHolder(liveSessionService.getView(), storyId, blockId) !== null
-    ), [liveSessionService, storyId]);
     const rootRef = useRef<HTMLDivElement | null>(null);
     const scrollContainerRef = useRef<HTMLDivElement | null>(null);
     const insertInputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -306,6 +287,14 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
      * than to a line edge. A ref, not state: reading it must never re-render the list mid-keypress.
      */
     const goalColumnRef = useRef<number | null>(null);
+    /**
+     * A vertical caret walk that stepped onto a row with no text (an action row), so it had to leave
+     * the edit. Remembered against that row: the next plain Up/Down off it, onto a row that has text,
+     * goes straight back into editing at the same column, instead of leaving the author selecting
+     * rows until they think to press Enter. Anything that moves the cursor some other way, or opens
+     * anything, makes it stale (`blockId` no longer the active row, or the mode no longer idle).
+     */
+    const caretWalkRef = useRef<{ blockId: StoryBlockId; goalX: number | null } | null>(null);
     // Anchor row for keyboard range-selection (Shift+Arrow grows the selection from here).
     const selectionAnchorRef = useRef<StoryBlockId | null>(null);
     const plainPasteRequestedRef = useRef(false);
@@ -428,19 +417,20 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
         revealRow(target, pending?.intent ?? "step");
     }, [activeBlockId, revealRow]);
-    // Editor-wide view preferences. PanelStateService loads from disk before the editor renders,
-    // so the synchronous read below sees the persisted value; the setters write it back.
+    // View preferences. PanelStateService loads from disk before the editor renders, so the
+    // synchronous reads below see the persisted values; the setters write them back. Density is
+    // editor-wide; the row filter belongs to this scene (see `StoryEditorViewState.rowFilter`).
     const [rowFilter, setRowFilterState] = useState<StoryRowFilter>(() => {
-        const prefs = panelStateService ? getStoryEditorViewPrefs(panelStateService) : null;
-        return prefs ? { facets: new Set(prefs.selectedRowFacets), speakers: new Set(prefs.selectedRowSpeakers) } : EMPTY_STORY_ROW_FILTER;
+        const stored = panelStateService && sceneId ? getStoryEditorSceneRowFilter(panelStateService, sceneId) : null;
+        return stored ? { facets: new Set(stored.facets), speakers: new Set(stored.speakers) } : EMPTY_STORY_ROW_FILTER;
     });
     const [density, setDensityState] = useState<StoryEditorDensity>(() => (panelStateService ? getStoryEditorViewPrefs(panelStateService).density : "compact"));
     const setRowFilter = useCallback((value: StoryRowFilter) => {
         setRowFilterState(value);
-        if (panelStateService) {
-            patchStoryEditorViewPrefs(panelStateService, { selectedRowFacets: [...value.facets], selectedRowSpeakers: [...value.speakers] });
+        if (panelStateService && sceneId) {
+            patchStoryEditorViewState(panelStateService, sceneId, { rowFilter: { facets: [...value.facets], speakers: [...value.speakers] } });
         }
-    }, [panelStateService]);
+    }, [panelStateService, sceneId]);
     const setDensity = useCallback((value: StoryEditorDensity) => {
         setDensityState(value);
         if (panelStateService) {
@@ -448,6 +438,12 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
     }, [panelStateService]);
     const [editorMode, setEditorMode] = useState<EditorMode>({ kind: "idle" });
+    // Opening anything (an inspector, a slot, a line) ends a caret walk; see `caretWalkRef`.
+    useEffect(() => {
+        if (editorMode.kind !== "idle") {
+            caretWalkRef.current = null;
+        }
+    }, [editorMode.kind]);
     /**
      * The line being typed into the open insert slot.
      *
@@ -492,6 +488,13 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
      * character. Until that row closes, a "・" typed on it stays text.
      */
     const inputMethodTriggerDeclinedRef = useRef<StoryBlockId | null>(null);
+    /**
+     * The empty row the editor opened on the author's behalf - Enter's continuation, or the line a
+     * scoped action hands the caret back to - for as long as the caret is still in it. Leaving it
+     * without a word in it takes it away again (see `commitTextEdit`): it was the editor's offer, and
+     * an untaken one should not stay in the scene as a blank line of dialogue the build skips.
+     */
+    const freshContinuationRef = useRef<StoryBlockId | null>(null);
     /**
      * The pending "move the open row's words into the document" timers, and the settle they run.
      *
@@ -605,6 +608,13 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         if (editorMode.kind !== "text" || editorMode.blockId !== inputMethodTriggerDeclinedRef.current) {
             inputMethodTriggerDeclinedRef.current = null;
         }
+        // A slot opened in place of it (its `@` or `#`) hands it straight back on Escape, still offered.
+        const stillOffered = editorMode.kind === "text"
+            ? editorMode.blockId === freshContinuationRef.current
+            : editorMode.kind === "insert" && editorMode.slot.replaceBlockId === freshContinuationRef.current;
+        if (!stillOffered) {
+            freshContinuationRef.current = null;
+        }
         // A settle armed for the row that just closed would run against a draft that is no longer
         // its own, and the undo receipt belongs to one edit session rather than to the editor.
         cancelTextSettle();
@@ -626,18 +636,6 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
     }, []);
 
     /**
-     * The row this window is writing, taken from whoever else might want it and given back the
-     * moment the box closes — by a commit, a blur, an Escape, a click on another line, a freeze, or
-     * the tab going away. See {@link useStoryRowClaimHold}: every one of those is the open row
-     * changing, so there is no list of endings here that a later one could fall off.
-     */
-    useStoryRowClaimHold({
-        service: liveSessionService,
-        storyId,
-        blockId: editorMode.kind === "text" ? editorMode.blockId : null,
-    });
-
-    /**
      * A character landed in the open row. Deliberately not a state write — see {@link textDraftRef}.
      */
     const updateTextDraft = useCallback((blockId: StoryBlockId, value: string, rich: StoryRichRun[]) => {
@@ -650,9 +648,6 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         // The one thing a keystroke does beyond writing this ref: start the clock that moves the
         // words into the document, if it is not already running. See `armTextSettle`.
         armTextSettle();
-        // Nothing about a live session happens here. A row is held for as long as its box is open
-        // rather than for as long as somebody is typing into it, so keystrokes have nothing to say
-        // about the claim — see `useStoryRowClaimHold` for why that distinction is load-bearing.
     }, [armTextSettle]);
 
     /**
@@ -1152,10 +1147,8 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         // Frozen: the row stays selected (the mousedown already did that) and the native text selection
         // stays where the author dragged it, so the line is still readable and copyable - it just does
         // not become a caret. This gesture never goes through `StoryRowActions.startTextEdit`, so the
-        // no-op there did not cover it; see `isRowTextEditable`. A row somebody else in the room is
-        // writing behaves exactly the same way, and for the same reason: what the click would open is
-        // a box for typing an edit the host is certain to refuse.
-        if (!isRowTextEditable(frozen, rowHeldByOther(pending.blockId))) {
+        // no-op there did not cover it; see `isRowTextEditable`.
+        if (!isRowTextEditable(frozen)) {
             return;
         }
         const range = getSelectionUnitRange(pending.textEl);
@@ -1173,7 +1166,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         const segment = getTextSegment(block);
         const caret: StoryCaretTarget = range ? { start: range.start, end: range.end } : "end";
         setEditorMode({ kind: "text", blockId: pending.blockId, value: segment?.value ?? "", rich: segment?.rich, caret });
-    }, [frozen, rowHeldByOther, scene, startLineEdit]);
+    }, [frozen, scene, startLineEdit]);
 
     const runDragSelectAutoScroll = useCallback(() => {
         const container = scrollContainerRef.current;
@@ -1357,22 +1350,13 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         if (!scene) {
             return null;
         }
-        if (storyId && liveSessionService?.ownsStory(storyId)) {
-            // Nothing to snapshot: this scene is shared, and a snapshot of it is a statement about
-            // a document only this window ever had. Answered here rather than at the eleven places
-            // that ask for one, because this is what a scene snapshot MEANS - `HistoryService`
-            // records nothing when a scope says its state cannot be read, so every checkpoint
-            // against this scene stops recording at once, including the ones taken outside this
-            // editor (a script import, the flow tab, a NarraLang commit).
-            return null;
-        }
         return {
             scene: cloneScene(scene),
             activeBlockId,
             selectedBlockIds: [...selectedBlockIds],
             collapsedBlockIds: [...collapsedBlockIds],
         };
-    }, [activeBlockId, collapsedBlockIds, liveSessionService, scene, selectedBlockIds, storyId]);
+    }, [activeBlockId, collapsedBlockIds, scene, selectedBlockIds]);
 
     const restoreHistoryState = useCallback((state: StorySceneHistoryState) => {
         if (!storyService || !storyId || !sceneId) {
@@ -1410,27 +1394,25 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         tabId,
     });
 
+    /**
+     * `mergeKey` folds a burst of writes into one entry (same key, each within the stack's merge
+     * window of the last). Field edits pass one: a text field in the inspector writes on every
+     * keystroke and a viewfinder drag on every pointermove, and without it each of those was its own
+     * undo step - a 100-character name filled the 100-entry stack and pushed every earlier edit out.
+     */
     const recordHistory = useCallback(
-        () => sceneHistory.checkpoint({ key: "workspace.history.entry.storyEdit" }),
+        (mergeKey?: string) => sceneHistory.checkpoint(
+            { key: "workspace.history.entry.storyEdit" },
+            mergeKey ? { mergeKey } : undefined,
+        ),
         [sceneHistory],
     );
     const undoEdit = useCallback(() => {
-        // Inside a session, undo is sending the inverse of this window's own last operation - the
-        // stack above holds nothing to restore, and restoring a scene over a shared document would
-        // wipe out whatever the others wrote since. The session says why when there is no inverse.
-        if (storyId && liveSessionService?.ownsStory(storyId)) {
-            liveSessionService.undo();
-            return;
-        }
         sceneHistory.undo();
-    }, [liveSessionService, sceneHistory, storyId]);
+    }, [sceneHistory]);
     const redoEdit = useCallback(() => {
-        if (storyId && liveSessionService?.ownsStory(storyId)) {
-            liveSessionService.redo();
-            return;
-        }
         sceneHistory.redo();
-    }, [liveSessionService, sceneHistory, storyId]);
+    }, [sceneHistory]);
 
     const updateBlockPayloadFor = useCallback((blockId: StoryBlockId, payload: StoryBlock["payload"]) => {
         if (storyService && storyId && sceneId) {
@@ -1438,7 +1420,8 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             if (currentPayload && JSON.stringify(currentPayload) === JSON.stringify(payload)) {
                 return;
             }
-            recordHistory();
+            // One entry per run of edits to this row, so typing a field undoes as one step.
+            recordHistory(`payload:${blockId}`);
             storyService.updateBlock(storyId, sceneId, blockId, payload);
         }
     }, [recordHistory, scene, sceneId, storyId, storyService]);
@@ -1469,21 +1452,6 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         if (!storyService || !storyId || !sceneId || !scene) {
             return false;
         }
-        // A session owns this story, so the scene record is not this window's to patch.
-        //
-        // `updateScene` is not one of the operations a session hands to its sink, and the fields it
-        // writes - the name, the description, the default backdrop, the BGM - are all part of what
-        // every machine in the room fingerprints. Writing one here would leave this copy holding a
-        // scene the room has never seen, and the next effect about it would eject this window.
-        //
-        // Refused here as well as on the overview card, which greys its fields and says why. The
-        // property rail edits the same scene through this function and is already inert - its
-        // fields ask the unscoped freeze - so this is what makes the two agree, and it is the one
-        // function both of them commit through.
-        if (liveSessionService?.ownsStory(storyId)) {
-            return false;
-        }
-
         const nextName = patch.name !== undefined ? patch.name.trim() || scene.name || translate("story.sceneEditor.defaultSceneName") : scene.name;
         const nextDescription = patch.description !== undefined ? patch.description.trim() : scene.description ?? "";
         const nextBackgroundAssetId = patch.defaultBackgroundAssetId !== undefined
@@ -1514,7 +1482,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             }
         }
         return changed;
-    }, [liveSessionService, recordHistory, scene, sceneId, storyId, storyService, tabId, uiService]);
+    }, [recordHistory, scene, sceneId, storyId, storyService, tabId, uiService]);
 
     /**
      * One undo step per edit session, wherever in it the first write happens.
@@ -1570,11 +1538,11 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
     }, [armTextSettle, editorMode, readTextDraft, recordTextEditHistoryOnce, scene, sceneId, storyId, storyService]);
     settleTextDraftRef.current = settleTextDraft;
 
-    const commitTextEdit = useCallback(() => {
+    const commitTextEdit = useCallback((): boolean => {
         cancelTextSettle();
         if (editorMode.kind !== "text" || !storyService || !storyId || !sceneId || !scene) {
             setEditorMode({ kind: "idle" });
-            return;
+            return false;
         }
         const block = scene.blocks[editorMode.blockId];
         // Prefer the live editor DOM so a popover edit (e.g. binding an inline blueprint) that hasn't
@@ -1583,12 +1551,26 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         const draft = readTextDraft(editorMode.blockId);
         const value = liveRuns ? richRunsToPlain(liveRuns) : draft?.value ?? editorMode.value;
         const rich = liveRuns ?? draft?.rich ?? editorMode.rich;
+        // An offered row left untouched goes, with no undo step of its own: the Enter that opened it
+        // is already one, and undoing that should not first have to undo its absence.
+        if (block && freshContinuationRef.current === block.id && value === "" && (rich ?? []).every(run => "text" in run && run.text === "")) {
+            freshContinuationRef.current = null;
+            const previous = findPreviousSibling(scene, block.id);
+            storyService.deleteBlock(storyId, sceneId, block.id);
+            if (previous) {
+                setActiveBlockId(previous.id);
+                setSelectedBlockIds(new Set([previous.id]));
+                selectionAnchorRef.current = previous.id;
+            }
+            setEditorMode({ kind: "idle" });
+            return true;
+        }
         const payload = block ? updateTextPayload(block, value, rich) : null;
         if (payload) {
             const changed = JSON.stringify(block.payload) !== JSON.stringify(payload);
             if (!changed) {
                 setEditorMode({ kind: "idle" });
-                return;
+                return false;
             }
             // Once per session, not once per commit: a settle may already have left the checkpoint
             // this edit undoes to, and a second one here would cost the author a wasted Ctrl+Z.
@@ -1596,6 +1578,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             storyService.updateBlock(storyId, sceneId, editorMode.blockId, payload);
         }
         setEditorMode({ kind: "idle" });
+        return false;
     }, [cancelTextSettle, editorMode, readTextDraft, recordTextEditHistoryOnce, scene, sceneId, storyId, storyService]);
 
     const createBlock = useCallback((kind: ActionCommandId, initialText = "", speaker?: StoryDialogueSpeaker): StoryBlock | null => {
@@ -1617,7 +1600,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             recordHistory();
         }
         // An explicit target ("add inside a container") overrides the default sibling-after placement.
-        storyService.insertBlock(storyId, sceneId, block, options?.target ?? getInsertionTargetAfter(scene, afterBlockId));
+        storyService.insertBlock(storyId, sceneId, block, fitTargetForRow(scene, options?.target ?? getInsertionTargetAfter(scene, afterBlockId), block));
         // Rewriting a row rather than adding one: the replacement is in place, so the original goes.
         // Done here, after the insert, so a failed insert cannot leave the author with neither.
         if (options?.replaceBlockId) {
@@ -1711,14 +1694,27 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         // the row it leaves active is the one already active, which is what makes the request go out
         // now rather than waiting for a change that is not coming.
         revealWith(afterBlockId ?? activeBlockIdRef.current, { kind: "slot" }, "step");
-        setEditorMode({ kind: "insert", slot: { afterBlockId, focusToken: Date.now() }, initialValue: "", confirmation });
+        // Below an option or a branch is inside it: the line opens at the top of that row's body,
+        // since its container holds nothing but options or branches (see `structuralBodyTarget`).
+        const body = scene ? structuralBodyTarget(scene, afterBlockId) : null;
+        if (body?.parentId) {
+            setCollapsedBlockIds(prev => {
+                if (!prev.has(body.parentId!)) {
+                    return prev;
+                }
+                const next = new Set(prev);
+                next.delete(body.parentId!);
+                return next;
+            });
+        }
+        setEditorMode({ kind: "insert", slot: { afterBlockId, focusToken: Date.now(), ...(body ? { target: body } : {}) }, initialValue: "", confirmation });
         if (afterBlockId) {
             setActiveBlockId(afterBlockId);
         }
         if (focus) {
             window.requestAnimationFrame(() => insertInputRef.current?.focus());
         }
-    }, [revealWith]);
+    }, [revealWith, scene]);
 
     /**
      * Open an insert slot directly *above* a row, at that row's own depth. Modelled on `startLineEdit`'s
@@ -1757,6 +1753,37 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
      *
      * Returns whether it took the keystroke, so the row's ordinary text path runs when it did not.
      */
+    /**
+     * The `#` speaker picker standing in place of a line, holding the `#` the author just typed.
+     * Backing out (Escape, or Backspace over the `#`) gives the line back untouched.
+     */
+    const openSpeakerSwitchSlot = useCallback((block: StoryBlock) => {
+        if (!scene) {
+            return;
+        }
+        const siblings = block.parentId ? scene.blocks[block.parentId]?.childrenIds ?? [] : scene.rootBlockIds;
+        const index = siblings.indexOf(block.id);
+        slotDiscardedRef.current = false;
+        insertDraftRef.current = "#";
+        setEditorMode({
+            kind: "insert",
+            slot: {
+                afterBlockId: index > 0 ? siblings[index - 1] : null,
+                focusToken: Date.now(),
+                target: { parentId: block.parentId, beforeBlockId: block.id },
+                replaceBlockId: block.id,
+                speakerSwitch: true,
+            },
+            initialValue: "#",
+        });
+        setActiveBlockId(block.id);
+        window.requestAnimationFrame(() => {
+            const input = insertInputRef.current;
+            input?.focus();
+            input?.setSelectionRange(1, 1);
+        });
+    }, [scene]);
+
     const startCharacterActionSlot = useCallback((blockId: StoryBlockId, value: string): boolean => {
         // The row has to have been EMPTY: `@` is only a trigger where there is nothing else on the
         // line, so "@everyone, run!" stays the line of dialogue the author is typing.
@@ -1779,8 +1806,40 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
         const base = rowCompositionBaseRef.current?.blockId === blockId ? rowCompositionBaseRef.current.value : draft.value;
         rowCompositionBaseRef.current = null;
+        // `#` in front of a narration line, written or not yet, is the author giving that line a
+        // speaker: narration is dialogue nobody says, and deleting the row to retype it as dialogue
+        // was the only way there. The words so far land on the row first (without the `#`), so the
+        // picker stands in front of the finished line and backing out hands that line back.
+        if (value === `#${base}` || value === `＃${base}`) {
+            const block = scene.blocks[blockId];
+            if (block?.kind === "nodeAction" && block.payload.action === "narration") {
+                cancelTextSettle();
+                // Unchanged words are left alone: rebuilding them from a draft with no runs would
+                // drop the line's formatting on the way to giving it a speaker.
+                const unchanged = base === block.payload.text.value;
+                const payload = unchanged ? null : updateTextPayload(block, base, draft.value === base ? draft.rich : undefined);
+                if (payload && JSON.stringify(payload) !== JSON.stringify(block.payload) && storyService && storyId && sceneId) {
+                    recordTextEditHistoryOnce();
+                    storyService.updateBlock(storyId, sceneId, blockId, payload);
+                }
+                openSpeakerSwitchSlot(block);
+                return true;
+            }
+        }
         if (base !== "") {
             return false;
+        }
+        // `#` (or the full-width `＃` a Chinese input method types for it) on an empty dialogue row is
+        // the author changing who says this line - the same picker the blank slot's `#` opens, standing
+        // in place of the row so backing out gives the line back. Any dialogue row, a bare-name speaker
+        // or none included: who speaks is exactly what is being decided.
+        if (value === "#" || value === "＃") {
+            const block = scene.blocks[blockId];
+            if (block?.kind !== "nodeAction" || block.payload.action !== "dialogue") {
+                return false;
+            }
+            openSpeakerSwitchSlot(block);
+            return true;
         }
         // The trigger as the author typed it, or what an input method typed for it (`・`, or `・表示`
         // in one conversion) read as one - unless they already backed out of that once on this row.
@@ -1841,7 +1900,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             input.setSelectionRange(line.length, line.length);
         });
         return true;
-    }, [characters, commandAbbreviations, editorMode, readTextDraft, scene, slashAtAlias]);
+    }, [cancelTextSettle, characters, commandAbbreviations, editorMode, openSpeakerSwitchSlot, readTextDraft, recordTextEditHistoryOnce, scene, sceneId, slashAtAlias, storyId, storyService]);
 
     /**
      * Give the line back to the dialogue row a character-scoped slot is standing in for.
@@ -1852,7 +1911,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
      * other kind of slot, whose callers keep their own behaviour.
      */
     const returnFromCharacterActionSlot = useCallback((): boolean => {
-        if (editorMode.kind !== "insert" || !editorMode.slot.characterScope) {
+        if (editorMode.kind !== "insert" || (!editorMode.slot.characterScope && !editorMode.slot.speakerSwitch)) {
             return false;
         }
         const blockId = editorMode.slot.replaceBlockId;
@@ -1880,6 +1939,29 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         });
     }, []);
 
+    /**
+     * Open a slot that parents the next row at the END of `parentId`, drawn after `hostAfterId`.
+     *
+     * Split out of {@link startInsertInside} because the commit path also needs it for a container it
+     * has just created: that one is not in this render's `scene` yet, so the caller names the host
+     * itself instead of having it looked up.
+     */
+    const openInsertInside = useCallback((parentId: StoryBlockId, hostAfterId: StoryBlockId) => {
+        ensureExpanded(parentId);
+        // Every path that opens a slot must clear this, or a discard earlier in the session would go on
+        // silently swallowing this slot's blur-commit.
+        slotDiscardedRef.current = false;
+        insertDraftRef.current = "";
+        revealWith(hostAfterId, { kind: "slot" }, "step");
+        setEditorMode({
+            kind: "insert",
+            slot: { afterBlockId: hostAfterId, focusToken: Date.now(), target: { parentId, beforeBlockId: null } },
+            initialValue: "",
+        });
+        setActiveBlockId(parentId);
+        window.requestAnimationFrame(() => insertInputRef.current?.focus());
+    }, [ensureExpanded, revealWith]);
+
     // Open an insert slot that parents the new block at the END of `parentId` (the "add action inside a
     // container" affordance). The slot renders after the container's last visible child (or, when empty,
     // right under the container header), and commits into `parentId` via the slot target.
@@ -1891,21 +1973,8 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         if (!parent) {
             return;
         }
-        ensureExpanded(parentId);
-        const lastChildId = parent.childrenIds[parent.childrenIds.length - 1] ?? null;
-        // Every path that opens a slot must clear this, or a discard earlier in the session would go on
-        // silently swallowing this slot's blur-commit.
-        slotDiscardedRef.current = false;
-        insertDraftRef.current = "";
-        revealWith(parentId, { kind: "slot" }, "step");
-        setEditorMode({
-            kind: "insert",
-            slot: { afterBlockId: lastChildId ?? parentId, focusToken: Date.now(), target: { parentId, beforeBlockId: null } },
-            initialValue: "",
-        });
-        setActiveBlockId(parentId);
-        window.requestAnimationFrame(() => insertInputRef.current?.focus());
-    }, [ensureExpanded, revealWith, scene]);
+        openInsertInside(parentId, parent.childrenIds[parent.childrenIds.length - 1] ?? parentId);
+    }, [openInsertInside, scene]);
 
     /**
      * Open a slot with a `/jump` already typed into it — the scene flow map's connect gesture landing
@@ -2047,9 +2116,11 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
 
     // Seed a freshly-created container with its default child so the author gets a usable structure in
     // one step (Condition → an `if` branch; Menu → one option), inside the same undo entry as the parent.
-    const scaffoldContainer = useCallback((block: StoryBlock, condition?: StoryExpression) => {
+    // The child is handed back because it is where the author's next keystroke belongs (see the commit
+    // in `commitCommandFromInsert`), not just something to look at.
+    const scaffoldContainer = useCallback((block: StoryBlock, condition?: StoryExpression): StoryBlock | null => {
         if (!storyService || !storyId || !sceneId || !uuidService) {
-            return;
+            return null;
         }
         if (block.kind === "control" && block.payload.control === "condition") {
             const branch = createBlockForCommand("conditionBranch", () => uuidService.generate());
@@ -2060,10 +2131,14 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
                 ? { ...branch, payload: { ...branch.payload, condition: { kind: "expression" as const, expression: condition } } }
                 : branch;
             storyService.insertBlock(storyId, sceneId, seeded, { parentId: block.id, beforeBlockId: null });
-        } else if (block.kind === "nodeAction" && block.payload.action === "choice") {
+            return seeded;
+        }
+        if (block.kind === "nodeAction" && block.payload.action === "choice") {
             const option = createBlockForCommand("choiceOption", () => uuidService.generate());
             storyService.insertBlock(storyId, sceneId, option, { parentId: block.id, beforeBlockId: null });
+            return option;
         }
+        return null;
     }, [sceneId, storyId, storyService, uuidService]);
 
     // Backspace on an empty line. An empty dialogue drops a rung to a blank insert slot in the same spot -
@@ -2156,6 +2231,20 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         // the author meant, so take the Backspace rung instead: the empty dialogue becomes the blank slot
         // that can turn into anything. Same keystroke, same result as backing out of the line by hand.
         if (value === "") {
+            // An empty option ends the menu: the author has written the options they want and Enter
+            // again is how a list ends. It goes (unless it is the menu's only one, which stays to be
+            // named), and the caret opens after the menu. Backspace keeps the step-back.
+            const menu = currentBlock.parentId ? scene.blocks[currentBlock.parentId] : null;
+            if (currentBlock.kind === "nodeAction" && currentBlock.payload.action === "choiceOption"
+                && currentBlock.childrenIds.length === 0 && menu) {
+                if (menu.childrenIds.length > 1) {
+                    recordTextEditHistoryOnce();
+                    storyService.deleteBlock(storyId, sceneId, currentBlock.id);
+                }
+                freshContinuationRef.current = null;
+                startInsertAfter(menu.id, true);
+                return;
+            }
             handleBackspaceAtEmptyStart();
             return;
         }
@@ -2171,6 +2260,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             return;
         }
         insertBlock(block, currentBlock.id, false, { recordHistory: false });
+        freshContinuationRef.current = block.id;
         setEditorMode({ kind: "text", blockId: block.id, value: "", caret: "end" });
     }, [commitTextEdit, createBlock, editorMode, handleBackspaceAtEmptyStart, insertBlock, readTextDraft, recordTextEditHistoryOnce, scene, sceneId, startInsertAfter, storyId, storyService]);
 
@@ -2190,10 +2280,13 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             goalColumnRef.current = caretX;
         }
         const goalX = vertical ? goalColumnRef.current : null;
-        const currentId = editorMode.blockId;
-        const currentIndex = rowIndexById.get(currentId);
-        commitTextEdit();
-        if (currentIndex === undefined) {
+        const currentIndex = rowIndexById.get(editorMode.blockId);
+        // An untouched offered row is taken away by the commit; the row above stands in for it.
+        const removed = commitTextEdit();
+        const currentId = removed && currentIndex !== undefined
+            ? visibleRows[currentIndex - 1]?.block.id ?? null
+            : editorMode.blockId;
+        if (currentIndex === undefined || currentId === null) {
             return;
         }
         const goingBack = direction === "up" || direction === "left";
@@ -2218,6 +2311,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             ? (goingBack ? "end" : "start")
             : { goalX, line: goingBack ? "last" : "first" };
         if (!openRowForEditing(targetBlock, caret)) {
+            caretWalkRef.current = vertical ? { blockId: targetBlock.id, goalX } : null;
             setEditorMode({ kind: "idle" });
             focusRoot();
         }
@@ -2447,6 +2541,38 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         focusRoot();
     }, [editorMode, focusRoot, returnFromCharacterActionSlot]);
 
+    /**
+     * Escape on a slot with no menu open.
+     *
+     * A slot holding prose is a line the author has written: narration's Enter drops them into it,
+     * it looks exactly like the narration row they just left, and Escape on that row commits. So
+     * Escape lands the prose here too - the same thing a blur does - and leaves the new row selected.
+     * Everything else Escape still throws away: an empty slot, a command or `#` line (the half-typed
+     * `/set` the ladder exists to keep out of the script), a committed row reopened as its line,
+     * and a character-scoped slot, which hands back the line it stood on.
+     */
+    const escapeInsertSlot = useCallback(() => {
+        if (editorMode.kind !== "insert") {
+            return;
+        }
+        const draft = insertDraftRef.current;
+        const isProse = draft.trim() !== ""
+            && !isActionCommandLine(draft, slashAtAlias)
+            && !draft.startsWith("#")
+            && !editorMode.slot.rewritesRow
+            && !editorMode.slot.characterScope
+            && !editorMode.slot.speakerSwitch;
+        if (!isProse) {
+            discardInsertSlot();
+            return;
+        }
+        commitNarrationFromInsert(false);
+        // The commit's mode change has not flushed, so the blur `focusRoot` causes would still see
+        // the slot and land the same line a second time; this is the latch that blur reads.
+        slotDiscardedRef.current = true;
+        focusRoot();
+    }, [commitNarrationFromInsert, discardInsertSlot, editorMode, focusRoot, slashAtAlias]);
+
     // An open insert slot is anchored to a row (insert after it, above it, or in place of it). If that
     // row leaves the visible set while the slot is open — the author toggled the "narrative only" filter
     // or collapsed the anchor's container — the slot has nowhere on screen to render and the editor is
@@ -2594,8 +2720,43 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         return true;
     }, [createPluginActionBlock, editorMode, insertBlock, storyService]);
 
+    /**
+     * A speaker picked with `#` on an offered row replaces it with a row that is just as untaken:
+     * leaving that one empty should take it away too.
+     */
+    const inheritOffer = useCallback((replacedId: StoryBlockId | undefined, nextId: StoryBlockId) => {
+        if (replacedId && replacedId === freshContinuationRef.current) {
+            freshContinuationRef.current = nextId;
+        }
+    }, []);
+
+    /**
+     * A speaker picked in front of a narration line (`#` typed at its start) is that line's speaker:
+     * the row becomes dialogue where it stands, keeping its words, and the caret goes back to where
+     * the `#` was typed. Returns false for every other slot, which builds a new row instead.
+     */
+    const giveNarrationASpeaker = useCallback((speaker: StoryDialogueSpeaker): boolean => {
+        if (editorMode.kind !== "insert" || !editorMode.slot.speakerSwitch || !storyService || !storyId || !sceneId) {
+            return false;
+        }
+        const blockId = editorMode.slot.replaceBlockId;
+        const block = blockId ? scene?.blocks[blockId] : null;
+        const payload = block ? narrationAsDialogue(block, speaker) : null;
+        if (!blockId || !payload) {
+            return false;
+        }
+        recordHistory();
+        storyService.updateBlock(storyId, sceneId, blockId, payload);
+        const text = getTextSegment({ ...block!, payload } as StoryBlock);
+        setActiveBlockId(blockId);
+        setSelectedBlockIds(new Set([blockId]));
+        selectionAnchorRef.current = blockId;
+        setEditorMode({ kind: "text", blockId, value: text?.value ?? "", rich: text?.rich, caret: "start" });
+        return true;
+    }, [editorMode, recordHistory, scene, sceneId, storyId, storyService]);
+
     const chooseCharacterForInsert = useCallback((characterId: string) => {
-        if (editorMode.kind !== "insert") {
+        if (editorMode.kind !== "insert" || giveNarrationASpeaker({ characterId })) {
             return;
         }
         const target = editorMode.slot.target;
@@ -2605,9 +2766,10 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         const block = createBlock("dialogue", "", { characterId });
         if (block) {
             insertBlock(block, editorMode.slot.afterBlockId, false, { target, replaceBlockId });
+            inheritOffer(replaceBlockId, block.id);
             setEditorMode({ kind: "text", blockId: block.id, value: getTextSegment(block)?.value ?? "" });
         }
-    }, [createBlock, editorMode, insertBlock]);
+    }, [createBlock, editorMode, giveNarrationASpeaker, inheritOffer, insertBlock]);
 
     const commitCommandFromInsert = useCallback((value: string): boolean => {
         if (editorMode.kind !== "insert") {
@@ -2674,11 +2836,12 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         const rewritten = editorMode.slot.rewritesRow && replacing && rewritesRowInPlace(replacing, built) ? replacing : null;
         const block = rewritten ? { ...built, id: rewritten.id, parentId: rewritten.parentId } : built;
         const openInspector = opensInspectorAfterCommit(spec, block);
+        let seeded: StoryBlock | null = null;
         if (rewritten) {
             rewriteRowInPlace(block, openInspector);
         } else {
             insertBlock(block, editorMode.slot.afterBlockId, openInspector, { target: editorMode.slot.target, replaceBlockId: editorMode.slot.replaceBlockId });
-            scaffoldContainer(block, args.test?.kind === "expression" ? args.test.expression : undefined);
+            seeded = scaffoldContainer(block, args.test?.kind === "expression" ? args.test.expression : undefined);
         }
         if (openInspector) {
             return true;
@@ -2702,12 +2865,39 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
          * A command that builds a line of speech itself (`/say`) is excluded: it has already put the
          * author in a row of dialogue, and a second empty one under it continues nothing.
          */
-        if (scope && followTarget && !isTextEditableBlock(block)) {
+        if (scope && followTarget && !isTextEditableBlock(block) && actionReturnsToParagraph(block, canAcceptChildren)) {
             const next = createBlock("dialogue", "", { characterId: scope.characterId });
             if (next) {
                 // One undo step for the whole gesture: the command's own commit already recorded it.
                 insertBlock(next, null, false, { target: followTarget, recordHistory: false });
+                freshContinuationRef.current = next.id;
                 setEditorMode({ kind: "text", blockId: next.id, value: "", caret: "end" });
+                return true;
+            }
+        }
+        /**
+         * A container's next line belongs INSIDE it.
+         *
+         * `/菜单 你好` scaffolds its first option and `/if gold > 10` its first branch. Sending the
+         * caret to a fresh slot after the container - what the generic path below did - drew that
+         * slot between the header and its first child while the line actually committed after the
+         * whole container: in a menu, pressing Enter looked like it had added a stray row somewhere
+         * else, left the scaffolded option empty, and re-opened the slot under the header.
+         *
+         * A seeded option is a text row, so the caret goes into its label - the same place the
+         * header's "+" puts it. A branch or a group has no text of its own, so the slot opens in its
+         * body, which is where the first line of an if-body or a parallel block is written.
+         */
+        if (seeded && isTextEditableBlock(seeded)) {
+            setEditorMode({ kind: "text", blockId: seeded.id, value: getTextSegment(seeded)?.value ?? "" });
+            return true;
+        }
+        if (!rewritten) {
+            const body = seeded && holdsAuthoredRows(seeded)
+                ? seeded
+                : !seeded && holdsAuthoredRows(block) ? block : null;
+            if (body) {
+                openInsertInside(body.id, body.id);
                 return true;
             }
         }
@@ -2727,7 +2917,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             ? `✓ ${toDisplayedCommandLine(confirmation.source, slashAtAlias ? ALT_ACTION_TRIGGER : ACTION_TRIGGER)}`
             : undefined);
         return true;
-    }, [commandContext, createBlock, editorMode, focusRoot, insertBlock, rewriteRowInPlace, scaffoldContainer, scene, sceneId, setSceneLayers, slashAtAlias, startInsertAfter, storyId, storyService, uuidService]);
+    }, [commandContext, createBlock, editorMode, focusRoot, insertBlock, openInsertInside, rewriteRowInPlace, scaffoldContainer, scene, sceneId, setSceneLayers, slashAtAlias, startInsertAfter, storyId, storyService, uuidService]);
 
     /**
      * A pick from the slash menu. A spec command routes through the same commit path a typed line
@@ -2790,12 +2980,32 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             window.requestAnimationFrame(() => insertInputRef.current?.focus());
             return true;
         }
+        // The last line of a body does something else instead (see `emptyLineEnterAction`): nothing
+        // is written. In an option it becomes the menu's next option; in any other block the slot
+        // reopens after the block, one level out.
+        const action = scene ? emptyLineEnterAction(scene, slot.target ?? getInsertionTargetAfter(scene, slot.afterBlockId)) : null;
+        if (action?.kind === "option") {
+            const option = createBlock("choiceOption");
+            const menu = scene?.blocks[action.menuId];
+            if (option && menu) {
+                const index = menu.childrenIds.indexOf(action.optionId);
+                insertBlock(option, null, false, { target: { parentId: menu.id, beforeBlockId: menu.childrenIds[index + 1] ?? null } });
+                // An option nobody names is the editor's offer, taken away again if left empty.
+                freshContinuationRef.current = option.id;
+                setEditorMode({ kind: "text", blockId: option.id, value: "", caret: "end" });
+                return true;
+            }
+        }
+        if (action?.kind === "exit") {
+            startInsertAfter(action.containerId, true);
+            return true;
+        }
         // A slot with no row beneath it: the blank line lands where the slot is drawn, and the slot
         // re-opens under it - which puts the new row above the caret, exactly as the branch above does.
         insertBlock(block, slot.afterBlockId, false, { target: slot.target });
         startInsertAfter(block.id, true);
         return true;
-    }, [editorMode, insertBlock, scene, startInsertAfter, uuidService]);
+    }, [createBlock, editorMode, insertBlock, scene, startInsertAfter, uuidService]);
 
     /**
      * Enter / Shift+Enter with no candidate to take - the chooser was dismissed, or never opened.
@@ -2829,11 +3039,17 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
         if (value.startsWith("#")) {
             // A `#` line only becomes dialogue by picking a speaker; there is nothing else to resolve.
+            // In front of a narration line that means no speaker was picked, so the line goes back
+            // as it was rather than being replaced by the `#` the author typed.
+            const covered = editorMode.slot.speakerSwitch && editorMode.slot.replaceBlockId ? scene?.blocks[editorMode.slot.replaceBlockId] : null;
+            if (covered?.kind === "nodeAction" && covered.payload.action === "narration" && returnFromCharacterActionSlot()) {
+                return;
+            }
             commitInvalidFromInsert();
             return;
         }
         commitNarrationFromInsert(true);
-    }, [commitBlankRowFromInsert, commitCommandFromInsert, commitInvalidFromInsert, commitNarrationFromInsert, commitPluginActionFromInsert, editorMode, settleAbbreviation, slashAtAlias]);
+    }, [commitBlankRowFromInsert, commitCommandFromInsert, commitInvalidFromInsert, commitNarrationFromInsert, commitPluginActionFromInsert, editorMode, returnFromCharacterActionSlot, scene, settleAbbreviation, slashAtAlias]);
 
     /**
      * Pick a speaker that no Studio character backs. Valid, not a fallback: NLR's dialogue box only
@@ -2845,7 +3061,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             return;
         }
         const name = speakerName.trim();
-        if (!name) {
+        if (!name || giveNarrationASpeaker({ speakerName: name })) {
             return;
         }
         const target = editorMode.slot.target;
@@ -2856,8 +3072,9 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             return;
         }
         insertBlock(block, editorMode.slot.afterBlockId, false, { target, replaceBlockId });
+        inheritOffer(replaceBlockId, block.id);
         setEditorMode({ kind: "text", blockId: block.id, value: getTextSegment(block)?.value ?? "" });
-    }, [createBlock, editorMode, insertBlock]);
+    }, [createBlock, editorMode, giveNarrationASpeaker, inheritOffer, insertBlock]);
 
     /**
      * A pick from the sidebar. The sidebar lists SPECS, so this is the same build the typed
@@ -3044,9 +3261,18 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         const edits = setSpeakerOnBlocks(document, blockIds, speaker)
             .filter(edit => edit.sceneId === sceneId)
             .map(edit => ({ blockId: edit.blockId, payload: edit.payload }));
+        // Narration in the selection is a line with no speaker yet, so it takes this one too and
+        // becomes dialogue - in the same revision, so one undo step brings every row back.
+        for (const blockId of blockIds) {
+            const block = scene?.blocks[blockId];
+            const payload = block ? narrationAsDialogue(block, speaker) : null;
+            if (payload) {
+                edits.push({ blockId, payload });
+            }
+        }
         updateBlockPayloads(edits);
         return edits.length;
-    }, [document, sceneId, updateBlockPayloads]);
+    }, [document, scene, sceneId, updateBlockPayloads]);
 
 
     /**
@@ -3171,6 +3397,27 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
     }, []);
 
     /**
+     * Left / Right on a selected container row: fold it, unfold it. The tree convention, and the only
+     * keyboard path to folding a menu, a repeat or a group - their Enter opens the inspector, and the
+     * chevron was mouse-only. Returns false when the key had nothing to do here.
+     */
+    const foldActiveRow = useCallback((direction: "collapse" | "expand"): boolean => {
+        if (editorMode.kind !== "idle" || !activeBlockId || !scene || selectedBlockIds.size > 1) {
+            return false;
+        }
+        const block = scene.blocks[activeBlockId];
+        if (!block || block.childrenIds.length === 0 || !canAcceptChildren(block)) {
+            return false;
+        }
+        const folded = collapsedBlockIds.has(block.id);
+        if ((direction === "collapse") === folded) {
+            return false;
+        }
+        toggleCollapsed(block.id);
+        return true;
+    }, [activeBlockId, collapsedBlockIds, editorMode.kind, scene, selectedBlockIds.size, toggleCollapsed]);
+
+    /**
      * The prose paste the wizard is standing over, or null.
      *
      * Nothing has been written while this is set - not a row, not a character - so cancelling is
@@ -3198,7 +3445,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
     }, [editorMode]);
 
-    const { copySelectionToClipboard, handlePaste, handleRowTextPaste, insertPastedBlocks } = useStorySceneClipboardHandlers({
+    const { copySelectionToClipboard, handlePaste, handleRowTextPaste, insertPastedBlocks, pastePlainFromWizard } = useStorySceneClipboardHandlers({
         storyService,
         uuidService,
         uiService,
@@ -3237,6 +3484,16 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         setPasteWizard(null);
         resumeInsertSlotCommit();
     }, [resumeInsertSlotCommit]);
+
+    /** Close the wizard and paste its text the way `Ctrl+Shift+V` would have: lines, no speakers guessed. */
+    const pastePasteWizardAsPlain = useCallback(() => {
+        const request = pasteWizard;
+        setPasteWizard(null);
+        resumeInsertSlotCommit();
+        if (request && !frozen) {
+            pastePlainFromWizard(request);
+        }
+    }, [frozen, pasteWizard, pastePlainFromWizard, resumeInsertSlotCommit]);
 
     /**
      * Turn the wizard's plan into rows.
@@ -3458,13 +3715,30 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             if (!block) continue;
             if (direction === "in") {
                 const previous = findPreviousSibling(scene, id);
-                if (previous && canAcceptChildren(previous)) {
+                // Not just "is it a container": a condition takes only branches and a choice only
+                // options, so a line tabbed under either would build and then fail to compile.
+                if (previous && canPlaceBlockUnder(previous, block)) {
                     recordOnce();
                     storyService.moveBlock(storyId, sceneId, id, { parentId: previous.id });
+                    // Into a folded container the row would vanish into the fold, taking the
+                    // selection with it; the container opens so the line stays where it can be seen.
+                    setCollapsedBlockIds(current => {
+                        if (!current.has(previous.id)) {
+                            return current;
+                        }
+                        const next = new Set(current);
+                        next.delete(previous.id);
+                        return next;
+                    });
                 }
             } else if (block.parentId) {
                 const parent = scene.blocks[block.parentId];
                 const grandParentId = parent?.parentId ?? null;
+                // A branch or an option outdented out of its condition / choice is the same broken
+                // shape from the other side; it stays put.
+                if (!canPlaceBlockUnder(grandParentId ? scene.blocks[grandParentId] : null, block)) {
+                    continue;
+                }
                 const parentSiblings = grandParentId ? scene.blocks[grandParentId]?.childrenIds : scene.rootBlockIds;
                 const beforeBlockId = parentSiblings?.[parentSiblings.indexOf(block.parentId) + 1] ?? null;
                 recordOnce();
@@ -3472,6 +3746,70 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             }
         }
     }, [activeBlockId, recordHistory, scene, sceneId, selectedBlockIds, storyId, storyService]);
+
+    /**
+     * What Enter on the open slot does while it is empty, for its key hint (see `emptyLineEnterAction`).
+     * A slot standing on a row of its own writes a blank row in front of it whatever its place, so it
+     * has nothing to hint.
+     */
+    const insertSlotEnterAction = useMemo((): { kind: "option" } | { kind: "exit"; container: string } | null => {
+        if (editorMode.kind !== "insert" || editorMode.slot.replaceBlockId || !scene) {
+            return null;
+        }
+        const action = emptyLineEnterAction(scene, editorMode.slot.target ?? getInsertionTargetAfter(scene, editorMode.slot.afterBlockId));
+        if (!action) {
+            return null;
+        }
+        if (action.kind === "option") {
+            return { kind: "option" };
+        }
+        const container = scene.blocks[action.containerId];
+        const pill = container ? getContainerHeaderInfo(container)?.pill : undefined;
+        return pill ? { kind: "exit", container: pill } : null;
+    }, [editorMode, scene]);
+
+    /**
+     * Shift+Enter on a condition's branch: the next branch, not a line. The branch's own Enter already
+     * writes into its body, so this is the one key left for "and otherwise" - the fallback under the
+     * last branch, or an `else if` (see `planBranchBelow`). A fallback opens its body for the first
+     * line; an `else if` opens its condition, which is the thing it still needs.
+     */
+    const addBranchBelow = useCallback((branchId: StoryBlockId): boolean => {
+        if (!scene) {
+            return false;
+        }
+        const plan = planBranchBelow(scene, branchId);
+        if (!plan) {
+            return false;
+        }
+        const block = createBlock("conditionBranch");
+        if (!block || block.kind !== "control" || block.payload.control !== "conditionBranch") {
+            return false;
+        }
+        block.payload.branch = plan.branch;
+        ensureExpanded(plan.conditionId);
+        insertBlock(block, null, false, { target: { parentId: plan.conditionId, beforeBlockId: plan.beforeBlockId } });
+        if (plan.branch === "else") {
+            openInsertInside(block.id, block.id);
+        } else {
+            setEditorMode({ kind: "idle" });
+            setActiveBlockId(block.id);
+            setSelectedBlockIds(new Set([block.id]));
+            selectionAnchorRef.current = block.id;
+            window.requestAnimationFrame(() => {
+                window.dispatchEvent(new CustomEvent(STORY_EDIT_BRANCH_CONDITION_EVENT, { detail: { blockId: block.id } }));
+            });
+        }
+        return true;
+    }, [createBlock, ensureExpanded, insertBlock, openInsertInside, scene]);
+
+    /** "Insert below" as both Shift+Enter and the row menu mean it: a line, or under a branch, a branch. */
+    const insertBelowRow = useCallback((blockId: StoryBlockId | null) => {
+        if (blockId && addBranchBelow(blockId)) {
+            return;
+        }
+        startInsertAfter(blockId, true);
+    }, [addBranchBelow, startInsertAfter]);
 
     /**
      * Shift+Enter's anchor: the last selected row in document order, not the active one. The active
@@ -3485,8 +3823,8 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
                 last = row.block.id;
             }
         }
-        startInsertAfter(last ?? activeBlockId, true);
-    }, [activeBlockId, selectedBlockIds, startInsertAfter, visibleRows]);
+        insertBelowRow(last ?? activeBlockId);
+    }, [activeBlockId, insertBelowRow, selectedBlockIds, visibleRows]);
 
     const selectAllRows = useCallback(() => {
         setSelectedBlockIds(new Set(visibleRows.map(row => row.block.id)));
@@ -3542,10 +3880,24 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
                 ? Math.min(visibleRows.length - 1, currentIndex + 1)
                 : Math.max(0, currentIndex - 1);
         const next = visibleRows[nextIndex];
+        // Take the walk, whatever happens next: it is good for one step only.
+        const walk = caretWalkRef.current;
+        caretWalkRef.current = null;
         if (next) {
             selectSingleRow(next.block.id);
+            if (walk && walk.blockId === activeBlockId && editorMode.kind === "idle" && next.block.id !== activeBlockId) {
+                const caret: StoryCaretTarget = walk.goalX === null
+                    ? (direction === "up" ? "end" : "start")
+                    : { goalX: walk.goalX, line: direction === "up" ? "last" : "first" };
+                if (openRowForEditing(next.block, caret)) {
+                    goalColumnRef.current = walk.goalX;
+                } else {
+                    // Another row without text: still walking.
+                    caretWalkRef.current = { blockId: next.block.id, goalX: walk.goalX };
+                }
+            }
         }
-    }, [activeBlockId, addRowFocused, focusAddRow, rowIndexById, selectSingleRow, visibleRows]);
+    }, [activeBlockId, addRowFocused, editorMode.kind, focusAddRow, openRowForEditing, rowIndexById, selectSingleRow, visibleRows]);
 
     // Shift+Arrow - grow (or shrink) the selection between the anchor row and the moving head.
     const extendRowSelection = useCallback((direction: "up" | "down") => {
@@ -3642,8 +3994,11 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         // the source ids are what the project's languages and voice libraries are keyed by.
         const sourceTextIds = listBlockTextIds(collectSubtreeBlocks(scene, orderedRoots));
         const textIdMap = new Map<string, string>();
-        const clones = orderedRoots.map(rootId =>
-            cloneSerializedBlock(serializeBlockSubtree(scene, rootId), () => uuidService.generate(), textIdMap));
+        const clones = cloneSerializedBlocks(
+            orderedRoots.map(rootId => serializeBlockSubtree(scene, rootId)),
+            () => uuidService.generate(),
+            textIdMap,
+        );
         // The duplicate's blueprints are copies: the rows it was made from are still here and still
         // own theirs, and a duplicate sharing them would change the original when its graph is edited.
         if (blueprintService) {
@@ -3834,6 +4189,25 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         roots.forEach(id => storyService.setBlockDisabled(storyId, sceneId, id, nextDisabled));
     }, [recordHistory, scene, sceneId, selectionRootIds, storyId, storyService]);
 
+    /**
+     * Open the slot at the end of the scene with `text` already in it and the caret after it - what a
+     * key typed on the "add a row" line does, and what an empty scene's example lines do when clicked.
+     */
+    const startTrailingSlotWith = useCallback((text: string) => {
+        startInsertAfter(null, false);
+        insertDraftRef.current = text;
+        setEditorMode(mode => (mode.kind === "insert" ? { ...mode, initialValue: text } : mode));
+        // Chromium puts the caret at 0 on a textarea's first focus, so the next key would land in
+        // front of the text; place it after (see `startCharacterActionSlot`).
+        window.requestAnimationFrame(() => {
+            const input = insertInputRef.current;
+            if (input) {
+                input.focus();
+                input.setSelectionRange(text.length, text.length);
+            }
+        });
+    }, [startInsertAfter]);
+
     const handleKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
         if (!isStoryEditorFocusActive()) {
             return;
@@ -3849,7 +4223,21 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             plainPasteRequestedRef.current = true;
             return;
         }
-    }, [isStoryEditorFocusActive]);
+        // The "add a row" line says "click or type": with the keyboard cursor on it, a printable key
+        // opens the trailing slot with that character already in it - so `/` there starts a command
+        // and a letter starts a line, exactly as if the slot had been open. An input method's first
+        // key is left alone; it composes into whatever has focus, and that is not this line.
+        if (
+            addRowFocused
+            && editorMode.kind === "idle"
+            && !event.ctrlKey && !event.metaKey && !event.altKey
+            && event.key.length === 1 && event.key.trim() !== ""
+            && !event.nativeEvent.isComposing && event.keyCode !== 229
+        ) {
+            event.preventDefault();
+            startTrailingSlotWith(event.key);
+        }
+    }, [addRowFocused, editorMode.kind, isStoryEditorFocusActive, startTrailingSlotWith]);
 
     /**
      * A drag has picked `blockId` up: report which rows are coming with it, and remember them.
@@ -3909,20 +4297,20 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         // gesture and arrives here on its own. See `storyRowReveal`.
         revealRow, subscribeRowReveal,
         focusRoot, focusWorkspace, revealBlock, handleKeyDown, copySelectionToClipboard: handleCopy, handlePaste: handlePasteInEditor,
-        handleRowTextPaste,
+        handleRowTextPaste, pastePasteWizardAsPlain,
         pasteWizard, pasteMemory, cancelPasteWizard, confirmPasteWizard, savePasteSeparator, forgetPasteSeparator,
         deleteRows, deleteSelection, replaceRowWithBlankLine, startInsertAfter, startInsertBefore, startJumpDraft, selectRow, beginDragSelection, selectRowFromClick,
         selectionRootIds, toggleDisableSelection,
-        extendDragSelection, toggleCollapsed, setEditorMode, updateBlockPayloadFor, updateBlockPayloads, updateSceneMetadata, insertBlock,
+        extendDragSelection, toggleCollapsed, foldActiveRow, setEditorMode, updateBlockPayloadFor, updateBlockPayloads, updateSceneMetadata, insertBlock,
         setDialogueSpeaker, setDialogueGroupPosition, createCharacterFromSpeaker, commitTextEdit, handleInsertValueChange, updateTextDraft,
         unresolvedSpeakerRowIds, bindSpeakerForRows, setSpeakerForRows,
         cutSelectionToClipboard: handleCut, moveSelectionToScene, splitSceneAtRow,
         // Exposed for the writes that arrive from OUTSIDE this tab (a script import, driven from the
         // story panel or the palette) and must still land as one undo step here.
-        recordHistory, undoEdit, redoEdit,
-        startInsertAfterSelection, indentSelection, selectAllRows, moveActiveRowSelection,
+        recordHistory, undoEdit, redoEdit, startTrailingSlotWith,
+        startInsertAfterSelection, insertBelowRow, insertSlotEnterAction, indentSelection, selectAllRows, moveActiveRowSelection,
         insertContinuationAfterCurrentTextEdit, commitNarrationFromInsert, handleInsertBackspaceEmpty, chooseCommand, chooseCharacterForInsert,
-        dismissInsertChooser, discardInsertSlot, resolveInsertLine, commitInvalidFromInsert, chooseTempSpeakerForInsert, tempSpeakers,
+        dismissInsertChooser, discardInsertSlot, escapeInsertSlot, resolveInsertLine, commitInvalidFromInsert, chooseTempSpeakerForInsert, tempSpeakers,
         createActionFromSidebar, addInsideContainer, addConditionBranch,
         navigateFromTextEdit, resetGoalColumn, handleBackspaceAtEmptyStart, startCharacterActionSlot, enterEditOrInspectorForActive,
         editRowAsText, activateBlockForInspectorOrOp, closeInspector, revealInspectorPanel,
@@ -3957,6 +4345,24 @@ function resolveMappingsForMemory(
         }
     }
     return resolved;
+}
+
+/**
+ * Whether the author's next written line belongs directly in this block's body.
+ *
+ * A branch's body, a repeat/until loop's, a parallel/race/sequence group's and an NVL block's hold
+ * ordinary rows, so a container that just landed wants the caret inside it. A condition's body is
+ * its branches and a menu's its options - structures, not lines - and those two are reached through
+ * the child they were scaffolded with, never by opening a slot in the container itself.
+ */
+function holdsAuthoredRows(block: StoryBlock): boolean {
+    if (block.kind === "action") {
+        return block.payload.action === "nvl";
+    }
+    if (block.kind === "control") {
+        return block.payload.control === "repeat" || block.payload.control === "conditionBranch";
+    }
+    return false;
 }
 
 /**

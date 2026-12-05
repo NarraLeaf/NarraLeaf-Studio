@@ -13,24 +13,13 @@
  * outright otherwise. Not an empty section, and not a line explaining its absence - a section that
  * cannot have content is not content.
  *
- * A project-level section can still list rows a STORY declares (`/save`, `/global`): a project whose
- * rows were never migrated into the registry, which in practice means one that was frozen when the
- * migration ran. Those are listed but not edited here, because their source of truth is a line in a
- * scene - clicking one goes to that line, exactly as a scene row does. Nothing labels them; an
- * editable row and a non-editable row already look different, and a badge saying so would only name
- * what is visible.
- *
- * ⚠ Those legacy rows can only be merged in while their story is focused, because they live in the
- * story document and nothing else here reads one. So on a frozen, unmigrated project the saved and
- * global sections list MORE rows with a story open than without. The asymmetry is not a bug and not
- * worth a fix: post-migration there are no such rows, and the alternative - loading every story in
- * the project to fill a side panel - costs far more than the case is worth.
- *
- * Comments in English per convention.
+ * Project-level sections also include any matching declaration rows in the focused story. Those
+ * story-owned rows open their declaration; registry-owned rows are edited in place.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { HelpCircle, Plus, Trash2 } from "lucide-react";
+import { isImeKeyEvent } from "@/lib/utils/imeComposition";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { ChevronDown, ChevronRight, HelpCircle, Plus, Trash2 } from "lucide-react";
 import type { PanelComponentProps } from "../types";
 import { useTranslation } from "@/lib/i18n";
 import {
@@ -40,21 +29,26 @@ import {
     Select,
     type SelectOption,
 } from "@/lib/components/elements";
+import { ContextMenu, useContextMenu, type ContextMenuDef } from "@/lib/components/elements/ContextMenu";
+import type { TranslationKey } from "@shared/i18n/catalog";
+import { requestRename } from "../refactor/renameRequests";
+import { VariableReferenceList } from "./VariableReferenceList";
 import { cn } from "@/lib/utils/cn";
 import { useWorkspace } from "@/apps/workspace/context";
 import { useRegistry } from "@/apps/workspace/registry";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { Services } from "@/lib/workspace/services/services";
 import { StoryService } from "@/lib/workspace/services/story/StoryService";
+import type { UIService } from "@/lib/workspace/services/core/UIService";
 import {
     LocalBlueprintService,
     VARIABLE_PANEL_HISTORY_SCOPE_ID,
 } from "@/lib/workspace/services/ui-editor/LocalBlueprintService";
-import type { LiveSessionService } from "@/lib/workspace/services/live/LiveSessionService";
 import { VariableRegistryService } from "@/lib/workspace/services/variables/VariableRegistryService";
 import type {
     StoryDocument,
     StoryLiteralValue,
+    StoryVariableRef,
     StoryVariableValueType,
 } from "@shared/types/story";
 import {
@@ -71,14 +65,7 @@ import { jumpToSearchTarget } from "../search/searchJump";
 import { storyVariableReveal, type StoryVariablesPanelPayload } from "./storyVariablesPanelId";
 import { usePanelRevealRequests } from "../search/panelRevealRequest";
 import { REVEAL_MARK_MS } from "@/apps/workspace/components/ui/useTableRowReveal";
-import {
-    useVariableClaim,
-    useVariableClaimHold,
-    useVariableRemovalAvailable,
-    VariableClaimMark,
-    VariableClaimsProvider,
-    variableRegistryFreezeScope,
-} from "./variablesLiveSession";
+import { variableRegistryFreezeScope } from "./variablesFreezeScope";
 
 const INPUT_CLASS = cn(
     CONTROL_SIZE_CLASS.sm,
@@ -95,17 +82,13 @@ const INPUT_CLASS = cn(
 const FIELD_SLOT_CLASS = "min-w-0 flex-1";
 
 function formatDefault(value: StoryLiteralValue | undefined, valueType: StoryVariableValueType): string {
-    if (value === undefined || value === null) return "";
+    if (value === undefined) return "";
     if (valueType === "json") return typeof value === "string" ? value : JSON.stringify(value);
+    if (value === null) return "";
     return String(value);
 }
 
 function parseDefault(text: string, valueType: StoryVariableValueType): StoryLiteralValue {
-    if (valueType === "boolean") return text === "true";
-    if (valueType === "number") {
-        const n = Number(text);
-        return Number.isFinite(n) ? n : 0;
-    }
     if (valueType === "json") {
         try {
             return JSON.parse(text) as StoryLiteralValue;
@@ -143,13 +126,12 @@ function VariableRowEditor(props: {
     onRetype: (valueType: StoryVariableValueType) => void;
     onDefault: (value: StoryLiteralValue) => void;
     onDelete: () => void;
-    /** Focus moving in or out of this row, so a live session can hold the entry while it is open. */
-    onFocusChange: (open: boolean) => void;
+    /** Whether the registry can carry a removal - see `VariableRegistryService.canDeleteEntry`. */
+    removable: boolean;
 }) {
     const { t } = useTranslation();
-    // Scoped to the registry this panel writes, so a live session - which leaves that document
-    // writable - does not grey a row the author is meant to be editing. Everything else about a
-    // freeze is unchanged.
+    // Scoped to the registry this panel writes, so a freeze that leaves that document writable does
+    // not grey a row the author is meant to be editing.
     const freeze = useFreezeGuard(variableRegistryFreezeScope());
     const valueTypeOptions = useValueTypeOptions();
     const booleanOptions: SelectOption[] = useMemo(
@@ -159,24 +141,31 @@ function VariableRowEditor(props: {
         ],
         [t],
     );
-    // Who else has this entry open in a live session, or null. Read-only for as long as somebody has.
-    const heldBy = useVariableClaim(props.row.id);
-    const removable = useVariableRemovalAvailable();
-    // `readOnly` rather than `disabled` while somebody else holds it, exactly as the freeze does and
-    // as the translation table does: the row is what the author came to READ.
-    const held = heldBy !== null;
-    const heldTip = held ? t("storyVars.live.entryClaimed", { name: heldBy }) : undefined;
+    const { removable } = props;
+    // The name is a draft while the box has focus and is written once, on Enter or blur. Writing
+    // every keystroke made a cleared box snap back (an empty name is refused) and swallowed letters
+    // whenever a half-typed name collided with another variable, and each letter was its own undo.
+    const [nameDraft, setNameDraft] = useState<string | null>(null);
+    const revertNameRef = useRef(false);
+    const [numberDraft, setNumberDraft] = useState<{ text: string; base: StoryLiteralValue | undefined } | null>(null);
+    const displayedName = nameDraft ?? props.row.name;
+    const commitName = () => {
+        const draft = nameDraft;
+        setNameDraft(null);
+        if (revertNameRef.current) {
+            revertNameRef.current = false;
+            return;
+        }
+        const next = draft?.trim() ?? "";
+        if (next && next !== props.row.name) {
+            props.onRename(next);
+        }
+    };
+    const displayedDefault = props.row.valueType === "number" && numberDraft && numberDraft.base === props.row.defaultValue
+        ? numberDraft.text
+        : formatDefault(props.row.defaultValue, props.row.valueType);
     return (
-        <div
-            className="flex items-center gap-1.5"
-            onFocus={() => props.onFocusChange(true)}
-            onBlur={event => {
-                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                    props.onFocusChange(false);
-                }
-            }}
-        >
-            {heldBy ? <VariableClaimMark account={heldBy} /> : null}
+        <div className="flex items-center gap-1.5">
             {/* All three of these rewrite project data, and until this pass only the delete
                 button beside them knew about the freeze: on a frozen project the author could rename
                 a variable, retype it and edit its default, watch the row update, and lose all of it
@@ -186,10 +175,23 @@ function VariableRowEditor(props: {
             <div className={FIELD_SLOT_CLASS}>
                 <input
                     className={INPUT_CLASS}
-                    value={props.row.name}
-                    onChange={event => props.onRename(event.target.value)}
-                    readOnly={freeze.frozen || held}
-                    data-tip={freeze.frozen ? freeze.reason : heldTip}
+                    value={displayedName}
+                    onChange={event => setNameDraft(event.target.value)}
+                    onBlur={commitName}
+                    onKeyDown={event => {
+                        if (isImeKeyEvent(event)) return;
+                        if (event.key === "Enter") {
+                            event.preventDefault();
+                            event.currentTarget.blur();
+                        } else if (event.key === "Escape") {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            revertNameRef.current = true;
+                            event.currentTarget.blur();
+                        }
+                    }}
+                    readOnly={freeze.frozen}
+                    data-tip={freeze.frozen ? freeze.reason : undefined}
                     aria-label={t("storyVars.row.nameAria")}
                 />
             </div>
@@ -199,7 +201,7 @@ function VariableRowEditor(props: {
                 onChange={value => props.onRetype(String(value) as StoryVariableValueType)}
                 size="sm"
                 portalMenu
-                disabled={freeze.frozen || held}
+                disabled={freeze.frozen}
                 className="w-24 shrink-0"
             />
             <div className={FIELD_SLOT_CLASS}>
@@ -208,7 +210,7 @@ function VariableRowEditor(props: {
                        snapshot panel uses for the same values. As a text box it showed the code
                        spelling, and every keystroke re-read the box as "is it exactly `true`", so
                        typing the word letter by letter could never set it. Read-only rather than
-                       disabled while frozen or held, for the reason the text boxes are. */
+                       disabled while frozen, for the reason the text boxes are. */
                     <Select
                         options={booleanOptions}
                         value={props.row.defaultValue === true ? "true" : props.row.defaultValue === false ? "false" : ""}
@@ -217,17 +219,31 @@ function VariableRowEditor(props: {
                         size="sm"
                         portalMenu
                         fullWidth
-                        readOnly={freeze.frozen || held}
+                        readOnly={freeze.frozen}
                         ariaLabel={t("storyVars.row.defaultAria")}
                     />
                 ) : (
                     <input
                         className={INPUT_CLASS}
-                        value={formatDefault(props.row.defaultValue, props.row.valueType)}
+                        value={displayedDefault}
                         placeholder={t("storyVars.row.defaultPlaceholder")}
-                        onChange={event => props.onDefault(parseDefault(event.target.value, props.row.valueType))}
-                        readOnly={freeze.frozen || held}
-                        data-tip={freeze.frozen ? freeze.reason : heldTip}
+                        onChange={event => {
+                            const text = event.target.value;
+                            if (props.row.valueType === "number") {
+                                const number = text.trim() ? Number(text) : NaN;
+                                if (!Number.isFinite(number) || number === props.row.defaultValue) {
+                                    setNumberDraft({ text, base: props.row.defaultValue });
+                                    return;
+                                }
+                                setNumberDraft(null);
+                                props.onDefault(number);
+                                return;
+                            }
+                            props.onDefault(parseDefault(text, props.row.valueType));
+                        }}
+                        onBlur={() => setNumberDraft(null)}
+                        readOnly={freeze.frozen}
+                        data-tip={freeze.frozen ? freeze.reason : undefined}
                         aria-label={t("storyVars.row.defaultAria")}
                     />
                 )}
@@ -240,13 +256,13 @@ function VariableRowEditor(props: {
                 )}
                 onClick={props.onDelete}
                 {...freeze.writes(
-                    // ⚠ Off in the sessions that cannot carry a removal, and NOT because of the
-                    // freeze: this document is writable throughout one. Removing a variable also
-                    // empties the blueprint nodes that named it, which an ordinary session derives
-                    // from the effect - and a window holding no blueprint document cannot, so there
-                    // the act is refused whole rather than half applied. See `variablesLiveSession`.
-                    !removable || held,
-                    held ? heldTip : removable ? t("storyVars.row.delete") : t("storyVars.row.deleteInSession"),
+                    // ⚠ Off where the registry cannot carry a removal, and NOT because of the freeze:
+                    // a team project leaves this document writable. Removing a variable also empties
+                    // the blueprint nodes that named it, and a window holding no blueprint document
+                    // cannot derive that sweep, so there the act is refused whole rather than half
+                    // applied. See `VariableRegistryService.canDeleteEntry`.
+                    !removable,
+                    removable ? t("storyVars.row.delete") : t("storyVars.row.deleteUnavailable"),
                 )}
             >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -286,6 +302,27 @@ export function VariableJumpRow(props: { name: string; valueType: StoryVariableV
     );
 }
 
+/**
+ * The chevron that opens a row's reads and writes. A row's own controls are the variable's fields, so
+ * the references hang below the row rather than taking a column from it.
+ */
+function ReferenceToggle(props: { open: boolean; onToggle: () => void }) {
+    const { t } = useTranslation();
+    const Icon = props.open ? ChevronDown : ChevronRight;
+    return (
+        <button
+            type="button"
+            onClick={props.onToggle}
+            aria-expanded={props.open}
+            aria-label={t("refactor.refs.toggle" as TranslationKey)}
+            data-tip={t("refactor.refs.toggle" as TranslationKey)}
+            className={cn(CONTROL_SQUARE_CLASS.sm, "flex shrink-0 items-center justify-center rounded-md text-fg-subtle hover:bg-fill hover:text-fg")}
+        >
+            <Icon className="h-3.5 w-3.5" />
+        </button>
+    );
+}
+
 function SectionHeader(props: { title: string; hint: string; onAdd?: () => void }) {
     const { t } = useTranslation();
     // Declaring a variable writes project data. The hint popover beside it does not, and stays
@@ -316,18 +353,7 @@ function SectionHeader(props: { title: string; hint: string; onAdd?: () => void 
     );
 }
 
-export function StoryVariablesPanel(props: PanelComponentProps<StoryVariablesPanelPayload>) {
-    // The claims and the session state, read once for the whole panel: the session publishes on every
-    // operation anybody in the room applies, and a row that subscribed for itself would re-render on
-    // every remote keystroke.
-    return (
-        <VariableClaimsProvider>
-            <StoryVariablesPanelBody {...props} />
-        </VariableClaimsProvider>
-    );
-}
-
-function StoryVariablesPanelBody({ payload }: PanelComponentProps<StoryVariablesPanelPayload>) {
+export function StoryVariablesPanel({ payload }: PanelComponentProps<StoryVariablesPanelPayload>) {
     const { t } = useTranslation();
     const { context, isInitialized } = useWorkspace();
     const { openEditorTab, setPanelVisibility } = useRegistry();
@@ -349,18 +375,14 @@ function StoryVariablesPanelBody({ payload }: PanelComponentProps<StoryVariables
                 : null,
         [context, isInitialized],
     );
-
-    const liveService = useMemo(
-        () => (context && isInitialized ? context.services.get<LiveSessionService>(Services.Live) : null),
-        [context, isInitialized],
-    );
+    // Read per render rather than subscribed: it turns on whether the interface documents could be
+    // read, which settles when the workspace opens.
+    const removable = registryService?.canDeleteEntry() ?? true;
 
     const [document, setDocument] = useState<StoryDocument | null>(null);
     const [registryRows, setRegistryRows] = useState<{ saved: VariableRegistryEntry[]; persistent: VariableRegistryEntry[] }>(
         { saved: [], persistent: [] },
     );
-    /** The entry a box on this panel has focus in, or null. What a live session holds. */
-    const [focusedVariableId, setFocusedVariableId] = useState<string | null>(null);
 
     /**
      * The row a jump asked for - a search hit, a project check finding - and whether it has been
@@ -369,19 +391,43 @@ function StoryVariablesPanelBody({ payload }: PanelComponentProps<StoryVariables
     const [revealed, setRevealed] = useState<{ variableId: string; token: number; scrolled: boolean } | null>(null);
     const revealToken = useRef(0);
     const rootRef = useRef<HTMLDivElement | null>(null);
+    /** The rows whose reads and writes are open. */
+    const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
     usePanelRevealRequests(storyVariableReveal, detail => {
         revealToken.current += 1;
         setRevealed({ variableId: detail.variableId, token: revealToken.current, scrolled: false });
+        if (detail.references) {
+            setExpanded(current => new Set(current).add(detail.variableId));
+        }
     });
 
-    /**
-     * Hold the entry this panel has open, so nobody in the room writes over it.
-     *
-     * Held while a box on the row has focus rather than while somebody is typing: the boxes write
-     * the document on every keystroke, so a remote edit arriving mid-word lands under the cursor.
-     * Silent outside a session.
-     */
-    useVariableClaimHold({ service: liveService, variableId: focusedVariableId });
+    const toggleExpanded = useCallback((variableId: string) => {
+        setExpanded(current => {
+            const next = new Set(current);
+            if (!next.delete(variableId)) {
+                next.add(variableId);
+            }
+            return next;
+        });
+    }, []);
+    const rowMenu = useContextMenu();
+    const [menuRow, setMenuRow] = useState<{ ref: StoryVariableRef; id: string } | null>(null);
+    const openRowMenu = useCallback((event: ReactMouseEvent, ref: StoryVariableRef, id: string) => {
+        setMenuRow({ ref, id });
+        rowMenu.showMenu(event);
+    }, [rowMenu]);
+    const rowMenuItems: ContextMenuDef = menuRow ? [
+        {
+            id: "rename",
+            label: t("refactor.menu.rename" as TranslationKey),
+            onClick: () => requestRename({ kind: "variable", ref: menuRow.ref, storyId }),
+        },
+        {
+            id: "references",
+            label: t("refactor.menu.findReferences" as TranslationKey),
+            onClick: () => setExpanded(current => new Set(current).add(menuRow.id)),
+        },
+    ] : [];
 
     useEffect(() => {
         if (!storyService || !storyId) {
@@ -403,11 +449,12 @@ function StoryVariablesPanelBody({ payload }: PanelComponentProps<StoryVariables
 
     useEffect(() => {
         if (!blueprintService || !registryService) return;
-        const read = () =>
+        const read = () => {
             setRegistryRows({
                 saved: blueprintService.listSavedVariables(),
                 persistent: blueprintService.listPersistentVariables(),
             });
+        };
         read();
         // The registry's own event, not the blueprint history one this panel used to watch. Every
         // registry mutation emits it, including the ones history coalesces or refuses to record - and
@@ -431,6 +478,11 @@ function StoryVariablesPanelBody({ payload }: PanelComponentProps<StoryVariables
                 .entries,
         [registryRows.persistent, document],
     );
+    const sceneRows: VariableRow[] = useMemo(() => {
+        if (!document || !sceneId) return [];
+        const scene = document.scenes[sceneId];
+        return scene ? Object.values(sceneVariableDefs(scene)) : [];
+    }, [document, sceneId]);
 
     // Scrolled once its row is drawn: the registry is read in an effect, so a request that arrives
     // with the panel mounting can be a render ahead of the rows it names.
@@ -445,7 +497,7 @@ function StoryVariablesPanelBody({ payload }: PanelComponentProps<StoryVariables
         }
         row.scrollIntoView({ block: "center" });
         setRevealed({ ...revealed, scrolled: true });
-    }, [revealed, savedRows, persistentRows]);
+    }, [revealed, savedRows, persistentRows, sceneRows]);
 
     const revealedToken = revealed?.token ?? null;
     useEffect(() => {
@@ -457,12 +509,6 @@ function StoryVariablesPanelBody({ payload }: PanelComponentProps<StoryVariables
         }, REVEAL_MARK_MS);
         return () => window.clearTimeout(timer);
     }, [revealedToken]);
-
-    const sceneRows: VariableRow[] = useMemo(() => {
-        if (!document || !sceneId) return [];
-        const scene = document.scenes[sceneId];
-        return scene ? Object.values(sceneVariableDefs(scene)) : [];
-    }, [document, sceneId]);
 
     /**
      * Open the declaration row that declares this variable.
@@ -494,25 +540,62 @@ function StoryVariablesPanelBody({ payload }: PanelComponentProps<StoryVariables
         [document, openEditorTab, setPanelVisibility, context],
     );
 
+    /**
+     * The new row, in view with its name selected, ready to be typed over. Adding one used to leave
+     * focus on the button, with the row possibly below the fold of a long list.
+     */
+    const focusNewRow = useCallback((id: string) => {
+        window.requestAnimationFrame(() => {
+            const row = window.document.querySelector<HTMLElement>(`[data-variable-id="${CSS.escape(id)}"]`);
+            row?.scrollIntoView({ block: "nearest" });
+            const input = row?.querySelector<HTMLInputElement>("input");
+            input?.focus();
+            input?.select();
+        });
+    }, []);
+
+    // The default each variable last had under each type, so a retype and back gives it back
+    // instead of resetting it to the new type's starting value.
+    const defaultsByTypeRef = useRef(new Map<string, Partial<Record<StoryVariableValueType, StoryLiteralValue>>>());
+
     const addSaved = useCallback(() => {
         // Created immediately, with the registry's own generated name and the simplest type there is;
         // the row that appears is the editor for it. A modal asking for a name first would be the
         // blueprint member tree's gesture, not this panel's - here every other row is edited in place.
-        blueprintService?.createSavedRegistryVariable(VARIABLE_PANEL_HISTORY_SCOPE_ID, {
+        const created = blueprintService?.createSavedRegistryVariable(VARIABLE_PANEL_HISTORY_SCOPE_ID, {
             valueType: "boolean",
             defaultValue: false,
         });
-    }, [blueprintService]);
+        if (created) focusNewRow(created.id);
+    }, [blueprintService, focusNewRow]);
 
     const addPersistent = useCallback(() => {
-        blueprintService?.createPersistentVariable(VARIABLE_PANEL_HISTORY_SCOPE_ID, {
+        const created = blueprintService?.createPersistentVariable(VARIABLE_PANEL_HISTORY_SCOPE_ID, {
             valueType: "boolean",
             defaultValue: false,
         });
-    }, [blueprintService]);
+        if (created) focusNewRow(created.id);
+    }, [blueprintService, focusNewRow]);
+
+    /**
+     * Asks before a variable goes. The bin sat one click from the name box, and removing a variable
+     * also empties every blueprint node that named it - a sweep through other documents that the
+     * panel's own undo cannot be counted on to bring back whole.
+     */
+    const confirmRemove = useCallback(async (name: string, remove: () => void) => {
+        const ui = context?.services.get<UIService>(Services.UI);
+        if (!ui) return;
+        const confirmed = await ui.showDestructiveConfirm(
+            t("storyVars.row.deleteConfirm", { name }),
+            t("storyVars.row.deleteDetail"),
+            t("common.delete"),
+        );
+        if (confirmed) remove();
+    }, [context, t]);
 
     /** One project-level row: editable when this panel owns it, a jump when the story does. */
     const renderProjectRow = (
+        scope: "saved" | "persistent",
         entry: MergedPersistentEntry,
         edit: {
             rename: (id: string, name: string) => void;
@@ -535,23 +618,52 @@ function StoryVariablesPanelBody({ payload }: PanelComponentProps<StoryVariables
             data-variable-id={entry.id}
             data-revealed={revealed?.variableId === entry.id ? "" : undefined}
             className={cn("rounded-md", revealed?.variableId === entry.id && "ring-1 ring-primary")}
+            onContextMenu={event => openRowMenu(event, { scope, variableId: entry.id } as StoryVariableRef, entry.id)}
         >
-            {entry.source === "story" ? (
-                <VariableJumpRow
-                    name={entry.name}
-                    valueType={entry.valueType}
-                    onJump={() => jumpToDeclaration(entry.id)}
-                />
-            ) : (
-                <VariableRowEditor
-                    row={entry}
-                    onRename={name => edit.rename(entry.id, name)}
-                    onRetype={valueType => edit.retype(entry.id, valueType, declarationDefaultForType(valueType))}
-                    onDefault={value => edit.setDefault(entry.id, value)}
-                    onDelete={() => edit.remove(entry.id)}
-                    onFocusChange={open => setFocusedVariableId(open ? entry.id : null)}
-                />
-            )}
+            <div className="flex items-center gap-1">
+                <ReferenceToggle open={expanded.has(entry.id)} onToggle={() => toggleExpanded(entry.id)} />
+                <div className="min-w-0 flex-1">
+                    {entry.source === "story" ? (
+                        <VariableJumpRow
+                            name={entry.name}
+                            valueType={entry.valueType}
+                            onJump={() => jumpToDeclaration(entry.id)}
+                        />
+                    ) : (
+                        <VariableRowEditor
+                            row={entry}
+                            onRename={name => {
+                                // Saved and persistent variables share one namespace in the story
+                                // (`{name}`), so a name taken in either scope is refused here - the
+                                // two used to be checked each against its own list only.
+                                const taken = [...savedRows, ...persistentRows]
+                                    .some(other => other.id !== entry.id && other.name === name);
+                                if (taken) {
+                                    context?.services.get<UIService>(Services.UI).showNotification(
+                                        t("storyVars.row.nameTaken", { name }),
+                                        "warning",
+                                    );
+                                    return;
+                                }
+                                edit.rename(entry.id, name);
+                            }}
+                            onRetype={valueType => {
+                                const remembered = defaultsByTypeRef.current.get(entry.id) ?? {};
+                                remembered[entry.valueType] = entry.defaultValue;
+                                defaultsByTypeRef.current.set(entry.id, remembered);
+                                const previous = remembered[valueType];
+                                edit.retype(entry.id, valueType, previous !== undefined ? previous : declarationDefaultForType(valueType));
+                            }}
+                            onDefault={value => edit.setDefault(entry.id, value)}
+                            onDelete={() => void confirmRemove(entry.name, () => edit.remove(entry.id))}
+                            removable={removable}
+                        />
+                    )}
+                </div>
+            </div>
+            {expanded.has(entry.id) ? (
+                <VariableReferenceList variableRef={{ scope, variableId: entry.id } as StoryVariableRef} storyId={storyId} />
+            ) : null}
         </div>
     );
 
@@ -563,7 +675,7 @@ function StoryVariablesPanelBody({ payload }: PanelComponentProps<StoryVariables
                     line saying the list is empty would only be describing the list. */}
                 <div className="flex flex-col gap-1.5">
                     {savedRows.map(entry =>
-                        renderProjectRow(entry, {
+                        renderProjectRow("saved", entry, {
                             rename: (id, name) =>
                                 blueprintService?.renameSavedRegistryVariable(VARIABLE_PANEL_HISTORY_SCOPE_ID, id, name),
                             retype: (id, valueType, defaultValue) =>
@@ -589,7 +701,7 @@ function StoryVariablesPanelBody({ payload }: PanelComponentProps<StoryVariables
                 />
                 <div className="flex flex-col gap-1.5">
                     {persistentRows.map(entry =>
-                        renderProjectRow(entry, {
+                        renderProjectRow("persistent", entry, {
                             rename: (id, name) =>
                                 blueprintService?.renamePersistentVariable(VARIABLE_PANEL_HISTORY_SCOPE_ID, id, name),
                             retype: (id, valueType, defaultValue) =>
@@ -618,15 +730,38 @@ function StoryVariablesPanelBody({ payload }: PanelComponentProps<StoryVariables
                     <SectionHeader title={t("storyVars.scene.title")} hint={t("storyVars.scene.hint")} />
                     <div className="flex flex-col gap-1.5">
                         {sceneRows.map(row => (
-                            <VariableJumpRow
+                            <div
                                 key={row.id}
-                                name={row.name}
-                                valueType={row.valueType}
-                                onJump={() => jumpToDeclaration(row.id)}
-                            />
+                                data-variable-id={row.id}
+                                data-revealed={revealed?.variableId === row.id ? "" : undefined}
+                                className={cn("rounded-md", revealed?.variableId === row.id && "ring-1 ring-primary")}
+                                onContextMenu={event => openRowMenu(event, { scope: "scene", variableId: row.id }, row.id)}
+                            >
+                                <div className="flex items-center gap-1">
+                                    <ReferenceToggle open={expanded.has(row.id)} onToggle={() => toggleExpanded(row.id)} />
+                                    <div className="min-w-0 flex-1">
+                                        <VariableJumpRow
+                                            name={row.name}
+                                            valueType={row.valueType}
+                                            onJump={() => jumpToDeclaration(row.id)}
+                                        />
+                                    </div>
+                                </div>
+                                {expanded.has(row.id) ? (
+                                    <VariableReferenceList variableRef={{ scope: "scene", variableId: row.id }} storyId={storyId} />
+                                ) : null}
+                            </div>
                         ))}
                     </div>
                 </div>
+            ) : null}
+            {rowMenu.menuState.visible ? (
+                <ContextMenu
+                    items={rowMenuItems}
+                    position={rowMenu.menuState.position}
+                    visible
+                    onClose={rowMenu.hideMenu}
+                />
             ) : null}
         </div>
     );

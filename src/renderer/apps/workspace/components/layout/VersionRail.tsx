@@ -2,7 +2,6 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
     ArchiveRestore,
     ChevronDown,
-    Cloud,
     CloudDownload,
     CloudUpload,
     ChevronsLeft,
@@ -18,7 +17,6 @@ import {
     GitMerge,
     History,
     Loader2,
-    LogOut,
     Pin,
     PinOff,
     Plus,
@@ -28,10 +26,7 @@ import {
     X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import type { VcsChangeKind, VcsFileChange, VcsServerProject, VcsServerSession, VcsSyncState } from "@shared/types/vcs";
-import { parseVcsRemoteUrl, serverProblemFromTeam } from "@shared/types/vcs";
-import { normalizeProjectPath } from "@shared/utils/recentProject";
-import { listProjects } from "@/lib/team";
+import type { VcsChangeKind, VcsFileChange, VcsSyncState } from "@shared/types/vcs";
 import { cn } from "@/lib/utils/cn";
 import { HelpTrigger } from "@/lib/help";
 import { useTranslation } from "@/lib/i18n";
@@ -45,30 +40,16 @@ import {
 import { readableStoragePath, revisionAuthorLabel } from "@/lib/vcs/identifierDisplay";
 import { useDocumentNames } from "@/lib/vcs/nameSources";
 import type { ComparisonSides } from "@/lib/vcs/presenters/comparisonSide";
-import type { TranslationKey } from "@shared/i18n";
 import { Input, TextArea } from "@/lib/components/elements/Input";
-import { Modal, dialogFooterButtonClass } from "@/lib/components/elements/Modal";
-import { FieldLabel } from "@/lib/components/elements/FieldLabel";
-import { Button } from "@/lib/components/elements/Button";
-import { ServerRow, serverDisplayName, serverHost, signInWithPassword, useServers } from "@/lib/vcs/servers";
-import { AddServerModal } from "@/apps/settings/panels";
-import { getInterface } from "@/lib/app/bridge";
-import { SERVER_PROBLEM_KEYS } from "@/apps/launcher/tabs/serverProblemKeys";
+import { serverDisplayName, serverHost } from "@/lib/vcs/servers";
 import { useWorkspace } from "../../context";
 import { openVcsChangesTab } from "../../modules/vcs-changes/openVcsChangesTab";
-import { openLiveSessionDialog } from "../../modules/team/liveSessionController";
-import { liveLeaveAct } from "../../modules/team/liveSessionText";
-import { useLiveSession } from "../../modules/team/useLiveSession";
-import { LiveMemberAvatars } from "../../modules/team/LiveMemberAvatars";
 import type { VersionSurface } from "../../hooks/useVersionSurface";
 import {
     VERSION_RAIL_COLLAPSED_WIDTH,
     VERSION_RAIL_EXPANDED_WIDTH,
-    UNKNOWN_SERVER,
-    NO_SERVER,
     buildChangeList,
     canCommit,
-    initialServerChoice,
     filterHistoryRows,
     historyDayKey,
     historyDayLabel,
@@ -86,6 +67,9 @@ import {
 import { registerVersionRailBridge, VERSION_COMMIT_MESSAGE_ATTRIBUTE } from "./versionRailController";
 import { AuthorIdentity } from "./AuthorIdentity";
 import { openTeamPresence } from "../../modules/team/teamPresenceController";
+import { CommitTodoPicker, useCommitTodos } from "../../modules/team/CommitTodos";
+import { useOpenThreadsInChanges } from "../../modules/story-comments/precommitComments";
+import { openStoryCommentPopover } from "../../modules/story-comments/storyCommentsState";
 
 interface VersionRailProps {
     surface: VersionSurface;
@@ -126,17 +110,11 @@ export function VersionRail({ surface, presence, onExpandedChange }: VersionRail
     const { state, busy, failure, history } = surface;
     const onRevision = state.kind === "revision";
     /*
-     * The live session, for the frozen strip alone.
-     *
-     * The strip is the only part of the window that is always visible while a session is running,
-     * so it is where the session's identity and its exit belong. Read here rather than passed in
-     * because the rail's caller holds a version surface, and a session is not one of its facts.
+     * A team project's partial freeze, for the frozen strip alone. Only a team project arms the
+     * `live-session` kind now: its server holds some documents and the rest stay read-only for as
+     * long as the project is open, so the strip says so and opens the Team panel.
      */
-    const live = useLiveSession();
-    const inSession = surface.frozen === "live-session";
-    // Named after what it does: a host walking out of a room with somebody else in it hands it over,
-    // and the strip and the dialog have to say the same thing about the same press.
-    const leaveSessionLabel = t(liveLeaveAct(live.view).key);
+    const inTeamProject = surface.frozen === "live-session";
     const visible = isVersionSurfaceVisible(state);
     const open = presence === "panel";
 
@@ -183,9 +161,9 @@ export function VersionRail({ surface, presence, onExpandedChange }: VersionRail
         // carries the way out. Nothing else on screen has to be coloured for the author to know their
         // project is not being saved.
         // Named after the mode it leaves. `returnToCurrent` is the way out of exactly one freeze -
-        // a version on screen - and it was being offered as the way out of all of them: during a
-        // live session the strip said "Exit history view" and, pressed, did nothing at all. A live
-        // session leaves through the session, so that branch is drawn below rather than here.
+        // a version on screen - and must not be offered as the way out of a team project, where it
+        // would do nothing at all. A team project has no way out but closing it, so that branch
+        // draws no escape.
         const escapeLabel = surface.frozen === "manual"
             ? t("workspace.shell.freeze.release")
             : t("workspace.shell.versionControl.returnToCurrent");
@@ -199,18 +177,15 @@ export function VersionRail({ surface, presence, onExpandedChange }: VersionRail
                 className="flex shrink-0 flex-col items-center gap-1 bg-primary/15 px-1 py-2"
                 style={{ width: VERSION_RAIL_COLLAPSED_WIDTH }}
             >
-                {/* **A live session is a different mode wearing the same strip.** The strip is
-                    what says project data is not being saved and carries the way out, and during a
-                    session both halves of that are the session's: what it opens is the session
-                    dialog, and the way out is leaving the room. A history clock over a control
-                    that called `returnToCurrent` told an author in a session that they were
-                    looking at an old version, and then did nothing when pressed. */}
-                {inSession ? (
+                {/* **A team project is a different mode wearing the same strip.** A history clock
+                    over a control that called `returnToCurrent` would tell its author they were
+                    looking at an old version; what it opens instead is the Team panel. */}
+                {inTeamProject ? (
                     <button
                         type="button"
-                        onClick={openLiveSessionDialog}
-                        data-tip={t("workspace.shell.team.liveFrozenTitle")}
-                        aria-label={t("workspace.shell.team.livePresence")}
+                        onClick={openTeamPresence}
+                        data-tip={t("workspace.shell.team.projectFrozenTitle")}
+                        aria-label={t("workspace.shell.team.title")}
                         className="flex h-10 w-10 items-center justify-center rounded-md text-primary transition-colors cursor-default hover:bg-fill"
                     >
                         {/* Not the history clock the other freezes wear. The strip is the same
@@ -242,21 +217,7 @@ export function VersionRail({ surface, presence, onExpandedChange }: VersionRail
                     rewriting, and the editors would hold a project that is part one version and
                     part another. Every other busy state is a read, and an escape hatch that greys
                     out whenever anything is loading is not an escape hatch. */}
-                {inSession ? (
-                    <button
-                        type="button"
-                        onClick={live.leave}
-                        disabled={live.busy || live.view.phase === "leaving"}
-                        data-tip={leaveSessionLabel}
-                        aria-label={leaveSessionLabel}
-                        className="flex h-10 w-10 items-center justify-center rounded-md text-primary transition-colors cursor-default hover:bg-fill disabled:opacity-50"
-                    >
-                        {/* Leaving a mode, not undoing anything - the same reasoning as the `X`
-                            below, and a door rather than a cross because for a host this control
-                            closes the room for everybody rather than merely stepping out of it. */}
-                        <LogOut className="h-4 w-4" />
-                    </button>
-                ) : surface.frozen === "merge" && context ? (
+                {inTeamProject ? null : surface.frozen === "merge" && context ? (
                     <button
                         type="button"
                         onClick={() => openVcsChangesTab(context, { mode: "resolve" })}
@@ -281,19 +242,6 @@ export function VersionRail({ surface, presence, onExpandedChange }: VersionRail
                             the most expensive thing to get wrong. */}
                         <X className="h-4 w-4" />
                     </button>
-                )}
-
-                {/* **Who is in the room, down the strip.** The stack was in the title bar, which is
-                    the scarcest row in the window on a small screen; this column is the session's
-                    own, is drawn for the whole of one, and has height to spend. The title bar keeps
-                    it only for a room this window has been offered, where there is no strip. */}
-                {inSession && live.view.session !== null && live.view.session.members.length > 0 && (
-                    <LiveMemberAvatars
-                        vertical
-                        className="mt-1"
-                        members={live.view.session.members}
-                        host={live.view.session.openedBy}
-                    />
                 )}
 
                 {onRevision && (
@@ -647,7 +595,7 @@ export function ChangesSection({ surface }: { surface: VersionSurface }) {
     return (
         <div data-vcs-seam="change-list" className="border-b border-edge px-3 py-2">
             <div className="flex items-center justify-between gap-2">
-                <span className="text-2xs tracking-wide text-fg-subtle">
+                <span className="text-2xs text-fg-muted">
                     {t("workspace.shell.versionControl.changes")}
                 </span>
                 <div className="flex shrink-0 items-center gap-0.5">
@@ -870,12 +818,16 @@ const CHANGE_TINTS: Record<VcsChangeKind, string> = {
 export function CommitForm({ surface }: { surface: VersionSurface }) {
     const { t } = useTranslation();
     const [message, setMessage] = useState("");
+    const commitTodos = useCommitTodos();
+    const [todoProblem, setTodoProblem] = useState<number>(0);
     const frozen = surface.frozen !== null;
     const present = isCommitFormPresent({ state: surface.state, frozen });
     // The same count the section below draws, from the same builder - the two disagreeing about
     // whether this project has changes would be the panel arguing with itself. Null while nobody has
     // scanned, which is not "clean" and does not disable anything.
     const changedFiles = surface.status ? buildChangeList(surface.status.files).total : null;
+    const changedPaths = useMemo(() => surface.status?.files.map(file => file.path) ?? null, [surface.status]);
+    const openThreads = useOpenThreadsInChanges(changedPaths);
     const enabled = canCommit({
         state: surface.state,
         frozen,
@@ -887,7 +839,12 @@ export function CommitForm({ surface }: { surface: VersionSurface }) {
         if (!enabled) {
             return;
         }
-        void surface.commit(message).then(recorded => {
+        setTodoProblem(0);
+        void surface.commit(message, result => {
+            // After the version exists and without holding the form: the to-dos are told which
+            // revision finished them, and any that refuse are said once below the button.
+            void commitTodos.finish(result.revision).then(setTodoProblem);
+        }).then(recorded => {
             if (recorded) setMessage("");
         });
     };
@@ -936,6 +893,23 @@ export function CommitForm({ surface }: { surface: VersionSurface }) {
                 {...{ [VERSION_COMMIT_MESSAGE_ATTRIBUTE]: "" }}
                 className="text-2xs"
             />
+            <CommitTodoPicker controller={commitTodos} disabled={surface.busy === "commit"} />
+            {openThreads.length > 0 && (
+                // A glance before recording, not a gate: often the change IS the answer.
+                <p data-commit-open-threads={openThreads.length} className="mt-2 flex items-center gap-1 text-2xs text-fg-subtle">
+                    <span>{t("workspace.shell.versionControl.openThreadsInChanges", { count: String(openThreads.length) })}</span>
+                    <button
+                        type="button"
+                        className="text-primary hover:underline"
+                        onClick={() => {
+                            const first = openThreads[0]!;
+                            openStoryCommentPopover({ storyId: first.storyId, sceneId: first.sceneId, blockId: first.blockId });
+                        }}
+                    >
+                        {t("workspace.shell.versionControl.openThreadsShow")}
+                    </button>
+                </p>
+            )}
             <button
                 type="button"
                 onClick={submit}
@@ -947,6 +921,11 @@ export function CommitForm({ surface }: { surface: VersionSurface }) {
                     : <GitCommitHorizontal className="h-3 w-3" />}
                 {t("workspace.shell.versionControl.commit")}
             </button>
+            {todoProblem > 0 && (
+                <p className="mt-1 text-2xs text-warning">
+                    {t("workspace.shell.team.commitTodos.failed", { count: String(todoProblem) })}
+                </p>
+            )}
         </div>
     );
 }
@@ -960,496 +939,6 @@ export function CommitForm({ surface }: { surface: VersionSurface }) {
  */
 const HISTORY_FILTER_THRESHOLD = 12;
 
-
-/**
- * Choosing which server this project synchronises with.
- *
- * **A project chooses a server; it does not describe one.** Every destination Studio can
- * reach is a Team server this installation has an account on, and there is no longer a box
- * to type an address into: a server is reached at its `nlteam://` endpoint, which is what
- * says where a token is presented, which `lore://` remote the repositories live on and what
- * the deployment can do. None of that can be typed into a per-project field, and an address
- * written without it is an address pointed at a refusal.
- *
- * So the list is the whole question, and the row at its end runs the same add sequence
- * Settings runs - mounted here rather than sending the reader to another window, which used
- * to mean closing this dialog and losing the project being connected.
- *
- * A project whose server is not on that list is told so, by name, and offered that row. It
- * used to open the address field with the address already in it, which reads as an
- * invitation to retype something that was never the problem.
- *
- * **Reached from the Team panel, and from nowhere in the rail.** It covers the screen with
- * a question about where the work goes, which is decided about once per project - so it is
- * not a press away from Send.
- */
-/**
- * What a repository may be called on a server.
- *
- * **Not a house rule: it is what the two ends will accept.** A remote is
- * `lore://host:port/<name>`, which has no room for a space, and a Team server refuses
- * outright anything that is not letters, digits and these separators. A name that breaks
- * either rule is refused by the server with a bare status and by the address parser with
- * nothing at all, so it is refused here instead, while the author is still looking at it.
- */
-const SERVER_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-
-/**
- * A folder name turned into something a server will take, or nothing.
- *
- * A seed for the field rather than an answer: it is what the project is already called,
- * with the parts an address cannot carry taken out. A name written entirely in characters
- * that cannot survive that - which is every Chinese or Japanese project name - comes back
- * empty, and the field is then a question rather than a wrong suggestion.
- */
-function serverRepositoryName(raw: string): string {
-    const cleaned = raw.trim().toLowerCase()
-        .replace(/[^a-z0-9._-]+/g, "-")
-        .replace(/-+/g, "-")
-        .replace(/^[-._]+|[-._]+$/g, "");
-    return SERVER_NAME_PATTERN.test(cleaned) ? cleaned : "";
-}
-
-/** What one server holds, while the dialog is asking about it. */
-interface HeldProjects {
-    /** Whether the answer is still on its way. */
-    reading: boolean;
-    /** What the server listed, or null for a server that would not say. */
-    projects: VcsServerProject[] | null;
-    /** Why it would not say, as a sentence the author can act on. */
-    problem: TranslationKey | null;
-}
-
-const NOTHING_HELD: HeldProjects = { reading: false, projects: null, problem: null };
-const STILL_READING: HeldProjects = { reading: true, projects: null, problem: null };
-
-/**
- * What one server already holds, asked once per server the author opens.
- *
- * **This is the step the dialog was missing.** Choosing a server used to be the whole
- * question, and what the project became on it was a text field seeded from the folder name:
- * typing a name nobody had used made a project, typing one somebody had used collided, and
- * neither outcome was said out loud before the button was pressed. The list is what makes
- * those two different acts on screen.
- *
- * Null projects and a problem are not the same state as an empty list. A server that
- * answered "nothing here" is one this project can be the first thing on; a server that
- * would not answer is one the dialog knows nothing about, and it falls back to asking for a
- * name the way it always did rather than refusing to connect at all.
- */
-function useServerProjects(remoteOrigin: string | null): HeldProjects {
-    /** What is held, and the server it was asked of. */
-    const [held, setHeld] = useState<{ origin: string | null; value: HeldProjects }>(
-        { origin: null, value: NOTHING_HELD });
-    /**
-     * The read that is out, and which server it is for.
-     *
-     * One read per server however many times the effect runs: React mounts every effect
-     * twice outside a packaged build, and this one can mount with a server already chosen -
-     * the dialog opens on the server the project uses. Same shape as the launcher's project
-     * page, and for the same reason.
-     */
-    const outstanding = useRef<{ key: string; answer: Promise<unknown> } | null>(null);
-
-    useEffect(() => {
-        if (remoteOrigin === null) {
-            setHeld({ origin: null, value: NOTHING_HELD });
-            return;
-        }
-        let live = true;
-        setHeld({ origin: remoteOrigin, value: STILL_READING });
-
-        const answer = outstanding.current?.key === remoteOrigin
-            ? outstanding.current.answer
-            : listProjects(remoteOrigin);
-        outstanding.current = { key: remoteOrigin, answer };
-
-        void answer.then(result => {
-            if (!live) return;
-            const read = result as Awaited<ReturnType<typeof listProjects>>;
-            if (!read.ok) {
-                setHeld({
-                    origin: remoteOrigin,
-                    value: {
-                        reading: false,
-                        projects: null,
-                        problem: SERVER_PROBLEM_KEYS[serverProblemFromTeam(read.problem).kind],
-                    },
-                });
-                return;
-            }
-            setHeld({ origin: remoteOrigin, value: { reading: false, projects: read.value.projects, problem: null } });
-        });
-
-        return () => { live = false; };
-    }, [remoteOrigin]);
-
-    // The render that first sees a server comes before the effect that asks it, and what is held
-    // then is the last server's answer or nobody's. Said as still reading from that render on:
-    // otherwise the name field and Create were drawn for a frame before the list was asked for,
-    // pressable, with a name the server already holds not yet refused.
-    if (held.origin !== remoteOrigin) return remoteOrigin === null ? NOTHING_HELD : STILL_READING;
-    return held.value;
-}
-
-/**
- * Whether the author has said this project uses the sign-in held for a server.
- *
- * Read off the listing's `usedBy`, which the main process works out from the recorded answers for
- * the account signed in there now - the same record that decides what this window may ask that
- * server. An empty path answers no: a window that cannot name its project cannot find it listed.
- */
-function projectUsesSignInAt(server: VcsServerSession, projectPath: string): boolean {
-    if (projectPath === "") return false;
-    const own = normalizeProjectPath(projectPath);
-    return (server.usedBy ?? []).some(user => normalizeProjectPath(user.path) === own);
-}
-
-export function ServerPickerDialog({ surface, isOpen, onClose }: {
-    surface: VersionSurface;
-    isOpen: boolean;
-    onClose: () => void;
-}) {
-    const { t } = useTranslation();
-    const { context } = useWorkspace();
-    const key = "workspace.shell.versionControl.server.picker";
-    const { servers, reload } = useServers();
-    const [choice, setChoice] = useState<string>(NO_SERVER);
-    const [name, setName] = useState("");
-    const [adding, setAdding] = useState(false);
-    const running = surface.busy !== null;
-
-    /**
-     * The servers whose sign-in the author has said, while this dialog was up, this project uses.
-     *
-     * **Why the dialog asks at all.** What a server holds is read over the account's sign-in, and a
-     * project reaches a server that way only once the author has said it uses the sign-in there - the
-     * main process refuses anything else from a project's window. Choosing where a project goes is
-     * exactly the moment that question is about, so it is put when a server is chosen here, and the
-     * list follows the answer. Asked later - when Create is pressed - it would come after the author
-     * had typed a name against a list they could not see.
-     *
-     * Added to rather than replaced: a server read again from the listing, or the project's own
-     * sign-in re-read after the answer, must not take away one the author has just said yes to.
-     */
-    const [agreed, setAgreed] = useState<ReadonlySet<string>>(() => new Set());
-    /** The server a question is up about, or null. */
-    const [asking, setAsking] = useState<string | null>(null);
-    const projectPath = context?.project.getConfig().projectPath ?? "";
-
-    useEffect(() => {
-        if (!isOpen) setAgreed(new Set());
-    }, [isOpen]);
-
-    /** Whether this project uses the sign-in held for this server, by any of the three reckonings. */
-    const usesSignIn = (remoteOrigin: string): boolean =>
-        agreed.has(remoteOrigin)
-        || surface.serverSession?.remoteOrigin === remoteOrigin
-        || servers.some(server => server.remoteOrigin === remoteOrigin && projectUsesSignInAt(server, projectPath));
-
-    /**
-     * Choose a server, and put the sign-in question about it where the project does not use it yet.
-     *
-     * Choosing the row that is already chosen asks too: the dialog opens on the project's own server,
-     * and pressing it is how an author who has not answered for it says they want to.
-     */
-    const choose = (remoteOrigin: string) => {
-        setChoice(remoteOrigin);
-        if (asking !== null || usesSignIn(remoteOrigin)) return;
-        setAsking(remoteOrigin);
-        void surface.askToUseServer(remoteOrigin)
-            .then(uses => {
-                if (uses) setAgreed(current => new Set([...current, remoteOrigin]));
-            })
-            .finally(() => setAsking(null));
-    };
-
-    useEffect(() => {
-        if (!isOpen) return;
-        let cancelled = false;
-        // Read again on every open rather than once: a server added since this window was
-        // built belongs in this list. The answer is used here rather than read back off
-        // state, because what opens on which row is decided from the list that came back.
-        void reload().then(list => {
-            if (cancelled) return;
-            // Seeded with the server this project already uses, so changing one is a choice
-            // between named things rather than a retype. Falling back to nothing chosen
-            // rather than to the first server: connecting somewhere nobody asked for is the
-            // one outcome a dialog about where work is sent must not make easy.
-            setChoice(initialServerChoice(list, surface.remote));
-            // The name this project answers to on the server. Its own name is the answer
-            // nearly every time, so it is filled in rather than asked for - but it is a
-            // field rather than a fact, because it is what a collaborator clones by and
-            // two projects in one folder tree can be called the same thing locally.
-            setName(vcsRemoteName(surface.remote)
-                || serverRepositoryName(projectFolderName(context))
-                || "");
-        });
-        return () => {
-            cancelled = true;
-        };
-    }, [isOpen, reload, surface.remote]);
-
-    /** The server chosen out of the list, as opposed to nothing chosen yet. */
-    const picked = choice === NO_SERVER || choice === UNKNOWN_SERVER ? null : choice;
-    /** Whether what the chosen server holds may be read for this project - see {@link agreed}. */
-    const pickedUsable = picked !== null && usesSignIn(picked);
-    const held = useServerProjects(isOpen && pickedUsable ? picked : null);
-
-    /**
-     * The project on that server that IS this project, or null because it is not there yet.
-     *
-     * **Matched on the repository id and never on the name.** The id is written once when
-     * the repository is made and survives every rename on both ends; a name match would
-     * connect this project to somebody else's work because the two folders happened to be
-     * called the same thing. It is what separates the two acts this dialog can perform:
-     * pointing a project at the copy of itself a server already holds, and putting a project
-     * on a server that has never seen it.
-     */
-    const mine = useMemo(() => {
-        const wanted = (surface.repositoryId ?? "").trim().toLowerCase();
-        if (wanted === "" || held.projects === null) return null;
-        return held.projects.find(project => project.id.trim().toLowerCase() === wanted) ?? null;
-    }, [held.projects, surface.repositoryId]);
-
-    /**
-     * Why the name typed for a new project cannot be used, or null.
-     *
-     * Both refusals are the server's, said here instead of there. A name it cannot spell is
-     * refused with a bare status code, and one already taken is refused after the dialog has
-     * closed - which is how a publish ends up half done with nothing on screen to say so.
-     */
-    const wanted = name.trim();
-    const nameProblem: TranslationKey | null = picked === null || mine !== null || wanted === ""
-        ? null
-        : !SERVER_NAME_PATTERN.test(wanted)
-            ? "workspace.shell.versionControl.server.picker.nameInvalid"
-            : (held.projects ?? []).some(project => project.name.toLowerCase() === wanted.toLowerCase())
-                ? "workspace.shell.versionControl.server.picker.nameTaken"
-                : null;
-
-    /** What this project will answer to on the destination, whichever of the two acts it is. */
-    const chosenName = mine !== null ? mine.name : wanted;
-    const ready = picked !== null && chosenName !== "" && nameProblem === null && !held.reading && asking === null;
-
-    /**
-     * Put this project on the chosen server: record it there, point at it, send it.
-     *
-     * **One act now, where there used to be two.** A typed address wrote the remote and
-     * nothing else, which is what a `loreserver` with nothing in front of it could be given.
-     * Studio speaks to Team servers, and a Team server is asked to record the project - the
-     * step that makes it clonable by anybody else.
-     */
-    const connect = () => {
-        if (!ready || picked === null) return;
-        // The server's own name for it where it already holds this project, and the typed
-        // one where it does not. Passing the folder name in the first case would point the
-        // project at an address that server does not answer to - it registers nothing, so
-        // nothing corrects it, and every send and get afterwards misses.
-        void surface.publish(picked, chosenName).then(saved => {
-            if (saved) onClose();
-        });
-    };
-
-    return (
-        <>
-            {/* The same sequence Settings runs, mounted here rather than sending the reader
-                to another window for it. Adding a server and choosing one are the same
-                question a moment apart, and the answer to "my server is not in this list"
-                should not be a different window that loses the project being connected. */}
-            {adding && (
-                <AddServerModal
-                    onAdded={session => {
-                        // Chosen as well as listed: somebody who just added a server did it
-                        // to use it, and leaving the list unselected would ask them to pick
-                        // the row they were looking at a moment ago. Signing in from inside a
-                        // project is also that project's answer, so there is nothing to ask.
-                        setAgreed(current => new Set([...current, session.remoteOrigin]));
-                        void reload().then(() => setChoice(session.remoteOrigin));
-                    }}
-                    onClose={() => setAdding(false)}
-                    signInWithPassword={signInWithPassword}
-                />
-            )}
-
-            <Modal
-                isOpen={isOpen}
-                onClose={onClose}
-                title={t(`${key}.title`)}
-                size="md"
-                footer={(
-                    <div className="flex items-center justify-end gap-2">
-                        <button
-                            type="button"
-                            onClick={onClose}
-                            className={dialogFooterButtonClass({ variant: "secondary" })}
-                        >
-                            {t("workspace.shell.versionControl.server.cancel")}
-                        </button>
-                        <button
-                            type="button"
-                            onClick={connect}
-                            disabled={running || !ready}
-                            data-vcs-seam="picker-connect"
-                            className={dialogFooterButtonClass({
-                                variant: "primary",
-                                disabled: running || !ready,
-                            })}
-                        >
-                            {/* Named after what pressing it does. Putting a project on a server
-                                that has never seen it records it, points at it AND sends every
-                                version on this machine; a server that already holds this project
-                                is only being pointed at. Both used to say "Connect", which is
-                                true of one of them. */}
-                            {t(mine === null
-                                ? "workspace.shell.versionControl.server.picker.createAndSend"
-                                : "workspace.shell.versionControl.server.save")}
-                        </button>
-                    </div>
-                )}
-            >
-                <div data-vcs-seam="server-picker" className="space-y-3 text-sm text-fg-muted">
-                    {servers.length === 0 && <p>{t(`${key}.empty`)}</p>}
-
-                    {/* The project is pointed at a server this machine has no account on -
-                        a copy somebody sent, or a server that was signed out of. Said as the
-                        fact it is, with the address it names, because the remedy is the row
-                        below and not a box to retype the address into. */}
-                    {choice === UNKNOWN_SERVER && surface.remote !== null && (
-                        <p data-vcs-seam="picker-unknown" className="text-sm text-fg">
-                            {t(`${key}.unknownServer`, { host: serverHost(surface.remote) })}
-                        </p>
-                    )}
-
-                    <div className="flex flex-col gap-1">
-                        {servers.map(server => (
-                            <ServerRow
-                                key={server.remoteOrigin}
-                                session={server}
-                                chosen={choice === server.remoteOrigin}
-                                onChoose={() => choose(server.remoteOrigin)}
-                                data-server-choice={server.remoteOrigin}
-                            />
-                        ))}
-                        {/* The last row of the list, not a control beside it: adding a server
-                            and choosing one are the same question asked a moment apart, and an
-                            author looking at a list that does not hold their server looks at
-                            its end. */}
-                        <button
-                            type="button"
-                            onClick={() => setAdding(true)}
-                            data-vcs-seam="picker-add"
-                            className="flex min-h-9 items-center gap-2 rounded-md border border-dashed border-edge px-3 text-left text-sm transition-colors cursor-default hover:bg-fill hover:text-fg"
-                        >
-                            <Plus className="h-3.5 w-3.5 shrink-0" />
-                            {t(`${key}.add`)}
-                        </button>
-                    </div>
-
-                    {/* What this project becomes on the server that was chosen. Two different
-                        acts, and which one it is was the question this dialog never asked: a
-                        server that already holds this project is being pointed at, and one that
-                        does not is being given it. The answer is read off the id rather than
-                        offered as a choice, because it is a fact about the two repositories
-                        rather than a preference. */}
-                    {picked !== null && (
-                        <div data-vcs-seam="picker-destination" className="space-y-1">
-                            {held.reading && (
-                                <p className="text-xs text-fg-subtle">{t(`${key}.reading`)}</p>
-                            )}
-
-                            {/* The project does not use the sign-in here, so what the server holds
-                                is not read - and the name is asked for the way it is where a list
-                                could not be read. Pressing the row puts the question; pressing
-                                Create puts it too. Said as the state it is, not as a problem. */}
-                            {!pickedUsable && asking === null && (
-                                <p data-vcs-seam="picker-sign-in-unused" className="text-xs text-fg-subtle">
-                                    {t("workspace.shell.team.signInUnused")}
-                                </p>
-                            )}
-
-                            {!held.reading && held.problem !== null && (
-                                // The list could not be read, so the dialog knows nothing about
-                                // what is on that server - and asks for a name the way it did
-                                // before there was a list. Refusing to connect over a list that
-                                // is only there to help would be the worse answer.
-                                <p className="text-xs text-fg-subtle">{t(held.problem)}</p>
-                            )}
-
-                            {!held.reading && mine !== null && (
-                                <p className="text-sm text-fg" data-vcs-seam="picker-already">
-                                    {t(`${key}.already`, { name: mine.name })}
-                                </p>
-                            )}
-
-                            {/* Not while the sign-in question is up: what the author is asked for
-                                here depends on the answer - a server that already holds this
-                                project needs no name at all. */}
-                            {!held.reading && mine === null && asking === null && (
-                                <>
-                                    <FieldLabel>{t(`${key}.nameLabel`)}</FieldLabel>
-                                    <Input
-                                        size="sm"
-                                        fullWidth
-                                        value={name}
-                                        onChange={event => setName(event.target.value)}
-                                        onKeyDown={event => {
-                                            if (event.key === "Enter") {
-                                                event.preventDefault();
-                                                connect();
-                                            }
-                                        }}
-                                        disabled={running}
-                                        variant={nameProblem === null ? "default" : "error"}
-                                        placeholder={t(`${key}.namePlaceholder`)}
-                                    />
-                                    <p className={cn(
-                                        "text-xs",
-                                        nameProblem === null ? "text-fg-subtle" : "text-danger",
-                                    )}>
-                                        {t(nameProblem ?? `${key}.nameHint`)}
-                                    </p>
-                                </>
-                            )}
-                        </div>
-                    )}
-
-                    {/* A refusal used to be read off the rail, because the form asking the
-                        question was in it. This dialog covers the rail, so the answer has to
-                        arrive here or pressing Connect does nothing visible. */}
-                    {surface.failure !== null && (
-                        <div data-vcs-seam="picker-failure" className="space-y-1">
-                            <p className="break-words text-xs text-danger">{surface.failure.text}</p>
-                            {surface.remoteNeedsSignIn && (
-                                <p className="text-xs text-fg-subtle">
-                                    {t("workspace.shell.versionControl.server.signIn.required")}
-                                </p>
-                            )}
-                        </div>
-                    )}
-
-                    {/* Only while a server is already configured: this undoes the connection,
-                        and offering it during first setup would be a control for leaving a
-                        state the author has not entered. */}
-                    {surface.remote !== null && (
-                        <button
-                            type="button"
-                            onClick={() => {
-                                void surface.setRemote(null).then(saved => {
-                                    if (saved) onClose();
-                                });
-                            }}
-                            disabled={running}
-                            className="text-xs text-fg-subtle transition-colors cursor-default hover:text-danger disabled:opacity-50"
-                        >
-                            {t("workspace.shell.versionControl.server.disconnect")}
-                        </button>
-                    )}
-                </div>
-            </Modal>
-        </>
-    );
-}
 
 /**
  * The server this project synchronises with: which one it is, where that stands, and the two
@@ -1477,15 +966,15 @@ export function ServerSection({ surface }: { surface: VersionSurface }) {
     const { remote, syncState, busy } = surface;
     const running = busy !== null;
     /*
-     * ⚠ **Both buttons below move the working tree, and a live session IS that tree.**
+     * ⚠ **Both buttons below move the working tree, and a team project syncs that tree itself.**
      *
-     * A session opens on a committed revision and everybody in it applies the host's operations to
-     * their own copy of it. Sending puts a half-written session on the server under the others;
-     * getting rewrites the very document the room is editing, under this window's own feet. Neither
-     * is refused by the write boundary - they go through the version backend rather than through a
-     * document write - so this is the only thing that stops them.
+     * Its documents travel through the team server as operations. Sending would put a snapshot on
+     * the server beside them; getting would rewrite the very documents the team is editing, under
+     * this window's own feet. Neither is refused by the write boundary - they go through the
+     * version backend rather than through a document write - so this is the only thing that stops
+     * them.
      */
-    const inSession = surface.frozen === "live-session";
+    const inTeamProject = surface.frozen === "live-session";
 
     if (remote === null) {
         return (
@@ -1493,23 +982,6 @@ export function ServerSection({ surface }: { surface: VersionSurface }) {
                 <p className="text-2xs text-fg-subtle">
                     {t("workspace.shell.versionControl.server.none")}
                 </p>
-                {/* The one control this section keeps while there is no destination, and it opens
-                    the panel that owns the question rather than answering it here. A project
-                    reaches a server exactly once, and the place it is done from is the place it is
-                    changed from afterwards - a second door here would be a second door to keep
-                    right. */}
-                <Button
-                    size="sm"
-                    variant="secondary"
-                    fullWidth
-                    onClick={openTeamPresence}
-                    disabled={running}
-                    className="mt-1.5"
-                    data-vcs-seam="server-connect"
-                >
-                    <Cloud className="h-3.5 w-3.5" />
-                    {t("workspace.shell.versionControl.server.connect")}
-                </Button>
             </div>
         );
     }
@@ -1571,8 +1043,8 @@ export function ServerSection({ surface }: { surface: VersionSurface }) {
                 <button
                     type="button"
                     onClick={() => void surface.pushToRemote()}
-                    disabled={running || inSession}
-                    data-tip={inSession ? t("workspace.shell.team.liveUnavailableHere") : undefined}
+                    disabled={running || inTeamProject}
+                    data-tip={inTeamProject ? t("workspace.shell.team.projectUnavailableHere") : undefined}
                     data-vcs-seam="server-push"
                     className="flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border border-edge px-2 text-2xs text-fg transition-colors cursor-default hover:bg-fill disabled:opacity-50"
                 >
@@ -1584,8 +1056,8 @@ export function ServerSection({ surface }: { surface: VersionSurface }) {
                 <button
                     type="button"
                     onClick={() => void surface.syncFromRemote()}
-                    disabled={running || inSession}
-                    data-tip={inSession ? t("workspace.shell.team.liveUnavailableHere") : undefined}
+                    disabled={running || inTeamProject}
+                    data-tip={inTeamProject ? t("workspace.shell.team.projectUnavailableHere") : undefined}
                     data-vcs-seam="server-sync"
                     className="flex h-7 flex-1 items-center justify-center gap-1.5 rounded-md border border-edge px-2 text-2xs text-fg transition-colors cursor-default hover:bg-fill disabled:opacity-50"
                 >
@@ -1630,7 +1102,7 @@ function MergeSection({ surface }: { surface: VersionSurface }) {
         <div data-vcs-seam="merge" data-help-topic="versionConflicts" className="border-b border-edge bg-danger/5 px-3 py-2">
             <div className="group/help flex items-center gap-1.5">
                 <GitMerge className="h-3 w-3 shrink-0 text-danger" aria-hidden />
-                <span className="min-w-0 flex-1 text-2xs tracking-wide text-danger">
+                <span className="min-w-0 flex-1 text-2xs text-danger">
                     {t("workspace.shell.versionControl.mergeOpen")}
                 </span>
                 {/* A state the author did not choose, cannot undo their way out of, and which
@@ -1652,28 +1124,6 @@ function MergeSection({ surface }: { surface: VersionSurface }) {
             </button>
         </div>
     );
-}
-
-/**
- * The name a project answers to on its server, read off the address it is pointed at.
- *
- * Empty for a project with no server, and for one whose address is only an origin - a
- * session is stored per origin, so the servers offered in the dialog carry no name.
- */
-function vcsRemoteName(remote: string | null): string {
-    return remote ? parseVcsRemoteUrl(remote)?.name ?? "" : "";
-}
-
-/**
- * What this project is called on disk, as the suggested name on a server.
- *
- * The folder rather than the title: a title has spaces and punctuation in it, and this
- * becomes a name in a URL that a collaborator types.
- */
-function projectFolderName(context: { project: { getConfig(): { projectPath: string } } } | null): string {
-    const projectPath = context?.project.getConfig().projectPath ?? "";
-    const segments = projectPath.split(/[\\/]+/).filter(Boolean);
-    return segments.length > 0 ? segments[segments.length - 1] : "";
 }
 
 /**
@@ -1731,14 +1181,13 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
     const focused = state.kind === "revision" ? state.revision : state.kind === "current" ? state.head : null;
     const [query, setQuery] = useState("");
     /*
-     * ⚠ **Showing a past version during a live session takes the session's freeze away.**
+     * ⚠ **Showing a past version in a team project would take the team's freeze away.**
      *
      * The freeze is a module-level latch holding one reason, so arming the revision freeze on top
-     * REPLACES the session's - and leaving the revision view then thaws the workspace entirely
-     * while the room is still open, with Commit offered again and the write boundary no longer
-     * holding the session's set of writable paths. Measured on a real machine before this line.
+     * REPLACES the team's partial one - and leaving the revision view then thaws the workspace
+     * entirely, with the write boundary no longer holding the set of paths the server syncs.
      */
-    const inSession = surface.frozen === "live-session";
+    const inTeamProject = surface.frozen === "live-session";
     const rows = useMemo(() => filterHistoryRows(allRows, query, t), [allRows, query, t]);
     // Read once per render rather than per row, so a list drawn across midnight cannot label two
     // adjacent days "Today". Not state: nothing here re-renders on the hour, and a list whose
@@ -1762,7 +1211,7 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
                 has to be visible from wherever the author ended up. */}
             <div className="nl-frame-sticky sticky top-0 z-10 bg-surface-sunken px-3 pb-1 pt-2">
                 <div className="flex items-center justify-between gap-2">
-                    <span className="text-2xs tracking-wide text-fg-subtle">
+                    <span className="text-2xs text-fg-muted">
                         {t("workspace.shell.versionControl.history")}
                     </span>
                     {(surface.hiddenCheckpoints > 0 || surface.showCheckpoints) && (
@@ -1885,7 +1334,7 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
                         <button
                             type="button"
                             onClick={() => surface.showRevision(row.revision, revisionLabel(row.number))}
-                            disabled={isFocused || surface.busy !== null || inSession}
+                            disabled={isFocused || surface.busy !== null || inTeamProject}
                             // The whole message plus the hash, because the row shows one truncated line of
                             // the first and none of the second. Without it a version whose message is
                             // longer than the column is a version the author cannot read at all.
@@ -1896,8 +1345,8 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
                                 headline.isIdentity ? null : headline.text,
                                 headline.original === headline.text ? null : headline.original,
                                 shortRevision(row.revision),
-                                inSession
-                                    ? t("workspace.shell.team.liveUnavailableHere")
+                                inTeamProject
+                                    ? t("workspace.shell.team.projectUnavailableHere")
                                     : isFocused ? null : t("workspace.shell.versionControl.showVersion"),
                             ].filter(Boolean).join("\n")}
                             className={cn(
@@ -2106,8 +1555,6 @@ function busyKey(busy: NonNullable<VersionSurface["busy"]>) {
             return "workspace.shell.versionControl.server.checking" as const;
         case "push":
             return "workspace.shell.versionControl.server.pushing" as const;
-        case "publish":
-            return "workspace.shell.versionControl.server.publish.publishing" as const;
         case "sync":
             return "workspace.shell.versionControl.server.syncing" as const;
     }

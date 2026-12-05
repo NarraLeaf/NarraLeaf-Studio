@@ -11,7 +11,7 @@ import { Handle, Position, useReactFlow, type NodeProps } from "@xyflow/react";
 import { AlertTriangle, Check, ChevronDown, Image as ImageIcon, Keyboard as KeyboardIcon, Link2, Music, Plus, Shrink, X, SlidersHorizontal } from "lucide-react";
 import { ContextMenu, type ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import type { BlueprintNodeEditorCatalogEntry } from "@/lib/ui-editor/behavior-graph/nodeEditorCatalog";
-import { useBlueprintBreakpointForNode } from "@/lib/ui-editor/blueprint-debug/BlueprintBreakpointsContext";
+import { useBlueprintBreakpointForNode, useBlueprintBreakpointScope } from "@/lib/ui-editor/blueprint-debug/BlueprintBreakpointsContext";
 import {
     BLUEPRINT_NODE_PARAM_DISPLAYABLE_ANIMATION_FROM_EXPLICIT,
     BLUEPRINT_NODE_PARAMS_INLINE_LITERAL_PINS_KEY,
@@ -82,8 +82,7 @@ import {
     resolveBlueprintNodeTitle,
 } from "../../blueprintNodeI18n";
 import { isImeKeyEvent } from "@/lib/utils/imeComposition";
-import { interfaceDocumentFreezeScope } from "../../../ui-editor/uiLiveSession";
-import { UINodeClaimMark, useUINodeClaimAt } from "../../blueprintLiveSession";
+import { interfaceDocumentFreezeScope } from "../../../ui-editor/uiFreezeScope";
 
 type BlueprintNodeParamHistoryOptions = { mergeKey?: string; mergeWindowMs?: number };
 type BlueprintNodeParamPatch = (
@@ -200,7 +199,7 @@ export type BlueprintFlowNodeFamilyChoice = {
 const EXEC_HANDLE_CLASS = "!h-2 !w-2 !border border-edge-strong !bg-primary";
 const DATA_HANDLE_CLASS = "!h-2 !w-2 !border border-amber-200/35 !bg-amber-500";
 const PIN_LABEL_CLASS = "text-fg-muted";
-const OPTIONAL_UNWIRED_PIN_LABEL_CLASS = "text-fg-subtle italic";
+const OPTIONAL_UNWIRED_PIN_LABEL_CLASS = "text-fg-subtle ";
 
 const CARD_INPUT =
     "rounded-md border-edge bg-surface px-1.5 py-1 font-mono text-2xs";
@@ -1264,7 +1263,7 @@ function KeyboardBindingCardControl({
             ) : null}
             <button
                 type="button"
-                className={`flex min-h-[26px] w-full min-w-0 items-center gap-1.5 rounded-md border px-2 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50 ${
+                className={`flex min-h-[26px] w-full min-w-0 items-center gap-1.5 rounded-md border px-2 py-1 text-left transition-colors focus-visible:outline-none ${
                     listening
                         ? "border-primary/45 bg-primary/10 text-primary"
                         : "border-edge bg-surface text-fg hover:border-primary/35 hover:bg-fill-subtle"
@@ -1289,7 +1288,7 @@ function KeyboardBindingCardControl({
             {displayValue ? (
                 <button
                     type="button"
-                    className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-fg-subtle hover:bg-fill hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50"
+                    className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-fg-subtle hover:bg-fill hover:text-fg focus-visible:outline-none"
                     data-tip={t("blueprint.keyboard.clear")}
                     aria-label={t("blueprint.keyboard.clear")}
                     onMouseDown={event => {
@@ -1352,7 +1351,7 @@ function NodeFamilySwitch({
             <button
                 ref={buttonRef}
                 type="button"
-                className="nodrag -my-1 grid h-5 w-5 shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-fill hover:text-fg focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50"
+                className="nodrag -my-1 grid h-5 w-5 shrink-0 place-items-center rounded-md text-fg-subtle hover:bg-fill hover:text-fg focus-visible:outline-none"
                 aria-label={label}
                 aria-haspopup="menu"
                 aria-expanded={menuAt !== null}
@@ -1489,7 +1488,7 @@ function InspectorParamOnCard({
             onMouseDownCapture={stopFlowNodePointerBubble}
             onPointerDownCapture={stopFlowNodePointerBubble}
         >
-            <div className="mb-0.5 text-2xs tracking-wide text-fg-subtle">{resolveBlueprintLabel(spec.label, t)}</div>
+            <div className="mb-0.5 text-2xs text-fg-muted">{resolveBlueprintLabel(spec.label, t)}</div>
             {spec.kind === "select" && selectComponentOptions ? (
                 <Select
                     fullWidth
@@ -1718,7 +1717,7 @@ function opacityPercentParam(params: Record<string, unknown>, key: string, fallb
 }
 
 function CardFieldLabel({ children }: { children: ReactNode }) {
-    return <div className="mb-0.5 text-2xs tracking-wide text-fg-subtle">{children}</div>;
+    return <div className="mb-0.5 text-2xs text-fg-muted">{children}</div>;
 }
 
 function CardNumberInput({
@@ -2534,7 +2533,7 @@ function BlueprintElementLiteralNodeCard({
             <div className="mx-2 my-1.5">
                 <button
                     type="button"
-                    className="nodrag block w-full overflow-hidden rounded-md border border-edge bg-fill-subtle p-1.5 text-left transition-colors hover:border-primary/35 hover:bg-fill focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50"
+                    className="nodrag block w-full overflow-hidden rounded-md border border-edge bg-fill-subtle p-1.5 text-left transition-colors hover:border-primary/35 hover:bg-fill focus-visible:outline-none"
                     aria-label={elementPreview ? t("blueprint.element.selectNamed", { name: boundLabel }) : t("blueprint.element.select")}
                     onMouseDown={stopFlowNodePointerBubble}
                     onPointerDown={stopFlowNodePointerBubble}
@@ -2595,7 +2594,7 @@ function BlueprintImageAssetLiteralNodeCard({
             aria-invalid={nodeIssue?.severity === "error"}
         >
             <div className="border-b border-edge px-2 py-1.5">
-                <div className="text-2xs tracking-wide text-fg-subtle">{resolveBlueprintCategoryLabel(catalog.category, t)}</div>
+                <div className="text-2xs text-fg-muted">{resolveBlueprintCategoryLabel(catalog.category, t)}</div>
                 <div className="font-medium leading-tight text-fg">{resolveBlueprintNodeTitle(catalog.displayName, t)}</div>
             </div>
             <div className="mx-2 my-1.5">
@@ -2659,6 +2658,8 @@ function readNodeId(props: NodeProps): string {
 
 function BlueprintFlowNodeBreakpointMarker(props: { nodeId: string; children: ReactNode }): ReactNode {
     const breakpoint = useBlueprintBreakpointForNode(props.nodeId);
+    const scope = useBlueprintBreakpointScope();
+    const { t } = useTranslation();
     if (!breakpoint) {
         return props.children;
     }
@@ -2671,9 +2672,21 @@ function BlueprintFlowNodeBreakpointMarker(props: { nodeId: string; children: Re
           : "bg-danger";
     return (
         <div className="relative">
-            <span
-                aria-hidden
-                className={`pointer-events-none absolute -left-1 -top-1 z-10 h-2.5 w-2.5 rounded-full ring-1 ring-surface ${dotClass}`}
+            {/* A button rather than a mark: the dot used to ignore the pointer, so taking a
+                breakpoint off meant finding it again in the context menu, and nothing said
+                whether it was the conditional kind. */}
+            <button
+                type="button"
+                className={`nodrag nopan absolute -left-1 -top-1 z-10 h-2.5 w-2.5 cursor-pointer rounded-full ring-1 ring-surface ${dotClass}`}
+                aria-label={t("blueprint.breakpoint.remove")}
+                data-tip={t(breakpoint.condition || breakpoint.hitCountTarget
+                    ? "blueprint.breakpoint.dotTipConditional"
+                    : "blueprint.breakpoint.dotTip")}
+                onPointerDown={event => event.stopPropagation()}
+                onClick={event => {
+                    event.stopPropagation();
+                    scope?.toggle(props.nodeId);
+                }}
             />
             {props.children}
         </div>
@@ -2682,9 +2695,6 @@ function BlueprintFlowNodeBreakpointMarker(props: { nodeId: string; children: Re
 
 function BlueprintFlowNodeCard({ data, selected }: NodeProps) {
     const { t } = useTranslation();
-    // Who else in the room has this node open. Null outside a live session, and null for this
-    // window's own claim - a mark on the card its author selected would read as being about them.
-    const claimedBy = useUINodeClaimAt((data as BlueprintFlowNodeData).nodeId);
     const {
         catalog,
         nodeId,
@@ -2714,9 +2724,7 @@ function BlueprintFlowNodeCard({ data, selected }: NodeProps) {
 
     const isEventHead = catalog.role === "eventHead" || catalog.role === "fnHead";
     const isVarDeclare = catalog.type === BLUEPRINT_NODE_TYPE_LOCAL_DECLARE_VAR;
-    // Memo is the one node whose output may feed several consumers, so it does not read like the node
-    // next to it even though it is shaped like one. `binding` is the token for a value that came from
-    // somewhere else, which is exactly what reading a Memo is.
+    // A Memo can feed several consumers. `binding` marks its value as one captured from elsewhere.
     const isMemo = catalog.type === BLUEPRINT_NODE_TYPE_DATA_MEMO;
     const isTerminalNode = execIns.length > 0 && execOuts.length === 0;
     // A node whose type the editor does not have: the pins on this card are a placeholder pair, not
@@ -2966,12 +2974,12 @@ function BlueprintFlowNodeCard({ data, selected }: NodeProps) {
                     tooltips, or none, and should not all answer with the node's description. */}
                 <div data-tip={titleTip}>
                     {isUnknown ? (
-                        <div className="flex items-center gap-1 text-2xs font-medium tracking-wide text-warning">
+                        <div className="flex items-center gap-1 text-2xs font-medium text-warning">
                             <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden />
                             <span>{t("blueprint.canvas.unknownNode")}</span>
                         </div>
                     ) : (
-                        <div className="text-2xs tracking-wide text-fg-subtle">{resolveBlueprintCategoryLabel(catalog.category, t)}</div>
+                        <div className="text-2xs text-fg-muted">{resolveBlueprintCategoryLabel(catalog.category, t)}</div>
                     )}
                     <div className="flex items-center gap-1.5">
                         <div
@@ -2989,7 +2997,6 @@ function BlueprintFlowNodeCard({ data, selected }: NodeProps) {
                                 onRetypeNode={onRetypeNode}
                             />
                         ) : null}
-                        {claimedBy === null ? null : <UINodeClaimMark account={claimedBy} />}
                     </div>
                 </div>
                 {showAnimatePropertyCard && onPatchNodeParam ? (

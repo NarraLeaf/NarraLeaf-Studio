@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, memo, useRef } from "react";
+import { useFieldSaveFailure } from "./fieldSaveFailure";
 import { HintPopover, Switch } from "@/lib/components/elements";
 import { ToggleFieldDefinition } from "../types";
 
@@ -18,6 +19,7 @@ function ToggleFieldInner<TData>({ field, data, onSaving }: ToggleFieldProps<TDa
     const [isSaving, setIsSaving] = useState(false);
     const dataRef = useRef(data);
     dataRef.current = data;
+    const reportFailure = useFieldSaveFailure();
 
     useEffect(() => {
         if (!isSaving) {
@@ -33,14 +35,14 @@ function ToggleFieldInner<TData>({ field, data, onSaving }: ToggleFieldProps<TDa
             try {
                 await field.setValue(dataRef.current, checked);
             } catch (err) {
-                console.error(`Failed to save field ${field.id}:`, err);
+                reportFailure(field.id, err);
                 setLocalValue(field.getValue(dataRef.current));
             } finally {
                 setIsSaving(false);
                 onSaving(false);
             }
         },
-        [field.id, field.getValue, field.setValue, onSaving]
+        [field.id, field.getValue, field.setValue, onSaving, reportFailure]
     );
 
     const isDisabled = field.disabled || isSaving;
@@ -56,7 +58,7 @@ function ToggleFieldInner<TData>({ field, data, onSaving }: ToggleFieldProps<TDa
             />
             {field.label && <span className="text-sm text-fg-muted">{field.label}</span>}
             {field.tip && <HintPopover text={field.tip} />}
-            {field.helpText && <p className="text-xs text-fg-subtle">{field.helpText}</p>}
+            {field.helpText && <p className="text-2xs text-fg-subtle">{field.helpText}</p>}
         </div>
     );
 }

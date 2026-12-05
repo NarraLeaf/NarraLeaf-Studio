@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils/cn";
 import { useFreezeGuard } from "../../../components/ui/freezeGuard";
 import { StackSection } from "../../../components/ui/SectionStack";
 import { LivePreviewFrame } from "./LivePreviewFrame";
-import { interfaceDocumentFreezeScope } from "../uiLiveSession";
+import { interfaceDocumentFreezeScope } from "../uiFreezeScope";
 import { onComponentLibraryReveal } from "./componentLibraryReveal";
 import { linkedComponentIdsForSelection, scrollRowIntoListView } from "./selectionHighlights";
 import { useSelectionHighlight } from "./useSelectionHighlight";
@@ -270,9 +270,10 @@ export function ComponentLibraryPanel({
             0,
         );
         if (usageCount > 0 && uiService) {
-            const confirmed = await uiService.showConfirm(
+            const confirmed = await uiService.showDestructiveConfirm(
                 t("uiEditor.componentLibrary.deleteReferencedTitle"),
                 tn("uiEditor.componentLibrary.deleteReferencedDetail", usageCount),
+                t("common.delete"),
             );
             if (!confirmed) {
                 return;

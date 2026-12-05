@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useShortcutLabels } from "@/apps/workspace/hooks/useShortcutLabels";
 import { ChevronDown } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import type { TranslationKey } from "@shared/i18n/catalog/types";
@@ -21,6 +22,12 @@ import {
     SurfaceToolbarPopoverSection,
     useSurfaceToolbarPopover,
 } from "./SurfaceEditorToolbarPopover";
+
+/** The catalog chords for the fit modes that have one. */
+const FIT_MODE_BINDINGS: Partial<Record<string, string>> = {
+    actual: "ui-editor.zoom-actual",
+    contain: "ui-editor.zoom-fit",
+};
 
 /** Row labels. The mode list, and the order they appear in, lives with the geometry behind them. */
 const FIT_MODE_LABEL_KEYS = {
@@ -54,6 +61,7 @@ type Props = {
  */
 export function SurfaceZoomMenu({ scale, fit, applyFitMode, setZoomScale, enabled }: Props) {
     const { t } = useTranslation();
+    const shortcuts = useShortcutLabels();
     const percent = formatZoomPercent(scale);
     const popover = useSurfaceToolbarPopover(`${fit?.mode ?? ""}|${percent}`);
     const [draft, setDraft] = useState(String(percent));
@@ -135,7 +143,8 @@ export function SurfaceZoomMenu({ scale, fit, applyFitMode, setZoomScale, enable
                     <SurfaceToolbarPopoverRow
                         key={mode}
                         label={t(FIT_MODE_LABEL_KEYS[mode])}
-                        shortcut={mode === "actual" ? "100%" : undefined}
+                        // The real chords, not "100%" - the column is where every menu prints its keys.
+                        shortcut={FIT_MODE_BINDINGS[mode] ? shortcuts.forBinding(FIT_MODE_BINDINGS[mode]!) : undefined}
                         selected={fit?.mode === mode}
                         onClick={() => chooseMode(mode)}
                     />

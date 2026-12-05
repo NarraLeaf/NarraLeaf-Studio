@@ -65,6 +65,7 @@ export const project = {
         crash: "クラッシュ",
         letterbox: "黒帯",
         mobile: "モバイル",
+        player: "NarraLeaf Player",
     },
     compressionMode: {
         auto: "自動",
@@ -449,7 +450,7 @@ export const project = {
         networkPolicyDetail: {
             off: "HTTP と HTTPS の要求はすべて拒否される",
             allowlist: "下の許可一覧にあるアドレスだけを要求できる。ほかの要求は拒否される",
-            any: "ゲームは HTTP または HTTPS で任意のアドレスを要求できる",
+            any: "ゲームは HTTP または HTTPS でインターネット上の任意のアドレスを要求できる。ローカルネットワークのアドレスは引き続き拒否される。必要なら許可リストに載せる",
         },
         networkPolicyWebHint: "Web 書き出しは HTTP で配信されるため「ネットワークを使わない」は適用できない。許可一覧は適用される",
         networkAllowlist: {
@@ -501,6 +502,19 @@ export const project = {
         // ラベルが 2 行になる。
         orientationTitle: "画面の向き",
         orientationDescription: "モバイル向けのビルドが起動時に固定する向き",
+        publisherTitle: "発行者 ID",
+        publisherDescription: "ゲーム ID の前半。空欄なら作者名から作る",
+        publisherPlaceholder: "mewbaka",
+        playerGameIdPreview: "ゲーム ID: {gameId}",
+        playerWideTileTitle: "ワイドタイル",
+        playerWideTileDescription: "NarraLeaf Player では 2:1 のタイルとして表示する。空欄ならプロジェクトのアイコンを使う",
+        playerLargeTileTitle: "ラージタイル",
+        playerLargeTileDescription: "NarraLeaf Player では 4:3 のタイルとして表示する。空欄ならプロジェクトのアイコンを使う",
+        playerTileChoose: "画像を選ぶ",
+        playerTileReplace: "画像を差し替える",
+        playerTileRemove: "タイル画像を削除",
+        quickStartTitle: "クイックスタート",
+        quickStartDescription: "NarraLeaf Player がタイトル画面を飛ばし、「ゲーム開始」の位置から始められるようにする",
         orientation: {
             landscape: "横向き",
             portrait: "縦向き",
@@ -616,8 +630,5 @@ export const project = {
                 other: "テキストエフェクト {count} 種",
             },
         },
-    },
-    live: {
-        entryClaimed: "{name} がこの項目を編集している",
     },
 } satisfies LocaleNamespace<"project">;

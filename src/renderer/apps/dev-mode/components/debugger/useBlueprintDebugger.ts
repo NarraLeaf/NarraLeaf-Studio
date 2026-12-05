@@ -36,8 +36,8 @@ export type UseBlueprintDebuggerResult = {
     viewIr: ReturnType<typeof resolveBlueprintGraphIr>;
     /** False for the inline value / condition graphs the synchronous executor can never suspend. */
     viewPausable: boolean;
-    /** Member variables of the viewed blueprint, for the condition editor. */
-    viewVariables: { id: string; name: string }[];
+    /** Member variables of the breakpoint being edited. */
+    editingVariables: { id: string; name: string }[];
     /** Toggle a breakpoint on a node of the graph currently in view. */
     toggleBreakpoint: (nodeId: string) => void;
     setBreakpointEnabled: (target: BlueprintBreakpointTarget, enabled: boolean) => void;
@@ -59,8 +59,11 @@ export function useBlueprintDebugger(input: {
     session: BlueprintDebugSession | null;
     blueprintDocument: BlueprintDocument | undefined;
     projectPath: string | null;
+    /** While an agent holds the session: breakpoints are shown but not changed. */
+    readOnly?: boolean;
 }): UseBlueprintDebuggerResult {
     const { session, blueprintDocument, projectPath } = input;
+    const readOnly = input.readOnly === true;
     const breakpointStore = useBlueprintBreakpoints(projectPath);
     const { breakpoints, byKey, toggle, setEnabled, configure, remove, removeAll } = breakpointStore;
 
@@ -88,10 +91,18 @@ export function useBlueprintDebugger(input: {
         graphId: null,
     });
 
-    // Stopping somewhere always wins over what was being browsed: the author's attention is on the
-    // stop, and the graph they were reading is one click away in the picker.
-    const viewBlueprintId = snapshot.pausedBlueprintId ?? picked.blueprintId;
-    const viewGraphId = snapshot.pausedGraphId ?? picked.graphId;
+    // Follow each stop, then let the author browse other graphs while execution remains paused.
+    useEffect(() => {
+        if (snapshot.status === "paused") {
+            setPicked({
+                blueprintId: snapshot.pausedBlueprintId ?? null,
+                graphId: snapshot.pausedGraphId ?? null,
+            });
+        }
+    }, [session, snapshot.status, snapshot.pausedBlueprintId, snapshot.pausedGraphId, snapshot.pausedFrameId, snapshot.pausedNodeId]);
+
+    const viewBlueprintId = picked.blueprintId;
+    const viewGraphId = picked.graphId;
 
     const viewIr = useMemo(
         () => resolveBlueprintGraphIr(blueprintDocument, viewBlueprintId ?? undefined, viewGraphId ?? undefined),
@@ -100,19 +111,19 @@ export function useBlueprintDebugger(input: {
 
     const viewBlueprint = viewBlueprintId ? blueprintDocument?.blueprints[viewBlueprintId] : undefined;
     const viewPausable = !viewBlueprint || !isStorySyncValueOwner(viewBlueprint.owner);
-    const viewVariables = useMemo(
-        () =>
-            viewBlueprint
-                ? listEffectiveBlueprintVariables(viewBlueprint).map(variable => ({
-                      id: variable.id,
-                      name: variable.name || variable.id,
-                  }))
-                : [],
-        [viewBlueprint],
-    );
 
     const [contextMenu, setContextMenu] = useState<BlueprintDebuggerContextMenuState>(null);
     const [editingTarget, setEditingTarget] = useState<BlueprintBreakpointTarget | null>(null);
+    const editingBlueprint = editingTarget ? blueprintDocument?.blueprints[editingTarget.blueprintId] : undefined;
+    const editingVariables = useMemo(
+        () => editingBlueprint
+            ? listEffectiveBlueprintVariables(editingBlueprint).map(variable => ({
+                  id: variable.id,
+                  name: variable.name || variable.id,
+              }))
+            : [],
+        [editingBlueprint],
+    );
 
     const target = useCallback(
         (nodeId: string): BlueprintBreakpointTarget | null =>
@@ -130,31 +141,43 @@ export function useBlueprintDebugger(input: {
         setView: useCallback((blueprintId, graphId) => setPicked({ blueprintId, graphId }), []),
         viewIr,
         viewPausable,
-        viewVariables,
+        editingVariables,
         toggleBreakpoint: useCallback(
             nodeId => {
+                if (readOnly) {
+                    return;
+                }
                 const entry = target(nodeId);
                 if (entry) {
                     toggle(entry);
                 }
             },
-            [target, toggle],
+            [target, toggle, readOnly],
         ),
-        setBreakpointEnabled: setEnabled,
-        removeBreakpoint: remove,
-        removeAllBreakpoints: removeAll,
-        configureBreakpoint: configure,
+        setBreakpointEnabled: readOnly ? noop : setEnabled,
+        removeBreakpoint: readOnly ? noop : remove,
+        removeAllBreakpoints: readOnly ? noop : removeAll,
+        configureBreakpoint: readOnly ? noop : configure,
         contextMenu,
         openContextMenu: useCallback((event: ReactMouseEvent, nodeId: string) => {
             event.preventDefault();
+            if (readOnly) {
+                return;
+            }
             setContextMenu({ position: { x: event.clientX, y: event.clientY }, nodeId });
-        }, []),
+        }, [readOnly]),
         closeContextMenu: useCallback(() => setContextMenu(null), []),
         editingTarget,
         openBreakpointEditor: useCallback((next: BlueprintBreakpointTarget) => {
             setContextMenu(null);
-            setEditingTarget(next);
-        }, []),
+            if (!readOnly) {
+                setEditingTarget(next);
+            }
+        }, [readOnly]),
         closeBreakpointEditor: useCallback(() => setEditingTarget(null), []),
     };
+}
+
+function noop(): void {
+    return;
 }

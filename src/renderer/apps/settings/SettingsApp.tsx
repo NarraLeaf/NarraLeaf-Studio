@@ -23,6 +23,7 @@ import { getLocaleMeta, getRegisteredLocales, type TranslationKey } from "@share
 import { localeAutonym } from "@shared/types/localization";
 import { SPELLCHECK_LANGUAGE_KEY } from "@shared/types/spellcheck";
 import { onDictionariesChanged } from "./panels/dictionaryChanges";
+import { useGlobalSettings } from "@/lib/settings/useGlobalSettings";
 
 /**
  * What an installed dictionary is called, in itself, with its code kept.
@@ -54,69 +55,16 @@ export function SettingsApp() {
         })),
         [categories, t],
     );
-    const [values, setValues] = useState<Record<string, SettingValue>>({});
-    const [loading, setLoading] = useState(true);
+    const storedKeys = useMemo(() => getAllAppSettings().filter(isStoredSetting).map(setting => setting.key), []);
+    const { values, loading } = useGlobalSettings(storedKeys);
     const [searchQuery, setSearchQuery] = useState("");
     const [selectedCategory, setSelectedCategory] = useState<string>(categories[0]?.key ?? "");
+    // What the navigation lights: the category scrolled to, which follows the list as the author
+    // scrolls. Apart from `selectedCategory`, which is where the list was last asked to jump - the
+    // two would otherwise feed each other, a scroll lighting a row and the lit row scrolling again.
+    const [activeCategory, setActiveCategory] = useState<string>(categories[0]?.key ?? "");
     const [selectedSettingId, setSelectedSettingId] = useState<string | undefined>(undefined);
     const [categoryScrollSignal, setCategoryScrollSignal] = useState(0);
-    const [expandedCategories, setExpandedCategories] = useState<Set<string>>(
-        () => new Set(categories[0] ? [categories[0].key] : []),
-    );
-
-    useEffect(() => {
-        let mounted = true;
-        const loadSettings = async () => {
-            const nextValues: Record<string, SettingValue> = {};
-            await Promise.all(
-                getAllAppSettings().map(async (setting) => {
-                    // Actions and panels store nothing here; their `key` is an identity (or, for a
-                    // panel, a key the panel itself owns), not something this layer reads.
-                    if (!isStoredSetting(setting)) {
-                        return;
-                    }
-                    try {
-                        const result = await getInterface().app.state.getGlobalState(setting.key);
-                        const storedValue = result.success
-                            ? (result.data.value ?? setting.defaultValue)
-                            : setting.defaultValue;
-                        nextValues[setting.key] = storedValue as SettingValue;
-                    } catch (error) {
-                        console.error("Failed to load setting", setting.key, error);
-                        nextValues[setting.key] = setting.defaultValue;
-                    }
-                }),
-            );
-            if (!mounted) {
-                return;
-            }
-            setValues(nextValues);
-            setLoading(false);
-        };
-
-        loadSettings();
-        return () => {
-            mounted = false;
-        };
-    }, []);
-
-    // Settings can move without this window touching them — Cmd/Ctrl +/-/0 write
-    // `ui.zoomPercent` from the main process, and any other window may write a
-    // global key. Follow the broadcast so the fields show what is actually stored
-    // instead of a snapshot from mount.
-    useEffect(() => {
-        const keys = new Set<string>(getAllAppSettings().filter(isStoredSetting).map(setting => setting.key));
-        const token = getInterface().app.state.onGlobalStateChanged?.((change) => {
-            if (!keys.has(change.key)) {
-                return;
-            }
-            setValues((prev) => ({
-                ...prev,
-                [change.key]: change.value as SettingValue,
-            }));
-        });
-        return () => token?.cancel();
-    }, []);
 
     // Availability of workspace-bound actions, keyed by setting key. Evaluated on mount, whenever
     // this window regains focus — the user may have opened or closed a workspace since — and
@@ -242,6 +190,7 @@ export function SettingsApp() {
             skipConfirm: setting.skipConfirm,
             disabled: unavailable,
             panel: setting.panel,
+            group: setting.group ? { key: setting.group, label: t(`settings.groups.${setting.group}` as TranslationKey) } : undefined,
             };
         },
         [t, availability, spellcheckLanguages],
@@ -289,11 +238,6 @@ export function SettingsApp() {
     const resetSettingRow = useCallback(
         async (setting: AppSettingDefinition) => {
             await resetSetting(setting.key);
-            setValues((prev) => {
-                const next = { ...prev };
-                delete next[setting.key];
-                return next;
-            });
         },
         [],
     );
@@ -309,10 +253,6 @@ export function SettingsApp() {
                 const errorText = response.error ?? t("settings.persistFailed");
                 throw new Error(errorText);
             }
-            setValues((prev) => ({
-                ...prev,
-                [key]: value,
-            }));
         },
         [t],
     );
@@ -333,27 +273,9 @@ export function SettingsApp() {
 
     const handleCategoryClick = useCallback((categoryKey: string) => {
         setSelectedCategory(categoryKey);
+        setActiveCategory(categoryKey);
         setSelectedSettingId(undefined);
-        setExpandedCategories(prev => new Set(prev).add(categoryKey));
         setCategoryScrollSignal(value => value + 1);
-    }, []);
-
-    const handleSettingClick = useCallback((categoryKey: string, settingId: string) => {
-        setSelectedCategory(categoryKey);
-        setSelectedSettingId(settingId);
-        setCategoryScrollSignal(value => value + 1);
-    }, []);
-
-    const handleToggleCategory = useCallback((categoryKey: string) => {
-        setExpandedCategories(prev => {
-            const next = new Set(prev);
-            if (next.has(categoryKey)) {
-                next.delete(categoryKey);
-            } else {
-                next.add(categoryKey);
-            }
-            return next;
-        });
     }, []);
 
     /**
@@ -361,24 +283,28 @@ export function SettingsApp() {
      * "Customize keyboard shortcuts" sends `keybindings.overrides`) or a category key; anything
      * unrecognized is ignored and the window opens on its first category as usual.
      */
-    const applyHighlight = useCallback((highlight: string | undefined) => {
+    const applyHighlight = useCallback((highlight: string | undefined): boolean => {
         if (!highlight) {
-            return;
+            return false;
         }
         const setting = getSettingByKey(highlight);
         if (setting) {
+            setSearchQuery("");
             setSelectedCategory(setting.category);
+            setActiveCategory(setting.category);
             setSelectedSettingId(setting.key);
-            setExpandedCategories(prev => new Set(prev).add(setting.category));
             setCategoryScrollSignal(value => value + 1);
-            return;
+            return true;
         }
         if (categories.some(category => category.key === highlight)) {
+            setSearchQuery("");
             setSelectedCategory(highlight);
+            setActiveCategory(highlight);
             setSelectedSettingId(undefined);
-            setExpandedCategories(prev => new Set(prev).add(highlight));
             setCategoryScrollSignal(value => value + 1);
+            return true;
         }
+        return false;
     }, [categories]);
 
     /**
@@ -404,15 +330,18 @@ export function SettingsApp() {
     // (main focuses the existing window rather than stacking a second one).
     useEffect(() => {
         let mounted = true;
+        let pushed = false;
+        const token = getInterface().app.onSettingsHighlight?.(highlight => {
+            if (applyHighlight(highlight)) pushed = true;
+        });
         void getInterface()
             .getWindowProps<WindowAppType.Settings>()
             .then(result => {
-                if (mounted && result.success) {
+                if (mounted && !pushed && result.success) {
                     applyHighlight(result.data?.highlight);
                 }
             })
             .catch(() => undefined);
-        const token = getInterface().app.onSettingsHighlight?.(highlight => applyHighlight(highlight));
         return () => {
             mounted = false;
             token?.cancel();
@@ -425,36 +354,38 @@ export function SettingsApp() {
                 className="flex h-full overflow-hidden rounded-md border border-edge bg-surface shadow-xl"
                 data-help-topic="studioSettings"
             >
-                <aside className="flex w-64 shrink-0 flex-col gap-3 border-r border-edge-subtle bg-surface-sunken p-4">
-                    <div className="group/help flex items-center gap-1">
-                        <p className="min-w-0 flex-1 text-lg font-semibold text-fg">{t("settings.title")}</p>
-                        {/* This window is where an author asks whether a setting belongs to Studio
-                            or to their project, which nothing else here says. */}
-                        <HelpTrigger topic="studioSettings" />
-                    </div>
-                    {localizedCategories.length > 0 ? (
-                        <>
+                <aside className="group/help flex w-64 shrink-0 flex-col gap-3 border-r border-edge-subtle bg-surface-sunken p-4">
+                    {/* No title of its own: the window's title bar already says Settings. The search
+                        box takes the whole row, ending where the navigation's rows do; `pr-1` is the
+                        gutter the tree keeps for its scrollbar. */}
+                    {localizedCategories.length > 0 && (
+                        <div className="pr-1">
                             <SearchBox
                                 value={searchQuery}
                                 onChange={setSearchQuery}
                                 placeholder={t("settings.searchPlaceholder")}
                                 className="w-full"
                             />
-                            <SettingsNavTree
-                                categories={navCategories}
-                                expanded={expandedCategories}
-                                onToggle={handleToggleCategory}
-                                selectedCategory={selectedCategory}
-                                selectedSettingId={selectedSettingId}
-                                onSelectCategory={handleCategoryClick}
-                                onSelectSetting={handleSettingClick}
-                            />
-                        </>
+                        </div>
+                    )}
+                    {localizedCategories.length > 0 ? (
+                        <SettingsNavTree
+                            categories={navCategories}
+                            selectedCategory={activeCategory}
+                            onSelectCategory={handleCategoryClick}
+                        />
                     ) : (
-                        <p className="text-xs text-fg-subtle">
+                        <p className="flex-1 text-xs text-fg-subtle">
                             {t("settings.noneExposed")}
                         </p>
                     )}
+                    {/* The help `?` at the foot of the column, shown while the pointer is over it: this
+                        window is where an author asks whether a setting belongs to Studio or to their
+                        project, which nothing else here says. Beside the search box it held a slot that
+                        stood empty until hovered, and the box came out short of the rows below it. */}
+                    <div className="flex">
+                        <HelpTrigger topic="studioSettings" />
+                    </div>
                 </aside>
                 {/* `min-w-0` is load-bearing. A flex item's default `min-width: auto` floors it at its
                     content's min-content width, so this column refused to shrink past ~435px however
@@ -480,6 +411,7 @@ export function SettingsApp() {
                         selectedCategory={selectedCategory}
                         selectedSettingId={selectedSettingId}
                         selectedCategoryScrollSignal={categoryScrollSignal}
+                        onActiveCategoryChange={setActiveCategory}
                     />
                 </section>
             </div>

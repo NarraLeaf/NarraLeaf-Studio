@@ -31,7 +31,7 @@ import { cn } from "@/lib/utils/cn";
 import { formatBlueprintValueTypeLabel } from "@/lib/ui-editor/blueprint-nodes/structTypeLabels";
 
 const FIELD_INPUT =
-    "w-full rounded-md border border-edge-strong bg-fill-subtle px-2 py-1 text-2xs text-fg outline-none transition-colors focus:border-primary focus:ring-1 focus:ring-primary/30";
+    "w-full rounded-md border border-edge-strong bg-fill-subtle px-2 py-1 text-2xs text-fg outline-none transition-colors focus:border-primary";
 
 type Props = {
     blueprint: Blueprint;
@@ -83,7 +83,7 @@ function countForGraph(
     let warnings = 0;
     for (const d of diagnostics) {
         const t = d.target;
-        if (!t || t.kind !== "graph" || t.graphKind !== kind || t.graphId !== graphId) {
+        if (!t || (t.kind !== "graph" && t.kind !== "node") || t.graphKind !== kind || t.graphId !== graphId) {
             continue;
         }
         if (d.severity === "error") {
@@ -123,7 +123,7 @@ function CollapsibleSection({
 
     return (
         <section className="shrink-0">
-            <div className="mb-1 flex items-center justify-between gap-2 text-2xs tracking-wide text-fg-subtle">
+            <div className="mb-1 flex items-center justify-between gap-2 text-2xs text-fg-muted">
                 <button
                     type="button"
                     className="flex min-w-0 flex-1 items-center gap-1 text-left hover:text-fg-muted"
@@ -160,12 +160,17 @@ function BlueprintVariableRow({
 }) {
     const { t } = useTranslation();
     const [draftName, setDraftName] = useState(v.name);
+    const cancelRenameRef = useRef(false);
 
     useEffect(() => {
         setDraftName(v.name);
     }, [v.id, v.name]);
 
     const commitName = useCallback(() => {
+        if (cancelRenameRef.current) {
+            cancelRenameRef.current = false;
+            return;
+        }
         const next = draftName.trim();
         if (!next) {
             setDraftName(v.name);
@@ -199,9 +204,10 @@ function BlueprintVariableRow({
                             return;
                         }
                         void (async () => {
-                            const ok = await uiService.showConfirm(
+                            const ok = await uiService.showDestructiveConfirm(
                                 t("blueprint.memberTree.deleteVariableConfirm", { name: v.name }),
                                 t("blueprint.memberTree.deleteVariableDetail"),
+                                t("common.delete"),
                             );
                             if (ok) {
                                 localBp.deleteBlueprintVariable(blueprintId, v.id);
@@ -234,6 +240,7 @@ function BlueprintVariableRow({
                         e.currentTarget.blur();
                     } else if (e.key === "Escape") {
                         e.preventDefault();
+                        cancelRenameRef.current = true;
                         setDraftName(v.name);
                         e.currentTarget.blur();
                     }
@@ -296,12 +303,17 @@ function BlueprintPersistentVariableRow({
 }) {
     const { t } = useTranslation();
     const [draftName, setDraftName] = useState(v.name);
+    const cancelRenameRef = useRef(false);
 
     useEffect(() => {
         setDraftName(v.name);
     }, [v.id, v.name]);
 
     const commitName = useCallback(() => {
+        if (cancelRenameRef.current) {
+            cancelRenameRef.current = false;
+            return;
+        }
         const next = draftName.trim();
         if (!next) {
             setDraftName(v.name);
@@ -315,7 +327,7 @@ function BlueprintPersistentVariableRow({
     return (
         <div className="group rounded-md border border-edge bg-surface-sunken px-2 py-1.5 space-y-1.5">
             <div className="flex items-center justify-between gap-1">
-                <label htmlFor={`persistent-variable-name-${v.id}`} className="text-2xs font-medium text-fg-subtle">
+                <label htmlFor={`persistent-variable-name-${v.id}`} className="text-2xs text-fg-muted">
                     {t("common.name")}
                 </label>
                 <button
@@ -333,9 +345,10 @@ function BlueprintPersistentVariableRow({
                             return;
                         }
                         void (async () => {
-                            const ok = await uiService.showConfirm(
+                            const ok = await uiService.showDestructiveConfirm(
                                 t("blueprint.memberTree.deletePersistentVariableConfirm", { name: v.name }),
                                 t("blueprint.memberTree.deletePersistentVariableDetail"),
+                                t("common.delete"),
                             );
                             if (ok) {
                                 localBp.deletePersistentVariable(historyBlueprintId, v.id);
@@ -366,6 +379,7 @@ function BlueprintPersistentVariableRow({
                         e.currentTarget.blur();
                     } else if (e.key === "Escape") {
                         e.preventDefault();
+                        cancelRenameRef.current = true;
                         setDraftName(v.name);
                         e.currentTarget.blur();
                     }
@@ -918,9 +932,10 @@ export function BlueprintMemberTree({
                         return;
                     }
                     void (async () => {
-                        const ok = await uiService.showConfirm(
+                        const ok = await uiService.showDestructiveConfirm(
                             t("blueprint.memberTree.deleteLayerConfirm"),
                             t("blueprint.memberTree.deleteLayerDetail"),
+                            t("common.delete"),
                         );
                         if (ok) {
                             onDeleteLayer(id);
@@ -946,7 +961,7 @@ export function BlueprintMemberTree({
     return (
         <div className="flex h-full min-h-0 flex-col gap-4 text-xs text-fg-muted">
             <section className="shrink-0">
-                <div className="mb-1 flex items-center justify-between text-2xs font-medium text-fg-subtle">
+                <div className="mb-1 flex items-center justify-between text-2xs text-fg-muted">
                     <span>{t("blueprint.memberTree.layers")}</span>
                     <span className="inline-flex items-center gap-2">
                         {onOpenTemplateLibrary ? (
@@ -1004,7 +1019,12 @@ export function BlueprintMemberTree({
                                             }
                                         }}
                                         type="button"
-                                        className={`min-w-0 flex-1 truncate rounded-md px-2 py-1 text-left font-mono text-2xs ${
+                                        // The name truncates on its own and the problem count stays whole: on
+                                        // one truncating line a long name took "2 errors" off the end with it.
+                                        data-tip={script
+                                            ? script.scriptRef.slice(script.scriptRef.lastIndexOf("/") + 1)
+                                            : shownLayerName(id, events[id]?.name, t) ?? t("blueprint.memberTree.unnamedEvent")}
+                                        className={`flex min-w-0 flex-1 items-center rounded-md px-2 py-1 text-left font-mono text-2xs ${
                                             layerActive(id)
                                                 ? "bg-primary/15 text-fg"
                                                 : "text-fg-muted hover:bg-fill-subtle"
@@ -1026,13 +1046,15 @@ export function BlueprintMemberTree({
                                         {/* A script layer is named by its file. A name of its own
                                             would be a second thing to keep in step with the disk,
                                             and the file is what the author opens. */}
-                                        {script
-                                            ? script.scriptRef.slice(script.scriptRef.lastIndexOf("/") + 1)
-                                            : shownLayerName(id, events[id]?.name, t) ?? t("blueprint.memberTree.unnamedEvent")}
+                                        <span className="min-w-0 truncate">
+                                            {script
+                                                ? script.scriptRef.slice(script.scriptRef.lastIndexOf("/") + 1)
+                                                : shownLayerName(id, events[id]?.name, t) ?? t("blueprint.memberTree.unnamedEvent")}
+                                        </span>
                                         {errors > 0 ? (
-                                            <span className="ml-1 text-danger">{t("blueprint.memberTree.errorBadge", { count: errors })}</span>
+                                            <span className="ml-1 shrink-0 text-danger">{t("blueprint.memberTree.errorBadge", { count: errors })}</span>
                                         ) : warnings > 0 ? (
-                                            <span className="ml-1 text-warning">{t("blueprint.memberTree.warningBadge", { count: warnings })}</span>
+                                            <span className="ml-1 shrink-0 text-warning">{t("blueprint.memberTree.warningBadge", { count: warnings })}</span>
                                         ) : null}
                                     </button>
                                     <BlueprintLayerKindBadge kind={script ? "script" : "graph"} />

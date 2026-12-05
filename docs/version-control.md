@@ -11,6 +11,17 @@ Studio 的版本控制以 [Epic Games Lore](https://github.com/EpicGames/lore) �
 > [自己写](#21-客户端自有-koffi-绑定)，只保留 SDK 作为 devDependency 供 ABI 快照脚本使用。
 > §4 的坑分成了两类：**已由自有绑定按构造消除**的，和**仍然成立**的，每条都标了。
 
+> **2026-11 团队项目改为服务器权威**：项目连着一台宣布 `documents` 能力的 Team 服务器时，打开即进入实时协作，
+> **本文描述的 Lore 远程流程（推送 / 拉取 / 合并 / 冲突面板 / 定时检查点）对这类项目不再使用**：
+> 当前状态由服务器持有，每次编辑是发给服务器的意图（`TeamDocumentsService` / `teamDocs/teamDocSync.ts`），
+> 历史版本是服务器提交进 Lore 的快照，起步与预览从服务器读文件（`doc.base` / `doc.files`），不碰本地 Lore。
+> 服务器用的执行逻辑与编辑器是同一份代码（`src/shared/authority/`，Team 仓库打包为 `studio-kernel/`）。
+> 没有细粒度操作的文件（项目文件、故事动画、存档结构、预设……）写盘后整份发给服务器（`put-file`，
+> `teamDocs/teamFileSync.ts`），离线时改过的所有文件在重连时整份发送（故事仍逐行重放），所以团队项目里没有只读区域；
+> 「转为个人项目」会保存与服务器一致的状态，之后可以「重新连接到团队项目」，像离线重连一样把修改发回去。
+> 个人项目、以及连着不支持 `documents` 的服务器的项目，仍按本文的方式工作。交接与设计见 Team 仓库
+> `docs/collab-realtime-refactor.zh.md`。
+
 ## 0. 结论先行
 
 | 问题 | 结论 |
@@ -786,6 +797,22 @@ LORE_TEST_REMOTE="lore://127.0.0.1:41437" LORE_TEST_AUTH="https://127.0.0.1:4150
 `certificate`：不是缺陷，是这台机器不认识那个新 CA。可行的做法是**整份复制一台已经被信任的台子**
 （`tls/` 一起复制——证书按主机名签、跟端口无关），端口整组错开再起。
 
+⚠ **macOS 上的两个坑（2026-11-15 修）**：
+
+- **信任按钮必须先把证书导入登录钥匙串。** macOS 26 上 `security add-trusted-cert -r trustRoot <crt>`
+  （不带 `-k`）会要密码、退出码 0，但只写了一条信任设置，证书本身不在任何钥匙串里，客户端库建链时找不到，
+  界面仍报「本机不信任该地址出示的证书」。现在的顺序是 `security import` → `add-trusted-cert -k <login>`
+  → `security verify-cert -c <crt> -l -L -q`，校验不过就不算装好、也不拷进 `vcs-authorities/accepted/`。
+  信任**不再限定主机名**（`-p ssl -s <host>`）：限定版从没被验证能用（作者手里坏掉的那次就是它），
+  Rust TLS 栈读钥匙串根证书时常跳过按主机名限定的设置；实测能用的只有不限定的写法。
+- **Lore 的令牌库在 macOS 上放在 `<userData>/lore-auth`，密钥存文件（`LORE_AUTH_STORE=fallback`）。**
+  Lore 0.8.5 默认把封令牌的密钥放在登录钥匙串（`com.epicgames.urc` / `lore_encryption_key`），
+  而且**每封一次令牌就把带递增 nonce 的密钥重写一次钥匙串**；Studio 是 ad-hoc 签名，钥匙串记不住授权，
+  于是登录、续期、重新出示令牌时反复弹「允许访问钥匙串」。见 `loreAuthStore.ts`。换目录后 Lore 那边是空的，
+  靠 `withServerSession` 和 `confirmStoredSession` 用 Studio 自己封存的令牌重新出示补回来，不会把作者登出。
+  Studio 自己的 `safeStorage`（`NarraLeaf Studio Safe Storage`）每次启动最多读一次，升级后仍会问一次——
+  那个只有换成固定团队签名才能消掉。
+
 ❗ **每条远端 spec 都会在服务器上留一个项目登记**，而它们不会自己消失（拿掉登记是一次 Team 调用，
 测试进程没有 Team 会话）。所以跑之前先复制一份台子、跑完把复制的那份整个删掉，比事后去共用台子上
 一条条摘干净省事得多。真要摘：`DELETE FROM projects WHERE ...`，就是 `projects.forget` 做的事。
@@ -1285,7 +1312,7 @@ props** 而不是 payload。代价最重的是会用历史覆盖工作树的六�
   `versionControl.serverSessionProjects`。项目那一半是 `normalizeProjectPath` 过的**目录**，**绝不是**
   `projectIdentifier`——那是项目自带的数据，复制别人的项目就会连带继承别人的答案。
 - 答案**绑定给出时的账号**（`userId`）。同一台服务器的登录后来换成了另一个账号，旧的「用」不转移，重新问。
-- **问的时机**：该项目第一次发出需要登录的请求时——上传 / 获取 / 检查 / 连接（`setRemote`）/ 实时会话的
+- **问的时机**：该项目第一次发出需要登录的请求时——上传 / 获取 / 检查 / 连接（`setRemote`）/ 团队项目的
   版本读取。问题在 Studio 自己的窗口里（`WindowAppType.ServerSessionPrompt`，照项目信任弹窗的样子），
   **不是工作区里的对话框**：工作区渲染项目内容，能被项目内容回答的问题不算问题。答案由主进程记录，
   渲染层没有任何通道能替作者回答。
@@ -1394,7 +1421,7 @@ Team 协作（在线成员、房间、附件）在工作区里**只对「用」�
 界面那侧用 `GameSurfaceRenderer` 渲染历史文档（`passive` + `staticDocument` +
 `surfacePointerEvents:"none"`）。⚠ **`interactive` 必须留 ON**：`EditorNodeWrapper` 只在 interactive
 时写 `data-ui-element-id`，关掉就没有任何元素可寻址、蒙版全部落空。
-蓝图那侧不需要编译链路——IR 就在文件里（`program.graphs.<slot>.<id>.graph`，坐标在
+蓝图那侧不需要编译链路——IR 就在文件里（`blueprints.<id>.graphs.<slot>.<layerId>.graph`，坐标在
 `meta.editorLayout`），画布自带平移缩放（ctrl+滚轮，与 UI 编辑器同一套速率），**两列共用一个
 变换，叠加在 `sharedGraphViewport` 之上**。
 

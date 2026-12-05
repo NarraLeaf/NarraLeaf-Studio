@@ -1,4 +1,4 @@
-import { Loader2, MonitorPlay, PanelRight, PictureInPicture2, X, Zap } from "lucide-react";
+import { Loader2, Magnet, MonitorPlay, PanelRight, PictureInPicture2, X, Zap } from "lucide-react";
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { NlrStageLayer } from "@/lib/ui-editor/runtime/game/NlrStageLayer";
 import { GAME_STAGE_BASE_CLASS_NAME } from "@/lib/ui-editor/runtime/app/gameStageBase";
@@ -10,6 +10,17 @@ import type { StoryScenePreviewController } from "./useStoryScenePreviewControll
 import type { StoryScenePreviewPaneMode, StoryScenePreviewView } from "./storyScenePreviewSessionStore";
 import { StoryLayerStackView, type StoryPreviewLayersApi } from "./StoryLayerStackView";
 import type { StoryPreviewCameraApi } from "./storyPreviewCameraModel";
+import { StoryStageGizmo } from "./StoryStageGizmo";
+import type { StageGizmoRow } from "./stageGizmoModel";
+
+/**
+ * What the stage gizmo needs from the scene's editor: what the cursor's row may do with its object,
+ * and the write that lands a finished drag on that row (one edit, one undo step).
+ */
+export type StoryPreviewStageEditApi = {
+    row: StageGizmoRow | null;
+    commit: (blockId: string, payload: Extract<StageGizmoRow, { kind: "editable" }>["payload"]) => void;
+};
 
 const NOOP = () => undefined;
 
@@ -26,6 +37,9 @@ const stopPointerDown = (event: ReactPointerEvent) => event.stopPropagation();
  * never steps the story.
  */
 const STAGE_CLICK_SLOP_PX = 4;
+
+/** The stage drag's snap toggle, as the author last left it this session. */
+let lastStageSnap = true;
 
 /**
  * The story editor's live-preview pane: an embedded NLR stage rendering the settled state of the
@@ -71,12 +85,26 @@ export function StoryScenePreviewPane(props: {
     /** Which of the two the pane shows: the shot, or the shot taken apart into its layers. */
     view?: StoryScenePreviewView;
     onSetView?: (view: StoryScenePreviewView) => void;
+    /**
+     * Placing the cursor row's object by dragging it on the stage. Absent where the pane has no scene
+     * editor behind it to write to (the floating window), and then the stage is only looked at.
+     */
+    stageEdit?: StoryPreviewStageEditApi;
+    /** Select a row in the scene editor. A diagnostic that names its row jumps there when clicked. */
+    onRevealRow?: (blockId: string) => void;
 }) {
     const { t } = useTranslation();
     const { controller, onClose, mode = "dock", onToggleFloat, onHeaderPointerDown, sceneName, stageAspectRatio, skipTyping = false, onToggleSkipTyping, layers, onSetView } = props;
     const view: StoryScenePreviewView = layers && props.view === "layers" ? "layers" : "stage";
     // State rather than a ref: the layer view reads the stage's frames and has to be handed the element.
     const [stageElement, setStageElement] = useState<HTMLDivElement | null>(null);
+    // Remembered across mounts for the session: docking or floating the pane remounts it, and the
+    // toggle used to come back on each time whatever the author had set.
+    const [snap, setSnapState] = useState(() => lastStageSnap);
+    const setSnap = (update: (current: boolean) => boolean) => setSnapState(current => {
+        lastStageSnap = update(current);
+        return lastStageSnap;
+    });
     const busy = controller.phase === "compiling" || controller.phase === "mounting" || controller.phase === "starting";
     /** Where the primary press on the stage went down, until it comes up. */
     const pressRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
@@ -84,6 +112,13 @@ export function StoryScenePreviewPane(props: {
         pressRef.current = event.button === 0 && event.isPrimary
             ? { pointerId: event.pointerId, x: event.clientX, y: event.clientY }
             : null;
+    };
+    const handleStagePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+        const press = pressRef.current;
+        if (press && press.pointerId === event.pointerId
+            && (Math.abs(event.clientX - press.x) >= STAGE_CLICK_SLOP_PX || Math.abs(event.clientY - press.y) >= STAGE_CLICK_SLOP_PX)) {
+            pressRef.current = null;
+        }
     };
     // Only a press that went down on the stage and came up near where it went down. A window dragged
     // by its header or an edge and let go over the stage never went down here.
@@ -102,7 +137,7 @@ export function StoryScenePreviewPane(props: {
         pressRef.current = null;
     };
     const notes = [
-        ...controller.diagnostics.map(diagnostic => ({ level: diagnostic.level, message: diagnostic.message })),
+        ...controller.diagnostics.map(diagnostic => ({ level: diagnostic.level, message: diagnostic.message, blockId: diagnostic.blockId })),
         ...controller.issues,
     ];
 
@@ -135,6 +170,20 @@ export function StoryScenePreviewPane(props: {
                             ]}
                         />
                     </div>
+                ) : null}
+                {props.stageEdit && view === "stage" ? (
+                    <ToolbarButton
+                        size="xs"
+                        className={cn("shrink-0", snap && ACTIVE_TOGGLE_CLASS)}
+                        onPointerDown={stopPointerDown}
+                        onClick={() => setSnap(current => !current)}
+                        active={snap}
+                        aria-pressed={snap}
+                        data-tip={t("story.preview.gizmo.snap")} aria-label={t("story.preview.gizmo.snap")}
+                        data-story-preview-snap=""
+                    >
+                        <Magnet className="h-3.5 w-3.5" />
+                    </ToolbarButton>
                 ) : null}
                 {onToggleSkipTyping ? (
                     <ToolbarButton
@@ -181,8 +230,10 @@ export function StoryScenePreviewPane(props: {
                 style={stageAspectRatio ? { aspectRatio: stageAspectRatio } : undefined}
                 data-story-preview-stage=""
                 onPointerDown={handleStagePointerDown}
+                onPointerMove={handleStagePointerMove}
                 onPointerUp={handleStagePointerUp}
                 onPointerCancel={handleStagePointerCancel}
+                onPointerLeave={handleStagePointerCancel}
             >
                 {/* Double-buffered stage: array order is stacking order. During a rebuild the
                     incoming session paints beneath the held frame; the controller unmounts the
@@ -207,6 +258,15 @@ export function StoryScenePreviewPane(props: {
                     <div className="absolute inset-0 flex items-center justify-center p-4 text-center text-xs text-white/50">
                         {t("story.preview.selectRow")}
                     </div>
+                ) : null}
+                {view === "stage" && props.stageEdit ? (
+                    <StoryStageGizmo
+                        controller={controller}
+                        stageRoot={stageElement}
+                        row={props.stageEdit.row}
+                        snap={snap}
+                        onCommit={props.stageEdit.commit}
+                    />
                 ) : null}
                 {view === "layers" && layers ? (
                     <StoryLayerStackView
@@ -236,15 +296,27 @@ export function StoryScenePreviewPane(props: {
                 the bottom console's Story tab, which the preview controller feeds regardless of mode. */}
             {mode === "dock" && notes.length > 0 ? (
                 <div className="max-h-28 shrink-0 overflow-auto border-t border-edge px-3 py-1.5">
-                    {notes.map((note, index) => (
-                        <div
-                            key={index}
-                            className={`truncate text-2xs leading-5 ${note.level === "error" ? "text-danger" : "text-warning"}`}
-                            data-tip={note.message}
-                        >
-                            {note.message}
-                        </div>
-                    ))}
+                    {notes.map((note, index) => {
+                        const blockId = "blockId" in note && typeof note.blockId === "string" ? note.blockId : undefined;
+                        const tone = note.level === "error" ? "text-danger" : "text-warning";
+                        // A diagnostic that knows its row takes the author there, the way a problem
+                        // in the Problems panel does; the strip used to be text to read and nothing more.
+                        return blockId && props.onRevealRow ? (
+                            <button
+                                key={index}
+                                type="button"
+                                className={`block w-full truncate text-left text-2xs leading-5 hover:underline ${tone}`}
+                                data-tip={note.message}
+                                onClick={() => props.onRevealRow?.(blockId)}
+                            >
+                                {note.message}
+                            </button>
+                        ) : (
+                            <div key={index} className={`truncate text-2xs leading-5 ${tone}`} data-tip={note.message}>
+                                {note.message}
+                            </div>
+                        );
+                    })}
                 </div>
             ) : null}
         </div>

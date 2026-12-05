@@ -13,9 +13,10 @@
  * Comments in English per project convention.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import {
+    AlertTriangle,
     BookOpenText,
     CheckCircle2,
     ClipboardCheck,
@@ -29,7 +30,8 @@ import {
 import type { EditorComponentProps } from "../types";
 import { EmptyState, Select, type SelectOption } from "@/lib/components/elements";
 import { ToolbarButton } from "@/lib/components/elements/ToolbarButton";
-import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { isFreezeBlocking, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { getProjectWriteFreeze } from "@/lib/app/writeFreeze";
 import { useWorkspace } from "../../context";
 import { useKeybinding, whenEditorFocused } from "@/apps/workspace/hooks";
 import { TableFindOverlay } from "@/apps/workspace/components/ui/TableFindOverlay";
@@ -66,18 +68,12 @@ import { widgetModuleRegistry } from "@/lib/ui-editor/widget-modules/registryIns
 import { useUIDocumentRevision } from "@/lib/ui-editor/hooks/useUIDocumentRevision";
 import { characterTranslationUnitId, isValidLocalizationKeyName, type LocalizationDocument } from "@shared/types/localization";
 import { parseTranslatedText } from "@shared/utils/localizationText";
-import type { StoryLibraryEntry } from "@shared/types/story";
-import { LiveSessionService } from "@/lib/workspace/services/live/LiveSessionService";
+import type { StoryDocument, StoryLibraryEntry } from "@shared/types/story";
 import type { LocalizationEditorTabPayload } from "./localizationEditorTabId";
-import {
-    TranslationClaimsProvider,
-    translationDocumentFreezeScope,
-    useLocalizationKeyClaimHold,
-    useTranslationClaimHold,
-} from "./localizationLiveSession";
+import { translationDocumentFreezeScope } from "./localizationFreezeScopes";
 import { useTranslationExchange } from "./translationExchange";
 import { ORPHANS_SOURCE_VALUE, OrphanUnitList, useStoryTextLineIndex, type OrphanUnitRow } from "./OrphanUnits";
-import { orphanTranslationUnitIds } from "@/lib/lint/rules/text/textSegments";
+import { indexStoryTextLines, liveTextIds, orphanTranslationUnitIds } from "@/lib/lint/rules/text/textSegments";
 import { AddKeyRow, ReviewRow, TranslateRow, type InlineEditing, type TranslationTableRow } from "./TranslationRows";
 
 type EditorMode = "translate" | "review";
@@ -97,6 +93,7 @@ const GROUP_ROW_HEIGHT_PX = 26;
 const TRANSLATE_ROW_HEIGHT_PX = 96;
 const REVIEW_ROW_HEIGHT_PX = 126;
 const ADD_KEY_ROW_HEIGHT_PX = 44;
+const ORPHAN_INDEX_READ_ATTEMPTS = 3;
 
 /** Group keys for the synthetic groups a source may carry. */
 const CHARACTERS_GROUP_KEY = "__characters__";
@@ -166,10 +163,6 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
         () => (context && isInitialized ? context.services.get<UIDocumentService>(Services.UIDocument) : null),
         [context, isInitialized],
     );
-    const liveService = useMemo(
-        () => (context && isInitialized ? context.services.get<LiveSessionService>(Services.Live) : null),
-        [context, isInitialized],
-    );
     const projectService = useMemo(
         () => (context && isInitialized ? context.services.get<ProjectService>(Services.Project) : null),
         [context, isInitialized],
@@ -184,6 +177,20 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
      */
     const exchange = useTranslationExchange();
     const importFreeze = useFreezeGuard(translationDocumentFreezeScope(locale));
+    const importFreezeRef = useRef(importFreeze);
+    useLayoutEffect(() => {
+        importFreezeRef.current = importFreeze;
+    }, [importFreeze]);
+    const orphanScopeRef = useRef<object | null>(null);
+    useLayoutEffect(() => {
+        const scope = {};
+        orphanScopeRef.current = scope;
+        return () => {
+            if (orphanScopeRef.current === scope) {
+                orphanScopeRef.current = null;
+            }
+        };
+    }, [context, localizationService, storyService, locale]);
 
     /**
      * Whether this table's language is still in the project's list.
@@ -210,6 +217,9 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
     const [characters, setCharacters] = useState<{ id: string; name: string }[]>([]);
     const [sourceValue, setSourceValue] = useState<string | null>(null);
     const [rows, setRows] = useState<TableRow[]>([]);
+    // Set when the story could not be read: an empty table then means "unreadable", not "nothing to
+    // translate", and the two must not look the same.
+    const [rowsFailed, setRowsFailed] = useState(false);
     const [locDocument, setLocDocument] = useState<LocalizationDocument | null>(null);
     const [mode, setMode] = useState<EditorMode>("translate");
     const [filter, setFilter] = useState<RowFilter>("all");
@@ -232,16 +242,6 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
      * them would pay for all of it while only one can ever hold the caret.
      */
     const [inlineEdit, setInlineEdit] = useState<{ unitId: string; caret: number | null } | null>(null);
-    /**
-     * The line whose plain box holds the caret, for the rows that have no inline field.
-     *
-     * Beside {@link inlineEdit} rather than folded into it: that one carries where the caret went in
-     * and drives which row is drawn as a field, and a plain box needs neither. What both feed is the
-     * claim - a session holds the line somebody is inside, whichever shape of row it is.
-     */
-    const [focusedUnitId, setFocusedUnitId] = useState<string | null>(null);
-    /** The named string whose source box has focus, or null. What the key registry's claim is over. */
-    const [focusedKeyName, setFocusedKeyName] = useState<string | null>(null);
 
     const speakerNameFor = useCallback((row: StoryTranslationRow): string => {
         if (row.role === "narration") {
@@ -421,15 +421,22 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
                     speaker: speakerNameFor(row),
                 }));
                 setRows([...characterRows, ...renameRows, ...sceneRows, ...endingRows, ...storyRows]);
-            } catch {
+                setRowsFailed(false);
+            } catch (error) {
+                console.warn("[Localization] could not extract rows", error);
                 setRows([]);
+                setRowsFailed(true);
             }
         };
         void storyService.loadStory(storyId).then(() => {
             if (!disposed) {
                 extract();
             }
-        }).catch(() => setRows([]));
+        }).catch(error => {
+            console.warn("[Localization] could not load the story", error);
+            setRows([]);
+            setRowsFailed(true);
+        });
         const unsubscribe = storyService.onDocumentChanged(event => {
             if (event.storyId === storyId) {
                 extract();
@@ -610,6 +617,18 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
         return items;
     }, [groupsToRender, showKeysExtras]);
 
+    // The caption above a row repeats its group's name for keys that have no speaker (a character's
+    // name row reads "Character" under the "Character" heading); there it is left out.
+    const captionFor = (index: number, speaker: string): string => {
+        for (let at = index - 1; at >= 0; at -= 1) {
+            const previous = flatItems[at];
+            if (previous?.kind === "group") {
+                return previous.name === speaker ? "" : speaker;
+            }
+        }
+        return speaker;
+    };
+
     const virtualizer = useVirtualizer({
         count: flatItems.length,
         getScrollElement: () => scrollRef.current,
@@ -777,28 +796,7 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
         caret: inlineEdit?.caret ?? null,
         onEdit: (unitId, caret) => setInlineEdit({ unitId, caret }),
         onStopEdit: () => setInlineEdit(null),
-        onFocusUnit: setFocusedUnitId,
     }), [inlineEdit]);
-
-    /**
-     * Hold the line this table has open, so nobody in the room writes over it.
-     *
-     * Two ways a line can be open and both count: the inline field, for a line that carries tags,
-     * and the plain box for everything else. A claim asserted for one shape and not the other is a
-     * line somebody can be written over while they are inside it - and the claim is what the write
-     * boundary's refusal is built on, so it has to be true of every row.
-     *
-     * Silent outside a session.
-     */
-    useTranslationClaimHold({ service: liveService, locale, unitId: inlineEdit?.unitId ?? focusedUnitId });
-
-    /**
-     * Hold the named string whose source text is open, so nobody in the room rewords it underneath.
-     *
-     * Beside the translation hold rather than folded into it: they are two documents, and the two
-     * boxes of one named-key row can be held by two different people at once.
-     */
-    useLocalizationKeyClaimHold({ service: liveService, name: focusedKeyName });
 
     /**
      * The last refusal said to the author, so a run of keystrokes refused for one reason is said once.
@@ -892,9 +890,10 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
             return;
         }
         const name = row.keyName;
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("workspace.localization.table.removeKeyConfirm", { name }),
             describeKeyRemoval(name),
+            t("common.remove"),
         );
         if (!confirmed) {
             return;
@@ -936,22 +935,98 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
      * restored or enabled later is untranslated again.
      */
     const handleRemoveOrphans = useCallback(async (unitIds: string[]) => {
-        if (!localizationService || !uiService || unitIds.length === 0 || importFreeze.frozen) {
+        if (!localizationService || !storyService || !uiService || !locDocument || unitIds.length === 0 || importFreeze.frozen) {
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const scope = orphanScopeRef.current;
+        if (!scope) {
+            return;
+        }
+        const selected = new Map(unitIds
+            .filter(unitId => Object.hasOwn(locDocument.units, unitId))
+            .map(unitId => [unitId, locDocument.units[unitId]]));
+        const confirmed = await uiService.showDestructiveConfirm(
             tn("workspace.localization.table.orphans.deleteConfirm", unitIds.length),
             t("workspace.localization.table.orphans.deleteDetail"),
+            t("common.delete"),
         );
-        if (!confirmed) {
+        if (!confirmed || orphanScopeRef.current !== scope) {
             return;
         }
+        const blocked = () => {
+            const reason = getProjectWriteFreeze()?.reason ?? null;
+            const guard = importFreezeRef.current;
+            if (!guard.frozen && !isFreezeBlocking(reason, translationDocumentFreezeScope(locale))) {
+                return false;
+            }
+            uiService.showNotification(guard.frozen
+                ? guard.reason
+                : t(reason?.kind === "live-session" ? "workspace.shell.freeze.unavailableLive" : "workspace.shell.freeze.unavailable"), "warning");
+            return true;
+        };
+        if (blocked()) {
+            return;
+        }
+        let invalidated = false;
+        const offLibrary = storyService.onLibraryChanged(() => { invalidated = true; });
+        const offDocument = storyService.onDocumentChanged(() => { invalidated = true; });
         try {
-            localizationService.applyUnitEdits(locale, { set: {}, remove: unitIds });
+            for (let attempt = 0; attempt < ORPHAN_INDEX_READ_ATTEMPTS; attempt += 1) {
+                if (orphanScopeRef.current !== scope || blocked()) {
+                    return;
+                }
+                invalidated = false;
+                const stories: { name: string; document: StoryDocument }[] = [];
+                try {
+                    for (const entry of storyService.listStories()) {
+                        const document = await storyService.loadStory(entry.id);
+                        if (!document) {
+                            throw new Error(t("workspace.localization.table.orphans.unknown"));
+                        }
+                        stories.push({ name: entry.name, document });
+                    }
+                } catch (error) {
+                    if (orphanScopeRef.current !== scope) {
+                        return;
+                    }
+                    if (invalidated) {
+                        continue;
+                    }
+                    throw error;
+                }
+                if (orphanScopeRef.current !== scope || blocked()) {
+                    return;
+                }
+                if (invalidated) {
+                    continue;
+                }
+                const current = localizationService.getDocumentIfLoaded(locale);
+                if (!current) {
+                    return;
+                }
+                const live = liveTextIds(indexStoryTextLines(stories));
+                const remaining = new Set(orphanTranslationUnitIds(current.units, live));
+                // Unit objects are replaced on edit; unchanged entries keep their identity even if
+                // another entry in the same language changed while the dialog was open.
+                const remove = unitIds.filter(unitId => remaining.has(unitId)
+                    && selected.has(unitId)
+                    && selected.get(unitId) === current.units[unitId]);
+                if (remove.length > 0) {
+                    localizationService.applyUnitEdits(locale, { set: {}, remove });
+                }
+                if (remove.length !== unitIds.length) {
+                    uiService.showNotification(t("workspace.localization.table.orphans.changed"), "warning");
+                }
+                return;
+            }
+            uiService.showNotification(t("workspace.localization.table.orphans.changed"), "warning");
         } catch (error) {
             uiService.showError(error instanceof Error ? error : String(error));
+        } finally {
+            offLibrary();
+            offDocument();
         }
-    }, [localizationService, uiService, importFreeze.frozen, locale, t, tn]);
+    }, [localizationService, storyService, uiService, locDocument, importFreeze.frozen, locale, t, tn]);
 
     const orphanRows = useMemo<OrphanUnitRow[]>(() => {
         if (!orphanUnitIds || lineIndex.kind !== "ready") {
@@ -1020,10 +1095,6 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
     const reviewQueueEmpty = mode === "review" && reviewFilter === "unreviewed" && rows.length > 0 && visibleRows.length === 0;
 
     return (
-        // One subscription for the whole table rather than one per row: a session publishes on every
-        // operation anybody in the room applies, and three hundred rows reading the service would
-        // re-render on every remote keystroke.
-        <TranslationClaimsProvider locale={locale}>
         <div className="flex h-full min-h-0 flex-col bg-surface">
             {/* Wraps rather than squeezes: in a narrow editor the controls move to a second line
                 instead of breaking their own labels one character per line. */}
@@ -1131,7 +1202,7 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
                         <OrphanUnitList
                             rows={orphanRows}
                             frozen={importFreeze.frozen}
-                            frozenReason={importFreeze.reason}
+                            frozenReason={importFreeze.frozen ? importFreeze.reason : undefined}
                             onRemove={unitIds => void handleRemoveOrphans(unitIds)}
                             strings={{
                                 summary: tn("workspace.localization.table.orphans.summary", orphanRows.length),
@@ -1144,6 +1215,11 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
                     )
                 ) : stories.length === 0 && sourceValue !== UI_SOURCE_VALUE ? (
                     <EmptyMessage icon={<BookOpenText className="h-5 w-5" />} text={t("workspace.localization.table.noStories")} />
+                ) : rows.length === 0 && rowsFailed && sourceValue !== UI_SOURCE_VALUE ? (
+                    <EmptyMessage
+                        icon={<AlertTriangle className="h-5 w-5 text-danger" />}
+                        text={t("workspace.localization.table.loadFailed")}
+                    />
                 ) : rows.length === 0 && !showKeysExtras ? (
                     // Interface text: nothing here is marked for localization, and nothing in this
                     // tab can mark it — the switch lives on the widget, in the UI editor. So the
@@ -1185,7 +1261,7 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
                                     style={{ transform: `translateY(${item.start}px)` }}
                                 >
                                     {entry.kind === "group" ? (
-                                        <div className="border-b border-edge-subtle bg-surface-sunken px-4 py-1.5 text-2xs font-medium text-fg-muted">
+                                        <div className="border-b border-edge-subtle bg-surface-sunken px-4 py-1.5 text-xs font-semibold text-fg">
                                             {entry.name}
                                         </div>
                                     ) : entry.kind === "addKey" ? (
@@ -1194,7 +1270,7 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
                                         <ReviewRow
                                             row={entry.row}
                                             locale={locale}
-                                            speaker={entry.row.speaker}
+                                            speaker={captionFor(item.index, entry.row.speaker)}
                                             state={state}
                                             target={target}
                                             editing={inlineEditing}
@@ -1208,7 +1284,7 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
                                         <TranslateRow
                                             row={entry.row}
                                             locale={locale}
-                                            speaker={entry.row.speaker}
+                                            speaker={captionFor(item.index, entry.row.speaker)}
                                             state={state}
                                             target={target}
                                             editing={inlineEditing}
@@ -1217,7 +1293,6 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
                                             onTargetChange={handleTargetChange}
                                             onSourceChange={handleKeySourceChange}
                                             onRemove={removed => void handleKeyRemove(removed)}
-                                            onFocusKey={setFocusedKeyName}
                                         />
                                     )}
                                 </div>
@@ -1228,7 +1303,6 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
             </div>
             </div>
         </div>
-        </TranslationClaimsProvider>
     );
 }
 

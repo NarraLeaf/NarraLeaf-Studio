@@ -2,6 +2,7 @@ import React from "react";
 import { cn } from "../../utils/cn";
 import { guardImeKeys } from "../../utils/imeComposition";
 import { CONTROL_SIZE_CLASS, type ControlSize } from "./controlSize";
+import { translate } from "@/lib/i18n";
 
 export type InputVariant = "default" | "error" | "success";
 export type InputSize = ControlSize;
@@ -19,6 +20,12 @@ export interface BaseInputProps extends Omit<React.InputHTMLAttributes<HTMLInput
      * clickable.
      */
     rightIconLabel?: string;
+    /**
+     * A short unit drawn inside the field's right edge (`ms`, `%`, `px`). Text, not a control: it
+     * is not clickable and does not take focus. Inside rather than beside the field, so a field
+     * with a unit is as wide as one without and a column of them shares one right edge.
+     */
+    suffix?: React.ReactNode;
 }
 
 const variantStyles: Record<InputVariant, string> = {
@@ -71,6 +78,13 @@ const rightIconGutterStyles: Record<InputSize, string> = {
     lg: "pr-11",
 };
 
+/** Text gutter for a `suffix`: wide enough for a three-letter unit (`min`) at each size. */
+const suffixGutterStyles: Record<InputSize, string> = {
+    sm: "pr-9",
+    md: "pr-11",
+    lg: "pr-12",
+};
+
 const inputBase = "w-full bg-fill-subtle border rounded-md text-fg placeholder-fg-subtle "
     + "focus:outline-none transition-all duration-150 ease-out "
     + "disabled:opacity-50 disabled:cursor-not-allowed cursor-text";
@@ -87,6 +101,7 @@ export function Input({
     rightIcon,
     onRightIconClick,
     rightIconLabel,
+    suffix,
     onKeyDown,
     ...props
 }: BaseInputProps) {
@@ -108,6 +123,7 @@ export function Input({
                     // After sizeStyles on purpose - see the gutter maps above.
                     leftIcon && leftIconGutterStyles[size],
                     rightIcon && rightIconGutterStyles[size],
+                    suffix != null && !rightIcon && suffixGutterStyles[size],
                     className,
                 )}
                 {...props}
@@ -117,6 +133,18 @@ export function Input({
                 // conversion away, on the keystroke that was meant to finish the word.
                 onKeyDown={guardImeKeys(onKeyDown)}
             />
+            {suffix != null && !rightIcon && (
+                <span
+                    aria-hidden
+                    className={cn(
+                        "pointer-events-none absolute inset-y-0 right-0 flex items-center text-xs text-fg-subtle",
+                        rightIconInsetStyles[size],
+                        props.disabled && "opacity-50",
+                    )}
+                >
+                    {suffix}
+                </span>
+            )}
             {rightIcon && (
                 <div className={cn(
                     "absolute inset-y-0 right-0 flex items-center",
@@ -172,19 +200,44 @@ export function TextArea({
 }
 
 /**
- * Search input with built-in search icon
+ * Search input with built-in search icon.
+ *
+ * With text in it, it shows a clear button and Escape empties it, as the asset panel's and the
+ * Search panel's boxes always did; the dictionary's, the build report's and the voice table's had
+ * neither, so the same gesture worked in some search boxes and not in others. Escape on an empty
+ * box is left to whatever is around it (closing a dialog, leaving a panel).
  */
 export function SearchInput({
     size = "md",
     className = "",
     fullWidth = false,
+    onKeyDown,
     ...props
 }: Omit<BaseInputProps, "leftIcon" | "rightIcon" | "onRightIconClick">) {
+    const hasText = typeof props.value === "string" && props.value.length > 0;
+    const clear = () => {
+        props.onChange?.({ target: { value: "" }, currentTarget: { value: "" } } as React.ChangeEvent<HTMLInputElement>);
+    };
     return (
         <Input
             size={size}
             fullWidth={fullWidth}
             className={className}
+            onKeyDown={event => {
+                onKeyDown?.(event);
+                if (!event.defaultPrevented && event.key === "Escape" && hasText && props.onChange) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    clear();
+                }
+            }}
+            rightIcon={hasText && props.onChange ? (
+                <svg className={size === "sm" ? "w-3 h-3" : "w-3.5 h-3.5"} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden>
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+            ) : undefined}
+            onRightIconClick={hasText && props.onChange ? clear : undefined}
+            rightIconLabel={hasText && props.onChange ? translate("common.clear") : undefined}
             leftIcon={
                 <svg
                     className={size === "sm" ? "w-3.5 h-3.5" : "w-4 h-4"}
@@ -218,19 +271,22 @@ export function InputGroup({
     className?: string;
     children: React.ReactNode;
 }) {
+    const generatedId = React.useId();
     const inputVariant = error ? "error" : "default";
+    const child = React.isValidElement<{ id?: string; variant?: InputVariant }>(children) ? children : null;
+    const inputId = child?.props.id ?? generatedId;
 
     return (
         <div className={cn("space-y-1", className)}>
             {label && (
-                <label className="block text-sm font-medium text-fg">
+                <label htmlFor={inputId} className="block text-sm font-medium text-fg">
                     {label}
                     {required && <span className="text-danger ml-1">*</span>}
                 </label>
             )}
             <div>
-                {React.isValidElement(children)
-                    ? React.cloneElement(children, { variant: inputVariant } as any)
+                {child
+                    ? React.cloneElement(child, { variant: inputVariant, ...(label ? { id: inputId } : {}) })
                     : children
                 }
             </div>

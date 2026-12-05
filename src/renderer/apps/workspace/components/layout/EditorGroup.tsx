@@ -426,7 +426,10 @@ export function EditorGroup({ group }: EditorGroupProps) {
     const handleEditorBodyClick = () => {
         if (!context || !group.focus) return;
         const uiService = context.services.get<UIService>(Services.UI);
-        uiService.focus.setFocus(FocusArea.Editor, group.focus);
+        const current = uiService.focus.getFocus();
+        if (current.area !== FocusArea.Editor || current.targetId !== group.focus) {
+            setActiveEditorTab(group.focus, group.id);
+        }
     };
 
     const handleCloseActiveTab = useCallback(() => {
@@ -519,6 +522,23 @@ export function EditorGroup({ group }: EditorGroupProps) {
                             focusTabStrip();
                         }}
                         onFocus={() => focusTabStrip()}
+                        // The strip took focus but answered no key. Left and Right step through the
+                        // tabs, Home and End go to either end - a tab list's keys.
+                        onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget || group.tabs.length === 0) {
+                                return;
+                            }
+                            const index = Math.max(0, group.tabs.findIndex(tab => tab.id === group.focus));
+                            let next: number | null = null;
+                            if (e.key === "ArrowRight") next = Math.min(group.tabs.length - 1, index + 1);
+                            else if (e.key === "ArrowLeft") next = Math.max(0, index - 1);
+                            else if (e.key === "Home") next = 0;
+                            else if (e.key === "End") next = group.tabs.length - 1;
+                            if (next !== null) {
+                                e.preventDefault();
+                                activateTabFromStrip(group.tabs[next].id);
+                            }
+                        }}
                         onWheel={(e) => {
                             e.preventDefault();
                             e.currentTarget.scrollLeft += e.deltaY;
@@ -597,11 +617,16 @@ export function EditorGroup({ group }: EditorGroupProps) {
                                         )}
                                         {tab.icon && <span className="w-4 h-4 flex-shrink-0">{tab.icon}</span>}
 
-                                        {/* A preview tab wears its title in italics - the same one
-                                            mark every editor uses for "this is not settled yet",
-                                            and the only thing separating a tab that will be taken
-                                            over from one that will not. */}
-                                        <span className={`text-sm whitespace-nowrap ${tab.preview ? "italic" : ""}`}>
+                                        {/* A preview tab underlines its title with dots: the mark for "this is not
+                                            settled yet", and the only thing separating a tab that will be taken
+                                            over from one that will not. Not italics, the usual editor mark,
+                                            because Chinese and Japanese titles have no true italic and only lean. */}
+                                        {/* Capped and truncated, with the whole title on hover: a long scene
+                                            or file name used to stretch one tab across the strip. */}
+                                        <span
+                                            className={`max-w-60 truncate text-sm whitespace-nowrap ${tab.preview ? "underline decoration-dotted decoration-fg-subtle underline-offset-4" : ""}`}
+                                            data-tip={String(tab.title)}
+                                        >
                                             {String(tab.title)}
                                         </span>
 

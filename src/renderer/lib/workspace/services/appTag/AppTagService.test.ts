@@ -511,7 +511,7 @@ describe("build variant undo", () => {
 
 describe("AppTagService inside a live session", () => {
     /**
-     * A sink that takes everything and remembers it - what `LiveSession` installs, minus the room.
+     * A sink that takes everything and remembers it - what a Team project installs, minus the server.
      *
      * The contract this exercises is the one every mutator on this service now shares: with a sink
      * installed the edit becomes an operation and the document is not touched, and the panel moves
@@ -527,6 +527,31 @@ describe("AppTagService inside a live session", () => {
             },
         };
     }
+
+    it("builds a second edit on the variant still on its way, so the server keeps both", async () => {
+        const { service } = await createHarness();
+        const created = service.createTag({ name: "Demo" });
+        const taken = sink();
+        service.setOperationSink(taken);
+
+        service.renameTag(created.id, "Trial");
+        service.setOverride(created.id, "version", "0.9");
+
+        const second = taken.ops[1];
+        expect(second.op === "update-app-tag" && second.tag).toMatchObject({ name: "Trial", overrides: { version: "0.9" } });
+    });
+
+    it("builds a second edit to the project's own record on the one still on its way", async () => {
+        const { service } = await createHarness();
+        const taken = sink();
+        service.setOperationSink(taken);
+
+        service.setAssetAxis(null, "language", "en");
+        service.setAssetAxis(null, "quality", "high");
+
+        const second = taken.ops[1];
+        expect(second.op === "set-app-tag-defaults" && second.defaults.assetAxes).toMatchObject({ language: "en", quality: "high" });
+    });
 
     it("states an edit and leaves the document alone, for every mutator on the record", async () => {
         const { service, history } = await createHarness();

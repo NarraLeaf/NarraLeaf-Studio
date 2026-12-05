@@ -45,9 +45,11 @@ export function LanguageStep() {
                 label: meta.nativeName,
                 // The English name under it, for the same reason in reverse - and, on the entry that
                 // matches this machine, a note that it is where an unset preference already landed.
-                hint: code === deviceDefaultLocale()
-                    ? `${meta.englishName} · ${t("onboarding.language.matchedToDevice")}`
-                    : meta.englishName,
+                // An English endonym ("English / English") says nothing twice, so it goes.
+                hint: [
+                    meta.englishName !== meta.nativeName ? meta.englishName : null,
+                    code === deviceDefaultLocale() ? t("onboarding.language.matchedToDevice") : null,
+                ].filter(Boolean).join(" · ") || undefined,
             };
         }),
         // Re-read on a language change: that is also when a pack may have been registered.

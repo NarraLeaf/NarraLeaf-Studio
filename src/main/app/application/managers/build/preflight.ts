@@ -378,6 +378,7 @@ const SIGNING_PLATFORM_KEYS: Record<SigningPlatform, true> = {
     linux: true,
     android: true,
     ios: true,
+    player: true,
 };
 
 const SIGNING_PLATFORMS = Object.keys(SIGNING_PLATFORM_KEYS) as SigningPlatform[];
@@ -407,8 +408,9 @@ export function readProjectSigningIds(projectConfig: ProjectConfigData | null): 
 
 /**
  * The signing slot a build target draws its credential from, or null when the
- * target has none to draw. Only a web export has none: it is files on a server,
- * with nothing to sign and nothing to check a signature.
+ * target has none to draw. A web export is files on a server, with nothing to
+ * sign and nothing to check a signature. A Player game package carries a
+ * publisher signature the Player checks and pins.
  *
  * Exhaustive on purpose - the next platform addition must answer this question
  * rather than fall through to "unsigned" unnoticed.
@@ -425,6 +427,8 @@ export function signingPlatformForTarget(platform: GameBuildPlatform): SigningPl
             return "android";
         case "ios":
             return "ios";
+        case "player":
+            return "player";
         case "web":
             return null;
     }

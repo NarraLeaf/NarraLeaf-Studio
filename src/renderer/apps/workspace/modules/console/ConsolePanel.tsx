@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Download, ListFilter, Terminal, Trash2 } from "lucide-react";
 import { getInterface } from "@/lib/app/bridge";
 import { useTranslation } from "@/lib/i18n";
-import { Checkbox } from "@/lib/components/elements";
+import { Checkbox, SearchInput } from "@/lib/components/elements";
 import { Button } from "@/lib/components/elements";
 import { useFloatingLayer, useHostWindow } from "@/lib/components/layout";
 import { PanelStateService } from "@/lib/workspace/services/core/PanelStateService";
@@ -50,7 +50,7 @@ function normalizeVisibleLevels(value: unknown): Set<ConsoleLogLevel> {
         return new Set(DEFAULT_VISIBLE_LEVELS);
     }
     const levels = value.filter(isConsoleLogLevel);
-    return new Set<ConsoleLogLevel>(levels.length ? levels : [...LOG_LEVELS]);
+    return new Set<ConsoleLogLevel>(levels.length || value.length === 0 ? levels : LOG_LEVELS);
 }
 
 /** Snapshot every registered channel's buffered entries, keyed by channel id. */
@@ -109,6 +109,10 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
     );
     const [progressByChannel, setProgressByChannel] = useState<Record<ConsoleChannelId, ConsoleProgress | null>>({});
     const scrollRef = useRef<HTMLDivElement | null>(null);
+    // Whether the view follows new lines: true while the author is at the bottom, false once they
+    // scroll up to read something. Following unconditionally dragged them back down on every line
+    // a running game logged.
+    const followTailRef = useRef(true);
     const pageStripRef = useRef<HTMLDivElement | null>(null);
     const [pageStripOverflow, setPageStripOverflow] = useState<StripOverflow>({ left: false, right: false });
     const filterMenuRef = useRef<HTMLDivElement | null>(null);
@@ -217,14 +221,22 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
     const activeChannelDef = channels.find(channel => channel.id === activeChannel) ?? null;
     const channelEntries = entriesByChannel[activeChannel] ?? [];
     const visibleLevelKey = useMemo(() => [...visibleLevels].sort().join("|"), [visibleLevels]);
-    const visibleEntries = useMemo(
-        () => channelEntries.filter(entry => visibleLevels.has(entry.level)),
-        [channelEntries, visibleLevelKey, visibleLevels],
-    );
+    // Text to find in the channel. Up to 500 lines a channel, and the level filter was the only way
+    // to narrow them; a word from an error had to be found by eye.
+    const [textFilter, setTextFilter] = useState("");
+    const visibleEntries = useMemo(() => {
+        const needle = textFilter.trim().toLowerCase();
+        return channelEntries.filter(entry => visibleLevels.has(entry.level)
+            && (!needle || entry.segments.map(segment => segment.text).join("").toLowerCase().includes(needle)));
+    }, [channelEntries, visibleLevelKey, visibleLevels, textFilter]);
 
+    // A channel switch always lands at the newest line; new lines only while following.
+    useEffect(() => {
+        followTailRef.current = true;
+    }, [activeChannel]);
     useEffect(() => {
         const el = scrollRef.current;
-        if (el) {
+        if (el && followTailRef.current) {
             el.scrollTop = el.scrollHeight;
         }
     }, [activeChannel, visibleEntries]);
@@ -285,8 +297,19 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
             }
             setFilterMenuOpen(false);
         };
+        // Escape closes it too; only a click outside did.
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape") {
+                event.stopPropagation();
+                setFilterMenuOpen(false);
+            }
+        };
         hostWindow.addEventListener("pointerdown", handlePointerDown);
-        return () => hostWindow.removeEventListener("pointerdown", handlePointerDown);
+        hostWindow.addEventListener("keydown", handleKeyDown, true);
+        return () => {
+            hostWindow.removeEventListener("pointerdown", handlePointerDown);
+            hostWindow.removeEventListener("keydown", handleKeyDown, true);
+        };
     }, [filterMenuOpen, hostWindow]);
 
     const toggleLevel = (level: ConsoleLogLevel) => {
@@ -400,6 +423,14 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
                 </div>
 
                 <div className="flex h-full shrink-0 items-center gap-2 px-2">
+                    <SearchInput
+                        size="sm"
+                        className="w-40"
+                        value={textFilter}
+                        onChange={event => setTextFilter(event.target.value)}
+                        placeholder={t("console.findPlaceholder")}
+                        aria-label={t("console.findPlaceholder")}
+                    />
                     <button
                         type="button"
                         className="flex h-7 w-7 cursor-default items-center justify-center rounded-md border border-edge text-fg-muted transition-colors hover:bg-fill hover:text-fg"
@@ -455,6 +486,10 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
 
             <div
                 ref={scrollRef}
+                onScroll={event => {
+                    const el = event.currentTarget;
+                    followTailRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+                }}
                 className={`${visibleEntries.length > 0 ? "nl-selectable-text cursor-text" : "cursor-default select-none"} min-h-0 flex-1 overflow-auto overscroll-contain py-1 font-mono text-2xs leading-relaxed`}
             >
                 {visibleEntries.length === 0 ? (

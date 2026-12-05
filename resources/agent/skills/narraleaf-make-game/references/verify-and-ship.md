@@ -47,8 +47,22 @@ never be true, or a leftover skeleton demo scene (`scene_delete` it once nothing
 
 ## 3. Playtest
 
-`playtest_start` opens the game in Dev Mode, which the author sees too. With `scene` (and optionally
-`row`) it starts there; without, it starts as a player would, on the splash and title.
+`playtest_start` opens the game in Dev Mode. With `scene` (and optionally `row`) it starts there;
+without, it starts as a player would, on the splash and title.
+
+The Dev Mode window you open is yours while it runs. It opens hidden; the status bar tells the author
+an agent is using Dev Mode, and they can show the window to watch, but not click or type in it, and
+closing it only hides it. They are asked before stopping it. Studio stops it after **5 minutes
+without a playtest call**: when a call says Dev Mode is not running, `playtest_start` again. The
+author starting Dev Mode themselves takes it back.
+
+The author can also press **Take over** on the window's notice. Dev Mode is then theirs and you are
+paused: every playtest call and every write is refused with `paused`, saying the author took over.
+Stop there and wait until the author tells you to continue; do not start Dev Mode again before
+that. They resume you from Studio's status bar, or with **Continue** in the Dev Mode window, which
+also hands Dev Mode back to you as it is: your next playtest call goes on in the same game, which the
+author may have moved. Read tools keep working, and the game and the project
+may have changed, so look again before you go on.
 
 How the playtest tools behave:
 
@@ -170,7 +184,7 @@ What to look for in each screenshot:
 
 - [ ] the right background and sprites, at a believable size and position (a sprite is its pixel size
   times its character's entrance `zoom`; fix a floating or shrunken one with `character_upsert
-  {id, entranceTransform:"standing"}`);
+  {id, entranceTransform:"framed"}`);
 - [ ] the speaker's name and colour correct; the line fully inside the box, no overflow;
 - [ ] the dialogue band readable over this background (contrast);
 - [ ] the choice menu legible and not covering a face;
@@ -210,7 +224,10 @@ clean:
 
 `build {target:"current"}` builds for the platform Studio runs on (`windows`, `macos`, `linux`,
 `web` for the others; `output` to choose the directory). It runs the same pipeline as Studio's Build
-menu and returns the output directory. It is refused when:
+menu and returns the output directory. A NarraLeaf Player package (`.nlgame`) is built from Studio's
+Build menu with the Player target; it is the same compiled site as the web export, wrapped for the
+launcher. Its publisher ID, quick start choice and wide or large tile images come from
+Project ▸ Settings ▸ NarraLeaf Player. It is refused when:
 
 - the project is not trusted (`untrusted`) - the author must trust it in Studio;
 - lint has errors - fix them;

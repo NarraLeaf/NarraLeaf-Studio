@@ -56,7 +56,7 @@ const DEFAULT_HEARTBEAT_MS = 30_000;
 export interface TeamClientOptions {
     /** The server's data origin, which is how Studio names a server everywhere else. */
     remoteOrigin: string;
-    /** Where the session is opened, e.g. `https://team.example.lan:41402`. */
+    /** Where the session is opened, e.g. `https://team.example.lan:54080`. */
     authUrl: string;
     token: string;
     userDataDir: string;
@@ -113,6 +113,14 @@ export class TeamClient {
     private state: TeamConnection["state"] = "idle";
     private detail: string | undefined;
     private since = Date.now();
+    /**
+     * The last reason a session could not be had that went to the log, cleared when one opens.
+     *
+     * A server that is off is retried with backoff for as long as Studio runs, so a line per
+     * attempt would bury everything else. A line per new reason is what someone reading the log
+     * afterwards needs: when it stopped, and what the transport said.
+     */
+    private loggedDrop: string | undefined;
 
     private nextId = 1;
     private readonly waiting = new Map<number, Waiting>();
@@ -132,8 +140,33 @@ export class TeamClient {
 
     private backoff = BACKOFF_FIRST_MS;
     private retry: NodeJS.Timeout | undefined;
+    /**
+     * Which socket is this client's own, counted up on every open.
+     *
+     * A socket replaced by a newer one may still close later, and what it says then is
+     * about a session this client has already let go of. Acted on, its close would mark a
+     * working session offline and schedule a reconnect over it.
+     */
+    private generation = 0;
     /** Set when reconnecting would be pointless: the server refused this token. */
     private stopped = false;
+    /**
+     * Whether the last thing the server said about this token was a refusal.
+     *
+     * Kept apart from {@link stopped}, which a screen asking again clears: the token is the same
+     * token until {@link useToken} replaces it, so the reason is still the reason.
+     */
+    private refused = false;
+    /** The token presented, replaced by {@link useToken} when the sign-in is renewed or redone. */
+    private token: string;
+    /**
+     * The token the current socket was opened with.
+     *
+     * A refusal is about that token and no other: one that arrives after {@link useToken} has
+     * already replaced it is about a token nobody presents any more, and the answer to it is to
+     * open again with the new one rather than to stop.
+     */
+    private presented: string;
     private disposed = false;
 
     /** Whoever is waiting for a session to open, so several calls share one attempt. */
@@ -141,6 +174,8 @@ export class TeamClient {
 
     constructor(options: TeamClientOptions) {
         this.options = options;
+        this.token = options.token;
+        this.presented = options.token;
     }
 
     /* ------------------------------------------------------------ what it is */
@@ -167,9 +202,34 @@ export class TeamClient {
             ...(this.hello === null ? {} : { account: this.hello.account }),
             ...(this.hello === null ? {} : { serverName: this.hello.server.name }),
             ...(this.hello === null ? {} : { serverVersion: this.hello.server.version }),
+            ...(this.hello === null || this.state !== "ready" ? {} : { session: this.hello.session }),
             ...(this.detail === undefined ? {} : { detail: this.detail }),
+            ...(this.refused && this.state === "offline" ? { problem: { kind: "signed-out" as const } } : {}),
             since: this.since,
         };
+    }
+
+    /**
+     * Present a different token from now on, because the sign-in was renewed or made again.
+     *
+     * A session the server refused is opened again at once with the new one: that refusal was
+     * about the old token, and nothing else is going to ask. A session that is working is left
+     * alone - the server took the old token when it opened, and the next opening presents the new
+     * one. A client nobody has opened yet just keeps it for when somebody does.
+     */
+    useToken(token: string): void {
+        if (this.disposed || token === this.token) return;
+        this.token = token;
+        if (!this.refused) return;
+        this.refused = false;
+        this.stopped = false;
+        if (this.socket !== null) return;
+        if (this.retry !== undefined) {
+            clearTimeout(this.retry);
+            this.retry = undefined;
+        }
+        this.backoff = BACKOFF_FIRST_MS;
+        this.open();
     }
 
     /* ------------------------------------------------------------ connecting */
@@ -185,6 +245,51 @@ export class TeamClient {
     connect(): void {
         if (this.disposed || this.socket !== null) return;
         this.stopped = false;
+        // Somebody is waiting for this server now, which is a better reason to try than a
+        // backoff timer. Left armed, that timer would later open a second socket over this
+        // one, and the first would stay connected as a session the server counts and
+        // nothing here can close.
+        if (this.retry !== undefined) {
+            clearTimeout(this.retry);
+            this.retry = undefined;
+        }
+        this.open();
+    }
+
+    /**
+     * Start over now, because the machine woke up or its network changed.
+     *
+     * ⚠ **Replaces a socket that still looks open.** Pings are sent but their answers are not
+     * counted, so a socket that died while the lid was shut reads as ready until the next write
+     * fails, which may be a minute away. A wake or a new network is reason enough to assume the
+     * old one is gone. Nothing happens to a client nobody has opened, to one the server refused
+     * (a new network does not make a declined token acceptable), or to one let go of.
+     */
+    reconnectNow(reason = "the network changed"): void {
+        if (this.disposed || this.stopped) return;
+        if (this.state === "idle" && this.socket === null && this.retry === undefined) return;
+        if (this.retry !== undefined) {
+            clearTimeout(this.retry);
+            this.retry = undefined;
+        }
+        this.backoff = BACKOFF_FIRST_MS;
+        const old = this.socket;
+        if (old !== null) {
+            // Disowned before it is closed, so its close is not taken for this client's own
+            // and does not schedule a retry over the socket opened below.
+            this.socket = null;
+            this.generation += 1;
+            for (const [id, call] of [...this.waiting]) {
+                clearTimeout(call.timer);
+                this.waiting.delete(id);
+                call.settle({ ok: false, problem: { kind: "offline", detail: reason } });
+            }
+            try {
+                old.close(reason);
+            } catch {
+                // Already gone, which is what this assumed anyway.
+            }
+        }
         this.open();
     }
 
@@ -196,11 +301,15 @@ export class TeamClient {
         }
         this.moveTo("connecting", undefined);
         const openSocket = this.options.openSocket ?? TeamSocket.open;
+        this.generation += 1;
+        const generation = this.generation;
+        const own = (): boolean => generation === this.generation;
+        this.presented = this.token;
         this.socket = openSocket({
             host: endpoint.host,
             port: endpoint.port,
             path: TEAM_SOCKET_PATH,
-            token: this.options.token,
+            token: this.token,
             userDataDir: this.options.userDataDir,
             heartbeatMs: this.hello?.heartbeatMs ?? DEFAULT_HEARTBEAT_MS,
             handlers: {
@@ -209,14 +318,29 @@ export class TeamClient {
                     // says which protocol and which methods, and asking before it would
                     // be asking on a guess.
                 },
-                onMessage: (text) => this.receive(text),
-                onClose: (closed) => this.dropped(closed),
+                onMessage: (text) => {
+                    if (own()) this.receive(text);
+                },
+                onClose: (closed) => {
+                    if (own()) this.dropped(closed);
+                },
             },
         });
     }
 
     private dropped(closed: TeamSocketClosed): void {
         this.socket = null;
+        // Said before anything else decides what happens next, because until this line a
+        // session that never opened left nothing in the log at all: the screens said "not
+        // answering", and nothing on disk said whether that was a refused connection, a
+        // certificate, a timeout or a 401.
+        if (!this.disposed && closed.detail !== this.loggedDrop) {
+            this.loggedDrop = closed.detail;
+            this.options.log?.(
+                `[Team] No session with ${this.options.remoteOrigin} at ${this.options.authUrl}: ${closed.detail}` +
+                    (closed.status === undefined ? "" : ` (HTTP ${closed.status})`),
+            );
+        }
         // **What the server said it serves is kept.** A dropped socket does not un-say
         // it: the capabilities describe the deployment, and the state describes the
         // connection. Clearing them made every screen drawn from a capability vanish the
@@ -237,17 +361,24 @@ export class TeamClient {
         // A refusal is final until somebody does something about it. Retrying a token the
         // server has already declined is a request a minute that will never work, and it
         // hides the one thing the author has to be told.
-        if (closed.status === 401 || this.stopped) {
+        //
+        // Unless the token it declined is no longer the one held: the sign-in was renewed while
+        // that socket was opening, and the new token is tried straight away.
+        const stale = this.presented !== this.token;
+        const declined = closed.status === 401 && !stale;
+        if (declined) this.refused = true;
+        if (declined || this.stopped) {
             this.stopped = true;
             this.moveTo("offline", closed.detail);
             return;
         }
+        if (stale) this.backoff = BACKOFF_FIRST_MS;
         this.moveTo("offline", closed.detail);
         if (this.disposed) return;
 
         this.retry = setTimeout(() => {
             this.retry = undefined;
-            if (!this.disposed && !this.stopped) this.open();
+            if (!this.disposed && !this.stopped && this.socket === null) this.open();
         }, this.backoff);
         this.retry.unref?.();
         this.backoff = Math.min(this.backoff * 2, BACKOFF_LIMIT_MS);
@@ -342,6 +473,7 @@ export class TeamClient {
     private async ready(): Promise<{ ok: true } | { ok: false; problem: TeamProblemOf }> {
         if (this.state === "ready") return { ok: true };
         if (this.stopped) {
+            if (this.refused) return { ok: false, problem: { kind: "signed-out" } };
             return { ok: false, problem: { kind: "offline", detail: this.detail ?? "refused" } };
         }
         this.connect();
@@ -412,7 +544,10 @@ export class TeamClient {
                 // does not is why. `unauthenticated` is the one worth keeping, because it
                 // is the one reconnecting cannot fix.
                 this.detail = frame.message;
-                if (frame.code === "unauthenticated") this.stopped = true;
+                if (frame.code === "unauthenticated" && this.presented === this.token) {
+                    this.stopped = true;
+                    this.refused = true;
+                }
                 return;
             case "result":
             case "error":
@@ -439,6 +574,8 @@ export class TeamClient {
         }
         this.hello = frame;
         this.backoff = BACKOFF_FIRST_MS;
+        this.refused = false;
+        this.loggedDrop = undefined;
         this.moveTo("ready", undefined);
         this.wake(true);
         this.options.log?.(
@@ -526,7 +663,7 @@ function projectOf(params: unknown): string | null {
  * **One resolver, shared with the REST side.** A stored `https://host:port` describes the
  * same machine whether a call goes over the socket or over the version-control routes, and
  * two resolvers that disagreed on the port a bare address falls back to - this one once
- * answered 443, the other 41402 - would dial two different servers from one saved address.
+ * answered 443, the other 54080 - would dial two different servers from one saved address.
  * So the address parsing lives in {@link resolveServerEndpoint}, which also strips the
  * brackets an IPv6 literal carries (an address `tls.connect` cannot use), and this hands
  * back the two fields a socket needs.

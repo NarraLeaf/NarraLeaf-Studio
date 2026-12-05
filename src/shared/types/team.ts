@@ -39,6 +39,15 @@
 /** Where the socket is, on the same TLS listener the discovery document arrives over. */
 export const TEAM_SOCKET_PATH = "/api/team/v1/socket";
 
+/**
+ * Where a server keeps the account's Studio settings document (`studio-config`): GET reads it, PUT
+ * replaces it. Read and written by the main process with the account's token, never by a window.
+ */
+export const TEAM_STUDIO_CONFIG_PATH = "/api/team/v1/studio-config";
+
+/** The largest settings document a server keeps. */
+export const TEAM_STUDIO_CONFIG_MAX_BYTES = 1024 * 1024;
+
 /** What the shapes in this file are, as a whole. Compared with the server's opening frame. */
 export const TEAM_PROTOCOL_VERSION = 2;
 
@@ -60,8 +69,24 @@ export const TEAM_PROTOCOL_VERSION = 2;
 export type TeamCapability =
     /** The link session exists at all. Everything below implies it. */
     | "session"
+    /** Studio may sign in through the browser (OAuth); see `vcs/serverOAuth.ts`. */
+    | "oauth"
+    /** Timelines and contribution graphs. */
+    | "activity"
+    /** To-dos, private or a project's, assignable and anchorable to a line or node. */
+    | "todos"
+    /** Mentions, replies and assignments, kept until read. */
+    | "notifications"
+    /** Asking a member to review a range of versions, and their verdict. */
+    | "reviews"
+    /** Names on revisions that a project can be read at. */
+    | "milestones"
+    /** Operators may have the server post its events elsewhere. */
+    | "webhooks"
     /** Threads and comments anchored in a project. */
     | "comments"
+    /** A project's own chat channel, kept on the server. */
+    | "chat"
     /** Which installations are connected, and what each has open. */
     | "clients"
     /** Live sessions: rooms on a project, for finding installations and broadcasting to them. */
@@ -90,7 +115,50 @@ export type TeamCapability =
      * without it answers 404 to the transfer endpoints, so importing an asset during a
      * session against one is a file that never arrives.
      */
-    | "blobs";
+    | "blobs"
+    /**
+     * The server is the authority over a team project's documents: every edit is an intent
+     * (`doc.intent`) the server applies and publishes on the project's `doc` topic, and the
+     * history versions are snapshots it commits. Opening a team project on such a server is
+     * following that topic - there is no room to open or join.
+     */
+    | "documents"
+    /** Where each scene and asset stands - draft, waiting, approved or sent back. Team's record only. */
+    | "approvals"
+    /** An asset held by one person for a while; the server refuses edits to it from anybody else. */
+    | "locks"
+    /** Playable builds kept beside a project, uploaded over HTTP to `/api/team/v1/projects/{project}/builds`. */
+    | "builds"
+    /** Pictures put beside a comment, uploaded to `/api/team/v1/projects/{project}/attachments`. */
+    | "attachments"
+    /** Read-only links for somebody without an account. */
+    | "shares"
+    /** A daily or weekly letter of what is unread, and a person's own Feishu or Slack address. */
+    | "digests"
+    /** Browser push notifications (Web Push) for the web console. */
+    | "push"
+    /** Following a project or one scene, to be told when it changes. */
+    | "watches"
+    /** An emoji on a comment or a chat message. */
+    | "reactions"
+    /** A project's glossary: terms and how each language says them, kept by Team for translators. */
+    | "glossary"
+    /** Which voiced lines are recorded, and which need another take, per language. Team state only. */
+    | "voice"
+    /** Project templates: members, milestones and to-dos to start a project with, or to add to one. */
+    | "templates"
+    /** Accounts may sign in with a code from an authenticator app as well; set up in the web console. */
+    | "two-factor"
+    /** Personal access tokens an account mints for itself, for scripts and tools. */
+    | "api-tokens"
+    /** A project can be archived: read-only and out of the lists, until it is restored. */
+    | "archive"
+    /** How much space each project's files take, against a quota the operator sets. */
+    | "storage"
+    /** An operator can fix an account's settings, by template or one by one; the account reads what is fixed. */
+    | "account-policy"
+    /** The server keeps one copy of an account's Studio settings, for a new computer to restore. */
+    | "studio-config";
 
 /* ------------------------------------------------------------------ frames */
 
@@ -102,6 +170,24 @@ export interface TeamAccount {
     email?: string;
     /** Whether this account may administer the server. Not a permission over any project. */
     operator: boolean;
+}
+
+/**
+ * What an account says about itself, as `account.profile.get` answers.
+ *
+ * `avatarUrl` is a path on the server (`/api/team/v1/avatars/{username}/{sha256}.{ext}`), served
+ * only to a signed-in caller - a renderer reads it through `team.avatar`, never directly.
+ */
+export interface TeamAccountProfile {
+    username: string;
+    displayName: string;
+    /** A line the account wrote about itself. Absent where it wrote none. */
+    bio?: string;
+    avatarUrl?: string;
+    /** An IANA time zone the account chose, for showing its local time. Absent where unset. */
+    timezone?: string;
+    /** Whether it has a session open now. Absent on servers that do not say. */
+    online?: boolean;
 }
 
 /** What a server says before anything is asked of it. */
@@ -176,6 +262,61 @@ export function teamProjectLiveTopic(projectId: string): string {
     return `project:${projectId}/live`;
 }
 
+/** Who belongs to one project, and in which role. */
+export function teamProjectMembersTopic(projectId: string): string {
+    return `project:${projectId}/members`;
+}
+
+/** The to-dos shown to one project's members. */
+export function teamProjectTodosTopic(projectId: string): string {
+    return `project:${projectId}/todos`;
+}
+
+/** One project's review requests. */
+export function teamProjectReviewsTopic(projectId: string): string {
+    return `project:${projectId}/reviews`;
+}
+
+/** One project's milestones. */
+export function teamProjectMilestonesTopic(projectId: string): string {
+    return `project:${projectId}/milestones`;
+}
+
+/** Where one project's scenes and assets stand (the `approvals` capability). */
+export function teamProjectApprovalsTopic(projectId: string): string {
+    return `project:${projectId}/approvals`;
+}
+
+/** Who holds which of one project's assets (the `locks` capability). */
+export function teamProjectLocksTopic(projectId: string): string {
+    return `project:${projectId}/locks`;
+}
+
+/** One project's playable builds (the `builds` capability). */
+export function teamProjectBuildsTopic(projectId: string): string {
+    return `project:${projectId}/builds`;
+}
+
+/** One project's applied edits, saved versions and restores (the `documents` capability). */
+export function teamProjectDocTopic(projectId: string): string {
+    return `project:${projectId}/doc`;
+}
+
+/** A project's chat: a message sent or taken back. */
+export function teamProjectChatTopic(projectId: string): string {
+    return `project:${projectId}/chat`;
+}
+
+/** The signed-in account's own to-dos. Only that account may subscribe. */
+export function teamAccountTodosTopic(accountId: string): string {
+    return `account:${accountId}/todos`;
+}
+
+/** The signed-in account's notifications. Only that account may subscribe. */
+export function teamAccountNotificationsTopic(accountId: string): string {
+    return `account:${accountId}/notifications`;
+}
+
 /**
  * What is being said inside one live session.
  *
@@ -245,6 +386,15 @@ export const TEAM_LIVE_PAYLOAD_LIMIT = 16 * 1024;
 
 /** The most any single field describing an installation may be. */
 export const TEAM_INSTANCE_FIELD_LIMIT = 256;
+
+/** The most one `doc.intent` may carry, as JSON: its document address and its operation. */
+export const TEAM_DOC_INTENT_LIMIT = 96 * 1024;
+
+/** The longest chat message, in characters. */
+export const TEAM_CHAT_BODY_LIMIT = 4096;
+
+/** The longest message or note on an access request, in characters. */
+export const TEAM_ACCESS_REQUEST_MESSAGE_LIMIT = 1000;
 
 /**
  * The most a server sends in one answer, and so the least this build's reader may hold.
@@ -347,13 +497,348 @@ export type TeamThreadEvent =
     | { kind: "thread-created"; thread: TeamThread }
     | { kind: "thread-updated"; thread: TeamThread }
     | { kind: "comment-created"; thread: string; comment: TeamComment }
-    | { kind: "comment-updated"; thread: string; comment: TeamComment };
+    | { kind: "comment-updated"; thread: string; comment: TeamComment }
+    | { kind: "reaction"; reaction: TeamReaction };
 
-/** What arrives on the projects topic. */
+/** The eight emoji a server keeps as reactions, in the order it lists them. */
+export const TEAM_REACTIONS = ["👍", "👎", "😄", "🎉", "😕", "❤️", "🚀", "👀"] as const;
+export type TeamReactionEmoji = (typeof TEAM_REACTIONS)[number];
+
+/** One emoji on one comment or chat message, and who gave it. `by` is empty once nobody has. */
+export interface TeamReaction {
+    target: string;
+    emoji: TeamReactionEmoji;
+    by: string[];
+}
+
+/** One term of a project's glossary and how each language says it. */
+export interface TeamGlossaryEntry {
+    id: string;
+    project: string;
+    term: string;
+    /** Locale tag → how that language says it. */
+    translations: Record<string, string>;
+    note?: string;
+    createdAt: number;
+    updatedAt: number;
+    updatedBy?: string;
+}
+
+/** Where one voiced line (by textId) stands in one language. A line with no record is not recorded. */
+export interface TeamVoiceLine {
+    project: string;
+    locale: string;
+    line: string;
+    status: "recorded" | "retake";
+    take?: number;
+    note?: string;
+    updatedAt: number;
+    updatedBy?: string;
+}
+
+/** A project template: members, planned milestones and to-dos it puts into a project. */
+export interface TeamProjectTemplate {
+    id: string;
+    name: string;
+    description?: string;
+    body: {
+        members?: { username: string; template: string }[];
+        milestones?: { name: string; note?: string; dueInDays?: number }[];
+        todos?: { title: string; body?: string; kind?: string; locale?: string; labels?: string[]; milestone?: string; dueInDays?: number }[];
+    };
+    createdBy?: string;
+    createdAt: number;
+    updatedAt: number;
+}
+
+/** What `templates.apply` put into a project. */
+export interface TeamTemplateApplied {
+    members: string[];
+    milestones: number;
+    todos: number;
+    skipped: string[];
+}
+
+/** Following a project (no scope) or one scene of it (`scene:{id}`), as `watches.list` answers. */
+export interface TeamWatch {
+    project: string;
+    scope?: string;
+    createdAt: number;
+}
+
+/**
+ * What arrives on the projects topic. Each goes only to the accounts it concerns: a project
+ * being made or forgotten to its members, `project-access-changed` to the one account whose
+ * role in it changed — read the list again.
+ */
 export type TeamProjectsEvent =
     | { kind: "project-created"; project: string }
     | { kind: "project-forgotten"; project: string }
-    | { kind: "project-read"; project: string };
+    | { kind: "project-read"; project: string }
+    | { kind: "project-access-changed"; project: string }
+    | { kind: "access-request"; request: TeamAccessRequest };
+
+/**
+ * An account's role in one project, most able first. Owners and editors open the
+ * repository; reviewers and viewers read the project through Team only, because the
+ * version-control server does not tell a read from a write. Every project row the server
+ * answers with carries the caller's own role as `role`.
+ */
+export type TeamProjectRole = "owner" | "editor" | "reviewer" | "viewer";
+
+/**
+ * The parts of a project an owner grants editing of separately. An editor kept to some of them
+ * has `areas` on its member row and on the project rows it is answered; no list means all.
+ */
+export const TEAM_PROJECT_AREAS = ["story", "characters", "assets", "ui", "localization", "config"] as const;
+export type TeamProjectArea = (typeof TEAM_PROJECT_AREAS)[number];
+
+/**
+ * Whether a role may open the repository: pull, commit and push. An editor kept to some areas
+ * may not - the repository cannot tell one file from another - and edits through Team instead.
+ */
+export function teamRoleReachesRepository(
+    role: TeamProjectRole | undefined,
+    areas?: readonly TeamProjectArea[],
+): boolean {
+    if (role === "editor" && areas !== undefined && areas.length < TEAM_PROJECT_AREAS.length) {
+        return false;
+    }
+    return role === undefined || role === "owner" || role === "editor";
+}
+
+/** A named grant every Team and every Studio knows by the same id. */
+export interface TeamPermissionTemplate {
+    id: string;
+    role: TeamProjectRole;
+    /** For an editor kept to some areas, which ones; absent for all of them. */
+    areas?: readonly TeamProjectArea[];
+}
+
+/** The templates, in the order a picker shows them; pinned to the contract's `permissionTemplates`. */
+export const TEAM_PERMISSION_TEMPLATES = [
+    { id: "owner", role: "owner" },
+    { id: "editor", role: "editor" },
+    { id: "writer", role: "editor", areas: ["story", "characters"] },
+    { id: "artist", role: "editor", areas: ["characters", "assets", "ui"] },
+    { id: "translator", role: "editor", areas: ["localization"] },
+    { id: "engineer", role: "editor", areas: ["ui", "config"] },
+    { id: "reviewer", role: "reviewer" },
+    { id: "viewer", role: "viewer" },
+] as const satisfies readonly TeamPermissionTemplate[];
+export type TeamPermissionTemplateId = (typeof TEAM_PERMISSION_TEMPLATES)[number]["id"];
+
+/** The template a grant is, if it is one: the same role and exactly the same areas (all areas is `editor`). */
+export function teamTemplateOf(
+    role: TeamProjectRole,
+    areas?: readonly TeamProjectArea[],
+): (TeamPermissionTemplate & { id: TeamPermissionTemplateId }) | undefined {
+    const all = (list?: readonly TeamProjectArea[]) => list === undefined || TEAM_PROJECT_AREAS.every((area) => list.includes(area));
+    return (TEAM_PERMISSION_TEMPLATES as readonly (TeamPermissionTemplate & { id: TeamPermissionTemplateId })[]).find((template) => {
+        if (template.role !== role) return false;
+        if (role !== "editor") return true;
+        if (template.areas === undefined) return all(areas);
+        if (areas === undefined || all(areas)) return false;
+        return template.areas.length === areas.length && template.areas.every((area) => areas.includes(area));
+    });
+}
+
+/** A request for access: to a project (`project`), or for leave to make projects (`creator`). */
+export interface TeamAccessRequest {
+    id: number;
+    kind: "project" | "creator";
+    project?: string;
+    projectName?: string;
+    requester: string;
+    requesterName?: string;
+    role?: TeamProjectRole;
+    areas?: TeamProjectArea[];
+    template?: string;
+    /** The asker's role in the project when it asked, if it had one. */
+    currentRole?: TeamProjectRole;
+    message?: string;
+    status: "pending" | "approved" | "denied" | "withdrawn";
+    at: number;
+    decidedBy?: string;
+    decidedAt?: number;
+    note?: string;
+    grantedRole?: TeamProjectRole;
+    grantedAreas?: TeamProjectArea[];
+}
+
+/** A project the caller has no role in, as `projects.discover` answers. */
+export interface TeamDiscoverableProject {
+    id: string;
+    name: string;
+    description?: string;
+}
+
+/** One account's place in one project, as `projects.members.list` answers. */
+export interface TeamProjectMember {
+    username: string;
+    displayName: string;
+    role: TeamProjectRole;
+    addedBy?: string;
+    addedAt: number;
+    /** The areas an editor may change, when the owners kept them to some. */
+    areas?: TeamProjectArea[];
+}
+
+/** One installation the account is signed in on through the browser, as `account.devices.list` answers. */
+export interface TeamAccountDevice {
+    id: string;
+    name: string;
+    client: string;
+    signedInAt: number;
+    lastUsedAt: number;
+}
+
+/** A to-do, as `todos.*` answer and the to-do topics carry it. */
+export interface TeamTodo {
+    id: string;
+    owner: string;
+    assignee?: string;
+    project?: string;
+    anchor?: { document: string; element: string; revision?: string };
+    title: string;
+    body?: string;
+    status: "open" | "doing" | "done";
+    visibility: "private" | "project";
+    /** What it asks for. Absent from a server older than kinds, where everything is a task. */
+    kind?: "task" | "asset" | "translation" | "voice";
+    /** The language a translation or voice to-do is about. */
+    locale?: string;
+    /** The asset that answered an asset request. */
+    asset?: string;
+    /** Free labels - "chapter 1", "voice" - absent from a server older than them. */
+    labels?: string[];
+    dueAt?: number;
+    createdAt: number;
+    updatedAt: number;
+    doneAt?: number;
+    /** The revision that finished it, where it was ticked off in a commit. */
+    doneRevision?: string;
+    /** The milestone of the same project it counts toward, by id. */
+    milestone?: string;
+}
+
+/** Where one scene or asset stands. `target` is `scene:{id}` or `asset:{id}`. */
+export interface TeamApproval {
+    project: string;
+    target: string;
+    status: "draft" | "pending" | "approved" | "changes";
+    /** Who moved it there, by username. */
+    by?: string;
+    /** Why - always there when it was sent back. */
+    note?: string;
+    at: number;
+}
+
+export type TeamApprovalsEvent = { kind: "approval-set"; approval: TeamApproval };
+
+/** Somebody holds one asset of a project until `expiresAt`. */
+export interface TeamAssetLock {
+    project: string;
+    asset: string;
+    /** Who holds it, by username. */
+    holder: string;
+    note?: string;
+    at: number;
+    expiresAt: number;
+}
+
+export type TeamLocksEvent =
+    | { kind: "lock-set"; lock: TeamAssetLock }
+    | { kind: "lock-released"; project: string; asset: string };
+
+/** How long `assets.lock` holds an asset when it is not told, in minutes. */
+export const TEAM_ASSET_LOCK_DEFAULT_MINUTES = 4 * 60;
+
+/** One playable build kept beside a project. The bytes are at `/api/team/v1/projects/{project}/builds/{id}`. */
+export interface TeamBuild {
+    id: string;
+    project: string;
+    name: string;
+    note?: string;
+    /** The revision it was built from, where the uploader said. */
+    revision?: string;
+    /** What it runs on, as the uploader put it: `windows`, `mac`, `web`... Never interpreted. */
+    platform?: string;
+    /** The file's own name, for the download. */
+    file: string;
+    size: number;
+    sha256: string;
+    uploadedBy?: string;
+    createdAt: number;
+    /** The one build of the project to play now. At most one is. */
+    latest: boolean;
+}
+
+export type TeamBuildsEvent =
+    | { kind: "build-set"; build: TeamBuild }
+    | { kind: "build-removed"; build: string };
+
+/** A picture kept beside a comment. Its bytes are at `/api/team/v1/projects/{project}/attachments/{id}`. */
+export interface TeamAttachment {
+    id: string;
+    project: string;
+    type: "png" | "jpg" | "webp";
+    size: number;
+    uploadedBy?: string;
+    createdAt: number;
+}
+
+/** A read-only link for somebody without an account. The token is shown once, at creation. */
+export interface TeamShareLink {
+    id: string;
+    project: string;
+    label: string;
+    /** `project`, or `story:{id}`. Never read by the server. */
+    scope: string;
+    revision: string;
+    paths?: string[];
+    allowComments: boolean;
+    expiresAt?: number;
+    revokedAt?: number;
+    createdBy?: string;
+    createdAt: number;
+    lastUsedAt?: number;
+    uses: number;
+}
+
+/** The largest build a server takes. */
+export const TEAM_BUILD_MAX_BYTES = 1024 * 1024 * 1024;
+/** The largest picture a server keeps beside a comment. */
+export const TEAM_ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024;
+/** How a comment body points at a picture kept beside it. */
+export function teamAttachmentMarker(id: string): string {
+    return `[[attachment:${id}]]`;
+}
+
+export type TeamTodosEvent =
+    | { kind: "todo-set"; todo: TeamTodo }
+    | { kind: "todo-removed"; todo: string };
+
+/** One notification, as `notifications.list` answers. */
+export interface TeamNotification {
+    id: number;
+    kind: "mention" | "reply" | "assigned" | "review-requested" | "review-answered" | "access-requested" | "access-decided" | "watch";
+    project?: string;
+    ref?: string;
+    actor?: string;
+    summary?: string;
+    at: number;
+    readAt?: number;
+}
+
+export type TeamNotificationsEvent =
+    | { kind: "notification"; notification: TeamNotification }
+    | { kind: "notifications-read"; ids: number[] | "all" };
+
+/** What arrives on a project's members topic. */
+export type TeamProjectMembersEvent =
+    | { kind: "member-set"; member: TeamProjectMember }
+    | { kind: "member-removed"; username: string };
 
 /* ------------------------------------------------------- client instances */
 
@@ -381,6 +866,12 @@ export interface TeamClientInstance {
     project?: string;
     /** What that project stands at on that machine, as it reported it. */
     revision?: string;
+    /**
+     * The document it has in front of it, in anchor terms (`story:<id>`, `ui:<id>`), and since
+     * when (the server's clock). A hint for somebody about to open the same one, never a lock.
+     */
+    editing?: string;
+    editingSince?: number;
     /** When it announced itself on its current link session. Epoch ms, the server's clock. */
     since: number;
 }
@@ -557,6 +1048,86 @@ export const TeamMethod = {
     projectsHistory: "projects.history",
     projectsCreate: "projects.create",
     projectsForget: "projects.forget",
+    projectsMembersList: "projects.members.list",
+    projectsMembersSet: "projects.members.set",
+    projectsMembersRemove: "projects.members.remove",
+    projectsDiscover: "projects.discover",
+    accessRequestsList: "access.requests.list",
+    accessRequestsCreate: "access.requests.create",
+    accessRequestsDecide: "access.requests.decide",
+    accessRequestsWithdraw: "access.requests.withdraw",
+    projectsUpdate: "projects.update",
+    projectsWebhooksList: "projects.webhooks.list",
+    projectsWebhooksCreate: "projects.webhooks.create",
+    projectsWebhooksDelete: "projects.webhooks.delete",
+    projectsWebhooksTest: "projects.webhooks.test",
+    projectsWebhooksDeliveries: "projects.webhooks.deliveries",
+    projectsWebhooksRedeliver: "projects.webhooks.redeliver",
+    accountDevicesList: "account.devices.list",
+    accountDevicesRevoke: "account.devices.revoke",
+    accountProfileGet: "account.profile.get",
+    accountProfileUpdate: "account.profile.update",
+    activityList: "activity.list",
+    activityHeatmap: "activity.heatmap",
+    todosList: "todos.list",
+    todosCreate: "todos.create",
+    todosUpdate: "todos.update",
+    todosDelete: "todos.delete",
+    reviewsList: "reviews.list",
+    reviewsCreate: "reviews.create",
+    reviewsUpdate: "reviews.update",
+    milestonesList: "milestones.list",
+    chatList: "chat.list",
+    chatSend: "chat.send",
+    chatDelete: "chat.delete",
+    milestonesCreate: "milestones.create",
+    milestonesDelete: "milestones.delete",
+    milestonesUpdate: "milestones.update",
+    approvalsList: "approvals.list",
+    approvalsSet: "approvals.set",
+    approvalsHistory: "approvals.history",
+    assetsLocks: "assets.locks",
+    assetsLock: "assets.lock",
+    assetsUnlock: "assets.unlock",
+    buildsList: "builds.list",
+    buildsUpdate: "builds.update",
+    buildsDelete: "builds.delete",
+    attachmentsDelete: "attachments.delete",
+    sharesList: "shares.list",
+    sharesCreate: "shares.create",
+    sharesRevoke: "shares.revoke",
+    filtersList: "filters.list",
+    filtersSave: "filters.save",
+    filtersDelete: "filters.delete",
+    adminWebhooksList: "admin.webhooks.list",
+    adminWebhooksCreate: "admin.webhooks.create",
+    adminWebhooksDelete: "admin.webhooks.delete",
+    adminWebhooksTest: "admin.webhooks.test",
+    adminWebhooksDeliveries: "admin.webhooks.deliveries",
+    adminWebhooksRedeliver: "admin.webhooks.redeliver",
+    notificationsList: "notifications.list",
+    notificationsRead: "notifications.read",
+    notificationsPrefs: "notifications.prefs",
+    notificationsPrefsSet: "notifications.prefs.set",
+    notificationsHookTest: "notifications.hook.test",
+    notificationsDigestNow: "notifications.digest.now",
+    pushKey: "push.key",
+    pushSubscribe: "push.subscribe",
+    pushUnsubscribe: "push.unsubscribe",
+    pushTest: "push.test",
+    watchesList: "watches.list",
+    watchesSet: "watches.set",
+    reactionsList: "reactions.list",
+    reactionsToggle: "reactions.toggle",
+    glossaryList: "glossary.list",
+    glossarySet: "glossary.set",
+    glossaryDelete: "glossary.delete",
+    voiceList: "voice.list",
+    voiceSet: "voice.set",
+    templatesList: "templates.list",
+    templatesSave: "templates.save",
+    templatesDelete: "templates.delete",
+    templatesApply: "templates.apply",
     membersList: "members.list",
     threadsList: "threads.list",
     threadsGet: "threads.get",
@@ -568,6 +1139,7 @@ export const TeamMethod = {
     clientsAnnounce: "clients.announce",
     clientsWithdraw: "clients.withdraw",
     clientsList: "clients.list",
+    serverPing: "server.ping",
     liveList: "live.list",
     liveOpen: "live.open",
     liveJoin: "live.join",
@@ -588,6 +1160,15 @@ export const TeamMethod = {
     /** Answer somebody who asked, which only the room's opener may do. */
     liveAnswerJoin: "live.answerJoin",
     liveSay: "live.say",
+    // A team project's documents, with the server as their authority (`documents`).
+    docHead: "doc.head",
+    docEffects: "doc.effects",
+    docBase: "doc.base",
+    docFiles: "doc.files",
+    docFile: "doc.file",
+    docIntent: "doc.intent",
+    docSnapshot: "doc.snapshot",
+    docRestore: "doc.restore",
     overlayList: "overlay.list",
     overlayPut: "overlay.put",
     overlayDrop: "overlay.drop",
@@ -595,6 +1176,7 @@ export const TeamMethod = {
     // decisions and its health. Announced by the `admin` capability and refused to anybody
     // who is not an operator. Named here because the contract names them and this list is
     // the whole of it; Studio calls none of them.
+    adminDocumentsStatus: "admin.documents.status",
     adminUsersList: "admin.users.list",
     adminUsersCreate: "admin.users.create",
     adminUsersDisable: "admin.users.disable",
@@ -602,6 +1184,11 @@ export const TeamMethod = {
     adminUsersGrantAdmin: "admin.users.grantAdmin",
     adminUsersRevokeAdmin: "admin.users.revokeAdmin",
     adminUsersRevokeTokens: "admin.users.revokeTokens",
+    adminUsersSetCreator: "admin.users.setCreator",
+    adminUsersDelete: "admin.users.delete",
+    adminUsersLock: "admin.users.lock",
+    adminUsersUnlock: "admin.users.unlock",
+    adminUsersUpdate: "admin.users.update",
     adminTokensMint: "admin.tokens.mint",
     adminSettingsList: "admin.settings.list",
     adminSettingsSet: "admin.settings.set",
@@ -610,6 +1197,38 @@ export const TeamMethod = {
     adminKeysRetire: "admin.keys.retire",
     adminAuditList: "admin.audit.list",
     adminServerStatus: "admin.server.status",
+    adminBrandSet: "admin.brand.set",
+    adminEmailTest: "admin.email.test",
+    adminUsersResetLink: "admin.users.resetLink",
+    adminUsersResetTwoFactor: "admin.users.resetTwoFactor",
+    adminStorageList: "admin.storage.list",
+    adminBackupsList: "admin.backups.list",
+    adminBackupsCreate: "admin.backups.create",
+    // The account's own two-step sign-in and access tokens (`two-factor`, `api-tokens`).
+    // Set up in the web console, which can show a secret; Studio only sends codes.
+    accountTotpStatus: "account.totp.status",
+    accountTotpBegin: "account.totp.begin",
+    accountTotpConfirm: "account.totp.confirm",
+    accountTotpDisable: "account.totp.disable",
+    accountTotpRecovery: "account.totp.recovery",
+    accountTokensList: "account.tokens.list",
+    accountTokensCreate: "account.tokens.create",
+    accountTokensRevoke: "account.tokens.revoke",
+    // Archiving a project, and how much it stores (`archive`, `storage`).
+    projectsArchive: "projects.archive",
+    projectsRestore: "projects.restore",
+    projectsStorage: "projects.storage",
+    // What an operator fixed on the account, and the Studio settings kept for it
+    // (`account-policy`, `studio-config`). The settings themselves travel over HTTP at
+    // TEAM_STUDIO_CONFIG_PATH; these only read and forget them.
+    accountPolicy: "account.policy",
+    accountStudioConfig: "account.studioConfig",
+    accountStudioConfigDelete: "account.studioConfig.delete",
+    adminPoliciesList: "admin.policies.list",
+    adminPoliciesSave: "admin.policies.save",
+    adminPoliciesDelete: "admin.policies.delete",
+    adminUsersPolicy: "admin.users.policy",
+    adminUsersPolicySet: "admin.users.policySet",
 } as const;
 
 /**
@@ -651,6 +1270,14 @@ export type TeamProblem =
      * server again with its token.
      */
     | { kind: "no-token" }
+    /**
+     * The server would not have the token this installation presented: it expired, or the
+     * server ended this device's sign-in.
+     *
+     * Not `offline`: the host answered, and waiting does not help. Not `no-token` either: the
+     * token was read and sent. The way out is to sign in to that server again.
+     */
+    | { kind: "signed-out" }
     /** Not connected at the moment. The detail is why, for a log rather than a screen. */
     | { kind: "offline"; detail: string }
     /** That server does not offer this. Checked rather than attempted. */
@@ -681,6 +1308,12 @@ export interface TeamConnection {
     /** What the server called itself in its opening frame. */
     serverName?: string;
     serverVersion?: string;
+    /**
+     * The id the server gave this link session in its opening frame, present only while `ready`.
+     * A reconnect is a new session with a new id, which is how a window tells that whatever it
+     * agreed with the server (the document kernel, see `doc.head`) has to be agreed again.
+     */
+    session?: string;
     /** Why it is not ready, in English, for a log. Absent while it is. */
     detail?: string;
     /**
@@ -704,4 +1337,45 @@ export interface TeamEventMessage {
     topic: string;
     seq: number;
     payload: unknown;
+}
+
+/** Backing the author's Studio settings up to a server, or reading them back. */
+export type TeamStudioConfigRequest =
+    | { readonly remoteOrigin: string; readonly action: "download" }
+    | { readonly remoteOrigin: string; readonly action: "upload"; readonly content: string };
+
+/** Why a settings backup or restore did not happen. */
+export type TeamStudioConfigRefusal =
+    /** No sign-in is held for that server, or the server no longer takes it. */
+    | "signed-out"
+    /** The account's policy does not allow it: settings kept read-only, or not kept at all. */
+    | "forbidden"
+    /** Larger than the server keeps. */
+    | "too-large"
+    /** The server is older than `studio-config`. */
+    | "unsupported"
+    /** The server could not be reached. */
+    | "unreachable"
+    /** Anything else the server said no to; `message` carries its sentence. */
+    | "failed";
+
+/**
+ * What came of it. A download with no `content` means the server keeps nothing for this account yet.
+ */
+export type TeamStudioConfigOutcome =
+    | { ok: true; content?: string }
+    | { ok: false; reason: TeamStudioConfigRefusal; message?: string };
+
+/** What a workspace asks of the main process to put one artifact of its last build on its server. */
+export interface TeamUploadBuildRequest {
+    readonly remoteOrigin: string;
+    readonly projectId: string;
+    /** Absolute path of one artifact of the project's last build. */
+    readonly artifact: string;
+    readonly name: string;
+    readonly note?: string;
+    /** Studio's platform name (`macos` and so on). */
+    readonly platform?: string;
+    readonly revision?: string;
+    readonly latest?: boolean;
 }

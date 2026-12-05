@@ -21,6 +21,8 @@ export const blueprint = {
     breakpoint: {
         add: "ブレークポイントを追加",
         remove: "ブレークポイントを取り除く",
+        dotTip: "ブレークポイント：クリックで取り除き、右クリックで編集",
+        dotTipConditional: "条件付きブレークポイント：クリックで取り除き、右クリックで条件を編集",
         enable: "ブレークポイントを有効にする",
         disable: "ブレークポイントを無効にする",
         edit: "ブレークポイントを編集…",
@@ -76,6 +78,30 @@ export const blueprint = {
             one: "{count} 件の参照が未解決",
             other: "{count} 件の参照が未解決",
         },
+    },
+    textPaste: {
+        pasted: {
+            one: "ブループリントテキストから {count} 個のノードを貼り付けた",
+            other: "ブループリントテキストから {count} 個のノードを貼り付けた",
+        },
+        warnings: {
+            one: "{count} 件の警告",
+            other: "{count} 件の警告",
+        },
+        refusedAtLine: "ブループリントテキストを貼り付けなかった。{line} 行目：{reason}",
+        refused: "ブループリントテキストを貼り付けなかった：{reason}",
+        moreProblems: {
+            one: "ほか {count} 件の問題",
+            other: "ほか {count} 件の問題",
+        },
+    },
+    textCopy: {
+        menu: "テキストとしてコピー",
+        copied: {
+            one: "{count} 個のノードをブループリントテキストとしてコピーした",
+            other: "{count} 個のノードをブループリントテキストとしてコピーした",
+        },
+        failed: "ブループリントテキストをクリップボードに書き込めなかった",
     },
     addNode: {
         close: "ノード追加のメニューを閉じる",
@@ -650,6 +676,7 @@ export const blueprint = {
     tool: {
         select: "選択ツール",
         pan: "キャンバスを動かす",
+        addNode: "ノードを追加（キャンバスの空いた所を右クリックしても可）",
     },
     minimap: {
         label: "グラフ全体図",
@@ -873,6 +900,7 @@ export const blueprint = {
         image: "画像",
         in: "イン",
         inGame: "ゲーム中",
+        input: "入力",
         index: "位置",
         integer: "整数",
         isEntering: "入場中か",
@@ -1676,9 +1704,6 @@ export const blueprint = {
         setVideoSpeed: "動画の再生の速さを設定する。1 が通常、2 が 2 倍、0.5 が半分。0.0625 から 16 の範囲に収まる",
         getVideoVolume: "動画の音量（0 から 1）。ウィジェットで設定した値、または「動画の音量を設定」で設定した値で、プレイヤーの音量設定は含まない",
         isVideoMuted: "動画が消音されているとき真",
-    },
-    live: {
-        nodeClaimed: "{name} がこのノードを編集している",
     },
     overview: {
         title: "ブループリント一覧",

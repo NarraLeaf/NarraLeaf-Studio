@@ -161,6 +161,10 @@ export interface GlobalStateType extends Record<string, any> {
     "ui.statusBar.hiddenItems": string[];
     /** The search pill in the title bar. With it hidden the command palette grows its own input. */
     "ui.titleBarSearch.visible": boolean;
+    /** Whether the signed-in Team account is drawn in the workspace title bar while connected. */
+    "ui.teamAvatar.visible": boolean;
+    /** Whether the round trip to the Team server is shown in the status bar's Team cell. */
+    "ui.teamLatency.visible": boolean;
     /**
      * Watermark background. `ui.backgroundImage` is a *file name* inside the userData/backgrounds
      * cache, never a path - the main process resolves it by basename so a renderer cannot steer
@@ -327,6 +331,23 @@ export interface GlobalStateType extends Record<string, any> {
      */
     "workspace.reopenLastProject": boolean;
     /**
+     * Closing a workspace window - the close box, the macOS red light, Cmd+W - brings the home
+     * screen up when it was the last workspace on screen.
+     *
+     * Read by `App.handleWorkspaceExitRequest` for the `"close"` intent only; File ▸ Back to
+     * Launcher always goes home, and a quit never does. Off, the close stands on its own and the
+     * last-window handling takes over: Studio stays resident (the Dock on macOS, the tray
+     * elsewhere) rather than quitting.
+     *
+     * On by default. With a second workspace still open the home screen is not raised whatever
+     * this says - the author already has somewhere to work, and a launcher appearing beside it is
+     * a window they did not ask for.
+     *
+     * A new key rather than the retired `workspace.returnToLauncherOnClose`, which every older
+     * profile still carries and `sweepRetiredKeys` deletes on each start.
+     */
+    "workspace.closeShowsLauncher": boolean;
+    /**
      * Open a workspace window maximized rather than at the frame it was placed at.
      *
      * Read by `App.launchWorkspace` as each window is built. Off by default: the frame a workspace
@@ -443,6 +464,12 @@ export interface GlobalStateType extends Record<string, any> {
      * the author wants Studio interrupting to record, which is a habit rather than a
      * property of any one project.
      */
+    /** Automatic scene content snapshots (SceneHistoryService). */
+    "story.autoSnapshot.enabled": boolean;
+    /** Minutes from the first unrecorded change to the automatic snapshot. */
+    "story.autoSnapshot.intervalMinutes": number;
+    /** Newest automatic snapshots kept per scene before thinning to one a day. */
+    "story.autoSnapshot.keepRecent": number;
     "versionControl.checkpointIntervalMinutes": number;
     /**
      * Record a checkpoint when a workspace window is closed.
@@ -534,6 +561,13 @@ export interface GlobalStateType extends Record<string, any> {
      */
     "versionControl.serverTokens": Record<string, string>;
     /**
+     * The sealed refresh token for each server signed in to through the browser, keyed
+     * like the tokens. Spent and replaced on every renewal; see `vcs/serverOAuth.ts`.
+     *
+     * **Never leaves the main process.** Nothing over IPC reads it.
+     */
+    "versionControl.serverRefreshTokens": Record<string, string>;
+    /**
      * What this installation of Studio calls itself to a Team server.
      *
      * A random id, minted the first time a session is opened and never again, and the
@@ -561,20 +595,21 @@ export interface GlobalStateType extends Record<string, any> {
      */
     "team.machineLabel": string;
     /**
-     * The live session a window was hosting when it went away, by repository id.
+     * Which Team account the launcher's face shows, and when the author picked it there.
      *
-     * **The one thing about a session that has to survive a window, and only for a minute.** A room
-     * lives in a server's memory and belongs to the window that opened it, so the moment that window
-     * goes - a reload, a crash, a laptop closing - the server ends it, and everybody in it is told.
-     * Nothing left anywhere else says the collaboration was meant to carry on, so a reload used to
-     * be indistinguishable from a goodbye.
-     *
-     * Written when a window becomes a host and cleared when its author leaves on purpose, so what is
-     * here means "this stopped without anybody asking". `at` is what keeps it from meaning anything
-     * else: a record older than a couple of minutes is a session that ended some time ago, and a
-     * workspace opening on it must not start a room around an author who came back tomorrow.
+     * Null until somebody picks one, which reads as the server signed in to last. A pick
+     * stands until a later sign-in, so an account just added is the one shown without a
+     * second step; see `activeSignIn` in `TeamAccountMenu.tsx`. Only which face to draw:
+     * nothing is sent as this account because of it, since every project already carries
+     * its own answer about which sign-in it uses.
      */
-    "team.hostedLiveSessions": Record<string, { story: string; at: number }>;
+    "team.activeAccount": { remoteOrigin: string; chosenAt: number } | null;
+    /**
+     * Where the launcher lists the projects on a Team server: in the Projects tab beside the
+     * ones on this disk, or in the Team tab on their own. See
+     * lib/settings/teamProjectsPlacement.
+     */
+    "team.projectsPlacement": "projects" | "team";
     /**
      * Follow mode: each write an agent makes opens the tab it landed in, brings it to the front and
      * outlines the change. Studio-wide rather than per project, and on by default - see
@@ -616,6 +651,8 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "ui.statusBar.visible": true,
     "ui.statusBar.hiddenItems": [],
     "ui.titleBarSearch.visible": true,
+    "ui.teamAvatar.visible": true,
+    "ui.teamLatency.visible": true,
     // The `ui.background*` keys deliberately have no defaults here. Persisted values are untrusted
     // (opacity has to be clamped, fill/anchor whitelisted), so the renderer normalizes them through
     // readBackgroundSettings - which necessarily carries the fallbacks. Repeating them here would
@@ -635,6 +672,7 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "editor.detachedEditorOnClose": "restoreTab",
     "workspace.confirmBeforeClose": false,
     "workspace.reopenLastProject": false,
+    "workspace.closeShowsLauncher": true,
     "workspace.maximizeOnOpen": false,
     "workspace.recentProjectsLimit": 10,
     "dashboard.openOnWorkspaceOpen": true,
@@ -646,6 +684,9 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "plugins.registryUrl": "",
     "uiTemplates.registryUrl": "",
     "project.defaultAuthor": "",
+    "story.autoSnapshot.enabled": true,
+    "story.autoSnapshot.intervalMinutes": 10,
+    "story.autoSnapshot.keepRecent": 20,
     "versionControl.checkpointIntervalMinutes": 15,
     "versionControl.checkpointOnClose": true,
     [QUIT_CHECKPOINT_TIMEOUT_KEY]: QUIT_CHECKPOINT_TIMEOUT_DEFAULT_SECONDS,
@@ -654,11 +695,13 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "versionControl.serverSessions": [],
     "versionControl.serverSessionProjects": [],
     "versionControl.serverTokens": {},
+    "versionControl.serverRefreshTokens": {},
     // `team.installationId` deliberately has no default; see its declaration above. A
     // default would be written to disk on first read and every installation would then
     // be calling itself the same thing.
     "team.machineLabel": "",
-    "team.hostedLiveSessions": {},
+    "team.activeAccount": null,
+    "team.projectsPlacement": "projects",
     [AGENT_FOLLOW_KEY]: AGENT_FOLLOW_DEFAULT,
 };
 
@@ -677,7 +720,8 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
  * `workspace.returnToLauncherOnClose` is the switch that used to make closing a workspace and
  * returning to the home screen the same exit. Both are now available at once - the close box and
  * File ▸ Back to Launcher - so nothing reads it, and every profile that predates the split is
- * carrying it.
+ * carrying it. Its successor is `workspace.closeShowsLauncher`, a fresh key so that the value an
+ * old profile carries is not read as the author's answer to the new question.
  *
  * Swept off disk once, at startup, by `GlobalStateManager.sweepRetiredKeys`.
  */

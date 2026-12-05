@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pencil, RotateCcw, TriangleAlert } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
-import { getInterface } from "@/lib/app/bridge";
 import {
     formatKeybinding,
     keybindingFromKeyboardEvent,
@@ -11,7 +10,8 @@ import {
 import { KEYBINDING_CATALOG } from "@/lib/workspace/services/ui/keybindingCatalog";
 import { isMacPlatform } from "@/lib/app/platform";
 import { SearchBox } from "@/apps/workspace/modules/assets/components/SearchBox";
-import { GlobalStateKeys, GlobalStateValue } from "@shared/types/state/globalState";
+import { useGlobalSettingDraft } from "@/lib/settings/useGlobalSettingDraft";
+import { SettingSaveFailure } from "@/lib/settings/SettingSaveFailure";
 
 interface BindingRow {
     /** Catalog id — what overrides persist under. */
@@ -43,41 +43,11 @@ export function KeybindingsPanel() {
     const { t, formatList } = useTranslation();
     const [query, setQuery] = useState("");
     const [recordingId, setRecordingId] = useState<string | null>(null);
-    const [overrides, setOverrides] = useState<Record<string, string>>({});
+    const { value: overrides, failed, retry, update: persist } = useGlobalSettingDraft(
+        KEYBINDING_OVERRIDES_SETTINGS_KEY,
+        sanitizeKeybindingOverrides,
+    );
     const isMac = isMacPlatform();
-
-    // Seed from global state, then follow cross-window writes — a workspace can reset overrides
-    // too, and two Settings windows may be open at once.
-    useEffect(() => {
-        let mounted = true;
-        void getInterface()
-            .app.state.getGlobalState(KEYBINDING_OVERRIDES_SETTINGS_KEY)
-            .then(result => {
-                if (mounted && result.success) {
-                    setOverrides(sanitizeKeybindingOverrides(result.data.value));
-                }
-            })
-            .catch(() => undefined);
-        const token = getInterface().app.state.onGlobalStateChanged?.(change => {
-            if (change.key === KEYBINDING_OVERRIDES_SETTINGS_KEY) {
-                setOverrides(sanitizeKeybindingOverrides(change.value));
-            }
-        });
-        return () => {
-            mounted = false;
-            token?.cancel();
-        };
-    }, []);
-
-    const persist = useCallback(async (next: Record<string, string>) => {
-        // Optimistic: the broadcast comes back and re-sets the same value, so a failed write is
-        // corrected by the next change event rather than leaving the row lying about its chord.
-        setOverrides(next);
-        await getInterface().app.state.setGlobalState(
-            KEYBINDING_OVERRIDES_SETTINGS_KEY as GlobalStateKeys,
-            next as unknown as GlobalStateValue<GlobalStateKeys>,
-        );
-    }, []);
 
     const applyOverride = useCallback(
         (id: string, key: string | null) => {
@@ -204,9 +174,13 @@ export function KeybindingsPanel() {
     }
 
     const hasOverrides = rows.some(row => row.overridden);
+    /** "Reset all" pressed once: every custom key goes on the second press, so the first asks. */
+    const [confirmingReset, setConfirmingReset] = useState(false);
+    const overrideCount = rows.filter(row => row.overridden).length;
 
     return (
         <div className="flex flex-col">
+            {failed && <SettingSaveFailure retry={retry} />}
             <div className="flex shrink-0 items-center gap-3 pb-2">
                 <SearchBox
                     value={query}
@@ -217,10 +191,31 @@ export function KeybindingsPanel() {
                 <span className="flex-1 truncate text-xs text-fg-subtle">
                     {t("workspace.shell.keybindings.hint")}
                 </span>
-                {hasOverrides && (
+                {hasOverrides && confirmingReset && (
+                    <span className="flex shrink-0 items-center gap-1">
+                        <button
+                            type="button"
+                            onClick={() => setConfirmingReset(false)}
+                            className="rounded-md px-2 py-1 text-xs text-fg-muted transition-colors hover:bg-fill hover:text-fg"
+                        >
+                            {t("common.cancel")}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setConfirmingReset(false);
+                                void persist({});
+                            }}
+                            className="rounded-md bg-danger px-2 py-1 text-xs text-white transition hover:brightness-110"
+                        >
+                            {t("workspace.shell.keybindings.resetAllConfirm", { count: overrideCount })}
+                        </button>
+                    </span>
+                )}
+                {hasOverrides && !confirmingReset && (
                     <button
                         type="button"
-                        onClick={() => void persist({})}
+                        onClick={() => setConfirmingReset(true)}
                         className="shrink-0 rounded-md px-2 py-1 text-xs text-fg-muted transition-colors hover:bg-fill hover:text-fg"
                     >
                         {t("workspace.shell.keybindings.resetAll")}
@@ -228,7 +223,9 @@ export function KeybindingsPanel() {
                 )}
             </div>
 
-            <div className="max-h-[28rem] overflow-y-auto pr-1">
+            {/* No scroll box of its own: the pane already scrolls, and a second one inside it caught the
+                wheel halfway down the page and held it until this list ran out. */}
+            <div>
                 {filteredRows.length === 0 ? (
                     <div className="py-8 text-center text-sm text-fg-subtle">
                         {t("workspace.shell.keybindings.empty")}
@@ -236,7 +233,7 @@ export function KeybindingsPanel() {
                 ) : (
                     grouped.map(group => (
                         <div key={group.category}>
-                            <div className="px-2 pt-3 pb-1 text-xs font-medium text-fg-muted">
+                            <div className="pt-3 pb-1 text-xs text-fg-muted">
                                 {group.category}
                             </div>
                             {group.items.map(row => {
@@ -245,7 +242,7 @@ export function KeybindingsPanel() {
                                 return (
                                     <div
                                         key={row.id}
-                                        className="group flex h-9 items-center gap-3 rounded-md px-2 transition-colors hover:bg-fill-subtle"
+                                        className="group -mx-2 flex h-9 items-center gap-3 rounded-md px-2 transition-colors hover:bg-fill-subtle"
                                     >
                                         <span className="min-w-0 flex-1 truncate text-sm text-fg-muted" data-tip={row.id}>
                                             {row.name}
@@ -268,22 +265,7 @@ export function KeybindingsPanel() {
                                             </span>
                                         )}
 
-                                        {recording ? (
-                                            <span className="shrink-0 rounded-md border border-primary/60 bg-primary/10 px-2 py-0.5 text-xs text-primary">
-                                                {t("workspace.shell.keybindings.recording")}
-                                            </span>
-                                        ) : (
-                                            <button
-                                                type="button"
-                                                onClick={() => setRecordingId(row.id)}
-                                                data-tip={t("workspace.shell.keybindings.record")} aria-label={t("workspace.shell.keybindings.record")}
-                                                className="shrink-0 rounded-md border border-edge bg-fill-subtle px-2 py-0.5 text-xs tabular-nums text-fg-muted transition-colors hover:border-edge-strong hover:text-fg"
-                                            >
-                                                {formatKeybinding(row.effectiveKey, isMac)}
-                                            </button>
-                                        )}
-
-                                        <span className="flex w-12 shrink-0 items-center justify-end gap-1">
+                                        <span className="flex shrink-0 items-center gap-1">
                                             {!recording && (
                                                 <button
                                                     type="button"
@@ -307,6 +289,21 @@ export function KeybindingsPanel() {
                                                 </button>
                                             )}
                                         </span>
+
+                                        {recording ? (
+                                            <span className="shrink-0 rounded-md border border-primary/60 bg-primary/10 px-2 py-0.5 text-xs text-primary">
+                                                {t("workspace.shell.keybindings.recording")}
+                                            </span>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                onClick={() => setRecordingId(row.id)}
+                                                data-tip={t("workspace.shell.keybindings.record")} aria-label={t("workspace.shell.keybindings.record")}
+                                                className="shrink-0 rounded-md border border-edge bg-fill-subtle px-2 py-0.5 text-xs tabular-nums text-fg-muted transition-colors hover:border-edge-strong hover:text-fg"
+                                            >
+                                                {formatKeybinding(row.effectiveKey, isMac)}
+                                            </button>
+                                        )}
                                     </div>
                                 );
                             })}

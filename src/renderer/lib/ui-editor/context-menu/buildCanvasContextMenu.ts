@@ -17,9 +17,11 @@ export function buildCanvasContextMenu(input: BuildCanvasContextMenuInput): Cont
     const items: ContextMenuDef = [];
 
     if (hasClipboard) {
+        // Aimed at the spot right-clicked (into the container there), which is not what Cmd/Ctrl+V
+        // does - so it says where it pastes, and carries no chord (`menuShortcutBindings`).
         items.push({
-            id: "paste",
-            label: translate("common.paste"),
+            id: "paste-here",
+            label: translate("uiEditor.contextMenu.pasteHere"),
             onClick: () => {
                 actions.hideMenu();
                 actions.paste();
@@ -49,6 +51,26 @@ export function buildCanvasContextMenu(input: BuildCanvasContextMenuInput): Cont
             actions.selectAll();
         },
     });
+
+    const layers = input.layersAtPoint ?? [];
+    const selectLayer = input.selectLayer;
+    if (layers.length > 1 && selectLayer) {
+        const shallowest = Math.min(...layers.map(layer => layer.depth));
+        items.push({
+            id: "select-layer",
+            label: translate("uiEditor.contextMenu.selectLayer"),
+            submenu: layers.map(layer => ({
+                id: `select-layer-${layer.elementId}`,
+                // Indented by depth below the shallowest layer listed, so a container reads as the
+                // parent of what is inside it; the selected one is marked as the outline marks it.
+                label: `${"\u2003".repeat(Math.max(0, layer.depth - shallowest))}${layer.selected ? "\u2713 " : ""}${layer.label}`,
+                onClick: () => {
+                    actions.hideMenu();
+                    selectLayer(layer.elementId);
+                },
+            })),
+        });
+    }
 
     if (!menuSelection || menuSelection.elementIds.length === 0) {
         return items;
@@ -154,27 +176,38 @@ export function buildCanvasContextMenu(input: BuildCanvasContextMenuInput): Cont
         });
     }
 
-    items.push(
-        { separator: true, id: "sep-vis" },
-        {
+    // The game's own visibility (the outline's eye only hides a layer on the canvas): offered the way
+    // that would change something - Show for what is hidden, Hide for what is shown - rather than both
+    // rows every time.
+    const layerIds = menuSelection.elementIds.filter(id => {
+        const el = input.document.elements[id];
+        return el != null && el.type !== ROOT;
+    });
+    const someHidden = layerIds.some(id => input.document.elements[id]?.layout.visible === false);
+    const someShown = layerIds.some(id => input.document.elements[id]?.layout.visible !== false);
+    items.push({ separator: true, id: "sep-vis" });
+    if (someHidden) {
+        items.push({
             id: "show-selected",
-            label: translate("common.show"),
+            label: translate("uiEditor.contextMenu.showInGame"),
             disabled: !hasLayer,
             onClick: () => {
                 actions.hideMenu();
                 actions.setSelectedVisible(true);
             },
-        },
-        {
+        });
+    }
+    if (someShown || !hasLayer) {
+        items.push({
             id: "hide-selected",
-            label: translate("common.hide"),
+            label: translate("uiEditor.contextMenu.hideInGame"),
             disabled: !hasLayer,
             onClick: () => {
                 actions.hideMenu();
                 actions.setSelectedVisible(false);
             },
-        },
-    );
+        });
+    }
 
     items.push(
         {

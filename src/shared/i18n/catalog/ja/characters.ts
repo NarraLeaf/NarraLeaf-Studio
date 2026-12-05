@@ -33,6 +33,7 @@ export const characters = {
         // 取り返しのつかなさではなく結果のほう。しかもその結果は行ごとに違う。セリフは名前だけを
         // 残して話者になるが、キャラクターを舞台に出す行にはその形がなく、解決できない参照が残る。
         deleteCharacterDetail: "セリフは名前のまま残る。舞台に出す行は解決できなくなる",
+        deleteFailed: "キャラクター「{name}」を削除できなかった",
         deleteGroupConfirm: "グループ「{name}」を削除するか",
         deleteGroupDetail: "このグループのキャラクターは未分類になる",
     },
@@ -42,6 +43,7 @@ export const characters = {
         renameCharacter: "キャラクター {name} の名前変更",
         createCharacter: "キャラクター {name} の作成",
         editCharacter: "キャラクター {name} の編集",
+        applyBehaviourPresetAll: "すべてのキャラクターにプリセット「{preset}」を適用",
         deleteGroup: "グループ {name} の削除",
         autoFrameAvatars: "{name} のアバターの自動切り抜き",
     },
@@ -213,6 +215,37 @@ export const characters = {
             name: "この組み合わせに名前を付ける",
             missing: "ここに絵がない：{list}",
         },
+        poseBatch: {
+            batchTitle: "画像からポーズを一括追加",
+            autoTitle: "フォルダからポーズを自動追加",
+            selectImages: "ポーズの画像を選択",
+            folder: "フォルダ",
+            folderPlaceholder: "ライブラリのフォルダを選択",
+            allImages: "すべての画像",
+            chooseFolder: "立ち絵を収めたライブラリのフォルダを選択",
+            prefixes: "接頭辞",
+            addPrefix: "接頭辞を追加",
+            removePrefix: "接頭辞 {prefix} を削除",
+            separators: "区切り文字",
+            joiner: "結合文字",
+            joinerSpace: "スペース",
+            joinerUnderscore: "アンダースコア",
+            joinerHyphen: "ハイフン",
+            joinerNone: "なし",
+            selectAll: "すべて選択",
+            found: {
+                other: "{count} 枚の画像",
+            },
+            noMatches: "このフォルダにはこれらの接頭辞で始まる画像がない",
+            nothing: "画像が選択されていない",
+            poseName: "{file} のポーズ名",
+            statusAdded: "追加済み",
+            add: {
+                other: "ポーズを {count} 個追加",
+            },
+            adding: "追加している…",
+            failed: "ポーズを追加できなかった",
+        },
         psd: {
             title: "PSD を読み込む",
             choose: "PSD を選ぶ…",
@@ -297,9 +330,34 @@ export const characters = {
         // 登場の行が書いていないチャンネルはここに戻る。行に出ている動詞（`charOp.enter`）と
         // 同じ言い方にしてある。
         entrance: "登場時の既定値",
-        entranceEmpty: "未設定の間、登場の行はステージの既定値を使う",
         entranceDrag: "ドラッグで配置",
         entranceZoom: "ドラッグで拡大縮小",
+        entranceApplyFramed: "標準の構図を適用",
+        entranceMatch: "「{name}」に合わせる",
+        // キャラクターの振る舞い：話し始め・話し終わりに自動で実行するコマンド行
+        behaviours: "振る舞い",
+        behaviourAdd: "振る舞いを追加",
+        // プリセットは通常のコマンド行を書き込み、一覧で確認・編集できる。数値は登場時の既定値が基準
+        behaviourPresets: "プリセットを適用",
+        behaviourPresetAll: "すべてのキャラクターに適用",
+        behaviourPreset: {
+            dimWhenSilent: "話していないときに暗くする",
+            fadeWhenSilent: "話していないときに薄くする",
+            growWhenSpeaking: "話しているときに拡大する",
+            shrinkWhenSilent: "話していないときに縮小する",
+            frontWhenSpeaking: "話しているときに最前面へ",
+        },
+        behaviourEvent: {
+            startSpeaking: "話し始めたとき",
+            stopSpeaking: "話し終えたとき",
+        },
+        behaviourRemove: "振る舞いを削除",
+        behaviourMore: "その他の操作",
+        behaviourAddRow: "コマンドを追加…",
+        behaviourRowDelete: "コマンドを削除",
+        behaviourRowIncomplete: "コマンドが不完全です",
+        // 台詞と同時に実行できるのはステージ系のコマンドのみ：変形、表情、効果音、カメラ
+        behaviourRowNotAllowed: "このコマンドは振る舞いに使用できません",
         select: "選択",
         thumbnailAlt: "サムネイル",
         color: "色",
@@ -350,8 +408,5 @@ export const characters = {
         // なのは、どちらの種類にもそれがあるから。プリセットならポーズ、レイヤー式ならタグの
         // 組み合わせで、切り抜きはそのどちらかに紐づく。
         portraitScoped: "この見た目にだけ適用",
-    },
-    live: {
-        recordClaimed: "{name} がこのキャラクターを編集している",
     },
 } satisfies LocaleNamespace<"characters">;

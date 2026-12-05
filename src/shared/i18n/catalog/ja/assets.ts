@@ -675,6 +675,7 @@ export const assets = {
         cut: "選んだアセットを切り取り",
         paste: "アセットを貼り付け",
         delete: "選んだアセットまたはグループを削除",
+        deleteBackspace: "選んだアセットまたはグループを削除（Backspace）",
         rename: "選んだアセットまたはグループの名前を変更",
     },
     previewEditor: {
@@ -698,6 +699,7 @@ export const assets = {
     textEditor: {
         loadFailed: "このファイルを読めなかった",
         saveFailed: "このファイルを保存できなかった",
+        unsavedHeld: "「{name}」の変更を保存できなかった。一時的に保持しているので、ファイルを開き直すと戻る",
         caret: "{line} 行、{column} 列",
         // 何かを選択している間、カーソル位置の表示に続けて出す。VS Code と同じ言い方。
         // 範囲が複数の形が別にあるのは、カーソルが 3 つあるときの文字数だけを出しても、
@@ -725,7 +727,6 @@ export const assets = {
      * 入り、作者はたいてい丸ごと打ち替える。
      */
     live: {
-        recordClaimed: "{name} がこのアセットを編集している",
         transferring: "このアセットは {percent}% 転送済み",
         refusedTitle: "セッションに取り込まれていない",
         refusedQuotaOne: "{name} はこのプロジェクトが同時に転送できる量を超えている。転送中のファイルが届いてから読み込む",

@@ -1,4 +1,5 @@
 import { unpatchedFs as fs } from "../utils/unpatchedFs";
+import { parseTeamDeepLink, type TeamDeepLink } from "@shared/utils/teamDeepLink";
 import path from "path";
 import { app as electronApp, screen, session } from "electron";
 import {
@@ -155,14 +156,6 @@ export type OpenProjectOptions = {
      * See `WindowProps[WindowAppType.Workspace].commandLineRun`.
      */
     commandLineRun?: WindowProps[WindowAppType.Workspace]["commandLineRun"];
-    /**
-     * A live session the window should join once it is up. See the prop of the same name.
-     *
-     * ⚠ **Carried into the props for a window this opens, and SENT to one it finds already open.**
-     * One project is one window, so the launcher's request lands on an existing workspace as often
-     * as not - and that window read its props at load, long before anybody asked.
-     */
-    joinLive?: WindowProps[WindowAppType.Workspace]["joinLive"];
 };
 
 /**
@@ -247,6 +240,9 @@ export class App extends BaseApp {
             // Whether a project uses the sign-in held for its server is asked in a window of its
             // own, over the project's workspace, and the manager records the answer.
             (request) => this.askServerSessionUse(request.projectPath, request.session),
+            // A server's token was replaced - signed in again, or renewed - so a Team session
+            // still holding the old one presents the new one rather than its refusal.
+            (remoteOrigin) => this.teamManager.tokenChanged(remoteOrigin),
         );
 
         // A server is now a place Studio holds a session with, and that is a thing of
@@ -287,6 +283,15 @@ export class App extends BaseApp {
         // The tray comes first: the updater rebuilds the tray menu on every state change, and
         // its launch check is scheduled by `initialize()`.
         this.onReady(() => {
+            // Before anything can reach the version-control library: on macOS it points the
+            // library's token store at a directory of Studio's own, and it starts renewing
+            // browser sign-ins. ⚠ Nothing called this when both were written, so neither
+            // happened: every browser sign-in lapsed when its token did, and the keychain kept
+            // asking. See `VcsManager.initialize`.
+            void this.vcsManager.initialize().catch(error => {
+                this.logger.warn(`[Vcs] Version control could not start: ${String(error)}`);
+            });
+
             // Not in a command-line run, which leaves nothing on the machine - an icon in an
             // operator's notification area for the few seconds a job takes, offering a launcher
             // and a Settings panel belonging to a process on its way out, least of all. See
@@ -318,6 +323,15 @@ export class App extends BaseApp {
                 });
             }
         });
+    }
+
+    /**
+     * A system window title in the interface language: "Settings - NarraLeaf Studio" was English in
+     * the Window menu, the Dock and the task switcher whatever language Studio was set to.
+     */
+    private windowTitle(key: "launcher" | "settings" | "workspace" | "projectWizard" | "devMode" | "pluginPermission" | "projectTrust" | "serverSignIn" | "agentAccess" | "serverTrust"): string {
+        const { t } = getMainTranslator(this);
+        return `${t(`menu.windowTitle.${key}`)} - NarraLeaf Studio`;
     }
 
     private readonly devModeManager: DevModeManager;
@@ -488,7 +502,7 @@ export class App extends BaseApp {
             // This window, and only it, is setup until the marker is written (`isFirstRunSetupWindow`).
             this.firstRunSetupGate.open(window);
         }
-        window.setTitle("Launcher - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("launcher"));
         this.applyWindowIcon(window);
         if (unattended) {
             // Nothing to hold back: this one is never anybody's home screen.
@@ -682,6 +696,41 @@ export class App extends BaseApp {
      * Restores before focusing because a minimized window is the common case for the tray - and
      * `focus()` alone leaves a minimized window minimized.
      */
+    /** A `narraleaf://` link that arrived before the home screen could take it. */
+    private pendingDeepLink: TeamDeepLink | null = null;
+
+    /**
+     * Act on a `narraleaf://` link: bring the home screen up and hand it the link.
+     *
+     * Nothing is done to anything here. The link may come from any page or message, so
+     * all it can do is put a question in front of the person — the Add Server dialog with
+     * an address filled in, or a server they already hold, picked out. The launcher reads
+     * the link as it mounts (`takePendingDeepLink`) or, if it is already up, is sent it.
+     */
+    public async handleDeepLink(raw: string): Promise<void> {
+        const link = parseTeamDeepLink(raw);
+        if (link === null) {
+            this.logger.warn("[App] Ignored a narraleaf:// link that is not one Studio reads");
+            return;
+        }
+        this.logger.info("[App] Opening a", link.kind, "link for", link.server);
+        const existing = this.findLauncher();
+        if (existing) {
+            await this.revealLauncher();
+            existing.sendIpcEvent(IPCEventType.appDeepLink, { link });
+            return;
+        }
+        this.pendingDeepLink = link;
+        await this.revealLauncher();
+    }
+
+    /** The link waiting for the home screen, handed over once. */
+    public takePendingDeepLink(): TeamDeepLink | null {
+        const link = this.pendingDeepLink;
+        this.pendingDeepLink = null;
+        return link;
+    }
+
     public async revealLauncher(): Promise<void> {
         const existing = this.findLauncher();
         if (existing) {
@@ -1332,8 +1381,11 @@ export class App extends BaseApp {
             );
             if (!result.success) {
                 this.logger.warn(`[Workspace] Pending saves could not be flushed: ${result.error}`);
-            } else if (!result.data.flushed) {
-                this.logger.warn("[Workspace] Some stores failed to flush; see the workspace's Storage console channel");
+            } else {
+                window.setTeamManaged(result.data.teamManaged === true);
+                if (!result.data.flushed) {
+                    this.logger.warn("[Workspace] Some stores failed to flush; see the workspace's Storage console channel");
+                }
             }
         } catch (error) {
             this.logger.warn(`[Workspace] No answer to the pending-save flush: ${String(error)}`);
@@ -1354,6 +1406,7 @@ export class App extends BaseApp {
             enabled: this.globalState.get("versionControl.checkpointOnClose") !== false,
             projectPath: typeof projectPath === "string" ? projectPath : null,
             workspaceLoaded: window.hasLoadedWorkspace(),
+            teamManaged: window.isTeamManaged(),
             heldElsewhere: typeof projectPath === "string"
                 && this.projectSessionLockManager.heldElsewhere(projectPath) !== null,
         });
@@ -1652,11 +1705,11 @@ export class App extends BaseApp {
             return;
         }
 
-        // The home screen comes up only for the exit that asked for it. A plain close is now
-        // allowed to be a plain close: it hands the decision back to the last-window handling
-        // (tray residency on Windows, staying alive on macOS), which is what the author expects
-        // from a window's close box and from Cmd+W.
-        if (intent === "launcher") {
+        // Back to Launcher always goes home. A plain close (the close box, the macOS red light,
+        // Cmd+W) goes home too when `workspace.closeShowsLauncher` is on and this was the last
+        // workspace on screen; otherwise it stands on its own and the last-window handling takes
+        // over (staying resident in the Dock on macOS, in the tray elsewhere).
+        if (this.exitShowsLauncher(window, intent)) {
             this.reportWorkspaceCloseStage(window, "launcher");
             try {
                 await this.ensureLauncher();
@@ -1673,6 +1726,23 @@ export class App extends BaseApp {
         }
 
         window.forceClose();
+    }
+
+    /**
+     * Whether this exit brings the home screen up before the window goes.
+     *
+     * With another workspace still open the close does not consult the setting: the author already
+     * has somewhere to work, and a launcher appearing beside it is a window they did not ask for -
+     * the second window a project switcher opened alongside would otherwise leave one behind.
+     */
+    private exitShowsLauncher(window: AppWindow<WindowAppType.Workspace>, intent: WorkspaceExitIntent): boolean {
+        if (intent === "launcher") {
+            return true;
+        }
+        if (this.globalState.get("workspace.closeShowsLauncher") !== true) {
+            return false;
+        }
+        return !this.liveWorkspaceWindows().some(other => other !== window);
     }
 
     /**
@@ -1755,7 +1825,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.Settings>(this, config, props);
-        window.setTitle("Settings - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("settings"));
         this.applyWindowIcon(window);
         window.showWhenReady();
 
@@ -1951,7 +2021,7 @@ export class App extends BaseApp {
         // is a lifecycle nobody is keeping, and the next reader would have to prove the id-reuse
         // claim to themselves before touching anything near it.
         window.onClose(() => devModeNetworkPolicy.releaseConfined(workspaceWebContentsId));
-        window.setTitle("Workspace - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("workspace"));
         this.applyWindowIcon(window);
         // Maximized right here rather than once the page reports ready: the window is on screen
         // from the moment it is constructed, so anything later is the author watching a small
@@ -1978,9 +2048,9 @@ export class App extends BaseApp {
         // to await a confirmation sheet and the launcher's window, so always take the close over
         // and re-issue it via forceClose() once settled.
         //
-        // The close box, Cmd+W and Quit all arrive here, and all of them mean "close this window" -
-        // not "take me home". Leaving for the launcher is its own gesture and its own channel; see
-        // `requestWorkspaceExit`.
+        // The close box, the macOS red light and Cmd+W arrive here (a quit bypasses close guards).
+        // Whether the home screen follows is `workspace.closeShowsLauncher`'s call; File ▸ Back to
+        // Launcher is its own channel and always goes home. See `handleWorkspaceExitRequest`.
         window.setCloseGuard(() => {
             this.requestWorkspaceExit(window, "close");
             return true;
@@ -2041,6 +2111,18 @@ export class App extends BaseApp {
                 "session",
             );
         }
+    }
+
+    /** Whether another NarraLeaf Studio holds this project's session lock right now. */
+    public projectHeldElsewhere(projectPath: string): boolean {
+        return this.projectSessionLockManager.heldElsewhere(projectPath) !== null;
+    }
+
+    /** The project of every workspace window still on screen, as each window was opened on it. */
+    public openWorkspaceProjectPaths(): string[] {
+        return this.liveWorkspaceWindows()
+            .map(window => window.getProps().projectPath)
+            .filter((projectPath): projectPath is string => typeof projectPath === "string" && projectPath.length > 0);
     }
 
     /** The live workspace window for a project, if one already has it open. */
@@ -2133,13 +2215,6 @@ export class App extends BaseApp {
 
         const existing = this.findWorkspaceForProject(projectPath);
         if (existing) {
-            if (options.joinLive) {
-                // ⚠ Sent rather than passed, because props are read once at load and this window
-                // loaded long ago. Dropping it here would be the commonest case of all: the
-                // workspace has no join control of its own, so a launcher asking to join a room in
-                // a project already on screen would do nothing at all and say nothing about it.
-                existing.sendIpcEvent(IPCEventType.workspaceJoinLive, { joinLive: options.joinLive });
-            }
             // A minimized window ignores focus() on macOS, so bring it back up first.
             if (existing.win.isMinimized()) {
                 existing.win.restore();
@@ -2197,7 +2272,6 @@ export class App extends BaseApp {
             {
                 projectPath,
                 ...(options.commandLineRun ? { commandLineRun: options.commandLineRun } : {}),
-                ...(options.joinLive ? { joinLive: options.joinLive } : {}),
             },
             options.background
                 // Never sized, never placed, never shown. A window with no frame on screen has no
@@ -2406,7 +2480,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow(this, config, props);
-        window.setTitle("Project Wizard - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("projectWizard"));
         this.applyWindowIcon(window);
         window.showWhenReady();
 
@@ -2415,14 +2489,22 @@ export class App extends BaseApp {
         return window;
     }
 
+    /**
+     * Open a Dev Mode window. `hidden` leaves it off screen and unfocused: the window an agent's
+     * play-test runs in, which the author opens from the status bar when they want to watch. It keeps
+     * rendering while hidden (no background throttling), so its frames, timers and captures run as
+     * they would on screen.
+     */
     async launchDevMode(
         props: WindowProps[WindowAppType.DevMode],
         options: Partial<Electron.BrowserWindowConstructorOptions> = {},
+        { hidden = false }: { hidden?: boolean } = {},
     ): Promise<AppWindow<WindowAppType.DevMode>> {
         const config: WindowConfig<WindowAppType.DevMode> = {
             windowType: WindowAppType.DevMode,
             isolated: true,
-            autoFocus: true,
+            // `focus()` on a hidden window orders it front on macOS, so a hidden one must not autofocus.
+            autoFocus: !hidden,
             preload: this.getPreloadScript(),
             options: {
                 minWidth: 900,
@@ -2438,7 +2520,10 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.DevMode>(this, config, props);
-        window.setTitle("Dev Mode - NarraLeaf Studio");
+        if (hidden) {
+            window.win.webContents.setBackgroundThrottling(false);
+        }
+        window.setTitle(this.windowTitle("devMode"));
         this.applyWindowIcon(window);
 
         // Confine the preview renderer the way a build would: to the app
@@ -2463,8 +2548,10 @@ export class App extends BaseApp {
         // Do not rely only on renderer `appWindowReady` + showWhenReady: if the renderer never
         // announces ready (crash, IPC timing, aborted load), the window would stay hidden while
         // DevModeManager still reports running. Show as soon as main navigation completes.
-        await window.show();
-        window.win.focus();
+        if (!hidden) {
+            await window.show();
+            window.win.focus();
+        }
 
         window.onKeyUp("F12", () => {
             window.toggleDevTools();
@@ -2512,7 +2599,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.PluginPermissionPrompt>(this, config, promptProps);
-        window.setTitle("Plugin Permission - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("pluginPermission"));
         this.applyWindowIcon(window);
         window.showWhenReady();
 
@@ -2554,7 +2641,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.ProjectTrustPrompt>(this, config, props);
-        window.setTitle("Project Trust - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("projectTrust"));
         this.applyWindowIcon(window);
         window.showWhenReady();
 
@@ -2596,7 +2683,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.ServerSessionPrompt>(this, config, props);
-        window.setTitle("Server Sign-in - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("serverSignIn"));
         this.applyWindowIcon(window);
         window.showWhenReady();
 
@@ -2678,7 +2765,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.AgentAccessPrompt>(this, config, props);
-        window.setTitle("Agent Access - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("agentAccess"));
         this.applyWindowIcon(window);
         window.onReady(() => {
             if (window.isClosed()) {
@@ -2742,7 +2829,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.ServerTrustPrompt>(this, config, props);
-        window.setTitle("Server Trust - NarraLeaf Studio");
+        window.setTitle(this.windowTitle("serverTrust"));
         this.applyWindowIcon(window);
         window.showWhenReady();
 

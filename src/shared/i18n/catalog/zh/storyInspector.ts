@@ -24,6 +24,8 @@ export const storyInspector = {
         openTable: "打开配音表",
     },
     field: {
+        // A line of dialogue or narration that sets off the cast's behaviours
+        characterBehaviours: "触发角色行为",
         operation: "操作",
         value: "值",
         valueJson: "值（JSON）",
@@ -40,13 +42,13 @@ export const storyInspector = {
         toRadius: "结束半径",
         direction: "方向",
         reverse: "反向",
-        feather: "羽化 %",
+        feather: "羽化（%）",
         orientation: "朝向",
         slats: "百叶数",
         slatDelay: "百叶延迟",
         axis: "轴向",
         blades: "扇叶数",
-        fromAngle: "起始角度 °",
+        fromAngle: "起始角度（°）",
         rows: "行数",
         cols: "列数",
         rule: "规则图",
@@ -84,9 +86,9 @@ export const storyInspector = {
         nameLabel: "名称",
         namePlaceholder: "预设名称",
         replace: "覆盖",
-        nameTaken: "该名称已被另一个预设使用。",
+        nameTaken: "该名称已被另一个预设使用",
         manageTitle: "变换预设",
-        empty: "本项目没有保存的预设。",
+        empty: "本项目没有保存的预设",
         rename: "重命名",
         delete: "删除",
         noChannels: "没有可保存的通道",
@@ -144,7 +146,7 @@ export const storyInspector = {
         blinds: "百叶",
         barnDoor: "对开门",
         clock: "时钟",
-        fan: "风扇",
+        fan: "扇形",
         dots: "圆点",
         slide: "推移",
         throughColor: "过色",
@@ -152,12 +154,12 @@ export const storyInspector = {
         exposure: "曝光",
         ruleReveal: "规则图",
         exposureEv: "曝光量（EV）",
-        exposureLift: "暗部提亮 0-1",
+        exposureLift: "暗部提亮（0-1）",
         startX: "起始 X",
         startY: "起始 Y",
         blurPx: "模糊（像素）",
-        darknessFrom: "起始暗度 0-1",
-        darknessTo: "结束暗度 0-1",
+        darknessFrom: "起始暗度（0-1）",
+        darknessTo: "结束暗度（0-1）",
     },
     transitionHint: {
         dissolve: "从上一张图片渐隐过渡到新图片",
@@ -261,7 +263,7 @@ export const storyInspector = {
         reset: "重置镜头",
     },
 
-    cameraResetHint: "重置机位、色调与镜头效果。",
+    cameraResetHint: "重置机位、色调与镜头效果",
 
     cameraLook: {
         memory: "回忆",
@@ -279,9 +281,9 @@ export const storyInspector = {
     },
 
     cameraLookHint: {
-        channel: "后添加的色调会覆盖舞台压暗。重置镜头会清除色调。",
-        monologue: "只降低整个舞台的饱和度与亮度。要压暗四周，请另加一行暗角。",
-        hangover: "画面会先摇晃两次，再落到最终色调。这一行会等摇晃结束，时长决定摇晃的快慢。",
+        channel: "后添加的色调会覆盖舞台压暗。重置镜头会清除色调",
+        monologue: "只降低整个舞台的饱和度与亮度。要压暗四周，请另加一行暗角",
+        hangover: "画面会先摇晃两次，再落到最终色调。这一行会等摇晃结束，时长决定摇晃的快慢",
     },
 
     transformChannel: {
@@ -397,7 +399,7 @@ export const storyInspector = {
         else: "否则",
     },
     narration: {
-        editHint: "双击该行以编辑旁白文本",
+        editHint: "点击该行以编辑旁白文本",
     },
     choice: {
         prompt: "提示语",
@@ -458,7 +460,7 @@ export const storyInspector = {
     video: {
         videoName: "视频名称",
         videoAsset: "视频资产",
-        seekTime: "跳到",
+        seekTime: "跳转到（秒）",
         hideOnEnd: "播放结束后隐藏",
         leave: "退场",
         waitForEnd: "等待播放结束",
@@ -515,7 +517,7 @@ export const storyInspector = {
         cssFilter: "CSS 滤镜",
         backdropFilter: "CSS 毛玻璃（backdrop-filter）",
         blendMode: "混合模式",
-        darkness: "暗度 0-1",
+        darkness: "暗度（0-1）",
     },
     transform: {
         presetMode: "预设",
@@ -569,15 +571,17 @@ export const storyInspector = {
         endingPageNone: "不显示任何页面",
         quitPage: "结束后显示的页面",
         quitPageUnset: "未设置",
-        quitHint: "本次游玩在此行结束，随后显示该页面，不记录结局。",
+        quitHint: "本次游玩在此行结束，随后显示该页面，不记录结局",
         pagePage: "页面",
         pageHint: "页面在剧情上方打开，剧情会等到页面用「关闭本叠加页面」关闭自己后再继续。关闭时返回的结果按变量类型写入结果变量；没有返回结果时变量保持原值",
         branch: "分支",
-        elseHint: "当之前的分支均不匹配时，运行 Else 分支",
+        elseHint: "之前的分支均不匹配时运行此分支",
     },
     condition: {
         brokenExpression: "该表达式无法解析，它引用的变量可能已被重命名或删除；修复之前该分支恒为假",
         clear: "清除条件",
+        discardGraph: "切换后将删除该条件的蓝图",
+        discardGraphDetail: "该蓝图不在场景的撤销记录中，删除后无法恢复",
     },
     declaration: {
         name: "名称",

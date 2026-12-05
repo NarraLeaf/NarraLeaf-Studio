@@ -63,13 +63,14 @@ export const project = {
         crash: "崩溃",
         letterbox: "黑边",
         mobile: "移动端",
+        player: "NarraLeaf Player",
     },
     compressionMode: {
         auto: "自动",
         advanced: "高级",
     },
     distribution: {
-        description: "随项目保存，参与构建的成员使用同一密钥。构建仅接受由其自身密钥生成的补丁。",
+        description: "随项目保存，参与构建的成员使用同一密钥。构建仅接受由其自身密钥生成的补丁",
         absent: "尚未创建密钥",
         rotatedAt: "上次更换于 {date}",
         createAction: "创建",
@@ -93,8 +94,8 @@ export const project = {
      * 在这里点名它们等于留一份会落后于词汇表的清单；「会话携带的那些」不会落后。
      */
     frozen: {
-        live: "实时会话期间，项目自身的设置是只读的。这里还能编辑的，就是会话携带的那些。",
-        frozen: "项目被冻结期间，项目自身的设置是只读的。",
+        live: "实时会话期间，项目自身的设置是只读的。这里还能编辑的，就是会话携带的那些",
+        frozen: "项目被冻结期间，项目自身的设置是只读的",
     },
     writeFailed: {
         plain: "无法保存项目文件",
@@ -123,11 +124,11 @@ export const project = {
     // 发布出去的游戏把属于玩家的东西写在哪里。只陈述，不提供开关：这一部分没有任何设置，也不点名
     // 任何平台，把这些交给谁是作者自己的判断。描述只说这些路径是什么，到此为止。
     userData: {
-        description: "发布后的桌面版游戏把玩家的存档与进度存放在这里。",
+        description: "发布后的桌面版游戏把玩家的存档与进度存放在这里",
         windowsLinux: "Windows 和 Linux",
-        windowsLinuxDescription: "Windows 与 Linux 版本把玩家文件放在哪里。",
+        windowsLinuxDescription: "Windows 与 Linux 版本把玩家文件放在哪里",
         macos: "macOS",
-        macosDescription: "macOS 版本把玩家文件放在哪里。",
+        macosDescription: "macOS 版本把玩家文件放在哪里",
         mode: {
             appRoot: "游戏文件夹内",
             userData: "用户文件夹内",
@@ -211,14 +212,14 @@ export const project = {
         idTitle: "ID",
         idFile: "产出文件为 {file}",
         idChangeConfirm: "将 ID 改为“{id}”",
-        idChangeDetail: "已发布的文件保留原文件名。标记为原 ID 的故事将不再指向该 DLC。",
+        idChangeDetail: "已发布的文件保留原文件名。标记为原 ID 的故事将不再指向该 DLC",
         idChangeAction: "更改",
         attachTitle: "装入",
         delete: "删除",
         deleteConfirm: "删除“{name}”",
         deleteDetail: {
-            one: "{count} 个故事将回到基础构建中。",
-            other: "{count} 个故事将回到基础构建中。",
+            one: "{count} 个故事将回到基础构建中",
+            other: "{count} 个故事将回到基础构建中",
         },
     },
     assets: {
@@ -438,7 +439,7 @@ export const project = {
         networkPolicyDetail: {
             off: "所有 HTTP 与 HTTPS 请求都会被拒绝",
             allowlist: "只有下方白名单中的地址可以被请求，其余请求会被拒绝",
-            any: "游戏可以通过 HTTP 或 HTTPS 请求任意地址",
+            any: "游戏可以通过 HTTP 或 HTTPS 请求任意公网地址；局域网地址仍会被拒绝，需要时请改用白名单列出",
         },
         networkPolicyWebHint: "Web 导出通过 HTTP 提供，无法执行「不允许联网」；白名单照常执行",
         networkAllowlist: {
@@ -488,6 +489,19 @@ export const project = {
         // 不叫「移动端方向」：它就在「移动端」小标题底下，重复那个词还会让标签在 318px 面板里换行。
         orientationTitle: "屏幕方向",
         orientationDescription: "移动端构建启动时锁定的屏幕方向",
+        publisherTitle: "发行者 ID",
+        publisherDescription: "游戏 ID 的前半段；留空时按作者名生成",
+        publisherPlaceholder: "mewbaka",
+        playerGameIdPreview: "游戏 ID：{gameId}",
+        playerWideTileTitle: "宽磁贴",
+        playerWideTileDescription: "在 NarraLeaf Player 中按 2:1 显示；留空时使用项目图标",
+        playerLargeTileTitle: "大磁贴",
+        playerLargeTileDescription: "在 NarraLeaf Player 中按 4:3 显示；留空时使用项目图标",
+        playerTileChoose: "选择图片",
+        playerTileReplace: "更换图片",
+        playerTileRemove: "移除磁贴图",
+        quickStartTitle: "快速开始",
+        quickStartDescription: "允许 NarraLeaf Player 跳过标题页，从「开始游戏」指向的位置进入",
         orientation: {
             landscape: "横屏",
             portrait: "竖屏",
@@ -520,11 +534,11 @@ export const project = {
     },
     window: {
         resizableTitle: "可调整窗口大小",
-        resizableDescription: "玩家可以拖拽窗口改变大小。舞台在窗口内保持自身比例。",
+        resizableDescription: "玩家可以拖拽窗口改变大小。舞台在窗口内保持自身比例",
         rememberTitle: "记住窗口",
-        rememberDescription: "游戏按上次关闭时的大小、位置与显示模式重新打开。",
+        rememberDescription: "游戏按上次关闭时的大小、位置与显示模式重新打开",
         fullscreenTitle: "启动时全屏",
-        fullscreenDescription: "首次启动时以全屏打开。",
+        fullscreenDescription: "首次启动时以全屏打开",
     },
     screenEffects: {
         frameRateTitle: "天气帧率",
@@ -610,8 +624,5 @@ export const project = {
                 other: "{count} 种文本效果",
             },
         },
-    },
-    live: {
-        entryClaimed: "{name} 正在编辑该条目",
     },
 } satisfies LocaleNamespace<"project">;

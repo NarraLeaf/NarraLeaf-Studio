@@ -20,6 +20,8 @@ export const blueprint = {
     breakpoint: {
         add: "添加断点",
         remove: "移除断点",
+        dotTip: "断点：点击移除，右键可编辑",
+        dotTipConditional: "条件断点：点击移除，右键可编辑条件",
         enable: "启用断点",
         disable: "停用断点",
         edit: "编辑断点…",
@@ -75,6 +77,30 @@ export const blueprint = {
             one: "{count} 处引用未解析",
             other: "{count} 处引用未解析",
         },
+    },
+    textPaste: {
+        pasted: {
+            one: "已从蓝图文本粘贴 {count} 个节点",
+            other: "已从蓝图文本粘贴 {count} 个节点",
+        },
+        warnings: {
+            one: "{count} 条警告",
+            other: "{count} 条警告",
+        },
+        refusedAtLine: "蓝图文本未粘贴，第 {line} 行：{reason}",
+        refused: "蓝图文本未粘贴：{reason}",
+        moreProblems: {
+            one: "另有 {count} 处问题",
+            other: "另有 {count} 处问题",
+        },
+    },
+    textCopy: {
+        menu: "复制为文本",
+        copied: {
+            one: "已将 {count} 个节点复制为蓝图文本",
+            other: "已将 {count} 个节点复制为蓝图文本",
+        },
+        failed: "无法将蓝图文本写入剪贴板",
     },
     addNode: {
         close: "关闭添加节点菜单",
@@ -152,7 +178,7 @@ export const blueprint = {
             brokenBindingsHint: "在蓝图编辑器或开发模式中修复这些绑定",
         },
         stage: {
-            unknownSlot: "游戏 UI 使用了未知插槽",
+            unknownSlot: "游戏界面使用了未知插槽",
             unknownSlotHint: "选择 {slots}",
         },
         interaction: {
@@ -209,7 +235,7 @@ export const blueprint = {
         node: {
             contextInvalid: "节点“{name}”不能用于{owner}{hint}",
             contextValueReturnHint: "：返回值仅属于蓝图值图",
-            elementOtherSurface: "“{node}”引用了其他页面或游戏 UI 中的{element}。蓝图只能访问所属页面或组件中的元素，运行时该节点会被拒绝执行。将该操作移到该页面的蓝图中",
+            elementOtherSurface: "“{node}”引用了其他页面或游戏界面中的{element}。蓝图只能访问所属页面或组件中的元素，运行时该节点会被拒绝执行。将该操作移到该页面的蓝图中",
             elementNamed: "“{name}”",
             elementUnnamed: "未命名元素",
             contextListItemHint: "：该节点读取它所在的列表行，而此处没有任何列表行",
@@ -635,13 +661,13 @@ export const blueprint = {
         openIn: "在 {editor} 中打开",
         reveal: "在文件管理器中显示",
         openFolder: "打开脚本目录",
-        missing: "文件不存在。",
+        missing: "文件不存在",
         changeFile: "改用其他文件",
         changeFileEmpty: "scripts/ 下没有其他文件",
-        readOnly: "脚本在你自己的编辑器中修改。",
+        readOnly: "脚本在你自己的编辑器中修改",
         sectionTitle: "脚本",
         tabTitle: "脚本",
-        sectionEmpty: "本项目还没有脚本。打开某个页面或控件的逻辑，添加图层，选择「脚本」。",
+        sectionEmpty: "本项目还没有脚本。打开某个页面或控件的逻辑，添加图层，选择「脚本」",
         unbound: "没有任何逻辑使用这个文件",
         boundTo: "作为 {name} 运行",
         boundToMany: "作为 {name} 等 {count} 项运行",
@@ -649,6 +675,7 @@ export const blueprint = {
     tool: {
         select: "选择工具",
         pan: "平移画布",
+        addNode: "添加节点（也可在画布空白处右键）",
     },
     minimap: {
         label: "蓝图概览",
@@ -872,6 +899,7 @@ export const blueprint = {
         image: "图片",
         in: "进入",
         inGame: "游戏中",
+        input: "输入",
         index: "索引",
         integer: "整数",
         isEntering: "进入中",
@@ -1653,8 +1681,8 @@ export const blueprint = {
         gameReady: "游戏准备就绪时运行，早于任何故事开始，也早于第一个界面显示；界面会等它执行完。先于「应用启动」运行，开始或读取游戏时可能再次运行",
         goBack: "关闭当前页面，回到它下面的页面；已在最底层的页面上时不执行任何操作",
         replacePage: "打开页面以代替当前页面，并关闭当前页面；「返回上一页」与页面为「无」的「前往页面」都不会回到该页面",
-        isGameOverlay: "所在的页面、叠加页面或游戏 UI 显示在进行中的游戏之上时为真。在应用逻辑中，有页面或模态叠加页面覆盖剧情画面时为真",
-        postNotification: "在进行中的游戏里将「消息」显示为通知，位置与游戏自身的提示相同。项目有通知游戏 UI 时由其显示。「时长（秒）」以秒为单位，留空时使用默认的 3 秒。通知关闭前，「获取通知」会列出该条通知。需要进行中的游戏",
+        isGameOverlay: "所在的页面、叠加页面或游戏界面显示在进行中的游戏之上时为真。在应用逻辑中，有页面或模态叠加页面覆盖剧情画面时为真",
+        postNotification: "在进行中的游戏里将「消息」显示为通知，位置与游戏自身的提示相同。项目有通知游戏界面时由其显示。「时长（秒）」以秒为单位，留空时使用默认的 3 秒。通知关闭前，「获取通知」会列出该条通知。需要进行中的游戏",
         localizationGetText: "获取翻译键在玩家当前语言中的文本；该语言没有译文时获取源文本。不存在的键得到键名本身。「翻译键文本」结果相同，并且可用于蓝图值与函数",
         translationKeyText: "翻译键在玩家当前语言中的文本；该语言没有译文时为源文本。不存在的键得到键名本身。与「获取文本」结果相同，并且可用于蓝图值与函数。显示它的蓝图值会在玩家切换语言时更新",
         format: "把模板中的占位符替换为值：{0}、{1} 等取数组的各项，{name} 取对象中同名的字段；没有对应值的占位符替换为空。翻译过的模板可取自「翻译键文本」",
@@ -1675,9 +1703,6 @@ export const blueprint = {
         setVideoSpeed: "设置视频的播放速度：1 为正常速度，2 为两倍速，0.5 为半速。范围为 0.0625 到 16",
         getVideoVolume: "视频的音量（0 到 1），即控件上设置的或「设置视频音量」设置的值，不含玩家的音量设置",
         isVideoMuted: "视频处于静音时为真",
-    },
-    live: {
-        nodeClaimed: "{name} 正在编辑该节点",
     },
     overview: {
         title: "蓝图总览",

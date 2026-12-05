@@ -50,7 +50,7 @@ describe("matchEnumOptionLocalized", () => {
     });
 
     it("keeps canonical values and English aliases working in every locale", () => {
-        for (const locale of ["en", "zh"] as const) {
+        for (const locale of ["en", "zh", "ja"] as const) {
             i18nStore.setLocale(locale);
             const t = enumType("bg", "t");
             expect(matchEnumOptionLocalized(t, "fade")?.value, locale).toBe("fade");
@@ -80,8 +80,8 @@ describe("the parse, end to end", () => {
     it("reads a fully Chinese command line", () => {
         i18nStore.setLocale("zh");
         // Verb, param key and value, all translated — the sentence that was impossible before.
-        expect(codes("/背景 forest 转场=淡变 持续时间=1")).toEqual([]);
-        const line = command("/背景 forest 转场=淡变 持续时间=1");
+        expect(codes("/背景 forest 转场=淡变 动画持续时间=1")).toEqual([]);
+        const line = command("/背景 forest 转场=淡变 动画持续时间=1");
         expect(line.def?.commandId).toBe("background");
         expect(getArgValue(line, "t")).toBe("淡变");
     });
@@ -110,7 +110,7 @@ describe("localizedEnumValue", () => {
     it("offers the spelling it will accept back — every enum, every locale", () => {
         // The invariant: whatever the menu shows is what it inserts, and what it inserts parses back
         // to the very option it came from.
-        for (const locale of ["en", "zh"] as const) {
+        for (const locale of ["en", "zh", "ja"] as const) {
             i18nStore.setLocale(locale);
             for (const def of listCommandDefs()) {
                 for (const param of def.params) {

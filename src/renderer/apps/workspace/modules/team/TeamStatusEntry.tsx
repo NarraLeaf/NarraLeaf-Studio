@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
-import { Cloud, CloudOff } from "lucide-react";
+import { Cloud, CloudOff, RefreshCw } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
+import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
+import { resolveOnByDefault, TEAM_LATENCY_VISIBLE_KEY } from "@/lib/settings/teamAvatarOptions";
+import { teamLatencyTone, useTeamLatency } from "@/lib/team/useTeamLatency";
+import { cn } from "@/lib/utils/cn";
 import { serverDisplayName, serverHost } from "@/lib/vcs/servers";
-import { StatusEntry } from "../status-bar/StatusEntry";
+import { StatusEntry, useStatusBarWashed } from "../status-bar/StatusEntry";
 import { useVersionSurface } from "../../hooks/useVersionSurface";
 import { isVersionSurfaceVisible } from "../../components/layout/versionRailModel";
 import { teamServerFace } from "./teamFace";
-import { LiveSessionNotices } from "./LiveSessionNotices";
 import { TeamPanel } from "./TeamPanel";
 import { useTeamProjectSurface } from "./TeamProjectContext";
 import { registerTeamPresenceBridge } from "./teamPresenceController";
@@ -55,6 +58,20 @@ export function TeamStatusEntry() {
      * up to `TeamProjectProvider`, where both can reach one.
      */
     const team = useTeamProjectSurface();
+    /**
+     * How far away the server is, beside its name. Timed only while the author wants it shown and
+     * the project's session with its server is up - see `useTeamLatency`.
+     */
+    const latencyShown = useGlobalSetting(TEAM_LATENCY_VISIBLE_KEY, resolveOnByDefault);
+    const reading = useTeamLatency(drawn ? team.remoteOrigin : null, latencyShown);
+    // While a dropped session is being re-opened the figure's place says so instead: the last
+    // figure belongs to a socket that is gone, and an empty place would read as "switched off".
+    const reconnecting = reading === "reconnecting";
+    const latency = reconnecting ? null : reading;
+    // Over a wash (an agent at work, a run, experimental mode) the figure takes the cell's ink:
+    // grey, amber and red all fall to about 2:1 on the agent green. A slow or bad figure keeps its
+    // weight so it still stands apart from the name.
+    const washed = useStatusBarWashed();
     useEffect(() => {
         if (!drawn) {
             return;
@@ -79,7 +96,10 @@ export function TeamStatusEntry() {
     const face = teamServerFace(team.state, surface.syncState);
     const tooltip = remote === null
         ? t("workspace.shell.versionControl.server.none")
-        : `${name} - ${t(face.detail)}`;
+        : latency === null
+            ? `${name} - ${t(face.detail)}`
+            : `${name} - ${t(face.detail)}\n${t("workspace.shell.team.latency.title", { median: String(latency.median), last: String(latency.last) })}`;
+    const latencyTone = latency === null ? null : teamLatencyTone(latency.median);
     /**
      * The one state the cell raises its voice for: something is standing between this project and
      * its server, and nothing else on screen says so.
@@ -98,10 +118,6 @@ export function TeamStatusEntry() {
 
     return (
         <>
-            {/* What a session says while nobody has this panel open: a refused edit, a refused undo,
-                and an ending the author did not ask for. Mounted here because this cell lasts as
-                long as the project does, and a session outlives every tab. */}
-            <LiveSessionNotices />
             <StatusEntry
                 onClick={() => setOpen(true)}
                 tone={wrong ? "text-warning" : undefined}
@@ -111,6 +127,29 @@ export function TeamStatusEntry() {
             >
                 {remote === null ? <CloudOff className="h-3 w-3" /> : <Cloud className="h-3 w-3" />}
                 {name !== null && <span className="max-w-[18ch] truncate">{name}</span>}
+                {reconnecting && (
+                    <span data-team-latency="reconnecting" className="flex items-center gap-1">
+                        <RefreshCw className="h-3 w-3 animate-spin" />
+                        {t("workspace.shell.team.latency.reconnecting")}
+                    </span>
+                )}
+                {latency !== null && (
+                    <span
+                        data-team-latency={latencyTone ?? undefined}
+                        className={cn(
+                            "tabular-nums",
+                            washed
+                                ? latencyTone !== "ok" && "font-semibold"
+                                : cn(
+                                    latencyTone === "ok" && "text-fg-subtle",
+                                    latencyTone === "slow" && "text-warning",
+                                    latencyTone === "bad" && "text-danger",
+                                ),
+                        )}
+                    >
+                        {t("workspace.shell.team.latency.value", { ms: String(latency.median) })}
+                    </span>
+                )}
             </StatusEntry>
             <TeamPanel surface={surface} team={team} isOpen={open} onClose={() => setOpen(false)} />
         </>

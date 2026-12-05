@@ -2,7 +2,7 @@
 
 studio entry 的完整 host API（`PluginApp`）。系统协议与加载链路见 [plugin.md](./plugin.md)，创建手册见 [create-plugin.md](./create-plugin.md)，runtime entry 的 API 见 [runtime-api.md](./runtime-api.md)。
 
-studio entry 只在 workspace 窗口加载。插件 API 是一份显式白名单：`app.services` 只包含 `storage`、`assets`、`ui`、`widgets`、`blueprintNodes`、`story`；任何越界能力（工作区之外的文件系统、bash、权限授予）都必须经由 `app.privileged`，由主进程按插件身份逐次校验。插件通过白名单 API 完成的注册由宿主自动记录，插件卸载时会被强制回收，即使插件自身的 cleanup 遗漏了它们。
+studio entry 只在 workspace 窗口加载。插件 API 是一份显式白名单：`app.services` 只包含下面「app.services 一览」里的这些接口，不暴露宿主的 service registry；任何越界能力（工作区之外的文件系统、bash、权限授予）都必须经由 `app.privileged`，由主进程按插件身份逐次校验。插件通过白名单 API 完成的注册由宿主自动记录，插件卸载时会被强制回收，即使插件自身的 cleanup 遗漏了它们。
 
 ## 公共导入
 
@@ -73,6 +73,29 @@ Promise<() => void | Promise<void>>
 
 workspace 卸载时会执行返回的 cleanup，并撤销该插件 renderer 会话里的 privileged token。
 
+## app.services 一览
+
+| service | 成员 |
+| --- | --- |
+| `storage` | `readJson(namespace)`、`writeJson(namespace, data)` |
+| `workspace` | `frozen`、`freezeReason`、`onFreezeChange(listener)`、`registerReloader(reload)` |
+| `assets` | `getMap()`、`list(type)`、`get(type, id)`、`fetch(asset)`、`createObjectUrl(asset)`、`revokeObjectUrl(url)` |
+| `i18n` | `locale`、`onLocaleChange(listener)`、`formatNumber` / `formatDate` / `formatList`、`createTranslator(bundle)` |
+| `ui` | `panels`、`actions`、`editors`、`keybindings`、`notifications` |
+| `widgets` | `register`、`registerMany`、`get`、`list`、`has` |
+| `inlineTextEffects` | `register`、`registerMany` |
+| `blueprintNodes` | `register`、`registerMany`、`registerDynamicSelectOptionsSource`、`notifyDynamicSelectOptionsChanged` |
+| `story` | `listStories()`、`listScenes(storyId)`、`actions.register`、`actions.registerMany` |
+| `voice` | `listUnits(localeCode?)` |
+| `interface` | `listSurfaces()`、`listGlobalFns()` |
+| `localization` | `listKeys()`、`registerWords(source)` |
+| `textEditor` | `registerLanguage`、`registerPreview`、`registerAction` |
+| `tests` | `protocolVersion`、`register`、`registerMany` |
+| `agent` | `registerTool`、`registerTools` |
+
+**除了 `blueprintNodes.register` / `registerMany`（返回 `void`，注册在会话内常驻），所有 `register*` 都返回
+`PluginCleanup`**，并由宿主记账、在插件卸载时强制回收。没有 `unregister` 方法：要提前撤销，就调用 `register` 返回的函数。
+
 ## app.services.storage
 
 项目级 JSON 存储（workspace service assets）。namespace 必须以插件 ID 为前缀。
@@ -85,7 +108,25 @@ const data = await app.services.storage.readJson<{ version: 1; items: unknown[] 
 await app.services.storage.writeJson(`${app.plugin.id}.items`, { version: 1, items: [] });
 ```
 
-`readJson` 找不到文件时返回 `null`，其他错误 throw。
+`readJson` 找不到文件时返回 `null`，其他错误 throw。`writeJson` 在项目冻结或写入被拒时 throw。
+
+存储随项目保存（进版本控制，也进团队项目）。编辑器存储**不会**打进游戏包：游戏要读的命名空间写进
+manifest 的 `contributes.runtimeData`，runtime 入口用 `app.game.data.readJson(namespace)` 读。
+
+## app.services.workspace
+
+```ts
+app.services.workspace.frozen;          // 项目当前是否只读
+app.services.workspace.freezeReason;    // "revision" | "manual" | "merge" | "recovery" | "live-session" | "taken-over" | null
+app.services.workspace.onFreezeChange((frozen, reason) => { /* ... */ });
+app.services.workspace.registerReloader(() => store.reload());
+```
+
+- **在内存里缓存了存储数据的插件必须注册重载函数。** 还原历史版本、解冻、Agent 撤销、队友的改动都会替换项目文件；
+  不注册的话插件留着旧数据，下次编辑时把它写回去。同一插件再次注册会替换上一次的重载函数。
+- 冻结只在写入边界拒绝；界面上的提示用 `ui.useFreezeGuard()`（见下面的 UI kit）。
+
+这个 `workspace` 与已移除的旧 `app.services.workspace`（宿主 service registry 直通）不是一回事，见文末。
 
 ## app.services.assets
 
@@ -96,7 +137,7 @@ app.services.assets.getMap();
 app.services.assets.list(AssetType.Image);
 app.services.assets.get(AssetType.Image, assetId);
 app.services.assets.fetch(asset);          // 解码后的资产数据；失败 throw
-app.services.assets.createObjectUrl(asset); // 远程资产返回远程 URL；本地资产创建 blob URL
+app.services.assets.createObjectUrl(asset); // 一律是读自项目字节的 blob: URL，远程资产也一样（远程地址不进 DOM）
 app.services.assets.revokeObjectUrl(url);   // 不再展示时释放 blob URL
 ```
 
@@ -121,14 +162,39 @@ function ImagePreview({ app, assetId }: { app: PluginApp; assetId: string }) {
 }
 ```
 
+## app.services.i18n
+
+插件自己界面上的文字（面板标题、按钮、空状态）用插件自带的消息包，跟随 Studio 界面语言：
+
+```ts
+const MESSAGES = {
+  messages: {
+    en: { title: "Notes", count: "{count} notes" },
+    zh: { title: "笔记", count: "{count} 条笔记" },
+    ja: { title: "メモ", count: "メモ {count} 件" },
+  },
+  fallbackLocale: "en",
+};
+const tr = app.services.i18n.createTranslator(MESSAGES);
+tr.t("count", { count: 3 });
+```
+
+- `t()` 每次调用都读当前界面语言；React 组件里用 `onLocaleChange` 触发重绘。
+- 语言代码按原样精确匹配（`en`、`zh`、`ja`，以及语言包加入的代码），查不到时用 `fallbackLocale`。
+- 另有 `locale`、`formatNumber`、`formatDate`、`formatList`。
+- 节点卡片上的文字走节点定义的 `translations`（见 [create-plugin.md](./create-plugin.md#节点文字的翻译)），玩家读的字走
+  `localization.registerWords` / `widgetText`，都不走这里。
+
 ## app.services.ui
 
 ### Panels
 
 ```ts
-app.services.ui.panels.register(panel);
-app.services.ui.panels.unregister(panelId);
+const disposePanel = app.services.ui.panels.register(panel);
+app.services.ui.panels.registerMany(panels);
 ```
+
+`title` 可以写成 getter（`get title() { return tr.t("title"); }`），界面语言切换后下一次绘制就换成新语言，不用重新注册。
 
 ```ts
 type PanelDefinition<TPayload = unknown> = {
@@ -147,10 +213,9 @@ type PanelDefinition<TPayload = unknown> = {
 ### Actions
 
 ```ts
-app.services.ui.actions.register(action);
-app.services.ui.actions.unregister(actionId);
-app.services.ui.actions.registerGroup(group);
-app.services.ui.actions.unregisterGroup(groupId);
+const disposeAction = app.services.ui.actions.register(action);
+app.services.ui.actions.registerMany(actions);
+const disposeGroup = app.services.ui.actions.registerGroup(group);
 ```
 
 ```ts
@@ -227,6 +292,9 @@ type FocusContext = {
   targetId?: string;
 };
 ```
+
+`key` 用 `+` 连接修饰键与按键，例如 `"mod+shift+r"`。**`mod` 在 macOS 上是 Cmd、在其他平台是 Ctrl；`cmd` / `meta`
+在所有平台都表示 Meta 键**，写 `cmd+…` 的快捷键在 Windows 与 Linux 上按不出来。另有 `ctrl`、`alt`（`option`）、`shift`。
 
 ### Notifications
 
@@ -310,6 +378,15 @@ app.services.blueprintNodes.register({
 
 ## app.services.story
 
+### 列出故事与场景
+
+```ts
+app.services.story.listStories();           // { id, name }[]
+await app.services.story.listScenes(storyId); // { id, name, storyId }[]
+```
+
+用来填充插件自己的选择器：存 id，显示名字。
+
 ### actions
 
 场景编辑器 Action Creator palette 的插件动作（显示在「工具」分类下）。
@@ -368,6 +445,27 @@ type StoryPluginActionParamDef = {
 - 需要组合多个游戏侧步骤时，也可以生成 Blueprint 块并在其中使用插件蓝图节点；蓝图行同样等整张图跑完再继续（运行时模式见 [runtime-api.md](./runtime-api.md)）。
 - 注册由宿主追踪，插件卸载时自动回收。
 
+## 其他查询：interface、localization、voice
+
+```ts
+app.services.interface.listSurfaces();     // 页面与图层 { id, name }[]
+app.services.interface.listGlobalFns();    // 应用逻辑里的函数 { fnRef, name, params }[]
+app.services.localization.listKeys();      // 项目的翻译键 { name, sourceText }[]
+await app.services.voice.listUnits(locale); // 配音单元 { unitId, locale, text, character, durationSec }[]
+```
+
+`localization.registerWords({ list, subscribe })` 把插件编辑器里作者写给玩家看的字交给项目译表，写法见
+[create-plugin.md](./create-plugin.md#插件自己写给玩家的字registerwords)。
+
+## 写在别处的 service
+
+| service | 文档 |
+| --- | --- |
+| `inlineTextEffects` | [create-plugin.md：行内文本效果](./create-plugin.md#行内文本效果appservicesinlinetexteffects) |
+| `textEditor` | [create-plugin.md：扩展文本编辑器](./create-plugin.md#扩展文本编辑器appservicestexteditor) |
+| `agent` | [create-plugin.md：给 AI Agent 的工具](./create-plugin.md#给-ai-agent-的工具appservicesagent) |
+| `tests` | [plugin-test-protocol.md](../../docs/plugin-test-protocol.md) |
+
 ## app.privileged
 
 插件唯一的特权入口，主进程按 `{ kind: "plugin", pluginId, version }` actor 逐次校验。所有返回值都是 `Promise<RequestStatus<...>>`：外层表示 IPC 和权限层是否成功，内层 `FsRequestResult` 表示文件操作是否成功。
@@ -424,7 +522,12 @@ app.privileged.bash.execute(command, cwd); // 权限检查已接入；handler �
 | Overlays | `Modal`、`ConfirmModal`、`AlertModal`、`ModalHeader`、`ModalBody`、`ModalFooter`、`ContextMenu`、`ContextMenuSeparator`、`useContextMenu`。 |
 | Feedback | `Progress`、`ProgressIndeterminate`、`ProgressCircle`。 |
 | Containers | `Accordion`、`AccordionItem`、`NestedAccordion`、`Card`、`CardHeader`、`CardTitle`、`CardDescription`、`CardContent`、`CardFooter`、`InteractiveCard`。 |
-| Workspace | `AssetSelector`。 |
+| Workspace | `AssetSelector`、`WordsField`（玩家读的字：直接输入或翻译键，值是 `{ text, key }`）、`DropIndicator`（拖放落点线，父元素须定位）。 |
+| Hooks | `useFreezeGuard()`：项目只读时的界面处理。写入控件铺 `writes()`、拖动用 `gesture()`、快捷键与确认用 `run()`、菜单行用 `menuRow()`。 |
+
+插件没有自己的 CSS，用的是 Studio 已编译好的样式表：只能用 Studio 自己用到过的 Tailwind 类，写了不存在的类不报错、只是没效果
+（见 [create-plugin.md](./create-plugin.md#-插件-ui-用的-tailwind-class-必须已经存在于样式表里)）。界面写法遵循
+[docs/design-system.md](../../docs/design-system.md)。
 
 ```tsx
 import { PanelPosition, definePlugin, ui } from "narraleaf-studio/plugin";
@@ -478,7 +581,7 @@ type AssetSelectorProps = {
 
 ## 已移除：app.services.get 与 app.services.workspace
 
-旧版本曾通过 `app.services.get<T>(service)` 和 `app.services.workspace` 暴露 workspace 内部 service registry。这两个入口已移除：插件无法获取宿主内部 service 实例。如果白名单 API 无法覆盖你的场景：
+旧版本曾通过 `app.services.get<T>(service)` 和 `app.services.workspace` 暴露 workspace 内部 service registry。这两个入口已移除：插件无法获取宿主内部 service 实例。现在的 `app.services.workspace` 是另一个只含冻结状态与重载登记的窄接口（见上文），不再通向 registry。如果白名单 API 无法覆盖你的场景：
 
 - 涉及文件系统、bash、权限的操作走 `app.privileged`。
 - 其他缺口请向 Studio 提 issue，由宿主以白名单 API 的形式补充，而不是恢复 registry 直通。

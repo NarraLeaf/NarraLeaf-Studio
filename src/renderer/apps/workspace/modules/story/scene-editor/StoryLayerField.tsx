@@ -12,7 +12,7 @@ import { useTranslation } from "@/lib/i18n";
 import { STAGE_OPTION_SELECTOR, useAutoMenuPlacement } from "./DisplayableTargetField";
 import { useFloatingLayer } from "@/lib/components/layout";
 
-const FIELD_LABEL_CLASS = "block text-xs font-medium text-fg-muted mb-1";
+const FIELD_LABEL_CLASS = "block text-2xs text-fg-muted mb-1";
 
 /**
  * Layer picker for `image` / `text` / `layer` rows: every layer of the scene's stack, front to back,
@@ -95,7 +95,7 @@ export function StoryLayerField(props: {
                 ref={triggerRef}
                 type="button"
                 aria-expanded={open}
-                className="flex h-9 w-full min-w-0 items-center gap-2 rounded-md border border-edge bg-surface-raised px-3 text-left text-sm text-fg-muted transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/60"
+                className="flex h-9 w-full min-w-0 items-center gap-2 rounded-md border border-edge bg-surface-raised px-3 text-left text-sm text-fg-muted transition-colors hover:border-primary/40 focus-visible:outline-none"
                 onClick={() => setOpen(current => !current)}
             >
                 <TriggerIcon className={["h-3.5 w-3.5 shrink-0", unresolved ? "text-warning" : "text-fg-muted"].join(" ")} />

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Services } from "@/lib/workspace/services/services";
+import type { UIService } from "@/lib/workspace/services/core/UIService";
 import { RefreshCw } from "lucide-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Badge, Select, type BadgeTone, type SelectOption } from "@/lib/components/elements";
@@ -15,6 +17,7 @@ import {
     type TestRunStatus,
 } from "@/lib/testing/types";
 import { useWorkspace } from "../../context";
+import { useWorkspaceOperationsFrozen } from "../../hooks/useWorkspaceFrozen";
 import { useRegistry } from "../../registry";
 import { jumpToSearchTarget } from "../search/searchJump";
 import { getTestRunService } from "./testRunService";
@@ -70,6 +73,8 @@ export function TestReportTab({ payload }: EditorTabComponentProps<TestReportPay
     const { t, tn } = useTranslation();
     const { context, isInitialized } = useWorkspace();
     const { openEditorTab, setPanelVisibility } = useRegistry();
+    // Freeze changes independently of the run service's notifications.
+    const operationsFrozen = useWorkspaceOperationsFrozen();
 
     const testRun = useMemo(
         () => (context && isInitialized ? getTestRunService(context) : null),
@@ -78,18 +83,25 @@ export function TestReportTab({ payload }: EditorTabComponentProps<TestReportPay
 
     const runId = payload?.runId;
     const [record, setRecord] = useState<TestRunRecord | null>(null);
+    const [rerunAvailable, setRerunAvailable] = useState(false);
     const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
     const scrollRef = useRef<HTMLDivElement | null>(null);
 
     useEffect(() => {
         if (!testRun || !runId) {
             setRecord(null);
+            setRerunAvailable(false);
             return;
         }
-        const sync = () => setRecord(testRun.getRun(runId));
+        const sync = () => {
+            const next = testRun.getRun(runId);
+            setRecord(next);
+            // Another run changes availability without changing this report's record.
+            setRerunAvailable(Boolean(next && testRun.getAvailability(next.testId).available));
+        };
         sync();
         return testRun.onChanged(sync);
-    }, [testRun, runId]);
+    }, [testRun, runId, operationsFrozen]);
 
     const findings = useMemo(() => {
         const sorted = sortTestFindings(record?.findings ?? []);
@@ -117,7 +129,7 @@ export function TestReportTab({ payload }: EditorTabComponentProps<TestReportPay
     const rerunBlocked = !record
         || running
         || !testRun
-        || testRun.getAvailability(record.testId).available === false;
+        || !rerunAvailable;
 
     const handleRerun = useCallback(() => {
         if (!testRun || !record) {
@@ -127,8 +139,14 @@ export function TestReportTab({ payload }: EditorTabComponentProps<TestReportPay
         // again, and a walkthrough restarted against a different ending is a different check.
         void testRun.start(record.testId, record.parameters).catch(error => {
             console.warn("[TestReportTab] starting the test again failed", error);
+            // Said, not only logged: the button otherwise looked like it did nothing.
+            context?.services.get<UIService>(Services.UI).showNotification(
+                t("test.report.rerunFailed"),
+                "error",
+                { detail: error instanceof Error ? error.message : String(error) },
+            );
         });
-    }, [testRun, record]);
+    }, [testRun, record, context, t]);
 
     const counts = record ? countTestFindings(record.findings) : null;
     const summary = record ? resolveTestText(record.summary, t) : "";

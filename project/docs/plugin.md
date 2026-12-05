@@ -20,7 +20,7 @@ import { definePlugin, ui } from "narraleaf-studio/plugin";
 import { defineRuntimePlugin } from "narraleaf-studio/runtime";
 ```
 
-studio entry 如果使用 React/JSX，必须把 `react`、`react-dom`、`react-dom/client`、`react/jsx-runtime`、`react/jsx-dev-runtime` 作为 host external，由 Studio import map 指向宿主版本，避免插件边栏出现第二份 React。runtime entry 不提供 React；它是纯游戏逻辑代码。
+studio entry 如果使用 React/JSX，必须把 `react`、`react-dom`、`react-dom/client`、`react/jsx-runtime`、`react/jsx-dev-runtime` 作为 host external，由 Studio import map 指向宿主版本，避免插件边栏出现第二份 React。runtime entry 也由宿主提供 React、React DOM 和 JSX runtime，供游戏中的插件 widget 渲染使用；它没有 `react-dom/client`。
 
 runtime entry 的安全模型与 studio entry 不同：它作为游戏代码运行（打包后跑在玩家机器上），没有 `app.privileged`、没有 Studio services；网络访问由 pack 的网络策略统一管控。
 
@@ -156,7 +156,12 @@ Launcher 看到的是 `PluginListItem`，它在 record 基础上增加 `status`�
 {pluginId}@{manifest.version}
 ```
 
-因此只要 `version` 改变，旧授权不会复用。下一次扫描或安装同 ID 新版本时，`PluginManager` 会把 `grantedManifestVersion` 置空，插件进入 `needsAuthorization`，必须由用户重新批准后才能启用。
+安装或扫描到同 ID 新版本时，`PluginManager` 比较新 manifest 的权限与已批准的 `grantedPermissions`：
+
+- 新权限是已批准集合的子集：沿用授权，`grantedManifestVersion` 更新为新版本，并在 `{pluginId}@{新版本}` 下重新签发同一组授权，插件保持启用。
+- 新权限超出已批准集合：`grantedManifestVersion` 置空，插件进入 `needsAuthorization`，必须由用户重新批准后才能启用。
+
+权限集合是安全边界，版本号只决定授权存放在哪个键下。
 
 撤销和卸载行为：
 
@@ -396,7 +401,7 @@ type PluginApp = {
 };
 ```
 
-插件 API 是一份白名单：`app.services` 只包含 `storage`、`assets`、`ui`、`widgets`、`blueprintNodes`、`story` 这些经过筛选的接口，不暴露 workspace service registry（旧版的 `app.services.get<T>(service)` 与 `app.services.workspace` 已移除）。信任模型：已安装并启用的插件被信任执行项目作用域内的 UI 与数据操作；任何越界能力（工作区之外的文件系统、bash、权限授予）都必须经由 `app.privileged`，由主进程按插件身份逐次校验。插件通过白名单 API 完成的注册（panel、action、keybinding、widget、动态选项源、story action）由宿主自动记录，插件卸载时会被强制回收，即使插件自身的 cleanup 遗漏了它们。
+插件 API 是一份白名单：`app.services` 只包含经过筛选的接口（完整列表见 [studio-api.md](./studio-api.md#appservices-一览)），不暴露 workspace service registry（旧版的 `app.services.get<T>(service)` 与通向 registry 的旧 `app.services.workspace` 已移除；现在的 `workspace` 只有冻结状态与重载登记）。信任模型：已安装并启用的插件被信任执行项目作用域内的 UI 与数据操作；任何越界能力（工作区之外的文件系统、bash、权限授予）都必须经由 `app.privileged`，由主进程按插件身份逐次校验。插件通过白名单 API 完成的注册（panel、action、keybinding、widget、行内文本效果、动态选项源、story action、文本编辑器扩展、译表登记、测试、Agent 工具、重载函数）由宿主自动记录，插件卸载时会被强制回收，即使插件自身的 cleanup 遗漏了它们。
 
 `app.services.story.actions.register(...)` 向场景编辑器的 Action Creator palette（Plugin 分类）与插入行的 `/` chooser 注册动作。动作可以创建标准故事块（文档不因此依赖插件），也可以创建插件自己的 `{action:"plugin"}` 行：这种行由 runtime entry 用同一个 id 在 `app.game.storyActions` 注册的 `run` 执行，故事等它结束再继续（见 [runtime-api.md](./runtime-api.md#gamestoryactions)）。注册里可选的 `describe(params)` 决定这一行在场景编辑器里显示的文字。
 
@@ -427,27 +432,21 @@ type PluginApp = {
 | privileged（fs/bash/permissions） | ✅ | 永不提供 |
 | transform 字段 / transition 预设 | ⬜（等待核心预设系统，见设计文档决策记录） | ⬜ |
 
-## Launcher 管理
+## 插件管理界面
 
-Launcher 的 Plugins tab 使用真实插件注册表，不再使用硬编码测试插件或 localStorage 状态。它展示：
+两处界面共用同一份插件列表与同一套操作（`lib/plugins/ui/`）：Launcher 的「插件」页，和工作区左边栏的「插件」面板
+（`apps/workspace/modules/plugins/`）。
 
-- enabled / disabled / needs authorization / load error
-- built-in 标记
-- version、publisher、description
-- install source、install path、updated time
-- manifest permissions
-- load error 文本
-
-当前动作：
-
-- Refresh：重新读取当前注册表列表。
-- Install Local：选择本地插件目录并安装。
-- Approve Permissions：弹出权限窗口并批准当前 manifest 版本。
-- Enable / Disable：启用或停用插件。
-- Revoke：撤销授权并停用。
-- Uninstall：删除非 built-in 插件。
-
-在线 GitHub manifest/feed 不属于 V2。`PluginInstallSource` 和 manager API 已经保留 source/provider 的表达空间，但当前 Launcher 只做本地安装和内建项展示。
+- **已安装 / 商店**两个分段。商店读 [NarraLeaf/Plugins](https://github.com/NarraLeaf/Plugins) `master` 的 `index.json`
+  （地址可在设置 `plugins.registryUrl` 改），安装时主进程按 id 重新取 index、只下载 index 自己给出的 zip 地址，
+  再走与本地安装相同的授权流程。index 里的 `studioVersion` 会被强制检查。
+- **从文件夹安装**：选择含 `manifest.json` 的插件目录，复制到 `userData/plugins/{pluginId}`。同 id 重装直接覆盖。
+- **授权**：记的是已批准的权限集合。更新不扩大权限就沿用原授权；扩大时重新询问，拒绝则停用。
+- 启用 / 停用、卸载（需确认，内建插件不可卸载）、有新版本时的「更新」。
+- 工作区面板另有：每个插件在本窗口的状态（正在此处运行、未在此处运行、仅游戏运行时、已为本项目停用、载入失败），
+  行菜单里的「在此工作区重新载入」（每次载入都给 `import()` 加一次性参数，重装同版本后重新载入跑的是新代码）
+  与载入失败时的「重试」，以及插件改动后出现的「重启」横幅（插件挂在 `window` 上的监听与全局补丁收不回来）。
+  启用、停用在工作区面板里即时生效；恢复模式窗口里只改记录、不载入。
 
 ## 游戏打包（pack）
 
@@ -483,6 +482,11 @@ Launcher、workspace、Dev Mode 和 preload 之间使用这些 IPC：
 | `plugin.workspaceList` | workspace 获取 studio entry descriptor；非 workspace 窗口会被拒绝。 |
 | `plugin.runtimeList` | Dev Mode 窗口获取 runtime entry descriptor；非 Dev Mode 窗口会被拒绝。 |
 | `plugin.reportLoadError` | workspace 上报插件加载成功或失败；非 workspace 窗口会被拒绝。 |
+| `plugin.localeList` | 任意窗口获取已启用插件贡献的 Studio 语言包。 |
+| `plugin.localesChanged` | 主进程推送：已启用插件集合变化，窗口重新获取语言包。 |
+| `plugin.registryFetch` | 获取插件商店索引（配置的 URL，否则为官方默认地址）。 |
+| `plugin.registryIcon` | 获取商店条目的图标；主进程按其信任的索引校验字节并按版本缓存。 |
+| `plugin.installFromRegistry` | 从商店安装插件；下载地址取自主进程刚获取的索引。安装后与本地安装一样进入 `needsAuthorization`。 |
 
 插件代码本身不应调用这些 IPC。插件只使用 `definePlugin`/`defineRuntimePlugin` 和对应的 app 对象。
 
@@ -490,10 +494,9 @@ Launcher、workspace、Dev Mode 和 preload 之间使用这些 IPC：
 
 - 只支持预打包 ESM 入口；Studio 不构建插件源代码，每个 entry 都必须是自包含单文件。
 - 插件代码不是 sandbox；安装批准意味着用户信任该本地代码（runtime entry 还会随游戏发布）。
-- 没有在线插件商店、远程 feed、自动更新或依赖解析。
 - 没有插件间依赖排序。
 - 插件注册的 UI、widget、blueprint ID 由约定 + 注册时前缀校验保证，必须以插件 ID 为前缀。项目依赖扫描靠的就是这一条：插件没有载入（未安装、已停用、因版本被扣下）时，它的节点与 widget 按 type 前缀认回给它（`attributeByNamespace`），所以放宽前缀约束会让依赖表认不出这类引用。
-- runtime API 面当前是 `blueprintNodes` + `widgets` + `log`。transform 字段 / transition 预设扩展点等待核心先建立预设系统（当前核心自身也没有可插拔的预设注册点）。
+- runtime API 及各能力的声明要求见 [runtime-api.md](./runtime-api.md)。transform 字段 / transition 预设扩展点等待核心先建立预设系统（当前核心自身也没有可插拔的预设注册点）。
 - runtime entry 不提供 `react-dom/client`：插件不得在游戏内挂载自己的 React root。
 - 静态校验依据项目依赖表。表由 workspace 扫描写入，时机是运行（Dev Mode / Preview）、导出和「重新扫描」——**不是**保存；项目里只要还有东西引用某个插件（蓝图节点、widget、故事行、插件 store），它就留在表里，与插件是否已安装、是否启用无关；最后一处引用删掉之后的下一次扫描把它去掉。只有扫描读不全文档时才一行都不删。因主版本不兼容被扣下的插件，记录的版本只有作者按「重新扫描」（Project ▸ App 或构建对话框，`DependencyScanTrigger = "rescan"`）才改成已安装版本并解除扣下；运行、导出前的自动扫描和面板打开时的预览扫描都不动它，即使项目里有它的 store 或故事行。从未被扫描过的项目可能没有依赖表，此时打包回退为全部启用插件。
 

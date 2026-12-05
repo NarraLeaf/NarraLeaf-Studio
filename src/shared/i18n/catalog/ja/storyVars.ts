@@ -16,13 +16,13 @@ export const storyVars = {
     row: {
         nameAria: "変数名",
         defaultName: "変数",
+        nameTaken: "「{name}」という変数はすでにあります。セーブ変数と永続変数に同じ名前は使えません",
         defaultPlaceholder: "既定値",
         defaultAria: "既定値",
         delete: "変数を削除",
-        deleteInSession: "このリアルタイムセッションでは使えない。セッションから退出すると削除できる",
-    },
-    live: {
-        entryClaimed: "{name} がこの変数を編集している",
+        deleteConfirm: "変数「{name}」を削除するか",
+        deleteDetail: "この変数を読み書きするブループリントのノードは空になる",
+        deleteUnavailable: "インターフェース文書を読み込めなかったため、この変数は現在削除できない",
     },
     scene: {
         title: "シーン変数",

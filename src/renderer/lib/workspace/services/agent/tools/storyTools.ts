@@ -19,6 +19,7 @@ import { Services } from "../../services";
 import type { HistoryService } from "../../history/HistoryService";
 import { projectHistoryScope } from "../../history/historyScopes";
 import { liveBlueprintDocument, loadAllStories, uiDocumentService } from "./textFormat";
+import { awaitLanded } from "../awaitLanded";
 
 function rowCount(scene: StoryScene): number {
     return Object.keys(scene.blocks ?? {}).length;
@@ -313,7 +314,7 @@ export const sceneDelete: AgentToolHandler = async (args, { ctx, request, follow
 export function writeSceneForAgent(
     tool: Pick<AgentToolContext, "ctx" | "follow">,
     input: { storyId: string; sceneId: string; scene: StoryScene; baseRevision?: number; changedBlockIds?: readonly string[] },
-): number {
+): number | null {
     const story = storyService(tool.ctx);
     const current = story.getSceneContentRevision(input.storyId, input.sceneId);
     if (input.baseRevision !== undefined && input.baseRevision !== current) {
@@ -323,8 +324,12 @@ export function writeSceneForAgent(
             "Call story_show again, redo the edit on what it prints, and pass the new revision.",
         );
     }
-    if (!story.applyAgentSceneReplacement(input.storyId, input.sceneId, input.scene, AGENT_HISTORY_LABEL)) {
-        throw refuse("unavailable", "The scene could not be written (a live session may own the story).");
+    // In a team project the server owns the story: the write goes out as the operations it amounts
+    // to and lands when their effects come back, so there is no revision to answer yet.
+    const sent = story.hasOperationSink();
+    const written = story.commitSceneReplacement(input.storyId, input.sceneId, input.scene, { label: AGENT_HISTORY_LABEL });
+    if (!written) {
+        throw refuse("unavailable", `The scene could not be written: it is no longer in the story.`, "Call story_list, then story_show the scene again.");
     }
     const document = story.getStoryDocument(input.storyId);
     tool.follow.noteWrite({
@@ -334,7 +339,16 @@ export function writeSceneForAgent(
         name: document.scenes[input.sceneId]?.name ?? input.scene.name,
         blockIds: input.changedBlockIds,
     });
-    return story.getSceneContentRevision(input.storyId, input.sceneId);
+    return sent ? null : story.getSceneContentRevision(input.storyId, input.sceneId);
+}
+
+/**
+ * Wait until the server's effects of {@link writeSceneForAgent}'s operations have landed - the scene
+ * reads as `scene` - answering whether they did within the wait.
+ */
+export function waitForSceneToLand(ctx: AgentToolContext["ctx"], storyId: string, sceneId: string, scene: StoryScene): Promise<boolean> {
+    const story = storyService(ctx);
+    return awaitLanded(() => story.sceneMatches(storyId, sceneId, scene), listener => story.onDocumentChanged(listener));
 }
 
 /** A chapter of `document` by name or id, or a refusal listing the chapters there are. */

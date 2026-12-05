@@ -79,11 +79,11 @@ describe("the agent skills", () => {
 
     it("name only story commands that exist", () => {
         // Written as in the story guide: `/` and a word, after a space, a bracket or a backtick, or at
-        // the start of a line in an example. The README is left out: its `/mcp` and `/make_game` are
-        // the agents' own commands, typed into Claude Code or Gemini CLI.
+        // the start of a line in an example. The READMEs (English and Chinese) are left out: their `/mcp`
+        // and `/make_game` are the agents' own commands, typed into Claude Code or Gemini CLI.
         commandI18nStore.setPreference(false);
         const known = new Set(listCommandDefs().flatMap(def => [def.token, ...(def.aliases ?? [])]));
-        const unknown = DOCS.filter(({ file }) => file !== "README.md").flatMap(({ file, text }) =>
+        const unknown = DOCS.filter(({ file }) => !/^README(\.[\w-]+)?\.md$/.test(file)).flatMap(({ file, text }) =>
             [...text.matchAll(/(?:^|[\s(`])\/([a-z][a-z-]*)\b/gm)]
                 .map(match => match[1])
                 .filter(token => !known.has(token))

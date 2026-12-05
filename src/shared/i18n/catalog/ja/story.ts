@@ -6,8 +6,17 @@ import type { LocaleNamespace } from "../types";
  * 停止と値の差し込みのポップオーバー、そして実況プレビュー。
  */
 export const story = {
+    /** Names a new story, chapter or scene is given when none is typed. */
+    defaultNames: {
+        story: "無題のストーリー",
+        chapter: "新しい章",
+        firstChapter: "第 1 章",
+        scene: "新しいシーン",
+        firstScene: "シーン 1",
+    },
     panel: {
         storiesCount: "ストーリー（{count}）",
+        stories: "ストーリー",
         newStory: "新規ストーリー",
         emptyStories: "このプロジェクトにストーリーがない",
         storyActions: "ストーリーの操作",
@@ -22,6 +31,7 @@ export const story = {
         loadingStory: "ストーリーを読み込んでいる…",
         chapterTitle: "{name}（{count}）",
         emptyScenes: "シーンがない",
+        emptyChapters: "チャプターがない",
         lineCount: {
             other: "{count} 行",
         },
@@ -37,14 +47,14 @@ export const story = {
         newSceneTitle: "新規シーン",
         newScenePlaceholder: "シーン名を入力",
         deleteStoryConfirm: "ストーリー「{name}」を削除するか",
-        deleteStoryDetail: "このストーリーのドキュメントをプロジェクトから取り除く",
+        deleteStoryDetail: "このストーリーのドキュメントをプロジェクトから取り除く。あとで元に戻せる",
         deleteChapterConfirm: "チャプター「{name}」を削除するか",
         // 数を出す。行は開くまで中身を言わないうえ、シーンはチャプターと一緒に消えるから。
         deleteChapterDetail: {
-            other: "中の {count} 個のシーンも一緒に削除される",
+            other: "中の {count} 個のシーンも一緒に削除される。あとで元に戻せる",
         },
         deleteSceneConfirm: "シーン「{name}」を削除するか",
-        deleteSceneDetail: "このシーンとその中の行を取り除く。ここへの飛び先は解決できなくなる",
+        deleteSceneDetail: "このシーンとその中の行を取り除く。ここへの飛び先は解決できなくなる。あとで元に戻せる",
     },
     // シーンをテキストファイルとして Studio の外に出し、また戻す。`parseError` と `diag` は
     // 変換側のコードをキーにしているので、新しいコードは、生の識別子として作者に届く前に
@@ -55,6 +65,7 @@ export const story = {
         named: "ストーリー「{name}」を読み込めない",
     },
     script: {
+        importIntoStory: "このストーリーにスクリプトを読み込む…",
         exportScene: "スクリプトとして書き出す…",
         exportStory: "ストーリーをスクリプトとして書き出す…",
         import: "スクリプトを読み込む…",
@@ -76,11 +87,6 @@ export const story = {
         storyMismatch: "このファイルは別のストーリーから書き出されている",
         stale: "このシーンは書き出しの後に変わっている。読み込むとその変更は失われる",
         sceneMissing: "このシーンはもうストーリーに無いので、読み込まない",
-        // 元に戻すはシーンエディタごとなので、複数シーンの読み込みは一部だけ取り消せることがある。
-        noUndo: "ここからの読み込みは元に戻せない",
-        noUndoSome: {
-            other: "このうち {count} 個のシーンは、読み込んだ後に元に戻せない",
-        },
         // どちらの失敗もプロジェクトがどうなったかを言う。「エラーが発生しました」では、
         // 断られた読み込みと途中まで書かれた読み込みを見分けられない。
         planFailed: "このスクリプトは読み込みの準備ができなかった。何も変わっていない",
@@ -111,71 +117,6 @@ export const story = {
             unplaceableLine: "ここには新しい行を置けない",
             speakerUnresolved: "この行はキャラクターと結びついていないので、元の話者名を残した。文のほうは変わっている",
         },
-    },
-    // ライブセッションが理由で動けない操作が見せる文。セッションが運べるストーリー操作は決まった
-    // 一組だけで、その外の編集はこの機械にだけ書かれて他のどこにも届かない。どの画面でも取り上げ
-    // られるものは同じなので、面ごとに言い訳を書き分けず、一つの文で言う。
-    live: {
-        editUnavailable: "ライブセッション中は使えない。セッションを抜けてから変更する",
-        // 他の人が書いている行に付く印のホバー文言。名前を出す。印の横に名前を置く幅は
-        // なく、切り詰めた名前では誰か分からない。
-        rowClaimed: "{name} がこの行を書いている",
-        // セッションのホストが受け付けなかった変更。作者が打った文字は画面にそのまま
-        // 残す——拒否された行は、画面にあるものがその唯一の写しなので——ので、
-        // ここでは起きたことだけを言う。
-        refusedRowClaimed: "{name} がその行を書いている。この変更は反映されていない",
-        refusedRowGone: "その行はもうない。この変更は反映されていない",
-        refusedAnchorGone: "移動先の行はもうない。この変更は反映されていない",
-        refusedSceneGone: "そのシーンはもうない。この変更は反映されていない",
-        // アウトラインにとっての「シーンがもうない」。どのチャプターにも入っていない
-        // シーンはアウトラインに描かれないので、半分だけ適用せず丸ごと拒否する。
-        refusedChapterGone: "そのチャプターはもうない。この変更は反映されていない",
-        refusedCharacterGone: "そのキャラクターは存在しない。この変更は反映されていない",
-        refusedAssetGone: "そのアセットは存在しない。この変更は反映されていない",
-        refusedVariableGone: "その変数は存在しない。この変更は反映されていない",
-        refusedAssetIdTaken: "そのアセットはすでにここにある。何も取り込まれていない",
-        refusedFolderNotEmpty: "そのフォルダーの中にフォルダーがある。何も削除されていない",
-        refusedConfigEntryGone: "その項目はこのプロジェクトにもうない。この変更は反映されていない",
-        refusedUIElementGone: "その要素は存在しない。この変更は反映されていない",
-        refusedUIBlueprintGone: "そのブループリントは存在しない。この変更は反映されていない",
-        refusedElementClaimed: "{name} がその要素を編集している。この変更は反映されていない",
-        refusedNodeClaimed: "{name} がそのノードを編集している。この変更は反映されていない",
-        refusedTooLarge: "この変更は大きすぎてリアルタイムセッションで共有できない。反映されていない",
-        refusedTrackGone: "そのオーディオトラックは存在しない。この変更は反映されていない",
-        refusedSetGone: "そのアセットセットは存在しない。この変更は反映されていない",
-        refusedDocumentNotShared: "リアルタイムセッションはそのドキュメントを共有しない。この変更は反映されていない",
-        refusedNotInSession: "この端末はもうセッションにいない",
-        refusedUnknownOp: "セッションはこの変更を受け付けなかった",
-        // 直前の取り消し・やり直しが何も送らなかった理由。戻すための操作が作れない
-        // 状態を一つずつ名指しする。
-        undoNotMine: "その手順は他の人のもの",
-        undoNoRecord: "その手順はもう元に戻せない",
-        undoSceneGone: "そのシーンはもうない",
-        undoRowGone: "その行はもうない",
-        undoRowRestored: "その行はシーンに戻っている",
-        // 構造の手順。この削除に戻す先が残っていない状態をそれぞれ名指しする——
-        // シーンやチャプターがすでに戻っているか、元あった場所がもうないか。
-        undoSceneRestored: "そのシーンは物語に戻っている",
-        undoChapterGone: "そのチャプターはもうない",
-        undoChapterRestored: "そのチャプターは物語に戻っている",
-        undoContainerGone: "その行が入っていた親の行はもうない",
-        undoAnchorGone: "その行が元にあった場所はもうない",
-        undoContainerFilled: "その親の行には別の行が入っている",
-        undoSubtreeLost: "中にあった行は戻せない",
-        undoChaptersChanged: "チャプターがその手順の記録と一致しない",
-        undoCharacterGone: "そのキャラクターは存在しない",
-        undoCharacterRestored: "そのキャラクターは名簿に戻っている",
-        undoAssetGone: "そのアセットは存在しない",
-        undoContentReplaced: "ファイルの差し替えは取り消せない",
-        undoConfigEntryGone: "その項目はこのプロジェクトにもうない",
-        undoConfigEntryRestored: "その項目はこのプロジェクトに戻っている",
-        undoTrackGone: "そのオーディオトラックは存在しない",
-        undoTrackRestored: "そのオーディオトラックはミキサーに戻っている",
-        undoSetGone: "そのアセットセットは存在しない",
-        undoSetRestored: "そのアセットセットは再び宣言されている",
-        undoVariableGone: "その変数は存在しない",
-        undoVariableRestored: "その変数はまた存在している",
-        undoKeyRestored: "その文字列は再び宣言されている",
     },
     // NarraLang の書き出し。ストーリーをスクリプトとして読み、差分を取るためのもの。一方向なので、
     // スクリプトで言えない行は拒まずに報告し、ファイルはどちらにせよ書く。`reason` は印刷側の
@@ -250,6 +191,7 @@ export const story = {
     // 文のかたまりをシーンに貼り付ける。ウィザードが尋ねるのは誰が話しているかの 1 点だけで、
     // 答えはプロジェクトごとに覚えるので、第 2 章は第 1 章の判断が入った状態で開く。
     paste: {
+        pastePlain: "プレーンテキストとして貼り付け",
         title: "行として貼り付け",
         action: "貼り付け",
         totalCounts: "台詞 {dialogue} · 地の文 {narration} · {created}",
@@ -436,6 +378,8 @@ export const story = {
         },
         action: {
             resetLayout: "配置をリセット",
+            resetLayoutConfirm: "シーンフローの配置をリセットするか",
+            resetLayoutDetail: "手動で置いた位置はすべて自動配置に戻る。元に戻せない",
             openFlow: "シーンフローを開く",
         },
         empty: {
@@ -584,6 +528,7 @@ export const story = {
         bold: "太字",
         italic: "イタリック",
         textColor: "文字色 {color}",
+        clearTextColor: "文字色を外す",
         moreColors: "プロジェクトのパレットから他の色",
         insertPause: "停止を差し込む（クリックを待つ）",
         insertValue: "行の中に値を差し込む",
@@ -607,6 +552,11 @@ export const story = {
         title: "行の中のイベント",
         noCharacter: "この行にキャラクターがいない",
         sound: "効果音",
+        fade: "クロスフェード",
+        fadeSeconds: "秒",
+        fadeInherited: "前の変更と同じ",
+        fadeInherit: "前の変更に合わせる",
+        fadeHint: "0 で即時に切り替え。以降の個別設定のない変更もこの設定を使う",
     },
     actionCreator: {
         starred: "お気に入り",
@@ -663,6 +613,7 @@ export const story = {
         rumbleLeft: "左モーター",
         rumbleRight: "右モーター",
         rumbleWait: "振動の終了を待つ",
+        rumbleDuration: "秒",
         inputLock: "ロック / 解除",
         inputAction: "入力アクション",
         inputTimeout: "制限時間",
@@ -878,7 +829,7 @@ export const story = {
             /** パネルの先頭の 2 つ。1 つはプリセット、もう 1 つは抜け道。 */
             dialogueOnly: "台詞だけ",
             clear: "絞り込みを解除",
-            sectionScript: "台本",
+            sectionScript: "テキスト",
             sectionStaging: "演出",
             sectionCast: "配役",
             facet: {
@@ -918,6 +869,12 @@ export const story = {
         replace: "置換",
         replaceAll: "すべて置換",
         open: "検索と置換",
+        hidden: {
+            other: "ほかに {count} 件が非表示の行にあり、検索も置換もされない",
+        },
+        replaced: {
+            other: "{count} 件を置換した",
+        },
     },
     commandManual: {
         open: "コマンドの手引き",
@@ -999,6 +956,8 @@ export const story = {
         right: "右",
     },
     rows: {
+        expand: "展開",
+        collapse: "折りたたむ",
         placeholderDialogue: "台詞…",
         // 話者の言葉を待っている行の先は 2 通り。言葉を続けるか、その人に何かをさせるか。
         // だから両方を促し文に入れる。動詞は段落のどこにいるかで変わる。始まりの行は「書き始める」、
@@ -1008,6 +967,7 @@ export const story = {
         placeholderNarration: "地の文…",
         placeholderChoicePrompt: "選択の問いかけ…",
         placeholderChoiceText: "選択肢の文…",
+        placeholderChoiceTextKeys: "選択肢の文。{body} で中身を書く、{end} でメニューを終える",
         placeholderNote: "メモ…",
         placeholderText: "テキスト…",
         dragRow: "行をドラッグ",
@@ -1023,7 +983,11 @@ export const story = {
         playFromRow: "この行から再生",
         playBranch: "この枝を再生",
         insertPlaceholder: "地の文を書く。{trigger} でアクション、# でキャラクター…",
+        insertPlaceholderNewOption: "地の文を書く。{trigger} でアクション、{enter} で次の選択肢",
+        insertPlaceholderExit: "地の文を書く。{trigger} でアクション、{enter} で{container}を抜ける",
         insertPlaceholderCharacter: "{name} のアクションを選ぶ…",
+        // A slot that writes commands only (a character's behaviours): no narration, no speaker
+        insertPlaceholderCommand: "{trigger} でコマンドを選択…",
         noCategoryActionFound: "{category} のアクションが見つからない",
         actionTypes: "アクションの種類",
         noCharacterFound: "キャラクターが見つからない",
@@ -1074,6 +1038,29 @@ export const story = {
         filteredEmptyClear: "すべて表示",
         snapshotsPanel: "シーンのスナップショット",
     },
+    timeline: {
+        empty: "ストーリーのシーンを開くとステージタイムラインを表示します",
+        emptyScene: "このシーンには実行される行がありません",
+        showAllRows: "すべての行番号を表示",
+        zoom: "ズーム",
+        resetZoom: "100% に戻す",
+        row: "{index} 行目",
+        seconds: "{seconds} 秒",
+        source: {
+            voice: "ボイス",
+            estimate: "推定",
+            choice: "選択待ち",
+            instant: "即時",
+        },
+        lane: {
+            dialogue: "台詞",
+            background: "背景",
+            camera: "カメラ",
+            music: "BGM",
+        },
+        chooseBranch: "分岐を選択",
+        untitledOption: "無題の選択肢",
+    },
     preview: {
         label: "プレビュー",
         openPreview: "実況プレビューを開く",
@@ -1084,6 +1071,18 @@ export const story = {
         skipTyping: "文字表示アニメーションをスキップ",
         viewStage: "画面",
         viewLayers: "レイヤー",
+        gizmo: {
+            snap: "中央線・三分割線・セーフエリアにスナップ",
+            hint: "ドラッグで移動、角のハンドルで拡大縮小。Shift で縦横を個別に、Alt で中心から、{mod} でスナップを一時解除",
+            readoutPosition: "x {x}  y {y}",
+            readoutZoom: "ズーム {zoom}",
+            readoutScaleXY: "スケール {x} × {y}",
+            blockedReadOnly: "このシーンは読み取り専用のため、ステージ上で配置できません",
+            blockedOperation: "この行はオブジェクトの位置を指定しません。表示または移動する行で配置してください",
+            blockedMotion: "この行はモーションを再生し、変形はモーションが決めます。モーションを編集してください",
+            blockedText: "テキストオブジェクトはまだステージ上で配置できません。インスペクターで位置を設定してください",
+            blockedNotSprite: "レイヤーと背景はステージ上で配置しません",
+        },
         selectRow: "舞台の状態を見るには、ストーリーの行を選ぶ",
         failed: "プレビューに失敗",
         settleTimeout: "ステージの準備が時間内に完了しなかった",
@@ -1182,6 +1181,7 @@ export const story = {
         flow: {
             missingRow: "このシーンが参照している行がストーリーにない",
             pluginInjectionOutsideScene: "プラグインのコンパイル処理が、このシーンにない行を指している",
+            customCommandNotExpanded: "このカスタムコマンドの呼び出しは何も再生しない（コマンドが削除された、引数が足りない、または自分自身を呼んでいる）",
             optionOutsideMenu: "この選択肢はメニューの中にない",
             branchOutsideCondition: "この分岐は条件の中にない",
             jumpTargetMissing: "このジャンプの行き先のシーンは、もうこのストーリーにない",
@@ -1294,8 +1294,6 @@ export const story = {
     container: {
         addOption: "選択肢を追加",
         addAction: "アクションを追加",
-        addOptionInside: "中に選択肢を追加",
-        addActionInside: "中にアクションを追加",
         elseIf: "そうでなくもし",
         elseBranch: "それ以外",
     },
@@ -1323,6 +1321,72 @@ export const story = {
         data: "データ",
         flow: "流れ",
         utils: "道具",
+        custom: "カスタム",
+    },
+    customCommandFallbackDetail: "カスタムコマンド",
+    customCommands: {
+        title: "カスタムコマンド",
+        new: "新規コマンド",
+        newName: "新規コマンド",
+        import: "コマンドを読み込む",
+        importFile: "ファイルから",
+        importClipboard: "クリップボードから",
+        empty: "カスタムコマンドはまだありません",
+        emptyHint: "複数のコマンド行を 1 つのコマンドとして保存し、ストーリーエディターで {trigger} から呼び出す",
+        search: "コマンドを検索",
+        noMatches: "一致するコマンドはありません",
+        open: "開く",
+        copyAsText: "テキストとしてコピー",
+        export: "ファイルに書き出す",
+        delete: "削除",
+        deleteTitle: "カスタムコマンドを削除",
+        deleteMessage: "「{name}」を削除すると、それを呼ぶ行は何も再生しなくなる",
+        missing: "このカスタムコマンドは削除された",
+        name: "名前",
+        description: "説明",
+        descriptionPlaceholder: "コマンドメニューに表示",
+        noDescription: "説明なし",
+        nameProblem: {
+            empty: "名前を入力してください",
+            invalid: "名前に空白、/ @ # < > =、引用符は使えず、数字で始めることもできない",
+            taken: "同じ名前のコマンドがすでにある",
+            builtin: "この名前は組み込みコマンドが使っている",
+        },
+        params: "引数",
+        paramsEmpty: "値の位置に <引数名> と書くと引数になる。例：xoffset=<強さ>",
+        paramDefault: "既定 {value}",
+        paramRequired: "必須",
+        clearDefault: "既定値を消去",
+        kind: {
+            number: "数値",
+            seconds: "秒数",
+            boolean: "スイッチ",
+            enum: "選択肢",
+            character: "キャラクター",
+            text: "テキスト",
+            unknown: "不明",
+        },
+        rows: "コマンド",
+        moveUp: "上へ移動",
+        moveDown: "下へ移動",
+        deleteRow: "この行を削除",
+        rowProblem: {
+            incomplete: "この行はまだ完全なコマンドではない",
+            notAllowed: "このコマンドはカスタムコマンドで使えない",
+            placement: "引数 {name} は値ひとつ分をまるごと占める必要がある",
+            unsupported: "引数 {name} の位置は引数にできない",
+            noEffect: "引数 {name} の位置は引数から再生できない",
+            mismatch: "引数 {name} は別の行で種類が異なる",
+            badName: "引数名 {name} に空白や記号は使えない",
+        },
+        copied: "クリップボードにコピーした",
+        copyFailed: "クリップボードに書き込めない",
+        pasteFailed: "クリップボードを読み込めない",
+        extractNothing: "保存できるコマンドがない",
+        extractNothingDetail: "カスタムコマンドに入れられるのは舞台、音、待機、変数のコマンド",
+        extractSkipped: {
+            other: "カスタムコマンドに入れられない {count} 行を飛ばした",
+        },
     },
     pluginActionFallbackDetail: "プラグインのストーリーアクション",
     /**
@@ -1367,7 +1431,7 @@ export const story = {
         toggle: { label: "反転", detail: "真偽の変数をひっくり返す" },
         reset: { label: "リセット", detail: "元の状態に戻す：変数は初期値へ、舞台のオブジェクトは素の見た目へ" },
         declareLocal: { label: "シーン変数", detail: "このシーンだけで有効な変数を宣言する" },
-        if: { label: "条件", detail: "条件で分岐する" },
+        if: { label: "条件", detail: "条件で分岐する", alias: "もし" },
         menu: { label: "メニュー", detail: "プレイヤーに選択肢を提示する" },
         repeat: { label: "繰り返し", detail: "中のアクションを決めた回数だけ実行する。条件で回すなら /until を使う" },
         // 詳細だけが、語そのものでは言えない 1 点を言う。`until` は *止まる* ときを言うので、
@@ -1434,6 +1498,7 @@ export const story = {
         nvl: "NVL",
         blueprint: "ブループリント",
         plugin: "プラグイン",
+        custom: "カスタムコマンド",
         effect: "エフェクト",
         camera: "カメラ",
         control: "制御",
@@ -1452,12 +1517,12 @@ export const story = {
         empty: "空行",
     },
     emptyPlaceholder: {
-        narration: "ダブルクリックで地の文を入力",
-        option: "ダブルクリックで選択肢の文を入力",
-        choice: "ダブルクリックで選択の問いかけを入力",
-        note: "ダブルクリックでメモを入力",
+        narration: "クリックして地の文を入力",
+        option: "クリックして選択肢の文を入力",
+        choice: "クリックして選択の問いかけを入力",
+        note: "クリックしてメモを入力",
         blank: "クリックして入力",
-        text: "ダブルクリックでテキストを入力",
+        text: "クリックしてテキストを入力",
     },
     characterName: {
         unassigned: "キャラクター未指定",
@@ -1553,7 +1618,12 @@ export const story = {
         insertAbove: "上に挿入",
         insertBelow: "下に挿入",
         duplicate: "複製",
+        copy: "コピー",
+        cut: "切り取り",
+        indent: "インデント",
+        outdent: "インデント解除",
         disable: "無効にする",
+        saveAsCommand: "カスタムコマンドとして保存",
         enable: "有効にする",
         bindSpeaker: {
             other: "{count} 行の話者を割り当て",
@@ -1585,7 +1655,7 @@ export const story = {
             done: {
                 other: "{count} 行を {scene} へ移動した",
             },
-            refused: "ライブセッション中は利用できない",
+            refused: "完了できない：対象のシーンまたは行が変更されている",
         },
         splitScene: {
             title: "シーンの分割",
@@ -1623,6 +1693,8 @@ export const story = {
         find: "検索と置換",
         deleteRows: "選択中のストーリーの行を削除",
         deleteRowsConfirm: "選択中のストーリーの行を、複数選択の確認つきで削除",
+        foldRow: "選択中のコンテナ行を折りたたむ",
+        unfoldRow: "選択中のコンテナ行を展開",
         undo: "ストーリーのシーンの編集を元に戻す",
         redo: "ストーリーのシーンの編集をやり直す",
         editRow: "現在の行を編集する、またはそのインスペクタを開く",

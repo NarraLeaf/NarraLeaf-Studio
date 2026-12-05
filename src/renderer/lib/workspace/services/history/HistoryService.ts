@@ -8,6 +8,7 @@ import {
     createSnapshotEntry,
     DEFAULT_HISTORY_LIMIT,
     HistoryStack,
+    type HistoryCommandBody,
     type HistoryEntry,
     type HistoryLabel,
     type HistoryScopeId,
@@ -177,6 +178,28 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
      * their own, or one undo would push a fresh entry and the stack would never drain.
      */
     private suppressionDepth = 0;
+    /**
+     * Stacks whose snapshot and checkpoint entries cannot be applied right now, or null.
+     *
+     * A team project's documents are edited by sending operations to its server: an edit does not
+     * land on this machine when it is made, so a snapshot of the document taken around it records
+     * nothing, and restoring one would write behind the server's back. While a team server owns the
+     * documents, the stacks of the editors it owns take only command entries - the team's own steps,
+     * which carry their inverse (`teamUndo.ts`) - and what they held before is let go.
+     */
+    private managed: ((scopeId: HistoryScopeId) => boolean) | null = null;
+    /**
+     * How many command and group entries editors have recorded, for a caller that must know whether
+     * the gesture it is watching recorded a step of its own (see `teamUndo.ts`). Team steps do not
+     * count, or they would be told they had covered themselves.
+     */
+    private commandPushes = 0;
+    /**
+     * How deep inside the synchronous part of applying an entry this is. Unlike `suppressionDepth`,
+     * which {@link withoutRecording} also raises for code that only batches its writes, this says an
+     * undo or redo is running - what a layer recording a team's steps must not mistake for an edit.
+     */
+    private applyingDepth = 0;
     /** An asynchronous entry still running. A second undo while one is in flight is refused. */
     private pending: Promise<void> | null = null;
 
@@ -307,6 +330,14 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
             dispose?: () => void;
             /** The family the entry belongs to, for {@link dropTagged}. */
             tag?: string;
+            /** Take a newer entry with the same `mergeKey` into this one; see `HistoryCommandBody`. */
+            fold?: HistoryCommandBody["fold"];
+            /** What another entry's `fold` reads off this one. */
+            payload?: unknown;
+            /** A team project's own step (`teamUndo.ts`): not counted in {@link getCommandPushCount}. */
+            team?: boolean;
+            /** See `HistoryCommandBody.waitsOnly`. */
+            waitsOnly?: boolean;
         },
     ): boolean {
         if (this.suppressionDepth > 0) {
@@ -314,6 +345,9 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
             // holding for a later undo is unreachable from this moment.
             request.dispose?.();
             return false;
+        }
+        if (!request.team) {
+            this.commandPushes += 1;
         }
         return this.pushEntry(
             createCommandEntry({
@@ -325,6 +359,9 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
                 now: Date.now(),
                 dispose: request.dispose,
                 tag: request.tag,
+                fold: request.fold,
+                payload: request.payload,
+                waitsOnly: request.waitsOnly,
             }),
             request,
         );
@@ -364,6 +401,7 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
         if (this.suppressionDepth > 0 || request.members.length === 0) {
             return false;
         }
+        this.commandPushes += 1;
         const now = Date.now();
         const members: HeldGroupMember[] = request.members.map(member => {
             const state = { applied: true };
@@ -477,6 +515,11 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
     /** True while an entry is being applied - the signal document services use to skip re-recording. */
     public isRestoring(): boolean {
         return this.suppressionDepth > 0;
+    }
+
+    /** True only while an undo or redo is being applied, not while recording is merely held. */
+    public isApplyingStep(): boolean {
+        return this.applyingDepth > 0;
     }
 
     /** Run `fn` with recording turned off. For code that rebuilds state as a side effect of a restore. */
@@ -613,6 +656,11 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
 
     public override dispose(_ctx: WorkspaceContext): void {
         this.scopes.clear();
+        // Through each stack's own clear, so every entry's disposer runs: an entry that kept bytes
+        // aside for its undo releases them when the workspace that could undo it is gone.
+        for (const stack of this.stacks.values()) {
+            stack.clear();
+        }
         this.stacks.clear();
         this.touchOrder.length = 0;
         this.holds.clear();
@@ -620,6 +668,37 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
         this.suppressionDepth = 0;
         this.pending = null;
         this.events.clear();
+    }
+
+    /**
+     * Say which stacks take command entries only - a team server's documents - or (null) none.
+     *
+     * The snapshot and checkpoint entries those stacks already hold are dropped as they are named:
+     * they describe a copy that is no longer written directly, and applying one now would change
+     * this window behind the server's back (or, refused, do nothing visible).
+     */
+    public setManagedScopes(predicate: ((scopeId: HistoryScopeId) => boolean) | null): void {
+        this.managed = predicate;
+        if (!predicate) {
+            return;
+        }
+        for (const [scopeId, stack] of this.stacks) {
+            if (predicate(scopeId) && stack.dropAny(entry => entry.body.kind !== "command") > 0) {
+                this.events.emit("changed", { scopeId, cause: "clear" });
+            }
+        }
+    }
+
+    /** See {@link commandPushes}. */
+    public getCommandPushCount(): number {
+        return this.commandPushes;
+    }
+
+    /** Drop every entry carrying `tag`, on every stack. */
+    public dropTaggedEverywhere(tag: string): void {
+        for (const scopeId of [...this.stacks.keys()]) {
+            this.dropTagged(scopeId, tag);
+        }
     }
 
     /** Depths of every live stack, for diagnostics and tests. */
@@ -635,6 +714,10 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
     // === Internals ==========================================================
 
     private pushEntry(entry: HistoryEntry, request: HistoryPushRequest): boolean {
+        if (entry.body.kind !== "command" && this.managed?.(entry.scopeId)) {
+            // A snapshot of a document a team server owns: see {@link managed}.
+            return false;
+        }
         const stack = this.ensureStack(entry.scopeId);
         stack.push(entry, { now: entry.createdAt, mergeWindowMs: request.mergeWindowMs });
         this.touch(entry.scopeId);
@@ -665,6 +748,7 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
 
         let result: void | Promise<void>;
         this.suppressionDepth += 1;
+        this.applyingDepth += 1;
         try {
             result = this.applyEntry(entry, direction);
         } catch (error) {
@@ -672,30 +756,45 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
             put();
             console.error(`[History] ${direction} failed in ${id}`, error);
             return false;
+        } finally {
+            this.applyingDepth -= 1;
         }
 
         if (!(result instanceof Promise)) {
             this.suppressionDepth -= 1;
-            accept();
-            this.touch(id);
-            this.events.emit("changed", { scopeId: id, cause: direction });
+            if (accept()) {
+                this.touch(id);
+                this.events.emit("changed", { scopeId: id, cause: direction });
+            }
             return true;
         }
 
-        this.pending = result
+        // An entry that only waits gives recording back now; see `HistoryCommandBody.waitsOnly`.
+        const waitsOnly = entry.body.kind === "command" && entry.body.waitsOnly === true;
+        if (waitsOnly) {
+            this.suppressionDepth -= 1;
+        }
+        let retained = false;
+        const pending = result
             .then(() => {
-                accept();
+                retained = accept();
             })
             .catch(error => {
-                put();
+                retained = put();
                 console.error(`[History] ${direction} failed in ${id}`, error);
             })
             .finally(() => {
-                this.suppressionDepth -= 1;
+                if (this.pending !== pending) return;
+                if (!waitsOnly) {
+                    this.suppressionDepth -= 1;
+                }
                 this.pending = null;
-                this.touch(id);
-                this.events.emit("changed", { scopeId: id, cause: direction });
+                if (retained) {
+                    this.touch(id);
+                    this.events.emit("changed", { scopeId: id, cause: direction });
+                }
             });
+        this.pending = pending;
         return true;
     }
 
@@ -747,9 +846,8 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
         // also the only moment it can be read. Captured once and kept, so redo is repeatable.
         if (direction === "undo") {
             const present = scope.capture();
-            if (present !== null) {
-                entry.body.after = { value: present };
-            }
+            if (present === null) throw new Error(`Cannot capture history scope "${entry.scopeId}"`);
+            entry.body.after = { value: present };
             scope.apply(entry.body.before.value);
             return;
         }

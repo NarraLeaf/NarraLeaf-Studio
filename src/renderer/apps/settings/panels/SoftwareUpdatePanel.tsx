@@ -5,18 +5,22 @@ import { useUpdateState } from "@/lib/app/useUpdateState";
 import { updateCanCancel, updateDownloadActionKey, updateRetryTime, updateStatusKey } from "@/lib/app/updatePresentation";
 import { Button } from "@/lib/components/elements";
 import { UpdateStepProgress } from "@/lib/components/elements/UpdateStepProgress";
-import { UPDATE_RELEASES_URL } from "@shared/constants/update";
+import { UPDATE_RELEASES_URL, type UpdateState } from "@shared/constants/update";
 import type { TranslationKey } from "@shared/i18n";
 
 /**
  * Why this build cannot install its own updates, in the terms the reader is in.
  *
  * A sentence rather than a disabled Download button: a control that cannot work is a question the
- * user has no way to answer. macOS is named specifically because the reason is specific and
- * temporary (Studio is not code-signed yet), and a generic "unsupported" would read as "never".
+ * user has no way to answer. On macOS the main process says which of two fixable reasons applies
+ * (`blockedReason`, see updateMacSupport.ts): a copy signed ad hoc needs the new version installed
+ * by hand once, a copy in the wrong place needs moving into Applications.
  */
-function unsupportedKey(): TranslationKey {
-    if (navigator.platform.toLowerCase().includes("mac")) {
+function unsupportedKey(state: UpdateState): TranslationKey {
+    if (state.blockedReason === "location") {
+        return "update.unsupported.macosLocation";
+    }
+    if (state.blockedReason === "unsigned" || navigator.platform.toLowerCase().includes("mac")) {
         return "update.unsupported.macos";
     }
     return "update.unsupported.platform";
@@ -49,8 +53,13 @@ export function SoftwareUpdatePanel() {
         setBusy(false);
     }, []);
 
+    // Held once pressed: the app is about to quit, and a second press while it does started the
+    // installer twice.
+    const [installing, setInstalling] = useState(false);
     const install = useCallback(async () => {
-        await getInterface().app.update.install().catch(() => null);
+        setInstalling(true);
+        const result = await getInterface().app.update.install().catch(() => null);
+        if (!result?.success) setInstalling(false);
     }, []);
 
     const cancel = useCallback(async () => {
@@ -77,10 +86,10 @@ export function SoftwareUpdatePanel() {
             {/* Laid out as a settings row - state on the left, the presses on the right - because
                 that is what every other row in this pane does, and a panel that reads top-to-bottom
                 while its neighbours read left-to-right looks like a different kind of thing. The
-                status line takes the label's weight: it is what this row is about. */}
+                status line is the row.s label: it is what this row is about. */}
             <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="flex flex-col gap-1 min-w-0 grow basis-64">
-                    <span className="text-sm font-medium text-fg">{t(updateStatusKey(state), { version })}</span>
+                    <span className="text-sm text-fg">{t(updateStatusKey(state), { version })}</span>
                     <span className="text-xs text-fg-subtle break-words">
                         {state.status === "error" && state.error
                             ? state.error
@@ -90,7 +99,7 @@ export function SoftwareUpdatePanel() {
                         <span className="text-xs text-fg-subtle">{t("update.retryAt", { time: updateRetryTime(state) ?? "" })}</span>
                     )}
                     {state.status === "manual" && (
-                        <span className="text-xs text-fg-subtle">{t(unsupportedKey())}</span>
+                        <span className="text-xs text-fg-subtle">{t(unsupportedKey(state))}</span>
                     )}
                     {state.status === "ready" && (
                         <span className="text-xs text-fg-subtle">{t("update.readyHint")}</span>
@@ -135,7 +144,7 @@ export function SoftwareUpdatePanel() {
                     )}
 
                     {state.status === "ready" && (
-                        <Button size="sm" variant="primary" className="h-7" onClick={() => void install()}>
+                        <Button size="sm" variant="primary" className="h-7" disabled={installing} onClick={() => void install()}>
                             {t(state.fastRestart ? "update.actions.restart" : "update.actions.install")}
                         </Button>
                     )}

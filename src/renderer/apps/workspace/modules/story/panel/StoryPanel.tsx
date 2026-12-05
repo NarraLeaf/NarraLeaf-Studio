@@ -24,12 +24,15 @@ import { sceneNeighbours } from "@/lib/workspace/services/story/storyStructuralO
 import type { LocalBlueprintService } from "@/lib/workspace/services/ui-editor/LocalBlueprintService";
 import { createStorySceneEditorTab } from "../scene-editor/openStorySceneEditorTab";
 import { getStorySceneEditorTabId } from "../scene-editor/storySceneEditorTabId";
+import { useActiveEditorTab } from "@/apps/workspace/hooks/useUIService";
 import { storyDocumentFreezeScope } from "../scene-editor/storySceneReadOnly";
-import { storyEditGuard, useStoryLiveSessionGuard } from "../storyLiveSession";
 import { syncEditorTabTitle } from "@/lib/workspace/services/ui/editorTabTitle";
+import { requestRename } from "../../refactor/renameRequests";
+import type { TranslationKey } from "@shared/i18n/catalog";
 import { openSceneFlowTab } from "../../story-flow/openSceneFlowTab";
 import { buildStorySceneTextProjection } from "../projection/storySceneProjection";
 import { useStoryScriptIo } from "../script/useStoryScriptIo";
+import { useManuscriptIo } from "../manuscript/useManuscriptIo";
 import { useNarralangExport } from "../narralang/useNarralangExport";
 import { narralangUiEnabled } from "../narralang/narralangUi";
 import { appendDeveloperIdSection, type DeveloperIdEntry } from "@/lib/developer";
@@ -87,8 +90,24 @@ function filterStoryChapterOpenItems(ids: string[], document: StoryDocument): st
     return ids.filter(id => chapterIds.has(id));
 }
 
+/**
+ * A tree heading with its count: the count is meta text after the name (docs/design-system.md §4.1),
+ * not part of the heading in brackets, so it reads the same as the asset and character trees.
+ */
+function TitleWithCount(props: { title: string; count: number }) {
+    return (
+        <>
+            <span>{props.title}</span>
+            <span className="ml-1.5 text-2xs font-normal tabular-nums text-fg-subtle">{props.count}</span>
+        </>
+    );
+}
+
 export function StoryPanel({ panelId }: PanelComponentProps) {
     const { t, tn } = useTranslation();
+    // Which scene the editor area is showing, so the outline can say so. Switching tabs used to leave
+    // no trace here: the outline never told the author where they were.
+    const { tabId: activeEditorTabId } = useActiveEditorTab();
     const { context, isInitialized } = useWorkspace();
     const { openEditorTab } = useRegistry();
     // Opening a scene, opening the flow, exporting a script and picking which story is selected write
@@ -101,6 +120,7 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
     const freeze = useFreezeGuard();
     const { beginExport: beginScriptExport, beginImport: beginScriptImport, dialogs: scriptDialogs } = useStoryScriptIo();
     const { beginExport: beginNarralangExport, dialogs: narralangDialogs } = useNarralangExport();
+    const { beginExport: beginManuscriptExport, beginImport: beginManuscriptImport, dialogs: manuscriptDialogs } = useManuscriptIo();
     const [stories, setStories] = useState<StoryLibraryEntry[]>([]);
     const [defaultStoryId, setDefaultStoryId] = useState<StoryId | undefined>();
     const [selectedStoryId, setSelectedStoryId] = useState<StoryId | null>(null);
@@ -128,18 +148,6 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
      * which none of these controls is reachable.
      */
     const outlineFreeze = useFreezeGuard(storyDocumentFreezeScope(selectedStoryId ?? undefined));
-    /**
-     * The outline splits again inside a live session, and along a different line: not which file is
-     * written, but which edits reach the other people in the room.
-     *
-     * Renaming a scene, renaming the story, reordering chapters and choosing the entry scene are
-     * operations a session carries, so they keep the answer above and stay live. Creating and
-     * deleting a scene or a chapter are not - the vocabulary a session speaks has no word for them
-     * (`@shared/live/ops`) - so they are written here and nowhere else, and the copies part company
-     * with nothing on screen to say so. Those controls ask {@link outlineStructure} instead.
-     */
-    const liveSession = useStoryLiveSessionGuard(selectedStoryId ?? undefined);
-    const outlineStructure = storyEditGuard(outlineFreeze, liveSession);
 
     /**
      * The outline drag, held twice on purpose.
@@ -496,9 +504,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         if (!storyService || !uiService) {
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("story.panel.deleteStoryConfirm", { name: entry.name }),
             t("story.panel.deleteStoryDetail"),
+            t("common.delete"),
         );
         if (!confirmed) {
             return;
@@ -603,6 +612,20 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                 ...freeze.menuRow(),
                 onClick: () => beginScriptImport(entry.id),
             },
+            { id: "story-manuscript-separator", separator: true },
+            {
+                id: "export-story-manuscript",
+                label: t("manuscript.exportCommand"),
+                onClick: () => beginManuscriptExport({ storyId: entry.id, sceneIds: null }),
+            },
+            {
+                // Adds scenes from a file on this machine's disk, which a live session has no way
+                // to carry - the same conservative answer as the script import above.
+                id: "import-story-manuscript",
+                label: t("manuscript.importCommand"),
+                ...freeze.menuRow(),
+                onClick: () => beginManuscriptImport(entry.id),
+            },
             { id: "story-actions-separator", separator: true },
             {
                 id: "delete-story",
@@ -613,7 +636,7 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                 },
             },
         ];
-    }, [beginNarralangExport, beginScriptExport, beginScriptImport, defaultStoryId, dlcs, freeze, handleDeleteStory, handleOpenSceneFlow, handleRenameStory, handleSetDefaultStory, storyService, t]);
+    }, [beginManuscriptExport, beginManuscriptImport, beginNarralangExport, beginScriptExport, beginScriptImport, defaultStoryId, dlcs, freeze, handleDeleteStory, handleOpenSceneFlow, handleRenameStory, handleSetDefaultStory, storyService, t]);
 
     /**
      * The developer section, wired the same way for all three of this panel's menus: what the row
@@ -661,8 +684,13 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         if (!name) {
             return;
         }
-        storyService.createScene(selectedStoryId, { chapterId, name });
-    }, [inputDialog, selectedStoryId, storyService, t]);
+        // A scene is made to be written: open it, rather than leave the author to find the row they
+        // just named and click it.
+        const scene = storyService.createScene(selectedStoryId, { chapterId, name });
+        if (scene) {
+            openEditorTab(createStorySceneEditorTab({ storyId: selectedStoryId, sceneId: scene.id }, scene.name));
+        }
+    }, [inputDialog, openEditorTab, selectedStoryId, storyService, t]);
 
     const handleRenameChapter = useCallback(async (chapter: StoryChapter) => {
         if (!storyService || !inputDialog || !selectedStoryId) {
@@ -684,9 +712,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         if (!storyService || !uiService || !selectedStoryId) {
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("story.panel.deleteChapterConfirm", { name: chapter.name }),
             tn("story.panel.deleteChapterDetail", chapter.sceneIds.length),
+            t("common.delete"),
         );
         if (!confirmed) {
             return;
@@ -718,9 +747,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         if (!storyService || !uiService || !selectedStoryId) {
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("story.panel.deleteSceneConfirm", { name: scene.name }),
             t("story.panel.deleteSceneDetail"),
+            t("common.delete"),
         );
         if (!confirmed) {
             return;
@@ -899,6 +929,15 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                     }
                 },
             },
+            {
+                id: "export-scene-manuscript",
+                label: t("manuscript.exportSceneCommand"),
+                onClick: () => {
+                    if (selectedStoryId) {
+                        beginManuscriptExport({ storyId: selectedStoryId, sceneIds: [scene.id] });
+                    }
+                },
+            },
             ...(narralangUiEnabled()
                 ? [{
                     id: "export-scene-narralang",
@@ -919,7 +958,8 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                 // file on this machine's disk, and inside a live session the other participants have
                 // nothing to derive that from. Left conservative until a session has a way to carry it.
                 id: "import-scene-script",
-                label: t("story.script.import"),
+                // Says where it writes: on a scene row "Import Script…" read as "into this scene".
+                label: t("story.script.importIntoStory"),
                 ...freeze.menuRow(),
                 onClick: () => {
                     if (selectedStoryId) {
@@ -937,9 +977,16 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                 },
             },
             {
+                // The preview: every `visited(…)` that names the scene is rewritten with it.
+                id: "rename-scene-with-references",
+                label: t("refactor.menu.renameScene" as TranslationKey),
+                ...outlineFreeze.menuRow(),
+                onClick: () => selectedStoryId && requestRename({ kind: "scene", storyId: selectedStoryId, sceneId: scene.id }),
+            },
+            {
                 id: "merge-with-next-scene",
                 label: t("story.rowMenu.mergeWithNext"),
-                ...outlineStructure.menuRow(!neighbours.nextSceneId),
+                ...outlineFreeze.menuRow(!neighbours.nextSceneId),
                 onClick: () => {
                     void handleMergeScene(scene, "next");
                 },
@@ -947,7 +994,7 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
             {
                 id: "merge-into-previous-scene",
                 label: t("story.rowMenu.mergeIntoPrevious"),
-                ...outlineStructure.menuRow(!neighbours.previousSceneId),
+                ...outlineFreeze.menuRow(!neighbours.previousSceneId),
                 onClick: () => {
                     void handleMergeScene(scene, "previous");
                 },
@@ -955,19 +1002,19 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
             {
                 id: "delete-scene",
                 label: t("common.delete"),
-                ...outlineStructure.menuRow(),
+                ...outlineFreeze.menuRow(),
                 onClick: () => {
                     void handleDeleteScene(scene);
                 },
             },
         ];
-    }, [beginNarralangExport, beginScriptExport, beginScriptImport, document, freeze, handleDeleteScene, handleMergeScene, handleOpenScene, handleRenameScene, handleSetEntryScene, outlineFreeze, outlineStructure, selectedStoryId, t]);
+    }, [beginManuscriptExport, beginNarralangExport, beginScriptExport, beginScriptImport, document, freeze, handleDeleteScene, handleMergeScene, handleOpenScene, handleRenameScene, handleSetEntryScene, outlineFreeze, selectedStoryId, t]);
 
     const buildChapterContextMenu = useCallback((chapter: StoryChapter): ContextMenuDef => [
         {
             id: "new-scene-in-chapter",
             label: t("story.panel.newSceneInChapter"),
-            ...outlineStructure.menuRow(),
+            ...outlineFreeze.menuRow(),
             onClick: () => {
                 void handleCreateScene(chapter.id);
             },
@@ -978,7 +1025,7 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
             // for renaming a chapter, so this one comes off with the rest of the structure.
             id: "rename-chapter",
             label: t("common.rename"),
-            ...outlineStructure.menuRow(),
+            ...outlineFreeze.menuRow(),
             onClick: () => {
                 void handleRenameChapter(chapter);
             },
@@ -986,12 +1033,12 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         {
             id: "delete-chapter",
             label: t("common.delete"),
-            ...outlineStructure.menuRow(),
+            ...outlineFreeze.menuRow(),
             onClick: () => {
                 void handleDeleteChapter(chapter);
             },
         },
-    ], [handleCreateScene, handleDeleteChapter, handleRenameChapter, outlineStructure, t]);
+    ], [handleCreateScene, handleDeleteChapter, handleRenameChapter, outlineFreeze, t]);
 
     const handleOpenChapterMenu = useCallback((event: React.MouseEvent, chapter: StoryChapter) => {
         event.preventDefault();
@@ -1110,7 +1157,7 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                 >
                     <AccordionItem
                         id="stories"
-                        title={t("story.panel.storiesCount", { count: stories.length })}
+                        title={<TitleWithCount title={t("story.panel.stories")} count={stories.length} />}
                         className="!border-b-0"
                         actions={
                             <>
@@ -1199,7 +1246,7 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                                     <button
                                         type="button"
                                         className="p-1 hover:text-primary disabled:text-fg-subtle disabled:hover:text-fg-subtle"
-                                        {...outlineStructure.writes(false, t("story.panel.newChapter"))}
+                                        {...outlineFreeze.writes(false, t("story.panel.newChapter"))}
                                         onClick={handleCreateChapter}
                                     >
                                         <Plus className="h-3 w-3" />
@@ -1224,6 +1271,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                                     <RefreshCw className="h-4 w-4 animate-spin" />
                                     {t("story.panel.loadingStory")}
                                 </div>
+                            ) : document && document.chapters.length === 0 ? (
+                                // With the last chapter deleted the outline used to be blank, which
+                                // read as "still loading" rather than as an outline with nothing in it.
+                                <div className="border-t border-edge-subtle px-3 py-4 text-center text-xs text-fg-subtle">{t("story.panel.emptyChapters")}</div>
                             ) : document ? (
                                 <Accordion
                                     key={document.id}
@@ -1246,7 +1297,7 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                                                 <AccordionItem
                                                     id={chapter.id}
                                                     level={1}
-                                                    title={t("story.panel.chapterTitle", { name: chapter.name, count: chapter.sceneIds.length })}
+                                                    title={<TitleWithCount title={chapter.name} count={chapter.sceneIds.length} />}
                                                     className="!border-b-0"
                                                     headerProps={{
                                                         className: cn(
@@ -1267,7 +1318,7 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                                                             <button
                                                                 type="button"
                                                                 className="p-1 hover:text-primary disabled:text-fg-subtle disabled:hover:text-fg-subtle"
-                                                                {...outlineStructure.writes(false, t("story.panel.newSceneInChapter"))}
+                                                                {...outlineFreeze.writes(false, t("story.panel.newSceneInChapter"))}
                                                                 onClick={() => handleCreateScene(chapter.id)}
                                                             >
                                                                 <Plus className="h-3 w-3" />
@@ -1321,8 +1372,10 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
                                                             return (
                                                                 <div
                                                                     key={scene.id}
+                                                                    aria-current={selectedStoryId && activeEditorTabId === getStorySceneEditorTabId(selectedStoryId, scene.id) ? "page" : undefined}
                                                                     className={cn(
                                                                         "group/scene relative flex cursor-default items-center gap-2 px-3 py-1.5 hover:bg-fill",
+                                                                        selectedStoryId && activeEditorTabId === getStorySceneEditorTabId(selectedStoryId, scene.id) && "bg-fill",
                                                                         // See the chapter header: `draggable` alone is inert.
                                                                         !outlineFreeze.frozen && "nl-drag-source",
                                                                         outlineDrag?.kind === "scene" && outlineDrag.sceneId === scene.id && "opacity-50",
@@ -1405,6 +1458,7 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
             />
             {scriptDialogs}
             {narralangDialogs}
+            {manuscriptDialogs}
         </div>
     );
 }

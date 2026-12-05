@@ -1,6 +1,7 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { listSceneIdsInDocumentOrder, type StoryDocument, type StoryId, type StorySceneId } from "@shared/types/story";
 import { appPrivilegedFacade } from "@/lib/app/privilegedFacade";
+import { getProjectWriteFreeze } from "@/lib/app/writeFreeze";
 import { useTranslation } from "@/lib/i18n";
 import { exportStoryScript, parseStoryScript, planStoryScriptImport } from "@/lib/story/script/storyScriptCodec";
 import type { StoryScriptExportMode, StoryScriptImportPlan } from "@/lib/story/script/storyScriptTypes";
@@ -9,13 +10,10 @@ import type { CharacterService } from "@/lib/workspace/services/core/CharacterSe
 import type { FileSystemService } from "@/lib/workspace/services/core/FileSystem";
 import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { UuidService } from "@/lib/workspace/services/core/UuidService";
-import type { LiveSessionService } from "@/lib/workspace/services/live/LiveSessionService";
 import type { StoryService } from "@/lib/workspace/services/story/StoryService";
 import type { LocalBlueprintService } from "@/lib/workspace/services/ui-editor/LocalBlueprintService";
 import { Services } from "@/lib/workspace/services/services";
 import type { TranslationKey } from "@shared/i18n";
-import type { HistoryService } from "@/lib/workspace/services/history/HistoryService";
-import { storySceneHistoryScope } from "@/lib/workspace/services/history/historyScopes";
 import { useWorkspace } from "../../../context";
 import { StoryScriptExportModal } from "./StoryScriptExportModal";
 import { StoryScriptImportModal } from "./StoryScriptImportModal";
@@ -30,8 +28,6 @@ import {
     createStoryScriptSpeakerLabeller,
     createStoryScriptSpeakerResolver,
     storyScriptFileName,
-    storyScriptUndoCoverage,
-    type StoryScriptUndoState,
 } from "./storyScriptIo";
 
 /** What an export was asked to write: one scene, or the whole story when `sceneIds` is null. */
@@ -43,6 +39,12 @@ export type StoryScriptExportTarget = {
 type ImportRequest = {
     storyId: StoryId;
     plan: StoryScriptImportPlan;
+    /**
+     * The story the plan was built against. In a team project each scene is sent as what the file
+     * changed from this, so a row another author edited while the dialog was open, and the file did
+     * not touch, keeps their edit.
+     */
+    live: StoryDocument;
 };
 
 export type StoryScriptIo = {
@@ -164,16 +166,6 @@ export function useStoryScriptIo(): StoryScriptIo {
         if (!context) {
             return;
         }
-        // An import rewrites whole scenes, and `StoryService.replaceScene` - its one write - is not
-        // an operation a session carries: what it states is "here is the scene now", which says
-        // nothing about which rows changed and would take back whatever a collaborator has written
-        // in them. Said before the file picker opens rather than after the plan is built, so the
-        // author is not asked to choose a file for an import that cannot happen.
-        if (context.services.get<LiveSessionService>(Services.Live).ownsStory(storyId)) {
-            context.services.get<UIService>(Services.UI)
-                .showError(t("workspace.shell.freeze.unavailableLive"));
-            return;
-        }
         try {
             // The picker's own title: the generic one reads "Select Icon File", which is a puzzle to
             // an author who asked to import a script.
@@ -220,7 +212,7 @@ export function useStoryScriptIo(): StoryScriptIo {
                 console.error("Story script: planning the import failed", error);
                 throw new Error(t("story.script.planFailed"));
             }
-            setImportRequest({ storyId, plan });
+            setImportRequest({ storyId, plan, live });
         } catch (error) {
             report(error);
         }
@@ -230,21 +222,20 @@ export function useStoryScriptIo(): StoryScriptIo {
         if (!context || !importRequest) {
             return;
         }
+        if (getProjectWriteFreeze() !== null) {
+            report(t("workspace.shell.freeze.unavailable"));
+            setImportRequest(null);
+            return;
+        }
         setBusy(true);
         try {
             const storyService = context.services.get<StoryService>(Services.Story);
             const ui = context.services.get<UIService>(Services.UI);
             const scenes = applicableScenePlans(importRequest.plan);
-            // The checkpoint has to precede the first write, and cover the whole batch: an import that
-            // rewrote three scenes and then asked for undo would find the first two already replaced.
-            const history = context.services.get<HistoryService>(Services.History);
-            for (const scene of scenes) {
-                history.checkpoint(storySceneHistoryScope(importRequest.storyId, scene.sceneId), {
-                    label: { key: "workspace.history.entry.storyEdit" as TranslationKey },
-                });
-            }
             const outcome = applyStoryScriptScenes(scenes, scene => {
-                storyService.replaceScene(importRequest.storyId, scene.sceneId, scene.scene);
+                if (!storyService.commitSceneReplacement(importRequest.storyId, scene.sceneId, scene.scene, {
+                    label: { key: "workspace.history.entry.storyEdit" as TranslationKey },
+                }, importRequest.live.scenes[scene.sceneId])) throw new Error("Scene replacement refused");
             });
             if (outcome.failed) {
                 // A scene the plan was built against is gone (deleted while this dialog was open), so
@@ -266,18 +257,6 @@ export function useStoryScriptIo(): StoryScriptIo {
             setBusy(false);
         }
     }, [context, importRequest, report, t, tn]);
-
-    // A scene is undoable exactly when something is live to apply the snapshot back through - which
-    // for a scene means an editor tab is holding it. The dialog says so before it writes rather than
-    // letting the author discover it by pressing Ctrl+Z afterwards.
-    const undo: StoryScriptUndoState = storyScriptUndoCoverage(
-        importRequest === null ? [] : applicableScenePlans(importRequest.plan),
-        sceneId =>
-            importRequest !== null &&
-            !!context?.services
-                .get<HistoryService>(Services.History)
-                .hasScope(storySceneHistoryScope(importRequest.storyId, sceneId)),
-    );
 
     const beginExport = useCallback((target: StoryScriptExportTarget) => {
         if (ready) {
@@ -305,7 +284,6 @@ export function useStoryScriptIo(): StoryScriptIo {
                 <StoryScriptImportModal
                     plan={importRequest?.plan ?? null}
                     busy={busy}
-                    undo={undo}
                     onClose={() => setImportRequest(null)}
                     onImport={runImport}
                 />

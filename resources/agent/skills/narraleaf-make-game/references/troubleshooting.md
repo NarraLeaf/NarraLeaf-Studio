@@ -14,7 +14,7 @@ traps that do not produce a refusal at all.
 | `writes_disabled` | The author has not allowed changes | Ask them: *Settings -> Agent access -> Allow agents to change projects*. Keep reading and planning meanwhile |
 | `paused` | The author paused you from the status bar | Stop. Tell them where you are; continue when they resume |
 | `frozen` | The project is busy (version control, recovery, reload) | Wait a moment and retry once; if it persists, ask the author |
-| `live_session` | A Team live session is running | Writes would race the room; ask the author to end the session or to write themselves |
+| `live_session` | The project is a Team project and the author's role in it is read-only | Work read-only; an editing role is given by the project's owner on the team server |
 | `stale_revision` | The page or scene changed since you read it | Read it again (`story_show` / `ui_show`), redo your edit on the new text, write with the new revision. Never re-send the old text |
 | `check_failed` | The source had errors; **nothing was written** | Read every finding, fix them all, write again (a `dryRun` is free) |
 | `not_found` | A scene, page, element, asset or character name/id does not exist | `story_list`, `ui_surfaces`, `assets_list`, `characters_list`, `story_targets` |
@@ -101,7 +101,8 @@ traps that do not produce a refusal at all.
   mode on an alpha clip brightens it; leave the blend at Normal for a clip that carries its own alpha.
 - **A sprite is gigantic, tiny or floating.** A sprite is drawn at its pixel size times its
   character's entrance `zoom`, centred at the `/show` position. `character_upsert {id,
-  entranceTransform:"standing"}` puts its feet on the bottom edge at its own size; for a smaller
+  entranceTransform:"framed"}` gives it the standard framing (head under the top edge, the top 80% of
+  a full-length figure on the stage); `"standing"` puts its feet on the bottom edge; for a smaller
   figure give `{zoom:z, position:{xalign:0.5, yalign:0.5, yoffset: round(h*z/2 - H/2)}}` (h sprite
   height, H stage height). A reused skeleton character carries the demo's zoom 0.624.
 - **A sprite is a rectangle.** The image has no transparency; ask the author for a cut-out.

@@ -4,6 +4,7 @@ import { TEAM_PROTOCOL_VERSION } from "@shared/types/team";
 import type { VcsServerDiscovery, VcsServerPolicy, VcsServerProbe } from "@shared/types/vcs";
 import {
     describeAuthority,
+    hostOfAddress,
     isTrustFailure,
     reachThroughTrustStores,
     writeAuthorityCertificate,
@@ -46,7 +47,7 @@ import {
 const SERVER_SCHEME = "nlteam:";
 
 /** Where the endpoint listens when the address does not say. */
-const DEFAULT_PORT = 41402;
+const DEFAULT_PORT = 54080;
 
 /** The path the document is served at, and the only path this speaks to. */
 const DISCOVERY_PATH = "/.well-known/nlteam";
@@ -408,6 +409,7 @@ async function describeUntrusted(endpoint: ServerEndpoint, userDataDir: string):
         userDataDir,
         verdict.fingerprint,
         verdict.pem,
+        hostOfAddress(endpoint.origin),
     ).catch(() => "");
     const document = await fetchDiscovery(endpoint, null)
         .then(readDiscoveryDocument)

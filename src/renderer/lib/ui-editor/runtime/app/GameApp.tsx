@@ -36,6 +36,9 @@ import {
 import { EMPTY_GAME_MENU_MODEL } from "@shared/types/gameMenu";
 import type { DevModeStartStoryRequest } from "@shared/types/devMode";
 import {
+    resolveAssetVariantMember,
+} from "@shared/types/assetSet";
+import {
     isKeysOnlyLocalization,
     localizationKeyUnitId,
     LOCALE_RESTART_RESUME_KEY,
@@ -71,7 +74,7 @@ import { setActiveProjectLocale } from "@shared/typography/projectFonts";
 import type { UIDocument, UISurface } from "@shared/types/ui-editor/document";
 import { resolveEntrySurface } from "@shared/types/ui-editor/entrySurface";
 import { toBlueprintImageAsset, type BlueprintImageAsset } from "@shared/types/blueprint/valueTypes";
-import { resolveDefaultCharacterAvatarAssetId } from "@shared/utils/characterAvatar";
+import { resolveDefaultCharacterAvatarReference } from "@shared/utils/characterAvatar";
 import {
     clearCharacterAvatarAssets,
     registerCharacterAvatarAssets,
@@ -112,11 +115,7 @@ import {
 } from "@/lib/ui-editor/blueprint-runtime/BlueprintDispatcher";
 import { subscribeGamePreferenceChanges } from "@/lib/ui-editor/blueprint-runtime/gamePreferenceSubscription";
 import { createEventPropagationControl } from "@/lib/ui-editor/runtime/eventPropagationControl";
-import {
-    compiledStoryCacheKey,
-    reuseCompiledStory,
-    type CompiledStoryCacheEntry,
-} from "@/lib/ui-editor/runtime/app/compiledStoryCache";
+import { StoryCompileSession } from "@/lib/ui-editor/runtime/app/compiledStoryCache";
 import {
     compileStudioStoryToNlr,
     createEmptyCompiledNlrStory,
@@ -222,6 +221,7 @@ import {
     promotePendingLocale,
     resumeAfterLocaleRestart,
 } from "./localeRestart";
+import { applyRunLocalePin, RunLocaleYield } from "./runLocalePin";
 import { createDisplayAwakeController, DISPLAY_AWAKE_RECHECK_MS } from "./displayAwake";
 import { createSkipRunController, type SkipRunController } from "./skipRunController";
 import { createGameStoryInputHost, type GameStoryInputHost } from "@/lib/ui-editor/runtime/input/storyInputHost";
@@ -232,6 +232,7 @@ import {
     createStoryStartGate,
     layersMayDraw,
     publishMenuEnvironmentMount,
+    publishStoryBoot,
     resolveBootPaint,
     surfacesMayDraw,
 } from "./storyBootGate";
@@ -274,7 +275,7 @@ import {
     type KeyboardOwner,
 } from "./keyboardOwner";
 import { listenForGamepads } from "./gamepadInput";
-import { ownerCanGoBack, type NavigationBack } from "./navigationDefaults";
+import { createNavigationBack, ownerCanGoBack } from "./navigationDefaults";
 import {
     createDialogueAdvanceRecord,
     projectDrawsNvlPage,
@@ -348,9 +349,12 @@ import type {
 } from "./GameAppHost";
 import { useAutoSave } from "./useAutoSave";
 import { AutoSavePicture } from "./autoSavePicture";
+import { serializeGameSave } from "./saveWrite";
 import { SaveRecordReads } from "./saveRecordReads";
 import { usePlaytime } from "./usePlaytime";
+import { usePlaytimeSource } from "./usePlaytimeSource";
 import { readSavedGameLine, readSavePlaytimeSeconds } from "@shared/utils/runtimeSaveRecord";
+import { sanitizeRestoredSave } from "@shared/utils/restoredSaveSafety";
 import type { WeatherSeedRef } from "@shared/weather/model";
 import { weatherSpecForStage } from "@shared/weather/stage";
 
@@ -590,6 +594,9 @@ export function GameApp(props: GameAppProps): ReactNode {
      */
     const currentBundleRef = useRef(bundle);
     currentBundleRef.current = bundle;
+    const compileSessionRef = useRef(new StoryCompileSession());
+    compileSessionRef.current.follow(bundle);
+    useEffect(() => () => { compileSessionRef.current.clear(); }, []);
     /**
      * Whether the bundle a piece of work started under is still the one this app is showing.
      *
@@ -599,7 +606,7 @@ export function GameApp(props: GameAppProps): ReactNode {
      * failure it reads as a defect; reported as supersession it reads as what it is.
      */
     const bundleSuperseded = useCallback((revision: number, bundleId: string): boolean => (
-        currentBundleRef.current.bundleId !== bundleId || currentBundleRef.current.revision !== revision
+        !compileSessionRef.current.isCurrent({ bundleId, revision })
     ), []);
     /**
      * A script blueprint that will not run, as an issue the author can read.
@@ -614,13 +621,14 @@ export function GameApp(props: GameAppProps): ReactNode {
         },
         [host.reportIssue],
     );
-    const core = useBlueprintRuntimeCore(bundle, {
+    const runtimeCoreOptions = {
         persistenceAdapter: host.persistenceAdapter,
         onDebugEvent: host.onDebugEvent,
         debuggerEnabled: host.debuggerEnabled,
         disposeMessage: host.disposeMessage,
         onScriptIssue: reportScriptIssue,
-    });
+    };
+    const core = useBlueprintRuntimeCore(bundle, runtimeCoreOptions);
     /**
      * Whether `core` is the one built for the bundle this render holds.
      *
@@ -643,10 +651,21 @@ export function GameApp(props: GameAppProps): ReactNode {
         }
         return pluginHost.attachRuntime({ scope: core.scopeBridge, bundle });
     }, [bundle, core, pluginHost]);
+    /**
+     * The run-menu language the game has switched away from in this window, if it has.
+     *
+     * A ref rather than state, and on this component rather than on the core: a Dev Mode restart is a
+     * session reload that builds a new core into the same component, and the yield has to outlive it
+     * (see `runLocalePin`).
+     */
+    const runLocaleYieldRef = useRef(new RunLocaleYield());
     // First-launch language pick: when no stored locale is valid for this project,
     // match the system language against the configured locales and persist it.
     // The stored value stays authoritative afterwards (player choice wins).
+    // A Dev Mode run whose language was chosen in the run menu goes before both.
+    const runLocale = bundle.runLocale;
     useEffect(() => {
+        runLocaleYieldRef.current.noteBundle(runLocale);
         const localization = bundle.localization;
         // A project without a source language has no language to pick, only its keys.
         if (!core || !localization || isKeysOnlyLocalization(localization)) {
@@ -668,7 +687,16 @@ export function GameApp(props: GameAppProps): ReactNode {
                     return;
                 }
                 const stored = await core.scopeBridge.persistenceGetAsync(LOCALE_STORAGE_KEY);
-                if (cancelled || (typeof stored === "string" && localization.locales.some(locale => locale.code === stored))) {
+                if (cancelled) {
+                    return;
+                }
+                // After the stored read rather than before it: that read writes what the store
+                // answered back into this session's copy, and would put the player's language over
+                // the pin. Session-only, so the player's store is never written.
+                if (applyRunLocalePin(core.scopeBridge, runLocale, localization, runLocaleYieldRef.current.yieldedTo())) {
+                    return;
+                }
+                if (typeof stored === "string" && localization.locales.some(locale => locale.code === stored)) {
                     return;
                 }
                 const candidates = typeof navigator !== "undefined"
@@ -688,7 +716,7 @@ export function GameApp(props: GameAppProps): ReactNode {
         return () => {
             cancelled = true;
         };
-    }, [core, bundle.localization]);
+    }, [core, bundle.localization, runLocale]);
     // Localized UI text: widget renderers resolve display text through this
     // context and re-render on language changes (persistence subscription).
     const gameLocalizationRuntime = useMemo<GameLocalizationRuntime | null>(() => {
@@ -868,8 +896,14 @@ export function GameApp(props: GameAppProps): ReactNode {
      */
     const resolveSpeakerAvatar = useCallback((sourceName: string): BlueprintImageAsset | null => {
         const summary = bundle.storyLibrary?.characters.find(entry => entry.name === sourceName);
-        return toBlueprintImageAsset(resolveDefaultCharacterAvatarAssetId(summary));
-    }, [bundle.storyLibrary]);
+        const reference = resolveDefaultCharacterAvatarReference(summary);
+        const locale = readGameLocale();
+        const assetId = reference
+            ? resolveAssetVariantMember(reference.assetVariants, reference.assetId, locale ?? undefined, bundle.localization?.sourceLocale)
+                ?? reference.assetId
+            : null;
+        return toBlueprintImageAsset(assetId);
+    }, [bundle.localization, bundle.storyLibrary, readGameLocale]);
     /**
      * Read through a ref, because the callbacks that ask are built once per host: see
      * `LiveGameUiCallbackDeps.resolveSpeakerAvatar`.
@@ -907,7 +941,13 @@ export function GameApp(props: GameAppProps): ReactNode {
                         ? resolveLocalizedCharacterName(localization, locale, entry.id, entry.name)
                         : entry.name,
                     color: entry.color,
-                    avatarAssetId: resolveDefaultCharacterAvatarAssetId(entry),
+                    avatarAssetId: (() => {
+                        const reference = resolveDefaultCharacterAvatarReference(entry);
+                        return reference
+                            ? resolveAssetVariantMember(reference.assetVariants, reference.assetId, locale ?? undefined, localization?.sourceLocale)
+                                ?? reference.assetId
+                            : null;
+                    })(),
                 });
                 return info ? [info] : [];
             });
@@ -1331,18 +1371,18 @@ export function GameApp(props: GameAppProps): ReactNode {
      * running total. Mounted here rather than beside the autosave scheduler because `writeSave`
      * below reads it, and a save has to record the time at the moment it is written.
      */
+    const playtimeStore = usePlaytimeSource(core, bundle, runtimeCoreOptions);
     const playtime = usePlaytime({
         isPlaying: isPlaythroughRunning,
         // The store the two functions below reach, so the hook can wait for it and read again when
         // it is replaced. Without it the stored total is read on the hook's first commit, when the
         // core is still null, and never again.
-        persistenceSource: core?.scopeBridge ?? null,
-        // Optional-chained because the runtime core is null until the bundle mounts.
-        persistenceGetAsync: async key => core?.scopeBridge.persistenceGetAsync(key),
+        persistenceSource: playtimeStore,
+        persistenceGetAsync: async key => playtimeStore?.persistenceGetAsync(key),
         // Not awaited: the value is readable the moment this returns, the clock has already
         // counted the seconds, and a failed disk write only means the next flush carries them.
         persistenceSet: (key, value) => {
-            void core?.scopeBridge.persistenceSet(key, value);
+            void playtimeStore?.persistenceSet(key, value);
         },
     });
     const nlrDialogClickTargets = useMemo(() => createDialogClickTargets(), []);
@@ -2090,30 +2130,12 @@ export function GameApp(props: GameAppProps): ReactNode {
      * recognises. The splash a game starts on replaces itself with the Title, so the Title is where
      * the stack starts.
      */
-    const navigationBack = useMemo<NavigationBack>(() => {
-        const topModalLayer = () => {
-            const layers = layerStack.getState();
-            const top = layers[layers.length - 1];
-            return top?.modal ? top : null;
-        };
-        return {
-            canGoBack: () => {
-                const layer = topModalLayer();
-                if (layer) {
-                    return layer.dismissible;
-                }
-                const stack = navigation.getState().navStack;
-                return stack.length > 1 && stack[stack.length - 1]!.surfaceId !== stack[0]!.surfaceId;
-            },
-            goBack: () => {
-                if (topModalLayer()) {
-                    layerStack.dismissTop();
-                    return;
-                }
-                void goBackPage().catch(() => undefined);
-            },
-        };
-    }, [goBackPage, layerStack, navigation]);
+    const navigationBack = useMemo(() => createNavigationBack({
+        layers: layerStack,
+        pageStack: () => navigation.getState().navStack,
+        isDrawable: surfaceId => drawableSurfaceIds.has(surfaceId),
+        goBackPage,
+    }), [drawableSurfaceIds, goBackPage, layerStack, navigation]);
 
     /**
      * `Show Layer`. The owner is whichever surface asked, which is what makes the layer die with it.
@@ -3641,15 +3663,16 @@ export function GameApp(props: GameAppProps): ReactNode {
             return undefined;
         }
     }, [captureStage, readStageCoverPicture, reportSaveCaptureFailure]);
-    const writeSaveNow = useCallback(async (id: string, metadata?: unknown, screenshot?: SaveScreenshot) => {
+    const writeSaveNow = useCallback(async (id: string, metadata?: unknown, screenshot?: SaveScreenshot, onCaptured?: () => void, isCurrent?: () => boolean) => {
         const liveGame = requireActiveLiveGame("blueprint.node.saveGame");
         const capture = typeof screenshot === "object"
             ? screenshot.picture
             : screenshot === true ? await takeSavePicture(id, liveGame) : undefined;
         saveRecordReads.forget(id);
+        const savedGame = serializeGameSave(liveGame, onCaptured, isCurrent);
         await host.saveStore.write(
             id,
-            liveGame.serialize(),
+            savedGame,
             capture,
             metadata,
             currentSaveStamp() ?? undefined,
@@ -3671,9 +3694,9 @@ export function GameApp(props: GameAppProps): ReactNode {
         takeSavePicture,
     ]);
     /** The write, as `nl.save.write` on the performance timeline - capture, serialize and file. */
-    const writeSave = useCallback((id: string, metadata?: unknown, screenshot?: SaveScreenshot) => timeGameSpan(
+    const writeSave = useCallback((id: string, metadata?: unknown, screenshot?: SaveScreenshot, onCaptured?: () => void, isCurrent?: () => boolean) => timeGameSpan(
         GameTimelineName.saveWrite,
-        () => writeSaveNow(id, metadata, screenshot),
+        () => writeSaveNow(id, metadata, screenshot, onCaptured, isCurrent),
         outcome => ({ slot: id, screenshot: screenshot !== undefined && screenshot !== false, ok: outcome.ok }),
     ), [writeSaveNow]);
 
@@ -3864,7 +3887,14 @@ export function GameApp(props: GameAppProps): ReactNode {
                         (game.game as { preference?: PreferenceStoreLike }).preference,
                         currentBundleRef.current.preferences,
                     );
-                    game.newGame().deserialize(savedGame);
+                    // A save is a file on the player's disk: anything in it that points the stage at
+                    // a local file or a script URL is taken out before the engine applies it.
+                    const { save, removed } = sanitizeRestoredSave(savedGame);
+                    if (removed > 0) {
+                        console.warn(`[GameApp] Ignored ${removed} unsafe value(s) in the loaded save.`);
+                    }
+                    game.newGame().deserialize(save);
+                    gameEntriesRef.current += 1;
                 },
                 /**
                  * Put the run back - and, when this load switched stories or mounted this one
@@ -4047,7 +4077,6 @@ export function GameApp(props: GameAppProps): ReactNode {
         playtime.seedRun(storedPlaytimeSeconds ?? 0);
         gameEnteredRef.current = true;
         endingAnsweredRef.current = false;
-        gameEntriesRef.current += 1;
         if (outcome.storyChanged) {
             // The launch that put the save's own story up has already entered and revealed its
             // session, so there is no reveal left to wait for - and the router being waited on
@@ -4157,6 +4186,9 @@ export function GameApp(props: GameAppProps): ReactNode {
      * where most players change it.
      */
     const handleLocaleChanged = useCallback(async (code: string): Promise<void> => {
+        // The game switched language itself, so the run menu's pin steps aside for the rest of this
+        // window - see `runLocalePin`. Before the change is applied, because applying it may reload.
+        runLocaleYieldRef.current.noteGameSwitch(bundle.runLocale);
         await applyLocaleChange({
             isPlaythroughRunning,
             inGame: languageChange.inGame,
@@ -4167,7 +4199,7 @@ export function GameApp(props: GameAppProps): ReactNode {
             restartApplication: host.restartApplication,
             report: reportLocaleRestart,
         }, code);
-    }, [core, host.restartApplication, isPlaythroughRunning, languageChange, reportLocaleRestart, writeSave]);
+    }, [bundle.runLocale, core, host.restartApplication, isPlaythroughRunning, languageChange, reportLocaleRestart, writeSave]);
 
     /**
      * Put the player back into the run a language change restarted the game out of.
@@ -4469,20 +4501,21 @@ export function GameApp(props: GameAppProps): ReactNode {
         // The same gate `writeSave` itself enforces, so a true here always means
         // the write can actually serialize something.
         isPlaying: isPlaythroughRunning,
+        playthrough: () => gameEntriesRef.current,
         // Screenshots on: the point of an autosave ring is a screen that lists
         // it, and a list of thumbnail-less rows is a worse feature. A scheduled
         // write takes its picture at a quiet moment and keeps the last one while
         // the player skips; one the author asked for (`Auto Save`) takes it now.
-        write: async (id, reason) => {
+        write: async (id, reason, captured, isCurrent) => {
             if (reason === "requested") {
-                return writeSave(id, null, true);
+                return writeSave(id, null, true, captured, isCurrent);
             }
             const picture = await autoSavePicture.pictureForWrite(id);
-            // The wait for a quiet moment can outlast the run: the player went back to the title.
-            if (!isPlaythroughRunning()) {
-                return;
+            // The picture belongs to the playthrough that requested it.
+            if (!isCurrent()) {
+                return false;
             }
-            return writeSave(id, null, picture === undefined ? false : { picture });
+            return writeSave(id, null, picture === undefined ? false : { picture }, captured, isCurrent);
         },
         listStored: listAutoSaves,
         subscribeStoryAdvanced: storyRuntime.subscribeCurrentAction,
@@ -4595,44 +4628,6 @@ export function GameApp(props: GameAppProps): ReactNode {
         }
         return toBlueprintImageAsset(registerDevModeSavePreviewImage(id, capture));
     }, [saveRecordReads]);
-
-    /**
-     * The last compiled story, kept so a second launch of the same one does not rebuild it.
-     *
-     * ## Why this is worth keeping at all
-     *
-     * A compile walks the WHOLE document - every scene, every row - and `sceneId` decides only which
-     * scene the story opens on (`Story.entry`). So a hub-shaped game, where a page launches a scene
-     * and the scene hands the screen back to the page, rebuilt the entire story on every hop.
-     * MEASURED, on a 10,000-line script with 30,000 takes: 450-600ms of pure compute per launch,
-     * before any of the mounting and painting that follows it.
-     *
-     * ## Why re-pointing the entry is sound rather than a shortcut
-     *
-     * `Story.entry(scene)` is a plain assignment, and the work that depends on it happens later:
-     * the player calls `LiveGame.loadStory`, which runs `constructStory()` - scene roots, action
-     * ids, element ids, the static check and the element baseline, all walked from whatever the
-     * entry is at that moment. A reused story with a new entry is therefore stamped exactly as a
-     * fresh compile of that entry would have been.
-     *
-     * `newGame()` then clears the storable, re-seeds every persistent the story declares, and resets
-     * every element reachable from the entry - which is a superset of what the run can reach, since
-     * a scene the run cannot walk to is a scene it cannot show.
-     *
-     * ## What is deliberately NOT cached
-     *
-     * A row-precise launch (`startBlockId` / `snapshotId`) fabricates a synthetic entry scene posed
-     * at the target row, so its output depends on the row and not only on the document. Those always
-     * compile fresh.
-     *
-     * ## One entry, not a map
-     *
-     * A compiled story is a large object graph and holding several is a memory decision nobody
-     * asked for. One slot serves the case this exists for - a hub and the scenes it launches, all in
-     * one story - and a project that alternates between two stories simply recompiles, which is what
-     * it did before.
-     */
-    const compiledStoryCacheRef = useRef<CompiledStoryCacheEntry | null>(null);
 
     /**
      * The mounted session's preload scheduler, so a later compile can be pointed at it.
@@ -4825,11 +4820,6 @@ export function GameApp(props: GameAppProps): ReactNode {
          * they are about to play must not depend on whether it happened to be compiled already.
          */
         const reportDiagnostics = (diagnostics: readonly NlrStoryCompileDiagnostic[]): void => {
-            const superseded = currentBundleRef.current.bundleId !== bundle.bundleId
-                || currentBundleRef.current.revision !== bundle.revision;
-            if (superseded) {
-                return;
-            }
             for (const diagnostic of diagnostics) {
                 const level = diagnostic.level === "error" ? "error" : "warning";
                 host.log(level, diagnostic.message);
@@ -4845,7 +4835,7 @@ export function GameApp(props: GameAppProps): ReactNode {
             }
         };
 
-        const cacheKey = compiledStoryCacheKey({
+        return compileSessionRef.current.compile({
             bundleId: bundle.bundleId,
             revision: bundle.revision,
             storyId,
@@ -4853,29 +4843,10 @@ export function GameApp(props: GameAppProps): ReactNode {
             voiceLocale: readVoiceLocale(),
             hasCore: Boolean(core),
             rowPrecise: Boolean(launch),
-        });
-        const reused = reuseCompiledStory(compiledStoryCacheRef.current, cacheKey, sceneId);
-        if (reused) {
-            reportDiagnostics(reused.diagnostics);
-            return reused;
-        }
-
-        // Before the walk, not during it: the compiler resolves an asset the moment it reaches one,
-        // and a host that has to ask another window for each answer spends the whole compile waiting
-        // one round trip at a time. Failures inside it are the host's to swallow - it answers by
-        // asset again, which is what every compile did before this existed.
-        await host.prewarmStoryAssetUrls?.();
-        const compiled = await compileStudioStoryToNlr(compileInput);
-        reportDiagnostics(compiled.diagnostics);
-        const superseded = currentBundleRef.current.bundleId !== bundle.bundleId
-            || currentBundleRef.current.revision !== bundle.revision;
-        // Kept only when it can be reused as-is. A superseded compile is not stored: the bundle it
-        // was built from is no longer the one a launch would ask for, so the entry would be dead
-        // weight until the next reload evicted it.
-        if (cacheKey && !superseded) {
-            compiledStoryCacheRef.current = { key: cacheKey, compiled };
-        }
-        return compiled;
+        }, sceneId, async () => {
+            await host.prewarmStoryAssetUrls?.();
+            return compileStudioStoryToNlr(compileInput);
+        }, reportDiagnostics);
     }, [bundle, core, host, readTextLocale, readVoiceLocale]);
 
     /**
@@ -5827,6 +5798,25 @@ export function GameApp(props: GameAppProps): ReactNode {
         }
     };
 
+    /**
+     * The slot a Player `continue` should load when the launcher named none.
+     *
+     * Headers rather than records: the answer only needs each slot's id and timestamp, and reading
+     * every playthrough to sort them would make a continue pay for the whole save directory.
+     */
+    const newestSaveId = async (): Promise<string | null> => {
+        const headers = await host.saveStore.listHeaders();
+        let newest: { id: string; updatedAt: number } | null = null;
+        for (const header of headers) {
+            const parsed = Date.parse(header.updatedAt ?? "");
+            const updatedAt = Number.isFinite(parsed) ? parsed : 0;
+            if (!newest || updatedAt > newest.updatedAt) {
+                newest = { id: header.id, updatedAt };
+            }
+        }
+        return newest?.id ?? null;
+    };
+
     // Boot the NarraLeaf React environment as a load step BEFORE the surface system starts:
     // preload the configured default scene (or launch directly into a story entry), otherwise
     // boot an empty NLR environment. gameReady fires here, once, at boot.
@@ -5858,10 +5848,24 @@ export function GameApp(props: GameAppProps): ReactNode {
                 startBlockId: host.bootAction.startBlockId,
                 snapshotId: host.bootAction.snapshotId,
             });
+        } else if (host.bootAction.kind === "continue") {
+            // The launcher asked for the most recent slot. The environment has to be up before a
+            // save can be applied over it, so mount the title/empty environment first, then load.
+            // The host usually names the slot it read; falling back to the newest header keeps a
+            // launcher that only passed the mode working without a second query.
+            await mountMenuEnvironment();
+            const saveId = host.bootAction.saveId ?? await newestSaveId();
+            if (saveId) {
+                const outcome = await loadSave(saveId);
+                if (outcome.status !== "loaded") {
+                    host.log("warning", `Player continue did not load ${saveId}`);
+                }
+            }
         } else {
             await mountMenuEnvironment();
         }
     };
+
 
     /**
      * The same menu launch, for the page a run was just quit to.
@@ -5915,7 +5919,7 @@ export function GameApp(props: GameAppProps): ReactNode {
             finish();
         }, NLR_BOOT_PRELOAD_TIMEOUT_MS);
 
-        nlrBootPromiseRef.current = (async () => {
+        publishStoryBoot(nlrBootPromiseRef, (async () => {
             bootInFlightRef.current = true;
             try {
                 await runBootRef.current?.();
@@ -5935,7 +5939,7 @@ export function GameApp(props: GameAppProps): ReactNode {
                 clearTimeout(timeoutId);
                 finish();
             }
-        })();
+        })());
 
         return () => {
             cancelled = true;
@@ -6157,11 +6161,6 @@ export function GameApp(props: GameAppProps): ReactNode {
         lifecycleRef.current.sessionReset();
         appBootFiredRef.current = null;
         gameReadyFiredRef.current = null;
-        // A compiled story is keyed by the bundle it came from, so this one could never be reused
-        // again. Dropped here rather than left to be replaced by the next compile, because a hot
-        // reload the author does not launch after would otherwise hold the whole graph of a document
-        // that no longer exists.
-        compiledStoryCacheRef.current = null;
     }, [bundle.bundleId, bundle.revision]);
 
     /**

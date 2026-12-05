@@ -722,7 +722,7 @@ export class BuildService extends Service<BuildService> {
             const stored = this.getContext().services
                 .get<ProjectService>(Services.Project)
                 .getBuildConfiguration();
-            return [...new Set((stored?.platforms ?? []).filter(platform => platform !== "web"))];
+            return [...new Set((stored?.platforms ?? []).filter(platform => platform !== "web" && platform !== "player"))];
         } catch {
             return [];
         }

@@ -31,6 +31,8 @@ export const storyInspector = {
     },
 
     field: {
+        // A line of dialogue or narration that sets off the cast's behaviours
+        characterBehaviours: "Trigger character behaviours",
         operation: "Operation",
         value: "Value",
         valueJson: "Value (JSON)",
@@ -451,7 +453,7 @@ export const storyInspector = {
     },
 
     narration: {
-        editHint: "Double-click the row to edit narration text.",
+        editHint: "Click the row to edit narration text.",
     },
 
     choice: {
@@ -665,6 +667,8 @@ export const storyInspector = {
     condition: {
         brokenExpression: "This expression no longer resolves. A variable it reads may have been renamed or deleted. The branch stays false until the expression is fixed.",
         clear: "Clear condition",
+        discardGraph: "Switching deletes the graph of this condition",
+        discardGraphDetail: "The graph is not part of the scene undo history and cannot be restored.",
     },
 
     declaration: {

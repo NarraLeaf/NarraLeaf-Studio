@@ -2,8 +2,17 @@
  *  rows, rich-text toolbar, character/layer/target pickers, pause & interpolation
  *  popovers, and the live preview pane. */
 export const story = {
+    /** Names a new story, chapter or scene is given when none is typed. */
+    defaultNames: {
+        story: "Untitled Story",
+        chapter: "New Chapter",
+        firstChapter: "Chapter 1",
+        scene: "New Scene",
+        firstScene: "Scene 1",
+    },
     panel: {
         storiesCount: "Stories ({count})",
+        stories: "Stories",
         newStory: "New Story",
         emptyStories: "No stories in this project.",
         storyActions: "Story actions",
@@ -19,6 +28,7 @@ export const story = {
         loadingStory: "Loading story…",
         chapterTitle: "{name} ({count})",
         emptyScenes: "No scenes.",
+        emptyChapters: "No chapters",
         lineCount: {
             one: "{count} line",
             other: "{count} lines",
@@ -35,16 +45,16 @@ export const story = {
         newSceneTitle: "New Scene",
         newScenePlaceholder: "Enter scene name",
         deleteStoryConfirm: "Delete story \"{name}\"?",
-        deleteStoryDetail: "This removes the story document from the project.",
+        deleteStoryDetail: "This removes the story document from the project. You can undo it.",
         deleteChapterConfirm: "Delete chapter \"{name}\"?",
         // Counted, because the row does not say what is inside it until it is expanded — and the
         // scenes go with the chapter.
         deleteChapterDetail: {
-            one: "Its {count} scene is deleted with it.",
-            other: "Its {count} scenes are deleted with it.",
+            one: "Its {count} scene is deleted with it. You can undo it.",
+            other: "Its {count} scenes are deleted with it. You can undo it.",
         },
         deleteSceneConfirm: "Delete scene \"{name}\"?",
-        deleteSceneDetail: "This removes the scene and all its rows. Jumps to it will stop resolving.",
+        deleteSceneDetail: "This removes the scene and all its rows. Jumps to it will stop resolving. You can undo it.",
     },
     // Taking a scene out of Studio as a text file and bringing it back. `parseError` and `diag` are
     // keyed by the codec's own codes (see `storyScriptTypes`), so a new code fails the parity test
@@ -56,6 +66,7 @@ export const story = {
         named: "The story “{name}” could not be read.",
     },
     script: {
+        importIntoStory: "Import Script into This Story…",
         exportScene: "Export as Script…",
         exportStory: "Export Story as Script…",
         import: "Import Script…",
@@ -78,12 +89,6 @@ export const story = {
         storyMismatch: "This file was exported from a different story.",
         stale: "This scene changed after the export; importing discards those changes.",
         sceneMissing: "This scene is no longer in the story, so it is skipped.",
-        // Undo is per open scene editor, so a multi-scene import can be undoable in part.
-        noUndo: "Importing from here cannot be undone.",
-        noUndoSome: {
-            one: "{count} of these scenes cannot be undone after importing.",
-            other: "{count} of these scenes cannot be undone after importing.",
-        },
         // Both failure paths state what happened to the project, because "an error occurred" leaves an
         // author unable to tell a refused import from a half-written one.
         planFailed: "This script could not be prepared for import. Nothing was changed.",
@@ -114,102 +119,6 @@ export const story = {
             unplaceableLine: "A new line cannot be placed here.",
             speakerUnresolved: "This line binds no character, so the original speaker name was kept. Its text still changed.",
         },
-    },
-    // What a control shows while a live session is the reason it cannot act. A session carries a
-    // closed set of story operations, and an edit outside that set would be written on this machine
-    // and on no other - so the same thing is taken away wherever it is offered, and one string says
-    // so everywhere rather than a different excuse per surface.
-    live: {
-        editUnavailable: "Unavailable in a live session. Leave the session to make this change.",
-        // On the mark a row wears while somebody else is writing it. A person is named:
-        // there is no width for a name beside the glyph, and a truncated one names nobody.
-        rowClaimed: "{name} is writing this line",
-        // What the session's host would not take. The words the author typed stay exactly
-        // where they are - a refused row is the case where what is on screen is the only
-        // copy of them - so each of these says what happened and nothing else.
-        refusedRowClaimed: "{name} is writing that line. The change was not applied.",
-        refusedRowGone: "That line is gone. The change was not applied.",
-        refusedAnchorGone: "The line it was moving to is gone. The change was not applied.",
-        refusedSceneGone: "That scene is gone. The change was not applied.",
-        // The outline's answer to a scene that has gone. A scene filed in no chapter is one the
-        // outline never draws, so the request is refused rather than half applied.
-        refusedChapterGone: "That chapter is gone. The change was not applied.",
-        refusedNotInSession: "This machine is no longer in the session.",
-        // The cast's answer to a line that has gone. Says the character is gone and nothing about
-        // the panel: what the author typed into it is theirs and stays where it is.
-        refusedCharacterGone: "That character is gone. The change was not applied.",
-        // The asset library's answer to the same thing, and it says the same nothing about the
-        // inspector: what the author typed into it is theirs and stays where it is.
-        refusedAssetGone: "That asset is gone. The change was not applied.",
-        // The variable registry's answer to the same thing. Says nothing about the row the author is
-        // typing in: what is in it is theirs and stays where it is.
-        refusedVariableGone: "That variable is gone. The change was not applied.",
-        // Not a race: asset ids are minted by whoever built the record, so one already in use is a
-        // retry that escaped or a build that mints them differently. Never applied - writing over a
-        // record under its own id is the one way an import destroys a file that was already there.
-        refusedAssetIdTaken: "That asset already exists here. Nothing was imported.",
-        // The author was asked about the folders inside it before anything was removed, and said no.
-        refusedFolderNotEmpty: "That folder has folders in it. Nothing was deleted.",
-        // A row of one of the project's configuration tables - a build variant, a DLC, a colour of
-        // the palette. One sentence for the three: the panel in front of the author already says
-        // which table it was, and it says the same nothing about what they have typed into it.
-        refusedConfigEntryGone: "That entry is no longer in this project. The change was not applied.",
-        // The interface's answer to a row that has gone, and it says the same nothing about
-        // the properties panel: what the author typed into it is theirs and stays where it is.
-        refusedUIElementGone: "That element is gone. The change was not applied.",
-        refusedUIBlueprintGone: "That blueprint is gone. The change was not applied.",
-        // The same refusal as a held row, said about what was actually held. One reason spans
-        // every document a session carries, and an author told about a line after moving a
-        // button has been told about a document they are not in.
-        refusedElementClaimed: "{name} is editing that element. The change was not applied.",
-        refusedNodeClaimed: "{name} is editing that node. The change was not applied.",
-        // The mixer's answer to a record that has gone, and it says the same nothing about the
-        // panel: what the author typed into it is theirs and stays where it is.
-        refusedTrackGone: "That audio track is gone. The change was not applied.",
-        refusedSetGone: "That asset set is gone. The change was not applied.",
-        // A record too big for one message. Named rather than silent, because the alternative is a
-        // change that appears to have been made and reached nobody.
-        refusedTooLarge: "That change is too large to share in a live session. It was not applied.",
-        // The session does not carry that document at all - a story that was not in the project when
-        // the room opened, or a kind of document a session cannot pass between machines yet.
-        refusedDocumentNotShared: "A live session does not share that document. The change was not applied.",
-        refusedUnknownOp: "The session did not take that change.",
-        // Why the last undo or redo sent nothing. Each names the state that leaves the step
-        // with no operation to take it back with.
-        undoNotMine: "That step was somebody else's.",
-        undoNoRecord: "That step can no longer be taken back.",
-        undoSceneGone: "That scene is gone.",
-        undoRowGone: "That line is gone.",
-        undoRowRestored: "That line is in the scene again.",
-        // The structural steps. Each names the state that leaves the deletion with nothing to put
-        // back: the scene or the chapter is already there, or the place it belonged in is not.
-        undoSceneRestored: "That scene is in the story again.",
-        undoChapterGone: "That chapter is gone.",
-        undoChapterRestored: "That chapter is in the story again.",
-        undoContainerGone: "The row that line was inside is gone.",
-        undoAnchorGone: "Where that line moved from is gone.",
-        undoContainerFilled: "That row has other lines inside it now.",
-        undoSubtreeLost: "The lines that were inside it cannot be put back.",
-        undoChaptersChanged: "The chapters are not the ones that step recorded.",
-        undoCharacterGone: "That character is gone.",
-        // Making a character can be taken back only outside a session: deleting one rewrites the
-        // dialogue rows that speak it, across every story in the project, and a session carries one.
-        undoCharacterRestored: "That character is in the cast again.",
-        // Deleting an asset is not something a session can do, so this is the file having gone
-        // before the session started or after it ended - not a step somebody took inside one.
-        undoAssetGone: "That asset is gone.",
-        // Inside a session the bytes a replacement wrote over are not kept, so there is nothing to
-        // point the record back at. Outside one, Replace File… is an ordinary step of undo.
-        undoContentReplaced: "Replacing a file cannot be taken back.",
-        undoConfigEntryGone: "That entry is no longer in this project.",
-        undoConfigEntryRestored: "That entry is back in this project.",
-        undoTrackGone: "That audio track is gone.",
-        undoTrackRestored: "That audio track is in the mixer again.",
-        undoSetGone: "That asset set is gone.",
-        undoSetRestored: "That asset set is declared again.",
-        undoVariableGone: "That variable is gone.",
-        undoVariableRestored: "That variable exists again.",
-        undoKeyRestored: "That string is declared again.",
     },
     // The NarraLang export: the story as a script, for reading and comparing. One-way, so a row the
     // script cannot say is reported rather than refused and the file is written either way. `reason`
@@ -303,6 +212,7 @@ export const story = {
     // Pasting a wall of prose into a scene. The wizard asks one question — who is speaking — and
     // remembers the answer per project, so chapter two opens with chapter one's decisions filled in.
     paste: {
+        pastePlain: "Paste as plain text",
         title: "Paste as Rows",
         action: "Paste",
         // `{created}` is a whole count with its noun, from `newCharacterCount`.
@@ -519,6 +429,8 @@ export const story = {
         },
         action: {
             resetLayout: "Reset Layout",
+            resetLayoutConfirm: "Reset the scene flow layout?",
+            resetLayoutDetail: "Every box you placed goes back to the automatic arrangement. This cannot be undone.",
             openFlow: "Open Scene Flow",
         },
         empty: {
@@ -675,6 +587,7 @@ export const story = {
         bold: "Bold",
         italic: "Italic",
         textColor: "Text color {color}",
+        clearTextColor: "Remove the text color",
         moreColors: "More colors from the project palette",
         insertPause: "Insert pause (waits for a click)",
         insertValue: "Insert inline value",
@@ -698,6 +611,11 @@ export const story = {
         title: "Inline event",
         noCharacter: "This row has no character.",
         sound: "Sound effect",
+        fade: "Cross-fade",
+        fadeSeconds: "s",
+        fadeInherited: "Same as the previous change",
+        fadeInherit: "Use the previous change's",
+        fadeHint: "0 changes instantly. Later changes with no cross-fade of their own use this one.",
     },
     actionCreator: {
         starred: "Starred",
@@ -755,6 +673,7 @@ export const story = {
         rumbleLeft: "Left Motor",
         rumbleRight: "Right Motor",
         rumbleWait: "Wait for the rumble",
+        rumbleDuration: "Seconds",
         inputLock: "Lock / Unlock",
         inputAction: "Input Action",
         inputTimeout: "Time Limit",
@@ -987,7 +906,7 @@ export const story = {
             /** The two at the top of the panel: one preset, one way out. */
             dialogueOnly: "Dialogue only",
             clear: "Clear filter",
-            sectionScript: "Script",
+            sectionScript: "Text",
             sectionStaging: "Directions",
             sectionCast: "Cast",
             facet: {
@@ -1027,6 +946,14 @@ export const story = {
         replace: "Replace",
         replaceAll: "Replace all",
         open: "Find and replace",
+        hidden: {
+            one: "{count} more match is in a hidden row and is not searched or replaced",
+            other: "{count} more matches are in hidden rows and are not searched or replaced",
+        },
+        replaced: {
+            one: "Replaced {count} match",
+            other: "Replaced {count} matches",
+        },
     },
     commandManual: {
         open: "Command manual",
@@ -1108,6 +1035,8 @@ export const story = {
         right: "Right",
     },
     rows: {
+        expand: "Expand",
+        collapse: "Collapse",
         placeholderDialogue: "Dialogue…",
         // A row waiting for a speaker's words can go two ways — more words, or something done to
         // them — so both halves belong in the prompt. The verb tracks which end of the paragraph the
@@ -1117,6 +1046,7 @@ export const story = {
         placeholderNarration: "Narration…",
         placeholderChoicePrompt: "Choice prompt…",
         placeholderChoiceText: "Option text…",
+        placeholderChoiceTextKeys: "Option text, {body} to write what it leads to, {end} to end the menu",
         placeholderNote: "Note…",
         placeholderText: "Text…",
         dragRow: "Drag row",
@@ -1135,8 +1065,12 @@ export const story = {
         delete: "Delete this row",
         playFromRow: "Play from this row",
         playBranch: "Play this branch",
-        insertPlaceholder: "Type narration, {trigger} for actions, # for characters…",
+        insertPlaceholder: "Type narration, {trigger} for commands, # for characters…",
+        insertPlaceholderNewOption: "Type narration, {trigger} for commands, {enter} for the next option",
+        insertPlaceholderExit: "Type narration, {trigger} for commands, {enter} to step out of {container}",
         insertPlaceholderCharacter: "Pick an action for {name}…",
+        // A slot that writes commands only (a character's behaviours): no narration, no speaker
+        insertPlaceholderCommand: "Type {trigger} to choose a command…",
         noCategoryActionFound: "No {category} action found.",
         actionTypes: "Action types",
         noCharacterFound: "No character found.",
@@ -1191,6 +1125,29 @@ export const story = {
         filteredEmptyClear: "Show all",
         snapshotsPanel: "Scene Snapshots",
     },
+    timeline: {
+        empty: "Open a story scene to see its stage timeline",
+        emptyScene: "This scene has no rows that run",
+        showAllRows: "Show all row numbers",
+        zoom: "Zoom",
+        resetZoom: "Reset to 100%",
+        row: "Row {index}",
+        seconds: "{seconds} s",
+        source: {
+            voice: "Voice",
+            estimate: "Estimated",
+            choice: "Waits for a choice",
+            instant: "Instant",
+        },
+        lane: {
+            dialogue: "Dialogue",
+            background: "Background",
+            camera: "Camera",
+            music: "Music",
+        },
+        chooseBranch: "Choose a branch",
+        untitledOption: "Untitled option",
+    },
     preview: {
         label: "Preview",
         openPreview: "Open live preview",
@@ -1201,6 +1158,18 @@ export const story = {
         skipTyping: "Skip typing animation",
         viewStage: "Stage",
         viewLayers: "Layers",
+        gizmo: {
+            snap: "Snap to centre, thirds and safe area",
+            hint: "Drag to move. Drag a corner to resize: Shift for each axis on its own, Alt about the centre. Hold {mod} to drop snapping",
+            readoutPosition: "x {x}  y {y}",
+            readoutZoom: "Zoom {zoom}",
+            readoutScaleXY: "Scale {x} × {y}",
+            blockedReadOnly: "This scene is read-only, so its rows cannot be placed from the stage.",
+            blockedOperation: "This row does not set where the object stands. Place it on the row that shows or moves it.",
+            blockedMotion: "This row plays a motion, which sets the transform itself. Edit the motion instead.",
+            blockedText: "Text objects cannot be placed from the stage yet. Set the position in the inspector.",
+            blockedNotSprite: "Layers and the background are not placed from the stage.",
+        },
         selectRow: "Select a story row to preview its stage state.",
         failed: "Preview failed",
         settleTimeout: "The stage did not finish setting up in time.",
@@ -1313,6 +1282,7 @@ export const story = {
         flow: {
             missingRow: "A row this scene refers to is missing from the story.",
             pluginInjectionOutsideScene: "A plugin's compile step addressed a row that is not in this scene.",
+            customCommandNotExpanded: "This call to a custom command plays nothing: the command is gone, an argument is missing, or it calls itself.",
             optionOutsideMenu: "This option is not inside a menu.",
             branchOutsideCondition: "This branch is not inside a condition.",
             jumpTargetMissing: "The scene this jump goes to is no longer in this story.",
@@ -1430,8 +1400,6 @@ export const story = {
     container: {
         addOption: "Add option",
         addAction: "Add action",
-        addOptionInside: "Add option inside",
-        addActionInside: "Add action inside",
         elseIf: "Else if",
         elseBranch: "Else",
     },
@@ -1459,6 +1427,73 @@ export const story = {
         data: "Data",
         flow: "Flow",
         utils: "Tools",
+        custom: "Custom",
+    },
+    customCommandFallbackDetail: "Custom command",
+    customCommands: {
+        title: "Custom commands",
+        new: "New command",
+        newName: "NewCommand",
+        import: "Import commands",
+        importFile: "From file",
+        importClipboard: "From clipboard",
+        empty: "No custom commands yet",
+        emptyHint: "Save a few rows as one command and call it with {trigger} in the story editor",
+        search: "Search commands",
+        noMatches: "No matching commands",
+        open: "Open",
+        copyAsText: "Copy as text",
+        export: "Export to file",
+        delete: "Delete",
+        deleteTitle: "Delete custom command",
+        deleteMessage: "Rows that call \"{name}\" will play nothing once it is deleted.",
+        missing: "This custom command was deleted",
+        name: "Name",
+        description: "Description",
+        descriptionPlaceholder: "Shown in the command menu",
+        noDescription: "No description",
+        nameProblem: {
+            empty: "The name cannot be empty",
+            invalid: "The name cannot contain spaces, / @ # < > = or quotes, or start with a digit",
+            taken: "The project already has a command with this name",
+            builtin: "A built-in command already has this name",
+        },
+        params: "Parameters",
+        paramsEmpty: "Write <name> where a value goes to declare a parameter, for example xoffset=<strength>",
+        paramDefault: "Default {value}",
+        paramRequired: "Required",
+        clearDefault: "Clear default",
+        kind: {
+            number: "Number",
+            seconds: "Seconds",
+            boolean: "Switch",
+            enum: "Option",
+            character: "Character",
+            text: "Text",
+            unknown: "Unknown",
+        },
+        rows: "Commands",
+        moveUp: "Move up",
+        moveDown: "Move down",
+        deleteRow: "Delete row",
+        rowProblem: {
+            incomplete: "This row is not a complete command yet",
+            notAllowed: "This command cannot be used in a custom command",
+            placement: "The parameter {name} has to stand for a whole value",
+            unsupported: "The parameter {name} is in a place that cannot take a parameter",
+            noEffect: "The parameter {name} is in a place that cannot be played back from a parameter",
+            mismatch: "The parameter {name} is a different kind of value in another row",
+            badName: "The parameter name {name} cannot contain spaces or symbols",
+        },
+        copied: "Copied to the clipboard",
+        copyFailed: "Could not write to the clipboard",
+        pasteFailed: "Could not read the clipboard",
+        extractNothing: "Nothing to save",
+        extractNothingDetail: "A custom command can hold stage, sound, wait and variable commands",
+        extractSkipped: {
+            one: "Skipped {count} row a custom command cannot hold",
+            other: "Skipped {count} rows a custom command cannot hold",
+        },
     },
     pluginActionFallbackDetail: "Plugin story action",
     /**
@@ -1503,7 +1538,7 @@ export const story = {
         toggle: { label: "Toggle", detail: "Flip a true/false variable" },
         reset: { label: "Reset", detail: "Put something back the way it was: a variable to its default, or a stage object to its neutral look" },
         declareLocal: { label: "Local variable", detail: "Declare a scene variable" },
-        if: { label: "If", detail: "Branch on a condition" },
+        if: { label: "If", detail: "Branch on a condition", alias: "" },
         menu: { label: "Menu", detail: "Present a set of options to the player" },
         repeat: { label: "Repeat", detail: "Run the enclosed actions a set number of times. For a condition instead, use /until" },
         // The detail carries the one thing the token cannot: `until` says when to STOP, so the group
@@ -1539,7 +1574,7 @@ export const story = {
         // first thing an author reads about the camera in the slash menu and the command reference.
         // The one writing verb: every channel of the prop bag, on every subject, including the
         // camera (which is a reserved target name, not a command of its own).
-        transform: { label: "Transform", detail: "Move, scale, rotate, mask, filter or fade anything on stage \u2014 or the camera" },
+        transform: { label: "Transform", detail: "Move, scale, rotate, mask, filter or fade anything on stage, including the camera" },
         // The detail says "mirror", not "flip", because the word the command is named after is the
         // one thing it cannot explain: an author who is unsure what /flip does needs the other word.
         // The token is `mirror` because `flip` is a live alias of `/toggle`; the label follows the
@@ -1582,6 +1617,7 @@ export const story = {
         nvl: "NVL",
         blueprint: "Blueprint",
         plugin: "Plugin",
+        custom: "Custom command",
         effect: "Effect",
         camera: "Camera",
         control: "Control",
@@ -1600,11 +1636,11 @@ export const story = {
         empty: "Blank line",
     },
     emptyPlaceholder: {
-        narration: "Double-click to enter narration",
-        option: "Double-click to enter option text",
-        choice: "Double-click to enter choice prompt",
-        note: "Double-click to enter a note",
-        text: "Double-click to enter text",
+        narration: "Click to enter narration",
+        option: "Click to enter option text",
+        choice: "Click to enter choice prompt",
+        note: "Click to enter a note",
+        text: "Click to enter text",
         /** A blank row. Shown on hover only, so the line reads blank until it is pointed at. */
         blank: "Click to type",
     },
@@ -1710,7 +1746,12 @@ export const story = {
         insertAbove: "Insert above",
         insertBelow: "Insert below",
         duplicate: "Duplicate",
+        copy: "Copy",
+        cut: "Cut",
+        indent: "Indent",
+        outdent: "Outdent",
         disable: "Disable",
+        saveAsCommand: "Save as custom command",
         enable: "Enable",
         /**
          * Bind the speaker on the selected rows to a character that already exists. Only offered when
@@ -1756,7 +1797,7 @@ export const story = {
                 one: "{count} row moved to {scene}",
                 other: "{count} rows moved to {scene}",
             },
-            refused: "Not available during a live session",
+            refused: "Not done: the scene or rows have changed",
         },
         splitScene: {
             title: "Split Scene",
@@ -1806,6 +1847,8 @@ export const story = {
         find: "Find and replace",
         deleteRows: "Delete selected story rows",
         deleteRowsConfirm: "Delete selected story rows with multi-select confirmation",
+        foldRow: "Collapse the selected container row",
+        unfoldRow: "Expand the selected container row",
         undo: "Undo story scene edit",
         redo: "Redo story scene edit",
         editRow: "Edit the active row (or open its inspector)",

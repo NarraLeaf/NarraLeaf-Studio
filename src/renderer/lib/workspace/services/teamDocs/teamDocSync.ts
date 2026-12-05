@@ -1,0 +1,2051 @@
+import type { LiveDerived, LiveDocument, LiveStoryOp } from "@shared/live/ops";
+import { isProjectDocumentPath, isWholeFilePath, PROJECT_AREAS, projectAreaOf, projectDocumentPath, type ProjectArea, type ProjectOp, type TeamFileContent, type TeamFileDocument, type TeamFileOp, type TeamStoryLibraryOp } from "@shared/authority/project";
+import type { StoryDocument, StoryId, StoryLibraryEntry } from "@shared/types/story";
+import { storyDiffToOps } from "@shared/story/storyDiffToOps";
+import { applyStoryOpToDocument } from "@shared/story/applyStoryOp";
+import type { TeamDocHandler } from "./teamDocWiring";
+import { TeamEarlyEdits } from "./teamEarly";
+import {
+    bytesOf,
+    changesSince,
+    contentFor,
+    decodeBase64,
+    encodeBase64,
+    isAssetContentPath,
+    isAssetOrderPath,
+    manifestOf,
+    type TeamFileBytes,
+    type TeamFileChange,
+    type TeamFilePorts,
+} from "./teamFileSync";
+
+/** How long after a write to a project file this looks for whole files to send. */
+const SCAN_DELAY_MS = 400;
+/** And how often regardless: some writers (the project file) do not pass through the observed boundary. */
+const SCAN_EVERY_MS = 10_000;
+
+/**
+ * One window's half of a team project whose documents live on the Team server.
+ *
+ * **Opening a team project is following it.** There is no room and no host: the server holds the
+ * project's current state, every edit made here is sent to it as an intent, and every edit anybody
+ * makes - this window's included - arrives back as an effect, numbered by the server, which this
+ * applies in that order, so two windows that have applied the same seq hold the same documents.
+ * This window's own edits are drawn as they go out, ahead of that order, and settled by the answer
+ * (`./teamEarly`, and the story's own two copies): a refused one is taken back off the screen.
+ *
+ * **Offline is a mode, not a failure.** While the server cannot be reached the author keeps
+ * editing their own copy. The copy the server and this window last agreed on is kept beside it
+ * (the *base*, with the seq it stood at). On reconnecting, the difference between base and copy
+ * becomes story operations (`storyDiffToOps`), the copy goes back to the base, this window catches
+ * up on everything that happened meanwhile, and the operations are sent as intents stamped with
+ * the base's seq. The server lands whatever nobody else touched; a row somebody changed in the
+ * meantime comes back as a conflict, which is reported - with what the author had written - so
+ * nothing they typed is silently lost.
+ *
+ * Everything it touches is a port, so all of the above runs in a test without a server, a socket
+ * or a workspace.
+ *
+ * **Every other file travels whole** (see `./teamFileSync`): a file with no finer operations is
+ * sent whenever it is written, and offline every changed file - the documents too - is sent whole on
+ * reconnecting, stamped with the seq it was based on. Stories alone are replayed row by row.
+ */
+export class TeamDocSync {
+    private appliedSeq = 0;
+    private readonly pending = new Map<number, TeamDocEffect>();
+    private catchingUp: Promise<void> | null = null;
+    private online = false;
+    private started = false;
+    /** Identifies the start whose state load is still current. */
+    private startGeneration = 0;
+    private stopListening: (() => void) | null = null;
+    private stopConnection: (() => void) | null = null;
+    private nextClient = 0;
+    private view: TeamDocView = { state: "starting", seq: 0, conflicts: [], mayEdit: true };
+    private readonly listeners = new Set<(view: TeamDocView) => void>();
+    /** Offline: what this window and the server last agreed on, and the seq it stood at. */
+    private offlineBase: TeamDocOfflineBase | null = null;
+    /** Offline story operations and the complete documents they came from, until replay finishes. */
+    private replay: TeamDocReplay | null = null;
+    /**
+     * This window's story edits sent live whose answer never came back, by the id each went out
+     * under, in the order they were made. Each went into the copy to be replayed; the server may
+     * have applied it all the same. The next follow takes them into its replay (see
+     * {@link TeamDocReplay.ifLanded}) and clears this.
+     */
+    private readonly unanswered = new Map<string, { storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp }>();
+    /**
+     * While a follow brings this window in step: the id of each effect applied, by seq, so the
+     * replay can tell which of {@link unanswered} the server applied. Null outside a follow.
+     */
+    private seen: Map<number, string> | null = null;
+    /** State writes share one order with conflict additions and removals. */
+    private stateQueue: Promise<void> = Promise.resolve();
+    private persistenceBlocked = false;
+    /** While true, arriving effects wait in {@link pending}. See {@link holdEffects}. */
+    private held = false;
+    /** Holds taken while a file is put back from the server; effects wait while any is up. */
+    private fileHolds = 0;
+    /** What this window and the server last agreed each whole file is: its digest, by path. */
+    private known = new Map<string, string>();
+    /** Whether {@link known} came from somewhere, rather than being empty for lack of a record. */
+    private knownLoaded = false;
+    /** Whole files sent and taken whose effect has not been applied yet: digest, by path. */
+    private readonly sentFiles = new Map<string, string>();
+    /** Effects on these paths are not applied up to the seq given: the file is being put back whole. */
+    private readonly skipThrough = new Map<string, number>();
+    /** File work - applying file effects, sending whole files, putting files back - one at a time. */
+    private fileQueue: Promise<void> = Promise.resolve();
+    /** The batch of file effects being applied, while one is. */
+    private fileBatch: Promise<void> | null = null;
+    private scanTimer: ReturnType<typeof setTimeout> | null = null;
+    private scanInterval: ReturnType<typeof setInterval> | null = null;
+    private stopObserving: (() => void) | null = null;
+    /**
+     * The link session the server agreed this window's kernel on, or null. Nothing from the server is
+     * taken and nothing is sent to it without one, and an agreement belongs to one connection: a
+     * reconnect is a new session the server knows nothing about until it is asked again.
+     */
+    private agreed: string | null = null;
+    /** Connecting runs one at a time, so a reconnect during a follow waits for it rather than racing it. */
+    private following: Promise<void> = Promise.resolve();
+    /** An offline base being captured after a connection was found gone mid-edit. */
+    private capturing: Promise<void> | null = null;
+    /** The sink the document services hand their edits to now. See {@link install}. */
+    private sink: TeamDocHandler | null = null;
+    /** Whether the author has been told, while {@link holding} is up, that an edit was not taken. */
+    private holdingTold = false;
+    /** A kernel mismatch already told to the author, so a reconnecting window does not repeat it. */
+    private mismatchTold = false;
+    /** This window's edits drawn before the server answered, every document but the story. */
+    private readonly early: TeamEarlyEdits | null;
+    /** The ids minted while {@link collectSent} runs, innermost last. */
+    private readonly collecting: string[][] = [];
+    /** How each collected edit was answered (true: it is in the document), until it is asked. */
+    private readonly answered = new Map<string, boolean>();
+    private readonly answerWaiters = new Map<string, Set<() => void>>();
+    /**
+     * Per-language libraries (translations, voice takes) the server has been checked to hold, or is
+     * being given, by path - for this connection. See {@link ensureLibrary}.
+     */
+    private readonly libraries = new Map<string, Promise<LibraryOutcome>>();
+
+    public constructor(private readonly ports: TeamDocPorts) {
+        const undo = ports.undo;
+        this.early = undo?.takeBack === undefined
+            ? null
+            : new TeamEarlyEdits({
+                apply: (document, op, derived) => this.ports.documents.apply(document, op, derived),
+                before: (document, op) => undo.before(document, op) as never,
+                takeBack: (document, op, derived, before) => undo.takeBack!(document, op, derived, before),
+                diverged: detail => {
+                    this.ports.notify({ kind: "diverged", detail });
+                    void this.persist(-1).catch(error => this.storageFailure(error));
+                },
+            });
+    }
+
+    /**
+     * Run `action`, answering the ids of the edits it sent. With {@link whenAnswered}, what an agent
+     * waits on: every edit is on screen the moment it is sent, so the screen cannot say it landed.
+     */
+    public collectSent<T>(action: () => T): { result: T; sent: string[] } {
+        const sent: string[] = [];
+        this.collecting.push(sent);
+        try {
+            return { result: action(), sent };
+        } finally {
+            this.collecting.splice(this.collecting.lastIndexOf(sent), 1);
+        }
+    }
+
+    /**
+     * Whether every edit `sent` names is in the document - its effect came back, or it was applied
+     * here to be replayed later. False as soon as one is refused, or when `timeoutMs` passes first.
+     */
+    public whenAnswered(sent: readonly string[], timeoutMs: number): Promise<boolean> {
+        return new Promise(resolve => {
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            const check = (): boolean => {
+                if (sent.some(id => this.answered.get(id) === false)) return finish(false);
+                if (sent.every(id => this.answered.get(id) === true)) return finish(true);
+                return false;
+            };
+            const finish = (landed: boolean): true => {
+                if (timer !== null) clearTimeout(timer);
+                for (const id of sent) {
+                    this.answered.delete(id);
+                    const waiters = this.answerWaiters.get(id);
+                    waiters?.delete(check);
+                    if (waiters?.size === 0) this.answerWaiters.delete(id);
+                }
+                resolve(landed);
+                return true;
+            };
+            if (check()) return;
+            for (const id of sent) {
+                const waiters = this.answerWaiters.get(id) ?? new Set();
+                waiters.add(check);
+                this.answerWaiters.set(id, waiters);
+            }
+            timer = setTimeout(() => finish(false), timeoutMs);
+        });
+    }
+
+    /** Note how a collected edit was answered. */
+    private noteAnswer(clientId: string, landed: boolean): void {
+        if (!this.answerWaiters.has(clientId) && !this.collectedIds.has(clientId)) return;
+        this.collectedIds.delete(clientId);
+        this.answered.set(clientId, landed);
+        for (const check of [...(this.answerWaiters.get(clientId) ?? [])]) check();
+    }
+
+    /** Ids collected and not answered yet. */
+    private readonly collectedIds = new Set<string>();
+
+    /** Mint the id of an edit going out, collecting it when {@link collectSent} is running. */
+    private mintSent(): string {
+        const clientId = this.mintClientId();
+        if (this.collecting.length > 0) {
+            for (const list of this.collecting) list.push(clientId);
+            this.collectedIds.add(clientId);
+        }
+        return clientId;
+    }
+
+    /** Take an edit of this window's own back off the screen. True when it was on it. */
+    private withdraw(document: LiveDocument, clientId: string): boolean {
+        if (this.early?.refuse(document, clientId)) return true;
+        return this.ports.documents.abandoned?.(document, clientId) ?? false;
+    }
+
+    public getView(): TeamDocView {
+        return this.view;
+    }
+
+    public onChanged(listener: (view: TeamDocView) => void): () => void {
+        this.listeners.add(listener);
+        return () => this.listeners.delete(listener);
+    }
+
+    /**
+     * Begin following the project.
+     *
+     * Reads where this window left off (a seq, and an offline base if it closed while offline),
+     * brings its tree to what the server has, and from then on follows the project's `doc` topic.
+     */
+    public async start(): Promise<void> {
+        if (this.started) {
+            return;
+        }
+        this.started = true;
+        const generation = ++this.startGeneration;
+        const held = await this.ports.state.load();
+        if (generation !== this.startGeneration) {
+            return;
+        }
+        this.offlineBase = held?.offline ?? null;
+        this.replay = held?.replay ?? null;
+        this.set({ conflicts: (held?.conflicts ?? []).map(loadConflict) });
+        this.appliedSeq = held?.seq ?? -1;
+        this.known = new Map(Object.entries(held?.files ?? {}));
+        this.knownLoaded = held?.files !== undefined;
+        const files = this.ports.files;
+        if (files !== undefined) {
+            this.stopObserving = files.observe(path => {
+                if (isWholeFilePath(path)) this.queueScan();
+            });
+            this.scanInterval = setInterval(() => this.queueScan(), SCAN_EVERY_MS);
+        }
+        this.stopListening = this.ports.listen(payload => this.receive(payload));
+        this.stopConnection = this.ports.onConnection(online => {
+            void (online ? this.goOnline() : this.goOffline()).catch(error => this.storageFailure(error));
+        });
+        if (this.ports.isOnline()) {
+            await this.goOnline();
+        } else {
+            await this.goOffline();
+        }
+    }
+
+    public stop(): void {
+        this.startGeneration += 1;
+        this.stopListening?.();
+        this.stopConnection?.();
+        this.stopObserving?.();
+        this.stopListening = null;
+        this.stopConnection = null;
+        this.stopObserving = null;
+        if (this.scanTimer !== null) clearTimeout(this.scanTimer);
+        if (this.scanInterval !== null) clearInterval(this.scanInterval);
+        this.scanTimer = null;
+        this.scanInterval = null;
+        this.install(null);
+        this.early?.clear();
+        this.online = false;
+        this.agreed = null;
+        this.started = false;
+    }
+
+    /** Save what the project holds now as a history version. */
+    public async saveVersion(label?: string): Promise<TeamDocOutcome<{ revision?: string }>> {
+        const answered = await this.ports.call("doc.snapshot", label === undefined ? {} : { label });
+        if (!answered.ok) {
+            return answered;
+        }
+        const revision = readText(answered.value, "revision");
+        return { ok: true, value: revision === undefined ? {} : { revision } };
+    }
+
+    /** Put one version back as the current state, as a new version. */
+    public async restoreVersion(revision: string): Promise<TeamDocOutcome<null>> {
+        const answered = await this.ports.call("doc.restore", { revision });
+        return answered.ok ? { ok: true, value: null } : answered;
+    }
+
+    /** Forget the conflicts reported so far. */
+    public dismissConflicts(): void {
+        void this.updateConflicts(() => []).catch(error => this.storageFailure(error));
+    }
+
+    /**
+     * Let the author's offline version of one conflicted edit win: send it again as an ordinary live
+     * edit, which lands over whatever is there now. Answers whether the server took it.
+     */
+    public async overrideConflict(index: number): Promise<boolean> {
+        const conflict = this.view.conflicts[index];
+        if (conflict === undefined || !this.online) {
+            return false;
+        }
+        const answer = conflict.kind === "file"
+            ? await this.sendFile({ path: conflict.path, bytes: conflict.mine }, this.appliedSeq)
+            : await this.send({ doc: "story", storyId: conflict.storyId }, conflict.op);
+        if (answer.kind === "effect") {
+            try {
+                await this.updateConflicts(conflicts => conflicts.filter(item => item !== conflict));
+                return true;
+            } catch (error) {
+                this.storageFailure(error);
+            }
+        }
+        return false;
+    }
+
+    /* -------------------------------------------------------------- connection */
+
+    private goOnline(): Promise<void> {
+        const run = this.following.then(async () => {
+            try {
+                await this.followOnline();
+            } catch (error) {
+                if (!(error instanceof TeamDocStateError)) throw error;
+                this.storageFailure(error);
+            } finally {
+                // A follow that stopped short without going offline (lost to a newer connection, or
+                // thrown) leaves edits going into the copy, as before it began - never held for good.
+                if (this.sink === this.holding) this.install(null);
+                this.seen = null;
+            }
+        });
+        this.following = run.catch(() => undefined);
+        return run;
+    }
+
+    /** Whether a follow that began at `generation` on `link` no longer stands: stopped, switched, or reconnected. */
+    private lost(generation: number, link: string): boolean {
+        return generation !== this.startGeneration || this.agreed !== link || this.ports.link() !== link;
+    }
+
+    private async followOnline(): Promise<void> {
+        const generation = this.startGeneration;
+        if (!this.started) {
+            return;
+        }
+        if (this.online && this.agreed !== null && this.agreed === this.ports.link()) {
+            return;
+        }
+        if (this.online) {
+            // Agreed on a connection that has since been replaced: what was agreed went with it.
+            await this.goOffline();
+        }
+        await this.capturing;
+        const link = this.ports.link();
+        if (link === null || !this.ports.isOnline()) {
+            await this.goOffline();
+            return;
+        }
+        // **The kernel is agreed before anything is taken or sent.** Two machines applying the same
+        // operation with different code drift apart silently, so a server that does not say it runs
+        // this window's kernel - an older one that says nothing, or one on another version - is
+        // treated as unreachable: edits stay here, kept for replay, until both sides match.
+        const head = await this.ports.call("doc.head", { kernel: this.ports.kernel });
+        if (generation !== this.startGeneration) {
+            return;
+        }
+        if (!head.ok) {
+            if (head.problem.code === "refused") this.tellMismatch(undefined, head.problem.detail);
+            // Reachable but refusing, or not reachable after all: carry on as offline.
+            await this.goOffline();
+            return;
+        }
+        const theirs = readNumber(head.value, "kernel");
+        if (readBoolean(head.value, "compatible") !== true || theirs !== this.ports.kernel) {
+            this.tellMismatch(theirs);
+            await this.goOffline();
+            return;
+        }
+        if (readText(head.value, "session") !== link || this.ports.link() !== link) {
+            // Agreed on a connection that is not the one there is now (a reconnect while asking):
+            // ask again on the one there is.
+            await this.goOffline();
+            if (this.ports.isOnline() && this.ports.link() !== null && this.ports.link() !== link) void this.goOnline();
+            return;
+        }
+        this.agreed = link;
+        this.mismatchTold = false;
+        this.persistenceBlocked = false;
+        this.online = true;
+        const seq = readNumber(head.value, "seq") ?? 0;
+        const mayEdit = readBoolean(head.value, "mayEdit") ?? true;
+        const prunedThrough = readNumber(head.value, "prunedThrough") ?? 0;
+        // From here to the end of the follow nothing is edited: see `holding`. Edits made before this
+        // line are in the copy, and so in the replay taken from it below.
+        this.install(mayEdit ? this.holding : null);
+        this.set({ state: "syncing", mayEdit, areas: readAreas(head.value) });
+
+        // Files changed here since this window and the server last agreed - offline, or while this
+        // window was closed - are read before anything is written over them.
+        const offline = this.offlineBase;
+        const files = this.ports.files;
+        const fileBase = offline?.seq ?? this.appliedSeq;
+        let fileChanges: TeamFileChange[] = [];
+        const putBack: string[] = [];
+        this.fileHolds += 1;
+        try {
+            if (files !== undefined && mayEdit && fileBase >= 0) {
+                if (offline?.files !== undefined) {
+                    fileChanges = await changesSince(files, new Map(Object.entries(offline.files)), "all");
+                } else if (this.knownLoaded) {
+                    fileChanges = await changesSince(files, this.known, "whole");
+                }
+            }
+
+            // Keep the complete author documents before restoring the agreed base.
+            if (offline !== null) {
+                if (this.replay === null) {
+                    const stories = this.ports.story.snapshot();
+                    // Each operation's id is minted once, here, and kept with the replay: see TeamDocReplay.
+                    const operations = this.offlineOps(offline, stories).map(entry => ({ ...entry, clientId: this.mintClientId() }));
+                    const ifLanded = this.ifLanded(offline, stories);
+                    if (operations.length > 0 || ifLanded !== undefined) {
+                        this.replay = { basedOn: offline.seq, stories, operations, ...(ifLanded === undefined ? {} : { ifLanded }) };
+                        try {
+                            await this.persist();
+                        } catch (error) {
+                            this.replay = null;
+                            throw error;
+                        }
+                    }
+                }
+                this.unanswered.clear();
+                // Read from here: the log from the base on is applied again, which shows what landed.
+                this.seen = new Map();
+                this.ports.story.restore(offline.stories);
+                this.appliedSeq = offline.seq;
+            } else {
+                // No base to replay against: nothing of these is replayed either way.
+                this.unanswered.clear();
+            }
+
+            // A refused file is recorded before any server version can replace the author's copy.
+            for (const change of fileChanges) {
+                const answer = await this.sendFile(change, fileBase);
+                if (answer.kind === "refusal" && answer.reason === "unreachable") {
+                    // Not sent at all (the connection went): read again from disk on the next follow.
+                    if (!this.lost(generation, link)) await this.goOffline();
+                    return;
+                }
+                if (answer.kind === "refusal" && answer.reason !== "nothing-there") {
+                    if (!isAssetOrderPath(change.path)) await this.addConflicts([{ kind: "file", path: change.path, mine: change.bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
+                    putBack.push(change.path);
+                    this.skipThrough.set(change.path, Number.POSITIVE_INFINITY);
+                }
+            }
+
+            // An unknown or pruned seq starts again from the server's saved version. An unknown one
+            // means nothing proves what this copy shares with the server, so it is not diffed: what is
+            // here is recorded where the author can find it first (see keepLocalWork).
+            if (this.appliedSeq < 0 || this.appliedSeq < prunedThrough) {
+                const unknown = this.appliedSeq < 0;
+                if (!(await this.adoptBase(unknown ? { generation, link } : undefined))) {
+                    if (generation !== this.startGeneration) return;
+                    this.online = false;
+                    this.agreed = null;
+                    this.install(null);
+                    this.set({ state: "offline" });
+                    return;
+                }
+            }
+        } finally {
+            this.fileHolds -= 1;
+        }
+        if (this.lost(generation, link)) return;
+
+        await this.catchUp(seq);
+        if (this.persistenceBlocked || this.lost(generation, link)) return;
+        for (const path of putBack) {
+            await this.putBack(path);
+        }
+        if (files !== undefined && !this.knownLoaded) {
+            // A window that kept no record of its whole files (a Studio before this one wrote it):
+            // what is on disk now is taken as agreed.
+            this.known = await manifestOf(files, "whole");
+            this.knownLoaded = true;
+        }
+        if (this.replay?.ifLanded !== undefined) {
+            await this.settleIfLanded(this.replay.ifLanded);
+            if (this.persistenceBlocked || this.lost(generation, link)) return;
+        }
+        while (this.replay !== null && this.replay.operations.length > 0) {
+            const { storyId, op } = this.replay.operations[0]!;
+            let clientId = this.replay.operations[0]!.clientId;
+            if (clientId === undefined) {
+                // A replay an older Studio saved, whose operations carry no id: given one now, and
+                // kept before it goes out, so that a resend is the same intent.
+                clientId = this.mintClientId();
+                this.replay = { ...this.replay, operations: [{ storyId, op, clientId }, ...this.replay.operations.slice(1)] };
+                await this.persist();
+                if (this.persistenceBlocked || this.lost(generation, link)) return;
+            }
+            const answer = await this.send({ doc: "story", storyId }, op, undefined, this.replay.basedOn, clientId);
+            if (answer.kind === "refusal" && answer.reason === "unreachable") {
+                // Not sent: the replay stays as it is, for the next follow.
+                if (!this.lost(generation, link)) await this.goOffline();
+                return;
+            }
+            await this.finishReplayOperation(answer);
+            if (this.persistenceBlocked || this.lost(generation, link)) return;
+        }
+        const priorOffline = this.offlineBase;
+        const priorReplay = this.replay;
+        this.offlineBase = null;
+        this.replay = null;
+        try {
+            await this.persist();
+        } catch (error) {
+            this.offlineBase = priorOffline;
+            this.replay = priorReplay;
+            throw error;
+        }
+        if (this.lost(generation, link)) return;
+        this.install(mayEdit ? this.handler : null);
+        this.set({ state: "online", seq: this.appliedSeq });
+    }
+
+    private tellMismatch(theirs: number | undefined, detail?: string): void {
+        if (this.mismatchTold) return;
+        this.mismatchTold = true;
+        this.ports.notify({ kind: "kernel-mismatch", ours: this.ports.kernel, ...(theirs === undefined ? {} : { theirs }), ...(detail === undefined ? {} : { detail }) });
+    }
+
+    /**
+     * The connection this window agreed on is gone, found out mid-edit rather than told: stop sending,
+     * and keep what this window and the server agreed so far - the stories at once, before the edit
+     * in hand lands in the copy - so that everything from here is replayed once agreed again.
+     */
+    private dropLink(): Promise<void> {
+        if (this.online || this.agreed !== null) {
+            this.online = false;
+            this.agreed = null;
+            this.libraries.clear();
+            this.install(null);
+            this.set({ state: "offline" });
+        }
+        if (this.offlineBase === null && this.appliedSeq >= 0 && this.capturing === null) {
+            const stories = this.ports.story.snapshot();
+            const capturing = (async () => {
+                const full = await this.captureBase();
+                this.offlineBase = { ...full, stories };
+                await this.persist();
+            })();
+            const tracked: Promise<void> = capturing.finally(() => {
+                if (this.capturing === tracked) this.capturing = null;
+            });
+            this.capturing = tracked;
+        }
+        const captured = (this.capturing ?? Promise.resolve()).catch(error => this.storageFailure(error));
+        void captured.then(() => {
+            if (this.started && this.ports.isOnline()) return this.goOnline();
+        }).catch(error => this.storageFailure(error));
+        return captured;
+    }
+
+    private async goOffline(): Promise<void> {
+        // Only wait when a capture is under way: yielding with none would let an edit land in the copy
+        // before the base below is taken, and an edit inside the base is never replayed.
+        while (this.capturing !== null) await this.capturing.catch(() => undefined);
+        const wasOnline = this.online;
+        this.online = false;
+        this.agreed = null;
+        // Edits go straight into this window's copy from here on.
+        this.install(null);
+        if (this.offlineBase === null && this.appliedSeq >= 0) {
+            // ❗ **Tracked as `capturing`, which a follow waits for before it agrees.** Taking the base
+            // reads the whole project and is slow; waking from sleep drops the socket and opens a new
+            // one at once. Untracked, the follow ran to the end first - online, edits going to the
+            // server - and this then wrote a base nobody would clear and painted the window offline,
+            // so the next open replayed everything since as offline edits.
+            const capturing = (async () => {
+                const base = await this.captureBase();
+                this.offlineBase ??= base;
+                await this.persist();
+            })();
+            const tracked: Promise<void> = capturing.finally(() => {
+                if (this.capturing === tracked) this.capturing = null;
+            });
+            this.capturing = tracked;
+            await tracked;
+        }
+        if (this.online) {
+            // A follow agreed meanwhile: the window is online, whatever this began as.
+            return;
+        }
+        if (wasOnline || this.view.state !== "offline") {
+            this.set({ state: "offline" });
+        }
+    }
+
+    /**
+     * What this window and the server agree on right now, kept so that what changes from here can be
+     * told apart: the stories (replayed as rows), and the digest of every other file (sent whole) -
+     * whole files as last agreed rather than as on disk, because one written and not yet sent is a
+     * change too.
+     */
+    public async captureBase(): Promise<TeamDocOfflineBase> {
+        const base: TeamDocOfflineBase = { seq: this.appliedSeq, stories: this.ports.story.snapshot() };
+        const files = this.ports.files;
+        if (files === undefined || !this.knownLoaded) {
+            return base;
+        }
+        await files.flush();
+        const manifest = await manifestOf(files, "all");
+        for (const path of [...manifest.keys()]) {
+            if (isWholeFilePath(path)) manifest.delete(path);
+        }
+        for (const [path, digest] of this.known) manifest.set(path, digest);
+        return { ...base, files: Object.fromEntries(manifest) };
+    }
+
+    /**
+     * What to keep when this project stops following the server (made a personal copy): where it
+     * stands, and what it and the server last agreed - so going back later sends what changed since,
+     * as coming back online does.
+     */
+    public async detachedState(): Promise<TeamDocState> {
+        const offline = this.offlineBase ?? (this.appliedSeq >= 0 ? await this.captureBase() : undefined);
+        return {
+            seq: this.appliedSeq,
+            ...(offline === undefined ? {} : { offline }),
+            ...(this.knownLoaded ? { files: Object.fromEntries(this.known) } : {}),
+            ...(this.replay === null ? {} : { replay: this.replay }),
+            ...(this.view.conflicts.length === 0 ? {} : { conflicts: this.view.conflicts.map(storeConflict) }),
+        };
+    }
+
+    /**
+     * Replace this window's copy with the last saved version, read from the server, and stand at
+     * its seq. Read a file a chunk at a time; a version saved halfway through starts it again.
+     */
+    private async adoptBase(first?: { generation: number; link: string }): Promise<boolean> {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            const read = await this.readFiles("doc.base", {}, true);
+            if (read === null) {
+                return false;
+            }
+            if (read === "moved") {
+                continue;
+            }
+            const documents = new Map<string, string>();
+            const whole = new Map<string, Uint8Array>();
+            for (const [path, bytes] of read.files) {
+                if (isWholeFilePath(path)) whole.set(path, bytes);
+                else if (isProjectDocumentPath(path)) documents.set(path, new TextDecoder().decode(bytes));
+            }
+            // **Everything is read before anything is written over.** A large file that cannot be
+            // fetched leaves this window exactly as it was, rather than with the server's stories and
+            // its own files.
+            const wanted = await this.wantedWholeFiles(whole, read.notes, read.revision);
+            if (wanted === null) {
+                return false;
+            }
+            if (first !== undefined && !(await this.keepLocalWork(first.generation, first.link))) {
+                return false;
+            }
+            await this.ports.story.adoptFiles(documents);
+            await this.writeWholeFiles(wanted);
+            this.appliedSeq = read.seq;
+            this.pending.clear();
+            this.early?.clear();
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Before a window that cannot prove what it shares with the server takes the server's version:
+     * settle every save, record what is here in the project's local history (where the author finds
+     * it as any other version), and go on only if nothing changed while that was being recorded and
+     * this follow still stands. A save or a record that fails, a stop, a switch or a reconnect takes
+     * nothing - the copy stays the author's, offline, and the next follow tries again.
+     */
+    private async keepLocalWork(generation: number, link: string): Promise<boolean> {
+        try {
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+                const before = await this.localPrint();
+                if (this.lost(generation, link)) return false;
+                const kept = await this.ports.local.keep();
+                if (this.lost(generation, link)) return false;
+                const after = await this.localPrint();
+                if (this.lost(generation, link)) return false;
+                if (after === before) {
+                    if (kept.revision !== null) this.ports.notify({ kind: "local-kept", revision: kept.revision });
+                    return true;
+                }
+                // Edited while being recorded: record again, so the version taken over is the one kept.
+            }
+            this.ports.notify({ kind: "local-keep-failed", detail: "the project kept changing while it was being recorded" });
+        } catch (error) {
+            if (!this.lost(generation, link)) {
+                this.ports.notify({ kind: "local-keep-failed", detail: error instanceof Error ? error.message : String(error) });
+            }
+        }
+        return false;
+    }
+
+    /** What this window holds, settled to disk first, as one comparable string. */
+    private async localPrint(): Promise<string> {
+        await this.ports.local.settle();
+        const files = this.ports.files;
+        let manifest: Array<[string, string]> = [];
+        if (files !== undefined) {
+            await files.flush();
+            manifest = [...(await manifestOf(files, "all"))].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        }
+        return JSON.stringify([this.ports.story.snapshot(), manifest]);
+    }
+
+    /**
+     * Bring every whole file to the version's, and remove those it does not have - the server is
+     * where the project is, and a window starting from a version holds nothing of its own yet.
+     */
+    private async wantedWholeFiles(
+        files: ReadonlyMap<string, Uint8Array>,
+        notes: readonly TeamFileNote[],
+        revision: string | null,
+    ): Promise<Map<string, Uint8Array> | null> {
+        const wanted = new Map(files);
+        if (this.ports.files === undefined) {
+            return wanted;
+        }
+        for (const note of notes) {
+            if (!isWholeFilePath(note.path)) continue;
+            const bytes = await this.noteBytes(note, revision);
+            if (bytes === null) return null;
+            wanted.set(note.path, bytes);
+        }
+        return wanted;
+    }
+
+    private async writeWholeFiles(wanted: ReadonlyMap<string, Uint8Array>): Promise<void> {
+        const port = this.ports.files;
+        if (port === undefined) {
+            return;
+        }
+        await port.flush();
+        const known = new Map<string, string>();
+        let wrote = false;
+        const disk = await manifestOf(port, "whole");
+        for (const [path, bytes] of wanted) {
+            const digest = await port.digest(bytes);
+            known.set(path, digest);
+            if (disk.get(path) !== digest) {
+                await port.write(path, bytes);
+                wrote = true;
+            }
+        }
+        for (const path of disk.keys()) {
+            if (!wanted.has(path)) {
+                await port.remove(path);
+                wrote = true;
+            }
+        }
+        this.known = known;
+        this.knownLoaded = true;
+        if (wrote) await port.reload();
+    }
+
+    /** The bytes a note stands for: a large file read from the saved version, or one still in transfer. */
+    private async noteBytes(note: TeamFileNote, revision: string | null): Promise<Uint8Array | null> {
+        if (note.transferId !== undefined) {
+            return (await this.ports.files?.collect(note.path, { transferId: note.transferId, digest: note.digest, size: note.size })) ?? null;
+        }
+        if (revision === null) return null;
+        return this.readOne("doc.files", { revision }, note.path);
+    }
+
+    /** The project documents of one saved version, for previewing or comparing it. Null when unreadable. */
+    public async readVersion(revision: string): Promise<Map<string, string> | null> {
+        const read = await this.readFiles("doc.files", { revision }, false);
+        if (read === null || read === "moved") return null;
+        const out = new Map<string, string>();
+        for (const [path, bytes] of read.files) {
+            if (isProjectDocumentPath(path)) out.set(path, new TextDecoder().decode(bytes));
+        }
+        return out;
+    }
+
+    /**
+     * Read a set of files a chunk at a time. With `consistent`, every chunk has to come from the
+     * same seq and revision as the listing; one that does not answers "moved" so the caller starts
+     * again (a version was saved halfway through).
+     */
+    private async readFiles(
+        method: "doc.base" | "doc.files",
+        extra: Record<string, unknown>,
+        consistent: boolean,
+    ): Promise<{ seq: number; revision: string | null; files: Map<string, Uint8Array>; notes: TeamFileNote[] } | "moved" | null> {
+        const listing = await this.ports.call(method, extra);
+        if (!listing.ok) {
+            return null;
+        }
+        const seq = readNumber(listing.value, "seq") ?? 0;
+        const revision = readText(listing.value, "revision") ?? null;
+        const list = readRecord(listing.value)?.["files"];
+        const entries = Array.isArray(list) ? list : [];
+        const paths: string[] = [];
+        const notes: TeamFileNote[] = [];
+        for (const entry of entries) {
+            const path = readText(entry, "path");
+            if (path === undefined) continue;
+            const digest = readText(entry, "digest");
+            if (digest !== undefined) {
+                const transferId = readText(entry, "transferId");
+                notes.push({ path, digest, size: readNumber(entry, "size") ?? 0, ...(transferId === undefined ? {} : { transferId }) });
+            } else {
+                paths.push(path);
+            }
+        }
+        const files = new Map<string, Uint8Array>();
+        for (const path of paths) {
+            const chunks: Uint8Array[] = [];
+            let offset = 0;
+            for (;;) {
+                const part = await this.ports.call(method, { ...extra, path, offset });
+                if (!part.ok) {
+                    return null;
+                }
+                if (consistent && (readNumber(part.value, "seq") !== seq || (readText(part.value, "revision") ?? null) !== revision)) {
+                    return "moved";
+                }
+                const bytes = decodeBase64(readText(part.value, "chunk") ?? "");
+                chunks.push(bytes);
+                offset += bytes.length;
+                const size = readNumber(part.value, "size") ?? 0;
+                if (offset >= size || bytes.length === 0) {
+                    break;
+                }
+            }
+            files.set(path, concat(chunks));
+        }
+        return { seq, revision, files, notes };
+    }
+
+    /** One file of a listing method, a chunk at a time. Null when it cannot be read. */
+    private async readOne(method: "doc.files" | "doc.file", extra: Record<string, unknown>, path: string): Promise<Uint8Array | null> {
+        const chunks: Uint8Array[] = [];
+        let offset = 0;
+        for (;;) {
+            const part = await this.ports.call(method, { ...extra, path, offset });
+            if (!part.ok) return null;
+            const bytes = decodeBase64(readText(part.value, "chunk") ?? "");
+            chunks.push(bytes);
+            offset += bytes.length;
+            if (offset >= (readNumber(part.value, "size") ?? 0) || bytes.length === 0) break;
+        }
+        return concat(chunks);
+    }
+
+    /**
+     * Stop applying arriving effects, or start again. While a past version is on screen the editors
+     * hold that version, and an effect applied to it would be lost when the view returns to the
+     * present; held effects wait in order and are applied the moment the hold is lifted.
+     */
+    public holdEffects(hold: boolean): void {
+        this.held = hold;
+        if (!hold) {
+            this.drain();
+        }
+    }
+
+    private isHeld(): boolean {
+        return this.held || this.fileHolds > 0;
+    }
+
+    /* -------------------------------------------------------------- applying */
+
+    /** Fetch and apply every effect after what is applied, up to at least `until`. */
+    private async catchUp(until = 0): Promise<void> {
+        if (this.catchingUp !== null) {
+            return this.catchingUp;
+        }
+        this.catchingUp = (async () => {
+            try {
+                for (;;) {
+                    if (this.persistenceBlocked || this.isHeld()) {
+                        return;
+                    }
+                    const page = await this.ports.call("doc.effects", { after: this.appliedSeq });
+                    if (!page.ok) {
+                        return;
+                    }
+                    const effects = readEffects(page.value);
+                    const first = effects[0];
+                    if (first !== undefined && first.seq > this.appliedSeq + 1 && !this.pending.has(this.appliedSeq + 1)) {
+                        // The log starts after where this window stands: it was cleared while this
+                        // window was away. Start again from the last saved version and read on.
+                        if (!(await this.adoptBase())) {
+                            return;
+                        }
+                        continue;
+                    }
+                    for (const effect of effects) {
+                        this.pending.set(effect.seq, effect);
+                    }
+                    this.drain();
+                    await this.settled();
+                    const more = readBoolean(page.value, "more") === true;
+                    if (!more && this.appliedSeq >= until) {
+                        return;
+                    }
+                    if (effects.length === 0) {
+                        return;
+                    }
+                }
+            } finally {
+                this.catchingUp = null;
+            }
+        })();
+        return this.catchingUp;
+    }
+
+    private receive(payload: unknown): void {
+        // Only on the session this window agreed its kernel on. Anything earlier, or delivered on a
+        // connection since replaced, is read from the log once agreed - the log is the record.
+        if (this.agreed === null || this.agreed !== this.ports.link()) {
+            return;
+        }
+        const kind = readText(payload, "kind");
+        if (kind === "doc-effect") {
+            const effect = readEffect(readRecord(payload, "effect"));
+            if (effect !== null) {
+                this.accept(effect);
+            }
+            return;
+        }
+        if (kind === "doc-snapshot") {
+            const revision = readText(payload, "revision");
+            const seq = readNumber(payload, "seq");
+            const label = readText(payload, "label");
+            if (revision !== undefined && seq !== undefined) {
+                this.ports.notify({ kind: "version-saved", revision, seq, ...(label === undefined ? {} : { label }) });
+            }
+            return;
+        }
+        if (kind === "doc-reset") {
+            const revision = readText(payload, "revision");
+            const seq = readNumber(payload, "seq");
+            if (revision !== undefined && seq !== undefined) {
+                void this.reset(revision, seq, readText(payload, "by"));
+            }
+        }
+    }
+
+    /** A restore replaced everything: bring the tree to the version it made and carry on from there. */
+    private async reset(revision: string, seq: number, by: string | undefined): Promise<void> {
+        if (!this.online) {
+            return;
+        }
+        // Held, not offline: the copy is being replaced, so an edit made meanwhile would be read over
+        // by the adoption or left unsent. See `holding`.
+        this.install(this.view.mayEdit ? this.holding : null);
+        this.pending.clear();
+        // Every step was about documents that have just been replaced.
+        this.ports.undo?.reset();
+        this.libraries.clear();
+        let adopted = false;
+        try {
+            await this.adoptBase();
+            await this.catchUp(seq);
+            adopted = true;
+        } finally {
+            if (this.sink === this.holding) {
+                // Online, edits go to the server again; still in a follow, they stay held until it ends
+                // (it installs the live sink itself); gone offline or failed, they go into the copy.
+                const live = adopted && this.online && this.view.state === "online" && this.view.mayEdit;
+                this.install(live ? this.handler : this.view.state === "syncing" ? this.holding : null);
+            }
+        }
+        await this.persist();
+        this.set({ seq: this.appliedSeq });
+        this.ports.notify({ kind: "restored", revision, ...(by === undefined ? {} : { by }) });
+    }
+
+    private accept(effect: TeamDocEffect): void {
+        if (effect.seq <= this.appliedSeq) {
+            return;
+        }
+        this.pending.set(effect.seq, effect);
+        this.drain();
+        if (this.pending.size > 0 && this.online && !this.isHeld() && this.fileBatch === null) {
+            // A gap: something was missed. Delivery is weak on purpose; the log is not.
+            void this.catchUp(effect.seq);
+        }
+    }
+
+    private drain(): void {
+        if (this.persistenceBlocked || this.isHeld() || this.fileBatch !== null) {
+            return;
+        }
+        let moved = false;
+        for (;;) {
+            const next = this.pending.get(this.appliedSeq + 1);
+            if (next === undefined) {
+                break;
+            }
+            if (this.ports.files !== undefined && fileOf(next) !== null) {
+                // Files are written to disk, which takes a while; everything after waits for them.
+                this.runFileBatch();
+                break;
+            }
+            this.pending.delete(next.seq);
+            this.apply(next);
+            this.appliedSeq = next.seq;
+            moved = true;
+        }
+        for (const seq of this.pending.keys()) {
+            if (seq <= this.appliedSeq) {
+                this.pending.delete(seq);
+            }
+        }
+        if (moved) {
+            void this.persist().catch(error => this.storageFailure(error));
+            this.set({ seq: this.appliedSeq });
+        }
+    }
+
+    /** Apply every file effect that is next in line, one batch: flush first, re-read once after. */
+    private runFileBatch(): void {
+        const files = this.ports.files!;
+        const batch = this.enqueue(async () => {
+            await files.flush();
+            let wrote = false;
+            for (;;) {
+                const next = this.pending.get(this.appliedSeq + 1);
+                if (next === undefined || fileOf(next) === null || this.held) break;
+                wrote = (await this.applyFile(next)) || wrote;
+                this.pending.delete(next.seq);
+                this.appliedSeq = next.seq;
+            }
+            if (wrote) await files.reload();
+            await this.persist();
+            this.set({ seq: this.appliedSeq });
+        });
+        this.fileBatch = batch;
+        void batch.catch(error => this.storageFailure(error)).finally(() => {
+            if (this.fileBatch === batch) this.fileBatch = null;
+            this.drain();
+            if (this.pending.size > 0 && this.online && !this.persistenceBlocked && !this.isHeld() && this.fileBatch === null) {
+                void this.catchUp();
+            }
+        });
+    }
+
+    /** Wait for the file effects being applied, and any batch that follows them, to finish. */
+    private async settled(): Promise<void> {
+        while (this.fileBatch !== null) {
+            await this.fileBatch.catch(() => undefined);
+        }
+    }
+
+    private enqueue(task: () => Promise<void>): Promise<void> {
+        const run = this.fileQueue.then(task, task);
+        this.fileQueue = run.catch(error => {
+            console.warn("[TeamDocSync] file work failed", error);
+        });
+        return run;
+    }
+
+    /**
+     * Write one file somebody put. A whole file this window changed and has not sent yet collides:
+     * the author's bytes are kept as a conflict and the server's are written, the same way an
+     * offline edit refused is reported. Answers whether anything on disk changed.
+     */
+    private async applyFile(effect: TeamDocEffect): Promise<boolean> {
+        const files = this.ports.files!;
+        const file = fileOf(effect)!;
+        const path = file.document.path;
+        if ((this.skipThrough.get(path) ?? -1) >= effect.seq) {
+            return false;
+        }
+        const bytes = await bytesOf(files, path, file.op.content);
+        if (bytes === "unavailable") {
+            this.ports.notify({ kind: "diverged", detail: `${path} could not be brought down from the server` });
+            return false;
+        }
+        const theirs = bytes === null ? null : await files.digest(bytes);
+        if (isAssetContentPath(path)) {
+            // Named by its digest: one already here is the same file.
+            if (bytes !== null && (await files.read(path)) === null) {
+                await files.write(path, bytes);
+                return true;
+            }
+            return false;
+        }
+        const disk = await files.read(path);
+        const mine = disk === null ? null : await files.digest(disk);
+        const whole = isWholeFilePath(path);
+        if (whole) {
+            const agreed = this.known.get(path) ?? null;
+            if (this.sentFiles.get(path) === (theirs ?? "")) this.sentFiles.delete(path);
+            if (mine !== agreed && mine !== theirs && this.sentFiles.get(path) !== mine && !isAssetOrderPath(path)) {
+                await this.addConflicts([{ kind: "file", path, mine: disk, reason: "conflict" }]);
+            }
+            if (theirs === null) this.known.delete(path);
+            else this.known.set(path, theirs);
+        }
+        if (mine === theirs) {
+            return false;
+        }
+        if (bytes === null) await files.remove(path);
+        else await files.write(path, bytes);
+        return true;
+    }
+
+    /**
+     * Put one file back as the server has it now, and skip whatever effects that already includes.
+     * Effects wait meanwhile, so nothing for the file lands between reading it and writing it.
+     */
+    private putBack(path: string): Promise<void> {
+        const files = this.ports.files;
+        if (files === undefined) return Promise.resolve();
+        this.fileHolds += 1;
+        this.skipThrough.set(path, Number.POSITIVE_INFINITY);
+        return this.enqueue(async () => {
+            let at: number | undefined;
+            try {
+                const current = await this.readCurrent(path);
+                if (current === null) {
+                    this.ports.notify({ kind: "diverged", detail: `${path} could not be read from the server` });
+                    return;
+                }
+                at = current.seq;
+                await files.flush();
+                const disk = await files.read(path);
+                const same = disk !== null && current.bytes !== null
+                    ? (await files.digest(disk)) === (await files.digest(current.bytes))
+                    : disk === current.bytes;
+                if (!same) {
+                    if (current.bytes === null) await files.remove(path);
+                    else await files.write(path, current.bytes);
+                }
+                if (isWholeFilePath(path)) {
+                    if (current.bytes === null) this.known.delete(path);
+                    else this.known.set(path, await files.digest(current.bytes));
+                }
+                if (!same) await files.reload();
+                await this.persist();
+            } finally {
+                if (at === undefined) this.skipThrough.delete(path);
+                else this.skipThrough.set(path, at);
+                this.fileHolds -= 1;
+                this.drain();
+                if (this.pending.size > 0 && this.online && !this.isHeld()) void this.catchUp();
+            }
+        });
+    }
+
+    /** One file as the server holds it now, and the seq that is. Null when it cannot be read. */
+    private async readCurrent(path: string): Promise<{ seq: number; bytes: TeamFileBytes } | null> {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            const first = await this.ports.call("doc.file", { path });
+            if (!first.ok) return null;
+            const seq = readNumber(first.value, "seq") ?? 0;
+            if (readBoolean(first.value, "absent") === true) return { seq, bytes: null };
+            const digest = readText(first.value, "digest");
+            if (digest !== undefined) {
+                const transferId = readText(first.value, "transferId");
+                const note: TeamFileNote = { path, digest, size: readNumber(first.value, "size") ?? 0, ...(transferId === undefined ? {} : { transferId }) };
+                const bytes = await this.noteBytes(note, readText(first.value, "revision") ?? null);
+                return bytes === null ? null : { seq, bytes };
+            }
+            const chunks: Uint8Array[] = [decodeBase64(readText(first.value, "chunk") ?? "")];
+            let offset = chunks[0]!.length;
+            const size = readNumber(first.value, "size") ?? 0;
+            let moved = false;
+            while (offset < size) {
+                const part = await this.ports.call("doc.file", { path, offset });
+                if (!part.ok) return null;
+                if (readNumber(part.value, "seq") !== seq) {
+                    moved = true;
+                    break;
+                }
+                const bytes = decodeBase64(readText(part.value, "chunk") ?? "");
+                if (bytes.length === 0) break;
+                chunks.push(bytes);
+                offset += bytes.length;
+            }
+            if (!moved) return { seq, bytes: concat(chunks) };
+        }
+        return null;
+    }
+
+    private async addConflicts(conflicts: TeamDocConflict[]): Promise<void> {
+        await this.updateConflicts(current => {
+            const next = [...current];
+            for (const conflict of conflicts) {
+                if (!next.some(existing => sameConflict(existing, conflict))) next.push(conflict);
+            }
+            return next;
+        });
+    }
+
+    /* -------------------------------------------------------------- whole files */
+
+    /** Look for whole files to send, a moment after a write (several writes make one look). */
+    private queueScan(): void {
+        if (this.scanTimer !== null) return;
+        this.scanTimer = setTimeout(() => {
+            this.scanTimer = null;
+            void this.enqueue(() => this.scanWhole()).catch(error => this.storageFailure(error));
+        }, SCAN_DELAY_MS);
+    }
+
+    /** Send every whole file written here since it was last agreed, each against the seq this window is at. */
+    private async scanWhole(): Promise<void> {
+        const files = this.ports.files;
+        if (files === undefined || !this.online || !this.view.mayEdit || !this.knownLoaded || this.view.state !== "online") {
+            return;
+        }
+        for (const change of await changesSince(files, this.known, "whole")) {
+            const digest = change.bytes === null ? "" : await files.digest(change.bytes);
+            if (this.sentFiles.get(change.path) === digest) continue;
+            const answer = await this.sendFile(change, this.appliedSeq);
+            if (answer.kind === "effect") {
+                this.sentFiles.set(change.path, digest);
+                continue;
+            }
+            if (answer.reason === "nothing-there") {
+                // The server holds exactly this already.
+                if (change.bytes === null) this.known.delete(change.path);
+                else this.known.set(change.path, digest);
+                continue;
+            }
+            if (answer.reason === "unreachable") {
+                return;
+            }
+            if (!isAssetOrderPath(change.path)) {
+                await this.addConflicts([{ kind: "file", path: change.path, mine: change.bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
+            }
+            void this.putBack(change.path).catch(error => this.storageFailure(error));
+        }
+        await this.persist();
+    }
+
+    /** Send one file whole, against `basedOn`. */
+    private async sendFile(change: TeamFileChange, basedOn: number): Promise<TeamDocAnswer> {
+        const files = this.ports.files;
+        if (files === undefined) return { kind: "refusal", reason: "rejected", detail: "files are not kept in step here" };
+        const content = await contentFor(files, change.path, change.bytes);
+        if (content === "unsendable") {
+            return { kind: "refusal", reason: "unsendable", detail: `${change.path} could not be sent` };
+        }
+        const op: TeamFileOp = { op: "put-file", content };
+        return this.send({ doc: "file", path: change.path }, op, undefined, basedOn);
+    }
+
+    private apply(effect: TeamDocEffect): void {
+        this.seen?.set(effect.seq, effect.clientId);
+        const document = effect.document as LiveDocument | { doc?: unknown } | null;
+        if (document === null || typeof document !== "object" || typeof document.doc !== "string" || document.doc === "project") {
+            // A restore's own step in the log: it arrives as a reset, not as an effect to apply.
+            return;
+        }
+        if (document.doc === "file") {
+            // A window without a disk to keep whole files on: nothing of its own to bring in step.
+            return;
+        }
+        try {
+            const path = projectDocumentPath(document as LiveDocument);
+            if ((this.skipThrough.get(path) ?? -1) >= effect.seq) {
+                // Being put back whole from the server, which already includes this.
+                return;
+            }
+        } catch {
+            // An address this window cannot place: apply it as ever.
+        }
+        try {
+            this.applyOwn(effect.clientId, document as LiveDocument, effect.op as ProjectOp, effect.derived as LiveDerived | undefined);
+        } catch (error) {
+            // A document this window holds differently from the server: the honest repair is a
+            // fresh start from the last version, which the next connection makes.
+            this.ports.notify({ kind: "diverged", detail: error instanceof Error ? error.message : String(error) });
+            void this.persist(-1).catch(error => this.storageFailure(error));
+        }
+    }
+
+    /* -------------------------------------------------------------- sending */
+
+    /**
+     * Give the document services a sink: the live {@link handler}, {@link holding}, or none (null), in
+     * which case every edit goes straight into this window's copy, as offline.
+     */
+    private install(sink: TeamDocHandler | null): void {
+        if (sink === this.holding && this.sink !== this.holding) this.holdingTold = false;
+        this.sink = sink;
+        this.ports.documents.install(sink);
+    }
+
+    /** Whether edits are being refused while this window is brought in step. See {@link holding}. */
+    public isHolding(): boolean {
+        return this.sink === this.holding;
+    }
+
+    /**
+     * The sink while this window is being brought in step with the server: a follow after connecting,
+     * or a version somebody restored. Every edit is refused on the spot, and the author told once.
+     *
+     * ❗ **Not "into the copy, as offline".** For the whole of a follow the copy is the follow's to
+     * set: the agreed base is restored over it, the log is read into it, the replay lands in it. An
+     * edit made meanwhile is in neither the offline base nor the replay (both were taken before it),
+     * so it would be written over by the restore, or stay on screen without ever being sent. The window
+     * is a few round trips long; holding edits for it is far simpler than reconciling a third source.
+     */
+    private readonly holding: TeamDocHandler = () => {
+        if (!this.holdingTold) {
+            this.holdingTold = true;
+            this.ports.notify({ kind: "refused", reason: "syncing" });
+        }
+        return true;
+    };
+
+    private readonly handler: TeamDocHandler = (document, op, derived, sent) => {
+        if (!this.online || !this.view.mayEdit) {
+            return false;
+        }
+        // An editor kept to some areas is told here rather than after a round trip; the server
+        // refuses the same edit for the same reason, so this only saves the author the wait.
+        const area = areaOf(document);
+        const areas = this.view.areas;
+        if (areas !== undefined && area !== undefined && !areas.includes(area)) {
+            this.ports.notify({ kind: "refused", reason: "area", detail: area });
+            return true;
+        }
+        if (this.agreed === null || this.agreed !== this.ports.link()) {
+            // The connection changed under this window before it was told: the edit is the author's,
+            // made here, and replayed once the new connection has agreed.
+            void this.dropLink();
+            return false;
+        }
+        const clientId = this.mintSent();
+        this.ports.undo?.intended(clientId, document);
+        sent?.(clientId);
+        this.early?.show(document as LiveDocument, op, derived, clientId);
+        void this.send(document, op, derived, undefined, clientId).then(answer => {
+            if (answer.kind === "refusal" && answer.reason === "unreachable") {
+                // Never reached the server (the connection went, or the new one has not agreed):
+                // it goes into this window's copy and is replayed, rather than lost.
+                void this.dropLink().then(() => {
+                    // The server may have applied it and only the answer been lost: kept, so the
+                    // replay can tell which it was (see TeamDocReplay.ifLanded).
+                    if (document.doc === "story") this.unanswered.set(clientId, { storyId: document.storyId, op: op as LiveStoryOp | TeamStoryLibraryOp });
+                    try {
+                        this.applyOwn(clientId, document as LiveDocument, op, derived);
+                    } catch (error) {
+                        this.unanswered.delete(clientId);
+                        this.ports.undo?.abandoned(clientId);
+                        this.noteAnswer(clientId, false);
+                        const withdrawn = this.withdraw(document as LiveDocument, clientId);
+                        this.ports.notify({ kind: "refused", reason: "unreachable", detail: error instanceof Error ? error.message : String(error), withdrawn });
+                    }
+                });
+                return;
+            }
+            if (answer.kind === "refusal" && answer.reason === "nothing-there" && isLibrary(document as LiveDocument)) {
+                void this.repairLibrary(document as LiveDocument, op, derived, clientId);
+                return;
+            }
+            if (answer.kind === "refusal") {
+                this.refuseOwn(document as LiveDocument, clientId, answer);
+            }
+        });
+        return true;
+    };
+
+    /**
+     * One of this window's edits was refused: it leaves the undo, an agent waiting on it hears so,
+     * it comes off the screen (every edit shows the moment it is made), and the author is told.
+     */
+    private refuseOwn(document: LiveDocument, clientId: string, answer: { reason: string; detail?: string }): void {
+        this.ports.undo?.abandoned(clientId);
+        this.noteAnswer(clientId, false);
+        const withdrawn = this.withdraw(document, clientId);
+        this.ports.notify({
+            kind: "refused",
+            reason: answer.reason,
+            ...(answer.detail === undefined ? {} : { detail: answer.detail }),
+            ...(withdrawn ? { withdrawn } : {}),
+        });
+    }
+
+    /**
+     * An edit to one language's library came back "nothing there". That is what the server answers
+     * when it has no library for the language at all: a language added to a team project creates its
+     * library on this disk only, and the server's applier makes every edit to a library it lacks a
+     * no-op. So the library is put up whole (see {@link ensureLibrary}) and the edit sent again -
+     * also when it was put up for another edit on this connection, which this one may have raced. If
+     * the server already had the library, the edit truly changed nothing there, and the refusal
+     * stands as it came; so it does when putting the library up fails.
+     */
+    private async repairLibrary(document: LiveDocument, op: ProjectOp, derived: LiveDerived | undefined, clientId: string): Promise<void> {
+        const refused = { reason: "nothing-there" };
+        let outcome: LibraryOutcome = "failed";
+        try {
+            outcome = await this.ensureLibrary(projectDocumentPath(document));
+        } catch {
+            outcome = "failed";
+        }
+        if (outcome !== "created") {
+            this.refuseOwn(document, clientId, refused);
+            return;
+        }
+        const again = this.mintClientId();
+        this.early?.rekey(document, clientId, again);
+        this.ports.undo?.rekey?.(clientId, again);
+        const answer = await this.send(document, op, derived, undefined, again);
+        if (answer.kind === "effect") {
+            // Landed through `applyOwn` under the new id.
+            this.noteAnswer(clientId, true);
+            return;
+        }
+        if (answer.reason === "nothing-there") {
+            // The library put up already held it: the screen is right as it is.
+            this.early?.keep(document, again);
+            this.ports.undo?.abandoned(again);
+            this.noteAnswer(clientId, true);
+            return;
+        }
+        this.noteAnswer(clientId, false);
+        this.refuseOwn(document, again, answer);
+    }
+
+    /**
+     * Make sure the server holds one language's library, putting this window's copy up whole when it
+     * holds none: "created" when this connection put it up, "held" when the server already had it.
+     *
+     * Asked, not assumed: an edit's "nothing there" is also the honest answer to an edit that changed
+     * nothing, and putting a library the server already has over it would overwrite whatever anybody
+     * else wrote. The copy put up is the file on disk once every pending save has landed - the bytes
+     * this window will compare the server's effect against, so the echo writes nothing - stamped with
+     * this window's seq, so a library somebody created meanwhile comes back as a conflict instead.
+     */
+    private ensureLibrary(path: string): Promise<LibraryOutcome> {
+        const known = this.libraries.get(path);
+        if (known !== undefined) return known;
+        const run = (async (): Promise<LibraryOutcome> => {
+            const files = this.ports.files;
+            if (files === undefined) return "failed";
+            const probe = await this.ports.call("doc.file", { path });
+            if (!probe.ok) return "failed";
+            if (readBoolean(probe.value, "absent") !== true) return "held";
+            await files.flush();
+            const bytes = await files.read(path);
+            if (bytes === null) return "failed";
+            const answer = await this.sendFile({ path, bytes }, this.appliedSeq);
+            return answer.kind === "effect" ? "created" : "failed";
+        })();
+        this.libraries.set(path, run);
+        void run.then(
+            outcome => {
+                if (outcome === "failed" && this.libraries.get(path) === run) this.libraries.delete(path);
+            },
+            () => {
+                if (this.libraries.get(path) === run) this.libraries.delete(path);
+            },
+        );
+        return run;
+    }
+
+    /**
+     * Send one operation of an undo or redo step (`teamUndo.ts`), answering the id its effect will
+     * carry - or null when nothing can be sent now, in which case the step is applied here instead.
+     */
+    public sendStep(document: LiveDocument, op: ProjectOp, derived?: LiveDerived): string | null {
+        if (!this.online || !this.view.mayEdit || this.agreed === null || this.agreed !== this.ports.link()) {
+            return null;
+        }
+        const clientId = this.mintSent();
+        // Drawn now, like any edit: an undo shows the moment it is asked for.
+        if (document.doc === "story") {
+            if (op.op !== "create-story" && op.op !== "delete-story") this.ports.documents.show?.(document, op as LiveStoryOp, clientId);
+        } else {
+            this.early?.show(document, op, derived, clientId);
+        }
+        void this.send(document, op, derived, undefined, clientId).then(answer => {
+            if (answer.kind === "refusal") {
+                this.ports.undo?.abandoned(clientId);
+                this.noteAnswer(clientId, false);
+                const withdrawn = this.withdraw(document, clientId);
+                if (answer.reason !== "unreachable") {
+                    this.ports.notify({ kind: "refused", reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }), ...(withdrawn ? { withdrawn } : {}) });
+                }
+            }
+        });
+        return clientId;
+    }
+
+    /** Apply an edit of this window's own here, showing it to the undo as an effect of its own. */
+    private applyOwn(clientId: string, document: LiveDocument, op: ProjectOp, derived?: LiveDerived): void {
+        const undo = this.ports.undo;
+        const land = (drawnBefore?: unknown): void => {
+            // `drawnBefore`: already on screen, drawn when it was sent, and read before it was.
+            if (!undo?.tracks(clientId)) {
+                if (drawnBefore === undefined) this.ports.documents.apply(document, op, derived, clientId);
+                return;
+            }
+            const before = drawnBefore ?? undo.before(document, op);
+            if (drawnBefore === undefined) this.ports.documents.apply(document, op, derived, clientId);
+            undo.landed(clientId, { document, op, ...(derived === undefined ? {} : { derived }) }, before);
+        };
+        if (this.early === null) {
+            land();
+        } else {
+            this.early.land(document, clientId, op, derived, land);
+        }
+        this.noteAnswer(clientId, true);
+        if (derived !== undefined && clientId.startsWith(`${this.ports.instance}:`)) {
+            // A paste's translations and takes are written into each language's library on the
+            // server only where it has one; for a language it lacks, they landed here alone. Putting
+            // the library up carries them with it.
+            for (const locale of Object.keys(derived.translations ?? {})) void this.ensureLibrary(projectDocumentPath({ doc: "localization", locale })).catch(() => undefined);
+            for (const locale of Object.keys(derived.voice ?? {})) void this.ensureLibrary(projectDocumentPath({ doc: "voice", locale })).catch(() => undefined);
+        }
+    }
+
+    private mintClientId(): string {
+        return `${this.ports.instance}:${Date.now().toString(36)}:${(this.nextClient++).toString(36)}`;
+    }
+
+    private async send(
+        document: LiveDocument | TeamFileDocument,
+        op: ProjectOp,
+        derived?: LiveDerived,
+        basedOn?: number,
+        clientId: string = this.mintClientId(),
+    ): Promise<TeamDocAnswer> {
+        const answered = await this.ports.call("doc.intent", {
+            clientId,
+            document,
+            op,
+            ...(derived === undefined ? {} : { derived }),
+            ...(basedOn === undefined ? {} : { basedOn }),
+        });
+        if (!answered.ok) {
+            return { kind: "refusal", reason: "unreachable", detail: answered.problem.detail };
+        }
+        const kind = readText(answered.value, "kind");
+        if (kind === "effect") {
+            const effect = readEffect(readRecord(answered.value, "effect"));
+            if (effect !== null) {
+                this.accept(effect);
+            }
+            return { kind: "effect" };
+        }
+        const reason = readText(answered.value, "reason") ?? "refused";
+        const detail = readText(answered.value, "detail");
+        return { kind: "refusal", reason, ...(detail === undefined ? {} : { detail }) };
+    }
+
+    /**
+     * The replay to send instead if the server applied every one of {@link unanswered}: what changed
+     * since the base with those edits in it. Undefined when there are none, or one cannot be put
+     * into the base (the replay is then the plain one, as before).
+     *
+     * Worked out here, before the copy is replaced, because a story made offline is replayed from
+     * its library entry, which is only there until then.
+     */
+    private ifLanded(base: TeamDocOfflineBase, now: Record<StoryId, StoryDocument>): TeamDocReplay["ifLanded"] {
+        if (this.unanswered.size === 0) return undefined;
+        const stories = { ...base.stories };
+        const at = new Date().toISOString();
+        for (const { storyId, op } of this.unanswered.values()) {
+            try {
+                if (op.op === "create-story") {
+                    if (stories[storyId] !== undefined) return undefined;
+                    stories[storyId] = structuredClone(op.document);
+                } else if (op.op === "delete-story") {
+                    if (stories[storyId] === undefined) return undefined;
+                    delete stories[storyId];
+                } else {
+                    const was = stories[storyId];
+                    if (was === undefined) return undefined;
+                    const document = structuredClone(was);
+                    applyStoryOpToDocument(document, structuredClone(op), { now: at });
+                    stories[storyId] = document;
+                }
+            } catch {
+                return undefined;
+            }
+        }
+        return {
+            clientIds: [...this.unanswered.keys()],
+            operations: this.offlineOps({ ...base, stories }, now).map(entry => ({ ...entry, clientId: this.mintClientId() })),
+        };
+    }
+
+    /**
+     * Once the log since the base has been applied again: replay without the unanswered edits if the
+     * server applied all of them, or as it was if not. Kept before anything is sent, so a replay
+     * still carrying `ifLanded` has sent nothing yet.
+     */
+    private async settleIfLanded(ifLanded: NonNullable<TeamDocReplay["ifLanded"]>): Promise<void> {
+        const replay = this.replay!;
+        const seen = new Set(this.seen?.values() ?? []);
+        const landed = ifLanded.clientIds.every(id => seen.has(id));
+        const next: TeamDocReplay = landed
+            ? { basedOn: this.ownPrefix(replay.basedOn, new Set(ifLanded.clientIds)), stories: replay.stories, operations: ifLanded.operations }
+            : { basedOn: replay.basedOn, stories: replay.stories, operations: replay.operations };
+        this.replay = next;
+        try {
+            await this.persist();
+        } catch (error) {
+            this.replay = replay;
+            throw error;
+        }
+    }
+
+    /**
+     * `basedOn` moved past every effect right after it that is one of `own`: edits of this window's
+     * that the author made the rest on top of. Nobody else wrote anything in between, so a later
+     * edit to the same rows is not a conflict with the author's own. Stops at the first effect that
+     * is anybody else's, or that this follow did not see applied.
+     */
+    private ownPrefix(basedOn: number, own: ReadonlySet<string>): number {
+        let at = basedOn;
+        for (;;) {
+            const clientId = this.seen?.get(at + 1);
+            if (clientId === undefined || !own.has(clientId)) return at;
+            at += 1;
+        }
+    }
+
+    /**
+     * What changed in the stories since `base`, as operations: rows and structure by diff, and a
+     * story made or removed here as making or removing it.
+     */
+    private offlineOps(base: TeamDocOfflineBase, now: Record<StoryId, StoryDocument>): TeamDocReplay["operations"] {
+        const ops: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp }> = [];
+        for (const [storyId, mine] of Object.entries(now)) {
+            const was = base.stories[storyId];
+            if (was === undefined) {
+                const entry = this.ports.story.entry?.(storyId);
+                if (entry !== undefined) {
+                    ops.push({ storyId, op: { op: "create-story", entry, document: structuredClone(mine) } });
+                }
+                continue;
+            }
+            for (const op of storyDiffToOps(was, mine)) {
+                ops.push({ storyId, op });
+            }
+        }
+        if (this.ports.story.entry !== undefined) {
+            for (const storyId of Object.keys(base.stories)) {
+                if (now[storyId] === undefined) ops.push({ storyId, op: { op: "delete-story" } });
+            }
+        }
+        return ops;
+    }
+
+    private snapshotState(conflicts = this.view.conflicts, replay = this.replay, seq = this.appliedSeq): TeamDocState {
+        return {
+            seq,
+            ...(this.offlineBase === null ? {} : { offline: this.offlineBase }),
+            ...(this.knownLoaded ? { files: Object.fromEntries(this.known) } : {}),
+            ...(replay === null ? {} : { replay }),
+            ...(conflicts.length === 0 ? {} : { conflicts: conflicts.map(storeConflict) }),
+        };
+    }
+
+    private async writeState(state: TeamDocState): Promise<void> {
+        try {
+            await this.ports.state.save(state);
+        } catch (error) {
+            throw new TeamDocStateError(error);
+        }
+    }
+
+    private queueState(task: () => Promise<void>): Promise<void> {
+        const result = this.stateQueue.then(task);
+        this.stateQueue = result.catch(() => undefined);
+        return result;
+    }
+
+    private persist(seq?: number): Promise<void> {
+        return this.queueState(() => this.writeState(this.snapshotState(undefined, undefined, seq)));
+    }
+
+    private updateConflicts(update: (conflicts: TeamDocConflict[]) => TeamDocConflict[]): Promise<void> {
+        return this.queueState(async () => {
+            const conflicts = update(this.view.conflicts);
+            await this.writeState(this.snapshotState(conflicts));
+            this.set({ conflicts });
+        });
+    }
+
+    private finishReplayOperation(answer: TeamDocAnswer): Promise<void> {
+        return this.queueState(async () => {
+            const replay = this.replay!;
+            const { storyId, op } = replay.operations[0]!;
+            const next = { ...replay, operations: replay.operations.slice(1) };
+            const conflicts: TeamDocConflict[] = answer.kind === "effect" ? this.view.conflicts : [
+                ...this.view.conflicts,
+                { kind: "story", storyId, op, mine: replay.stories[storyId] ?? null, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) },
+            ];
+            await this.writeState(this.snapshotState(conflicts, next));
+            this.replay = next;
+            if (conflicts !== this.view.conflicts) this.set({ conflicts });
+        });
+    }
+
+    private storageFailure(error: unknown): void {
+        if (!(error instanceof TeamDocStateError)) {
+            console.warn("[TeamDocSync] synchronization failed", error);
+        }
+        this.persistenceBlocked = true;
+        this.online = false;
+        this.install(null);
+        this.set({ state: "offline", mayEdit: false });
+    }
+
+    private set(patch: Partial<TeamDocView>): void {
+        this.view = { ...this.view, ...patch };
+        for (const listener of this.listeners) {
+            listener(this.view);
+        }
+    }
+}
+
+/** What the window shows about following the project. */
+export type TeamDocView = {
+    state: "starting" | "syncing" | "online" | "offline";
+    /** The last seq applied here. */
+    seq: number;
+    /** Offline edits the server would not take, with what the author had written. */
+    conflicts: TeamDocConflict[];
+    /** Whether this account's role edits the project. A reviewer follows read-only. */
+    mayEdit: boolean;
+    /**
+     * The areas of the project this account may change, when the server says (a newer Team).
+     * An editor the owners kept to some areas has fewer than all of them.
+     */
+    areas?: readonly ProjectArea[];
+};
+
+/** The areas a `doc.head` answer names, or undefined from a server that does not send them. */
+function readAreas(value: unknown): readonly ProjectArea[] | undefined {
+    const list = readRecord(value)?.["areas"];
+    if (!Array.isArray(list)) {
+        return undefined;
+    }
+    return PROJECT_AREAS.filter(area => list.includes(area));
+}
+
+/** The area an edit reaches, or undefined for an address that names no file. */
+function areaOf(document: LiveDocument | TeamFileDocument): ProjectArea | undefined {
+    try {
+        return projectAreaOf(projectDocumentPath(document));
+    } catch {
+        return undefined;
+    }
+}
+
+export type TeamDocConflict =
+    | {
+        kind: "story";
+        storyId: StoryId;
+        op: LiveStoryOp | TeamStoryLibraryOp;
+        /** The author's complete story before replay, or null when they removed it. */
+        mine: StoryDocument | null;
+        reason: string;
+        detail?: string;
+    }
+    | {
+        /** A file sent whole that the server would not take; the project holds the server's now. */
+        kind: "file";
+        path: string;
+        /** What the author had: null for a file they removed. */
+        mine: TeamFileBytes;
+        reason: string;
+        detail?: string;
+    };
+
+/** A file a listing names without its bytes: held as a note by the server. */
+type TeamFileNote = { path: string; digest: string; size: number; transferId?: string };
+
+export type TeamDocEffect = {
+    seq: number;
+    clientId: string;
+    by: string;
+    document: unknown;
+    op: unknown;
+    derived?: unknown;
+    at: string;
+};
+
+export type TeamDocOfflineBase = {
+    seq: number;
+    stories: Record<StoryId, StoryDocument>;
+    /** Every other file's digest as it was agreed then, by path (asset files: present). */
+    files?: Record<string, string>;
+};
+
+type TeamDocReplay = {
+    basedOn: number;
+    stories: Record<StoryId, StoryDocument>;
+    /**
+     * `clientId`: the id the operation goes out under, minted once when the replay is built and kept
+     * with it. An answer can be lost after the server applied the intent; sent again under the same
+     * id, it is answered with the effect it already made (the server keeps one effect per id) rather
+     * than refused as a conflict with itself. Absent in a replay an older Studio saved.
+     */
+    operations: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp; clientId?: string }>;
+    /**
+     * Edits this window sent live whose answers were lost (`clientIds`), and the replay to send
+     * instead of `operations` if the server applied all of them: the changes made since on top of
+     * them. Settled once the log since `basedOn` has been applied again, before anything is sent,
+     * by looking for those ids in it. Without this, an edit that did land went out again in the
+     * replay and was refused as a conflict with itself.
+     */
+    ifLanded?: {
+        clientIds: string[];
+        operations: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp; clientId: string }>;
+    };
+};
+
+type StoredTeamDocConflict =
+    | Extract<TeamDocConflict, { kind: "story" }>
+    | (Omit<Extract<TeamDocConflict, { kind: "file" }>, "mine"> & { mine: string | null });
+
+export type TeamDocState = {
+    /** The last seq applied here, or -1 when this window's tree is not known to be at any. */
+    seq: number;
+    offline?: TeamDocOfflineBase;
+    /** What this window and the server last agreed each whole file is: its digest, by path. */
+    files?: Record<string, string>;
+    /** Story replay work survives interruptions before its conflicts have been recorded. */
+    replay?: TeamDocReplay;
+    /** Unresolved conflicts; file bytes are base64 for the JSON store. */
+    conflicts?: StoredTeamDocConflict[];
+};
+
+class TeamDocStateError extends Error {
+    public constructor(public readonly original: unknown) {
+        super("Could not save team document recovery state");
+    }
+}
+
+function storeConflict(conflict: TeamDocConflict): StoredTeamDocConflict {
+    return conflict.kind === "story"
+        ? conflict
+        : { ...conflict, mine: conflict.mine === null ? null : encodeBase64(conflict.mine) };
+}
+
+function loadConflict(conflict: StoredTeamDocConflict): TeamDocConflict {
+    return conflict.kind === "story"
+        ? conflict
+        : { ...conflict, mine: conflict.mine === null ? null : decodeBase64(conflict.mine) };
+}
+
+function sameConflict(left: TeamDocConflict, right: TeamDocConflict): boolean {
+    return JSON.stringify(storeConflict(left)) === JSON.stringify(storeConflict(right));
+}
+
+export type TeamDocOutcome<T> = { ok: true; value: T } | { ok: false; problem: { detail: string; code?: string } };
+
+type TeamDocAnswer = { kind: "effect" } | { kind: "refusal"; reason: string; detail?: string };
+
+export type TeamDocNotice =
+    /** `withdrawn`: the edit was already on screen and has been taken back off it. */
+    | { kind: "refused"; reason: string; detail?: string; withdrawn?: boolean }
+    | { kind: "version-saved"; revision: string; seq: number; label?: string }
+    | { kind: "restored"; revision: string; by?: string }
+    | { kind: "diverged"; detail: string }
+    /** The server does not run this window's kernel (or did not say which it runs): nothing is synced. */
+    | { kind: "kernel-mismatch"; ours: number; theirs?: number; detail?: string }
+    /** The author's copy was recorded in local history before the server's version replaced it. */
+    | { kind: "local-kept"; revision: string }
+    /** It could not be, so the server's version was not taken. */
+    | { kind: "local-keep-failed"; detail: string };
+
+/** Everything {@link TeamDocSync} needs from the world. */
+export type TeamDocPorts = {
+    /** This window's instance id, the prefix of every intent id it mints. */
+    instance: string;
+    /** The Studio kernel this window applies operations with (`KERNEL_VERSION`), agreed with the server. */
+    kernel: number;
+    /** The link session this window's calls go out on now, or null while there is none. */
+    link(): string | null;
+    /** The author's own copy, before a server version that cannot be diffed against it replaces it. */
+    local: {
+        /** Write every pending edit to disk. Throws when a save fails. */
+        settle(): Promise<void>;
+        /** Record the project as it is in its local history; revision null when it already was. Throws on failure. */
+        keep(): Promise<{ revision: string | null }>;
+    };
+    /** Call a `doc.*` method on the project's server; the project id is filled in. */
+    call(method: string, params: Record<string, unknown>): Promise<TeamDocOutcome<unknown>>;
+    /** Follow the project's `doc` topic. */
+    listen(onEvent: (payload: unknown) => void): () => void;
+    isOnline(): boolean;
+    onConnection(listener: (online: boolean) => void): () => void;
+    documents: {
+        /** Hand every document service's edits to `handler`, or (null) give them back. */
+        install(handler: TeamDocHandler | null): void;
+        /**
+         * Apply one effect to the service that owns its document (not recorded in anybody's undo).
+         * `clientId` is the id it was sent under, when it is one of this window's own.
+         */
+        apply(document: LiveDocument, op: ProjectOp, derived?: LiveDerived, clientId?: string): void;
+        /**
+         * One of this window's own edits was refused: take it back if it was drawn before the answer
+         * came. True when something on screen was taken back.
+         */
+        abandoned?(document: LiveDocument, clientId: string): boolean;
+        /**
+         * Draw a story operation of this window's own before the server answers it - an undo or redo
+         * step, which goes out without passing the story's sink. Settled by `apply` or `abandoned`.
+         */
+        show?(document: LiveDocument, op: LiveStoryOp, clientId: string): void;
+    };
+    story: {
+        /** Copies of every story document, loaded. */
+        snapshot(): Record<StoryId, StoryDocument>;
+        /** Put these documents back as they were. */
+        restore(stories: Record<StoryId, StoryDocument>): void;
+        /** Replace every story with the files of a saved version (library and documents, by path). */
+        adoptFiles(files: ReadonlyMap<string, string>): Promise<void>;
+        /** One story's library entry, for sending a story made offline. */
+        entry?(storyId: StoryId): StoryLibraryEntry | undefined;
+    };
+    state: {
+        load(): Promise<TeamDocState | null>;
+        save(state: TeamDocState): Promise<void>;
+    };
+    notify(notice: TeamDocNotice): void;
+    /** The disk, for files that travel whole. Without it only documents are kept in step. */
+    files?: TeamFilePorts;
+    /**
+     * Undo for this window's own edits (`teamUndo.ts`): told what is sent, shown each of its own
+     * effects immediately before and after it is applied, and told what was refused.
+     */
+    undo?: TeamDocUndoPort;
+};
+
+/** What {@link TeamDocSync} tells the team's undo. See `TeamUndo`. */
+export type TeamDocUndoPort = {
+    intended(clientId: string, document: LiveDocument | TeamFileDocument): void;
+    tracks(clientId: string): boolean;
+    before(document: LiveDocument, op: ProjectOp): unknown;
+    landed(clientId: string, effect: { document: LiveDocument; op: ProjectOp; derived?: LiveDerived }, before: unknown): void;
+    abandoned(clientId: string): void;
+    reset(): void;
+    /**
+     * The operation that takes `op` back, read immediately after it was applied with `before` read
+     * immediately before - or null when there is none. What an edit drawn early is taken back with.
+     */
+    takeBack?(document: LiveDocument, op: ProjectOp, derived: LiveDerived | undefined, before: unknown): { op: ProjectOp; derived?: LiveDerived } | null;
+    /** An edit is being sent again under a new id; it keeps its place in the undo. */
+    rekey?(from: string, to: string): void;
+};
+
+/** What making sure of a library came to. See `TeamDocSync.ensureLibrary`. */
+type LibraryOutcome = "created" | "held" | "failed";
+
+/** Whether a document is one language's library - what a language added to a team project lacks on the server. */
+function isLibrary(document: LiveDocument): boolean {
+    return document.doc === "voice" || document.doc === "localization";
+}
+
+/** A file effect's address and operation, or null for any other effect. */
+function fileOf(effect: TeamDocEffect): { document: TeamFileDocument; op: TeamFileOp } | null {
+    const document = effect.document as { doc?: unknown; path?: unknown } | null;
+    const op = effect.op as { op?: unknown } | null;
+    if (document?.doc !== "file" || typeof document.path !== "string" || op?.op !== "put-file") return null;
+    return { document: document as TeamFileDocument, op: op as TeamFileOp & { content: TeamFileContent | null } };
+}
+
+function readRecord(value: unknown, key?: string): Record<string, unknown> | null {
+    const target = key === undefined ? value : (value as Record<string, unknown> | null)?.[key];
+    return typeof target === "object" && target !== null && !Array.isArray(target) ? (target as Record<string, unknown>) : null;
+}
+
+function readText(value: unknown, key: string): string | undefined {
+    const field = readRecord(value)?.[key];
+    return typeof field === "string" && field !== "" ? field : undefined;
+}
+
+function readNumber(value: unknown, key: string): number | undefined {
+    const field = readRecord(value)?.[key];
+    return typeof field === "number" && Number.isFinite(field) ? field : undefined;
+}
+
+function readBoolean(value: unknown, key: string): boolean | undefined {
+    const field = readRecord(value)?.[key];
+    return typeof field === "boolean" ? field : undefined;
+}
+
+function readEffect(value: unknown): TeamDocEffect | null {
+    const from = readRecord(value);
+    if (from === null) return null;
+    const seq = readNumber(from, "seq");
+    const clientId = readText(from, "clientId");
+    if (seq === undefined || clientId === undefined || readRecord(from, "op") === null) {
+        return null;
+    }
+    return {
+        seq,
+        clientId,
+        by: readText(from, "by") ?? "",
+        document: from["document"],
+        op: from["op"],
+        ...(from["derived"] === undefined ? {} : { derived: from["derived"] }),
+        at: readText(from, "at") ?? "",
+    };
+}
+
+function readEffects(value: unknown): TeamDocEffect[] {
+    const list = readRecord(value)?.["effects"];
+    if (!Array.isArray(list)) return [];
+    return list.map(readEffect).filter((effect): effect is TeamDocEffect => effect !== null);
+}
+
+
+function concat(chunks: readonly Uint8Array[]): Uint8Array {
+    const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, at);
+        at += chunk.length;
+    }
+    return out;
+}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { FLOATING_OWN_KEYS_ATTRIBUTE, useFloatingLayer, useHostDocument } from "@/lib/components/layout";
-import type { StoryBlock } from "@shared/types/story";
+import { parseStoryBooleanWord, type StoryBlock } from "@shared/types/story";
 import { isStoryBezierEasing, STORY_DEFAULT_BEZIER_EASING } from "@shared/utils/storyEasing";
 import { useCommandTranslation } from "@/lib/i18n";
 import { NumericDraftEnhancedInput } from "@/lib/components/inputs/NumericDraftEnhancedInput";
@@ -58,7 +58,9 @@ export function StoryLineValueToken(props: {
     const link = useStoryRefLink(props.target);
 
     const open = (event: ReactMouseEvent<HTMLButtonElement>) => {
-        event.stopPropagation();
+        // The click is left to reach the row, whose click handler selects it - the path every
+        // control inside a row takes (see `selectRowFromClick`). Stopping it here meant editing a
+        // value left the selection, and the inspector, on some other row.
         // Following the reference outranks editing the value, because the author had to hold a key to
         // ask for it. A modifier press with nothing behind it falls through to the editor rather than
         // doing nothing, which is the only reading that never loses a click.
@@ -68,7 +70,7 @@ export function StoryLineValueToken(props: {
         }
         // A boolean flips in place — a popover for two states is friction, not affordance.
         if (edit.control.kind === "boolean") {
-            props.onApply(edit.apply(edit.value === "true" ? "false" : "true"));
+            props.onApply(edit.apply(parseStoryBooleanWord(edit.value) ? "false" : "true"));
             return;
         }
         // The token toggles its popover: it is the popover's owner, so the press that closes it is

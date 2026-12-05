@@ -1,4 +1,5 @@
 import { Namespace } from "@shared/types/ipc";
+import type { TeamDeepLink } from "@shared/utils/teamDeepLink";
 import { IPCEventType, RequestStatus } from "@shared/types/ipcEvents";
 import { EditMenuRole, MenuActionId, NativeMenuModel } from "@shared/types/menu";
 import type { FsTextEncoding } from "@shared/types/textEncoding";
@@ -21,7 +22,7 @@ import type {
 import { GlobalStateKeys, GlobalStateValue } from "@shared/types/state/globalState";
 import type { MissingRecentProject, RecentProjectIcon } from "@shared/types/state/appStateTypes";
 import { WindowAppType, WindowControlAbility, WindowProps, WindowCloseResults, WorkspaceViewRequest } from "@shared/types/window";
-import type { DevModeBlueprintDebugEventPayload, DevModeEntry, DevModeStatus, DevModeBundle, DevModeConsoleLogPayload, DevModeStoryRowHighlight, DevModeStoryRowOpenPayload, DevModeStoryRowOpenRequest, DevModeStoryRowPayload } from "@shared/types/devMode";
+import type { DevModeBlueprintDebugEventPayload, DevModeEntry, DevModeStatus, DevModeBundle, DevModeConsoleLogPayload, DevModeStoryRowHighlight, DevModeStoryRowOpenPayload, DevModeStoryRowOpenRequest, DevModeStoryRowPayload, DevModePlaytestFeedbackRequest, WorkspacePlaytestFeedback } from "@shared/types/devMode";
 import type { DevModeAgentAction, DevModeAgentResult } from "@shared/types/devMode";
 import type { GameRuntimeLaunchEntry, PreviewStatus } from "@shared/types/gameRuntime";
 import type { GameProcessMemoryReading } from "@shared/types/gameProcessMemory";
@@ -64,13 +65,18 @@ import type { UpdateState } from "@shared/constants/update";
 import type { VcsServerProbe } from "@shared/types/vcs";
 import type { ProjectSessionHolder } from "@shared/types/projectSession";
 import type {
+    TeamAttachment,
+    TeamBuild,
+    TeamUploadBuildRequest,
+    TeamStudioConfigOutcome,
+    TeamStudioConfigRequest,
     TeamCallOutcome,
     TeamConnection,
     TeamEventMessage,
     TeamSubscribeOutcome,
 } from "@shared/types/team";
 import type { TeamTransferOutcome, TeamTransferRequest } from "@shared/types/teamTransfer";
-import type { RevisionId, VcsAddServerOutcome, VcsLocalRepository, VcsServerDescription, VcsAvailability, VcsCheckpointReason, VcsCommitOptions, VcsCommitResult, VcsConflictChoice, VcsHistoryEntry, VcsInitOptions, VcsMergeCompletion, VcsMergeDecision, VcsMergeDocument, VcsMergeResolveResult, VcsMergeState, VcsPasswordSignInOutcome, VcsProjectServerSession, VcsPublishOutcome, VcsRepositoryInfo, VcsPushResult, VcsRestoreOptions, VcsRestoreResult, VcsRevisionDiffResult, VcsServerSession, VcsSignInOutcome, VcsStatus, VcsSyncResult, VcsSyncState, VcsThreeWayResult, VcsWorkingFileRead, VcsWorkingTreeDiffResult } from "@shared/types/vcs";
+import type { RevisionId, VcsAddServerOutcome, VcsLocalRepository, VcsServerDescription, VcsAvailability, VcsCheckpointReason, VcsCommitOptions, VcsCommitResult, VcsConflictChoice, VcsHistoryEntry, VcsInitOptions, VcsMergeCompletion, VcsMergeDecision, VcsMergeDocument, VcsMergeResolveResult, VcsMergeState, VcsPasswordSignInOutcome, VcsBrowserSignInOutcome, VcsDeviceSignInStart, VcsBrowserCallbackOutcome, VcsProjectServerSession, VcsPublishOutcome, VcsRepositoryInfo, VcsPushResult, VcsRestoreOptions, VcsRestoreResult, VcsRevisionDiffResult, VcsServerSession, VcsSignInOutcome, VcsStatus, VcsSyncResult, VcsSyncState, VcsThreeWayResult, VcsWorkingFileRead, VcsWorkingTreeDiffResult } from "@shared/types/vcs";
 import type {
     RendererAgentBridgeBootstrapInterface,
     RendererAgentBridgeInterface,
@@ -309,6 +315,13 @@ export const IPCInterface: RendererPreloadedInterface = {
     bakePsd: (request) => ipcClient.invoke(IPCEventType.psdBake, { request }),
     probeMedia: (path: string) => ipcClient.invoke(IPCEventType.mediaProbe, { path }),
     probeFontCoverage: (path: string) => ipcClient.invoke(IPCEventType.fontProbeCoverage, { path }),
+    manuscript: {
+        readOffice: (path: string) => ipcClient.invoke(IPCEventType.manuscriptReadOffice, { path }),
+        writeDocx: (path: string, parts: { name: string; content: string }[]) =>
+            ipcClient.invoke(IPCEventType.manuscriptWriteDocx, { path, parts }),
+        printPdf: (path: string, html: string, footerHtml: string) =>
+            ipcClient.invoke(IPCEventType.manuscriptPrintPdf, { path, html, footerHtml }),
+    },
     /** What long work Studio is doing. See `@shared/types/studioTask`. */
     studioTasks: {
         getOverview: () =>
@@ -340,9 +353,6 @@ export const IPCInterface: RendererPreloadedInterface = {
             ipcClient.invoke(IPCEventType.workspaceImportProjectPackage, { packagePath, targetDir }),
         exportConsoleLogs: (defaultFileName: string, content: string) =>
             ipcClient.invoke(IPCEventType.workspaceExportConsoleLogs, { defaultFileName, content }),
-        liveIntentTaken: () => ipcClient.invoke(IPCEventType.workspaceLiveIntentTaken, {}),
-        onJoinLive: (handler: (joinLive: NonNullable<WindowProps[WindowAppType.Workspace]["joinLive"]>) => void) =>
-            ipcClient.onMessage(IPCEventType.workspaceJoinLive, data => handler(data.joinLive)),
         setRecoveryMode: (enabled: boolean, reason?: string) =>
             ipcClient.invoke(IPCEventType.workspaceSetRecoveryMode, { enabled, reason }),
         acquireSessionLock: () =>
@@ -443,6 +453,9 @@ export const IPCInterface: RendererPreloadedInterface = {
         launchProjectWizard: (props: WindowProps[WindowAppType.ProjectWizard]) =>
             ipcClient.invoke(IPCEventType.projectWizardLaunch, props ?? {}) as Promise<RequestStatus<WindowCloseResults[WindowAppType.ProjectWizard]>>,
         promptServerTrust: (props: ServerTrustPromptProps) => ipcClient.invoke(IPCEventType.serverTrustPrompt, { props }),
+        takeDeepLink: () => ipcClient.invoke(IPCEventType.appTakeDeepLink, {}),
+        onDeepLink: (handler: (payload: { link: TeamDeepLink }) => void) =>
+            ipcClient.onMessage(IPCEventType.appDeepLink, handler),
         state: {
             getGlobalState: <K extends GlobalStateKeys>(key: K) => ipcClient.invoke(IPCEventType.appGlobalStateGet, { key }) as Promise<RequestStatus<{value: GlobalStateValue<K>}>>,
             setGlobalState: <K extends GlobalStateKeys>(key: K, value: GlobalStateValue<K>) => ipcClient.invoke(IPCEventType.appGlobalStateSet, { key, value }) as Promise<RequestStatus<void>>,
@@ -459,6 +472,8 @@ export const IPCInterface: RendererPreloadedInterface = {
             ipcClient.invoke(IPCEventType.appRemoveRecentProject, { path }) as Promise<RequestStatus<void>>,
         revealRecentProject: (path: string) =>
             ipcClient.invoke(IPCEventType.appRevealRecentProject, { path }) as Promise<RequestStatus<void>>,
+        trashRecentProject: (path: string) =>
+            ipcClient.invoke(IPCEventType.appTrashRecentProject, { path }) as Promise<RequestStatus<void>>,
         /**
          * Hand the project's scripts folder to whatever the author edits with.
          *
@@ -484,6 +499,10 @@ export const IPCInterface: RendererPreloadedInterface = {
             ipcClient.invoke(IPCEventType.appOpenLogsFolder, {}) as Promise<RequestStatus<void>>,
         openThirdPartyNotices: () =>
             ipcClient.invoke(IPCEventType.appOpenThirdPartyNotices, {}) as Promise<RequestStatus<void>>,
+        openPrivacyNotice: () =>
+            ipcClient.invoke(IPCEventType.appOpenPrivacyNotice, {}) as Promise<RequestStatus<void>>,
+        openLicensingNotice: () =>
+            ipcClient.invoke(IPCEventType.appOpenLicensingNotice, {}) as Promise<RequestStatus<void>>,
         probeDownloadSource: (url: string) =>
             ipcClient.invoke(IPCEventType.appProbeDownloadSource, { url }),
         getCacheInventory: () =>
@@ -510,14 +529,31 @@ export const IPCInterface: RendererPreloadedInterface = {
     },
 
     devMode: {
-        launch: (projectPath: string, entry: DevModeEntry) =>
-            ipcClient.invoke(IPCEventType.devModeLaunch, { projectPath, entry }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
+        launch: (projectPath: string, entry: DevModeEntry, options?: { agent?: boolean; agentClient?: string }) =>
+            ipcClient.invoke(IPCEventType.devModeLaunch, {
+                projectPath,
+                entry,
+                ...(options?.agent ? { agent: true } : {}),
+                ...(options?.agent && options.agentClient ? { agentClient: options.agentClient } : {}),
+            }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
+        takeOverFromAgent: (projectPath: string) =>
+            ipcClient.invoke(IPCEventType.devModeAgentTakeOver, { projectPath }) as Promise<RequestStatus<{ takenOver: boolean }>>,
+        onAgentTakenOver: (handler: (payload: { projectPath: string }) => void) =>
+            ipcClient.onMessage(IPCEventType.devModeAgentTakenOver, handler),
+        handBackToAgent: (projectPath: string) =>
+            ipcClient.invoke(IPCEventType.devModeAgentHandBack, { projectPath }) as Promise<RequestStatus<{ handedBack: boolean }>>,
+        onAgentHandedBack: (handler: (payload: { projectPath: string }) => void) =>
+            ipcClient.onMessage(IPCEventType.devModeAgentHandedBack, handler),
+        endAgentTakeover: (projectPath: string) =>
+            ipcClient.invoke(IPCEventType.devModeAgentTakeoverEnd, { projectPath }) as Promise<RequestStatus<{ ended: boolean }>>,
+        reveal: (projectPath: string) =>
+            ipcClient.invoke(IPCEventType.devModeReveal, { projectPath }) as Promise<RequestStatus<{ revealed: boolean }>>,
         stop: (projectPath: string) =>
             ipcClient.invoke(IPCEventType.devModeStop, { projectPath }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
         reload: (projectPath: string) =>
             ipcClient.invoke(IPCEventType.devModeReload, { projectPath }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
         getStatus: (projectPath: string) =>
-            ipcClient.invoke(IPCEventType.devModeGetStatus, { projectPath }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
+            ipcClient.invoke(IPCEventType.devModeGetStatus, { projectPath }) as Promise<RequestStatus<{ status: DevModeStatus; agentHeld: boolean }>>,
         getWindowScaleOptions: (
             design: { width: number; height: number },
             chrome: { width: number; height: number },
@@ -555,6 +591,8 @@ export const IPCInterface: RendererPreloadedInterface = {
             ipcClient.invoke(IPCEventType.devModeAgentControl, { projectPath, action }) as Promise<RequestStatus<DevModeAgentResult>>,
         onAgentDrive: (handler: (payload: { action: DevModeAgentAction }) => Promise<RequestStatus<DevModeAgentResult>>) =>
             ipcClient.onRequest(IPCEventType.devModeAgentDrive, handler),
+        onAgentHoldChanged: (handler: (payload: { held: boolean; client?: string; takenOver?: boolean }) => void) =>
+            ipcClient.onMessage(IPCEventType.devModeAgentHoldChanged, handler),
         onPayloadUpdate: (handler: (payload: { bundle: DevModeBundle }) => void) =>
             ipcClient.onMessage(IPCEventType.devModePayloadUpdate, handler),
         onControlReload: (handler: (payload: { revision: number }) => void) =>
@@ -584,6 +622,12 @@ export const IPCInterface: RendererPreloadedInterface = {
             ipcClient.invoke(IPCEventType.devModeOpenStoryRowInWorkspace, payload) as Promise<RequestStatus<void>>,
         onStoryRowOpen: (handler: (payload: DevModeStoryRowOpenRequest) => void) =>
             ipcClient.onMessage(IPCEventType.workspaceStoryRowOpen, handler),
+        /** Take a picture of this Dev Mode window and hand it to the project's workspace as a playtest note. */
+        sendPlaytestFeedback: (payload: DevModePlaytestFeedbackRequest) =>
+            ipcClient.invoke(IPCEventType.devModePlaytestFeedback, payload) as Promise<RequestStatus<void>>,
+        /** A playtest note's picture arrived from Dev Mode. Workspace side. */
+        onPlaytestFeedback: (handler: (payload: WorkspacePlaytestFeedback) => void) =>
+            ipcClient.onMessage(IPCEventType.workspacePlaytestFeedback, handler),
         resolveWeatherClip: (spec: WeatherBakeSpec, attempt: string) =>
             ipcClient.invoke(IPCEventType.devModeResolveWeatherClip, { spec, attempt }) as Promise<RequestStatus<{ url: string }>>,
         resolveAssetUrl: (assetId: string, assetType?: string) =>
@@ -801,8 +845,18 @@ export const IPCInterface: RendererPreloadedInterface = {
          * Goes to the network, carrying no token because this is where one comes from.
          * The password reaches the main process and is kept by neither side.
          */
-        signInWithPassword: (authUrl: string, username: string, password: string) =>
-            ipcClient.invoke(IPCEventType.vcsSignInWithPassword, { authUrl, username, password }) as Promise<RequestStatus<VcsPasswordSignInOutcome>>,
+        signInWithPassword: (authUrl: string, username: string, password: string, code?: string) =>
+            ipcClient.invoke(IPCEventType.vcsSignInWithPassword, code === undefined ? { authUrl, username, password } : { authUrl, username, password, code }) as Promise<RequestStatus<VcsPasswordSignInOutcome>>,
+        signInWithBrowser: (authUrl: string) =>
+            ipcClient.invoke(IPCEventType.vcsSignInWithBrowser, { authUrl }) as Promise<RequestStatus<VcsBrowserSignInOutcome>>,
+        completeBrowserSignIn: (callbackUrl: string) =>
+            ipcClient.invoke(IPCEventType.vcsCompleteBrowserSignIn, { callbackUrl }) as Promise<RequestStatus<{ outcome: VcsBrowserCallbackOutcome }>>,
+        startDeviceSignIn: (authUrl: string) =>
+            ipcClient.invoke(IPCEventType.vcsStartDeviceSignIn, { authUrl }) as Promise<RequestStatus<VcsDeviceSignInStart>>,
+        finishDeviceSignIn: () =>
+            ipcClient.invoke(IPCEventType.vcsFinishDeviceSignIn, {}) as Promise<RequestStatus<VcsBrowserSignInOutcome>>,
+        cancelDeviceSignIn: () =>
+            ipcClient.invoke(IPCEventType.vcsCancelDeviceSignIn, {}) as Promise<RequestStatus<Record<string, never>>>,
         /**
          * Put this project on to a server: register it, connect it, send it.
          *
@@ -815,6 +869,8 @@ export const IPCInterface: RendererPreloadedInterface = {
         /** Local, and no project: two plain file reads over the machine's own history. */
         listLocalRepositories: () =>
             ipcClient.invoke(IPCEventType.vcsListLocalRepositories, {}) as Promise<RequestStatus<{ repositories: VcsLocalRepository[] }>>,
+        detachRecentProject: (path: string) =>
+            ipcClient.invoke(IPCEventType.vcsDetachRecentProject, { path }) as Promise<RequestStatus<void>>,
         push: (projectPath: string) =>
             ipcClient.invoke(IPCEventType.vcsPush, { projectPath }) as Promise<RequestStatus<VcsPushResult>>,
         /** Writes the working tree: re-read every document once this resolves. */
@@ -869,6 +925,27 @@ export const IPCInterface: RendererPreloadedInterface = {
          */
         transfer: (request: TeamTransferRequest) =>
             ipcClient.invoke(IPCEventType.teamTransfer, request) as Promise<RequestStatus<TeamTransferOutcome>>,
+        /**
+         * Back Studio's settings up to a server, or read them back. Settings and the launcher only;
+         * the document is composed and checked here, and only carried by the main process.
+         */
+        studioConfig: (request: TeamStudioConfigRequest) =>
+            ipcClient.invoke(IPCEventType.teamStudioConfig, request) as Promise<RequestStatus<TeamStudioConfigOutcome>>,
+        /** An account's avatar, as a `data:` URL, or null. `path` is the profile's `avatarUrl`. */
+        avatar: (remoteOrigin: string, path: string) =>
+            ipcClient.invoke(IPCEventType.teamAvatar, { remoteOrigin, path }) as Promise<RequestStatus<{ dataUrl: string | null }>>,
+        /**
+         * Put one artifact of this project's last build on its server. Names a path; the main
+         * process holds it to the artifacts the last build recorded and does the reading.
+         */
+        uploadBuild: (request: TeamUploadBuildRequest) =>
+            ipcClient.invoke(IPCEventType.teamUploadBuild, request) as Promise<RequestStatus<{ build: TeamBuild }>>,
+        /** How far an upload this window started has got. */
+        onUploadProgress: (handler: (payload: { artifact: string; sent: number; total: number }) => void) =>
+            ipcClient.onMessage(IPCEventType.teamUploadProgress, handler),
+        /** Put one picture (a `data:` URL) beside this project's comments on its server. */
+        uploadAttachment: (remoteOrigin: string, projectId: string, dataUrl: string) =>
+            ipcClient.invoke(IPCEventType.teamUploadAttachment, { remoteOrigin, projectId, dataUrl }) as Promise<RequestStatus<{ attachment: TeamAttachment; url: string }>>,
     },
 
     gameBuild: {
@@ -933,6 +1010,9 @@ export const IPCInterface: RendererPreloadedInterface = {
         /** The code-signing identities in this Mac's keychains; empty on other hosts. */
         macIdentities: () =>
             ipcClient.invoke(IPCEventType.signingMacIdentities, {}) as Promise<RequestStatus<{ identities: MacSigningIdentity[] }>>,
+        /** Generate a Player publisher key, saving a backup where the author picks. `null` when cancelled. */
+        generatePlayerKey: (label: string) =>
+            ipcClient.invoke(IPCEventType.signingGeneratePlayerKey, { label }) as Promise<RequestStatus<{ credential: SigningCredential | null }>>,
     },
 
     /**
@@ -1073,10 +1153,16 @@ export const IPCInterface: RendererPreloadedInterface = {
     },
 
     clipboard: {
-        writeEditorSelection: (kind: StudioClipboardKind, payload: string) =>
-            ipcClient.invoke(IPCEventType.clipboardWriteEditorSelection, { kind, payload }),
+        beginUiPublication: (kind: "ui-elements" | "ui-surfaces") =>
+            ipcClient.invoke(IPCEventType.clipboardWriteEditorSelection, { kind, payload: "", operation: "begin" }),
+        writeEditorSelection: (kind: StudioClipboardKind, payload: string, publicationId?: number) =>
+            ipcClient.invoke(IPCEventType.clipboardWriteEditorSelection, { kind, payload, publicationId }),
         readEditorSelection: (kind: StudioClipboardKind) =>
             ipcClient.invoke(IPCEventType.clipboardReadEditorSelection, { kind }),
+        readPlainText: () =>
+            ipcClient.invoke(IPCEventType.clipboardReadPlainText, {}),
+        writePlainText: (text: string) =>
+            ipcClient.invoke(IPCEventType.clipboardWritePlainText, { text }),
     },
 
     puppetRuntimes: {

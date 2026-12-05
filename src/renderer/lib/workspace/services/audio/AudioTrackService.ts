@@ -1,3 +1,4 @@
+import { applyAudioTrackOpToDocument } from "@shared/authority/project";
 import { loadDocument, saveDocument, type DocumentStorage } from "@shared/documents/documentIo";
 import { audioTracksSpec } from "@shared/documents/specs";
 import type { DocumentCorruptError } from "@shared/documents/types";
@@ -27,6 +28,9 @@ import { HistoryService } from "../history/HistoryService";
 import type { HistoryLabel } from "../history/historyModel";
 import { projectHistoryScope } from "../history/historyScopes";
 import { EventEmitter } from "../ui/EventEmitter";
+import { planRecordRestore } from "@/lib/live/recordRestore";
+import { InFlightRecords } from "@/lib/live/inFlightRecords";
+import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
 
 /**
  * Somewhere a mixer edit can go instead of into the document.
@@ -106,6 +110,8 @@ export class AudioTrackService extends Service<AudioTrackService> implements IAu
     private revision = 0;
     /** Where mixer edits go instead of into the document, when something else owns them. */
     private opSink: AudioTrackOpSink | null = null;
+    /** Tracks stated to a team server and not back yet; see {@link stateRecord}. */
+    private readonly inFlight = new InFlightRecords<ProjectAudioTrack>();
     private readonly autoSaver = new DebouncedSaver({
         delayMs: DEFAULT_AUTOSAVE_DELAY_MS,
         maxWaitMs: DEFAULT_AUTOSAVE_MAX_WAIT_MS,
@@ -253,15 +259,45 @@ export class AudioTrackService extends Service<AudioTrackService> implements IAu
         after: ProjectAudioTrack[],
         label: HistoryLabel,
     ): void {
-        const restore = (snapshot: ProjectAudioTrack[]) => {
+        const restore = (snapshot: ProjectAudioTrack[], expected: ProjectAudioTrack[], direction: "undo" | "redo") => {
+            if (this.opSink) {
+                this.restoreThroughSink(expected, snapshot, direction);
+                return;
+            }
             this.getDocument().tracks = structuredClone(snapshot);
             this.commitMutation();
         };
         this.getContext().services.get<HistoryService>(Services.History).pushCommand(projectHistoryScope(), {
             label,
-            undo: () => restore(before),
-            redo: () => restore(after),
+            undo: () => restore(before, after, "undo"),
+            redo: () => restore(after, before, "redo"),
         });
+    }
+
+    /*
+     * ⚠ A step recorded offline in a team project and taken after it reconnected must not write the
+     * snapshot back: the server owns the document by then, and the snapshot would overwrite every
+     * record other authors changed meanwhile, on this machine alone. What the step changed goes back
+     * through the server instead, record by record (`@/lib/live/recordRestore`), and only while those
+     * records still read as the step left them.
+     */
+    private restoreThroughSink(from: ProjectAudioTrack[], to: ProjectAudioTrack[], direction: "undo" | "redo"): void {
+        const plan = planRecordRestore(from, to, this.getDocument().tracks);
+        if (plan.conflict) {
+            refuseTeamStep(this.getContext(), direction, "changed");
+        }
+        for (const trackId of plan.deletes) {
+            this.opSink?.handle({ op: "delete-audio-track", trackId });
+        }
+        for (const { record, beforeId } of plan.creates) {
+            this.opSink?.handle({ op: "create-audio-track", track: structuredClone(record), beforeId });
+        }
+        for (const track of plan.updates) {
+            this.opSink?.handle({ op: "update-audio-track", trackId: track.id, track: structuredClone(track) });
+        }
+        for (const { id, beforeId } of plan.moves) {
+            this.opSink?.handle({ op: "move-audio-track", trackId: id, beforeId });
+        }
     }
 
     /** A new bus, appended after its would-be siblings so it lands where the author is looking. */
@@ -281,6 +317,7 @@ export class AudioTrackService extends Service<AudioTrackService> implements IAu
         // Appended, which is what `beforeId: null` says. The sink is asked with the record as it
         // WOULD have been written; see {@link AudioTrackOpSink}.
         if (this.opSink?.handle({ op: "create-audio-track", track, beforeId: null })) {
+            this.inFlight.note(id, track, { created: true });
             return track;
         }
         this.applyTrackMutation(tracks => [...tracks, track], audioTrackLabel("add", track.name));
@@ -310,6 +347,7 @@ export class AudioTrackService extends Service<AudioTrackService> implements IAu
             loop: source.loop,
         };
         if (this.opSink?.handle({ op: "create-audio-track", track: copy, beforeId: this.trackAfter(id) })) {
+            this.inFlight.note(copy.id, copy, { created: true });
             return copy;
         }
         this.applyTrackMutation(tracks => {
@@ -352,11 +390,21 @@ export class AudioTrackService extends Service<AudioTrackService> implements IAu
      * record that falls behind the one the mutator writes.
      */
     private stateRecord(id: string, edit: (track: ProjectAudioTrack) => ProjectAudioTrack): boolean {
-        const existing = this.getTrack(id);
-        if (!this.opSink || !existing) {
+        if (!this.opSink) {
             return false;
         }
-        return this.opSink.handle({ op: "update-audio-track", trackId: id, track: edit({ ...existing }) });
+        // The record still on its way, when there is one: built from the server's copy, a second
+        // field edit before the first one's effect comes back would state the track without it.
+        const existing = this.inFlight.base(id, this.getTrack(id));
+        if (!existing) {
+            return false;
+        }
+        const track = edit({ ...existing });
+        if (!this.opSink.handle({ op: "update-audio-track", trackId: id, track })) {
+            return false;
+        }
+        this.inFlight.note(id, track);
+        return true;
     }
 
     /** Rename. Blank is refused rather than stored, because the normalizer would fall it back to the id. */
@@ -470,6 +518,7 @@ export class AudioTrackService extends Service<AudioTrackService> implements IAu
     /** Send mixer edits somewhere else, or take them back. Null restores ordinary behaviour. */
     public setOperationSink(sink: AudioTrackOpSink | null): void {
         this.opSink = sink;
+        this.inFlight.clear();
     }
 
     /** The tracks as they stand, or null before this window has read them. What a digest reads. */
@@ -488,67 +537,14 @@ export class AudioTrackService extends Service<AudioTrackService> implements IAu
      * before anybody else joined - the catastrophe the session's own undo exists to avoid.
      */
     public applyLiveOp(op: LiveAudioTrackOp): void {
-        switch (op.op) {
-            case "create-audio-track": {
-                const reparent = new Set(op.reparent ?? []);
-                this.commitTracks(tracks => {
-                    const rest = tracks
-                        .filter(track => track.id !== op.track.id)
-                        // Undoing a deletion: the buses that were promoted out of it come home. An
-                        // ordinary creation names none, so this is a no-op for it.
-                        .map(track => (reparent.has(track.id) ? { ...track, parentId: op.track.id } : track));
-                    const index = op.beforeId === null ? -1 : rest.findIndex(track => track.id === op.beforeId);
-                    if (index < 0) {
-                        return [...rest, { ...op.track }];
-                    }
-                    const next = [...rest];
-                    next.splice(index, 0, { ...op.track });
-                    return next;
-                });
-                return;
-            }
-            case "update-audio-track":
-                this.commitTracks(tracks => tracks.map(track => (
-                    track.id === op.trackId ? { ...op.track, id: op.trackId } : track
-                )));
-                return;
-            case "delete-audio-track": {
-                const doomed = this.getTrack(op.trackId);
-                if (!doomed) {
-                    // Already gone, so there is nothing to remove and nothing to promote. Not an
-                    // error: the host refuses a deletion it can see is impossible, and a machine
-                    // that is behind is caught by the digest rather than by a throw in an applier.
-                    return;
-                }
-                const inheritedParent = doomed.parentId;
-                this.commitTracks(tracks => tracks
-                    .filter(track => track.id !== op.trackId)
-                    .map(track => (track.parentId === op.trackId ? { ...track, parentId: inheritedParent } : track)));
-                return;
-            }
-            case "move-audio-track":
-                this.commitTracks(tracks => {
-                    const moving = tracks.find(track => track.id === op.trackId);
-                    if (!moving || op.beforeId === op.trackId) {
-                        return tracks;
-                    }
-                    const rest = tracks.filter(track => track.id !== op.trackId);
-                    const index = op.beforeId === null ? -1 : rest.findIndex(track => track.id === op.beforeId);
-                    if (index < 0) {
-                        return [...rest, moving];
-                    }
-                    rest.splice(index, 0, moving);
-                    return rest;
-                });
-                return;
-            default: {
-                // A verb with no applier would otherwise be a silent no-op: the effect lands on
-                // every other machine in the room and not on this one, and nothing says so until a
-                // digest disagrees one message later.
-                const unapplied: never = op;
-                throw new RendererError(`No applier for live audio track operation: ${JSON.stringify(unapplied)}`);
-            }
+        const document = { tracks: [...this.getDocument().tracks] };
+        // The same applier the Team server runs over the file it holds (`@shared/authority/project`),
+        // so a document both apply one operation to comes out the same.
+        if (!applyAudioTrackOpToDocument(document, structuredClone(op))) {
+            // Already gone: nothing to remove and nothing to promote.
+            return;
         }
+        this.commitTracks(() => document.tracks as ProjectAudioTrack[]);
     }
 
     /** {@link applyTrackMutation} without the undo step. What an effect being applied goes through. */

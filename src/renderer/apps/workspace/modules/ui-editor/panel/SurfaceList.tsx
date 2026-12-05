@@ -1,5 +1,5 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, DragEvent, MouseEvent, ReactNode } from "react";
+import type { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, ReactNode } from "react";
 import type { UISurface } from "@shared/types/ui-editor/document";
 import { LayoutTemplate, MoreVertical } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
@@ -43,12 +43,16 @@ type SurfaceListProps = {
     surfaces: UISurface[];
     /** The page the game starts on, which its card says. Resolved by the caller from the document. */
     entrySurfaceId: string | null;
+    /** The Page Overview's card, first in the Pages list - before App logic and the pages. */
+    pageOverviewCard?: SurfaceListPageOverviewCard;
     globalBlueprintCard?: SurfaceListGlobalBlueprintCard;
     renderSurfacePreview?: (surface: UISurface) => ReactNode;
     /** Moves only when this surface's own content changed; keeps one page's edit off the other cards. */
     getSurfaceContentRevision?: (surface: UISurface) => number;
     onSurfaceClick: (surface: UISurface) => void;
     onOpenMenu: (event: MouseEvent<HTMLDivElement | HTMLButtonElement>, surface: UISurface) => void;
+    /** A key pressed on a focused card (open, delete, rename, duplicate). */
+    onSurfaceKeyDown?: (event: KeyboardEvent<HTMLDivElement>, surface: UISurface) => void;
     /**
      * Put the dragged card where it was dropped, stated as a card and which side of it.
      *
@@ -71,6 +75,15 @@ export type SurfaceListStarterTile = {
     onClick: () => void;
     /** The tile writes the interface document, so a frozen project greys it. */
     writeProps: FrozenControlProps;
+};
+
+/** A card that opens a view of every page at once, drawn like the cards beside it. */
+export type SurfaceListPageOverviewCard = {
+    title: string;
+    meta: string;
+    /** Drawn to fill the box it is given, which is the same size as a surface preview beside it. */
+    preview: ReactNode;
+    onClick: () => void;
 };
 
 export type SurfaceListGlobalBlueprintCard = {
@@ -150,6 +163,8 @@ type SurfaceRowProps = {
     renderPreview: () => ReactNode;
     onSurfaceClick: (surface: UISurface) => void;
     onOpenMenu: (event: MouseEvent<HTMLDivElement | HTMLButtonElement>, surface: UISurface) => void;
+    /** A key pressed on a focused card (open, delete, rename, duplicate). */
+    onSurfaceKeyDown?: (event: KeyboardEvent<HTMLDivElement>, surface: UISurface) => void;
     /** False while the list is read-only, which is also when none of the drag handlers is passed. */
     draggable: boolean;
     /** This card is the one being carried, so it is greyed where it sits. */
@@ -183,6 +198,7 @@ const SurfaceRow = memo(
         renderPreview,
         onSurfaceClick,
         onOpenMenu,
+        onSurfaceKeyDown,
         draggable,
         dragging,
         dropEdge,
@@ -236,6 +252,7 @@ const SurfaceRow = memo(
                 onDrop={onDrop ? event => onDrop(event, cardIndex) : undefined}
                 onClick={handleClick}
                 onContextMenu={handleMenu}
+                onKeyDown={onSurfaceKeyDown ? event => onSurfaceKeyDown(event, surface) : undefined}
                 role="button"
                 tabIndex={0}
             >
@@ -283,6 +300,7 @@ const SurfaceRow = memo(
         previous.actionsLabel === next.actionsLabel &&
         previous.onSurfaceClick === next.onSurfaceClick &&
         previous.onOpenMenu === next.onOpenMenu &&
+        previous.onSurfaceKeyDown === next.onSurfaceKeyDown &&
         // The drag fields, so a card whose indicator has just come or gone is redrawn. They are all
         // scalars or stable callbacks, so a drag over one card leaves the other previews alone -
         // which is the whole point of this comparator.
@@ -343,11 +361,13 @@ function useListContentWidth(): [number, (node: HTMLDivElement | null) => void] 
 export function SurfaceList({
     surfaces,
     entrySurfaceId,
+    pageOverviewCard,
     globalBlueprintCard,
     renderSurfacePreview,
     getSurfaceContentRevision,
     onSurfaceClick,
     onOpenMenu,
+    onSurfaceKeyDown,
     onReorder,
     starterTile,
 }: SurfaceListProps) {
@@ -459,6 +479,25 @@ export function SurfaceList({
     return (
         <div ref={attachList} data-surface-list={layout.mode} className={LIST_SCROLLER_CLASS}>
             <div className={layout.mode === "tiles" ? "grid content-start" : "flex flex-col"} style={gridStyle}>
+                {pageOverviewCard ? (
+                    <button
+                        type="button"
+                        className={cardClass(shape)}
+                        onClick={pageOverviewCard.onClick}
+                        aria-label={pageOverviewCard.title}
+                        data-page-overview-open=""
+                    >
+                        <div
+                            className={shape === "tile" ? "w-full" : "w-24 shrink-0"}
+                            style={{ height: previewHeight }}
+                        >
+                            {pageOverviewCard.preview}
+                        </div>
+                        <div className={shape === "tile" ? "mt-1.5 flex w-full items-start gap-1" : "min-w-0 flex-1"}>
+                            <CardCaption name={pageOverviewCard.title} meta={pageOverviewCard.meta} />
+                        </div>
+                    </button>
+                ) : null}
                 {globalBlueprintCard ? (
                     <button
                         type="button"
@@ -510,6 +549,7 @@ export function SurfaceList({
                             renderPreview={() => renderSurfacePreview?.(surface) ?? null}
                             onSurfaceClick={onSurfaceClick}
                             onOpenMenu={onOpenMenu}
+                            onSurfaceKeyDown={onSurfaceKeyDown}
                             draggable={Boolean(onReorder)}
                             dragging={draggingId === surface.id}
                             dropEdge={dropAnchor?.cardIndex === cardIndex ? dropAnchor.edge : null}

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
     MouseEvent as ReactMouseEvent,
     PointerEvent as ReactPointerEvent,
-    WheelEvent as ReactWheelEvent,
 } from "react";
 import { Pause, Play, Repeat, SkipBack, Spline, StepBack, StepForward } from "lucide-react";
 import type {
@@ -291,7 +290,9 @@ export function StoryMotionEditorTab({ tabId, payload, active }: EditorTabCompon
             });
         const dispose = storyService.onDocumentChanged(event => {
             if (event.storyId === payload.actionContext?.storyId) {
-                setDocument(event.document);
+                // StoryService mutates the document in place; a fresh reference refreshes the
+                // target preview when an earlier row changes its image or text.
+                setDocument({ ...event.document });
             }
         });
         return () => {
@@ -931,8 +932,8 @@ export function StoryMotionEditorTab({ tabId, payload, active }: EditorTabCompon
         });
     }, [persistPreviewViewport, stageZoom]);
 
-    const handlePreviewWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
-        if (!event.ctrlKey) {
+    const handlePreviewWheel = useCallback((event: WheelEvent) => {
+        if (!event.ctrlKey && !event.metaKey) {
             return;
         }
         const viewport = previewViewportRef.current;
@@ -943,6 +944,20 @@ export function StoryMotionEditorTab({ tabId, payload, active }: EditorTabCompon
         const rect = viewport.getBoundingClientRect();
         setStageZoomAround(stageZoom * Math.exp(-event.deltaY * 0.0015), { x: event.clientX - rect.left, y: event.clientY - rect.top });
     }, [setStageZoomAround, stageZoom]);
+
+    // Native and non-passive for the reason the timeline gives.
+    const handlePreviewWheelRef = useRef(handlePreviewWheel);
+    handlePreviewWheelRef.current = handlePreviewWheel;
+    useEffect(() => {
+        const element = previewViewportRef.current;
+        if (!element) {
+            return;
+        }
+        const onWheel = (event: WheelEvent) => handlePreviewWheelRef.current(event);
+        element.addEventListener("wheel", onWheel, { passive: false });
+        return () => element.removeEventListener("wheel", onWheel);
+        // Re-run when the asset arrives: the preview is not mounted while there is none.
+    }, [asset]);
 
     const handlePreviewPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
         focusEditor();
@@ -1223,7 +1238,6 @@ export function StoryMotionEditorTab({ tabId, payload, active }: EditorTabCompon
                     onPointerUp={stopPreviewPan}
                     onPointerCancel={stopPreviewPan}
                     onAuxClick={handlePreviewAuxClick}
-                    onWheel={handlePreviewWheel}
                     onScroll={stageFit ? undefined : () => persistPreviewViewport(stageZoom, false)}
                 >
                     <div

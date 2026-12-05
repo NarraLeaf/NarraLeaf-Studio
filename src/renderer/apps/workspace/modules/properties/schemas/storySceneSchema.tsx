@@ -82,7 +82,7 @@ function SceneDefaultBackgroundField({ data }: CustomFieldProps<StorySceneEditor
         <div>
             <button
                 type="button"
-                className="relative block aspect-[16/9] w-full overflow-hidden rounded-md border border-edge bg-surface text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/70"
+                className="relative block aspect-[16/9] w-full overflow-hidden rounded-md border border-edge bg-surface text-left focus-visible:outline-none"
                 onClick={() => setSelectorOpen(true)}
             >
                 {url ? (
@@ -100,7 +100,7 @@ function SceneDefaultBackgroundField({ data }: CustomFieldProps<StorySceneEditor
                     className="flex h-9 min-w-0 flex-1 items-center rounded-md border border-edge bg-surface-raised px-3 text-left text-sm text-fg-muted hover:border-primary/40"
                     onClick={() => setSelectorOpen(true)}
                 >
-                    <span className={["truncate", asset ? "" : "italic text-fg-subtle"].join(" ")}>{label}</span>
+                    <span className={["truncate", asset ? "" : "text-fg-subtle"].join(" ")}>{label}</span>
                 </button>
                 <button
                     type="button"

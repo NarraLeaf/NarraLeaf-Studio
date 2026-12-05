@@ -19,6 +19,8 @@ export const blueprint = {
     breakpoint: {
         add: "Add breakpoint",
         remove: "Remove breakpoint",
+        dotTip: "Breakpoint: click to remove, right-click to edit",
+        dotTipConditional: "Conditional breakpoint: click to remove, right-click to edit the condition",
         enable: "Enable breakpoint",
         disable: "Disable breakpoint",
         edit: "Edit breakpoint…",
@@ -89,6 +91,34 @@ export const blueprint = {
             one: "{count} reference unresolved",
             other: "{count} references unresolved",
         },
+    },
+    /**
+     * Pasting the blueprint text format onto the canvas. The reason line is the text compiler's own
+     * message, which is English in both languages, the same as the command-line tools report it.
+     */
+    textPaste: {
+        pasted: {
+            one: "{count} node pasted from blueprint text",
+            other: "{count} nodes pasted from blueprint text",
+        },
+        warnings: {
+            one: "{count} warning",
+            other: "{count} warnings",
+        },
+        refusedAtLine: "Blueprint text not pasted. Line {line}: {reason}",
+        refused: "Blueprint text not pasted: {reason}",
+        moreProblems: {
+            one: "{count} more problem",
+            other: "{count} more problems",
+        },
+    },
+    textCopy: {
+        menu: "Copy as Text",
+        copied: {
+            one: "{count} node copied as blueprint text",
+            other: "{count} nodes copied as blueprint text",
+        },
+        failed: "Could not put the blueprint text on the clipboard",
     },
     addNode: {
         close: "Close add node menu",
@@ -726,6 +756,7 @@ export const blueprint = {
     tool: {
         select: "Select tool",
         pan: "Pan the canvas",
+        addNode: "Add a node (or right-click the canvas)",
     },
     minimap: {
         label: "Graph overview",
@@ -949,6 +980,8 @@ export const blueprint = {
         image: "Image",
         in: "In",
         inGame: "In Game",
+        // The stem of an added input pin's label, "Input 3"; the number is put back after it.
+        input: "Input",
         index: "Index",
         integer: "Integer",
         isEntering: "Is Entering",
@@ -1757,11 +1790,6 @@ export const blueprint = {
         setVideoSpeed: "Sets how fast the video plays: 1 is normal speed, 2 twice as fast, 0.5 half as fast. Kept between 0.0625 and 16.",
         getVideoVolume: "The video's volume, from 0 to 1: the one set on the widget, or by Set Video Volume. The player's volume settings are not included.",
         isVideoMuted: "True while the video is muted.",
-    },
-    // A live session leaves the blueprint document writable. What the canvas gains is a mark
-    // saying who else is inside a node.
-    live: {
-        nodeClaimed: "{name} is editing this node",
     },
     // Every blueprint in the project on one page, grouped by the page, Game UI, component or story it
     // belongs to. Reached from the interface panel and the command palette.

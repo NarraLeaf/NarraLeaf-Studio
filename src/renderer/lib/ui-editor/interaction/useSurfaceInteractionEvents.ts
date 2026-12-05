@@ -11,11 +11,16 @@ import {
     isUiContainerDrillLockHit,
     markSuppressNextCanvasWidgetDoubleClick,
     promoteHitToDirectChildOfSurfaceRoot,
+    resolveSelectionLevelHit,
     resolveUiContainerDrillTarget,
     shouldPromoteToSurfaceRootChild,
 } from "./containerDrillSelection";
 import { isMoveableInteractionTarget } from "./surfaceInlineTextEditActivation";
-import { buildLayoutPatchForNewElementFromSurfaceRect } from "@/lib/ui-editor/tree/resolveInsertTargetParent";
+import {
+    buildLayoutPatchForNewElementFromSurfaceRect,
+    buildLayoutPatchForPointInSurface,
+} from "@/lib/ui-editor/tree/resolveInsertTargetParent";
+import { resolveSurfaceRootElementId } from "@/lib/ui-editor/runtime/resolveSurfaceRoot";
 import { insertToolCanPlace, resolveNewElementParent } from "@/lib/ui-editor/tree/resolveAddTarget";
 import {
     collectSnapGuideLines,
@@ -55,6 +60,8 @@ export type InsertToolDragState = {
     startSurfaceX: number;
     startSurfaceY: number;
     primaryElementId: string | null;
+    /** What the press landed on (the surface root over empty page): the new element goes into its container. */
+    aimedElementId: string | null;
 };
 
 type PanState = {
@@ -87,11 +94,20 @@ type UseSurfaceInteractionEventsParams = {
     readOnly?: UIEditorReadOnly;
     /**
      * True for a press the selection's drag takes although it hit something else - its frame, where
-     * a clipping container hides the element (`pressLandsOnClippedSelection`). Such a press leaves the
-     * selection alone, so that the drag starting from it has something to move; released without
-     * moving, it selects what it hit after all, as the same click anywhere else does.
+     * a clipping container hides the element or a sibling covers it (`pressLandsInSelectionFrame`).
+     * Such a press leaves the selection alone, so that the drag starting from it has something to
+     * move; released without moving, it selects what it hit after all, as the same click anywhere
+     * else does.
      */
-    pressDragsClippedSelection?: (event: PointerEvent) => boolean;
+    pressDragsSelectionFrame?: (event: PointerEvent) => boolean;
+    /**
+     * Hands a press `pressDragsSelectionFrame` took to the selection's drag. Called with the
+     * `mousedown` that follows the press: Moveable's drag reads mouse events, and a pointer event
+     * handed to it starts nothing.
+     */
+    startSelectionFrameDrag?: (event: MouseEvent) => void;
+    /** The overlay Moveable draws its frame, handles and group drag area in (not inside `surfaceElement`). */
+    overlayElement?: HTMLElement | null;
 };
 
 export type InsertPreview = {
@@ -119,12 +135,19 @@ export function useSurfaceInteractionEvents({
     insertSnapEnabled,
     insertSnapSuspended,
     readOnly = UI_EDITOR_WRITABLE,
-    pressDragsClippedSelection,
+    pressDragsSelectionFrame,
+    startSelectionFrameDrag,
+    overlayElement = null,
 }: UseSurfaceInteractionEventsParams) {
     /** Pointer events often keep `detail` at 0; use timing + target to emulate double-activation for container drill. */
     const containerDrillLastPointerRef = useRef<{ elementId: string; t: number } | null>(null);
-    /** A press `pressDragsClippedSelection` gave to the selection's drag, until the pointer comes up. */
-    const heldClippedPressRef = useRef<PointerEvent | null>(null);
+    /**
+     * A press whose effect on the selection waits for the pointer to come up: it may still become a
+     * drag of the selection, and only released where it went down is it the click it would have been.
+     * `target` is what the click counts as hitting when that is not the event's own target - the
+     * element under a multiple selection's drag area.
+     */
+    const heldFramePressRef = useRef<{ event: PointerEvent; target: Element | null } | null>(null);
     const insertDrawEnabled = isSurfaceGestureEnabled("insertDraw", readOnly);
 
     useEffect(() => {
@@ -137,17 +160,31 @@ export function useSurfaceInteractionEvents({
             setInsertPreview(next);
         };
 
-        const constrainInsertPoint = (state: InsertToolDragState, current: SurfacePoint): SurfacePoint => {
+        // A component keeps its own proportions; anything else is drawn square while Shift is held.
+        const constrainInsertPoint = (state: InsertToolDragState, current: SurfacePoint, shift: boolean): SurfacePoint => {
             return constrainPointToAspectRatio(
                 { x: state.startSurfaceX, y: state.startSurfaceY },
                 current,
-                state.aspectRatio ?? null,
+                state.aspectRatio ?? (shift ? 1 : null),
             );
         };
 
         const stopPan = () => {
             panStateRef.current.active = false;
         };
+
+        const cancelInsert = () => {
+            if (!insertStateRef.current?.active) {
+                return;
+            }
+            insertStateRef.current = null;
+            stateService.setSnapGuides(null);
+            updateInsertPreview(null);
+        };
+
+        if (!insertDrawEnabled || tool.kind !== "insert") {
+            cancelInsert();
+        }
 
         const finishInsert = () => {
             if (!insertStateRef.current?.active) {
@@ -170,24 +207,24 @@ export function useSurfaceInteractionEvents({
             const height = Math.abs(preview.currentY - preview.startY);
 
             const MIN_SIZE = 10;
-            if (width < MIN_SIZE && height < MIN_SIZE) {
-                updateInsertPreview(null);
-                return;
-            }
-
             updateInsertPreview(null);
 
             const doc = documentService.getDocument();
-            const parentId = resolveNewElementParent(doc, surfaceId, state.primaryElementId);
+            const parentId = resolveNewElementParent(doc, surfaceId, state.primaryElementId, state.aimedElementId);
             if (!parentId) {
                 return;
             }
-            const layoutPatch = buildLayoutPatchForNewElementFromSurfaceRect(doc, parentId, {
-                x,
-                y,
-                width,
-                height,
-            });
+            // A click without a drag places the widget at its default size, its top-left where the
+            // click was - it used to create nothing and leave the tool armed without a word.
+            const clicked = width < MIN_SIZE && height < MIN_SIZE;
+            const layoutPatch = clicked
+                ? buildLayoutPatchForPointInSurface(doc, parentId, { x: preview.startX, y: preview.startY })
+                : buildLayoutPatchForNewElementFromSurfaceRect(doc, parentId, {
+                      x,
+                      y,
+                      width,
+                      height,
+                  });
             const element = state.componentId
                 ? documentService.createComponentInstance(parentId, state.componentId, layoutPatch)
                 : documentService.createElement(parentId, state.nodeType, layoutPatch);
@@ -207,8 +244,8 @@ export function useSurfaceInteractionEvents({
                 const surfacePoint = clientToSurfaceCoords(event.clientX, event.clientY);
                 let curX = surfacePoint.x;
                 let curY = surfacePoint.y;
-                // Prefer live modifier state on the pointer event; keyup can be missed after Alt+Tab / menus.
-                const suspendSnap = (insertSnapSuspended?.() ?? false) || event.altKey;
+                // Prefer live modifier state on the pointer event; keyup can be missed after Cmd+Tab / menus.
+                const suspendSnap = (insertSnapSuspended?.() ?? false) || event.metaKey || event.ctrlKey;
                 if (insertSnapEnabled?.() && !suspendSnap) {
                     const doc = documentService.getDocument();
                     const lines = collectSnapGuideLines(
@@ -238,7 +275,7 @@ export function useSurfaceInteractionEvents({
                 } else {
                     stateService.setSnapGuides(null);
                 }
-                const current = constrainInsertPoint(insertStateRef.current, { x: curX, y: curY });
+                const current = constrainInsertPoint(insertStateRef.current, { x: curX, y: curY }, event.shiftKey);
                 updateInsertPreview({
                     startX: insertStateRef.current.startSurfaceX,
                     startY: insertStateRef.current.startSurfaceY,
@@ -260,20 +297,33 @@ export function useSurfaceInteractionEvents({
             });
         };
 
+        let pendingFrameDragStart: ((event: MouseEvent) => void) | null = null;
+        const clearPendingFrameDragStart = () => {
+            if (pendingFrameDragStart) {
+                surfaceElement.removeEventListener("mousedown", pendingFrameDragStart, true);
+                pendingFrameDragStart = null;
+            }
+        };
+
         const handlePointerUp = (event: PointerEvent) => {
-            const held = heldClippedPressRef.current;
-            heldClippedPressRef.current = null;
+            clearPendingFrameDragStart();
+            const held = heldFramePressRef.current;
+            heldFramePressRef.current = null;
             if (
                 held &&
                 event.type === "pointerup" &&
-                Math.hypot(event.clientX - held.clientX, event.clientY - held.clientY) < GESTURE_DEADZONE_PX
+                Math.hypot(event.clientX - held.event.clientX, event.clientY - held.event.clientY) < GESTURE_DEADZONE_PX
             ) {
                 // After the mouseup that ends Moveable's drag, which comes after this event: changing
                 // the selection now would swap its targets in the middle of the gesture.
-                window.setTimeout(() => applySelectionPress(held), 0);
+                window.setTimeout(() => applySelectionPress(held.event, held.target), 0);
             }
             if (insertStateRef.current?.active) {
-                finishInsert();
+                if (event.type === "pointercancel") {
+                    cancelInsert();
+                } else {
+                    finishInsert();
+                }
             }
             stopPan();
         };
@@ -327,7 +377,14 @@ export function useSurfaceInteractionEvents({
                         selectionData.elementIds[selectionData.elementIds.length - 1] ??
                         null;
                 }
+                const pressedNode = target?.closest?.(SELECTABLE_TARGET) as HTMLElement | null;
+                const pressedId = pressedNode?.dataset.uiElementId;
+                const aimedElementId =
+                    pressedId && documentService.getDocument().elements[pressedId]
+                        ? pressedId
+                        : resolveSurfaceRootElementId(documentService.getDocument(), surfaceId);
                 insertStateRef.current = {
+                    aimedElementId,
                     active: true,
                     nodeType: tool.nodeType,
                     componentId: tool.componentId,
@@ -348,19 +405,97 @@ export function useSurfaceInteractionEvents({
                 return;
             }
 
-            if (tool.kind === "select" && !isMoveableTarget && pressDragsClippedSelection?.(event)) {
+            // Shift on something already selected takes it away - but only as a click. Pressed and
+            // dragged, it is the selection moving along one axis, and the selection has to still be
+            // there for it to move.
+            if (tool.kind === "select" && event.button === 0 && shiftPressTakesFromSelection(event, target)) {
+                heldFramePressRef.current = { event, target };
+                return;
+            }
+
+            if (tool.kind === "select" && !isMoveableTarget && pressDragsSelectionFrame?.(event)) {
                 // Held until the pointer comes up: dragged, it moved the selection; released where it
                 // was pressed, it is the click it would have been anywhere else.
-                heldClippedPressRef.current = event;
+                heldFramePressRef.current = { event, target: null };
+                clearPendingFrameDragStart();
+                if (startSelectionFrameDrag) {
+                    const start = (mouse: MouseEvent) => {
+                        pendingFrameDragStart = null;
+                        startSelectionFrameDrag(mouse);
+                    };
+                    pendingFrameDragStart = start;
+                    surfaceElement.addEventListener("mousedown", start, { capture: true, once: true });
+                }
                 return;
             }
 
             applySelectionPress(event);
         };
 
-        /** What a press does to the selection: select what it hit, or the surface when it hit nothing. */
-        const applySelectionPress = (event: PointerEvent) => {
-            const target = event.target as HTMLElement | null;
+        /**
+         * A press on Moveable's drag area. A multiple selection is moved by that area, drawn over the
+         * whole group in the overlay - outside `surfaceElement`, so `handlePointerDown` never hears
+         * it - and every press inside the group's box lands there rather than on an element. Read the
+         * element under it instead: a plain press still drags the group and, released without moving,
+         * selects that one element; Shift and Cmd/Ctrl act on it as they do anywhere else.
+         */
+        const handleOverlayPointerDown = (event: PointerEvent) => {
+            if (tool.kind !== "select" || event.button !== 0) {
+                return;
+            }
+            const beneath = elementBeneathMoveableArea(event);
+            if (!beneath) {
+                return;
+            }
+            if ((!event.shiftKey && !event.metaKey && !event.ctrlKey) || shiftPressTakesFromSelection(event, beneath)) {
+                heldFramePressRef.current = { event, target: beneath };
+                return;
+            }
+            applySelectionPress(event, beneath);
+        };
+
+        /** The selectable element under a press that landed on Moveable's drag area, or null. */
+        const elementBeneathMoveableArea = (event: PointerEvent): Element | null => {
+            const target = event.target as Element | null;
+            if (!target?.closest?.(".moveable-area")) {
+                return null;
+            }
+            const ownerDocument = surfaceElement.ownerDocument;
+            if (typeof ownerDocument.elementsFromPoint !== "function") {
+                return null;
+            }
+            for (const hit of ownerDocument.elementsFromPoint(event.clientX, event.clientY)) {
+                const node = hit.closest(SELECTABLE_TARGET);
+                if (node && surfaceElement.contains(node)) {
+                    return hit;
+                }
+            }
+            return null;
+        };
+
+        /** Whether a Shift press on `target` would take an element out of the selection. */
+        const shiftPressTakesFromSelection = (event: PointerEvent, target: Element | null): boolean => {
+            if (!event.shiftKey || !selectionData || selectionData.surfaceId !== surfaceId || selectionData.elementIds.length === 0) {
+                return false;
+            }
+            const node = target?.closest?.(SELECTABLE_TARGET) as HTMLElement | null;
+            const elementId = node?.dataset.uiElementId;
+            const doc = documentService.getDocument();
+            if (!elementId || !doc.elements[elementId]) {
+                return false;
+            }
+            const toggledId = event.metaKey || event.ctrlKey
+                ? elementId
+                : resolveSelectionLevelHit(doc, surfaceId, selectionData, elementId);
+            return selectionData.elementIds.includes(toggledId);
+        };
+
+        /**
+         * What a press does to the selection: select what it hit, or the surface when it hit nothing.
+         * `targetOverride` is what it counts as hitting when that is not the event's own target.
+         */
+        const applySelectionPress = (event: PointerEvent, targetOverride: Element | null = null) => {
+            const target = (targetOverride ?? event.target) as HTMLElement | null;
             const isInsideSurface = !!(target && surfaceElement.contains(target));
             const elementNode = target?.closest?.(SELECTABLE_TARGET) as HTMLElement | null;
             const isElementNode = !!elementNode;
@@ -376,11 +511,19 @@ export function useSurfaceInteractionEvents({
                         containerDrillLastPointerRef.current = null;
                         return;
                     }
-                    if ((event.metaKey || event.ctrlKey) && selectionData && selectionData.surfaceId === surfaceId) {
+                    // Cmd/Ctrl reaches the deepest element under the pointer in one press, past the
+                    // outermost-frame pick and the one-level-per-double-click drill. Shift adds to or
+                    // takes from the selection, at the selection's own level unless Cmd/Ctrl is held too.
+                    const deep = event.metaKey || event.ctrlKey;
+                    if (event.shiftKey && selectionData && selectionData.surfaceId === surfaceId && selectionData.elementIds.length > 0) {
+                        containerDrillLastPointerRef.current = null;
+                        const toggledId = deep
+                            ? elementId
+                            : resolveSelectionLevelHit(doc, surfaceId, selectionData, elementId);
                         const cur = selectionData.elementIds;
-                        const nextIds = cur.includes(elementId)
-                            ? cur.filter(id => id !== elementId)
-                            : [...cur, elementId];
+                        const nextIds = cur.includes(toggledId)
+                            ? cur.filter(id => id !== toggledId)
+                            : [...cur, toggledId];
                         if (nextIds.length === 0) {
                             selectSurfaceForProperties(stateService, surfaceId, uiService);
                         } else {
@@ -388,17 +531,15 @@ export function useSurfaceInteractionEvents({
                                 editor: "ui",
                                 surfaceId,
                                 elementIds: nextIds,
-                                primaryId: elementId,
+                                primaryId: nextIds.includes(toggledId) ? toggledId : nextIds[nextIds.length - 1],
                             });
                         }
-                    } else if (event.shiftKey && selectionData && selectionData.surfaceId === surfaceId) {
-                        const nextIds = selectionData.elementIds.includes(elementId)
-                            ? selectionData.elementIds
-                            : [...selectionData.elementIds, elementId];
+                    } else if (deep) {
+                        containerDrillLastPointerRef.current = null;
                         stateService.setUIElementSelection({
                             editor: "ui",
                             surfaceId,
-                            elementIds: nextIds,
+                            elementIds: [elementId],
                             primaryId: elementId,
                         });
                     } else {
@@ -450,12 +591,15 @@ export function useSurfaceInteractionEvents({
         };
 
         surfaceElement.addEventListener("pointerdown", handlePointerDown);
+        overlayElement?.addEventListener("pointerdown", handleOverlayPointerDown);
         window.addEventListener("pointermove", handlePointerMove);
         window.addEventListener("pointerup", handlePointerUp);
         window.addEventListener("pointercancel", handlePointerUp);
 
         return () => {
+            clearPendingFrameDragStart();
             surfaceElement.removeEventListener("pointerdown", handlePointerDown);
+            overlayElement?.removeEventListener("pointerdown", handleOverlayPointerDown);
             window.removeEventListener("pointermove", handlePointerMove);
             window.removeEventListener("pointerup", handlePointerUp);
             window.removeEventListener("pointercancel", handlePointerUp);
@@ -478,8 +622,128 @@ export function useSurfaceInteractionEvents({
         insertSnapEnabled,
         insertSnapSuspended,
         insertDrawEnabled,
-        pressDragsClippedSelection,
+        pressDragsSelectionFrame,
+        startSelectionFrameDrag,
+        overlayElement,
     ]);
+
+    // Space held over the canvas turns a drag into a pan, whatever tool is chosen - the way every
+    // design tool pans without a middle button or a trip to the Hand tool. Its own capture-phase
+    // listener, so the press never reaches selection, Selecto or Moveable.
+    useEffect(() => {
+        if (!surfaceElement) {
+            return undefined;
+        }
+        const view = surfaceElement.ownerDocument.defaultView;
+        if (!view) {
+            return undefined;
+        }
+        let pointerInside = false;
+        let spaceHeld = false;
+        let panning = false;
+        let previousCursor: string | null = null;
+
+        const setCursor = (cursor: string | null) => {
+            if (cursor === null) {
+                if (previousCursor !== null) {
+                    surfaceElement.style.cursor = previousCursor;
+                    previousCursor = null;
+                }
+                return;
+            }
+            if (previousCursor === null) {
+                previousCursor = surfaceElement.style.cursor;
+            }
+            surfaceElement.style.cursor = cursor;
+        };
+        const isTyping = (target: EventTarget | null) =>
+            target instanceof Element && Boolean(target.closest("textarea, input, select, [contenteditable='true']"));
+
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.code !== "Space" || event.metaKey || event.ctrlKey || event.altKey || isTyping(event.target)) {
+                return;
+            }
+            if (!pointerInside && !spaceHeld) {
+                return;
+            }
+            // Not a page scroll, and not a click on whatever button has focus.
+            event.preventDefault();
+            if (!spaceHeld) {
+                spaceHeld = true;
+                setCursor(panning ? "grabbing" : "grab");
+            }
+        };
+        const onKeyUp = (event: KeyboardEvent) => {
+            if (event.code !== "Space" || !spaceHeld) {
+                return;
+            }
+            event.preventDefault();
+            spaceHeld = false;
+            if (!panning) {
+                setCursor(null);
+            }
+        };
+        const onPointerDown = (event: PointerEvent) => {
+            if (!spaceHeld || event.button !== 0) {
+                return;
+            }
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            panning = true;
+            setCursor("grabbing");
+            panStateRef.current.active = true;
+            panStateRef.current.startX = event.clientX;
+            panStateRef.current.startY = event.clientY;
+            const current = stateService.getViewportTransform();
+            panStateRef.current.startOffsetX = current.offsetX;
+            panStateRef.current.startOffsetY = current.offsetY;
+            // Released outside the window, the pan still ends.
+            try {
+                surfaceElement.setPointerCapture(event.pointerId);
+            } catch {
+                // An element that can no longer capture: the window-level pointerup still ends it.
+            }
+        };
+        const onPointerUp = () => {
+            if (!panning) {
+                return;
+            }
+            panning = false;
+            setCursor(spaceHeld ? "grab" : null);
+        };
+        const onEnter = () => {
+            pointerInside = true;
+        };
+        const onLeave = () => {
+            pointerInside = false;
+        };
+        const onBlur = () => {
+            spaceHeld = false;
+            if (!panning) {
+                setCursor(null);
+            }
+        };
+
+        surfaceElement.addEventListener("pointerdown", onPointerDown, true);
+        surfaceElement.addEventListener("pointerenter", onEnter);
+        surfaceElement.addEventListener("pointerleave", onLeave);
+        view.addEventListener("keydown", onKeyDown, true);
+        view.addEventListener("keyup", onKeyUp, true);
+        view.addEventListener("pointerup", onPointerUp, true);
+        view.addEventListener("pointercancel", onPointerUp, true);
+        view.addEventListener("blur", onBlur);
+        return () => {
+            surfaceElement.removeEventListener("pointerdown", onPointerDown, true);
+            surfaceElement.removeEventListener("pointerenter", onEnter);
+            surfaceElement.removeEventListener("pointerleave", onLeave);
+            view.removeEventListener("keydown", onKeyDown, true);
+            view.removeEventListener("keyup", onKeyUp, true);
+            view.removeEventListener("pointerup", onPointerUp, true);
+            view.removeEventListener("pointercancel", onPointerUp, true);
+            view.removeEventListener("blur", onBlur);
+            setCursor(null);
+        };
+    }, [panStateRef, stateService, surfaceElement]);
 
     useEffect(() => {
         if (!surfaceElement) {
@@ -488,19 +752,28 @@ export function useSurfaceInteractionEvents({
 
         const handleWheel = (event: WheelEvent) => {
             event.preventDefault();
+            // The live view, not the one this listener was set up with: a trackpad sends wheel events
+            // faster than React re-renders, and every event read from a stale view lost its delta.
+            const viewport = stateService.getViewportTransform();
             const rect = surfaceElement.getBoundingClientRect();
             const pageDeltaX = resolveSurfaceWheelPageDelta(rect.width || surfaceElement.clientWidth);
             const pageDeltaY = resolveSurfaceWheelPageDelta(rect.height || surfaceElement.clientHeight);
             const normalizedDeltaX = normalizeSurfaceWheelDelta(event.deltaX, event.deltaMode, pageDeltaX);
             const normalizedDeltaY = normalizeSurfaceWheelDelta(event.deltaY, event.deltaMode, pageDeltaY);
-            const isZoomInteraction = event.ctrlKey || (tool.kind === "pan" && normalizedDeltaY !== 0);
+            // A trackpad pinch arrives as a wheel with Ctrl set by the browser. Cmd+wheel is how a
+            // Mac mouse zooms (every design tool does it); before, it fell through to a pan.
+            const isPinch = event.ctrlKey && !event.metaKey;
+            // The hand tool used to turn the plain wheel into zoom as well, so the same gesture that
+            // scrolled the canvas a moment before zoomed it once H was pressed; the blueprint's hand
+            // tool keeps scrolling. Zoom is the modifier's, whichever tool is out.
+            const isZoomInteraction = event.ctrlKey || event.metaKey;
 
             if (isZoomInteraction) {
                 const pointerX = event.clientX - rect.left;
                 const pointerY = event.clientY - rect.top;
                 const currentScale = Math.max(0.0001, viewport.scale);
-                const zoomSpeed = event.ctrlKey ? PINCH_ZOOM_SPEED : WHEEL_ZOOM_SPEED;
-                const zoomDeltaLimit = event.ctrlKey
+                const zoomSpeed = isPinch ? PINCH_ZOOM_SPEED : WHEEL_ZOOM_SPEED;
+                const zoomDeltaLimit = isPinch
                     ? SURFACE_PINCH_ZOOM_DELTA_LIMIT_PX
                     : SURFACE_WHEEL_ZOOM_DELTA_LIMIT_PX;
                 const zoomDeltaY = clampSurfaceWheelDelta(normalizedDeltaY, zoomDeltaLimit);
@@ -509,7 +782,10 @@ export function useSurfaceInteractionEvents({
                 if (nextScale === currentScale) {
                     return;
                 }
-                const surfacePoint = clientToSurfaceCoords(event.clientX, event.clientY);
+                const surfacePoint = {
+                    x: (pointerX - viewport.offsetX) / currentScale,
+                    y: (pointerY - viewport.offsetY) / currentScale,
+                };
                 const nextOffsetX = pointerX - surfacePoint.x * nextScale;
                 const nextOffsetY = pointerY - surfacePoint.y * nextScale;
                 stateService.updateViewport({

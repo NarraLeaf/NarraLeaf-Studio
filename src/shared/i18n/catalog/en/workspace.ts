@@ -137,6 +137,7 @@ export const workspace = {
             clearStyleShort: "Plain",
             runTagHint: "Copy the ‹n› tags onto the words they belong on. They carry the styling, the pauses and the portrait changes.",
             emptyStory: "This story has no translatable lines yet.",
+            loadFailed: "This story could not be read, so its lines cannot be shown.",
             emptyFilter: "Nothing matches this filter.",
             noStories: "Create a story first. Its lines appear here for translation.",
             statusUntranslated: "Untranslated",
@@ -161,16 +162,9 @@ export const workspace = {
                     other: "Delete {count} orphan translations?",
                 },
                 deleteDetail: "This cannot be undone. A line that is enabled or restored later needs translating again.",
+                changed: "Stories or translations changed. Review the orphan list before deleting again.",
                 unknown: "A story cannot be read, so orphan translations are not listed.",
             },
-        },
-        live: {
-            // On the mark a line wears while somebody else is translating it. A person is named:
-            // there is no width for a name beside the monogram, and a truncated one names nobody.
-            entryClaimed: "{name} is translating this line",
-            // The source column of a named-key row is a different document from the translation
-            // beside it, so it names a different act. Both can be held at once, by two people.
-            keyClaimed: "{name} is editing this string",
         },
     },
     voice: {
@@ -398,6 +392,9 @@ export const workspace = {
             // plural in a data-loss warning reads as a placeholder nobody finished.
             detailOne: "A file could not be read, so part of the project is missing from this window. Editing now can write this incomplete state over the files that are still intact.",
             detailMany: "{count} files could not be read, so part of the project is missing from this window. Editing now can write this incomplete state over the files that are still intact.",
+            // {operation} is one of `operations` below, so it reads as what the workspace was doing.
+            detailOneNamed: "{operation} failed: “{file}” could not be read, so part of the project is missing from this window. Editing now can write this incomplete state over the files that are still intact.",
+            detailManyNamed: "{operation} failed: {count} files could not be read, starting with “{file}”, so part of the project is missing from this window. Editing now can write this incomplete state over the files that are still intact.",
             enter: "Open in recovery mode",
         },
         // Each key names what the workspace was doing, not what went wrong: the error itself is
@@ -449,11 +446,52 @@ export const workspace = {
             agentEdit: "agent edit",
             agentPluginEdit: "agent: {tool}",
             importPsd: "PSD import",
+            addPoses: "Add poses",
             importAudio: "audio import",
+        },
+        // A team project: undo sends what was there before as a new edit, and refuses where that
+        // would overwrite a later change, the content is gone, or the step is still on its way.
+        team: {
+            undoRefused: "Cannot undo",
+            redoRefused: "Cannot redo",
+            changed: "This content has been changed since this step. Taking it would overwrite those changes.",
+            gone: "The content this step changed has been deleted.",
+            pending: "This step is still waiting for the server. Try again in a moment.",
+            syncing: "The project is syncing with the server. Try again in a moment.",
+            unavailable: "This step has no record of what it replaced.",
+            offline: "This step was recorded offline, and the files it changed cannot be brought back through the server.",
         },
     },
     // An AI agent connected over Studio's MCP endpoint: its status bar cell and the cell's menu.
     agent: {
+        editorLock: {
+            title: {
+                story: "{client} is editing the story",
+                interface: "{client} is editing the interface",
+            },
+            detail: {
+                readOnly: "Read-only for now",
+                readWrite: "Switched to read-write",
+            },
+            action: {
+                readWrite: "Read-write",
+                readOnly: "Read-only",
+            },
+            fallbackClient: "Agent",
+            reason: {
+                story: "An agent is editing the story, so it is read-only for you. Switch it to read-write on the notice at the top of the editor",
+                interface: "An agent is editing the interface, so it is read-only for you. Switch it to read-write on the notice at the top of the editor",
+            },
+        },
+        devMode: {
+            status: "Agent in use",
+            tooltip: "Show the Dev Mode window, view only",
+            confirmTitle: "An agent is using Dev Mode",
+            confirmStopDetail: "Stopping it interrupts the agent's play-test",
+            confirmLaunchDetail: "Running the game now interrupts the agent's play-test and hands Dev Mode back to you",
+            confirmStop: "Stop",
+            confirmLaunch: "Run",
+        },
         status: {
             editing: "Agent editing: {name}",
             working: "Agent working",
@@ -461,6 +499,7 @@ export const workspace = {
             edited: "Agent edited: {name}",
             unknownClient: "external agent",
             paused: "Agent paused",
+            pausedTakeover: "Agent paused: you took over Dev Mode",
         },
         menu: {
             pause: "Pause agent",
@@ -581,7 +620,7 @@ export const workspace = {
                 writes_disabled: "Changes not allowed",
                 paused: "Paused",
                 frozen: "Project frozen",
-                live_session: "Live session running",
+                live_session: "Team project",
                 stale_revision: "Changed since read",
                 check_failed: "Check failed",
                 not_found: "Not found",
@@ -669,6 +708,8 @@ export const workspace = {
             playtest_hover: "Hover in the game",
             playtest_key: "Press a key in the game",
             playtest_stop: "Stop playing",
+            editor_lock: "Set an editor read-only",
+            editor_unlock: "Give an editor back",
             playtest_variables: "Read the game's variables",
             console_read: "Read Studio's console",
             build: "Build the game",
@@ -684,6 +725,78 @@ export const workspace = {
      * only what is new to this panel is here.
      */
     team: {
+        docs: {
+            refused: "The server did not take that edit",
+            refusedWithdrawn: "The server did not take that edit, so it has been taken back out of the editor",
+            refusedReasons: {
+                nothingThere: "What it changes is not on the server, or it changed nothing",
+                conflict: "Somebody else changed it first",
+                rejected: "It does not apply to the project as the server holds it",
+                unreachable: "The server could not be reached",
+            },
+            areaRefused: "You may not change this part of the project",
+            syncingRefused: "Edits are paused while syncing with the server",
+            syncingRefusedDetail: "That edit was not made. Make it again once syncing has finished",
+            areaRefusedDetail: "The project's owners let you edit: {areas}",
+            areaNames: {
+                story: "story",
+                characters: "characters",
+                assets: "assets",
+                ui: "UI",
+                localization: "localization",
+                config: "game config",
+            },
+            restored: "{by} restored an earlier version for everyone",
+            diverged: "This window fell out of step with the server and will start again from the last saved version",
+            kernelMismatch: "This Studio and the Team server run different editing kernels (Studio {ours}, server {theirs}). Edits stay on this machine until both are updated.",
+            localKeptCommit: "Local work kept before taking the team version",
+            localKept: "Your local work was saved in this project's local history before taking the team's version.",
+            localKeepFailed: "Your local work could not be saved first, so the team's version was not taken. Working offline.",
+            history: "History",
+            historyHint: "Edits are saved on the server as they are made. A version is saved automatically when the project is idle; save a version manually to mark a point to restore.",
+            saveVersion: "Save version",
+            versionLabel: "Name this version (optional)",
+            restore: "Restore",
+            restoreConfirm: "Restore this version for everyone? It is saved as a new version and can be undone the same way.",
+            noVersions: "No versions yet",
+            online: "Live",
+            offline: "Offline: edits are kept on this machine and sent after reconnecting",
+            syncing: "Syncing",
+            readOnly: "Read-only role in this project",
+            conflictsTitle: "Edits that could not be applied",
+            conflictsHint: "These edits collided with the version on the server. Choose which to apply anyway.",
+            conflictItem: "Project item",
+            conflictChanged: "Changed",
+            conflictRemoved: "Removed",
+            conflictSceneAdded: "Scene added",
+            conflictSceneRemoved: "Scene removed",
+            conflictSceneRenamed: "Scene renamed",
+            conflictSceneMoved: "Scene moved",
+            conflictStartingScene: "Starting scene changed",
+            conflictSnapshots: "Scene snapshots changed",
+            conflictLayers: "Scene layers changed",
+            conflictRowsAdded: "Rows added",
+            conflictRowsChanged: "Rows changed",
+            conflictRowsRemoved: "Rows removed",
+            conflictRowsMoved: "Rows moved",
+            dismiss: "Dismiss",
+            savedBy: "saved by {name}",
+            automatic: "Automatic",
+            preview: "View",
+            previewing: "Viewing a saved version. Changes here are not saved",
+            backToPresent: "Back to now",
+            compare: "Compare with now",
+            comparing: "Changes since this version",
+            noDifferences: "No changes since this version",
+            documentAdded: "Made since this version",
+            documentRemoved: "Removed since this version",
+            loadMore: "Load more",
+            override: "Apply",
+            close: "Close",
+            conflictFile: "{path}: also changed by the team; the server version is open",
+            detachedHint: "This is a personal copy of a team project. Reconnecting sends later changes to the team project; anything the team also changed is listed to choose from.",
+            reconnect: "Reconnect to the team project",
+        },
         // The product name, said in full, because this is where an author meets it. Every other
         // line in the panel calls a server a server.
         title: "NarraLeaf Team",
@@ -710,7 +823,9 @@ export const workspace = {
         useSignIn: "Use the sign-in as {name}…",
         // On the sign-out control beside "Signed in as". Signing out here is this project's and no
         // other's; Settings is where the sign-in leaves the machine.
-        signOutHint: "Only this project is signed out. Other projects that use this sign-in are not affected.",
+        // While a team project is open its server settings cannot change; that happens from the
+        // launcher or Settings once the project is closed.
+        serverLocked: "To change server, sign out or convert to a personal project, close this project first.",
         // Opens Settings, where a server is added to this machine and signed out of. The ellipsis
         // is this catalog's mark for a control that opens somewhere else.
         manage: "Manage servers…",
@@ -724,160 +839,119 @@ export const workspace = {
         // workspace began checking on its own.
         connected: "Connected",
         unreachable: "That server is not answering.",
+        // Answering, and refusing the sign-in kept here: the token expired or was revoked.
+        signedOut: "The sign-in to that server has expired.",
         // The eyebrow over who is here and what is open.
         presence: "Collaboration",
         // How many installations have this project open, this one included.
         hereAlone: "Only this machine",
         hereMany: "{count} machines",
-        // A room somebody opened on this project. `liveOpen` is the only deliberate act in
-        // this panel: everything else follows from a window being open.
-        liveOpen: "Start a live session",
-        liveUntitled: "Live session",
-        liveMembers: "{count} in",
-        liveLeave: "Leave",
-        liveEnd: "End",
-        // Why one may not be started or joined. A workspace holds one freeze at a time, so
-        // each of these names the state that has to be left first.
-        liveBlockedRevision: "Leave the version you are looking at to start or join a live session.",
-        liveBlockedManual: "Unfreeze the workspace to start or join a live session.",
-        liveBlockedMerge: "Finish the merge to start or join a live session.",
-        liveBlockedRecovery: "Live sessions are unavailable in recovery mode.",
-        liveBlockedSession: "This workspace is already in a live session.",
-        liveBlockedTakenOver: "This project is now open in another NarraLeaf Studio.",
-        // Where this window stands in the room it is in, in the slot the member count uses
-        // outside one. Values with no labels, like every other fact in this panel.
-        liveHost: "Host",
-        liveGuest: "Guest",
-        liveEntering: "Entering",
-        // Standing in front of a host who has not answered yet. Its own word rather than
-        // "Entering", because nothing on this machine has happened and nothing will until
-        // somebody else looks at a notification.
-        liveAsking: "Waiting to be let in",
-        liveLeaving: "Leaving",
-        // Joined, and still applying everything the room did before this window arrived.
-        liveCatchingUp: "Catching up with the session.",
-        // What stands between this project and a session, each naming the one thing that
-        // has to be true before a room can be opened or joined.
-        liveNoStory: "Add a story to start a live session.",
-        liveNoServer: "Connect this project to a server to start or join a live session.",
-        liveNoInstance: "That server has not answered this machine yet.",
-        liveNoRepository: "This project has no version history.",
-        liveNoRevision: "Record a version to start a live session.",
-        liveCloneRequired: "That session is on {project}. Open that project to join it.",
-        // Reached only by starting a session now: joining adopts the version the room opened on, so
-        // there is no longer such a thing as a copy that cannot reach it.
-        liveVersionMismatch: "This project and the server have both changed since they last met.",
-        liveVersionMismatchNext: "Get the server's versions, settle any differences, then try again.",
-        liveRoomGone: "That session is no longer open.",
-        liveRoomGoneNext: "Start one, or wait for the host to open it again.",
-        // Wrong digits and digits nobody is using, in one sentence, because the server answers
-        // both with one: telling them apart would turn guessing into a map of which rooms exist.
-        liveNoSuchCode: "No live session has that passcode.",
-        liveJoinRefused: "The host did not let you in.",
-        // Not a refusal. The request is still standing on the server; this window stopped waiting.
-        liveJoinUnanswered: "Nobody answered.",
-        liveJoinUnansweredNext: "Ask again from the Team screen in the launcher when they are back.",
-        // The room is there and this window still cannot follow it: the first because the
-        // host is old enough not to say which story it opened on, the second because the
-        // story it named is not in this copy even after syncing.
-        liveRoomStoryUnknown: "That session does not say which story it is about. Ask the host to update Studio.",
-        liveStoryNotHere: "That session is about a story this project does not have.",
-        liveStoryNotHereNext: "Ask the host to send that story to the server, then try again.",
-        liveRefused: "That server refused the session.",
-        liveRefusedNext: "Try again once that server answers.",
-        liveFailed: "The live session could not be started.",
-        liveFailedNext: "Try again.",
-        liveNoInstanceNext: "Check the connection to that server, then try again.",
-        liveNoRepositoryNext: "Enable version control for this project, then try again.",
-        liveMergeConflictsNext: "Settle the merge, then try again.",
-        // How a session ended, for the two endings the author did not ask for. Leaving is
-        // silent: they pressed the control and watched the row change.
-        // Both halves, because the second one is what the author is about to see on screen: the
-        // room's document was written over this tree on the way in, and it has just been written
-        // back. Without it the editor changing under them is an unexplained third event.
-        liveEndedHostLeft: "The host left. The session is over, and your own work is back.",
-        // Said once per person per room, and never about the people who were already in it when
-        // this window arrived: those are the room rather than something that happened in it.
-        liveJoined: "{name} joined the session.",
-        // The host's, and the two answers are on the notice itself - sending them to find a panel
-        // while somebody waits is the interruption this is meant to avoid.
-        liveAsked: "{name} is asking to join the session.",
-        // On the title-bar control, where the dot is. A count rather than a name: the names are
-        // one press away, and a tooltip that named one of three would be describing a queue by
-        // whoever happened to be at the front of it.
-        liveWaitingToJoin: "{count} waiting to join",
-        // The heading over the same two answers inside the dialog, which is where the title
-        // bar's mark points. A count would be a second copy of what the mark already said.
-        liveWaitingLabel: "Waiting to be let in",
-        liveAdmit: "Let in",
-        liveTurnAway: "Not now",
-        // How people get into a room, as the three controls that set it. Each says both halves:
-        // whether the room can be found, and whether a person decides who comes in.
-        liveRuleOpen: "Anyone on the server",
-        liveRuleOpenDetail: "Listed for everybody, and they join without asking.",
-        liveRuleRequest: "Anyone, once you say yes",
-        liveRuleRequestDetail: "Listed for everybody, and you answer each person who asks.",
-        liveRuleCode: "Only with the passcode",
-        liveRuleCodeDetail: "Not listed. Anybody with the four digits joins without asking.",
-        // Beside the digits. The one thing an author would otherwise find out by trying it.
-        liveCodeFixed: "One passcode per session. To change it, end this one and start another.",
-        liveCodeLabel: "Passcode",
-        // Said as what happened to this copy rather than as a goodbye: the session is gone
-        // AND what is on this disk is not what the others are looking at.
-        liveEndedDiverged: "This copy stopped matching the session and left it.",
-        liveEndedDivergedNext: "Get from the server before joining again.",
-        // The collaboration control in the title bar, and the dialog behind it. The control is
-        // drawn for every project pointed at a Team server, including the ones that cannot open a
-        // room right now: a control that appears only once everything is in place cannot be used
-        // to find out what is missing, so it goes inert and says which answer it is waiting for.
-        livePresence: "Live session",
-        liveConnecting: "Connecting to that server.",
-        liveUnsupported: "That server does not offer live sessions.",
-        liveNobody: "No live session on this project.",
-        liveRoomOpen: "{name} has a live session open.",
-        // What the two irreversible acts do, said before they are taken rather than discovered
-        // afterwards. Both take seconds, neither can be cancelled, and both freeze the project.
-        liveStartWhat: "Starting records a checkpoint, sends it to the server, and freezes everything in this project except the documents a session carries.",
-        // Where the way into somebody else's room is, said wherever one is reported. Every way in
-        // is in the launcher, because joining usually means getting the project first.
-        liveJoinFromLauncher: "Join it from the Team screen in the launcher.",
-        // Which document a session is about. The picker on the way in, and the value afterwards.
-        liveStory: "Story",
-        liveHostedBy: "Hosted by {name}",
-        // Who is in the room, by account. The host is marked because leaving means something
-        // different for that window: it ends the room for everybody.
-        liveMembersLabel: "In the session",
-        liveThisMachine: "This machine",
-        // Where the work that was uncommitted on the way in went. A checkpoint nobody can name is
-        // a checkpoint nobody can go back to, which is why this is stated rather than left to the
-        // version panel to be found in.
-        liveCheckpoint: "Checkpoint",
-        liveCheckpointAt: "Uncommitted work was recorded at {version} on the way in.",
-        liveCheckpointNone: "There was nothing uncommitted to record.",
-        // The guest's own traffic. Drawn only while it is not zero: a document does not move under
-        // a guest's hands until the host answers, and without this that is indistinguishable from
-        // an editor that has stopped working.
-        livePendingOne: "1 change is waiting for the host.",
-        livePendingMany: "{count} changes are waiting for the host.",
-        // What the session takes, said once rather than discovered one control at a time. Named by
-        // what an author would go looking for rather than by document kind, and kept in step with
-        // `shared/live/sharedDocuments`: a sentence that lists less than the session carries sends
-        // somebody hunting for a control that was working all along.
-        liveFrozenWhat: "The stories, the cast, the translations, the whole asset library - files included - and the project's own tables (the dictionary, the audio tracks, the asset sets, the variables, the translation keys, the build variants, the DLC and the palette) are saved. Everything else here is current and read-only until the session ends.",
-        liveUnavailableHere: "Unavailable in a live session.",
-        // Rows somebody else is writing, gathered where they can be read without hunting for the
-        // mark on each one.
-        liveClaimsLabel: "Lines being written",
-        liveClaimOne: "{name} is writing 1 line.",
-        liveClaimMany: "{name} is writing {count} lines.",
+        commitTodos: {
+            title: "Finished by this version",
+            hint: "Ticked to-dos are marked done after the commit, with the version that finished them",
+            failed: "The version was recorded, but {count} to-dos could not be marked done",
+        },
+        editingNotice: {
+            here: "{name} is editing this too ({since}).",
+            justNow: "just opened",
+            minutes: "for {minutes} min",
+            dismiss: "Got it",
+        },
+        assetLock: {
+            theirs: "{name} has locked this asset until {until}. Until then the server refuses changes to it from anybody else.",
+            mine: "You have locked this asset until {until}. Nobody else can change it until then.",
+            release: "Unlock",
+            dismiss: "Got it",
+        },
+        requests: {
+            askReview: "Ask for a review",
+            assignLanguage: "Assign a translation or voice",
+            askAsset: "Ask for an asset",
+            reviewTitle: "What to review, e.g. “chapters 3–5”",
+            reviewer: "Reviewer",
+            from: "From",
+            fromStart: "(the start)",
+            to: "To",
+            sendReview: "Send request",
+            kindTranslation: "Translation",
+            kindVoice: "Voice",
+            locale: "Locale, e.g. ja",
+            nobodyYet: "Nobody yet",
+            assign: "Assign",
+            translateTitle: "Translate “{story}” → {locale}",
+            voiceTitle: "Voice “{story}” ({locale})",
+            assetPlaceholder: "What is needed, e.g. “Ada crying variant”",
+            sendAsset: "Send",
+            sent: "Sent; follow it on the board in the web console",
+            failed: "Not sent; check the connection or your role",
+            useTemplate: "Apply a project template",
+            noTemplates: "There are no templates on this server yet. Save a project as one under Progress → Templates in the web console.",
+            templateHolds: "{members} members · {milestones} milestones · {todos} to-dos",
+            applyTemplate: "Apply",
+            templateApplied: "Applied: {members} members, {milestones} milestones and {todos} to-dos added",
+        },
+        buildUpload: {
+            upload: "Upload to Team",
+            retry: "Retry",
+            tip: "Put this build on the team server, where the team can download and play it",
+            sending: "Uploading {percent}%",
+            done: "Uploaded",
+            failed: "Upload failed: {reason}",
+        },
+        playtest: {
+            title: "Playtest note",
+            atRow: "It will be kept beside the line that was playing.",
+            noRow: "Nothing was playing, so it will be kept beside the project.",
+            placeholder: "What went wrong here? (⌘/Ctrl+Enter to send)",
+            unavailable: "This project is not on a team server that keeps pictures and comments, so the note cannot be sent.",
+            cancel: "Cancel",
+            send: "Send",
+            sending: "Sending…",
+            failed: "The note could not be sent.",
+        },
+        assetRequest: {
+            title: "Is “{name}” the answer to an asset request?",
+            detail: "Pick the request and the asset is linked to it, closing it.",
+            none: "No",
+        },
+        roleNotice: {
+            reviewer: "Reviewer role in this project: read, comment and take to-dos; committing and sending changes are not allowed.",
+            viewer: "Viewer role in this project: read only; commenting, committing and sending changes are not allowed.",
+            dismiss: "Got it",
+        },
+        latency: {
+            value: "{ms} ms",
+            title: "Round trip to the server: median of the last 5 is {median} ms, the last was {last} ms",
+            reconnecting: "Reconnecting",
+        },
+        account: {
+            history: "Version history",
+            add: "Add account",
+            manage: "Manage Team",
+            online: "Online {count}",
+            onlineEmpty: "Nobody is online",
+            offline: "Not connected to the Team server",
+            // The server refused the token kept here: it expired, or the server ended this
+            // device's sign-in. Waiting does not bring it back; signing in again does.
+            signedOut: "This sign-in has expired. Sign in again",
+        },
+        notifications: {
+            label: "Notifications",
+            empty: "No notifications",
+            markAllRead: "Mark all read",
+            mention: "{who} mentioned you in a comment",
+            reply: "{who} replied in a thread you are in",
+            assigned: "{who} gave you a to-do",
+            "review-requested": "{who} asked you to review",
+            "review-answered": "{who} answered your review request",
+            "access-requested": "{who} asked for access",
+            "access-decided": "{who} answered your access request",
+            watch: "{who} changed something you watch",
+        },
+        projectUnavailableHere: "Unavailable in a Team project.",
         // The way out of the session, in the version rail's frozen strip. Named after the mode it
         // leaves, and after what leaving does for this window in particular.
-        liveFrozenTitle: "A live session is open.",
-        liveLeaveSession: "Leave the live session",
-        liveEndSession: "End the live session",
-        // What a host leaving a room with somebody else in it does. There is no successor: the host
-        // holds the only copy that counts, so everybody else goes back to their own work.
-        liveEndSessionForEveryone: "End the session for everyone",
+        projectFrozenTitle: "Team project: changes are synced through the Team server.",
         // What is attached to the project without being in it, and how much of it was
         // written against a version that is no longer the current one.
         attached: "{count} attached",
@@ -964,6 +1038,9 @@ export const workspace = {
         editorTabsLabel: "Editor tabs",
         // The searchable command palette (Cmd/Ctrl+Shift+P): one list of every action, menu
         // command, and described shortcut, filtered as you type.
+        quickSwitch: {
+            group: "Editor group {number}",
+        },
         commandPalette: {
             title: "Command Palette",
             placeholder: "Type a command…",
@@ -1209,6 +1286,7 @@ export const workspace = {
             // The documents themselves are named where the author asks what a session takes -
             // `liveFrozenWhat` - rather than here, which is a line under a title in a status bar.
             frozenDetailSession: "A live session is open, and only the documents it carries are saved. Leave the session to change anything else.",
+            frozenDetailTeam: "This is not shared through the team server, so a change here would reach nobody. While offline, only stories are saved.",
             // A merge has no "unfreeze": the working tree holds two sides at once until the
             // merge is finished, so naming that is the only useful thing this can say.
             frozenDetailMerge: "A merge is unfinished. Finish it from the version panel to resume saving.",
@@ -1228,7 +1306,9 @@ export const workspace = {
                 assetSets: "asset sets",
                 brand: "brand palette",
                 dictionary: "project dictionary",
+                storyComments: "story comments",
                 transformPresets: "transform presets",
+                storyCommands: "story commands",
                 saveSchema: "save fields",
                 characters: "characters",
                 project: "project settings",
@@ -1236,8 +1316,10 @@ export const workspace = {
                 // Studio's own state rather than the author's project, named for the notice that
                 // says one of them could not be saved.
                 projectIcon: "project icon",
+                playerTile: "Player tile image",
                 panelLayout: "panel layout",
                 recentColors: "recent colors",
+                teamDocs: "your place in the team project",
                 pluginData: "plugin data",
                 // Not a document store: the row an author has open for editing, whose words the
                 // documents have not been told about yet.
@@ -1350,6 +1432,7 @@ export const workspace = {
             // control that is itself unavailable. Which settings a session does leave writable is
             // said where the session is started or joined, not on every greyed control.
             unavailableLive: "Unavailable during a live session. Leave the session to use it.",
+            unavailableTeam: "Not shared through the team server, so it cannot be edited in a team project (offline, only stories can be edited)",
         },
         // Hover text on every control switched off because the project is not trusted. One
         // string for all of them, on the same bargain the freeze sentence above makes: the
@@ -1484,6 +1567,8 @@ export const workspace = {
             // A question rather than an instruction, and it says "optional" because it is: an empty
             // message is a valid revision, and one with no message names itself in the list above.
             commitPlaceholder: "What changed? (optional)",
+            openThreadsInChanges: "{count} open comments are in the stories this version changes.",
+            openThreadsShow: "Show",
             commitMessage: "Version message",
             // Asked in the panel, once, while the setting is empty. Says what the name is FOR
             // rather than naming the field: "Author name" is what Settings calls it, and there it
@@ -1622,7 +1707,6 @@ export const workspace = {
                 // A project with no server, which is every project until someone says otherwise.
                 // One line and one button, because connecting is a decision rather than a default.
                 none: "Not connected to a server",
-                connect: "Connect to a server",
                 // Pointing a project that already has a server at a different one. Named for the
                 // change rather than for the connection - a project with a server is not being
                 // asked to connect to one - and it carries this catalog's ellipsis, the mark of a
@@ -1640,40 +1724,10 @@ export const workspace = {
                  * one, so it can be in no list.
                  */
                 picker: {
-                    title: "Connect to a server",
-                    // Asked of the server as soon as one is chosen, because what this project
-                    // becomes on it depends on what is already there.
-                    reading: "Reading what this server holds",
-                    // The server already holds this project - matched on the repository id,
-                    // which is the only thing that survives a rename on either end. There is
-                    // nothing left to decide, so the name is stated rather than asked for.
-                    already: "This server already holds this project, as {name}.",
-                    // The path on the end of the address, which is what the repository is
-                    // called on the server and what a collaborator clones by. Filled in from
-                    // the project's folder, because that is the answer nearly every time.
-                    nameLabel: "Name on the server",
-                    namePlaceholder: "my-game",
-                    nameHint: "Letters, digits, dots, dashes and underscores.",
-                    // Both refusals belong to the server and are said here instead of there:
-                    // one comes back as a bare status code, and the other after the dialog
-                    // has closed on a publish that is already half done.
-                    nameInvalid: "A name on a server can hold letters, digits, dots, dashes and underscores.",
-                    nameTaken: "This server already has a project with that name.",
-                    // What the button does where the server has never seen this project: it
-                    // records it, points at it, and sends every version on this machine.
-                    createAndSend: "Create and send",
-                    empty: "No servers have been added.",
                     // The last row of the list. The ellipsis is the convention for a control
                     // that opens somewhere else: this one opens Settings and closes the dialog.
                     add: "Add a server…",
-                    // The project names a server this machine has no account on: a copy somebody
-                    // sent, or a server that was signed out of. Stated with the address it names,
-                    // because the remedy is the row under it and not a box to retype it into.
-                    unknownServer: "This project uses {host}, which has not been added on this machine.",
                 },
-                save: "Connect",
-                cancel: "Cancel",
-                disconnect: "Disconnect",
                 // Reaching the server costs up to two seconds, so it never happens on its own -
                 // the panel opens on "not checked" and this is what asks.
                 check: "Check the server",
@@ -1729,31 +1783,6 @@ export const workspace = {
                  * for each — and because nothing was written when the first one is the one that
                  * failed.
                  */
-                publish: {
-                    publishing: "Putting this project on the server…",
-                    noToken: "This installation cannot ask that server to record the project. Add the server again with its token.",
-                    refused: "That server refused the account signed in here, so the project was not recorded.",
-                    unreachable: "That server did not answer, so the project was not recorded.",
-                    // The server answered and made a project, and it is not this one. A server
-                    // too old to be asked for this does exactly that.
-                    wrongRepository: "That server recorded a different project, so nothing was sent to it.",
-                    // A different project already answering to the name asked for. Names the
-                    // remedy, because the only one is to pick another name.
-                    nameTaken: "Another project on that server is already called that. Choose a different name.",
-                    // The same repository under a name it was published as before, on a
-                    // server whose operator has said a repository gets one name. Names it,
-                    // because what the author does next is connect to that project.
-                    alreadyPublished: "This project is already on that server as {name}, and that server gives a project one name.",
-                    unknown: "That server did not record the project.",
-                    // The author said this project does not use the sign-in for that server, or
-                    // closed the question. Nothing was sent.
-                    declined: "This project does not use the sign-in for that server, so the project was not recorded.",
-                    // Not a refusal: this project has been on that server before - a copied
-                    // project folder carries the same repository - and it is registered under the
-                    // name it was published as. Said rather than done quietly, because the author
-                    // typed a name and it is not the one in the address.
-                    connectedAs: "This project is already on that server as {name}, so it is connected under that name. Use Send to put this machine's versions on top of what is there.",
-                },
                 /**
                  * Signing this installation in to the server, and saying who is signed in.
                  *
@@ -1820,6 +1849,7 @@ export const workspace = {
             recording: "Press the new shortcut…",
             reset: "Reset to default",
             resetAll: "Reset All",
+            resetAllConfirm: "Reset {count} custom shortcuts",
             customized: "Customized",
             conflict: "Also bound to {name}",
             empty: "No matching shortcuts",
@@ -1876,7 +1906,7 @@ export const workspace = {
                     selectAll: "Select All",
                     delete: "Delete Selection",
                     rename: "Rename",
-                    escape: "Close Menu / Exit Edit",
+                    escape: "Close Menu / Exit Edit / Select Parent",
                     alignLeft: "Align left",
                     alignHorizontalCenter: "Center horizontally",
                     alignRight: "Align right",
@@ -1894,6 +1924,21 @@ export const workspace = {
                     nudgeUpLarge: "Move up 10 px",
                     nudgeDownLarge: "Move down 10 px",
                     snapToGrid: "Snap to grid",
+                    bringForward: "Bring forward",
+                    sendBackward: "Send backward",
+                    bringToFront: "Bring to front",
+                    sendToBack: "Send to back",
+                    zoomIn: "Zoom in",
+                    zoomOut: "Zoom out",
+                    zoomActual: "Zoom to 100%",
+                    zoomFit: "Zoom to fit",
+                    zoomSelection: "Zoom to selection",
+                    toolSelect: "Select tool",
+                    toolHand: "Hand tool",
+                    selectChildren: "Select children or edit text",
+                    selectParent: "Select parent",
+                    selectNextSibling: "Select next layer",
+                    selectPreviousSibling: "Select previous layer",
                 },
                 blueprint: {
                     undo: "Undo",
@@ -1901,6 +1946,10 @@ export const workspace = {
                     copy: "Copy Nodes",
                     cut: "Cut Nodes",
                     paste: "Paste Nodes",
+                    copyAsText: "Copy Nodes as Text",
+                    duplicate: "Duplicate Selected Nodes",
+                    selectAll: "Select All Nodes in the Layer",
+                    deselect: "Deselect Nodes",
                 },
                 // The Search panel: its replaces, each taken back across every scene it touched.
                 search: {
@@ -1967,6 +2016,8 @@ export const workspace = {
                 dragImageAsset: "Drag an image asset onto the canvas",
                 doubleClickOutlineItem: "Double-click an outline item",
                 dragOutlineItem: "Drag an outline item",
+                hoverElement: "Hover a layer",
+                dragOutsideCorner: "Drag just outside a corner",
                 clickNode: "Click a node",
                 rightClickCanvas: "Right-click the canvas",
                 dragPinToCanvas: "Drag from a pin onto empty canvas",
@@ -2014,9 +2065,17 @@ export const workspace = {
                 uiEditor: {
                     selectInside: "Select Inside a Container",
                     editText: "Edit Text in Place",
-                    discardText: "Discard the Text Being Edited",
+                    discardText: "Finish Editing Text",
                     crop: "Crop an Image",
                     suspendSnap: "Suspend Smart Snap",
+                    selectDeepest: "Select the Deepest Element",
+                    selectLayer: "Select a Layer Under the Pointer",
+                    dragCopy: "Drag a Copy",
+                    moveOnOneAxis: "Move Along One Axis",
+                    keepProportions: "Resize Keeping Proportions",
+                    measureDistance: "Measure Distance to a Layer",
+                    rotate: "Rotate",
+                    rotateInSteps: "Rotate in 15° Steps",
                     dropImage: "Add an Image Element",
                     reorder: "Reorder or Move Into Another Element",
                 },
@@ -2065,11 +2124,15 @@ export const workspace = {
             // current project's name.
             titleBarPlaceholder: "Search in {name}",
             building: "Building search index…",
+            indexFailed: "The search index could not be built. Results may be incomplete.",
             // Shown before anything is typed. "Building" and "no results" both had a line; this
             // state fell through to an empty list and rendered a blank panel.
             idle: "Search scenes, characters, story text, interface text, assets and blueprints.",
             empty: "No results",
             more: "{count} more",
+            moreRefine: "{count} more not listed. Narrow the search to see them.",
+            replaceAllConfirm: "Replace all {count} matches?",
+            replaceAllConfirmDetail: "Every matching text in the project is changed. You can undo this.",
             // Refined matching, shared with the scene find bar so the same query means one thing.
             caseSensitive: "Match case",
             wholeWord: "Match whole word",
@@ -2145,6 +2208,17 @@ export const workspace = {
                 detail: "Opening in this window closes {current}. Unsaved changes are saved automatically.",
                 thisWindow: "Open in this window",
                 newWindow: "Open in a new window",
+            },
+            // A remembered project the launcher would stop at its gate. From a workspace there is no
+            // choice to offer, so the row says why and points the author back to the launcher.
+            unavailable: {
+                folderMissing: "The project folder was deleted or moved",
+                notAProject: "This folder is no longer a NarraLeaf project",
+                signedOut: "Disconnected from {server}",
+                refused: "Can't open this project",
+                detailFolderMissing: "The project folder was deleted or moved. Relocate it or remove it from the list in the Launcher.",
+                detailNotAProject: "This folder is no longer a NarraLeaf project. Relocate it or remove it from the list in the Launcher.",
+                detailSignedOut: "This machine is disconnected from the project's Team server. Convert it to a personal project or delete it in the Launcher.",
             },
         },
         // In-app confirmation shown before a workspace closes, when `workspace.confirmBeforeClose`

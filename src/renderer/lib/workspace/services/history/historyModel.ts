@@ -43,7 +43,33 @@ export type HistoryEntryBody =
      * Neither side is a snapshot: the entry carries its own inverse. What an operation with effects
      * outside one document needs (deleting an asset moves a file; putting it back moves it back).
      */
-    | { kind: "command"; undo: () => void | Promise<void>; redo: () => void | Promise<void> };
+    | HistoryCommandBody;
+
+/**
+ * An entry that carries its own inverse.
+ *
+ * `fold` and `payload` are for the one kind of command that does compose: two deltas of the same
+ * author over the same records, a few hundred milliseconds apart (a team project's interface edits,
+ * typed one keystroke at a time). When the stack would merge two commands - same `mergeKey`, inside
+ * the window, no barrier - it asks the older one's `fold` whether it can take the newer one in; with
+ * no `fold` the answer is no, which is every other command.
+ */
+export type HistoryCommandBody = {
+    kind: "command";
+    undo: () => void | Promise<void>;
+    redo: () => void | Promise<void>;
+    /** Take `incoming` into this entry, or answer false to keep them apart. */
+    fold?: (incoming: HistoryCommandBody) => boolean;
+    /** What `fold` reads off an incoming entry. Opaque to the stack. */
+    payload?: unknown;
+    /**
+     * The promise `undo`/`redo` returns only waits - for a server's answer - and writes nothing
+     * through the services meanwhile. Recording is then given back as soon as the call returns, so
+     * what the author does during the wait still leaves its steps; the step stays pending (no other
+     * undo starts) until it settles.
+     */
+    waitsOnly?: boolean;
+};
 
 export type HistoryEntry = {
     readonly id: string;
@@ -138,6 +164,9 @@ export function createCommandEntry(input: {
     now: number;
     dispose?: () => void;
     tag?: string;
+    fold?: HistoryCommandBody["fold"];
+    payload?: unknown;
+    waitsOnly?: boolean;
 }): HistoryEntry {
     return {
         id: nextHistoryEntryId(),
@@ -147,7 +176,14 @@ export function createCommandEntry(input: {
         ...(input.tag ? { tag: input.tag } : {}),
         createdAt: input.now,
         updatedAt: input.now,
-        body: { kind: "command", undo: input.undo, redo: input.redo },
+        body: {
+            kind: "command",
+            undo: input.undo,
+            redo: input.redo,
+            ...(input.fold ? { fold: input.fold } : {}),
+            ...(input.payload !== undefined ? { payload: input.payload } : {}),
+            ...(input.waitsOnly ? { waitsOnly: true } : {}),
+        },
         dispose: input.dispose,
     };
 }
@@ -172,7 +208,8 @@ function disposeEntry(entry: HistoryEntry): void {
  *    other way round because a snapshot entry carries its end state.
  *
  * Anything else (a command, or the two kinds mixed) does not merge. A command's inverse is not
- * composable in general, and pretending otherwise loses half a gesture.
+ * composable in general, and pretending otherwise loses half a gesture - except for a command that
+ * says it composes, by carrying a `fold` (see {@link HistoryCommandBody}).
  */
 export function mergeHistoryEntries(previous: HistoryEntry, incoming: HistoryEntry): boolean {
     if (previous.body.kind === "checkpoint" && incoming.body.kind === "checkpoint") {
@@ -184,6 +221,11 @@ export function mergeHistoryEntries(previous: HistoryEntry, incoming: HistoryEnt
     }
     if (previous.body.kind === "snapshot" && incoming.body.kind === "snapshot") {
         previous.body.after = incoming.body.after;
+        previous.updatedAt = incoming.updatedAt;
+        previous.label = incoming.label;
+        return true;
+    }
+    if (previous.body.kind === "command" && incoming.body.kind === "command" && previous.body.fold?.(incoming.body)) {
         previous.updatedAt = incoming.updatedAt;
         previous.label = incoming.label;
         return true;
@@ -201,6 +243,8 @@ export function mergeHistoryEntries(previous: HistoryEntry, incoming: HistoryEnt
 export class HistoryStack {
     private undoEntries: HistoryEntry[] = [];
     private redoEntries: HistoryEntry[] = [];
+    /** Entries being applied; a cleared entry is released once its operation has finished. */
+    private readonly inFlight = new Map<HistoryEntry, boolean>();
     private limit: number;
     /**
      * Set when something states that the next edit begins a new step even if it would otherwise
@@ -284,39 +328,58 @@ export class HistoryStack {
 
     /** Take the top undo entry off. The caller runs it and then calls {@link acceptUndo} or {@link restoreUndo}. */
     public takeUndo(): HistoryEntry | null {
-        return this.undoEntries.pop() ?? null;
+        return this.take(this.undoEntries);
     }
 
     public takeRedo(): HistoryEntry | null {
-        return this.redoEntries.pop() ?? null;
+        return this.take(this.redoEntries);
     }
 
     /** The entry ran: it is now redoable. */
-    public acceptUndo(entry: HistoryEntry): void {
-        this.redoEntries.push(entry);
-        this.mergeBarrier = true;
+    public acceptUndo(entry: HistoryEntry): boolean {
+        return this.finish(entry, this.redoEntries, true);
     }
 
     /** The entry ran: it is undoable again. */
-    public acceptRedo(entry: HistoryEntry): void {
-        this.undoEntries.push(entry);
-        this.mergeBarrier = true;
+    public acceptRedo(entry: HistoryEntry): boolean {
+        return this.finish(entry, this.undoEntries, true);
     }
 
     /** The entry did not run - put it back where it was, unchanged. */
-    public restoreUndo(entry: HistoryEntry): void {
-        this.undoEntries.push(entry);
+    public restoreUndo(entry: HistoryEntry): boolean {
+        return this.finish(entry, this.undoEntries, false);
     }
 
-    public restoreRedo(entry: HistoryEntry): void {
-        this.redoEntries.push(entry);
+    public restoreRedo(entry: HistoryEntry): boolean {
+        return this.finish(entry, this.redoEntries, false);
     }
 
     public clear(): void {
         [...this.undoEntries, ...this.redoEntries].forEach(disposeEntry);
         this.undoEntries = [];
         this.redoEntries = [];
+        for (const entry of this.inFlight.keys()) {
+            this.inFlight.set(entry, true);
+        }
         this.mergeBarrier = false;
+    }
+
+    private take(entries: HistoryEntry[]): HistoryEntry | null {
+        const entry = entries.pop() ?? null;
+        if (entry) this.inFlight.set(entry, false);
+        return entry;
+    }
+
+    private finish(entry: HistoryEntry, entries: HistoryEntry[], barrier: boolean): boolean {
+        const discarded = this.inFlight.get(entry) === true;
+        this.inFlight.delete(entry);
+        if (discarded) {
+            disposeEntry(entry);
+            return false;
+        }
+        entries.push(entry);
+        if (barrier) this.mergeBarrier = true;
+        return true;
     }
 
     /**
@@ -342,11 +405,35 @@ export class HistoryStack {
             ...this.undoEntries.filter(entry => !keep(entry)),
             ...this.redoEntries.filter(entry => !keep(entry)),
         ];
-        if (dropped.length === 0) {
+        const running = [...this.inFlight].filter(([entry, discarded]) => !discarded && !keep(entry));
+        if (dropped.length === 0 && running.length === 0) {
             return 0;
         }
         this.undoEntries = this.undoEntries.filter(keep);
         this.redoEntries = this.redoEntries.filter(keep);
+        for (const [entry] of running) this.inFlight.set(entry, true);
+        this.mergeBarrier = true;
+        dropped.forEach(disposeEntry);
+        return dropped.length + running.length;
+    }
+
+    /**
+     * Drop every entry `predicate` names, of any kind.
+     *
+     * Unlike {@link dropWhere}, for the one caller that is letting go of every snapshot and checkpoint
+     * of a stack at once (`HistoryService.setManagedScopes`): with all of them gone there are no
+     * neighbours left describing documents that never followed one another.
+     */
+    public dropAny(predicate: (entry: HistoryEntry) => boolean): number {
+        const dropped = [
+            ...this.undoEntries.filter(predicate),
+            ...this.redoEntries.filter(predicate),
+        ];
+        if (dropped.length === 0) {
+            return 0;
+        }
+        this.undoEntries = this.undoEntries.filter(entry => !predicate(entry));
+        this.redoEntries = this.redoEntries.filter(entry => !predicate(entry));
         this.mergeBarrier = true;
         dropped.forEach(disposeEntry);
         return dropped.length;

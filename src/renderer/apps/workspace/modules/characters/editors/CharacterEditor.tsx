@@ -28,8 +28,10 @@ import {
     Eye,
     EyeOff,
     FileImage,
+    FolderSearch,
     Grid3x3,
     ImagePlus,
+    Images,
     Layers,
     Lock,
     Plus,
@@ -49,7 +51,9 @@ import { EditorComponentProps } from "../../types";
 import type { PreviewLayer } from "./components/LayerStackPreview";
 import { CombinationGrid } from "./components/CombinationGrid";
 import { PsdImportWizard } from "./components/PsdImportWizard";
+import { PoseBatchDialog, type PoseBatchSource } from "./components/PoseBatchDialog";
 import { EditorProjectUndoKeybindings } from "@/apps/workspace/components/layout/EditorProjectUndoKeybindings";
+import { useCharacterEditHistory } from "./useCharacterEditHistory";
 import { PuppetEditor } from "./components/PuppetEditor";
 import { InlineName, nextAutoName } from "./components/InlineName";
 import { PoseFilmstrip } from "./components/PoseFilmstrip";
@@ -66,8 +70,8 @@ import { isPuppetAppearanceKind } from "@shared/utils/characterAppearanceKinds";
 import { combinationKey, enumerateCombinations } from "@/lib/workspace/services/character/characterCombinations";
 import { characterAvatarAxisIds, characterAvatarKey, characterAvatarSelection } from "@shared/utils/characterAvatar";
 import { readableAccentColor } from "@/apps/workspace/modules/story/scene-editor/storySceneBlockUtils";
-import { defaultSpriteSize, stageSize } from "@/lib/workspace/services/agent/spriteFacts";
-import { entranceForFirstArt } from "@/lib/workspace/services/agent/spriteStage";
+import { captureDefaultLook, entranceAfterArtChange, loadHeadDetector, type DefaultLook } from "@/lib/workspace/services/agent/spriteFacts";
+import { autoFrameAfterArtChange, captureAvatarLooks, type AvatarLooks } from "@/lib/workspace/services/character/avatarAutoFrame";
 import {
     CHARACTER_INSPECTOR_DEFAULT_WIDTH,
     CHARACTER_INSPECTOR_MAX_FRACTION,
@@ -88,7 +92,9 @@ type SlotRef =
     | { kind: "layer"; layerId: string }
     | { kind: "option"; layerId: string; tagId: string }
     /** A differential's dialog avatar, keyed the way the baker keys it. */
-    | { kind: "avatar"; avatarKey: string };
+    | { kind: "avatar"; avatarKey: string }
+    /** Several images, each to become a pose of its own (the batch add). */
+    | { kind: "poses" };
 
 /**
  * What the author has selected, which is also what a diagnostic row jumps to — and, for a preset
@@ -112,17 +118,20 @@ const DELETE_DETAIL = {
 } as const;
 
 
-function Section(props: { title: string; onAdd: () => void; children: React.ReactNode }) {
+function Section(props: { title: string; onAdd: () => void; actions?: React.ReactNode; children: React.ReactNode }) {
     // The one "+" every appearance section shares - poses, axes, layers, snapshots - so guarding it here
     // covers all four creation flows at once. Its `onAdd` always writes the appearance.
     const freeze = useFreezeGuard();
     return (
         <div className="space-y-1.5">
             <div className="flex items-center justify-between px-1">
-                <span className="text-2xs tracking-wide text-fg-muted">{props.title}</span>
-                <button className={ICON_BTN} onClick={props.onAdd} aria-label={props.title} {...freeze.writes()}>
-                    <Plus className="w-4 h-4" />
-                </button>
+                <span className="text-xs font-semibold text-fg">{props.title}</span>
+                <div className="flex items-center gap-0.5">
+                    {props.actions}
+                    <button className={ICON_BTN} onClick={props.onAdd} aria-label={props.title} {...freeze.writes()}>
+                        <Plus className="w-4 h-4" />
+                    </button>
+                </div>
             </div>
             {props.children}
         </div>
@@ -185,18 +194,15 @@ function DefaultStar(props: {
  * and which are locked. Hiding a layer to see the one under it must not change what ships, so it
  * cannot be persisted - `toLayeredDefinition` never learns about it.
  */
-/** Whether a look has a picture yet - a pose's image, a layer's - not counting avatar overrides. */
-function appearanceHasArt(appearance: CharacterAppearance): boolean {
-    if (appearance.getKind() === "preset") {
-        return appearance.getPoses().some(pose => Boolean(pose.assetId));
-    }
-    if (appearance.getKind() === "layered") {
-        return appearance.getLayers().some(layer => Boolean(layer.assetId) || Object.values(layer.options ?? {}).some(Boolean));
-    }
-    return true;
+
+/** What an art edit is compared with: the default look (for the entrance) and each avatar's layers. */
+type ArtBefore = { look: DefaultLook | null; avatars: AvatarLooks };
+
+function captureArtBefore(character: Character | null | undefined): ArtBefore | null {
+    return character ? { look: captureDefaultLook(character), avatars: captureAvatarLooks(character) } : null;
 }
 
-export function CharacterEditor({ tabId, payload }: EditorComponentProps<CharacterEditorPayload>) {
+export function CharacterEditor({ tabId, payload, active }: EditorComponentProps<CharacterEditorPayload>) {
     const { t } = useTranslation();
     const { context, isInitialized } = useWorkspace();
     /**
@@ -226,6 +232,9 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
     );
     const inputDialog = useMemo(() => (uiService ? createInputDialog(uiService) : null), [uiService]);
 
+    // The editor's own edits, as steps on the project stack its Ctrl+Z acts on.
+    useCharacterEditHistory(context ?? null, character);
+
     // The appearance mutates in place, so a version counter is what re-renders this tree.
     const [version, setVersion] = useState(0);
     useEffect(
@@ -251,6 +260,8 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
     const [occluded, setOccluded] = useState<Record<string, boolean>>({});
     const [grid, setGrid] = useState(false);
     const [psdOpen, setPsdOpen] = useState(false);
+    const [poseBatch, setPoseBatch] = useState<PoseBatchSource | null>(null);
+    const poseBatchBeforeRef = useRef<ArtBefore | null>(null);
     const [cropping, setCropping] = useState(false);
     /**
      * Author's intent for where a new crop is written, before the differential carries one of its
@@ -399,22 +410,27 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
     }, []);
 
     /**
-     * Stand the character on the floor when her first art has just landed (`entranceForFirstArt`):
-     * without it a new character's picture comes on at its own pixels, centred on the stage.
+     * Fit the entrance defaults to the art just added (`entranceAfterArtChange`), so the author does
+     * not have to press anything: a character with no defaults, or with defaults Studio fitted to the
+     * previous art, is framed on the new figure - head model included, this being the author's own
+     * action - or shares a same-sized cast member's scale. Defaults the author chose are kept.
+     *
+     * Written only if nothing else changed them while the pictures were read.
      */
-    const fitFirstArt = useCallback(async (hadArt: boolean) => {
-        if (hadArt || !context || !character || character.profile.getEntranceTransform() !== undefined) {
+    const psdBeforeRef = useRef<ArtBefore | null>(null);
+    const fitAfterArt = useCallback(async (before: ArtBefore | null) => {
+        if (!context || !character) {
             return;
         }
-        const sprite = await defaultSpriteSize(context, character);
-        const entrance = entranceForFirstArt({
-            hadArt,
-            current: character.profile.getEntranceTransform(),
-            sprite,
-            stage: stageSize(context),
-        });
-        if (entrance) {
+        const started = JSON.stringify(character.profile.getEntranceTransform() ?? null);
+        const entrance = await entranceAfterArtChange(context, character, before?.look ?? null, loadHeadDetector).catch(() => undefined);
+        if (entrance && JSON.stringify(character.profile.getEntranceTransform() ?? null) === started) {
             character.profile.setEntranceTransform(entrance);
+        }
+        // The dialog avatars the new pictures changed, framed on the head the model finds - the
+        // Auto-frame button's run, limited to those differentials. A framing the author placed stays.
+        if (before) {
+            await autoFrameAfterArtChange(context, character, before.avatars, loadHeadDetector).catch(() => null);
         }
     }, [character, context]);
 
@@ -424,23 +440,30 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
             setSlot(null);
             return;
         }
-        const hadArt = appearanceHasArt(appearance);
+        if (slot.kind === "poses") {
+            // Not written here: the batch dialog lists them with their names first.
+            setSlot(null);
+            if (assets.length > 0) {
+                poseBatchBeforeRef.current = captureArtBefore(character);
+                setPoseBatch({ kind: "assets", assets });
+            }
+            return;
+        }
+        const before = slot.kind !== "avatar" ? captureArtBefore(character) : null;
         if (slot.kind === "pose") {
             appearance.setPoseAsset(slot.poseId, assetId);
         } else if (slot.kind === "layer") {
             appearance.setLayerAsset(slot.layerId, assetId);
         } else if (slot.kind === "avatar") {
-            // Clearing the override hands the differential back to the baker, so the bake
-            // field is dropped with it - the next reconcile renders one.
-            appearance.setAvatar(slot.avatarKey, assetId ? { overrideAssetId: assetId } : null);
+            setAvatarOverride(appearance, slot.avatarKey, assetId);
         } else {
             appearance.setLayerOption(slot.layerId, slot.tagId, assetId);
         }
         setSlot(null);
         if (assetId && slot.kind !== "avatar") {
-            void fitFirstArt(hadArt);
+            void fitAfterArt(before);
         }
-    }, [appearance, fitFirstArt, slot]);
+    }, [appearance, character, fitAfterArt, slot]);
 
     const toggleAvatarAxis = useCallback((axisId: string) => {
         if (!appearance) return;
@@ -478,16 +501,17 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
     }, [appearance, inputDialog, t]);
 
     /**
-     * Deleting a pose, an axis, a tag, a layer or a snapshot is unrecoverable - the editor's own
-     * edits leave no undo step - and every one of them used to happen on the first click of a 14px glyph
+     * Deleting a pose, an axis, a tag, a layer or a snapshot takes a lot with it - and every one of
+     * them used to happen on the first click of a 14px glyph
      * sitting beside four others. The list already confirms before deleting a character; this is the
      * same bargain, one level down.
      */
     const confirmDelete = useCallback(async (name: string, noun: keyof typeof DELETE_DETAIL): Promise<boolean> => {
         if (!uiService) return false;
-        return uiService.showConfirm(
+        return uiService.showDestructiveConfirm(
             t("characters.editor.confirm.deleteTitle", { name }),
             t(DELETE_DETAIL[noun]),
+            t("common.delete"),
         );
     }, [uiService, t]);
 
@@ -725,6 +749,7 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
                     ) : (
                     <CharacterPosePreview
                         sequence={kind === "preset" ? previewPose?.sequence : undefined}
+                        active={active}
                         layers={visibleLayers}
                         onion={onionLayers}
                         canvas={appearance.getCanvas()}
@@ -771,7 +796,12 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
                                 </button>
                                 <button
                                     className={ICON_BTN}
-                                    onClick={() => setPsdOpen(true)}
+                                    onClick={() => {
+                                        // The look the import replaces, for deciding whether its
+                                        // defaults were Studio's fit or the author's.
+                                        psdBeforeRef.current = captureArtBefore(character);
+                                        setPsdOpen(true);
+                                    }}
                                     aria-label={t("characters.editor.psd.title")}
                                     {...freeze.writes(false, t("characters.editor.psd.title"))}
                                 >
@@ -796,7 +826,7 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
                     )}
                     {diagnostics.length > 0 && (
                         <div className="max-h-48 shrink-0 overflow-y-auto border-t border-edge">
-                            <div className="px-4 py-1.5 text-2xs tracking-wide text-fg-muted">
+                            <div className="px-4 py-1.5 text-2xs text-fg-muted">
                                 {t("characters.editor.problems")}
                             </div>
                             {diagnostics.map((diagnostic, index) => {
@@ -863,11 +893,11 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
                                 if (avatarKey) openSlot({ kind: "avatar", avatarKey }, anchor);
                             }}
                             onClearOverride={() => {
-                                if (avatarKey) appearance.setAvatar(avatarKey, null);
+                                if (avatarKey) setAvatarOverride(appearance, avatarKey, null);
                             }}
                             frozen={freeze.frozen}
                             freezeReason={freeze.reason}
-                            onRebake={() => void rebake()}
+                            onRebake={() => void rebake().catch(error => console.warn("[characters] avatar bake failed:", error))}
                             rebaking={rebaking}
                             receipt={bakeReceipt}
                         />
@@ -876,6 +906,29 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
                         <>
                         <Section
                             title={t("characters.editor.poses")}
+                            actions={(
+                                <>
+                                    <button
+                                        className={ICON_BTN}
+                                        onClick={event => openSlot({ kind: "poses" }, event.currentTarget)}
+                                        aria-label={t("characters.editor.poseBatch.batchTitle")}
+                                        {...freeze.writes(false, t("characters.editor.poseBatch.batchTitle"))}
+                                    >
+                                        <Images className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                        className={ICON_BTN}
+                                        onClick={() => {
+                                            poseBatchBeforeRef.current = captureArtBefore(character);
+                                            setPoseBatch({ kind: "folder" });
+                                        }}
+                                        aria-label={t("characters.editor.poseBatch.autoTitle")}
+                                        {...freeze.writes(false, t("characters.editor.poseBatch.autoTitle"))}
+                                    >
+                                        <FolderSearch className="w-3.5 h-3.5" />
+                                    </button>
+                                </>
+                            )}
                             onAdd={() => appearance.createPose(
                                 nextAutoName(n => t("characters.editor.defaultPoseName", { n: String(n) }), poses),
                             )}
@@ -1245,8 +1298,22 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
                 characterId={character.profile.getId()}
                 appearance={appearance}
                 characterName={character.profile.getProfile().name}
-                onImported={hadArt => void fitFirstArt(hadArt)}
+                onImported={() => void fitAfterArt(psdBeforeRef.current)}
             />
+
+            {poseBatch && (
+            <PoseBatchDialog
+                source={poseBatch}
+                onClose={() => setPoseBatch(null)}
+                characterId={character.profile.getId()}
+                characterName={character.profile.getProfile().name}
+                appearance={appearance}
+                onAdded={poseIds => {
+                    if (poseIds[0]) setFocus({ kind: "pose", id: poseIds[0] });
+                    void fitAfterArt(poseBatchBeforeRef.current);
+                }}
+            />
+            )}
 
             <AssetSelector
                 visible={slot !== null}
@@ -1259,8 +1326,10 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
                 anchorRef={anchorMemo}
                 title={t(slot?.kind === "avatar"
                     ? "characters.editor.selectAvatarImage"
-                    : "characters.editor.selectImage")}
-                multiple={false}
+                    : slot?.kind === "poses"
+                        ? "characters.editor.poseBatch.selectImages"
+                        : "characters.editor.selectImage")}
+                multiple={slot?.kind === "poses"}
                 {...(assetSetGroups
                     ? { virtualGroups: assetSetGroups, resolveAssetPreviewUrl: resolveAssetSetPreviewUrl }
                     : {})}
@@ -1269,9 +1338,19 @@ export function CharacterEditor({ tabId, payload }: EditorComponentProps<Charact
     );
 }
 
+function setAvatarOverride(appearance: CharacterAppearance, key: string, assetId: string | null): void {
+    const entry = { ...appearance.getAvatar(key) };
+    if (assetId) {
+        entry.overrideAssetId = assetId;
+    } else {
+        delete entry.overrideAssetId;
+    }
+    appearance.setAvatar(key, entry);
+}
+
 /** What the picker should open showing as already chosen. */
 function currentSlotAssetIds(appearance: CharacterAppearance, slot: SlotRef | null): string[] {
-    if (!slot) return [];
+    if (!slot || slot.kind === "poses") return [];
     const id = slot.kind === "pose"
         ? appearance.getPose(slot.poseId)?.assetId
         : slot.kind === "layer"

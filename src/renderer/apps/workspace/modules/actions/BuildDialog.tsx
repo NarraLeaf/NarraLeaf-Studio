@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, ChevronRight, RefreshCw } from "lucide-react";
-import { Button, Select, Switch, type SelectOption } from "@/lib/components/elements";
+import { ChevronRight, RefreshCw } from "lucide-react";
+import { Button, Checkbox, Select, Switch, type SelectOption } from "@/lib/components/elements";
 import type { TranslationKey } from "@shared/i18n/catalog";
 import {
     NETWORK_ACCESS_POLICIES,
@@ -554,7 +554,7 @@ export function BuildDialogContent({
                             className={cn(
                                 "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs",
                                 "transition-colors duration-150",
-                                "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50",
+                                "focus-visible:outline-none",
                                 page === id ? "bg-primary/15 text-fg" : "text-fg-muted hover:bg-fill",
                             )}
                         >
@@ -619,6 +619,11 @@ export function BuildDialogContent({
                     )}
                     {page === "signing" && (
                         <SigningSummary platforms={signablePlatforms} signing={signing}>
+                            {/* Not a preflight finding: nothing the author picks changes it. Electron
+                                verifies app.asar only on signed Windows and macOS builds. */}
+                            {state.formats.linux.size > 0 && (
+                                <p className="text-2xs leading-relaxed text-warning">{t("build.signing.linuxIntegrity")}</p>
+                            )}
                             <Findings findings={findings} section="signing" />
                             <EditInProject label={t("build.signing.editInProject")} onClick={onEditSigning} />
                         </SigningSummary>
@@ -660,12 +665,18 @@ export function BuildDialogContent({
 
 /** Low-key rail marker; absent when a section is clean. */
 function SeverityDot({ severity }: { severity?: BuildPreflightSeverity }) {
+    const { t } = useTranslation();
     if (!severity) {
         return null;
     }
+    // The dot says what it means on hover and to a screen reader: a bare amber dot beside a section
+    // name had no way to say "look in here".
+    const label = t(severity === "error" ? "build.railAttention.error" : "build.railAttention.warning");
     return (
         <span
-            aria-hidden
+            role="img"
+            aria-label={label}
+            data-tip={label}
             className={cn("h-1.5 w-1.5 shrink-0 rounded-full", severity === "error" ? "bg-danger" : "bg-warning")}
         />
     );
@@ -1030,6 +1041,11 @@ function TargetsSection({
     );
 }
 
+/**
+ * One format a platform can be packaged as. A format is "in the set or not" (several can be on at
+ * once), which is what a checkbox says (docs/design-system.md §7); the pills it replaces told on from
+ * off with a faint fill and a small tick that was easy to miss.
+ */
 function FormatPill({
     format,
     active,
@@ -1041,19 +1057,13 @@ function FormatPill({
 }) {
     const { t } = useTranslation();
     return (
-        <button
-            type="button"
-            onClick={onClick}
-            className={cn(
-                "inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs",
-                "transition-colors duration-150",
-                "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50",
-                active ? "bg-primary/15 text-fg" : "bg-fill-subtle text-fg-muted hover:bg-fill hover:text-fg",
-            )}
+        <Checkbox
+            checked={active}
+            onCheckedChange={() => onClick()}
+            className="rounded-md px-1.5 py-1 text-xs text-fg hover:bg-fill"
         >
-            {active && <Check className="h-3 w-3" />}
             {t(`build.format.${format}`)}
-        </button>
+        </Checkbox>
     );
 }
 
@@ -1283,6 +1293,7 @@ export function ContentSection({
     // desktop game; the web export is a static site and honours neither, which is worth a line when
     // web is in the selection and is noise on every other build.
     const buildsWeb = state.formats.web.size > 0;
+    const buildsPlayer = state.formats.player.size > 0;
     const networkPolicyOptions: SelectOption[] = useMemo(
         () => NETWORK_ACCESS_POLICIES.map(value => ({
             value,
@@ -1312,6 +1323,9 @@ export function ContentSection({
             />
             {buildsWeb && (
                 <p className="text-2xs leading-relaxed text-fg-subtle">{t("build.webStaticNotice")}</p>
+            )}
+            {buildsPlayer && (
+                <p className="text-2xs leading-relaxed text-fg-subtle">{t("build.playerStaticNotice")}</p>
             )}
 
             <PluginList
@@ -1638,7 +1652,25 @@ export function OutputSection({
  * small status dialog with cancel). Committing starts the build, remembers the
  * selection, and streams progress to the console.
  */
+/**
+ * Set while the dialog is being prepared. Opening it waits on a manifest read, the platform and the
+ * plugin list with nothing on screen, and a second click in that time opened a second dialog.
+ */
+let buildDialogOpening = false;
+
 export async function openBuildDialog(workspace: Workspace): Promise<void> {
+    if (buildDialogOpening) {
+        return;
+    }
+    buildDialogOpening = true;
+    try {
+        await openBuildDialogNow(workspace);
+    } finally {
+        buildDialogOpening = false;
+    }
+}
+
+async function openBuildDialogNow(workspace: Workspace): Promise<void> {
     const context = workspace.getContext();
     const services = context.services;
     const uiService = services.get<UIService>(Services.UI);
@@ -1851,8 +1883,9 @@ export async function openBuildDialog(workspace: Workspace): Promise<void> {
                     uiService.dialogs.close(dialogId);
                     openProjectPanel(context, { section: "settings" });
                 }}
+                // Cancel keeps the choices, as closing with the corner button always did: the two ways
+                // out used to differ, one restoring the dialog next time and the other emptying it.
                 onCancel={() => {
-                    buildService.clearDraft();
                     uiService.dialogs.close(dialogId);
                 }}
                 onCommit={async committed => {
@@ -1888,9 +1921,18 @@ function openBuildInProgressDialog(uiService: UIService, buildService: BuildServ
             },
             {
                 label: translate("build.dialog.cancelBuild"),
+                danger: true,
                 onClick: async () => {
                     uiService.dialogs.close(dialogId);
-                    await buildService.cancel();
+                    // A build can be minutes in; stopping it is asked rather than done on one click.
+                    const confirmed = await uiService.showDestructiveConfirm(
+                        translate("build.dialog.cancelBuildConfirm"),
+                        translate("build.dialog.cancelBuildDetail"),
+                        translate("build.dialog.cancelBuild"),
+                    );
+                    if (confirmed) {
+                        await buildService.cancel();
+                    }
                 },
             },
         ],

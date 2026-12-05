@@ -12,6 +12,7 @@ export const settings = {
     persistFailed: "設定を保存できなかった",
     resetToDefault: "既定に戻す",
     customColor: "カスタムカラー…",
+    actionDone: "完了",
     // ダウンロード元の選択（SettingValueType.Source）。住所が分かっている配布元を並べ、
     // 最後に自分で指定するための欄を出す。
     source: {
@@ -36,6 +37,17 @@ export const settings = {
         notInstalled: "未インストール",
     },
     // カテゴリの見出し。キーは appSettings.ts のカテゴリ `key` と対応する。
+    groups: {
+        update: "アップデート",
+        story: "ストーリーエディタ",
+        spellcheck: "スペルチェック",
+        snapshots: "シーンのスナップショット",
+        textEditor: "テキストエディタ",
+        blueprint: "ブループリント",
+        editorTabs: "タブとウィンドウ",
+        cacheAndLogs: "キャッシュとログ",
+        reset: "リセット",
+    },
     categories: {
         general: {
             label: "一般",
@@ -163,7 +175,7 @@ export const settings = {
         },
         editorFontSize: {
             label: "ストーリーエディタの文字サイズ",
-            description: "シーンエディタのストーリー文の文字サイズ（px、{min}〜{max}）",
+            description: "シーンエディタのストーリー文の文字サイズ（{min}〜{max}）",
         },
         editorFontFamily: {
             label: "ストーリーエディタのフォント",
@@ -298,6 +310,18 @@ export const settings = {
             label: "UI テンプレートレジストリの URL",
             description: "テンプレートストアが索引を取ってくる先",
         },
+        autoSnapshotEnabled: {
+            label: "シーンの自動スナップショット",
+            description: "変更のあったシーンのコピーを一定間隔で保存し、「シーン履歴」パネルに表示します",
+        },
+        autoSnapshotInterval: {
+            label: "自動スナップショットの間隔",
+            description: "最初の未記録の変更からこの時間が経過するとスナップショットを保存します",
+        },
+        autoSnapshotKeep: {
+            label: "保持する最近の自動スナップショット数",
+            description: "シーンごとの数です。それより古い自動スナップショットは 2 週間、1 日 1 件に間引かれます。手動スナップショットは削除されません",
+        },
         checkpointInterval: {
             label: "自動チェックポイントの間隔",
             description:
@@ -314,7 +338,7 @@ export const settings = {
         },
         projectDefaultAuthor: {
             label: "新規プロジェクトの既定の作者",
-            description: "プロジェクト作成時に作者欄へ入る。既存のプロジェクトはそのまま",
+            description: "プロジェクト作成時に作者欄へ入る。空欄なら作者欄も空のまま。既存のプロジェクトはそのまま",
         },
         versionControlAuthor: {
             label: "作者名",
@@ -327,6 +351,10 @@ export const settings = {
         confirmBeforeClose: {
             label: "ワークスペースを閉じる前に確認",
             description: "ワークスペースのウィンドウを閉じるときに確認する",
+        },
+        closeShowsLauncher: {
+            label: "ワークスペースを閉じた後にランチャーを表示",
+            description: "オフにすると、ウィンドウを閉じても NarraLeaf Studio はバックグラウンドで動作を続ける",
         },
         reopenLastProject: {
             label: "起動時に前回のプロジェクトを開く",
@@ -355,6 +383,15 @@ export const settings = {
             label: "メインメニュー",
             description: "タイトルバーでファイル・ヘルプ・各パネルのメニューを置く場所",
             unsupportedPlatform: "macOS ではこれらのメニューはシステムメニューバーにあります",
+        },
+        teamAvatarVisible: {
+            label: "Team のアバターを表示",
+            description: "プロジェクトが Team サーバーに接続しているとき、タイトルバーに Team アカウントのアバターを表示",
+            noServer: "Team サーバーにサインインすると使用可能",
+        },
+        teamLatencyVisible: {
+            label: "Team サーバーの遅延を表示",
+            description: "ステータスバーのサーバー名の横に Team サーバーまでの往復遅延を表示",
         },
         titleBarSearchVisible: {
             label: "タイトルバーの検索欄を表示",
@@ -395,6 +432,14 @@ export const settings = {
             label: "この端末の名前",
             description: "共同作業者にアカウント名と並べて表示される。空欄のときはホスト名を使う",
         },
+        teamProjectsPlacement: {
+            label: "チームプロジェクトの表示場所",
+            description: "Team サーバー上のプロジェクトをランチャーのどこに表示するか",
+            options: {
+                projects: "プロジェクト一覧に表示",
+                team: "Team ページに表示",
+            },
+        },
         settingsTransfer: {
             label: "設定を端末間で移す",
         },
@@ -424,10 +469,10 @@ export const settings = {
         update: "更新",
         downloading: "ダウンロードしています…",
         failed: "辞書の一覧を取得できませんでした。設定のネットワークポリシーを確認してください。",
+        removeFailed: "辞書を削除できませんでした。もう一度お試しください",
         installed: {
             title: "インストール済み",
             emptyTitle: "辞書がインストールされていません",
-            emptyDescription: "辞書をダウンロードすると本文のスペルチェックが行えます。",
         },
         available: {
             title: "ダウンロードできるもの",
@@ -447,11 +492,18 @@ export const settings = {
         signOut: "サインアウト",
         usedBy: "使用中のプロジェクト：{projects}",
         unused: "このサインインを使うプロジェクトはない",
+        signOutBlocked: "このサーバーを使うプロジェクトを先に閉じる：{projects}",
+        signOutConfirm: "サインアウトする",
+        signOutWarning: "サインアウトすると、{projects} はこのサーバーと同期できなくなる。再度サインインが必要",
+        signOutWarningUnused: "サインアウトすると、このサーバーを使うには再度サインインが必要",
+        signOutFailed: "サインアウトできなかった。もう一度試すこと",
         signIn: "サインイン",
         signingIn: "サインインしています…",
         addressLabel: "サーバーアドレス",
-        addressPlaceholder: "nlteam://studio.example.lan:41402",
+        addressPlaceholder: "nlteam://studio.example.lan:54080",
         reached: "{address} のサーバーは {name}",
+        changeAddress: "アドレスを変更",
+        replaces: "このコンピューターはこのサーバーに {name} としてサインイン済み。続けるとそのアカウントを置き換える",
         tokenLabel: "アクセストークン",
         tokenPlaceholder: "アクセストークンを貼り付ける",
         hint: "アクセストークンはサーバー管理者が発行する",
@@ -459,10 +511,40 @@ export const settings = {
         passwordLabel: "パスワード",
         useToken: "代わりにアクセストークンを使う",
         usePassword: "代わりにユーザー名とパスワードを使う",
+        useBrowser: "代わりにブラウザでサインインする",
+        useDevice: "代わりにデバイスコードでサインインする",
+        otherMethods: "その他のサインイン方法",
+        browserCallback: {
+            done: "サインインを完了しました",
+            label: "コールバックアドレス",
+            hint: "ブラウザから自動で戻らない場合は、アドレスバーの完全なアドレスをコピーしてここに貼り付けてください",
+            mismatch: "このアドレスは今回のサインインのコールバックではありません",
+            gone: "このサインインは終了しました。もう一度サインインしてください",
+        },
+        browserLead: "ブラウザで {name} のサインインページを開く。サインインして許可すると、ここに戻る",
+        browserSignIn: "ブラウザでサインイン",
+        browserWaiting: "ブラウザでサインインを完了してください…",
+        deviceLead: "ブラウザが Studio に戻れない場合（リモートデスクトップや別の端末のブラウザ）に使う。表示されるコードを {name} のページに入力して許可する",
+        deviceSignIn: "デバイスコードを取得",
+        deviceWaiting: "ブラウザでの承認を待っています…",
+        deviceCode: "{url} でこのコードを入力：",
+        deviceOpened: "ブラウザでこのページを開こうとした。どの端末からでも手動で開ける",
+        browserProblems: {
+            denied: "ブラウザで許可が拒否された",
+            timeout: "ブラウザでのサインインがタイムアウトした。もう一度試す",
+            refused: "サーバーがこのサインインを受け付けなかった。もう一度試す",
+            unreachable: "サーバーに接続できない",
+            unknown: "ブラウザでのサインインが完了しなかった",
+        },
         signInRefused: "サーバーはそのユーザー名とパスワードを受け付けなかった",
         signInUnavailable: "この端末ではパスワードでサインインできない",
+        codeLabel: "確認コード",
+        codeLead: "このアカウントは認証アプリの 6 桁のコードも必要",
+        signInBadCode: "コードが違う。認証アプリに今表示されているコードを入力して",
+        signInNeedsEnrollment: "このサーバーは 2 段階認証が必須。Web コンソールの「セキュリティ」で設定してから、ここでサインインして",
         noAccount: "{name} はアカウントを発行しないため追加できない。管理者にアカウントを求めること",
         joined: {
+            title: "サーバーを追加した",
             signedInAs: "{name} としてサインインしている",
             projects: {
                 other: "プロジェクト {count} 件",
@@ -560,6 +642,10 @@ export const settings = {
             trust: "信頼する",
             revoke: "解除",
             delete: "一覧から削除",
+            revokeConfirm: "解除する",
+            deleteConfirm: "削除する",
+            failed: "失敗しました。もう一度お試しください",
+            loadFailed: "信頼済みプロジェクトの一覧を読み込めません",
             deleteCovered: "信頼済みのプロジェクト内にあるため削除できない",
             reloadNote: "開いているプロジェクトは、信頼の状態が変わると読み込み直される。",
             origin: {
@@ -576,6 +662,8 @@ export const settings = {
             unavailable: "取得不可",
             clear: "消去",
             clearAll: "すべて消去",
+            clearAllConfirm: "{size} を消去",
+            clearFailed: "消去できませんでした。使用中のファイルがある可能性があります",
             refresh: "再計測",
             freed: "{size} を解放した",
             buckets: {
@@ -648,6 +736,24 @@ export const settings = {
         planSummary: "変更 {change} 件、すでに同じ {same} 件、対象外 {skipped} 件",
         skippedUnknown: "{key}：このバージョンの Studio にその設定はない",
         skippedInvalid: "{key}：{reason}",
+        team: {
+            hint: "Team にサインインしていれば、この設定をサーバーに保存し、別の端末で同じアカウントにサインインして復元できる",
+            server: "Team サーバー",
+            backup: "Team に保存",
+            backupConfirmTitle: "{server} に保存するか",
+            backupConfirmMessage: "サーバーにあるこのアカウントの設定は、この端末の現在の設定で置き換えられる",
+            backupConfirmAction: "置き換える",
+            restore: "Team から復元…",
+            backedUp: "{server} に保存した",
+            nothingKept: "{server} にはこのアカウントの設定がまだない",
+            signedOut: "このサーバーにサインインしていないか、サインインが切れている。もう一度サインインしてほしい",
+            forbidden: "管理者がこのアカウントの設定同期を有効にしていない",
+            forbiddenUpload: "管理者の設定により、復元はできるが新しい設定は保存できない",
+            tooLarge: "設定がサーバーの上限を超えている",
+            unsupported: "このサーバーのバージョンは Studio の設定の保存にまだ対応していない",
+            unreachable: "サーバーに接続できない",
+            failed: "サーバーに拒否された",
+        },
     },
     // ネットワークのパネル自身の文言。上の設定ごとのラベルとは別。
     network: {

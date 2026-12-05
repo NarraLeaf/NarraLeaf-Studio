@@ -26,6 +26,7 @@ import {
     getUIComponentLink,
     isLinkedUIComponentElement,
     readUIComponentParamType,
+    resolveUIComponentParams,
     type UIComponentParam,
     type UIElementValueBinding,
     type UIPageParam,
@@ -44,7 +45,7 @@ import {
     type UITextMigrationChange,
 } from "@shared/types/ui-editor/textSourceMigration";
 import { readUITextSite, uiTextSitesOf, uiTextUnitId } from "@shared/types/ui-editor/textSource";
-import { findUIComponentHoldingElement } from "@shared/types/ui-editor/componentTextParams";
+import { findUIComponentHoldingElement, resolveUIComponentTextParams } from "@shared/types/ui-editor/componentTextParams";
 import {
     mapCopiedUIComponentDefaultUnits,
     mapCopiedUIPageDefaultUnits,
@@ -63,7 +64,7 @@ import {
 import type { WorkspaceFreezeService } from "../core/WorkspaceFreezeService";
 import { FsRejectErrorCode, type FsRequestResult } from "@shared/types/os";
 import type { LiveUIOp } from "@shared/live/ops";
-import { applyUIParts, diffUIParts, uiPartsUpdates, type LiveUIParts } from "@shared/live/uiParts";
+import { applyUIParts, diffUIParts, uiPartsBefore, uiPartsUpdates, type LiveUIParts } from "@shared/live/uiParts";
 import { ProjectDocumentTooNewError } from "@shared/documents/newerSchema";
 import { describeProjectDocumentTooNew } from "@shared/documents/tooNewMessage";
 import { RendererError } from "@shared/utils/error";
@@ -81,6 +82,13 @@ import { registerAutoSaver } from "../autosave/SaveStatusService";
 import { storeWrite } from "../autosave/writeReport";
 import { LocalBlueprintService } from "./LocalBlueprintService";
 import { UIEditorHistoryService, cloneUIHistoryDocument } from "./UIEditorHistoryService";
+import {
+    composeUITeamSteps,
+    uiDocumentHoldsParts,
+    uiPartsToward,
+    UITeamStep,
+    type UITeamStepParts,
+} from "./uiTeamUndo";
 import type { TranslationKey } from "@shared/i18n";
 import { HistoryService } from "../history/HistoryService";
 import type { HistoryLabel, HistoryScopeId } from "../history/historyModel";
@@ -131,6 +139,7 @@ import type { UIEditorClipboardPayload } from "@/lib/ui-editor/commands/uiEditor
 import {
     cloneWidgetMainBlueprintForPaste,
     cloneWidgetValueBlueprintForPaste,
+    remapCopiedBlueprintReferences,
     remapElementValueBindingBlueprintIds,
 } from "./blueprint/cloneBlueprintForPaste";
 import { setPrivateOwnerBlueprint } from "./blueprint/ownerRecords";
@@ -164,6 +173,7 @@ import {
     BLUEPRINT_GRAPH_IR_META_KIND,
     BLUEPRINT_NODE_PARAM_EVENT_HEAD_KEY_NAME,
     BLUEPRINT_NODE_PARAM_INPUT_ACTION_ID,
+    BLUEPRINT_NODE_TYPE_COMPONENT_GET_PARAM,
     BLUEPRINT_NODE_TYPE_DATA_JSON_GET,
     BLUEPRINT_NODE_TYPE_DATA_NOT_NULL,
     BLUEPRINT_NODE_TYPE_DATA_RETURN_VALUE,
@@ -182,6 +192,7 @@ import {
     BLUEPRINT_NODE_TYPE_GAME_NEXT,
     BLUEPRINT_NODE_TYPE_IMAGE_SET_ASSET,
     BLUEPRINT_NODE_TYPE_LIST_GET_ITEM_PROPS,
+    BLUEPRINT_NODE_TYPE_LITERAL_STRING,
     BLUEPRINT_NODE_TYPE_TEXT_SET_TEXT,
 } from "@shared/types/blueprint/graph";
 import {
@@ -266,6 +277,12 @@ type CreateSurfaceInput = {
     settings?: UISurfaceSettings;
     stageMount?: UIStageSurfaceMount;
 };
+
+/**
+ * How long a team step's send may go unanswered before "the document does not show it" is read as
+ * "it never landed" rather than "it is still on its way". A round trip is a few hundred milliseconds.
+ */
+const TEAM_STEP_LANDING_MS = 5000;
 
 type UIDocumentMutationHistoryOptions =
     | {
@@ -578,6 +595,7 @@ function cloneBlueprintForSurfaceDuplicate(
     const cloned = remapSurfaceDuplicateReferenceValue(cloneJson(source), ctx);
     cloned.id = newBlueprintId;
     cloned.owner = owner;
+    remapCopiedBlueprintReferences(cloned, ctx.blueprintIdMap);
     return cloned;
 }
 
@@ -682,7 +700,7 @@ function sanitizeComponentName(name: string | undefined, fallback: string): stri
 function blueprintHasAuthoredGraph(blueprint: Blueprint): boolean {
     const graphs = blueprint.graphs;
     const collections = [graphs.events ?? {}, graphs.functions ?? {}];
-    return collections.some(collection =>
+    return Object.values(graphs.events ?? {}).some(entry => Boolean(entry.script)) || collections.some(collection =>
         Object.values(collection).some(entry => Object.keys(entry?.graph?.nodes ?? {}).length > 0),
     );
 }
@@ -695,20 +713,54 @@ function blueprintHasAuthoredGraph(blueprint: Blueprint): boolean {
  * the component worth placing: an author who selects a working save slot and asks for a component
  * should get a working save slot, not a picture of one.
  *
- * `valueBindings` does not survive, and that is deliberate rather than an oversight. A value binding
- * inside a component instance is cached without the instance in its key, so every placement would
- * read one entry - twelve slots showing the same line of text, with nothing to suggest why. Dropping
- * the binding leaves a visibly empty field instead, which an author can see and fix. Restore this
- * once the value runtime is keyed per instance.
+ * List-row bindings travel with the item template. A component parameter binding also stays when
+ * copied within its own definition. Blueprint Value and page parameter bindings belong to the page.
  */
-function stripElementForComponentDefinition(element: UIElement): UIElement {
+function stripElementForComponentDefinition(
+    element: UIElement,
+    options: { preserveComponentLink?: boolean; preserveComponentParam?: boolean } = {},
+): UIElement {
     const next = cloneJson(element);
-    if (next.extra?.componentLink) {
+    if (!options.preserveComponentLink && next.extra?.componentLink) {
         const { componentLink: _componentLink, ...rest } = next.extra;
         next.extra = Object.keys(rest).length > 0 ? rest : undefined;
     }
-    delete next.valueBindings;
+    const bindings = Object.entries(next.valueBindings ?? {}).filter(([, binding]) =>
+        binding.kind === "listItemField" || (options.preserveComponentParam && binding.kind === "componentParam"));
+    if (bindings.length > 0) {
+        next.valueBindings = Object.fromEntries(bindings);
+    } else {
+        delete next.valueBindings;
+    }
     return next;
+}
+
+/** Keep a copied widget's structural part pointers on its copied children. */
+function remapCopiedPartPointers(
+    element: UIElement,
+    sourceElements: Readonly<Record<string, UIElement>>,
+    elementIdMap: Readonly<Record<string, string>>,
+): void {
+    if (!element.props) {
+        return;
+    }
+    const scrollbar = element.props.scrollbar;
+    if (isListLikeWidgetType(element.type) && scrollbar && typeof scrollbar === "object" && !Array.isArray(scrollbar)) {
+        const record = scrollbar as Record<string, unknown>;
+        for (const key of ["trackElementId", "thumbElementId"]) {
+            const id = record[key];
+            if (typeof id === "string" && element.childrenIds.includes(id) && elementIdMap[id]) {
+                record[key] = elementIdMap[id];
+            }
+        }
+    }
+    for (const childId of element.childrenIds) {
+        const slot = getUIStructuralChildSlot(element.type, sourceElements[childId]?.extra);
+        const prop = slot ? getUIStructuralSlotPointerProp(element.type, slot) : null;
+        if (prop && element.props[prop] === childId && elementIdMap[childId]) {
+            element.props[prop] = elementIdMap[childId];
+        }
+    }
 }
 
 function collectComponentSubtreeElementIds(elements: Record<string, UIElement>, rootElementId: string): string[] {
@@ -1013,6 +1065,21 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
     /** Where edits go instead of into the document, when something else owns them. See {@link UIOpSink}. */
     private opSink: UIOpSink | null = null;
     private historySuppressionDepth = 0;
+    /**
+     * Team steps whose last send has not been seen landing yet. Checked on every arrival, so a step
+     * knows whether "the document does not hold it" means "still on its way" or "never landed".
+     */
+    private readonly unsettledTeamSteps = new Set<UITeamStep>();
+    /** What the edits inside the outermost history transaction sent, recorded as one team step at its end. */
+    /**
+     * The team half of a history transaction. `original` is set while a team server owns the
+     * interface: the edits inside then run against a copy of the document that stands in for it (see
+     * {@link beginTeamTransaction}), and `original` is the document they are measured against when the
+     * transaction ends.
+     */
+    private teamTransaction: { surfaceId: string; label?: HistoryLabel; parts: UITeamStepParts | null; original?: UIDocument } | null = null;
+    /** What {@link collectSinkWrites} is collecting, while it runs. */
+    private sinkWriteCollector: LiveUIParts[] | null = null;
     /** How deep inside {@link runDetachedDraft} this is: edits then land on a private copy and nowhere else. */
     private draftDepth = 0;
     private readonly contentRevisions = new UIDocumentContentRevisions();
@@ -1118,30 +1185,26 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
     /**
      * Write `document` now instead of waiting for the auto-save.
      *
-     * A write that fails is handed back to the auto-saver, which retries it on its backoff. This
-     * cancels the saver's pending write because it supersedes it, and without handing it back the
-     * change would wait for the author's next edit - while the save-failure notice, told this file
-     * is one a saver retries, says it is being retried. Not before the document is loaded: a seed
-     * written while the project opens has nothing for the saver to write, and its failure fails the
-     * open.
+     * Loaded documents use the same saver as automatic writes, so manual saves, retries and shutdown
+     * flushes wait for each other. A seed written while the project opens is written directly, since
+     * the saver has no current document yet and a failure must fail the open.
      */
     public async save(document: UIDocument): Promise<void> {
-        try {
+        if (document !== this.document) {
+            await this.autoSaver.flush();
             await this.writeDocument(document);
-        } catch (error) {
-            if (this.document) {
-                this.autoSaver.schedule();
-            }
-            throw error;
+            return;
         }
+        this.autoSaver.schedule();
+        await this.autoSaver.flush();
     }
 
     private async writeDocument(document: UIDocument): Promise<void> {
+        const current = this.document;
+        const revision = this.revision;
         const fs = this.getContext().services.get<FileSystemService>(Services.FileSystem);
         await this.ensureDocumentDir();
         const documentPath = this.getDocumentPath();
-        // This write supersedes whatever the timer was going to do.
-        this.autoSaver.cancel();
         const updated: UIDocument = {
             ...document,
             meta: {
@@ -1154,10 +1217,12 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         if (!result.ok) {
             throw new RendererError(result.error.message);
         }
-        this.document = updated;
-        this.lastSavedRevision = this.revision;
-        this.setDirty(false);
-        this.events.emit("documentChanged", this.document);
+        this.lastSavedRevision = revision;
+        if (this.document === current && this.revision === revision) {
+            this.document = updated;
+            this.setDirty(false);
+            this.events.emit("documentChanged", this.document);
+        }
     }
 
     /**
@@ -1223,6 +1288,16 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
     ): void {
         const next = cloneUIHistoryDocument(document);
         normalizeFlowChildLayouts(next);
+        if (this.opSink && diffUIParts(this.getDocument(), next) !== null) {
+            // A snapshot step - recorded while this window was offline - would be written into this
+            // copy alone, behind the server's back, and the two would part company without a word.
+            // Sent instead, it would put back every record of the page, other authors' included.
+            this.warn(
+                translate("uiEditor.history.teamUndoRefused" as TranslationKey),
+                translate("uiEditor.history.teamStepOffline" as TranslationKey),
+            );
+            throw new RendererError("A snapshot step cannot be restored while a team server owns the interface");
+        }
         this.document = next;
         this.revision += 1;
         this.setDirty(true);
@@ -1246,11 +1321,13 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             return;
         }
         const beforeHistory = historyService.captureSnapshot(surfaceId);
+        const openedTeam = this.beginTeamTransaction(surfaceId, options.label);
         this.historySuppressionDepth += 1;
         try {
             action();
         } finally {
             this.historySuppressionDepth -= 1;
+            this.endTeamTransaction(openedTeam);
         }
         historyService.record({
             surfaceId,
@@ -1282,14 +1359,25 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             return;
         }
         const beforeHistory = historyService.captureSnapshot(surfaceId);
+        // In a team project the edits made before a failure have already been sent and cannot be
+        // called back; the step is recorded all the same, so the author can take them back.
+        const openedTeam = this.beginTeamTransaction(surfaceId, options.label);
+        // Edits drafted for a team server have touched nothing yet: a failure throws the copy away
+        // and sends none of them, which is the all-or-nothing this method promises.
+        const drafted = openedTeam && this.teamTransaction?.original !== undefined;
+        let failed = false;
         this.historySuppressionDepth += 1;
         try {
             action();
         } catch (error) {
-            historyService.restoreSnapshot(surfaceId, beforeHistory);
+            failed = true;
+            if (!drafted) {
+                historyService.restoreSnapshot(surfaceId, beforeHistory);
+            }
             throw error;
         } finally {
             this.historySuppressionDepth -= 1;
+            this.endTeamTransaction(openedTeam, failed);
         }
         historyService.record({
             surfaceId,
@@ -1697,10 +1785,19 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         idMap: Readonly<Record<string, string>>,
         skip: readonly { elementId: string; prop: string }[],
         carried: CarriedTranslations | undefined,
-        extra?: ReadonlyMap<string, string>,
+        extra?: Iterable<readonly [string, string]>,
     ): void {
-        const units = new Map([...mapCopiedUITextUnits(table, idMap, skip), ...(extra ?? [])]);
-        if (units.size === 0) {
+        const batches = [mapCopiedUITextUnits(table, idMap, skip)];
+        for (const [source, target] of extra ?? []) {
+            let batch = batches.find(candidate => !candidate.has(source) || candidate.get(source) === target);
+            if (!batch) {
+                batch = new Map<string, string>();
+                batches.push(batch);
+            }
+            batch.set(source, target);
+        }
+        const sourceUnits = [...new Set(batches.flatMap(batch => [...batch.keys()]))];
+        if (sourceUnits.length === 0) {
             return;
         }
         let localization: LocalizationService;
@@ -1718,13 +1815,17 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         };
         void (async () => {
             try {
-                const translations = carried ?? await readProjectTranslations(localization, [...units.keys()]);
+                const translations = carried ?? await readProjectTranslations(localization, sourceUnits);
                 if (!translations) {
                     return;
                 }
-                const plan = planCarriedTranslations(translations, units, new Set(readProjectLocales(localization)));
-                if (plan.carried > 0) {
-                    await writeCarriedTranslations(createCarriedTranslationPort(localization, isFrozen), plan);
+                const locales = new Set(readProjectLocales(localization));
+                const port = createCarriedTranslationPort(localization, isFrozen);
+                for (const batch of batches) {
+                    const plan = planCarriedTranslations(translations, batch, locales);
+                    if (plan.carried > 0 && (await writeCarriedTranslations(port, plan)).frozen) {
+                        break;
+                    }
                 }
             } catch (error) {
                 console.warn("[UIDocumentService] could not carry the copied widgets' translations", error);
@@ -2121,31 +2222,38 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             return;
         }
         const existing = this.getDocument().elements[elementId]?.valueBindings?.[propPath];
-        if (existing?.kind === "blueprintValue") {
-            this.clearElementBlueprintValueBinding(elementId, propPath);
-        }
-        this.mutateDocument(document => {
-            const element = document.elements[elementId];
-            if (!element) {
-                return;
+        const apply = () => {
+            if (existing?.kind === "blueprintValue") {
+                this.clearElementBlueprintValueBinding(elementId, propPath);
             }
-            if (!binding) {
-                if (!element.valueBindings) {
+            this.mutateDocument(document => {
+                const element = document.elements[elementId];
+                if (!element) {
                     return;
                 }
-                delete element.valueBindings[propPath];
-                if (Object.keys(element.valueBindings).length === 0) {
-                    delete element.valueBindings;
+                if (!binding) {
+                    if (!element.valueBindings) {
+                        return;
+                    }
+                    delete element.valueBindings[propPath];
+                    if (Object.keys(element.valueBindings).length === 0) {
+                        delete element.valueBindings;
+                    }
+                    return;
                 }
-                return;
-            }
-            element.valueBindings = {
-                ...(element.valueBindings ?? {}),
-                [propPath]: binding,
-            };
-        }, {
-            history: surfaceId ? { surfaceId } : false,
-        });
+                element.valueBindings = {
+                    ...(element.valueBindings ?? {}),
+                    [propPath]: binding,
+                };
+            }, {
+                history: surfaceId ? { surfaceId } : false,
+            });
+        };
+        if (existing?.kind === "blueprintValue" && surfaceId) {
+            this.runSurfaceHistoryTransaction(surfaceId, apply);
+        } else {
+            apply();
+        }
     }
 
     public ensureElementBlueprintValueBinding(
@@ -2185,7 +2293,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 },
             };
         }, { history: false });
-        if (historyService && beforeHistory) {
+        if (historyService && beforeHistory && this.historySuppressionDepth === 0) {
             historyService.record({
                 surfaceId,
                 before: beforeHistory,
@@ -2218,7 +2326,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 delete element.valueBindings;
             }
         }, { history: false });
-        if (historyService && beforeHistory) {
+        if (historyService && beforeHistory && this.historySuppressionDepth === 0) {
             historyService.record({
                 surfaceId,
                 before: beforeHistory,
@@ -2563,6 +2671,254 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
     private applyParts(parts: LiveUIParts): void {
         const copy = JSON.parse(JSON.stringify(parts)) as LiveUIParts;
         this.mutateDocument(document => applyUIParts(document, copy), { live: true });
+        this.settleTeamSteps();
+    }
+
+    /* ------------------------------------------------------------ team undo */
+
+    /**
+     * Leave the step a team edit makes: on the stack of the page (or definition) it was recorded for,
+     * or folded into the transaction it ran inside. Nothing while an undo or redo is being applied -
+     * that edit is the step being taken, not a new one.
+     */
+    private recordTeamStep(parts: UITeamStepParts, options: UIDocumentMutationOptions): void {
+        const historyService = this.getHistoryService();
+        if (!historyService || historyService.isRestoring()) {
+            return;
+        }
+        if (this.historySuppressionDepth > 0) {
+            // Inside a transaction every edit belongs to its one step, whatever it asked for alone -
+            // the snapshot the transaction records outside a team project covers them all too.
+            const transaction = this.teamTransaction;
+            if (transaction) {
+                transaction.parts = transaction.parts ? composeUITeamSteps(transaction.parts, parts) : parts;
+            }
+            return;
+        }
+        const history = options.history;
+        if (!history) {
+            return;
+        }
+        this.pushTeamStep(history.surfaceId, parts, {
+            mergeKey: history.mergeKey,
+            mergeWindowMs: history.mergeWindowMs,
+            label: history.label,
+        });
+    }
+
+    private pushTeamStep(
+        surfaceId: string,
+        parts: UITeamStepParts,
+        options: { mergeKey?: string; mergeWindowMs?: number; label?: HistoryLabel } = {},
+    ): void {
+        const historyService = this.getHistoryService();
+        if (!historyService) {
+            return;
+        }
+        const step = new UITeamStep(parts, "after", Date.now());
+        this.unsettledTeamSteps.add(step);
+        const recorded = historyService.recordCommand({
+            surfaceId,
+            undo: () => this.takeTeamStep(step, "undo"),
+            redo: () => this.takeTeamStep(step, "redo"),
+            payload: step,
+            // A run of keystrokes into one field is one step, as it is outside a team project.
+            fold: incoming => {
+                const next = incoming.payload;
+                if (!(next instanceof UITeamStep) || step.holds !== "after") {
+                    return false;
+                }
+                step.parts = composeUITeamSteps(step.parts, next.parts);
+                step.sentAt = next.sentAt;
+                this.unsettledTeamSteps.delete(next);
+                this.unsettledTeamSteps.add(step);
+                return true;
+            },
+            dispose: () => {
+                this.unsettledTeamSteps.delete(step);
+            },
+            mergeKey: options.mergeKey,
+            mergeWindowMs: options.mergeWindowMs,
+            label: options.label,
+        });
+        if (!recorded) {
+            this.unsettledTeamSteps.delete(step);
+        }
+    }
+
+    /**
+     * Take one team step back (undo) or forward again (redo): send the other side of it as an edit.
+     *
+     * Refused, and left on the stack, when the document no longer holds the side the step would leave
+     * - somebody changed one of its records since, and sending the old record would overwrite them -
+     * or when the step has not landed yet. A step that never landed at all (the server refused it)
+     * changed nothing, so taking it is quietly nothing.
+     */
+    private takeTeamStep(step: UITeamStep, direction: "undo" | "redo"): void {
+        const from = direction === "undo" ? step.parts.after : step.parts.before;
+        const to = direction === "undo" ? step.parts.before : step.parts.after;
+        const toSide = direction === "undo" ? "before" : "after";
+        const document = this.getDocument();
+        if (!uiDocumentHoldsParts(document, from)) {
+            if (!uiDocumentHoldsParts(document, to)) {
+                this.refuseTeamStep(direction, "uiEditor.history.teamStepChanged");
+            }
+            if (step.sentAt !== null && Date.now() - step.sentAt < TEAM_STEP_LANDING_MS) {
+                this.refuseTeamStep(direction, "uiEditor.history.teamStepPending");
+            }
+            step.holds = toSide;
+            step.sentAt = null;
+            this.unsettledTeamSteps.delete(step);
+            return;
+        }
+        const parts = JSON.parse(JSON.stringify(uiPartsToward(document, to))) as LiveUIParts;
+        // The ordinary door: to the server while one is listening, into this document when not.
+        this.mutateDocument(next => applyUIParts(next, parts));
+        step.holds = toSide;
+        if (uiDocumentHoldsParts(this.getDocument(), to)) {
+            step.sentAt = null;
+            this.unsettledTeamSteps.delete(step);
+        } else {
+            step.sentAt = Date.now();
+            this.unsettledTeamSteps.add(step);
+        }
+    }
+
+    /** Mark every step whose last send this document now shows as landed. */
+    private settleTeamSteps(): void {
+        if (this.unsettledTeamSteps.size === 0) {
+            return;
+        }
+        const document = this.getDocument();
+        for (const step of [...this.unsettledTeamSteps]) {
+            if (uiDocumentHoldsParts(document, step.holds === "after" ? step.parts.after : step.parts.before)) {
+                step.sentAt = null;
+                this.unsettledTeamSteps.delete(step);
+            }
+        }
+    }
+
+    /** Tell the author why the key did nothing, and throw so the history service keeps the step. */
+    private refuseTeamStep(direction: "undo" | "redo", detail: string): never {
+        const title = direction === "undo" ? "uiEditor.history.teamUndoRefused" : "uiEditor.history.teamRedoRefused";
+        this.warn(translate(title as TranslationKey), translate(detail as TranslationKey));
+        throw new RendererError(`Team ${direction} refused: ${detail}`);
+    }
+
+    private warn(title: string, detail: string): void {
+        try {
+            this.getContext().services.get<UIService>(Services.UI).notifications.warning(title, detail);
+        } catch {
+            // No interface to tell (a test, a closing workspace): the refusal still stands.
+        }
+    }
+
+    /**
+     * Open the team half of a history transaction. Only the outermost one collects; answers whether
+     * this call opened it, which is what {@link endTeamTransaction} is given back.
+     */
+    private beginTeamTransaction(surfaceId: string, label: HistoryLabel | undefined): boolean {
+        if (this.teamTransaction) {
+            return false;
+        }
+        this.teamTransaction = { surfaceId, label, parts: null };
+        if (this.opSink && this.document && this.draftDepth === 0) {
+            // ⚠ The edits inside run against one copy and leave as one write. Sent one by one, each
+            // would be measured against the document as the server last confirmed it - which none of
+            // them has changed yet - and carry its element's whole record as it stood then: a second
+            // edit to the same element would put back what the first one changed, and the server
+            // would keep only the last. The copy is also what the edits read, so each one sees the
+            // ones before it, as it does outside a team project.
+            this.teamTransaction.original = this.document;
+            this.document = cloneUIHistoryDocument(this.document);
+        }
+        return true;
+    }
+
+    /** Close what {@link beginTeamTransaction} opened; a `failed` transaction's drafted edits are dropped. */
+    private endTeamTransaction(opened: boolean, failed = false): void {
+        if (!opened) {
+            return;
+        }
+        const transaction = this.teamTransaction;
+        this.teamTransaction = null;
+        if (transaction?.original !== undefined) {
+            const draft = this.getDocument();
+            this.document = transaction.original;
+            if (failed) {
+                return;
+            }
+            const sent = this.stateThroughSink(transaction.original, draft);
+            if (sent.kind === "sent") {
+                this.pushTeamStep(transaction.surfaceId, sent.step, { label: transaction.label });
+            } else if (sent.kind === "declined") {
+                // The connection went: the edits are this copy's, replayed when it reconnects. The
+                // transaction around this records the step, from snapshots taken either side.
+                const parts = sent.parts;
+                this.mutateDocument(document => applyUIParts(document, JSON.parse(JSON.stringify(parts)) as LiveUIParts), { live: true });
+            }
+            return;
+        }
+        if (transaction?.parts) {
+            this.pushTeamStep(transaction.surfaceId, transaction.parts, { label: transaction.label });
+        }
+    }
+
+    /**
+     * Hand the sink what turns `current` into `draft`, as one `write-ui`.
+     *
+     * "unchanged" when nothing differs - a mutation that changed nothing must not become a message:
+     * several of this service's methods are no-ops against the wrong element, and a room full of
+     * empty operations would cost a broadcast, a sequence number and an undo step each. "declined"
+     * when the sink does not take it (the connection just went), and the caller applies it here.
+     */
+    private stateThroughSink(
+        current: UIDocument,
+        draft: UIDocument,
+    ): { kind: "unchanged" } | { kind: "declined"; parts: LiveUIParts } | { kind: "sent"; step: UITeamStepParts } {
+        const parts = diffUIParts(current, draft);
+        if (parts === null || !this.opSink) {
+            return { kind: "unchanged" };
+        }
+        // ⚠ Which of the records were already here travels with the delta. Nothing in a delta's
+        // shape distinguishes a new element from one somebody deleted while it was being dragged,
+        // and applied blind the second of those puts a deleted element back on every screen in the
+        // room with every machine agreeing about it.
+        const updates = uiPartsUpdates(current, parts);
+        // Read before the send: the records as they stand now are what undo puts back.
+        const before = uiPartsBefore(current, parts);
+        if (!this.opSink.handle({ op: "write-ui", parts, ...(updates.length === 0 ? {} : { updates }) })) {
+            return { kind: "declined", parts };
+        }
+        this.sinkWriteCollector?.push(parts);
+        return { kind: "sent", step: { before, after: parts } };
+    }
+
+    /**
+     * Run `action` and answer the writes it handed a team server, in order - empty when nobody owns
+     * the interface and every edit landed here. What an agent waits on before it answers (see
+     * {@link sinkWritesLanded}): until the server's effects come back the document has not moved.
+     */
+    public collectSinkWrites<T>(action: () => T): { result: T; sent: LiveUIParts[] } {
+        const outer = this.sinkWriteCollector;
+        const sent: LiveUIParts[] = [];
+        this.sinkWriteCollector = sent;
+        try {
+            return { result: action(), sent };
+        } finally {
+            this.sinkWriteCollector = outer;
+            outer?.push(...sent);
+        }
+    }
+
+    /** Whether the document already holds every record `sent` wrote - their effects have come back. */
+    public sinkWritesLanded(sent: readonly LiveUIParts[]): boolean {
+        const current = this.getDocument();
+        const expected = cloneUIHistoryDocument(current);
+        for (const parts of sent) {
+            applyUIParts(expected, JSON.parse(JSON.stringify(parts)) as LiveUIParts);
+        }
+        return diffUIParts(current, expected) === null;
     }
 
     private mutateDocument(mutator: (document: UIDocument) => void, options: UIDocumentMutationOptions = {}): void {
@@ -2572,25 +2928,25 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             return;
         }
         if (this.opSink && !options.live) {
+            if (this.teamTransaction?.original !== undefined) {
+                // Inside a transaction the document is the transaction's own copy: the edit lands
+                // there, and the transaction states all of them as one write when it ends.
+                mutator(this.getDocument());
+                return;
+            }
             // Run the gesture against a copy and state what it did to the document, rather than
             // doing it. Nothing here reads the gesture: the comparison *is* the statement, which is
             // what makes a verb impossible to forget. See {@link UIOpSink}.
             const current = this.getDocument();
             const draft = cloneUIHistoryDocument(current);
             mutator(draft);
-            const parts = diffUIParts(current, draft);
-            if (parts === null) {
-                // A mutation that changed nothing must not become a message: several of this
-                // service's methods are no-ops against the wrong element, and a room full of empty
-                // operations would cost a broadcast, a sequence number and an undo step each.
-                return;
+            const sent = this.stateThroughSink(current, draft);
+            if (sent.kind === "sent") {
+                // Nothing changed here, so the snapshot below would record nothing: the step this edit
+                // leaves is the delta's own two sides instead. See `uiTeamUndo.ts`.
+                this.recordTeamStep(sent.step, options);
             }
-            // ⚠ Which of the records were already here travels with the delta. Nothing in a delta's
-            // shape distinguishes a new element from one somebody deleted while it was being
-            // dragged, and applied blind the second of those puts a deleted element back on every
-            // screen in the room with every machine agreeing about it.
-            const updates = uiPartsUpdates(current, parts);
-            if (this.opSink.handle({ op: "write-ui", parts, ...(updates.length === 0 ? {} : { updates }) })) {
+            if (sent.kind !== "declined") {
                 return;
             }
         }
@@ -2674,9 +3030,8 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
      *
      * Each step is a command over whole records, not a snapshot of the library: whichever direction
      * runs reads the records as they stand at that moment and writes them back exactly, and nothing
-     * else in the library is touched. Tagged, so a live session drops these steps with the interface
-     * editors' stacks (`LiveSessionService`): taking back an addition after a session would remove
-     * whatever the room built inside it. (A page's stack is cleared whole when a session starts.)
+     * else in the library is touched. Tagged, so the steps can be dropped with the interface editors'
+     * stacks when the documents are replaced under them.
      */
     private pushLibraryStep(
         label: HistoryLabel,
@@ -3960,6 +4315,14 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         /** The source surfaces that arrived, in the order they did. */
         const arrivedSources: UISurface[] = [];
 
+        // Definitions can contain Page widgets, so their targets need ids before the definitions
+        // are copied, just as references between the imported pages do.
+        const uuidService = this.getContext().services.get<UuidService>(Services.Uuid);
+        const surfaceIdMap: Record<string, string> = {};
+        for (const sourceSurface of importable) {
+            surfaceIdMap[sourceSurface.id] = uuidService.generate();
+        }
+
         // Components first: a surface element that is an instance of one carries the
         // source component's id, so the map has to exist before any surface is walked.
         const { componentIdMap, importedComponents } = this.importTemplateComponents(
@@ -3967,17 +4330,8 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             sourceBlueprintDocument,
             input.assetIdMap,
             arrivedIds,
+            surfaceIdMap,
         );
-
-        // Then every surface's new id, before any of them is copied. A template's
-        // surfaces reference each other (an nl.frame embeds a sibling), and the
-        // surface holding the reference is copied before the one it points at, so
-        // the target's id has to already exist when the first one is walked.
-        const uuidService = this.getContext().services.get<UuidService>(Services.Uuid);
-        const surfaceIdMap: Record<string, string> = {};
-        for (const sourceSurface of importable) {
-            surfaceIdMap[sourceSurface.id] = uuidService.generate();
-        }
 
         for (const sourceSurface of importable) {
             let placement = resolveImportedSurfacePlacement(input.placement, sourceSurface);
@@ -4131,6 +4485,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         assetIdMap?: Record<string, string>,
         /** Filled with each copied element's new id, by its id in the source. */
         idSink?: Record<string, string>,
+        surfaceIdMap?: Record<string, string>,
     ): { componentIdMap: Record<string, string>; importedComponents: UIComponentDefinition[] } {
         const sourceComponents = sourceDocument.components ?? [];
         if (sourceComponents.length === 0) {
@@ -4148,6 +4503,11 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         const now = new Date().toISOString();
         const componentIdMap: Record<string, string> = {};
         const importedComponents: UIComponentDefinition[] = [];
+        for (const source of sourceComponents) {
+            if (source.elements?.[source.rootElementId]) {
+                componentIdMap[source.id] = uuidService.generate();
+            }
+        }
         // Seeded from what is already here and grown as we go, so two components
         // arriving under the same name in one template do not collide with each other.
         const takenNames = new Set((this.getDocument().components ?? []).map(component => component.name));
@@ -4161,7 +4521,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 console.warn(`[UIDocumentService] template component "${source.name}" skipped (no root element)`);
                 continue;
             }
-            const newComponentId = uuidService.generate();
+            const newComponentId = componentIdMap[source.id];
             const elementIdMap: Record<string, string> = {};
             for (const elementId of Object.keys(source.elements)) {
                 elementIdMap[elementId] = uuidService.generate();
@@ -4186,7 +4546,10 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             const remapContext: SurfaceDuplicateRemapContext = {
                 oldSurfaceId: buildUIComponentEditorSurfaceId(source.id),
                 newSurfaceId: buildUIComponentEditorSurfaceId(newComponentId),
-                surfaceIdMap: { [buildUIComponentSurfaceId(source.id)]: buildUIComponentSurfaceId(newComponentId) },
+                surfaceIdMap: {
+                    ...surfaceIdMap,
+                    [buildUIComponentSurfaceId(source.id)]: buildUIComponentSurfaceId(newComponentId),
+                },
                 elementIdMap,
                 blueprintIdMap,
                 assetIdMap,
@@ -4226,7 +4589,6 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 createdAt: now,
                 updatedAt: now,
             };
-            componentIdMap[source.id] = newComponentId;
             importedComponents.push(component);
 
             if (sourceBlueprintDocument) {
@@ -4244,6 +4606,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                     }
                     const cloned = remapSurfaceDuplicateReferenceValue(cloneJson(sourceBlueprint), remapContext);
                     cloned.id = newBlueprintId;
+                    remapCopiedBlueprintReferences(cloned, blueprintIdMap);
                     cloned.owner = {
                         kind: "componentWidgetMain",
                         componentId: newComponentId,
@@ -4505,10 +4868,12 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
 
     public getComponentUsageCount(componentId: string): number {
         let count = 0;
-        for (const element of Object.values(this.getDocument().elements)) {
-            const link = getUIComponentLink(element);
-            if (link?.componentId === componentId) {
-                count += 1;
+        const document = this.getDocument();
+        for (const elements of [document.elements, ...(document.components ?? []).map(component => component.elements)]) {
+            for (const element of Object.values(elements)) {
+                if (getUIComponentLink(element)?.componentId === componentId) {
+                    count += 1;
+                }
             }
         }
         return count;
@@ -4620,7 +4985,8 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 if (!source) {
                     continue;
                 }
-                const copy = stripElementForComponentDefinition(source);
+                const copy = stripElementForComponentDefinition(source, { preserveComponentLink: true });
+                remapCopiedPartPointers(copy, document.elements, elementIdMap);
                 copy.id = newId;
                 copy.parentId = oldId === sourceRootId
                     ? null
@@ -4664,7 +5030,8 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 if (!source) {
                     continue;
                 }
-                const copy = stripElementForComponentDefinition(source);
+                const copy = stripElementForComponentDefinition(source, { preserveComponentLink: true });
+                remapCopiedPartPointers(copy, document.elements, elementIdMap);
                 copy.id = newId;
                 copy.parentId = topLevelIds.includes(oldId)
                     ? rootElementId
@@ -4740,6 +5107,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 }
                 const cloned = remapSurfaceDuplicateReferenceValue(cloneJson(sourceBlueprint), remapContext) as Blueprint;
                 cloned.id = newBlueprintId;
+                remapCopiedBlueprintReferences(cloned, blueprintIdMap);
                 cloned.owner = { kind: "componentWidgetMain", componentId, elementId: newElementId };
                 carried.push({ ownerKey: componentWidgetMainOwnerKey(componentId, newElementId), blueprint: cloned });
             }
@@ -4764,6 +5132,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         this.mutateDocument(doc => {
             doc.components = [...(doc.components ?? []), component];
         }, { history: false });
+        this.carryCopiedTranslations(document.elements, elementIdMap, [], undefined);
         if (carried.length > 0) {
             localBp?.applyBlueprintMutation(bpDoc => {
                 for (const { ownerKey, blueprint } of carried) {
@@ -5040,6 +5409,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         const elements: Record<string, UIElement> = {};
         for (const [oldId, element] of Object.entries(source.elements)) {
             const copy = cloneJson(element);
+            remapCopiedPartPointers(copy, source.elements, idMap);
             copy.id = idMap[oldId];
             copy.parentId = element.parentId ? idMap[element.parentId] ?? null : null;
             copy.childrenIds = element.childrenIds.filter(childId => idMap[childId]).map(childId => idMap[childId]);
@@ -5084,13 +5454,22 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 if (!newElementId) {
                     continue;
                 }
-                const cloned = cloneJson(sourceBp) as Blueprint;
+                const cloned = remapSurfaceDuplicateReferenceValue(cloneJson(sourceBp), {
+                    oldSurfaceId: buildUIComponentSurfaceId(source.id),
+                    newSurfaceId: buildUIComponentSurfaceId(newComponentId),
+                    elementIdMap: idMap,
+                    blueprintIdMap,
+                    surfaceIdMap: {
+                        [buildUIComponentEditorSurfaceId(source.id)]: buildUIComponentEditorSurfaceId(newComponentId),
+                    },
+                });
                 cloned.id = newBpId;
                 cloned.owner = {
                     kind: "componentWidgetMain",
                     componentId: newComponentId,
                     elementId: newElementId,
                 };
+                remapCopiedBlueprintReferences(cloned, blueprintIdMap);
                 if (cloned.bindings) {
                     for (const binding of Object.values(cloned.bindings)) {
                         if (binding.target.kind === "widgetProp") {
@@ -5535,9 +5914,9 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
     /**
      * Make an element its definition's root, taking off the container it sat alone in.
      *
-     * One step in the definition's history, and the one step there that reaches the pages: every
-     * placement is given the box the element took up inside it (`promoteElementToComponentRoot`), and
-     * taking the step back gives the boxes back with the definition.
+     * One step in the definition's history. Every placement on a page or inside another definition
+     * is given the box the element took up inside it (`promoteElementToComponentRoot`); undo restores
+     * those boxes together with the definition.
      */
     public promoteComponentElementToRoot(componentId: string, elementId: string): boolean {
         const component = this.getComponent(componentId);
@@ -5764,7 +6143,10 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 if (!newId) {
                     continue;
                 }
-                const copy = stripElementForComponentDefinition(source);
+                const copy = stripElementForComponentDefinition(source, {
+                    preserveComponentParam: payload.sourceSurfaceId === buildUIComponentEditorSurfaceId(componentId),
+                });
+                remapCopiedPartPointers(copy, payload.elements, elementIdMap);
                 copy.id = newId;
                 const isTop = payload.topLevelElementIds.includes(oldId);
                 copy.parentId = isTop
@@ -5877,6 +6259,14 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         if (!component || !sourceRoot) {
             return [];
         }
+        const historyService = this.getHistoryService();
+        const beforeHistory = surfaceId && historyService && this.historySuppressionDepth === 0
+            ? historyService.captureSnapshot(surfaceId)
+            : null;
+        const componentParams = resolveUIComponentParams(component, link);
+        const componentTexts = resolveUIComponentTextParams(component, link, instance.id);
+        const replacedTextSites: { elementId: string; prop: string }[] = [];
+        const parameterTranslations: Array<readonly [string, string]> = [];
         const uuidService = this.getContext().services.get<UuidService>(Services.Uuid);
         const idMap: Record<string, string> = {
             [sourceRoot.id]: instance.id,
@@ -5915,7 +6305,8 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 if (!idMap[oldId]) {
                     continue;
                 }
-                const copy = cloneJson(source);
+                let copy = cloneJson(source);
+                remapCopiedPartPointers(copy, liveComponent.elements, idMap);
                 copy.id = idMap[oldId];
                 copy.parentId = oldId === liveRoot.id
                     ? liveInstance.parentId
@@ -5925,6 +6316,32 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 copy.childrenIds = source.childrenIds.filter(childId => idMap[childId]).map(childId => idMap[childId]);
                 if (copy.valueBindings) {
                     copy.valueBindings = remapElementValueBindingBlueprintIds(copy.valueBindings, blueprintIdMap);
+                    for (const [prop, binding] of Object.entries(copy.valueBindings ?? {})) {
+                        if (binding.kind !== "componentParam") {
+                            continue;
+                        }
+                        const site = uiTextSitesOf(copy.type).find(item => item.textProp === prop && item.role === "words");
+                        if (!site) {
+                            continue;
+                        }
+                        if (!readUITextSite(copy, site).key) {
+                            const value = componentTexts[binding.paramId];
+                            copy = uiTextSiteWithOwnWords(copy, site, value?.text ?? "");
+                            if (site.marksProp) {
+                                delete copy.props?.[site.marksProp];
+                            }
+                            if (value?.key && site.keyProp) {
+                                copy.props![site.keyProp] = value.key;
+                            } else if (value) {
+                                parameterTranslations.push([value.unitId, uiTextUnitId(copy.id, prop)]);
+                            }
+                        }
+                        replacedTextSites.push({ elementId: oldId, prop });
+                        delete copy.valueBindings![prop];
+                    }
+                    if (Object.keys(copy.valueBindings ?? {}).length === 0) {
+                        delete copy.valueBindings;
+                    }
                 }
                 carryCopiedElementNavigation(copy, idMap);
                 if (oldId === liveRoot.id) {
@@ -5933,17 +6350,11 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                         ...liveInstance.layout,
                     };
                     copy.name = liveInstance.name;
-                    if (copy.extra?.componentLink) {
-                        const { componentLink: _removed, ...rest } = copy.extra;
-                        copy.extra = Object.keys(rest).length > 0 ? rest : undefined;
-                    }
                 }
                 doc.elements[copy.id] = copy;
             }
             normalizeFlowChildLayouts(doc, materializedIds);
-        }, {
-            history: surfaceId ? { surfaceId } : false,
-        });
+        }, { history: false });
         if (surfaceId && localBp) {
             localBp.applyBlueprintMutation(bpDoc => {
                 for (const [oldBpId, newBpId] of Object.entries(blueprintIdMap)) {
@@ -5965,6 +6376,18 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                         oldBlueprintId: oldBpId,
                         newBlueprintIdForSourceRemap: newBpId,
                     });
+                    remapCopiedBlueprintReferences(cloned, blueprintIdMap);
+                    for (const pool of [cloned.graphs.events, cloned.graphs.functions, cloned.graphs.macros]) {
+                        for (const entry of Object.values(pool ?? {})) {
+                            for (const node of Object.values(entry.graph?.nodes ?? {})) {
+                                if (node.type === BLUEPRINT_NODE_TYPE_COMPONENT_GET_PARAM) {
+                                    const paramId = String(node.params?.paramId ?? "").trim();
+                                    node.type = BLUEPRINT_NODE_TYPE_LITERAL_STRING;
+                                    node.params = { value: componentParams[paramId] ?? "" };
+                                }
+                            }
+                        }
+                    }
                     bpDoc.blueprints[newBpId] = cloned;
                     setPrivateOwnerBlueprint(
                         bpDoc,
@@ -5974,6 +6397,10 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 }
             });
         }
+        if (surfaceId && historyService && beforeHistory) {
+            historyService.record({ surfaceId, before: beforeHistory, after: historyService.captureSnapshot(surfaceId) });
+        }
+        this.carryCopiedTranslations(component.elements, idMap, replacedTextSites, undefined, parameterTranslations);
         return materializedIds;
     }
 
@@ -6159,6 +6586,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 const newId = elementIdMap[oldId];
                 const isTop = payload.topLevelElementIds.includes(oldId);
                 const copy = JSON.parse(JSON.stringify(oldEl)) as UIElement;
+                remapCopiedPartPointers(copy, payload.elements, elementIdMap);
                 copy.id = newId;
                 if (isTop) {
                     copy.parentId = targetParentId;
@@ -6202,11 +6630,26 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                     let layout = { ...copy.layout, ...patch };
                     const sameParentAsSource = oldEl.parentId === targetParentId;
                     if (!isUIFlowLayoutParentElement(parentEl) && sameParentAsSource) {
-                        layout = {
-                            ...layout,
-                            x: (layout.x ?? 0) + 16,
-                            y: (layout.y ?? 0) + 16,
-                        };
+                        // Stepped off by 16 only while something already sits exactly there: a copy
+                        // pasted beside its original moves off it, each further paste moves off the
+                        // one before (they used to pile up at the same +16), and a cut pasted back -
+                        // nothing left in its place - lands where it was.
+                        const occupied = (x: number, y: number) =>
+                            parentEl.childrenIds.some(childId => {
+                                const sibling = doc.elements[childId];
+                                return (
+                                    sibling != null &&
+                                    Math.abs((sibling.layout.x ?? 0) - x) < 0.5 &&
+                                    Math.abs((sibling.layout.y ?? 0) - y) < 0.5
+                                );
+                            });
+                        let x = layout.x ?? 0;
+                        let y = layout.y ?? 0;
+                        for (let step = 0; step < 64 && occupied(x, y); step++) {
+                            x += 16;
+                            y += 16;
+                        }
+                        layout = { ...layout, x, y };
                     }
                     copy.layout = roundUILayoutGeometryFields(layout);
                 } else {
@@ -6259,6 +6702,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                     oldBlueprintId: oldBpId,
                     newBlueprintIdForSourceRemap: newBpId,
                 });
+                remapCopiedBlueprintReferences(cloned, blueprintIdMap);
                 bpDoc.blueprints[newBpId] = cloned;
                 setPrivateOwnerBlueprint(
                     bpDoc,
@@ -6286,6 +6730,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                     newOwnerElementId: newElementId,
                     propPath: owner.propPath,
                 });
+                remapCopiedBlueprintReferences(cloned, blueprintIdMap);
                 bpDoc.blueprints[newBpId] = cloned;
                 setPrivateOwnerBlueprint(
                     bpDoc,
@@ -6295,7 +6740,9 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             }
         });
 
-        if (historyService && beforeHistory) {
+        // Inside `runSurfaceHistoryTransaction` the transaction records the whole step; recording the
+        // paste here as well left a second, empty step behind it (an Alt-drag copy is one).
+        if (historyService && beforeHistory && this.historySuppressionDepth === 0) {
             historyService.record({
                 surfaceId,
                 before: beforeHistory,

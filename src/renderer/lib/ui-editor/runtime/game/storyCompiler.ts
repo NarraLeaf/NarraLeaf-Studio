@@ -1,4 +1,6 @@
+import { indexStoryVoiceUnits, type StoryVoiceIndex } from "./storyVoiceIndex";
 import { storyTextOutlineFilter } from "@shared/story/textOutline";
+import { foldInlineFades, inlineFadesAtBlockStart } from "@shared/story/inlineExpressionFade";
 import {
     BlurDissolve,
     Character,
@@ -45,9 +47,9 @@ import { parseStoryEasing } from "@shared/utils/storyEasing";
 import { storyMarksToWordConfig } from "@shared/utils/storyTextMarks";
 import {
     characterAvatarKeyFromTags,
-    resolveCharacterAvatarAssetId,
-    resolveDefaultCharacterAvatarAssetId,
-    resolveOffStageCharacterAvatarAssetId,
+    resolveCharacterAvatarReference,
+    resolveDefaultCharacterAvatarReference,
+    resolveOffStageCharacterAvatarReference,
 } from "@shared/utils/characterAvatar";
 import type {
     StoryActionableKind,
@@ -154,6 +156,19 @@ import {
     storyTransformPropsToNlr,
 } from "@shared/story/transformProps";
 import { withCharacterEntranceDefaults } from "@shared/story/characterEntrance";
+import {
+    behaviourRowOverridden,
+    characterBehaviourPresenceChange,
+    characterBehaviourStageNames,
+    handWrittenChannelsBeforeLine,
+    hasCharacterBehaviourRows,
+    speakingRowSkipsBehaviours,
+    speakingRowSpeaker,
+    storyRowStageChannels,
+    type CharacterBehaviourEvent,
+    type CharacterBehaviours,
+} from "@shared/story/characterBehaviours";
+import { CUSTOM_COMMAND_ROW_SEPARATOR } from "@shared/story/customCommands";
 import {
     boolProp,
     characterStageName,
@@ -412,14 +427,14 @@ async function buildVoiceMapsByLocale(input: {
     resolveAssetUrl: Required<CompileInput>["resolveAssetUrl"];
     assetUrlCache: AssetUrlCache;
     diagnostics: NlrStoryCompileDiagnostic[];
-    /** The story being compiled, whose lines a failed take is reported against. */
-    document: StoryDocument;
+    /** Text owners in this story, for locating a failed voice clip. */
+    voiceIndex: StoryVoiceIndex;
 }): Promise<Record<string, Record<string, string>>> {
     const byLocale: Record<string, Record<string, string>> = {};
     // The voice tables are the project's, every story's lines in one. A take that does not resolve is
     // reported under the line that speaks it, and only for lines of this story: another story's line
     // is reported when that story is played, where the report can say which line it is.
-    const rowByUnit = rowByTextId(input.document);
+    const rowByUnit = input.voiceIndex.rowByUnit;
     const languageName = (code: string): string =>
         authoredNameOrNull(input.voice.voicedLocales.find(entry => entry.code === code)?.displayName) ?? code;
     for (const [locale, table] of Object.entries(input.voice.tables)) {
@@ -497,77 +512,6 @@ function voiceConfigForLine(ctx: SceneCompileContext, textId: string): { voiceId
     return ctx.voicedUnitIds?.has(textId) ? { voiceId: textId } : undefined;
 }
 
-/** Which character speaks each voice unit, so a take can be routed to that character's bus. */
-/**
- * The row that owns each localizable text of a document - a voice unit is keyed by its line's text id,
- * and a failed take is reported under the line that speaks it.
- */
-function rowByTextId(document: StoryDocument): Map<string, string> {
-    const rows = new Map<string, string>();
-    for (const scene of Object.values(document.scenes ?? {})) {
-        for (const block of Object.values(scene.blocks ?? {})) {
-            const payload = block.payload as { text?: { textId?: unknown }; prompt?: { textId?: unknown } } | undefined;
-            for (const textId of [payload?.text?.textId, payload?.prompt?.textId]) {
-                if (typeof textId === "string" && textId && !rows.has(textId)) {
-                    rows.set(textId, block.id);
-                }
-            }
-        }
-    }
-    return rows;
-}
-
-function speakerByTextId(document: StoryDocument): Map<string, string> {
-    const speakers = new Map<string, string>();
-    for (const scene of Object.values(document.scenes ?? {})) {
-        for (const block of Object.values(scene.blocks ?? {})) {
-            if (block.kind !== "nodeAction" || block.payload.action !== "dialogue") {
-                continue;
-            }
-            const characterId = block.payload.characterId?.trim();
-            const textId = block.payload.text?.textId;
-            if (characterId && textId) {
-                speakers.set(textId, characterId);
-            }
-        }
-    }
-    return speakers;
-}
-
-/**
- * The voice unit ids each scene's own rows speak, keyed by scene id.
- *
- * Voice ids are global, so the obvious table is one global table - and that is what this used to
- * hand every scene. But the engine COPIES the config a `Scene` is constructed with, so one global
- * table meant every scene held its own copy of every take in the project: `scenes x takes` entries
- * built on every compile and kept for as long as the story is loaded. MEASURED: the same 10,000-line
- * story with 30,000 takes compiled in 607ms split into 40 scenes and 976ms split into 200 - the
- * whole difference being copies of a table 199 of those scenes never read from.
- *
- * A scene only ever resolves the ids its own lines carry (`getVoice` is asked by the line, and a
- * line belongs to the scene that holds it), so each scene is given exactly those. The total copied
- * is then the number of takes, once - linear in the script rather than in script x scenes.
- */
-function voiceUnitIdsByScene(document: StoryDocument): Map<string, Set<string>> {
-    const byScene = new Map<string, Set<string>>();
-    for (const scene of Object.values(document.scenes ?? {})) {
-        const ids = new Set<string>();
-        for (const block of Object.values(scene.blocks ?? {})) {
-            if (block.kind !== "nodeAction") {
-                continue;
-            }
-            const textId = block.payload.action === "dialogue" || block.payload.action === "narration"
-                ? block.payload.text?.textId
-                : undefined;
-            if (textId) {
-                ids.add(textId);
-            }
-        }
-        byScene.set(scene.id, ids);
-    }
-    return byScene;
-}
-
 /**
  * The engine's `Scene.voices` table, with each take routed to its speaker's bus.
  *
@@ -584,7 +528,7 @@ function buildSceneVoices(input: {
     voiceIdMap: Record<string, string>;
     busIdByUnit: ReadonlyMap<string, string>;
     audioTracks: readonly ProjectAudioTrack[];
-    /** Only these units, or every unit in the map when absent. See {@link voiceUnitIdsByScene}. */
+    /** Only these units, or every unit in the map when absent. See {@link indexStoryVoiceUnits}. */
     unitIds?: ReadonlySet<string>;
     /** The volume of each take its gain turns down, by unit id. See {@link buildVoiceVolumesByLocale}. */
     volumeByUnit?: Readonly<Record<string, number>>;
@@ -627,12 +571,12 @@ function buildSceneVoices(input: {
  * shared by every language's table and by the replay path.
  */
 function voiceBusIdByUnit(input: {
-    document: StoryDocument;
+    voiceIndex: StoryVoiceIndex;
     characters: ReadonlyMap<string, DevModeCharacterSummary>;
     audioTracks: readonly ProjectAudioTrack[];
 }): Map<string, string> {
     const busIds = new Map<string, string>();
-    for (const [unitId, characterId] of speakerByTextId(input.document)) {
+    for (const [unitId, characterId] of input.voiceIndex.speakerByUnit) {
         const requested = input.characters.get(characterId)?.voiceTrackId;
         busIds.set(unitId, resolveVoiceBusId(input.audioTracks, requested));
     }
@@ -1060,6 +1004,12 @@ type SceneCompileContext = {
      */
     pluginInjections?: Map<string, { before: NlrStatement[]; after: NlrStatement[] }>;
     /**
+     * The cast's behaviours (`@shared/story/characterBehaviours`), when any character has one -
+     * planned once per scene and read by {@link compileBlock} at every line and every entrance.
+     * Undefined in a project where no character has a behaviour row, which costs one property read.
+     */
+    behaviourPlan?: CharacterBehaviourPlan;
+    /**
      * Every media url this scene resolved, in the order the compiler reached it, with the row that
      * asked for it.
      *
@@ -1380,8 +1330,9 @@ export async function compileStudioStoryToNlr(input: CompileInput): Promise<Comp
         return next;
     };
     const resolveAssetUrl = input.resolveAssetUrl ?? ((assetId: string) => assetId);
+    const voiceIndex = indexStoryVoiceUnits(input.document);
     const voiceUrlsByLocale = input.voice
-        ? await buildVoiceMapsByLocale({ voice: input.voice, resolveAssetUrl, assetUrlCache, diagnostics, document: input.document })
+        ? await buildVoiceMapsByLocale({ voice: input.voice, resolveAssetUrl, assetUrlCache, diagnostics, voiceIndex })
         : undefined;
     const voicedUnitIds = voiceUrlsByLocale ? collectVoicedUnitIds(voiceUrlsByLocale) : undefined;
     const voiceVolumesByLocale = input.voice ? buildVoiceVolumesByLocale(input.voice, input.audioClips) : undefined;
@@ -1397,6 +1348,8 @@ export async function compileStudioStoryToNlr(input: CompileInput): Promise<Comp
         resolveAssetUrl,
         assetUrlCache,
         diagnostics,
+        localization,
+        voiceIndex,
         voiceUrlsByLocale,
         voiceVolumesByLocale,
         activeVoiceLocale: input.voice?.getVoiceLocale() ?? "",
@@ -1404,7 +1357,6 @@ export async function compileStudioStoryToNlr(input: CompileInput): Promise<Comp
         audioTracks,
         characters: characterSummaries,
         backgroundMusic: sceneBackgroundMusic,
-        localization,
     });
     const allScenes = scenesBuild.scenes;
     // Built only for a host that has a player to tell. Every reference audit and save-anchor compile
@@ -1511,6 +1463,7 @@ export async function compileStudioStoryToNlr(input: CompileInput): Promise<Comp
         // never make it, so `ctx.pluginInjections` stays unset there and their snapshots stay free of
         // anything a plugin injected.
         runStoryCompilePasses(ctx);
+        ctx.behaviourPlan = createCharacterBehaviourPlan(ctx);
         buildSceneLayers(ctx);
         // Seed declared scene-local defaults at the head of the scene's statement list. They must be
         // statements (not build-time sets): `Scene.local.init` resets the namespace on every scene
@@ -1576,6 +1529,7 @@ export async function compileStudioStoryToNlr(input: CompileInput): Promise<Comp
         resolveAssetUrl,
         assetUrlCache,
         diagnostics,
+        localization,
     });
 
     const sceneLocalNamespaceNames: Record<string, string> = {};
@@ -1757,6 +1711,8 @@ async function buildLaunchEntryScene(params: {
         nextActionIndex: params.nextActionIndex,
     };
 
+    ctx.behaviourPlan = createCharacterBehaviourPlan(ctx);
+
     // The stage as it stands at the target row, followed by everything the rest of the scene
     // declares that this path never reached. The second half is not stage state and arrives hidden:
     // it is here so the tail's rows find the objects a full compile of the scene would have
@@ -1766,52 +1722,20 @@ async function buildLaunchEntryScene(params: {
 
     // The scene's layers first so images/texts can bind to them, pre-posed as the target row left them.
     buildSceneLayers(ctx, preposed);
-    const registrations: { element: Image | Text; layer: Layer | undefined; id: string }[] = [];
-    for (const record of preposed) {
-        if (record.kind === "layer") {
-            continue;
-        }
-        const layer = resolveLayerForRef(ctx, record.layer);
-        const id = sceneElementStaticId(ctx, record.kind, normalizeObjectName(record.objectName));
-        if (record.kind === "image") {
-            const src = await resolveSnapshotImageSource(ctx, record);
-            const image = getImage(ctx, record.objectName, {
-                autoFit: record.autoFit ?? false,
-                layer,
-                src: src ?? undefined,
-                initialProps: snapshotPoseProps(record),
-            });
-            // A pre-posed character is on stage before any row of its own runs, so its portrait has
-            // to be registered here too - otherwise a row-precise launch shows the speaker with no
-            // avatar until they next enter or change expression.
-            if (record.source?.type === "character") {
-                await bindCharacterPortrait(ctx, record.source.characterId, image);
-            }
-            registrations.push({ element: image, layer, id });
-        } else {
-            const text = getText(ctx, record.objectName, {
-                text: record.text ?? "",
-                fontSize: record.fontSize,
-                fontColor: record.fontColor,
-                layer,
-                initialProps: snapshotPoseProps(record),
-            });
-            registrations.push({ element: text, layer, id });
-        }
-    }
+    const registrations = await prePoseSnapshotElements(ctx, preposed);
     // Registered by hand rather than reached by a row, so story construction never names these: an
     // element no action calls keeps whatever id it had. They take their own stable names now rather
     // than a counter's, which is both unique (the engine keys their React nodes by it) and the name
     // a save written in this launch carries for them.
     registrations.forEach(registration => {
-        DevTools.setElementId(registration.element as any, registration.id);
+        DevTools.setElementId(registration.element as any, sceneElementStaticId(ctx, registration.kind, registration.key));
     });
 
     const statements: NlrStatement[] = [];
     // Seed scene variables to the snapshot's accumulated values, so conditions and interpolations in
     // the tail read the state as it was on the path to the target row.
     for (const def of Object.values(ctx.sceneVariables)) {
-        const value = snapshot.sceneVariables[def.storageKey] ?? def.defaultValue ?? null;
+        const value = snapshotSceneVariableValue(snapshot, def);
         statements.push(launchScene.local.set(def.storageKey, value as any));
     }
     // The names the walked path's `/rename` rows left, so the first line of the tail is spoken under
@@ -1944,6 +1868,8 @@ async function buildLaunchEntryScene(params: {
     statements.push(...await compileLaunchMusic(ctx, snapshot.music, sceneMusic, `${launchIdPrefix}:scene`));
     statements.push(...await compileLaunchSounds(ctx, snapshot.sounds));
 
+    statements.push(...seedCharacterBehaviourState(ctx, snapshot));
+
     // Play the real story forward from the target row, following jumps into the other scenes.
     const plan = collectStoryPlaybackPlan(scene, launch.targetBlockId, { followJumps: true });
     statements.push(...await compilePlaybackTail(ctx, plan));
@@ -1964,6 +1890,11 @@ function previewMarker(callback: () => void): NlrStatement {
     return Script.execute(() => {
         callback();
     });
+}
+
+function snapshotSceneVariableValue(snapshot: StoryStageSnapshot, def: StorySceneVariableDefinition): StoryLiteralValue {
+    const assigned = snapshot.sceneVariables[def.storageKey];
+    return assigned === undefined ? def.defaultValue ?? null : assigned;
 }
 
 /**
@@ -2088,39 +2019,11 @@ export async function compileStagePreviewToNlr(input: StagePreviewCompileInput):
     };
 
     // The scene's layers first so images/texts can bind to them, pre-posed as the row left them.
+    // The row being previewed is a line the cast may react to, and the still under it already
+    // carries what earlier lines' behaviours did (the walk applies them), so the line's own runs too.
+    ctx.behaviourPlan = createCharacterBehaviourPlan(ctx);
     buildSceneLayers(ctx, snapshot.displayables);
-    const registrations: { element: Image | Text; layer: Layer | undefined }[] = [];
-    for (const record of snapshot.displayables) {
-        if (record.kind === "layer") {
-            continue;
-        }
-        const layer = resolveLayerForRef(ctx, record.layer);
-        if (record.kind === "image") {
-            const src = await resolveSnapshotImageSource(ctx, record);
-            const image = getImage(ctx, record.objectName, {
-                autoFit: record.autoFit ?? false,
-                layer,
-                src: src ?? undefined,
-                initialProps: snapshotPoseProps(record),
-            });
-            // A pre-posed character is on stage before any row of its own runs, so its portrait has
-            // to be registered here too - otherwise a row-precise launch shows the speaker with no
-            // avatar until they next enter or change expression.
-            if (record.source?.type === "character") {
-                await bindCharacterPortrait(ctx, record.source.characterId, image);
-            }
-            registrations.push({ element: image, layer });
-        } else {
-            const text = getText(ctx, record.objectName, {
-                text: record.text ?? "",
-                fontSize: record.fontSize,
-                fontColor: record.fontColor,
-                layer,
-                initialProps: snapshotPoseProps(record),
-            });
-            registrations.push({ element: text, layer });
-        }
-    }
+    const registrations = await prePoseSnapshotElements(ctx, snapshot.displayables);
     // Injected elements sit outside the action tree, so story construction never assigns them
     // ids - give each a unique one or they collide as React keys on the stage.
     registrations.forEach((registration, index) => {
@@ -2131,7 +2034,7 @@ export async function compileStagePreviewToNlr(input: StagePreviewCompileInput):
     // Seed scene variables (defaults overlaid with the snapshot's assignments) so conditions and
     // inline interpolations in the target line read the accumulated values.
     for (const def of Object.values(ctx.sceneVariables)) {
-        const value = snapshot.sceneVariables[def.storageKey] ?? def.defaultValue ?? null;
+        const value = snapshotSceneVariableValue(snapshot, def);
         statements.push(previewScene.local.set(def.storageKey, value as any));
     }
     // And the speaker names the path left, so a previewed line shows the name it is played under.
@@ -2187,6 +2090,7 @@ export async function compileStagePreviewToNlr(input: StagePreviewCompileInput):
         statements.push(Control.sleep(input.revealGate));
     }
 
+    statements.push(...seedCharacterBehaviourState(ctx, snapshot));
     statements.push(previewMarker(input.onBeforeTarget));
     let playbackStop: StoryPlaybackStop | undefined;
     if (input.continuous) {
@@ -2219,6 +2123,7 @@ export async function compileStagePreviewToNlr(input: StagePreviewCompileInput):
         resolveAssetUrl,
         assetUrlCache,
         diagnostics,
+        localization: ctx.localization,
     });
 
     // Register every image URL this compile resolved (snapshot poses AND the target's own
@@ -2293,6 +2198,84 @@ async function compilePlaybackTail(ctx: SceneCompileContext, plan: StoryPlayback
     return statements;
 }
 
+/** One element a snapshot pre-poses, with the stage key and element kind its static id is built from. */
+type PrePosedElement = {
+    element: Image | Text | Puppet;
+    layer: Layer | undefined;
+    kind: "image" | "text" | "puppet";
+    key: string;
+};
+
+/**
+ * Build every image, text and puppet a stage snapshot records, at its settled pose.
+ *
+ * Shared by the row-precise launch and the stage preview, which differ only in the ids they give the
+ * result. The caller builds the scene's layers first so each element can bind to its own.
+ *
+ * The snapshot files every character as an image record, but a puppet character is a different
+ * element class. It is posed as its own box, so the rows after the target address it and no
+ * stand-in image is drawn beside it.
+ */
+async function prePoseSnapshotElements(
+    ctx: SceneCompileContext,
+    records: readonly StageSnapshotDisplayable[],
+): Promise<PrePosedElement[]> {
+    const posed: PrePosedElement[] = [];
+    for (const record of records) {
+        if (record.kind === "layer") {
+            continue;
+        }
+        const layer = resolveLayerForRef(ctx, record.layer);
+        const key = normalizeObjectName(record.objectName);
+        const source = record.kind === "image" && record.source?.type === "character" ? record.source : null;
+        const appearance = source?.characterId ? ctx.characterSummaries.get(source.characterId)?.appearance : undefined;
+        if (source && appearance?.kind === "puppet") {
+            const puppet = await getPuppetElement(
+                ctx,
+                record.objectName,
+                characterNameById(ctx, source.characterId),
+                appearance,
+                record.sourceBlockId ?? record.objectName,
+                characterEntranceDefaults(ctx, source.characterId),
+                snapshotPoseProps(record),
+            );
+            if (puppet) {
+                if (layer) {
+                    puppet.useLayer(layer);
+                }
+                posed.push({ element: puppet, layer, kind: "puppet", key });
+            }
+            continue;
+        }
+        if (record.kind === "image") {
+            const src = await resolveSnapshotImageSource(ctx, record);
+            const image = getImage(ctx, record.objectName, {
+                autoFit: record.autoFit ?? false,
+                layer,
+                src: src ?? undefined,
+                initialProps: snapshotPoseProps(record),
+            });
+            // A pre-posed character is on stage before any row of its own runs, so its portrait has
+            // to be registered here too - otherwise the speaker shows no avatar until they next
+            // enter or change expression.
+            if (source) {
+                await bindCharacterPortrait(ctx, source.characterId, image);
+            }
+            posed.push({ element: image, layer, kind: "image", key });
+        } else {
+            const text = getText(ctx, record.objectName, {
+                text: record.text ?? "",
+                fontSize: record.fontSize,
+                fontColor: record.fontColor,
+                layer,
+                initialProps: snapshotPoseProps(record),
+            });
+            posed.push({ element: text, layer, kind: "text", key });
+        }
+    }
+    return posed;
+}
+
 /** Constructor-config pose: settled props with visibility folded into opacity. */
 function snapshotPoseProps(record: StageSnapshotDisplayable): Record<string, unknown> {
     const props = { ...record.props };
@@ -2364,7 +2347,8 @@ async function compileSnapshotEffects(ctx: SceneCompileContext, element: any, ef
     return statements;
 }
 
-async function createNlrScenes(input: {
+async function createNlrScenes(options: {
+    voiceIndex?: StoryVoiceIndex;
     document: StoryDocument;
     /** For the sets a scene's own two asset fields may name. Absent in a project with no languages. */
     localization?: SceneLocalizationResolver;
@@ -2405,6 +2389,7 @@ async function createNlrScenes(input: {
     /** Construct one more scene that speaks a document scene's lines; see {@link ExtraSceneVoices}. */
     constructSpeakingScene: ExtraSceneVoices;
 }> {
+    const { voiceIndex: providedVoiceIndex, ...input } = options;
     const scenes: Record<string, Scene> = {};
 
     /**
@@ -2420,15 +2405,16 @@ async function createNlrScenes(input: {
      * collected after construction and they are all rewritten together.
      *
      * That copy is also why the tables are cut per scene rather than shared: see
-     * {@link voiceUnitIdsByScene}. Each scene is handed only the units its own lines speak, so what
+     * {@link indexStoryVoiceUnits}. Each scene is handed only the units its own lines speak, so what
      * the engine copies is the script's takes once rather than once per scene.
      */
+    const voiceIndex = providedVoiceIndex ?? indexStoryVoiceUnits(input.document);
     const busIdByUnit = voiceBusIdByUnit({
-        document: input.document,
+        voiceIndex,
         characters: input.characters,
         audioTracks: input.audioTracks,
     });
-    const unitIdsByScene = voiceUnitIdsByScene(input.document);
+    const unitIdsByScene = voiceIndex.unitsByScene;
     const urlsByLocale = input.voiceUrlsByLocale ?? {};
     /**
      * Per language, per scene: only that scene's takes - built the first time that language is
@@ -3026,7 +3012,7 @@ async function compileBlock(ctx: SceneCompileContext, blockId: string): Promise<
     const own = await compileBlockCore(ctx, blockId);
     const injection = ctx.pluginInjections?.get(blockId);
     if (!injection || (injection.before.length === 0 && injection.after.length === 0)) {
-        return own;
+        return withCharacterBehaviours(ctx, blockId, own);
     }
     // A row that compiled to nothing still gets its injection: a marker block IS that case, and it is
     // the one carrying the pass's own before/after.
@@ -3034,11 +3020,286 @@ async function compileBlock(ctx: SceneCompileContext, blockId: string): Promise<
     // Named after the row it wraps, once the row itself has been: a plugin's actions take the row's
     // numbers after the row's own, so installing a plugin cannot rename what the row already had.
     // Not bound, so the play head does not step onto the row before the row has begun.
-    return [
-        ...nameRowInternals(ctx, injection.before, blockId) as NlrStatement[],
-        ...own,
-        ...nameRowInternals(ctx, injection.after, blockId) as NlrStatement[],
-    ];
+    const before = nameRowInternals(ctx, injection.before, blockId) as NlrStatement[];
+    const after = nameRowInternals(ctx, injection.after, blockId) as NlrStatement[];
+    // Behaviours are named after the plugin's injection, so adding one to a character never renames
+    // what a plugin already attached to this row - the same rule that put the plugin after the row.
+    const staged = await withCharacterBehaviours(ctx, blockId, own);
+    return [...before, ...staged, ...after];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Character behaviours
+// ---------------------------------------------------------------------------------------------
+//
+// What a character does on its own when it starts or stops speaking - see
+// `@shared/story/characterBehaviours` for the authoring side. Here they become engine actions placed
+// in front of each line, decided at runtime rather than at compile time, because what state each
+// character is in is only known once play has chosen its branches: a line after a menu follows
+// whichever option's lines the player heard.
+//
+// Each character is in one of two states, speaking or not, and every line moves every character on
+// stage into the state it calls for: its speaker into speaking, everyone else into not speaking. A
+// character's event runs only when its state actually changes, so a second line from the same speaker
+// runs nothing, and a character who has not said a word yet - just brought on, say - is dimmed by the
+// first line someone else speaks rather than staying lit until it has spoken once.
+//
+// Two pieces of state carry that, both in the scene's own local storage (reset on scene entry, which
+// is also when the stage empties) and both written through a Script that returns its undo cleaner -
+// the rule `storyCompilePass.ts` explains for plugin flags: without one a rewind leaves the value
+// where play left it, and every guard after it takes the wrong branch.
+//
+//  - each character's state, written by the lines that change it and cleared by its entrance and
+//    exit, so a character coming back on is put into the right state by the next line;
+//  - whether each character with behaviours is on stage, written after its entrance and its exit,
+//    because a behaviour stages a portrait and a character who is off stage has none.
+
+type CharacterBehaviourPlan = {
+    behaviours: ReadonlyMap<string, CharacterBehaviours>;
+    namespace: string;
+    /**
+     * A portrait's stage key back to the character it belongs to, for `/show` and `/hide` rows that
+     * address a character by the name its portrait is registered under.
+     */
+    characterByStageName: ReadonlyMap<string, string>;
+    /**
+     * The characters with behaviours this scene can put on stage - the only ones a line here needs
+     * a guard for. A character the scene never brings on is never present, so a guard for it would be
+     * dead code on every line.
+     */
+    cast: readonly string[];
+};
+
+type CharacterBehaviourState = "speaking" | "silent";
+
+function behaviourPresenceKey(characterId: string): string {
+    return `__nls_behaviour_onstage:${characterId}`;
+}
+
+function behaviourStateKey(characterId: string): string {
+    return `__nls_behaviour_state:${characterId}`;
+}
+
+function createCharacterBehaviourPlan(ctx: SceneCompileContext): CharacterBehaviourPlan | undefined {
+    const behaviours = new Map<string, CharacterBehaviours>();
+    for (const [characterId, summary] of ctx.characterSummaries) {
+        if (summary.behaviours && hasCharacterBehaviourRows(summary.behaviours)) {
+            behaviours.set(characterId, summary.behaviours);
+        }
+    }
+    if (behaviours.size === 0) {
+        return undefined;
+    }
+    const characterByStageName = characterBehaviourStageNames(ctx.scene, behaviours.keys());
+    const cast = new Set<string>();
+    for (const block of Object.values(ctx.scene.blocks)) {
+        const change = characterBehaviourPresenceChange(block, characterByStageName);
+        if (change?.onStage) {
+            cast.add(change.characterId);
+        }
+    }
+    if (cast.size === 0) {
+        return undefined;
+    }
+    return { behaviours, namespace: DevTools.getNamespaceName(ctx.nlrScene.local), characterByStageName, cast: [...cast] };
+}
+
+function writeBehaviourState(namespace: string, key: string, value: string | boolean | undefined): NlrStatement {
+    return Script.execute((scriptCtx: ScriptCtx) => {
+        const ns = scriptCtx.storable.getNamespace(namespace);
+        const had = ns.has(key);
+        const previous = ns.get(key);
+        ns.set(key, value as never);
+        return () => { ns.set(key, (had ? previous : undefined) as never); };
+    }) as unknown as NlrStatement;
+}
+
+function readBehaviourState(scriptCtx: ScriptCtx, namespace: string, key: string): unknown {
+    return scriptCtx.storable.getNamespace(namespace).get(key);
+}
+
+/**
+ * The behaviour state a walked path leaves, put back in front of a launch's or a preview's first row.
+ * Those compile the rows after the target only, so without this the target line would find nobody
+ * on stage and nobody in either state, and decide its behaviours from a state play never had.
+ */
+function seedCharacterBehaviourState(ctx: SceneCompileContext, snapshot: StoryStageSnapshot): NlrStatement[] {
+    const plan = ctx.behaviourPlan;
+    if (!plan) {
+        return [];
+    }
+    const statements: NlrStatement[] = [];
+    for (const characterId of snapshot.behaviourPresence ?? []) {
+        if (plan.behaviours.has(characterId)) {
+            statements.push(writeBehaviourState(plan.namespace, behaviourPresenceKey(characterId), true));
+        }
+    }
+    for (const [characterId, state] of Object.entries(snapshot.behaviourStates ?? {})) {
+        if (plan.behaviours.has(characterId)) {
+            statements.push(writeBehaviourState(plan.namespace, behaviourStateKey(characterId), state));
+        }
+    }
+    return statements;
+}
+
+/**
+ * A row's compiled output with the cast's behaviours attached: the presence write after an entrance
+ * or an exit, the start/stop staging in front of a line.
+ *
+ * Everything here is named after the row it wraps and after the row's own actions, so giving a
+ * character a behaviour never renames an action a save already points at.
+ */
+async function withCharacterBehaviours(ctx: SceneCompileContext, blockId: string, own: NlrStatement[]): Promise<NlrStatement[]> {
+    const plan = ctx.behaviourPlan;
+    const block = ctx.scene.blocks[blockId];
+    // A row that compiled to nothing did not happen: no entrance to record, no line to accompany.
+    if (!plan || !block || block.disabled || own.length === 0) {
+        return own;
+    }
+    const presence = characterBehaviourPresenceChange(block, plan.characterByStageName);
+    if (presence) {
+        // Coming on or going off, the character is in neither state: whatever the portrait looked like
+        // before is not what it looks like now, so the next line decides afresh.
+        const writes = [
+            writeBehaviourState(plan.namespace, behaviourPresenceKey(presence.characterId), presence.onStage),
+            writeBehaviourState(plan.namespace, behaviourStateKey(presence.characterId), undefined),
+        ];
+        return [...own, ...nameRowInternals(ctx, writes as unknown as NlrStatement, blockId) as unknown as NlrStatement[]];
+    }
+    const speaker = speakingRowSpeaker(block);
+    if (speaker === undefined || speakingRowSkipsBehaviours(block)) {
+        return own;
+    }
+    return [...await compileLineBehaviours(ctx, plan, block, speaker), ...own];
+}
+
+/**
+ * What runs in front of one line: every character on stage moved into the state the line calls for -
+ * the speaker into speaking, the rest into not speaking - running its event wherever its state
+ * changes. The others first, so a stop and a start that share a channel (the camera) land in the
+ * order they are read.
+ */
+async function compileLineBehaviours(
+    ctx: SceneCompileContext,
+    plan: CharacterBehaviourPlan,
+    line: StoryBlock,
+    speaker: string | null,
+): Promise<NlrStatement[]> {
+    const namespace = plan.namespace;
+    const written = handWrittenChannelsBeforeLine(ctx.scene, line.id);
+    const order = [...plan.cast.filter(characterId => characterId !== speaker), ...plan.cast.filter(characterId => characterId === speaker)];
+    const statements: NlrStatement[] = [];
+    for (const characterId of order) {
+        const desired: CharacterBehaviourState = characterId === speaker ? "speaking" : "silent";
+        const event: CharacterBehaviourEvent = desired === "speaking" ? "startSpeaking" : "stopSpeaking";
+        const rows = plan.behaviours.get(characterId)?.[event];
+        const run = rows?.length ? await compileBehaviourRun(ctx, line, characterId, event, rows, written) : null;
+        // The state is recorded even when this event has nothing to run: a character with only a
+        // start has to be known as not speaking, or its next line would not count as starting.
+        statements.push(Condition.If(
+            ((scriptCtx: ScriptCtx) => readBehaviourState(scriptCtx, namespace, behaviourPresenceKey(characterId)) === true
+                && readBehaviourState(scriptCtx, namespace, behaviourStateKey(characterId)) !== desired) as never,
+            [...(run ? [run] : []), writeBehaviourState(namespace, behaviourStateKey(characterId), desired)] as never,
+        ) as unknown as NlrStatement);
+    }
+    return nameRowInternals(ctx, statements as unknown as NlrStatement, line.id) as unknown as NlrStatement[];
+}
+
+/** Whether what a behaviour row addresses exists on this scene's stage by this point of the compile. */
+function behaviourRowTargetStaged(ctx: SceneCompileContext, row: StoryBlock): boolean {
+    if (row.kind !== "action") {
+        return false;
+    }
+    const payload = row.payload;
+    if (payload.action === "character") {
+        return stagedCharacterElement(ctx, getCharacterStageObjectName(payload)) !== null;
+    }
+    if (payload.action === "displayable") {
+        return Boolean(payload.target?.builtin) || resolveDisplayableActionTarget(ctx, payload.target) !== null;
+    }
+    return true;
+}
+
+/**
+ * One character's rows for one event at one line, as a single statement that starts them and does
+ * not wait: rows on the same stage element run one after another, since an element carries one
+ * transform at a time (`compileParallelGroupBody` explains the hang two branches on one element
+ * cause), and different elements run side by side.
+ *
+ * A row left out here is one of three things, none of them an error: overridden by a hand-written
+ * row at this line, addressing something this scene never put on stage, or compiling to nothing.
+ */
+async function compileBehaviourRun(
+    ctx: SceneCompileContext,
+    line: StoryBlock,
+    characterId: string,
+    event: CharacterBehaviourEvent,
+    rows: readonly StoryBlock[],
+    written: ReadonlyMap<string, string>,
+): Promise<NlrStatement | null> {
+    const prefix = `${line.id}~${characterId}~${event}~`;
+    const diagnosticsFrom = ctx.diagnostics.length;
+    const bindingsFrom = ctx.actionIdBindings.length;
+    const branches = new Map<string, NlrStatement[]>();
+    for (const row of rows) {
+        if (row.kind !== "action" || behaviourRowOverridden(row, written) || !behaviourRowTargetStaged(ctx, row)) {
+            continue;
+        }
+        // A row of its own per line, so its actions are named `studio:<story>:<scene>:<line>~…` -
+        // stable for as long as the line and the behaviour row are, whatever else changes.
+        const synthetic = { ...row, id: `${prefix}${row.id}`, parentId: line.parentId, childrenIds: [] } as Extract<StoryBlock, { kind: "action" }>;
+        const compiled = await compileStoryAction(ctx, synthetic);
+        if (compiled.length === 0) {
+            continue;
+        }
+        const element = [...storyRowStageChannels(row)][0]?.split("|")[0] ?? synthetic.id;
+        const branch = branches.get(element);
+        if (branch) {
+            branch.push(...compiled);
+        } else {
+            branches.set(element, [...compiled]);
+        }
+    }
+    // What the behaviour rows reported, and the play head's bindings, belong to the line an author
+    // can open - not to a row id that exists nowhere in the scene.
+    for (let index = diagnosticsFrom; index < ctx.diagnostics.length; index += 1) {
+        if (ctx.diagnostics[index].blockId?.startsWith(prefix)) {
+            ctx.diagnostics[index].blockId = line.id;
+        }
+    }
+    for (let index = bindingsFrom; index < ctx.actionIdBindings.length; index += 1) {
+        if (ctx.actionIdBindings[index].blockId.startsWith(prefix)) {
+            ctx.actionIdBindings[index].blockId = line.id;
+        }
+    }
+    if (branches.size === 0) {
+        return null;
+    }
+    const parallel = [...branches.values()].map(branch => (branch.length === 1 ? branch[0] : Control.do(branch as any) as unknown as NlrStatement));
+    return Control.allAsync(parallel as any) as unknown as NlrStatement;
+}
+
+/**
+ * A call to one of the project's own commands: the rows hung beneath it, compiled in place. What they
+ * report, and the play head's bindings, belong to the call - the row an author can open - not to an
+ * expanded row (`<call id>~<row id>`) that exists nowhere in the editor's scene.
+ */
+async function compileCustomCommandCall(ctx: SceneCompileContext, block: Extract<StoryBlock, { kind: "action" }>): Promise<NlrStatement[]> {
+    const prefix = `${block.id}${CUSTOM_COMMAND_ROW_SEPARATOR}`;
+    const diagnosticsFrom = ctx.diagnostics.length;
+    const bindingsFrom = ctx.actionIdBindings.length;
+    const statements = [...await compileStoryAction(ctx, block), ...await compileBlockList(ctx, block.childrenIds)];
+    for (let index = diagnosticsFrom; index < ctx.diagnostics.length; index += 1) {
+        if (ctx.diagnostics[index].blockId?.startsWith(prefix)) {
+            ctx.diagnostics[index].blockId = block.id;
+        }
+    }
+    for (let index = bindingsFrom; index < ctx.actionIdBindings.length; index += 1) {
+        if (ctx.actionIdBindings[index].blockId.startsWith(prefix)) {
+            ctx.actionIdBindings[index].blockId = block.id;
+        }
+    }
+    return statements;
 }
 
 async function compileBlockCore(ctx: SceneCompileContext, blockId: string): Promise<NlrStatement[]> {
@@ -3075,6 +3336,9 @@ async function compileBlockCore(ctx: SceneCompileContext, blockId: string): Prom
     if (block.kind === "action") {
         if (block.payload.action === "nvl") {
             return compileNvl(ctx, block);
+        }
+        if (block.payload.action === "customCommand") {
+            return compileCustomCommandCall(ctx, block);
         }
         const own = await compileStoryAction(ctx, block);
         return [...own, ...await compileBlockList(ctx, block.childrenIds)];
@@ -3192,11 +3456,15 @@ async function compilePreviewTargetOwnStatements(
             // Normally normalized to the parent choice upstream; preview the option's branch state.
             return [];
         }
-        return compileNodeAction(ctx, block);
+        return withCharacterBehaviours(ctx, block.id, await compileNodeAction(ctx, block));
     }
     if (block.kind === "action") {
         if (block.payload.action === "nvl") {
             return compileNvl(ctx, block);
+        }
+        if (block.payload.action === "customCommand") {
+            // The call's own statements ARE its rows: previewing the call plays what it stands for.
+            return compileCustomCommandCall(ctx, block);
         }
         if (block.payload.action === "vfx") {
             // The preview draws no overlay (the walk that poses its stage says the same), so it has
@@ -3452,11 +3720,14 @@ async function resolveSegmentEvents(
     if (!segment.rich) {
         return map;
     }
+    // An expression change that sets no fade takes the one in effect before it in the scene, so the
+    // fade is worked out along the scene rather than read off the run (see `inlineExpressionFade`).
+    const { fades } = foldInlineFades(segment.rich, inlineFadesAtBlockStart(ctx.scene).get(blockId) ?? 0);
     for (const run of segment.rich) {
         if (!("event" in run)) {
             continue;
         }
-        const event = await compileEventRun(ctx, run.event, blockId);
+        const event = await compileEventRun(ctx, run.event, blockId, fades.get(run) ?? 0);
         if (event) {
             map.set(run, event);
         }
@@ -3469,6 +3740,7 @@ async function compileEventRun(
     ctx: SceneCompileContext,
     event: StoryInlineEvent,
     blockId: string,
+    fadeMs: number,
 ): Promise<TextEvent | null> {
     let sound: Sound | undefined;
     if (event.sound?.assetId) {
@@ -3513,7 +3785,16 @@ async function compileEventRun(
                         character: characterNameById(ctx, characterId),
                     }));
                 } else if (image) {
-                    return TextEvent.expression(image, src, sound ? { sound } : undefined);
+                    // A cross-fade is a plain `Dissolve`, the same one a `/face` row's dissolve plays.
+                    // The engine copies it per firing and plays it only when the typewriter reaches
+                    // the token, so one instance serves every replay of the line.
+                    const fade = fadeMs > 0
+                        ? new Dissolve({ duration: fadeMs })
+                        : undefined;
+                    return TextEvent.expression(image, src, {
+                        ...(sound ? { sound } : {}),
+                        ...(fade ? { transition: fade } : {}),
+                    });
                 } else {
                     diagnostic(ctx, "warning", blockId, say("story.compile.character.inlineNotOnStage", {
                         character: characterNameById(ctx, characterId),
@@ -3661,6 +3942,16 @@ function buildWord(text: string, marks: StoryTextMarks | undefined): string | Wo
 
 async function compileStoryAction(ctx: SceneCompileContext, block: Extract<StoryBlock, { kind: "action" }>): Promise<NlrStatement[]> {
     const payload = block.payload;
+    if (payload.action === "customCommand") {
+        // A call compiles to nothing of its own: the rows it stands for were hung beneath it before
+        // the compile (`expandStoryCustomCommandsInScene`) and compile as its children. A call with
+        // no rows beneath it is one that cannot play - its command is gone, an argument is missing,
+        // or it calls itself - and the `story/custom-command-*` lint rules say which.
+        if (block.childrenIds.length === 0) {
+            diagnostic(ctx, "warning", block.id, say("story.compile.flow.customCommandNotExpanded"));
+        }
+        return [];
+    }
     if (payload.action === "setBackground") {
         const src = payload.assetId
             ? await resolveAsset(ctx, payload.assetId, "image", block.id)
@@ -4271,15 +4562,10 @@ async function compileCharacterPuppetAction(
     // loaded its model and set a motion on an element that is never shown - a row that costs the
     // whole backend and produces no scene, reported by nothing.
     //
-    // A row-precise launch is the one place a puppet arrives without an `enter` row of its own, and
-    // it arrives wearing the wrong class: the stage snapshot has no notion of a puppet and files
-    // every character as an image record, so the replay pre-poses this character as an `Image` and
-    // the box is never restored. An `Image` under a puppet character's key can have come from
-    // nowhere else - a compile of the rows sends a puppet character here on every operation and
-    // never builds one - so it reads as "on stage, box not restorable" and the box is built.
+    // A row-precise launch pre-poses the box itself (see `buildLaunchEntryScene`), so the rows after
+    // the target find it here like any other entered puppet.
     const entranceDefaults = characterEntranceDefaults(ctx, payload.characterId);
-    const preposed = stagedCharacterElement(ctx, name) instanceof Image;
-    const puppet = declaresStageObject(payload) || preposed
+    const puppet = declaresStageObject(payload)
         ? await getPuppetElement(ctx, name, characterDiagnosticName(ctx, payload), appearance, block.id, entranceDefaults)
         : findStageCharacterPuppet(ctx, block.id, payload, name);
     if (!puppet) {
@@ -4353,6 +4639,8 @@ async function getPuppetElement(
     appearance: Extract<DevModeCharacterSummary["appearance"], { kind: "puppet" }>,
     blockId: string,
     entranceDefaults: StoryTransformProps | undefined,
+    /** The pose a row-precise launch restores the box in, laid over the entrance defaults. */
+    initialProps?: Record<string, unknown>,
 ): Promise<Puppet | null> {
     const key = normalizeObjectName(objectName);
     const existing = ctx.puppets.get(key);
@@ -4398,6 +4686,7 @@ async function getPuppetElement(
         // `reset()`. The box a backend draws into is scaled and placed exactly as an image is, so a
         // puppet character is her own size on the same terms.
         ...(characterEntrancePose(entranceDefaults, ctx, blockId) ?? {}),
+        ...(initialProps ?? {}),
     });
     setStableElementId(ctx.elementIdBindings, puppet, sceneElementStaticId(ctx, "puppet", key));
     ctx.puppets.set(key, puppet);
@@ -7649,14 +7938,18 @@ async function compileCharacterAvatars(
     // so the only thing the order decided was how long it took.
     const avatarKeys = Object.keys(avatarTable ?? {});
     const avatarUrls = await Promise.all(avatarKeys.map(async key => {
-        const assetId = resolveCharacterAvatarAssetId(summary, key);
-        const url = assetId
-            ? await resolveAsset(ctx, assetId, "image", blockId, {
-                variants: avatarTable?.[key]?.assetVariants,
+        const reference = resolveCharacterAvatarReference(summary, key);
+        const url = reference
+            ? await resolveAsset(ctx, reference.assetId, "image", blockId, {
+                variants: reference.assetVariants,
                 owner: avatarOwner,
             })
             : null;
-        return { key, assetId, url };
+        return {
+            key,
+            assetId: reference ? resolvedAssetReferenceId(ctx, reference) : null,
+            url,
+        };
     }));
     for (const { key, assetId, url } of avatarUrls) {
         if (url && assetId) {
@@ -7683,22 +7976,30 @@ async function compileCharacterAvatars(
         }
     }
 
-    const defaultAvatarAssetId = summary.defaultAvatarAssetId?.trim();
-    const fallback = defaultAvatarAssetId
-        ? await resolveAsset(ctx, defaultAvatarAssetId, "image", blockId, {
-            variants: summary.assetVariants,
+    const fallbackReference = summary.defaultAvatarAssetId
+        ? {
+            assetId: summary.defaultAvatarAssetId,
+            ...(summary.assetVariants ? { assetVariants: summary.assetVariants } : {}),
+        }
+        : null;
+    const fallback = fallbackReference
+        ? await resolveAsset(ctx, fallbackReference.assetId, "image", blockId, {
+            variants: fallbackReference.assetVariants,
             owner: avatarOwner,
         })
         : null;
-    if (fallback && defaultAvatarAssetId) {
-        ctx.avatarAssetIdByUrl.set(fallback, defaultAvatarAssetId);
+    if (fallback && fallbackReference) {
+        ctx.avatarAssetIdByUrl.set(fallback, resolvedAssetReferenceId(ctx, fallbackReference));
     }
-    const defaultLookAssetId = fallback ? null : resolveDefaultCharacterAvatarAssetId(summary);
-    const defaultLook = defaultLookAssetId
-        ? await resolveAsset(ctx, defaultLookAssetId, "image", blockId, { owner: avatarOwner })
+    const defaultLookReference = fallback ? null : resolveDefaultCharacterAvatarReference(summary);
+    const defaultLook = defaultLookReference
+        ? await resolveAsset(ctx, defaultLookReference.assetId, "image", blockId, {
+            variants: defaultLookReference.assetVariants,
+            owner: avatarOwner,
+        })
         : null;
-    if (defaultLook && defaultLookAssetId) {
-        ctx.avatarAssetIdByUrl.set(defaultLook, defaultLookAssetId);
+    if (defaultLook && defaultLookReference) {
+        ctx.avatarAssetIdByUrl.set(defaultLook, resolvedAssetReferenceId(ctx, defaultLookReference));
     }
     return { byKey, poseByUrl, fallback, offStage: fallback ?? defaultLook };
 }
@@ -7801,6 +8102,7 @@ async function bindOffstageDefaultAvatars(params: {
     resolveAssetUrl: Required<CompileInput>["resolveAssetUrl"];
     assetUrlCache: AssetUrlCache;
     diagnostics: NlrStoryCompileDiagnostic[];
+    localization?: SceneLocalizationResolver;
 }): Promise<void> {
     for (const [key, character] of params.characters) {
         // Temp speakers are keyed `name:<name>` and have no profile behind them; `UNKNOWN_CHARACTER_ID`
@@ -7808,11 +8110,12 @@ async function bindOffstageDefaultAvatars(params: {
         const summary = params.characterSummaries.get(key);
         // The profile's avatar, or her default look's when it has none: the picture the backlog and
         // `Get Character` show for the same line.
-        const assetId = resolveOffStageCharacterAvatarAssetId(summary) || undefined;
-        if (!summary || !assetId || params.avatarBoundCharacterIds.has(summary.id)) {
+        const reference = resolveOffStageCharacterAvatarReference(summary);
+        if (!summary || !reference || params.avatarBoundCharacterIds.has(summary.id)) {
             continue;
         }
         params.avatarBoundCharacterIds.add(summary.id);
+        const assetId = resolvedAssetReferenceIdFromLocalization(params.localization, reference);
         const url = await resolveAssetUrlCached({
             assetId,
             assetType: "image",
@@ -7829,6 +8132,25 @@ async function bindOffstageDefaultAvatars(params: {
             character.setAvatar(url);
         }
     }
+}
+
+function resolvedAssetReferenceId(
+    ctx: Pick<SceneCompileContext, "localization">,
+    reference: { assetId: string; assetVariants?: StoryAssetVariants },
+): string {
+    return resolvedAssetReferenceIdFromLocalization(ctx.localization, reference);
+}
+
+function resolvedAssetReferenceIdFromLocalization(
+    localization: SceneLocalizationResolver | undefined,
+    reference: { assetId: string; assetVariants?: StoryAssetVariants },
+): string {
+    if (!reference.assetVariants) {
+        return reference.assetId;
+    }
+    return localization?.variant(reference.assetVariants, reference.assetId)
+        ?? Object.values(reference.assetVariants[reference.assetId] ?? {})[0]
+        ?? reference.assetId;
 }
 
 /**

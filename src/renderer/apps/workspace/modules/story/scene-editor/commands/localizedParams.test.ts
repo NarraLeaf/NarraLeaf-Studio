@@ -41,7 +41,18 @@ describe("findParamLocalized", () => {
         const show = getCommandDef("show")!;
         expect(findParamLocalized(show, "位置")?.name).toBe("pos");
         expect(findParamLocalized(show, "显隐动画")?.name).toBe("in");
-        expect(findParamLocalized(show, "持续时间")?.name).toBe("d");
+        expect(findParamLocalized(show, "动画持续时间")?.name).toBe("d");
+    });
+
+    it("names a vibration's length as a vibration, not an animation", () => {
+        // Every other `d` is how long an animation plays, which is what 动画持续时间 says; a rumble
+        // row printing that word would claim its buzz is an animation.
+        i18nStore.setLocale("zh");
+        const rumble = getCommandDef("rumble")!;
+        const d = rumble.params.find(p => p.name === "d")!;
+        expect(localizedParamKey(rumble, d)).toBe("振动持续时间");
+        expect(findParamLocalized(rumble, "振动持续时间")?.name).toBe("d");
+        expect(findParamLocalized(rumble, "动画持续时间")).toBeNull();
     });
 
     it("keeps the canonical name and the English alias working in every locale", () => {
@@ -118,7 +129,7 @@ describe("localized params in a parsed line", () => {
 describe("drop rules", () => {
     // The table is derived, so these are invariants over every real def in every real locale rather
     // than a handful of examples: whatever a translator writes next, none of it may shadow English.
-    const locales = ["en", "zh"] as const;
+    const locales = ["en", "zh", "ja"] as const;
 
     it("never lets a translated spelling shadow a canonical name or alias", () => {
         for (const locale of locales) {
@@ -169,7 +180,7 @@ describe("localizedParamKey", () => {
     it("offers the spelling it will accept back — every param, every locale", () => {
         // What the menu shows in its reading column is what it inserts, and what it inserts has to
         // resolve to the very slot it came from.
-        for (const locale of ["en", "zh"] as const) {
+        for (const locale of ["en", "zh", "ja"] as const) {
             i18nStore.setLocale(locale);
             for (const def of listCommandDefs()) {
                 for (const param of def.params) {
@@ -192,7 +203,7 @@ describe("localizedParamKey", () => {
         expect(localizedParamKey(show, show.params.find(p => p.name === "pos")!)).toBe("pos");
         i18nStore.setLocale("zh");
         expect(localizedParamKey(show, show.params.find(p => p.name === "pos")!)).toBe("位置");
-        expect(localizedParamKey(show, show.params.find(p => p.name === "d")!)).toBe("持续时间");
+        expect(localizedParamKey(show, show.params.find(p => p.name === "d")!)).toBe("动画持续时间");
     });
 });
 

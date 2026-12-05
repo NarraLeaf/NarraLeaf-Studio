@@ -10,7 +10,7 @@ import { useAssetsPanelContext } from "../AssetsPanelContext";
 import { AssetThumbnail } from "../components/AssetThumbnail";
 import { AssetSupportBadge } from "../components/AssetSupportBadge";
 import { ASSET_SET_REVEAL_RING, useAssetSetRevealMark, useSetSummary } from "../components/AssetSetRow";
-import { AssetTransferSweep } from "../assetLiveSession";
+import { AssetTransferSweep } from "../assetTransfers";
 import { ASSET_TYPE_ICONS } from "../constants";
 import type { ResolvedAssetSet } from "../state/useAssetSets";
 import {
@@ -375,7 +375,7 @@ function FileTile({ item, measures, gestures }: {
                 dataAttributes={{ "data-asset-browser-item": item.key }}
                 square={square}
                 name={item.caption}
-                nameClassName="italic text-fg-muted"
+                nameClassName="text-fg-muted"
                 meta={`${asset.name} · ${t("assets.sets.inspector.variantInherited")}`}
                 onContextMenu={event => gestures.onContextMenu(item, event)}
             />

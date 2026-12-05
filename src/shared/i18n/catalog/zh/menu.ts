@@ -1,6 +1,18 @@
 import type { LocaleNamespace } from "../types";
 
 export const menu = {
+    windowTitle: {
+        launcher: "启动器",
+        settings: "设置",
+        workspace: "工作区",
+        projectWizard: "添加项目",
+        devMode: "开发模式",
+        pluginPermission: "插件权限",
+        projectTrust: "信任项目",
+        serverSignIn: "服务器登录",
+        agentAccess: "Agent 接入",
+        serverTrust: "信任服务器",
+    },
     app: {
         about: "关于 {name}",
         preferences: "偏好设置…",
@@ -17,7 +29,7 @@ export const menu = {
         quit: "退出 {name}",
         residencyNotice: {
             title: "NarraLeaf Studio 仍在运行",
-            body: "它留在通知区域，以便下载和更新继续完成。右键单击图标可重新打开或退出。",
+            body: "它留在通知区域，以便下载和更新继续完成。右键单击图标可重新打开或退出",
         },
     },
     file: {

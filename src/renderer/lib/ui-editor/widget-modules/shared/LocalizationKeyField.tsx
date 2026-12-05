@@ -216,7 +216,7 @@ export function LocalizationKeyPicker({
             >
                 <div className="space-y-3">
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-fg-muted">
+                        <label className="mb-1 block text-2xs text-fg-muted">
                             {t("widgets.localization.keyName")}
                         </label>
                         <input
@@ -239,11 +239,11 @@ export function LocalizationKeyPicker({
                                 }
                             }}
                             placeholder={t("widgets.localization.keyNamePlaceholder")}
-                            className="w-full rounded-md border border-edge bg-fill-subtle px-2 py-1.5 font-mono text-sm text-fg outline-none focus:border-primary focus:ring-1 focus:ring-primary/40"
+                            className="w-full rounded-md border border-edge bg-fill-subtle px-2 py-1.5 font-mono text-sm text-fg outline-none focus:border-primary"
                         />
                     </div>
                     <div>
-                        <label className="mb-1 block text-xs font-medium text-fg-muted">
+                        <label className="mb-1 block text-2xs text-fg-muted">
                             {sourceTextLabel}
                         </label>
                         <textarea
@@ -251,7 +251,7 @@ export function LocalizationKeyPicker({
                             rows={3}
                             onChange={event => setSourceText(event.target.value)}
                             placeholder={t("widgets.localization.sourceTextPlaceholder")}
-                            className="min-h-[72px] w-full resize-y rounded-md border border-edge bg-fill-subtle px-2 py-1.5 text-sm text-fg outline-none focus:border-primary focus:ring-1 focus:ring-primary/40"
+                            className="min-h-[72px] w-full resize-y rounded-md border border-edge bg-fill-subtle px-2 py-1.5 text-sm text-fg outline-none focus:border-primary"
                         />
                     </div>
                     {error ? (

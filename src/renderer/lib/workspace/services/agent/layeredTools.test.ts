@@ -145,7 +145,7 @@ const MEI_SET = {
 };
 
 describe("character_layered_set", () => {
-    it("creates a layered character as one step of undo, standing on its canvas", async () => {
+    it("creates a layered character as one step of undo, framed on its canvas", async () => {
         const { cast, history, run, undoDepth } = harness();
         const out = await run(characterLayeredSet, MEI_SET);
         expect(out.created).toBe(true);
@@ -154,8 +154,8 @@ describe("character_layered_set", () => {
         expect(out.character.kind).toBe("layered");
         expect(out.character.layered.canvas).toEqual({ width: 1000, height: 1800 });
         expect(out.character.layered.layers[2]).toEqual({ name: "jacket", axis: "outfit", options: { school: null, casual: "mei_jacket_casual" } });
-        // Taller than the stage, so scaled to fit with the feet on the bottom edge.
-        expect(out.character.entranceTransform).toEqual({ position: { xalign: 0.5, yalign: 0.5, yoffset: 0 }, zoom: 0.6 });
+        // A full-length canvas, so the standard framing: head under the top edge, its top 80% on stage.
+        expect(out.character.entranceTransform).toEqual({ position: { xalign: 0.5, yalign: 0.5, yoffset: -151 }, zoom: 0.72 });
         expect(undoDepth()).toBe(1);
 
         history.undo(projectHistoryScope());
@@ -398,11 +398,29 @@ describe("pure parts", () => {
                 { kind: "constant", name: "Layer 1", leaf: leaf(["Layer 1 copy"]) },
             ],
         } as unknown as ImportPlan;
-        const { spec, renamed, tagPaths, layerPaths } = specFromPsdPlan(plan, path => path.join("/"));
+        const { spec, renamed, tagPaths, layerPaths } = specFromPsdPlan(plan, ref => ref.path.join("/"));
         expect(spec.axes).toEqual([{ name: "hat", tags: ["none", "cap"] }, { name: "glasses", tags: ["glasses-none", "round"] }]);
         expect(spec.layers.map(layer => layer.name)).toEqual(["Layer 1", "hat", "glasses", "Layer 1 2"]);
         expect(renamed).toEqual(['tag "glasses/none" is "glasses-none"', 'layer "Layer 1 copy" is "Layer 1 2"']);
-        expect(tagPaths.get("glasses/glasses-none")).toEqual(["glasses", "none"]);
-        expect(layerPaths.get("layer 1 2")).toEqual(["Layer 1 copy"]);
+        expect(tagPaths.get("glasses/glasses-none")).toEqual({ path: ["glasses", "none"] });
+        expect(layerPaths.get("layer 1 2")).toEqual({ path: ["Layer 1 copy"] });
+    });
+
+    it("keeps same-named PSD layers and their fingerprint references distinct", () => {
+        const leaf = (occurrence: number, sourceId: number): PsdLeaf => ({
+            path: ["Body"], occurrence, sourceId, name: "Body", blendMode: "normal", hidden: false, clipping: false, group: null,
+        });
+        const plan = {
+            slots: [
+                { kind: "constant", name: "Body", leaf: leaf(0, 11) },
+                { kind: "constant", name: "Body", leaf: leaf(1, 22) },
+            ],
+        } as unknown as ImportPlan;
+        const { spec, layerPaths } = specFromPsdPlan(plan, ref => `image-${ref.sourceId}`);
+        expect(spec.layers.map(layer => [layer.name, layer.asset])).toEqual([
+            ["Body", "image-11"], ["Body 2", "image-22"],
+        ]);
+        expect(layerPaths.get("body")).toEqual({ path: ["Body"], occurrence: 0, sourceId: 11 });
+        expect(layerPaths.get("body 2")).toEqual({ path: ["Body"], occurrence: 1, sourceId: 22 });
     });
 });

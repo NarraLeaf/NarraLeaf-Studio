@@ -1,5 +1,17 @@
 /** `console` - the bottom Console panel (log channels, level filter, entries). */
 export const console = {
+    blueprintEvent: {
+        executionStarted: "Execution started",
+        executionFinished: "Execution finished",
+        executionCancelled: "Execution cancelled",
+        nodeEnter: "Entered node",
+        nodeExit: "Left node",
+        stateRead: "State read",
+        stateWrite: "State written",
+        bindingEvaluated: "Binding evaluated",
+        functionCall: "Function called",
+        functionReturn: "Function returned",
+    },
     level: {
         error: "Error",
         warning: "Warn",
@@ -9,6 +21,7 @@ export const console = {
     },
     channelsAria: "Console channels",
     filterLevels: "Filter levels",
+    findPlaceholder: "Find in log",
     export: "Export logs",
     exportEmpty: "No {label} logs to export",
     exportChoosingFolder: "Choose a folder to export {label} logs…",

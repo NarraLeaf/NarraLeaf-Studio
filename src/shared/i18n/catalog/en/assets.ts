@@ -773,6 +773,7 @@ export const assets = {
         cut: "Cut selected assets",
         paste: "Paste assets",
         delete: "Delete selected assets or groups",
+        deleteBackspace: "Delete selected assets or groups (Backspace)",
         rename: "Rename selected asset or group",
     },
     previewEditor: {
@@ -796,6 +797,7 @@ export const assets = {
     textEditor: {
         loadFailed: "Failed to read this file.",
         saveFailed: "Failed to save this file.",
+        unsavedHeld: "Your changes to \"{name}\" could not be saved. They are kept for now; open the file again to get them back.",
         caret: "Ln {line}, Col {column}",
         // Appended to the caret read-out while something is selected, VS Code's wording. The
         // multi-range form exists because a bare character count under three cursors is a number
@@ -824,10 +826,6 @@ export const assets = {
      */
     /** What a live session adds to the library: who else is inside a record. */
     live: {
-        // On the mark a row wears while somebody else has its record open in the inspector. A person
-        // is named: there is no width for a name beside the monogram, and a truncated one names
-        // nobody.
-        recordClaimed: "{name} is editing this asset",
         // On the band a row wears while its file is still coming in over a session. A share of the
         // file, not a time: how long is a property of the network and is not knowable from here.
         transferring: "{percent}% of this asset has arrived",

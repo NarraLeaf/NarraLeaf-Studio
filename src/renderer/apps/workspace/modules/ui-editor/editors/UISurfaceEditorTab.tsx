@@ -8,8 +8,11 @@ import {
     type CSSProperties,
 } from "react";
 import { MotionConfig } from "motion/react";
+import { AgentEditorLockCapsule } from "../../agent/AgentEditorLockCapsule";
 import { EditorComponentProps } from "../../types";
 import { UIEditorInteractionLayer, useUIEditorKeybindings } from "@/lib/ui-editor/interaction";
+import type { UIEditorZoomActions } from "@/lib/ui-editor/interaction/useUIEditorKeybindings";
+import { SURFACE_ZOOM_MAX_SCALE, SURFACE_ZOOM_MIN_SCALE } from "@/lib/ui-editor/geometry/fitViewport";
 import { useUiClipboardSync } from "@/lib/ui-editor/commands/useUiClipboardSync";
 import { UIEditorDockerBar } from "@/lib/ui-editor/docker";
 import { MousePointer2, Move, Play, Magnet, PanelsTopLeft, MonitorPlay } from "lucide-react";
@@ -54,6 +57,7 @@ import { editorSidebarCssWidth, useEditorSidebarWidth } from "@/apps/workspace/c
 import {
     CANVAS_CORNER_CHROME_MAX_WIDTH,
     EDITOR_SIDEBAR_INSET_PROPERTY,
+    CANVAS_SIDEBAR_INSET_PADDING,
 } from "@/lib/components/layout/editorSidebarInset";
 import { SurfaceZoomMenu } from "@/apps/workspace/modules/ui-editor/editors/SurfaceZoomMenu";
 import { useSurfaceCanvasContextMenu } from "@/apps/workspace/modules/ui-editor/editors/useSurfaceCanvasContextMenu";
@@ -120,7 +124,7 @@ import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { useBrandPaletteRevision } from "@/lib/ui-editor/runtime/useBrandPaletteRevision";
 import { CANVAS_SCALE_PROPERTY } from "@/styles/transparencyBackdrop";
 import type { UIEditorReadOnly } from "@/lib/ui-editor/interaction/readOnlyInteraction";
-import { interfaceDocumentFreezeScope, useLiveUndoOverride } from "../uiLiveSession";
+import { interfaceDocumentFreezeScope } from "../uiFreezeScope";
 
 const SURFACE_TAB_PREFIX = "ui-editor:surface:";
 const NO_REFERENCE_CANDIDATES: readonly GameUiReferenceCandidate[] = [];
@@ -375,7 +379,6 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
     // only - nothing here enforces anything, and the tip says which of the two causes applies.
     const distrusted = useProjectDistrusted();
     const distrustedTitle = useProjectDistrustedReason();
-    const undoOverride = useLiveUndoOverride();
     const readOnly = useMemo<UIEditorReadOnly>(
         () => ({ active: freeze.frozen, reason: freeze.reason }),
         [freeze.frozen, freeze.reason],
@@ -396,7 +399,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
         outlineWidth,
     });
 
-    const { createElementAtClientPoint, surfaceImageDropTargetProps, surfaceImageDropOverlayClass } =
+    const { createElementAtClientPoint, layoutAtClientPoint, surfaceImageDropTargetProps, surfaceImageDropOverlayClass } =
         useSurfaceImageDrop({
             viewportRef,
             viewport,
@@ -415,6 +418,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
         widgetModules,
         inputDialog,
         createElementAtClientPoint,
+        layoutAtClientPoint,
         allowAddSelectionToComponentLibrary: !isComponentEdit,
         showMenu,
         hideMenu,
@@ -447,7 +451,57 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
 
     useUiClipboardSync(Boolean(surface && documentService));
 
+    // The zoom keys: = and - step about the middle of the free canvas, Shift+0 is 100%, Shift+1 fits
+    // the page, Shift+2 frames the selection.
+    // Read through a ref: `zoom` is a new object every render, and the keybindings re-register
+    // whenever the actions they are handed change.
+    const zoomRef = useRef(zoom);
+    zoomRef.current = zoom;
+    const zoomActions = useMemo<UIEditorZoomActions | null>(() => {
+        if (!stateService) {
+            return null;
+        }
+        return {
+            zoomBy: factor => zoomRef.current.setZoomScale(stateService.getViewportTransform().scale * factor),
+            zoomTo: scale => zoomRef.current.setZoomScale(scale),
+            fit: () => zoomRef.current.applyFitMode("contain"),
+            toSelection: () => {
+                const container = viewportRef.current;
+                const selection = stateService.getSelection();
+                if (!container || !isUIElementSelection(selection) || selection.data.surfaceId !== surface?.id) {
+                    return;
+                }
+                const boxes = selection.data.elementIds
+                    .map(id => container.querySelector(`[data-ui-element-id="${id}"]`)?.getBoundingClientRect())
+                    .filter((box): box is DOMRect => Boolean(box && box.width > 0 && box.height > 0));
+                if (boxes.length === 0) {
+                    return;
+                }
+                const origin = container.getBoundingClientRect();
+                const current = stateService.getViewportTransform();
+                // The selection's box in design pixels, from its box on screen.
+                const toSurfaceX = (x: number) => (x - origin.left - current.offsetX) / current.scale;
+                const toSurfaceY = (y: number) => (y - origin.top - current.offsetY) / current.scale;
+                const left = toSurfaceX(Math.min(...boxes.map(box => box.left)));
+                const top = toSurfaceY(Math.min(...boxes.map(box => box.top)));
+                const right = toSurfaceX(Math.max(...boxes.map(box => box.right)));
+                const bottom = toSurfaceY(Math.max(...boxes.map(box => box.bottom)));
+                const margin = 0.8;
+                const scale = Math.max(
+                    SURFACE_ZOOM_MIN_SCALE,
+                    Math.min(SURFACE_ZOOM_MAX_SCALE, Math.min((origin.width * margin) / (right - left), (origin.height * margin) / (bottom - top))),
+                );
+                stateService.updateViewport({
+                    scale,
+                    offsetX: origin.width / 2 - ((left + right) / 2) * scale,
+                    offsetY: origin.height / 2 - ((top + bottom) / 2) * scale,
+                });
+            },
+        };
+    }, [stateService, surface?.id]);
+
     useUIEditorKeybindings({
+        zoom: zoomActions,
         tabId,
         surfaceId: surface?.id,
         enabled: Boolean(surface && documentService && stateService && localBlueprint),
@@ -460,9 +514,6 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
         uiService,
         requestRenamePrimary,
         readOnly,
-        // Inside a live session Ctrl+Z sends the inverse of this window's own last operation rather
-        // than restoring a Surface snapshot nobody else has agreed to. See `useLiveUndoOverride`.
-        undoOverride,
     });
 
     const hostAdapter = useMemo<UIHostAdapter>(() => {
@@ -1046,6 +1097,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
                             openSurfaceEditor={handleOpenSurfaceEditor}
                             openComponentEditor={handleOpenComponentEditor}
                             readOnly={readOnly}
+                            localBlueprint={localBlueprint}
                         />
                     ) : null}
 
@@ -1069,6 +1121,9 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
                         visible={menuState.visible}
                         onClose={hideMenu}
                     />
+                    {/* An agent set the interface editor read-only while it works; the author can switch it back. */}
+                    {/* In the part of the canvas the outline leaves, above the docked bar. */}
+                    <AgentEditorLockCapsule area="interface" position={{ left: CANVAS_SIDEBAR_INSET_PADDING, offset: "80px" }} />
                 </div>
             </WidgetRuntimeStateProvider>
         </div>

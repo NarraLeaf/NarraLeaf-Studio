@@ -8,6 +8,7 @@ import type {
 } from "@shared/types/gameBuild";
 import type { MobileShellManifest, MobileShellOrientation } from "./mobile/mobileShellManifest";
 import type { SigningIdentity } from "./mobile/signingIdentity";
+import type { PlayerGameManifest } from "@shared/player/playerPackage";
 
 /**
  * Message protocol between GameBuildManager (main process) and the packaging
@@ -268,6 +269,26 @@ export type GameBuildWorkerWebJob = {
 };
 
 /**
+ * NarraLeaf Player package job. It wraps the same compiled site the web target exports, adding
+ * `manifest.json` and pointing `index.html` at `player.js`; nothing is recompiled.
+ */
+export type GameBuildWorkerPlayerJob = {
+    /** Compiled static-site dir - the same web compile the web target uses. */
+    sourceDir: string;
+    /** File name (under outputDir) the `.nlgame` is written to. */
+    fileName: string;
+    /** Generated from the project and variant; the worker only serializes it. */
+    manifest: PlayerGameManifest;
+    /** The web entry document, already re-pointed at `player.js`. */
+    indexHtml: string;
+    /**
+     * Absolute path of the Player publisher key (PKCS#8 PEM) to sign the package with, inside the
+     * vault's material directory or wherever `--build-signing` named. Absent for an unsigned package.
+     */
+    signingKeyFile?: string;
+};
+
+/**
  * Mobile repack job. Both platforms share one job because they share the
  * compiled site and every piece of identity derived from it; each block is
  * present only when that platform was selected.
@@ -431,6 +452,8 @@ export type GameBuildWorkerConfig = {
     gpg?: GameBuildWorkerGpgSigning;
     /** Optional web export job, packaged without electron-builder. */
     web?: GameBuildWorkerWebJob;
+    /** Optional NarraLeaf Player package job, packaged without electron-builder. */
+    player?: GameBuildWorkerPlayerJob;
     /** Optional mobile repack job, packaged without electron-builder. */
     mobile?: GameBuildWorkerMobileJob;
 };

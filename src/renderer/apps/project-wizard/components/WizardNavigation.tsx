@@ -19,6 +19,8 @@ interface WizardNavigationProps {
     /** The last page's action: create the project, or fetch it from its server. */
     onFinish: () => void;
     onCancel: () => void;
+    /** Why the primary button is unavailable, said beside it rather than left to be guessed. */
+    blockedHint?: string | null;
 }
 
 /**
@@ -37,7 +39,8 @@ export function WizardNavigation({
     onPrevStep,
     onNextStep,
     onFinish,
-    onCancel
+    onCancel,
+    blockedHint = null,
 }: WizardNavigationProps) {
     const { t } = useTranslation();
     const currentStepIndex = steps.findIndex(step => step.key === currentStep);
@@ -56,16 +59,23 @@ export function WizardNavigation({
         <div className="flex items-center justify-between border-t border-edge px-5 py-3">
             {/* Locked while a project is being written or copied down: both leave a folder
                 half-populated if abandoned, and the clone has a server on the other end. */}
+            {/* On the first page there is nowhere to go back to: the button keeps its place but is not
+                drawn, rather than sitting there greyed out as if something were blocking it. */}
             <Button
                 variant="ghost"
                 onClick={onPrevStep}
                 disabled={currentStepIndex <= 0 || isBusy}
+                className={currentStepIndex <= 0 ? "invisible" : undefined}
+                aria-hidden={currentStepIndex <= 0 ? true : undefined}
             >
                 <ChevronLeft className="w-4 h-4 mr-2" />
                 {t("common.back")}
             </Button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+                {!canProceed && !isBusy && blockedHint ? (
+                    <span className="truncate text-xs text-fg-subtle" data-wizard-blocked-hint>{blockedHint}</span>
+                ) : null}
                 <Button variant="ghost" onClick={onCancel} disabled={isBusy}>
                     {t("common.cancel")}
                 </Button>

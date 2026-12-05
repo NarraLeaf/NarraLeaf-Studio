@@ -16,7 +16,7 @@ import { MENU_BAR_MODE_DEFAULT, MENU_BAR_MODE_KEY, MenuBarMode, resolveMenuBarMo
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { ControlBar } from "./ControlBar";
 import { UpdateIndicator } from "./UpdateIndicator";
-import { LiveSessionPresence, TeamProjectProvider } from "../../modules/team";
+import { StoryCommentsTeamSyncMount, TeamAccountAvatar, TeamNotificationsBell, TeamEditingNotice, TeamAssetLockNotice, TeamProjectProvider, TeamRoleNotice, TeamAssetRequestPrompt, TeamPlaytestFeedbackPrompt } from "../../modules/team";
 import { NotificationContainer } from "../ui/NotificationContainer";
 import { DialogContainer } from "../ui/DialogContainer";
 import { ResizableHandle } from "../ui/ResizableHandle";
@@ -30,9 +30,9 @@ import { WorkspaceEditorQuickSwitch } from "./WorkspaceEditorQuickSwitch";
 import { CommandPalette } from "./CommandPalette";
 import { EditorCommands } from "./EditorCommands";
 import { WorkspaceFreezeCommands } from "./WorkspaceFreezeCommands";
-import { LiveSessionFreezeCommands } from "./LiveSessionFreezeCommands";
 import { LintCommands } from "../../modules/lint/LintCommands";
 import { StoryScriptCommands } from "../../modules/story/script/StoryScriptCommands";
+import { ManuscriptCommands } from "../../modules/story/manuscript/ManuscriptCommands";
 import { NarralangCommands } from "../../modules/story/narralang/NarralangCommands";
 import { narralangUiEnabled } from "../../modules/story/narralang/narralangUi";
 import { StoryScenePreviewFloatHost } from "../../modules/story/scene-editor/preview/StoryScenePreviewFloatHost";
@@ -46,11 +46,21 @@ import { TitleBarSearchBox } from "./TitleBarSearchBox";
 import { StatusBar, STATUS_BAR_HEIGHT } from "./StatusBar";
 import { QuickOpenPicker } from "./QuickOpenPicker";
 import { BackgroundImageDialog } from "./BackgroundImageDialog";
+import { RenamePreviewHost } from "../../modules/refactor/RenamePreviewHost";
 import { useWorkspaceBackgroundImage } from "./useWorkspaceBackgroundImage";
 import { backgroundLayerStyle, backgroundPlateStyle } from "@/lib/workspace/services/ui/backgroundSettings";
 import { useKeybindings } from "../../hooks";
 import { useRegistry } from "../../registry";
 import { useDialogs } from "../../hooks/useUIService";
+import {
+    keepTeamHistoryCollapsed,
+    readTeamHistoryCollapsed,
+    teamHistoryWidth,
+    TeamHistoryRail,
+    TeamReconnectBar,
+    useTeamDocuments,
+} from "../../modules/team/TeamHistoryRail";
+import { registerTeamHistoryBridge } from "../../modules/team/teamHistoryController";
 import { PanelPosition, type PanelDefinition } from "../../registry/types";
 import { useWorkspace } from "../../context";
 import { RecoveryBanner } from "../../recovery/RecoveryBanner";
@@ -74,7 +84,7 @@ import {
     resolveDock,
     type DockEnv,
 } from "./dockLayoutModel";
-import { DEFAULT_COLLAPSED_PANEL_IDS } from "./sidebarPanelGroup";
+import { DEFAULT_COLLAPSED_PANEL_IDS, LATE_COLLAPSED_PANEL_IDS, seedLateCollapsedPanels } from "./sidebarPanelGroup";
 import { firstDrawablePanelId, resolveActivePanelId, type DockPanelAvailability } from "./dockActivePanel";
 import { VersionRail } from "./VersionRail";
 import { resolveVersionRailPresence, versionRailWidth } from "./versionRailModel";
@@ -98,6 +108,7 @@ const SETTINGS_KEYS = {
     LEFT_SIDEBAR_ACTIVE_PANEL: "ui.leftSidebar.activePanel",
     LEFT_SIDEBAR_ORDER: "ui.leftSidebar.order",
     LEFT_SIDEBAR_COLLAPSED: "ui.leftSidebar.collapsed",
+    LEFT_SIDEBAR_COLLAPSED_SEEDED: "ui.leftSidebar.collapsedSeeded",
     RIGHT_SIDEBAR_VISIBLE: "ui.rightSidebar.visible",
     RIGHT_SIDEBAR_WIDTH: "ui.rightSidebar.width",
     RIGHT_SIDEBAR_ACTIVE_PANEL: "ui.rightSidebar.activePanel",
@@ -161,6 +172,21 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
     const { context, recovery } = useWorkspace();
     // Only whether one is up, for the title bar's menus; `DialogContainer` is what draws them.
     const dialogs = useDialogs();
+    const teamDocuments = useTeamDocuments();
+    const [teamHistoryCollapsed, setTeamHistoryCollapsed] = useState(readTeamHistoryCollapsed);
+    // The title bar's account menu opens the history; the fold is owned here, with its width.
+    const followingTeamProject = teamDocuments.view !== null;
+    useEffect(() => {
+        if (!followingTeamProject) {
+            return;
+        }
+        return registerTeamHistoryBridge({
+            open: () => {
+                keepTeamHistoryCollapsed(false);
+                setTeamHistoryCollapsed(false);
+            },
+        });
+    }, [followingTeamProject]);
     const { t } = useTranslation();
 
     // Sidebar visibility states
@@ -253,14 +279,18 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
 
     // Debounced save settings to reduce file system access
     const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    // The write the timer is waiting to make, so closing the window inside the half second can make
+    // it now instead of dropping the last layout change.
+    const pendingSaveRef = useRef<(() => Promise<void>) | null>(null);
     const debouncedSaveSettings = useCallback(async () => {
         // Clear existing timeout
         if (saveTimeoutRef.current) {
             clearTimeout(saveTimeoutRef.current);
         }
 
-        // Set new timeout with 500ms delay
-        saveTimeoutRef.current = setTimeout(async () => {
+        const save = async () => {
+            pendingSaveRef.current = null;
+            saveTimeoutRef.current = null;
             if (!settingsService) return;
             // A recovery window never writes the dock layout back. It opens with a layout it chose
             // for itself (see the effect below) over a panel set that is deliberately almost empty,
@@ -290,7 +320,10 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
             } catch (error) {
                 console.error("Failed to save workspace layout settings:", error);
             }
-        }, 500);
+        };
+        pendingSaveRef.current = save;
+        // Set new timeout with 500ms delay
+        saveTimeoutRef.current = setTimeout(() => void save(), 500);
     }, [
         settingsService,
         leftSidebarVisible,
@@ -402,9 +435,19 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
                 // The defaults apply only when nothing was ever stored, so a group the user has
                 // emptied stays empty instead of springing back on the next launch.
                 const savedCollapsed = await settingsService.get<string[]>(SETTINGS_KEYS.LEFT_SIDEBAR_COLLAPSED);
-                const collapsed = Array.isArray(savedCollapsed)
-                    ? savedCollapsed
-                    : [...DEFAULT_COLLAPSED_PANEL_IDS];
+                const savedSeeded = await settingsService.get<string[]>(SETTINGS_KEYS.LEFT_SIDEBAR_COLLAPSED_SEEDED);
+                const seeded = Array.isArray(savedSeeded) ? savedSeeded : [];
+                // A panel that joined the defaults later is folded into a stored group once.
+                const seeding = Array.isArray(savedCollapsed)
+                    ? seedLateCollapsedPanels(savedCollapsed, seeded)
+                    : { collapsed: [...DEFAULT_COLLAPSED_PANEL_IDS], seeded: [...LATE_COLLAPSED_PANEL_IDS] };
+                const collapsed = seeding.collapsed;
+                if (!recovery && seeding.seeded.length !== seeded.length) {
+                    void settingsService.setBatch({
+                        [SETTINGS_KEYS.LEFT_SIDEBAR_COLLAPSED]: collapsed,
+                        [SETTINGS_KEYS.LEFT_SIDEBAR_COLLAPSED_SEEDED]: seeding.seeded,
+                    });
+                }
                 store?.setCollapsedPanels(PanelPosition.Left, collapsed);
                 setCollapsedLeftPanels(collapsed);
 
@@ -419,12 +462,14 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
         loadSettings();
     }, [settingsService, context]);
 
-    // Cleanup timeout on unmount
+    // On unmount the pending layout write is made at once rather than cancelled: a drag of a
+    // sidebar edge just before closing the window used to be lost.
     useEffect(() => {
         return () => {
             if (saveTimeoutRef.current) {
                 clearTimeout(saveTimeoutRef.current);
             }
+            void pendingSaveRef.current?.();
         };
     }, []);
 
@@ -462,8 +507,11 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
         expanded: versionRailExpanded,
         frozen: versionSurface.frozen !== null,
     });
-    // What that takes out of the horizontal chain: 0 absent, 48 strip, 320 panel.
-    const railWidth = versionRailWidth(railPresence);
+    // What that takes out of the horizontal chain: 0 absent, 48 strip, 320 panel. A team project's
+    // history takes the rail's place, at the rail's own two widths.
+    const railWidth = teamDocuments.view !== null
+        ? teamHistoryWidth(teamHistoryCollapsed, teamDocuments.previewing !== null)
+        : versionRailWidth(railPresence);
     versionRailWidthRef.current = railWidth;
 
     /**
@@ -867,6 +915,12 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
 
     return (
         <TeamProjectProvider surface={versionSurface}>
+            <StoryCommentsTeamSyncMount />
+            <TeamRoleNotice />
+            <TeamAssetRequestPrompt />
+            <TeamPlaytestFeedbackPrompt />
+            <TeamEditingNotice />
+            <TeamAssetLockNotice />
             <div
                 {...windowRootProps}
                 className={`relative isolate h-screen w-screen flex flex-col bg-surface text-fg${backgroundUrl ? " nl-has-workspace-bg" : ""}`}
@@ -921,11 +975,8 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
                     }
                     controlBar={
                         <>
-                            {/* Who is in this project with you, left of the window's own controls -
-                                where an application puts the people you are in a document with. It is
-                                the only always-visible statement that a live session is running, and a
-                                session outlives every tab. */}
-                            <LiveSessionPresence />
+                            {/* Team notifications, left of the window's own controls. */}
+                            <TeamNotificationsBell />
                             {/* The software update, directly left of the dock toggles, while there
                                 is one to show. */}
                             <UpdateIndicator />
@@ -937,6 +988,9 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
                                 onToggleRightSidebar={toggleRightSidebar}
                                 onToggleBottomPanel={toggleBottomPanel}
                             />
+                            {/* The signed-in Team account, last in the row: after the settings
+                                button, a step apart from the square controls it is not one of. */}
+                            <TeamAccountAvatar />
                         </>
                     }
                 />
@@ -944,6 +998,7 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
                 <RecoveryBanner />
 
                 <ExperimentalNotice />
+                <TeamReconnectBar surface={teamDocuments} />
 
                 {/* Main Content. `isolate` seals every z-index inside the docks and the editors into
                     this row, so the window-level layers above it - the floating story preview, the
@@ -952,11 +1007,22 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
                     {/* Version rail — the far left of the window, LEFT of the sidebar selector, because in
                         a past version the author still needs the sidebar, the assets and the scene tree.
                         Its width is in the dock account above (dockEnv.versionRailWidth), never outside it. */}
-                    <VersionRail
-                        surface={versionSurface}
-                        presence={railPresence}
-                        onExpandedChange={setVersionRailExpanded}
-                    />
+                    {/* A team project whose documents its Team server holds has no commits, pushes or
+                        merges to show: its history is the server's saved versions, and that list takes
+                        the version rail's place. Every other project keeps the rail. */}
+                    {teamDocuments.view !== null ? (
+                        <TeamHistoryRail
+                            surface={teamDocuments}
+                            collapsed={teamHistoryCollapsed}
+                            onCollapsedChange={setTeamHistoryCollapsed}
+                        />
+                    ) : (
+                        <VersionRail
+                            surface={versionSurface}
+                            presence={railPresence}
+                            onExpandedChange={setVersionRailExpanded}
+                        />
+                    )}
 
                     {/* Left Sidebar Selector */}
                     <LeftSidebarSelector
@@ -1067,6 +1133,8 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
 
                 {/* UI Overlays */}
                 <BackgroundImageDialog />
+                {/* The rename refactor's preview; opened through `requestRename`. */}
+                {!recovery && <RenamePreviewHost />}
                 <WorkspaceEditorQuickSwitch />
                 {/* The palette and quick-open are absent in a recovery window, and not merely as
                     tidiness: both walk the story library, the cast and the interface documents to build
@@ -1082,9 +1150,9 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
                 )}
                 <EditorCommands />
                 <WorkspaceFreezeCommands />
-                <LiveSessionFreezeCommands />
                 <LintCommands />
                 <StoryScriptCommands />
+                <ManuscriptCommands />
                 {narralangUiEnabled() ? <NarralangCommands /> : null}
                 <KeybindingCheatSheet />
                 {/* Present in a recovery window too: that is the one place an author most needs to be

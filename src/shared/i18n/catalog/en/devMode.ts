@@ -1,6 +1,13 @@
 /** `devMode` - the Dev Mode window/overlay: run surface, session status, and the live-debug tools. */
 export const devMode = {
     title: "Dev Mode",
+    agentHeldCapsule: "{client} is using Dev Mode",
+    agentHeldFallbackClient: "Agent",
+    agentHeldReadOnly: "Read-only for now",
+    agentTakeOver: "Take over",
+    agentTakenOverCapsule: "You took over Dev Mode",
+    agentTakenOverPaused: "{client} is paused",
+    agentHandBack: "Continue",
     dismiss: "Dismiss",
     surfaceUnavailable: "Surface not available",
     waitingPayload: "Waiting for Dev Mode payload…",
@@ -73,6 +80,8 @@ export const devMode = {
         // The line the game is on right now, opened in the story editor. Named for the row
         // rather than for the window, because what the author is after is the line.
         locateRow: "Open this line in Studio",
+        // A picture of the game sent to the workspace, which asks for a note and opens a Team thread.
+        playtestFeedback: "Send a playtest note",
         skipToNextChoice: "Skip to next choice",
         skipToNextChoiceBusy: "Skipping…",
         // Takes the debug button off the game for this window. The item shows its own chord, which
@@ -98,6 +107,8 @@ export const devMode = {
         noStory: "No story is running",
         noVariables: "No variables declared",
         noRows: "No rows in this scene",
+        jumpFailed: "Couldn't jump to that line. The game stays where it was",
+        openRowFailed: "Couldn't open that line in Studio. Check that the workspace is still open",
         // Execution context: the scene that is running, the containers the play head sits inside, and
         // the branches of a parallel. Headings only - each one is followed by the answer.
         contextScene: "Scene",
@@ -158,6 +169,7 @@ export const devMode = {
         noSaves: "No saves",
         load: "Load save",
         delete: "Delete save",
+        deleteArmed: "Click again to delete this save",
         selectSlot: "Select a save to read it",
         unreadable: "This save could not be read",
         contents: "Contents",

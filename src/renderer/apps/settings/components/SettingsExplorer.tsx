@@ -5,12 +5,13 @@ import { Slider } from "@/lib/components/elements/Slider";
 import { Switch } from "@/lib/components/elements/Switch";
 import { Button } from "@/lib/components/elements/Button";
 import { SearchBox } from "@/apps/workspace/modules/assets/components/SearchBox";
-import { Loader2, RotateCcw } from "lucide-react";
+import { Check, Loader2, RotateCcw } from "lucide-react";
 import { SettingValueType } from "@/lib/settings/types";
 import { SettingCategory, SettingDescriptor } from "@/lib/settings/models";
 import { filterCategoryEntries } from "@/lib/settings/searchSettings";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils/cn";
+import { textLevelClass } from "@/lib/components/elements/textLevels";
 import { SETTING_PANELS } from "../panels";
 import { SettingColorPicker } from "./SettingColorPicker";
 import { SettingFontPicker } from "./SettingFontPicker";
@@ -70,6 +71,62 @@ interface SettingsExplorerProps<T> {
     loading?: boolean;
     emptyStateMessage?: string;
     panelFocusHandler?: () => void;
+    /**
+     * The category whose section the pane is scrolled to, reported as the author scrolls so the
+     * navigation beside it can follow. Not reported while a jump the navigation asked for is still
+     * travelling, so the row that was clicked stays lit rather than flickering through the
+     * categories the jump passes on its way.
+     */
+    onActiveCategoryChange?: (categoryKey: SettingCategory["key"]) => void;
+}
+
+/** How far below the pane's top a section's heading may sit and still count as the one in view. */
+const ACTIVE_SECTION_SLOP_PX = 48;
+
+/** How long a navigation jump holds the reported category still, if the browser never says it ended. */
+const NAV_SCROLL_LOCK_MS = 800;
+
+/**
+ * One block of rows under a category: the rows with no group come first, unheaded, then each group
+ * under its heading and each panel that carries its own heading, in the order they first appear.
+ */
+interface SettingBlock<T> {
+    key: string;
+    heading?: string;
+    entries: SettingEntry<T>[];
+}
+
+/**
+ * Whether a `Custom` panel draws its own heading.
+ *
+ * Not inside a group, whose heading already names it, and not when it is the only thing its
+ * category holds under the same name - "Shortcuts" above "Shortcuts".
+ */
+function panelHasHeading(descriptor: SettingDescriptor, categoryLabel: string): boolean {
+    return !descriptor.group && descriptor.label !== categoryLabel;
+}
+
+function blocksFor<T>(entries: SettingEntry<T>[], categoryLabel: string): SettingBlock<T>[] {
+    const plain: SettingEntry<T>[] = [];
+    const blocks: SettingBlock<T>[] = [];
+    const byGroup = new Map<string, SettingBlock<T>>();
+    for (const entry of entries) {
+        const { descriptor } = entry;
+        if (descriptor.group) {
+            let block = byGroup.get(descriptor.group.key);
+            if (!block) {
+                block = { key: `group:${descriptor.group.key}`, heading: descriptor.group.label, entries: [] };
+                byGroup.set(descriptor.group.key, block);
+                blocks.push(block);
+            }
+            block.entries.push(entry);
+        } else if (descriptor.type === SettingValueType.Custom && panelHasHeading(descriptor, categoryLabel)) {
+            blocks.push({ key: `panel:${descriptor.id}`, heading: descriptor.label, entries: [entry] });
+        } else {
+            plain.push(entry);
+        }
+    }
+    return plain.length > 0 ? [{ key: "plain", entries: plain }, ...blocks] : blocks;
 }
 
 function parseSettingInput(type: SettingValueType, rawValue: string): SettingValue | null {
@@ -131,6 +188,7 @@ export function SettingsExplorer<T>({
     loading = false,
     emptyStateMessage,
     panelFocusHandler,
+    onActiveCategoryChange,
 }: SettingsExplorerProps<T>) {
     const { t } = useTranslation();
     const [localSearch, setLocalSearch] = useState("");
@@ -140,6 +198,7 @@ export function SettingsExplorer<T>({
     const [pendingBooleans, setPendingBooleans] = useState<Record<string, boolean>>({});
     /** Action ids awaiting their second, confirming click. */
     const [confirmingActions, setConfirmingActions] = useState<Set<string>>(new Set());
+    const [actionsDone, setActionsDone] = useState<Set<string>>(new Set());
     /** The row a navigation click just landed on; cleared on a timer so the tint is a hint, not a state. */
     const [flashedSettingId, setFlashedSettingId] = useState<string | null>(null);
     /** The `Custom` panel another window opened Settings at, marked until its own timer runs out. */
@@ -217,12 +276,14 @@ export function SettingsExplorer<T>({
      */
     const commitChains = useRef(new Map<string, Promise<void>>());
     const commitCounts = useRef(new Map<string, number>());
+    const inputRevisions = useRef(new Map<string, number>());
 
     const handleCommit = useCallback(
         (entry: SettingEntry<T>, value: SettingValue) => {
             const id = entry.descriptor.id;
             const token = (commitCounts.current.get(id) ?? 0) + 1;
             commitCounts.current.set(id, token);
+            const inputRevision = inputRevisions.current.get(id) ?? 0;
             const isLatest = () => commitCounts.current.get(id) === token;
             setErrors(prev => {
                 const next = { ...prev };
@@ -236,11 +297,13 @@ export function SettingsExplorer<T>({
                     if (!isLatest()) {
                         return;
                     }
-                    setPendingInputs(prev => {
-                        const next = { ...prev };
-                        delete next[id];
-                        return next;
-                    });
+                    if ((inputRevisions.current.get(id) ?? 0) === inputRevision) {
+                        setPendingInputs(prev => {
+                            const next = { ...prev };
+                            delete next[id];
+                            return next;
+                        });
+                    }
                     setPendingBooleans(prev => {
                         const next = { ...prev };
                         delete next[id];
@@ -248,7 +311,7 @@ export function SettingsExplorer<T>({
                     });
                 } catch (error) {
                     const message = error instanceof Error ? error.message : String(error);
-                    setErrors(prev => ({ ...prev, [id]: message }));
+                    if (isLatest()) setErrors(prev => ({ ...prev, [id]: message }));
                 } finally {
                     if (isLatest()) {
                         handleSavingState(id, false);
@@ -309,6 +372,14 @@ export function SettingsExplorer<T>({
             handleSavingState(id, true);
             try {
                 await onInvokeAction?.(entry.source, entry.descriptor);
+                // Said where it was pressed: a reset or a clear otherwise looks exactly like
+                // nothing having happened.
+                setActionsDone(prev => new Set(prev).add(id));
+                setTimeout(() => setActionsDone(prev => {
+                    const next = new Set(prev);
+                    next.delete(id);
+                    return next;
+                }), 2500);
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error);
                 setErrors(prev => ({ ...prev, [id]: message }));
@@ -320,6 +391,7 @@ export function SettingsExplorer<T>({
     );
 
     const handleInputChange = useCallback((id: string, nextValue: string) => {
+        inputRevisions.current.set(id, (inputRevisions.current.get(id) ?? 0) + 1);
         setPendingInputs(prev => ({ ...prev, [id]: nextValue }));
     }, []);
 
@@ -362,14 +434,41 @@ export function SettingsExplorer<T>({
     const handleResetRow = useCallback(
         async (entry: SettingEntry<T>) => {
             const id = entry.descriptor.id;
+            const token = (commitCounts.current.get(id) ?? 0) + 1;
+            commitCounts.current.set(id, token);
+            const isLatest = () => commitCounts.current.get(id) === token;
+            inputRevisions.current.set(id, (inputRevisions.current.get(id) ?? 0) + 1);
             setPendingInputs(prev => {
                 const next = { ...prev };
                 delete next[id];
                 return next;
             });
-            await onReset?.(entry.source, entry.descriptor);
+            setPendingBooleans(prev => {
+                const next = { ...prev };
+                delete next[id];
+                return next;
+            });
+            setErrors(prev => {
+                const next = { ...prev };
+                delete next[id];
+                return next;
+            });
+            handleSavingState(id, true);
+            const run = (commitChains.current.get(id) ?? Promise.resolve()).then(async () => {
+                try {
+                    await onReset?.(entry.source, entry.descriptor);
+                } catch (error) {
+                    if (isLatest()) {
+                        setErrors(prev => ({ ...prev, [id]: error instanceof Error ? error.message : String(error) }));
+                    }
+                } finally {
+                    if (isLatest()) handleSavingState(id, false);
+                }
+            });
+            commitChains.current.set(id, run);
+            await run;
         },
-        [onReset],
+        [handleSavingState, onReset],
     );
 
     const renderControl = (entry: SettingEntry<T>) => {
@@ -386,6 +485,14 @@ export function SettingsExplorer<T>({
                 // Two-step inline confirm rather than a modal: the settings window hosts no dialog
                 // container, and an in-place "are you sure" reads better in a settings row anyway.
                 const isConfirming = confirmingActions.has(descriptor.id);
+                if (!isConfirming && actionsDone.has(descriptor.id)) {
+                    return (
+                        <span className="flex items-center gap-1 text-xs text-fg-muted" role="status">
+                            <Check className="h-3.5 w-3.5 text-success" />
+                            {t("settings.actionDone")}
+                        </span>
+                    );
+                }
                 if (!isConfirming) {
                     return (
                         <Button
@@ -486,7 +593,7 @@ export function SettingsExplorer<T>({
                         options={selectOptions}
                         value={displayValue}
                         onChange={(value) => handleEnumChange(entry, value as string)}
-                        disabled={options.length === 0}
+                        disabled={options.length === 0 || descriptor.disabled}
                         placeholder={descriptor.optionLabels?.[displayValue] ?? displayValue}
                     />
                 );
@@ -514,6 +621,7 @@ export function SettingsExplorer<T>({
                             presetLabels={descriptor.optionLabels}
                             presetStacks={descriptor.optionFontStacks}
                             onChange={(next) => handleEnumChange(entry, next)}
+                            disabled={descriptor.disabled}
                             ariaLabel={descriptor.label}
                         />
                     </div>
@@ -547,6 +655,7 @@ export function SettingsExplorer<T>({
                                     aria-checked={selected}
                                     aria-label={name}
                                     data-tip={name}
+                                    disabled={descriptor.disabled}
                                     onClick={() => handleEnumChange(entry, option)}
                                     // The ring sits outside the swatch so the color the user is
                                     // judging is never overlaid by the selection indicator.
@@ -566,6 +675,7 @@ export function SettingsExplorer<T>({
                                     hex={effectiveHex}
                                     selected={isCustom}
                                     label={t("settings.customColor")}
+                                    disabled={descriptor.disabled}
                                     // Live preview while dragging, one write on release: a
                                     // commit persists and broadcasts to every window, and the
                                     // picker's map emits on every pointer move.
@@ -596,7 +706,6 @@ export function SettingsExplorer<T>({
                         onKeyDown={(event) => {
                             if (event.key === "Enter") {
                                 (event.currentTarget as HTMLInputElement).blur();
-                                handleInputCommit(entry);
                             }
                         }}
                         // A row whose value is decided elsewhere is closed rather than merely
@@ -604,21 +713,13 @@ export function SettingsExplorer<T>({
                         // with the reason, and a field that takes typing it will not keep is
                         // the one thing worse than a field that cannot be typed in.
                         disabled={descriptor.disabled}
+                        // Inside the field, so a field with a unit is as wide as every other
+                        // control in the column. Beside it, the unit took its own gutter and every
+                        // `ms`, `%` and `min` field ended short of the dropdowns above and below.
+                        suffix={descriptor.unit}
                     />
                 );
-                if (!descriptor.unit) {
-                    return input;
-                }
-                return (
-                    // The unit gets a fixed gutter rather than its own natural width, so the field
-                    // beside it ends where every other unit-bearing field does. Sized to hold the
-                    // longest of them (`min`); letting each size itself left the `ms` field and the
-                    // `%` field one row below it nine pixels out of line with each other.
-                    <div className="flex w-full items-center gap-2">
-                        <div className="min-w-0 flex-1">{input}</div>
-                        <span className="w-7 shrink-0 text-xs text-fg-muted">{descriptor.unit}</span>
-                    </div>
-                );
+                return input;
             }
         }
     };
@@ -641,6 +742,9 @@ export function SettingsExplorer<T>({
         }
         const highlighted = highlightedPanelId === descriptor.id;
         const marksItsOwnBlock = highlighted && !panelClaimedHighlight;
+        // The heading, when it has one, is drawn by the block it opens (`blocksFor`), the same as a
+        // group's; the panel itself is only its body. Its padding is a row's, so text inside lines
+        // up with the rows around it - a panel's own hover rows bleed back out with `-mx-2`.
         return (
             <div
                 key={descriptor.id}
@@ -653,8 +757,7 @@ export function SettingsExplorer<T>({
                     marksItsOwnBlock && SETTINGS_HIGHLIGHT_RING,
                 )}
             >
-                <span className="text-sm font-medium text-fg">{descriptor.label}</span>
-                <div className="mt-2">
+                <div>
                     {highlighted ? (
                         <SettingsHighlightContext.Provider value={panelHighlightState}>
                             <Panel />
@@ -694,7 +797,7 @@ export function SettingsExplorer<T>({
                     there, where `justify-between` alone would push a lone item back to the left. */}
                 <div className="flex flex-wrap items-start justify-between gap-4">
                     <div className="flex flex-col gap-1 min-w-0 grow basis-64">
-                        <span className="flex items-center gap-1 text-sm font-medium text-fg">
+                        <span className="flex items-center gap-1 text-sm text-fg">
                             {descriptor.label}
                             {/* Hover-revealed and only where there is something to undo; see
                                 `isModified`. `focus-within` on the row would be the keyboard
@@ -706,7 +809,7 @@ export function SettingsExplorer<T>({
                                     data-tip={t("settings.resetToDefault")}
                                     aria-label={t("settings.resetToDefault")}
                                     onClick={() => void handleResetRow(entry)}
-                                    className="rounded-md p-0.5 text-fg-subtle opacity-0 transition-opacity hover:bg-fill hover:text-fg focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50 group-hover/setting:opacity-100"
+                                    className="rounded-md p-0.5 text-fg-subtle opacity-0 transition-opacity hover:bg-fill hover:text-fg focus-visible:opacity-100 focus-visible:outline-none group-hover/setting:opacity-100"
                                 >
                                     <RotateCcw className="h-3 w-3" />
                                 </button>
@@ -773,6 +876,56 @@ export function SettingsExplorer<T>({
         };
     }, [loading, selectedSettingId, selectedCategoryScrollSignal]);
 
+    // Which category the author has scrolled to, for the navigation. Held still while a jump the
+    // navigation asked for is under way (see `onActiveCategoryChange`); the smooth scroll ends with
+    // `scrollend`, and the timer covers a jump that did not need to move at all.
+    const navScrollLockUntil = useRef(0);
+    const lastReportedCategory = useRef<string | null>(null);
+    useEffect(() => {
+        navScrollLockUntil.current = Date.now() + NAV_SCROLL_LOCK_MS;
+        lastReportedCategory.current = selectedCategory ?? null;
+    }, [selectedCategory, selectedSettingId, selectedCategoryScrollSignal]);
+    useEffect(() => {
+        const container = scrollContainerRef.current;
+        if (!container) {
+            return;
+        }
+        const release = () => {
+            navScrollLockUntil.current = 0;
+        };
+        container.addEventListener("scrollend", release);
+        return () => container.removeEventListener("scrollend", release);
+    }, [loading]);
+
+    const reportActiveCategory = () => {
+        const container = scrollContainerRef.current;
+        if (!container || !onActiveCategoryChange || Date.now() < navScrollLockUntil.current) {
+            return;
+        }
+        const keys = categoryEntriesToRender.map(entry => entry.category.key);
+        if (keys.length === 0) {
+            return;
+        }
+        let active = keys[0];
+        // At the bottom the last category is the one in view even when its heading cannot reach the
+        // top: a short final section never scrolls that far.
+        if (container.scrollTop + container.clientHeight >= container.scrollHeight - 4) {
+            active = keys[keys.length - 1];
+        } else {
+            const top = container.getBoundingClientRect().top;
+            for (const key of keys) {
+                const node = categoryRefs.current[key];
+                if (node && node.getBoundingClientRect().top - top <= ACTIVE_SECTION_SLOP_PX) {
+                    active = key;
+                }
+            }
+        }
+        if (active !== lastReportedCategory.current) {
+            lastReportedCategory.current = active;
+            onActiveCategoryChange(active);
+        }
+    };
+
     const setCategoryRef = useCallback((categoryKey: SettingCategory["key"], node: HTMLElement | null) => {
         categoryRefs.current[categoryKey] = node;
     }, []);
@@ -797,7 +950,7 @@ export function SettingsExplorer<T>({
                 </div>
             )}
 
-            <div ref={scrollContainerRef} className="flex-1 overflow-y-auto">
+            <div ref={scrollContainerRef} className="flex-1 overflow-y-auto" onScroll={reportActiveCategory}>
                 {loading ? (
                     <div className="flex h-full items-center justify-center text-xs text-fg-subtle">
                         {t("settings.loading")}
@@ -815,11 +968,18 @@ export function SettingsExplorer<T>({
                                 className="scroll-mt-3"
                             >
                                 <div className="mb-2 border-b border-edge px-2 pb-2">
-                                    <h2 className="text-sm font-semibold text-fg">{entry.category.label}</h2>
+                                    <h2 className={textLevelClass("title", "page")}>{entry.category.label}</h2>
                                 </div>
-                                <div className="space-y-0">
-                                    {entry.entries.map(renderSetting)}
-                                </div>
+                                {blocksFor(entry.entries, entry.category.label).map((block, index) => (
+                                    <div key={block.key} data-settings-group={block.heading ? block.key : undefined}>
+                                        {block.heading && (
+                                            <h3 className={cn("m-0 px-2 pb-1", index === 0 ? "pt-2" : "pt-5", textLevelClass("section", "page"))}>
+                                                {block.heading}
+                                            </h3>
+                                        )}
+                                        {block.entries.map(renderSetting)}
+                                    </div>
+                                ))}
                             </section>
                         ))}
                     </div>

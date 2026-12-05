@@ -1,4 +1,5 @@
 import type { CharacterFrameSequence } from "./character/frameSequence";
+import type { CharacterBehaviours } from "../story/characterBehaviours";
 import type { BlueprintDebugEvent } from "./blueprint/debug";
 import type { BlueprintDiagnostic, BlueprintDocument } from "./blueprint/document";
 import type { BrandColor } from "./brand";
@@ -299,6 +300,13 @@ export const DEV_MODE_AGENT_BUDGET_MS = {
 export const DEV_MODE_AGENT_ANSWER_GRACE_MS = 5_000;
 
 /**
+ * How long a Dev Mode session an agent opened may sit with no play-test call before Studio closes it,
+ * in milliseconds. The window is hidden while the agent holds it, so a session the agent forgot to
+ * stop would otherwise keep a whole game running where nobody can see it.
+ */
+export const DEV_MODE_AGENT_IDLE_MS = 5 * 60_000;
+
+/**
  * The `code` a refused play-test action carries (`RequestStatus.code`), so the agent tool can say
  * what to do about it without matching on prose.
  */
@@ -355,6 +363,24 @@ export type DevModeStoryRowHighlight = {
  * that one must never open a tab or steal focus (it fires on every action), while this one exists to
  * do exactly that, because the author asked. Same shape, opposite manners.
  */
+/**
+ * "Send feedback on this moment", from the Dev Mode window.
+ *
+ * The playtest window does not speak to a Team server - only a workspace does, for a project that
+ * uses the sign-in - so the main process takes a picture of the window that asked and hands it, with
+ * the row that was playing, to the workspace of the same project, which asks the author what to say.
+ */
+export type DevModePlaytestFeedbackRequest = {
+    projectPath: string;
+    row: DevModeStoryRowHighlight | null;
+};
+
+/** What the workspace is handed for a playtest note: a picture of the moment and where the story was. */
+export type WorkspacePlaytestFeedback = {
+    dataUrl: string;
+    row: DevModeStoryRowHighlight | null;
+};
+
 export type DevModeStoryRowOpenPayload = {
     projectPath: string;
     storyId: string;
@@ -395,6 +421,12 @@ export type DevModeCharacterSummary = {
      * has to show.
      */
     entranceTransform?: StoryTransformProps;
+    /**
+     * The rows this character runs when it starts or stops speaking, sanitized - absent when it has
+     * none. Carried as authored and planned at compile time, for the reason the entrance defaults are:
+     * which line sets one off is a property of the scene, not of the character.
+     */
+    behaviours?: CharacterBehaviours;
     /**
      * The author's accent colour for this character, verbatim from the profile (a hex string, e.g.
      * `#40A8C4`) and absent when none is set. Two very different surfaces read it, so it is carried
@@ -675,6 +707,19 @@ export type DevModeBundle = {
      */
     languageChange?: LanguageChangeConfiguration;
     /**
+     * The language a Dev Mode run is shown in, chosen under Language in the workspace's run menu.
+     *
+     * Takes the place of the player's stored language and of the system-language match for this
+     * run only: the game holds it session-only and never writes it to the player's store, so the
+     * next run without a choice reads exactly what it would have read before. Always one of
+     * {@link localization}'s languages - the main process refuses the run rather than stamp a code
+     * the project does not have (see `runLocale.ts`).
+     *
+     * Absent on every bundle that is not a Dev Mode run - a build, a preview, a test - and on a Dev
+     * Mode run with no choice made, which leaves the language to the game as a player would get it.
+     */
+    runLocale?: string;
+    /**
      * The author's dialogue settings, baked from `.nlproj` `app.dialogue`. Absent on bundles that
      * predate the section, which every consumer reads as the engine's own values.
      */
@@ -777,6 +822,5 @@ export type DevModeBundle = {
      */
     fonts?: ProjectFontEntry[];
     scripts?: Record<string, unknown>;
-    compiled?: Record<string, unknown>;
     meta?: Record<string, unknown>;
 };

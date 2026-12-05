@@ -27,7 +27,7 @@ import { Services } from "@/lib/workspace/services/services";
 import { AssetsService } from "@/lib/workspace/services/core/AssetsService";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
-import { assetLibraryFreezeScope } from "../assetLiveSession";
+import { assetLibraryFreezeScope } from "../assetFreezeScopes";
 import { useHistoryScope, useKeybindings, whenEditorFocused, type KeybindingDefinition } from "@/apps/workspace/hooks";
 import { audioLoopHistoryScope } from "@/lib/workspace/services/history/historyScopes";
 import { controlButtonClass } from "@/lib/ui-editor/widget-modules/shared/chrome/constants";
@@ -59,6 +59,7 @@ import { NumericDraftEnhancedInput } from "@/lib/components/inputs/NumericDraftE
 import { cn } from "@/lib/utils/cn";
 import { ASSET_UNDECODABLE } from "@/lib/workspace/services/assets/assetReadFailure";
 import { useAssetReadNotice, type AssetReadFailure } from "./useAssetReadNotice";
+import { useFollowedAsset } from "./useFollowedAsset";
 
 interface AudioPreviewPayload {
     asset: Asset<AssetType.Audio>;
@@ -159,7 +160,7 @@ export function AudioPreviewEditor({ tabId, payload, active }: EditorComponentPr
     // frozen. The markers and the gain are the only things here written back to the asset record,
     // so they are the only things the freeze refuses.
     const freeze = useFreezeGuard(assetLibraryFreezeScope());
-    const asset = payload?.asset;
+    const asset = useFollowedAsset(payload?.asset);
 
     const [metadata, setMetadata] = useState<AssetData<AssetType.Audio>["metadata"] | null>(null);
     const [loading, setLoading] = useState(true);

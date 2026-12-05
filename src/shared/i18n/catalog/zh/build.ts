@@ -1,6 +1,10 @@
 import type { LocaleNamespace } from "../types";
 
 export const build = {
+    railAttention: {
+        warning: "该部分有需要检查的设置",
+        error: "该部分有阻止构建的问题",
+    },
     dialog: {
         title: "构建发行包",
         start: "开始构建",
@@ -8,12 +12,15 @@ export const build = {
         runningBody: "该项目已有构建正在运行，进度显示在控制台",
         viewConsole: "查看控制台",
         cancelBuild: "取消构建",
+        cancelBuildConfirm: "取消正在进行的构建",
+        cancelBuildDetail: "已完成的部分会被丢弃，需要重新构建",
     },
     platform: {
         windows: "Windows",
         macos: "macOS",
         linux: "Linux",
         web: "Web",
+        player: "Player",
         android: "Android",
         ios: "iOS",
     },
@@ -22,6 +29,7 @@ export const build = {
         macos: "当前设备无法为 macOS 平台构建",
         linux: "当前设备无法为 Linux 平台构建",
         web: "任何设备都可以为 Web 平台构建",
+        player: "任何设备都可以生成 Player 游戏包",
         android: "任何设备都可以为 Android 平台构建",
         ios: "任何设备都可以为 iOS 平台构建",
     },
@@ -30,6 +38,7 @@ export const build = {
         macos: "需要在 Mac 上构建",
         linux: "在 Windows 上不可用",
         web: "当前设备不可用",
+        player: "当前设备不可用",
         android: "当前设备不可用",
         ios: "当前设备不可用",
     },
@@ -39,6 +48,7 @@ export const build = {
         dmg: "磁盘映像",
         appimage: "AppImage",
         dir: "文件夹",
+        nlgame: "Player 游戏包",
         apk: "APK",
         aab: "AAB",
         ipa: "IPA",
@@ -139,8 +149,8 @@ export const build = {
             title: "导出补丁",
             kindLabel: "导出",
             kindPatch: "补丁",
-            dlcVariantHint: "在 项目 ▸ 应用 的 DLC 上设置。",
-            dlcOutputHint: "写入上面路径旁的 DLC 文件夹，文件名为 {file}。",
+            dlcVariantHint: "在 项目 ▸ 应用 的 DLC 上设置",
+            dlcOutputHint: "写入上面路径旁的 DLC 文件夹，文件名为 {file}",
             baselineModeLabel: "本补丁更新的构建",
             baselineModeVariant: "在本次导出中构建",
             baselineModeArtifact: "已有的构建目录",
@@ -211,10 +221,16 @@ export const build = {
         aliasEmpty: "该 keystore 里没有签名密钥",
         keyPasswordSame: "与 keystore 密码相同",
         macIdentityLoading: "正在读取钥匙串…",
-        macIdentityEmpty: "本机钥匙串中没有代码签名证书。请在「钥匙串访问」中安装，或改用证书文件导入。",
+        macIdentityEmpty: "本机钥匙串中没有代码签名证书。请在「钥匙串访问」中安装，或改用证书文件导入",
         macIdentityNotDeveloperId: "不能用于分发",
         notarized: "已配置 Apple 公证",
         notNotarized: "未公证，玩家首次打开时会看到 Gatekeeper 警告",
+        linuxIntegrity: "Linux 构建无论是否签名都不做完整性校验，持有构建的人可以改写游戏文件并读出打包的内容",
+        fingerprint: "指纹 {fingerprint}",
+        generateKey: "生成新密钥…",
+        generateKeyTitle: "保存 Player 发行者私钥",
+        generateKeyHint: "Studio 先把私钥保存到你选的位置作为备份，再放进本机的凭据库。请妥善保管这份文件：玩家安装过的游戏会认定这把密钥，换掉它，每台设备在下次更新时都会看到警告",
+        generateKeyNeedsLabel: "先填写名称",
         kind: {
             "windows-pfx": "证书文件",
             "windows-store": "Windows 证书存储",
@@ -224,6 +240,7 @@ export const build = {
             "android-keystore": "Release keystore",
             "ios-apple": "Apple 签名身份",
             "linux-gpg": "GPG 密钥",
+            "player-ed25519": "Player 发行者密钥",
         },
         field: {
             kind: "类型",
@@ -248,6 +265,7 @@ export const build = {
             notaryKey: "公证密钥（.p8）",
             notaryKeyId: "公证 Key ID",
             notaryIssuerId: "公证 Issuer ID",
+            playerKey: "私钥（.pem）",
         },
     },
     output: {
@@ -255,8 +273,8 @@ export const build = {
         artifactsEmpty: "选择目标后此处会列出产物",
             includeDlc: "同时构建这个变体的 DLC",
             includeDlcHint: {
-                one: "{count} 个 DLC，输出到安装包旁的独立文件夹中。",
-                other: "{count} 个 DLC，各自输出到安装包旁的独立文件夹中。",
+                one: "{count} 个 DLC，输出到安装包旁的独立文件夹中",
+                other: "{count} 个 DLC，各自输出到安装包旁的独立文件夹中",
             },
         openWhenDone: "构建完成后打开输出目录",
     },
@@ -273,9 +291,9 @@ export const build = {
         official: "官方源",
         change: "修改",
         downloadFailed:
-            "构建所需的文件下载失败。当前网络访问 github.com 缓慢或无法访问时，可在 设置 › {section} 中为构建下载选择镜像，然后重新构建。",
+            "构建所需的文件下载失败。当前网络访问 github.com 缓慢或无法访问时，可在 设置 › {section} 中为构建下载选择镜像，然后重新构建",
         certificateFailed:
-            "无法验证下载地址的证书，本机的代理、网络加速器或杀毒软件可能正在拦截 HTTPS。关闭这些软件后重新构建，无需使用镜像。",
+            "无法验证下载地址的证书，本机的代理、网络加速器或杀毒软件可能正在拦截 HTTPS。关闭这些软件后重新构建，无需使用镜像",
     },
     preflight: {
         "no-targets": "请至少选择一个平台和格式",
@@ -327,9 +345,10 @@ export const build = {
         "bundleid-ios-adjusted": "应用 ID {appId} 不是合法的 iOS Bundle ID，构建将使用 {bundleId}",
         // 不再点名 Gatekeeper / SmartScreen：那是厂商的词，不是作者的，而且两边的预期一样。
         // 更长的说法在 `build` 帮助主题里。
-        unsigned: "未做代码签名；玩家首次打开时可能看到安全提示",
+        unsigned: "未做代码签名；玩家首次打开时可能看到安全提示，游戏文件也不做完整性校验，持有构建的人可以改写文件并读出打包的内容",
         "unsigned-android": "使用本地调试签名，可用于旁加载安装；这样签出的 AAB 不能用作 Google Play 的上传密钥。选择 release keystore 以发行身份签名",
         "unsigned-ios": "这份 .ipa 未签名，而 iOS 不允许安装任何未签名应用；请选择一份 Apple 签名凭据；从钥匙串导出 .p12 时要连同签发链一起导出，否则签名会失败",
+        "unsigned-player": "Player 游戏包未签名；玩家能安装，但无法确认更新来自你，换了来源的包也不会触发警告。请在「项目 ▸ 设置 ▸ 签名」中生成或导入 Player 发行者密钥",
         "signing-credential-missing": "本机没有本项目为 {platform} 指定的签名凭据；请在此导入，或清除该选择以未签名方式构建 {platform}",
         "signing-credential-expired": "{platform} 签名证书不在有效期内（{notBefore} 至 {notAfter}），签名会失败；请向签发方续期并导入新证书",
         "signing-credential-expiring": "{platform} 签名证书将于 {notAfter} 到期；在此之前签出的产物仍然有效，之后的构建需要续期后的证书",
@@ -347,6 +366,7 @@ export const build = {
         "output-not-empty": "输出目录已有文件，同名产物会被覆盖",
     },
     webStaticNotice: "Web 构建是可部署到任意网页服务器的静态站点；资产加密与 HTTP 限制对它不生效",
+    playerStaticNotice: "Player 构建是单个 .nlgame 文件，由 NarraLeaf Player 安装；资产加密与 HTTP 限制对它不生效",
     toast: {
         submitted: "构建已开始，进度显示在控制台",
         done: "构建完成",
@@ -364,6 +384,7 @@ export const build = {
      */
     report: {
         title: "构建报告",
+        loadFailed: "无法读取上次构建的记录",
         empty: "没有可报告的构建",
         outcome: {
             done: "成功",

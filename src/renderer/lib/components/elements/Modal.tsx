@@ -79,6 +79,25 @@ const sizeStyles = {
     xl: "max-w-4xl",
 };
 
+const bodyScrollLocks = new WeakMap<Document, { count: number; overflow: string }>();
+
+function lockBodyScroll(doc: Document): () => void {
+    let lock = bodyScrollLocks.get(doc);
+    if (!lock) {
+        lock = { count: 0, overflow: doc.body.style.overflow };
+        bodyScrollLocks.set(doc, lock);
+        doc.body.style.overflow = "hidden";
+    }
+    lock.count += 1;
+    return () => {
+        lock.count -= 1;
+        if (lock.count === 0) {
+            doc.body.style.overflow = lock.overflow;
+            bodyScrollLocks.delete(doc);
+        }
+    };
+}
+
 /**
  * Modal shell aligned with workspace DialogContainer (layout, colors, motion).
  */
@@ -112,12 +131,8 @@ export function Modal({
         dismissWhenHidden: false,
     });
     useEffect(() => {
-        if (isOpen) {
-            doc.body.style.overflow = "hidden";
-        }
-        return () => {
-            doc.body.style.overflow = "unset";
-        };
+        if (!isOpen) return;
+        return lockBodyScroll(doc);
     }, [doc, isOpen]);
 
     if (!isOpen) return null;
@@ -144,11 +159,12 @@ export function Modal({
                 `absolute inset-0` backdrop leaves the top 40px of its sidebar - logo included -
                 undimmed. That strip is bare content on Windows, where the sidebar gets no macOS
                 drag spacer, so the seam lands mid-logo. Everywhere else the window's own titlebar
-                already fills the strip and paints above this at `z-[20000]`, so nothing changes
-                there and its window controls stay bright and clickable. The panel keeps centering
-                inside the layer, below the titlebar, so the titlebar never crosses it. */}
+                fills the strip and paints above this at `z-[20000]`; the `nl-modal-backdrop`
+                class makes it lay the same dim over itself (styles.css), controls still clickable.
+                The panel keeps centering inside the layer, below the titlebar, so the titlebar
+                never crosses it. */}
             <div
-                className="bg-black/60 backdrop-blur-sm animate-fade-in fixed inset-0"
+                className="nl-modal-backdrop bg-black/60 backdrop-blur-sm animate-fade-in fixed inset-0"
                 onPointerDown={() => {
                     overlayPressClosesRef.current = isTopFloatingLayer(panelRef.current);
                 }}
@@ -172,7 +188,7 @@ export function Modal({
                     <div className="group/help flex items-center justify-between gap-1 px-6 py-4 border-b border-edge">
                         {/* `flex-1` so the two trailing controls sit together on the right rather
                             than being spread apart by the close button's own `ml-auto`. */}
-                        {title && <h2 className="min-w-0 flex-1 text-lg font-semibold text-fg">{title}</h2>}
+                        {title && <h2 className="min-w-0 flex-1 text-base font-semibold text-fg">{title}</h2>}
                         {helpTopic && <HelpTrigger topic={helpTopic} />}
                         {showCloseButton && (
                             <button
@@ -256,6 +272,10 @@ export function ConfirmModal({
                         })}
                         onClick={onConfirm}
                         disabled={isLoading}
+                        // A confirmation that removes nothing starts on its button, so Return answers
+                        // it as a Mac dialog's default button does. A destructive one keeps the panel's
+                        // own focus, so Return pressed out of habit deletes nothing.
+                        data-autofocus={variant === "primary" ? "" : undefined}
                     >
                         {resolvedConfirmText}
                     </button>

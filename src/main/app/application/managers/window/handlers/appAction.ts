@@ -7,7 +7,6 @@ import type { LibraryExchangeKind } from "@shared/story/libraryExchange";
 import { Platform } from "@shared/types/os";
 import { WindowAppType, WindowControlAbility } from "@shared/types/window";
 import { app as electronApp, shell } from "electron";
-import type { Dirent } from "fs";
 import { unpatchedFsPromises as fs } from "../../../../../utils/unpatchedFs";
 import os from "os";
 import path from "path";
@@ -18,7 +17,6 @@ import {
     type DiagnosticsEnvironment,
 } from "../../../logging/diagnosticsBundle";
 import type { MissingRecentProject, RecentProjectIcon, RecentProjectMissingReason } from "@shared/types/state/appStateTypes";
-import { DirEntry, findProjectConfigFileName } from "@shared/utils/nlproj";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
 import { readProjectLogo } from "../../projectLogo";
 import { backgroundCacheDirectory, cacheBackgroundImage, pruneBackgroundCache } from "../../storage/backgroundCache";
@@ -28,6 +26,7 @@ import { ONBOARDING_STATE_KEY, onboardingMarkerMovesBack } from "@shared/constan
 import { getMainLocale } from "../../../i18n";
 import { collectLogArchiveFiles, encodeLogArchive } from "../../../logging/logArchive";
 import { windowProjectPath } from "../../../utils/windowProject";
+import { findRecentProjectMissingReason, requireIdleRecentProject } from "../recentProjectGuard";
 import { THIRD_PARTY_NOTICES_FILENAME } from "../../build/thirdPartyNotices";
 import { studioFetch } from "../../downloadProxy";
 
@@ -285,6 +284,16 @@ export class AppWindowGetControlHandler extends IPCHandler<IPCEventType.appWindo
     }
 }
 
+/** The link that opened the home screen, handed over once. */
+export class AppTakeDeepLinkHandler extends IPCHandler<IPCEventType.appTakeDeepLink> {
+    readonly name = IPCEventType.appTakeDeepLink;
+    readonly type = IPCMessageType.request;
+
+    public handle(window: AppWindow) {
+        return this.success({ link: window.app.takePendingDeepLink() });
+    }
+}
+
 export class AppWindowGetFullscreenHandler extends IPCHandler<IPCEventType.appWindowGetFullscreen> {
     readonly name = IPCEventType.appWindowGetFullscreen;
     readonly type = IPCMessageType.request;
@@ -386,38 +395,6 @@ export class AppAddRecentProjectHandler extends IPCHandler<IPCEventType.appAddRe
 }
 
 /**
- * Whether a remembered project is still openable, or why it is not.
- *
- * Only *absence* answers "missing". A folder we were not allowed to read (macOS TCC, a network
- * mount without permission) or one on a volume that is offline is still perfectly good work, and
- * reporting it as gone would put the user in front of a dialog offering to forget a real project.
- * So ENOENT/ENOTDIR are the only failures that count; everything else reads as present and the
- * user finds out the usual way - by opening it.
- */
-async function findRecentProjectMissingReason(projectPath: string): Promise<RecentProjectMissingReason | null> {
-    let entries: Dirent[];
-    try {
-        const stats = await fs.stat(projectPath);
-        if (!stats.isDirectory()) {
-            // Something is there, but a project is a folder - a file at that path is not one.
-            return "not-a-project";
-        }
-        entries = await fs.readdir(projectPath, { withFileTypes: true });
-    } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        return code === "ENOENT" || code === "ENOTDIR" ? "folder-missing" : null;
-    }
-
-    const dirEntries = entries.map<DirEntry>(entry => ({
-        name: path.parse(entry.name).name,
-        ext: path.extname(entry.name) || null,
-        type: entry.isDirectory() ? "directory" : "file",
-    }));
-
-    return findProjectConfigFileName(dirEntries) ? null : "not-a-project";
-}
-
-/**
  * Report which remembered projects are no longer on disk.
  *
  * Read-only on purpose: nothing is dropped from the history here. Forgetting a project is the
@@ -516,6 +493,30 @@ export class AppRevealRecentProjectHandler extends IPCHandler<IPCEventType.appRe
             return this.failed(new Error(failure));
         }
         return this.success(void 0);
+    }
+}
+
+/**
+ * Move one remembered project's folder to the system trash, and drop it from the history.
+ *
+ * Held to a launcher row that no window has open (`requireIdleRecentProject`). The trash rather
+ * than a delete: the author can take it back out from the file manager, which is the difference
+ * between a wrong click and lost work.
+ */
+export class AppTrashRecentProjectHandler extends IPCHandler<IPCEventType.appTrashRecentProject> {
+    readonly name = IPCEventType.appTrashRecentProject;
+    readonly type = IPCMessageType.request;
+
+    public async handle(
+        window: AppWindow,
+        data: IPCEvents[IPCEventType.appTrashRecentProject]["data"],
+    ): Promise<RequestStatus<void>> {
+        return this.tryUse(async () => {
+            const known = requireIdleRecentProject(window, data.path);
+            await shell.trashItem(path.resolve(known));
+            window.app.setGlobalStateAndBroadcast("app.recentProjects", window.app.globalState.recentlyOpened.without(known));
+            window.app.logger.info("[Projects] Moved to the trash", known);
+        });
     }
 }
 
@@ -781,6 +782,68 @@ export class AppOpenThirdPartyNoticesHandler extends IPCHandler<IPCEventType.app
     }
 }
 
+/** The two notices at the repository root the About page opens: `PRIVACY.md` and `LICENSING.md`. */
+export type BundledNotice = "PRIVACY" | "LICENSING";
+
+/**
+ * A bundled notice's file, by interface language. The repository root holds the Markdown sources
+ * (GitHub renders them); a packaged Studio carries them in its resources folder renamed to `.txt`
+ * (electron-builder.yml), because Windows has no default application for `.md` and `openPath` would
+ * fail there. Languages without a translation read the English one.
+ */
+export function bundledNoticeFile(notice: BundledNotice, locale: string, packaged: boolean): string {
+    const suffix = locale.toLowerCase().startsWith("zh") ? ".zh-CN" : "";
+    return `${notice}${suffix}${packaged ? ".txt" : ".md"}`;
+}
+
+/** Open one bundled notice in the system's text editor. Main names the file; nothing is taken from the caller. */
+async function openBundledNotice(window: AppWindow, notice: BundledNotice): Promise<void> {
+    const packaged = window.app.isPackaged();
+    const name = bundledNoticeFile(notice, getMainLocale(window.app), packaged);
+    const file = packaged
+        ? path.join(process.resourcesPath, name)
+        : path.join(window.app.getAppPath(), name);
+    await fs.access(file);
+    // openPath answers with a message rather than throwing, and an empty string means it worked.
+    const failure = await shell.openPath(file);
+    if (failure) {
+        throw new Error(failure);
+    }
+}
+
+/**
+ * Open Studio's privacy notice in the system's text editor, in the interface language. Shaped
+ * after the third-party notice above: it takes no path and opens one of two files main names.
+ */
+export class AppOpenPrivacyNoticeHandler extends IPCHandler<IPCEventType.appOpenPrivacyNotice> {
+    readonly name = IPCEventType.appOpenPrivacyNotice;
+    readonly type = IPCMessageType.request;
+
+    public async handle(window: AppWindow): Promise<RequestStatus<void>> {
+        try {
+            await openBundledNotice(window, "PRIVACY");
+            return this.success(void 0);
+        } catch (error) {
+            return this.failed(error);
+        }
+    }
+}
+
+/** Open Studio's licensing notice (what a game made with Studio may do), like the privacy notice. */
+export class AppOpenLicensingNoticeHandler extends IPCHandler<IPCEventType.appOpenLicensingNotice> {
+    readonly name = IPCEventType.appOpenLicensingNotice;
+    readonly type = IPCMessageType.request;
+
+    public async handle(window: AppWindow): Promise<RequestStatus<void>> {
+        try {
+            await openBundledNotice(window, "LICENSING");
+            return this.success(void 0);
+        } catch (error) {
+            return this.failed(error);
+        }
+    }
+}
+
 /**
  * Reachability of one mirror address, for the Network settings panel.
  *
@@ -985,6 +1048,11 @@ const LIBRARY_DIALOG_TITLE: Record<LibraryExchangeKind, { export: string; import
         export: "Export Story Motions",
         import: "Import Story Motions",
         fallbackName: "story-motions.json",
+    },
+    "story-command": {
+        export: "Export Story Commands",
+        import: "Import Story Commands",
+        fallbackName: "story-commands.json",
     },
 };
 

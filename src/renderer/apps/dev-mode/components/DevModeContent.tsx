@@ -9,7 +9,9 @@ import {
     type SetStateAction,
 } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Bug, Check, ChevronsRight, ExternalLink, EyeOff } from "lucide-react";
+import { AGENT_HOLD_SHIELD_ATTRIBUTE, prepareWindowCapture } from "../agentHoldShield";
+import { useDevModeReadOnly } from "../devModeReadOnly";
+import { Bug, Camera, Check, ChevronsRight, ExternalLink, EyeOff } from "lucide-react";
 import { StageViewportFrame } from "@/lib/ui-editor/runtime/app/StageViewportFrame";
 import { GAME_STAGE_BASE_CLASS_NAME } from "@/lib/ui-editor/runtime/app/gameStageBase";
 import { StageLetterbox } from "@/lib/ui-editor/runtime/app/StageLetterbox";
@@ -92,7 +94,7 @@ import { BootScreenView } from "@/lib/ui-editor/runtime/app/BootScreenView";
 import { useDevModeInterfaceWarmup } from "./useDevModeInterfaceWarmup";
 import { resolveSurfaceInitialBackgroundColor } from "@shared/utils/gameRuntimeEntrySurface";
 import { pluginDisplayName } from "@shared/utils/pluginDisplayText";
-import { accentForeground } from "@shared/constants/accent";
+import { bootScreenAccent } from "@/lib/ui-editor/runtime/app/bootScreenAccent";
 
 type DevModeContentProps = {
     bundle: DevModeBundle | null;
@@ -135,6 +137,7 @@ const FAST_FORWARD_BINDING = "mod+arrowright";
  * Reaching it through a menu every time is the part that makes the loop expensive.
  */
 const LOCATE_STORY_ROW_BINDING = "mod+shift+l";
+const PLAYTEST_FEEDBACK_BINDING = "mod+shift+f";
 
 /** The debug button's menu rows, for the keyboard walk its floating layer gives it. */
 const DEVTOOLS_MENU_ITEM_SELECTOR = '[role="menuitem"]';
@@ -244,10 +247,12 @@ function DevModeDebugOverlay(props: {
     const { t } = useTranslation();
     const [devtoolsMenuOpen, setDevtoolsMenuOpen] = useState(false);
     const [fastForwarding, setFastForwarding] = useState(false);
+    const readOnly = useDevModeReadOnly();
     /** The row the play head is on, kept current by the effect below. Null while nothing is playing. */
     const [playHeadRow, setPlayHeadRow] = useState<StoryRowLocation | null>(null);
     /** Set when the workspace could not be pointed at the row; cleared whenever the menu opens. */
     const [locateFailed, setLocateFailed] = useState(false);
+    const [feedbackFailed, setFeedbackFailed] = useState(false);
     const devtoolsFabRef = useRef<HTMLButtonElement>(null);
     const devtoolsMenuRef = useRef<HTMLDivElement>(null);
     const panelRef = useRef<HTMLDivElement | null>(null);
@@ -376,9 +381,31 @@ function DevModeDebugOverlay(props: {
         setDevtoolsMenuOpen(false);
     }, [projectPath, readPlayHeadRow]);
 
+    /**
+     * Take a picture of the game and hand it to the project's workspace as a playtest note.
+     *
+     * This window has no Team reach of its own, so it only takes the picture: the workspace asks for
+     * the note, puts the picture on the server and opens the thread, anchored at the line playing now
+     * when there is one. The menu is closed first, and a frame let go by, so the picture is of the
+     * game rather than of the menu over it.
+     */
+    const handlePlaytestFeedback = useCallback(async () => {
+        if (!projectPath) {
+            return;
+        }
+        setDevtoolsMenuOpen(false);
+        setFeedbackFailed(false);
+        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        const result = await getInterface().devMode.sendPlaytestFeedback({ projectPath, row: readPlayHeadRow() });
+        if (!result.success) {
+            setFeedbackFailed(true);
+            setDevtoolsMenuOpen(true);
+        }
+    }, [projectPath, readPlayHeadRow]);
+
     const handleFastForward = useCallback(async () => {
         setDevtoolsMenuOpen(false);
-        if (fastForwarding) {
+        if (fastForwarding || readOnly) {
             return;
         }
         setFastForwarding(true);
@@ -389,12 +416,16 @@ function DevModeDebugOverlay(props: {
         } finally {
             setFastForwarding(false);
         }
-    }, [fastForwarding, fastForwardToNextChoice]);
+    }, [fastForwarding, fastForwardToNextChoice, readOnly]);
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
-            // Ctrl/Cmd + → : fast-forward to the next choice.
-            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "ArrowRight") {
+            // Ctrl/Cmd + → : fast-forward to the next choice. Not from a text field, where the same
+            // keys move the caret to the end of the line - a variable's value being edited in the
+            // debug drawer jumped the story instead.
+            const inTextField = e.target instanceof Element
+                && e.target.closest("input, textarea, [contenteditable=\"true\"], [role=\"textbox\"]") !== null;
+            if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key === "ArrowRight" && !inTextField) {
                 e.preventDefault();
                 void handleFastForward();
             }
@@ -411,10 +442,15 @@ function DevModeDebugOverlay(props: {
                 e.preventDefault();
                 void handleLocateStoryRow();
             }
+            // Ctrl/Cmd + Shift + F : a playtest note - a picture of the game, sent to the workspace.
+            if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+                e.preventDefault();
+                void handlePlaytestFeedback();
+            }
         };
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [handleFastForward, handleLocateStoryRow, setFabHidden]);
+    }, [handleFastForward, handleLocateStoryRow, handlePlaytestFeedback, setFabHidden]);
 
     useEffect(() => {
         if (!devtoolsMenuOpen) {
@@ -460,8 +496,28 @@ function DevModeDebugOverlay(props: {
             setActivePanel(() => "none");
             e.preventDefault();
         };
+        // An Escape aimed at nothing in particular - the focus on the page itself, as it is after
+        // a click on the game - is taken here, before the game hears it: it closed the drawer and,
+        // in the same press, opened the game's pause menu behind it. Keys aimed at the drawer's own
+        // fields and menus still take the bubble path above.
+        const onKeyDownCapture = (e: KeyboardEvent) => {
+            if (e.key !== "Escape" || e.defaultPrevented || isImeKeyEvent(e)) {
+                return;
+            }
+            const target = e.target;
+            if (target !== document.body && target !== document.documentElement) {
+                return;
+            }
+            setActivePanel(() => "none");
+            e.preventDefault();
+            e.stopPropagation();
+        };
         window.addEventListener("keydown", onKeyDown);
-        return () => window.removeEventListener("keydown", onKeyDown);
+        window.addEventListener("keydown", onKeyDownCapture, true);
+        return () => {
+            window.removeEventListener("keydown", onKeyDown);
+            window.removeEventListener("keydown", onKeyDownCapture, true);
+        };
     }, [activePanel, setActivePanel]);
 
     /**
@@ -600,6 +656,7 @@ function DevModeDebugOverlay(props: {
             fastForward: formatKeybinding(FAST_FORWARD_BINDING, mac),
             hideFab: formatKeybinding(DEBUG_FAB_TOGGLE_BINDING, mac),
             locateRow: formatKeybinding(LOCATE_STORY_ROW_BINDING, mac),
+            feedback: formatKeybinding(PLAYTEST_FEEDBACK_BINDING, mac),
         };
     }, []);
 
@@ -767,9 +824,36 @@ function DevModeDebugOverlay(props: {
                                 <button
                                     type="button"
                                     role="menuitem"
-                                    disabled={fastForwarding}
+                                    disabled={projectPath === null}
                                     className={`flex w-full cursor-default items-center gap-2 px-3 py-2 text-left text-xs transition-colors ${
-                                        fastForwarding
+                                        projectPath !== null
+                                            ? "text-fg-muted hover:bg-fill hover:text-fg"
+                                            : "text-fg-subtle"
+                                    }`}
+                                    onClick={() => { void handlePlaytestFeedback(); }}
+                                >
+                                    <span
+                                        className="flex h-3.5 w-3.5 shrink-0 items-center justify-center"
+                                        aria-hidden
+                                    >
+                                        <Camera className="h-3.5 w-3.5" />
+                                    </span>
+                                    <span className="min-w-0 flex-1 truncate">
+                                        {t("devMode.devtools.playtestFeedback")}
+                                    </span>
+                                    <span className="shrink-0 text-2xs text-fg-subtle">{shortcuts.feedback}</span>
+                                </button>
+                                {feedbackFailed ? (
+                                    <p className="px-3 pb-1.5 text-2xs text-fg-subtle">
+                                        {t("devMode.openInStudioFailed")}
+                                    </p>
+                                ) : null}
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    disabled={fastForwarding || readOnly}
+                                    className={`flex w-full cursor-default items-center gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                                        fastForwarding || readOnly
                                             ? "text-fg-subtle"
                                             : "text-fg-muted hover:bg-fill hover:text-fg"
                                     }`}
@@ -842,7 +926,7 @@ function DevModeDebugOverlay(props: {
                         <button
                             ref={devtoolsFabRef}
                             type="button"
-                            className="pointer-events-auto flex h-11 w-11 shrink-0 cursor-default items-center justify-center rounded-full border border-edge bg-surface-overlay shadow-md outline-none ring-edge-strong transition-colors duration-150 hover:border-edge-strong hover:bg-surface-raised hover:shadow-lg focus-visible:ring-2"
+                            className="pointer-events-auto flex h-11 w-11 shrink-0 cursor-default items-center justify-center rounded-full border border-edge bg-surface-overlay shadow-md outline-none transition-colors duration-150 hover:border-edge-strong hover:bg-surface-raised hover:shadow-lg"
                             aria-label={devtoolsMenuOpen ? t("devMode.devtools.closeMenu") : t("devMode.devtools.openMenu")}
                             aria-expanded={devtoolsMenuOpen}
                             aria-haspopup="menu"
@@ -862,12 +946,13 @@ function DevModeDebugOverlay(props: {
 
             {/* Last, and above everything else here: a highlight that something else can cover is a
                 highlight that fails on exactly the widget worth pointing at. */}
-            <DevModeWidgetHighlight elementId={highlightedElementId} />
+            <DevModeWidgetHighlight elementId={readOnly ? null : highlightedElementId} />
         </BlueprintDebuggerProvider>
     );
 }
 
 export function DevModeContent(props: DevModeContentProps) {
+    const readOnly = useDevModeReadOnly();
     const { t, locale } = useTranslation();
     const {
         bundle,
@@ -875,7 +960,6 @@ export function DevModeContent(props: DevModeContentProps) {
         launchRequest,
         projectPath,
         surface,
-        surfaceId,
         rendererRegistry,
         scale,
         handleAspectUpdate,
@@ -1601,13 +1685,19 @@ export function DevModeContent(props: DevModeContentProps) {
         testControlsRef.current = controls;
     }, []);
     useEffect(() => {
-        const token = getInterface().devMode.onAgentDrive(({ action }) =>
-            runAgentDriveAction(() => testControlsRef.current, action, browserPlaytestClock, undefined, {
+        const token = getInterface().devMode.onAgentDrive(async ({ action }) => {
+            const answer = await runAgentDriveAction(() => testControlsRef.current, action, browserPlaytestClock, undefined, {
                 // What the issue strip counts, so an agent hears about the warnings the author sees.
                 readIssues: () => runtimeIssuesRef.current.map(runtimeIssueForAgent),
                 // The title page before any story ran: no controls yet, but the game box is there.
                 findGameRoot: () => document.querySelector("[data-nl-game-root]"),
-            }));
+            });
+            // Main photographs the window itself next: the agent notice must not be in that picture.
+            if (answer.success && answer.data.kind === "capture" && !answer.data.png) {
+                await prepareWindowCapture();
+            }
+            return answer;
+        });
         return () => token.cancel();
     }, []);
 
@@ -2070,7 +2160,8 @@ export function DevModeContent(props: DevModeContentProps) {
                 {/* The box the stage is fitted into, and the one the window-size capabilities
                     answer for. Measured from here rather than from the frame inside it: this is the
                     element whose size the drawer and the top bar actually decide. */}
-                <div className="min-h-0 min-w-0 flex-1" ref={stageAreaRef}>
+                {/* `isolate`: the game's own stacking stays inside this box, under the shield. */}
+                <div className="isolate min-h-0 min-w-0 flex-1" ref={stageAreaRef}>
                     <StageViewportFrame
                         designSize={viewportSize}
                         onRenderScaleChange={value => handleAspectUpdate({ scale: value })}
@@ -2087,14 +2178,26 @@ export function DevModeContent(props: DevModeContentProps) {
                         {/* Inside the box, so it covers the stage and not the letterbox bars. */}
                         <DevModeSafeAreaOverlay
                             designSize={viewportSize}
-                            safeAreaId={safeAreaId}
+                            safeAreaId={readOnly ? null : safeAreaId}
                             mobileOrientation={entry?.kind === "surface" ? entry.mobileOrientation : undefined}
                         />
                     </StageViewportFrame>
                 </div>
+                {readOnly ? (
+                    // Over the game only, while an agent holds the session: it takes every pointer
+                    // event there, the hover included, so the author can watch without moving the
+                    // game. The debug button and panels sit outside this box and stay usable, in
+                    // their read-only form. Transparent: the window's notice says why.
+                    <div
+                        {...{ [AGENT_HOLD_SHIELD_ATTRIBUTE]: "" }}
+                        aria-hidden
+                        className="absolute inset-0 z-10 cursor-not-allowed"
+                        onContextMenu={event => event.preventDefault()}
+                    />
+                ) : null}
             </div>
         );
-    }, [bundle?.letterbox, entry, handleAspectUpdate, safeAreaId, stageViewport]);
+    }, [bundle?.letterbox, entry, handleAspectUpdate, safeAreaId, stageViewport, readOnly]);
 
     const renderPlaceholder = useCallback(() => (
         <div className="flex flex-1 items-center justify-center text-sm text-fg-muted">
@@ -2197,12 +2300,13 @@ export function DevModeContent(props: DevModeContentProps) {
     // The colour the screen it opens on arrives in, by the rule a packaged game's window uses - so the
     // reveal is the interface appearing rather than the stage changing colour.
     const bootBackground = resolveSurfaceInitialBackgroundColor(surface ?? undefined, bundle?.brand);
+    const bootAccent = useMemo(() => bootScreenAccent(bootBackground), [bootBackground]);
     // Null once the window may light up. What it waits for depends on what it opens on.
     const bootScreenProgress = opensOnInterface
         ? (interfaceWarmup.ready ? null : { loaded: interfaceWarmup.loaded, total: interfaceWarmup.total })
         : (bootProgress.firstFrame ? null : { loaded: bootProgress.loaded, total: bootProgress.total });
 
-    if (!bundle || !host) {
+    if (!bundle) {
         return (
             <div className="flex h-full w-full min-h-0 flex-col overflow-hidden">
                 {/* No session, so no drawer: the strip carries the failure itself here. */}
@@ -2219,7 +2323,7 @@ export function DevModeContent(props: DevModeContentProps) {
         );
     }
 
-    if (!surface) {
+    if (!surface || !host) {
         return (
             <div className="flex h-full w-full min-h-0 flex-col overflow-hidden">
                 <RuntimeIssueStrip
@@ -2229,7 +2333,7 @@ export function DevModeContent(props: DevModeContentProps) {
                     onOpenIssues={null}
                 />
                 <div className="flex flex-1 items-center justify-center text-sm text-fg-muted">
-                    {t("devMode.surfaceNotFound", { surfaceId })}
+                    {t("devMode.surfaceUnavailable")}
                 </div>
             </div>
         );
@@ -2265,7 +2369,7 @@ export function DevModeContent(props: DevModeContentProps) {
                 {bootScreenProgress ? (
                     <BootScreenView
                         background={bootBackground}
-                        accent={`rgb(${accentForeground(bootBackground)})`}
+                        accent={bootAccent}
                         progress={bootScreenProgress}
                         placement="contained"
                     />

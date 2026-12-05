@@ -10,15 +10,15 @@ import { IPCEventType } from "@shared/types/ipcEvents";
 import { BRAND_DOCUMENT_PATH } from "@shared/documents/specs";
 import { ATOMIC_WRITE_TEMP_PATTERN } from "@shared/utils/fs";
 import { DevModeBundle, DevModeConsoleLogPayload, DevModeEntry, DevModeStatus } from "@shared/types/devMode";
-import { DevModeAgentErrorCode, type DevModeAgentAction, type DevModeAgentResult } from "@shared/types/devMode";
+import { DEV_MODE_AGENT_IDLE_MS, DevModeAgentErrorCode, type DevModeAgentAction, type DevModeAgentResult } from "@shared/types/devMode";
 import { DevModeAgentError, driveDevModeWindow } from "./devModeAgentDrive";
 import type { RevisionId } from "@shared/types/vcs";
 import { WindowAppType } from "@shared/types/window";
-import { INLangCompiler, NullNLangCompiler } from "./compiler/INLangCompiler";
 import { devModeDiskBundleSource } from "./pipeline/bundleAssembler";
 import type { DevModeBundleSource } from "./pipeline/types";
 import { resolveRunDlc } from "../../utils/runDlc";
 import { resolveRunVariant } from "../../utils/runVariant";
+import { readRunLocaleChoice, resolveRunLocale } from "../../utils/runLocale";
 import { rememberWatchedFile, watchedFileChanged } from "../../utils/watchedFileIdentity";
 import { watchSubtree, type SubtreeWatcher } from "../../utils/subtreeWatcher";
 import { resolveDevModeLaunchSource } from "./revisionLaunchSource";
@@ -26,7 +26,7 @@ import { removeRevisionSnapshots } from "../vcs/revisionSnapshot";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
 import { isProjectAssetPath } from "@shared/devMode/assetRevision";
 import type { LocaleCode } from "@shared/i18n";
-import { getMainLocale } from "../../i18n";
+import { getMainLocale, getMainTranslator } from "../../i18n";
 
 type DevModeSession = {
     id: string;
@@ -84,6 +84,23 @@ type DevModeSession = {
     /** Rises with each in-place launch, so the window can tell one request from the next. */
     startToken: number;
     reloadTimer: ReturnType<typeof setTimeout> | null;
+    /**
+     * Set while an agent holds this session: it was launched by `playtest_start` and the author has
+     * not launched over it since. See {@link DevModeManager.setAgentHold}.
+     */
+    agentHold: { idleTimer: ReturnType<typeof setTimeout>; client?: string } | null;
+    /**
+     * Set once the author has taken the session over from an agent and until they hand it back or
+     * resume the agent another way. The window offers the hand-back while it is set.
+     */
+    takenOver: { client?: string } | null;
+};
+
+export type DevModeLaunchOptions = {
+    /** Launched by an agent's play-test; see `agent` on `IPCEventType.devModeLaunch`. */
+    agent?: boolean;
+    /** That agent's client name, for the notice the window shows. */
+    client?: string;
 };
 
 export class DevModeManager {
@@ -117,13 +134,13 @@ export class DevModeManager {
     private readonly sessions = new Map<string, DevModeSession>();
     /** Serializes launch/stop/reload per project, so a quick stop-then-start cannot interleave. */
     private readonly operations = new Map<string, Promise<DevModeStatus>>();
+    /** Per-project stop generation invalidates launches queued before that stop. */
+    private readonly stopGenerations = new Map<string, number>();
     /** In-flight snapshot removal per project. See {@link discardSnapshot} for why it must be shared. */
     private readonly snapshotDiscards = new Map<string, Promise<void>>();
-    private readonly compiler: INLangCompiler;
     private readonly bundleSource: DevModeBundleSource;
 
-    constructor(private readonly app: App, compiler?: INLangCompiler, bundleSource?: DevModeBundleSource) {
-        this.compiler = compiler ?? new NullNLangCompiler();
+    constructor(private readonly app: App, bundleSource?: DevModeBundleSource) {
         this.bundleSource = bundleSource ?? devModeDiskBundleSource;
     }
 
@@ -132,6 +149,93 @@ export class DevModeManager {
      * which only the app-wide surfaces (quit checks) should ask for - a workspace always passes its
      * own path, or it would show a neighbouring project's state as its own.
      */
+    /** Whether an agent holds this project's session; see {@link setAgentHold}. */
+    public isAgentHeld(projectPath: string): boolean {
+        return this.sessions.get(this.projectKey(projectPath))?.agentHold != null;
+    }
+
+    /**
+     * The author takes over the session an agent holds, from the notice in the Dev Mode window.
+     *
+     * The session becomes the author's: the window takes their input again, closes when they close it,
+     * and has no idle limit. The workspace is told, and pauses the agent until the author resumes it,
+     * so the agent's next act is refused with the reason instead of fighting the author for the game.
+     * False when no agent held it (a second click, or the idle stop got there first).
+     */
+    public takeOverFromAgent(projectPath: string): boolean {
+        const session = this.sessions.get(this.projectKey(projectPath));
+        if (!session?.agentHold) {
+            return false;
+        }
+        // Before the hold goes, so the one message the window gets says both.
+        session.takenOver = session.agentHold.client ? { client: session.agentHold.client } : {};
+        this.setAgentHold(session, false);
+        this.emitWorkspaceConsoleLog(session, {
+            level: "info",
+            source: "Dev Mode",
+            message: "taken over by the author; the agent is paused until they resume it.",
+        });
+        this.findWorkspaceWindow(session.projectPath)?.sendIpcEvent(IPCEventType.devModeAgentTakenOver, {
+            projectPath: session.projectPath,
+        });
+        const window = session.window;
+        if (window && !window.isClosed()) {
+            void window.show();
+            window.win.focus();
+        }
+        return true;
+    }
+
+    /**
+     * The author hands a session they took over back to the agent, from the Dev Mode window. The agent
+     * holds it again (read-only for the author, the idle limit running) and the workspace resumes the
+     * agent. The window stays where it is. False when nothing was taken over.
+     */
+    public handBackToAgent(projectPath: string): boolean {
+        const session = this.sessions.get(this.projectKey(projectPath));
+        const takenOver = session?.takenOver;
+        if (!session || !takenOver) {
+            return false;
+        }
+        this.setAgentHold(session, true, takenOver.client);
+        this.emitWorkspaceConsoleLog(session, {
+            level: "info",
+            source: "Dev Mode",
+            message: "handed back to the agent by the author; the agent may go on.",
+        });
+        this.findWorkspaceWindow(session.projectPath)?.sendIpcEvent(IPCEventType.devModeAgentHandedBack, {
+            projectPath: session.projectPath,
+        });
+        return true;
+    }
+
+    /**
+     * The author resumed the agent some other way (the status bar's switch): the session stays theirs,
+     * and the window stops offering the hand-back.
+     */
+    public endTakeover(projectPath: string): void {
+        const session = this.sessions.get(this.projectKey(projectPath));
+        if (!session?.takenOver) {
+            return;
+        }
+        session.takenOver = null;
+        this.sendAgentHold(session);
+    }
+
+    /**
+     * Show this project's Dev Mode window and bring it forward. The author's way to watch a session an
+     * agent holds, whose window opens hidden; it stays held, so the page still takes no input.
+     */
+    public reveal(projectPath: string): boolean {
+        const window = this.sessions.get(this.projectKey(projectPath))?.window;
+        if (!window || window.isClosed()) {
+            return false;
+        }
+        void window.show();
+        window.win.focus();
+        return true;
+    }
+
     public getStatus(projectPath?: string): DevModeStatus {
         if (projectPath) {
             return this.sessions.get(this.projectKey(projectPath))?.status ?? "idle";
@@ -153,6 +257,9 @@ export class DevModeManager {
         if (!session || !window || window.isClosed()) {
             throw new DevModeAgentError("Dev Mode is not running for this project.", DevModeAgentErrorCode.notRunning);
         }
+        // Every call counts as activity, a refused one included: an agent polling a window that is
+        // still loading is not idle.
+        this.touchAgentHold(session);
         if (!session.windowReady) {
             throw new DevModeAgentError("The Dev Mode window is still loading.", DevModeAgentErrorCode.starting);
         }
@@ -171,7 +278,15 @@ export class DevModeManager {
                         height: Math.max(1, Math.round(rect.height * zoom)),
                     }
                     : undefined;
-                return (await (area ? contents.capturePage(area) : contents.capturePage())).toDataURL();
+                try {
+                    return (await (area ? contents.capturePage(area) : contents.capturePage())).toDataURL();
+                } finally {
+                    // The page put its agent notice away for this picture (`prepareWindowCapture`);
+                    // telling it again who holds the session is what brings the notice back.
+                    if (session.agentHold) {
+                        this.sendAgentHold(session);
+                    }
+                }
             },
             // For the rest of this window's life once an agent has driven it, as a test-driven
             // standalone run is (`backgroundThrottling` in the runtime's main): between two calls the
@@ -189,7 +304,7 @@ export class DevModeManager {
         }, action);
     }
 
-    public launch(projectPath: string, entry: DevModeEntry): Promise<DevModeStatus> {
+    public launch(projectPath: string, entry: DevModeEntry, options: DevModeLaunchOptions = {}): Promise<DevModeStatus> {
         // Before anything is built. A Dev Mode window resolves every asset through this project's
         // workspace, and a workspace turned away by another Studio never started - so the window
         // it would open is black, and says nothing about why.
@@ -199,12 +314,23 @@ export class DevModeManager {
             return Promise.reject(new Error(refusal));
         }
         const requestedAt = Date.now();
-        return this.enqueue(projectPath, () => this.launchNow(projectPath, entry, requestedAt));
+        const agent = options.agent === true;
+        const client = agent ? options.client : undefined;
+        const key = this.projectKey(projectPath);
+        const generation = this.stopGenerations.get(key) ?? 0;
+        return this.enqueue(projectPath, () => {
+            if ((this.stopGenerations.get(key) ?? 0) !== generation) {
+                return Promise.resolve("idle");
+            }
+            return this.launchNow(projectPath, entry, requestedAt, agent, client);
+        });
     }
 
     public stop(projectPath: string): Promise<DevModeStatus> {
+        const key = this.projectKey(projectPath);
+        this.stopGenerations.set(key, (this.stopGenerations.get(key) ?? 0) + 1);
         return this.enqueue(projectPath, async () => {
-            const session = this.sessions.get(this.projectKey(projectPath));
+            const session = this.sessions.get(key);
             if (!session) {
                 return "idle";
             }
@@ -221,8 +347,8 @@ export class DevModeManager {
      * window it owns is closing anyway.
      */
     public async stopAll(): Promise<void> {
-        const projects = [...this.sessions.values()].map(session => session.projectPath);
-        await Promise.allSettled(projects.map(projectPath => this.stop(projectPath)));
+        const projects = new Set([...this.sessions.keys(), ...this.operations.keys()]);
+        await Promise.allSettled([...projects].map(projectPath => this.stop(projectPath)));
     }
 
     /**
@@ -268,11 +394,14 @@ export class DevModeManager {
         });
     }
 
-    private async launchNow(projectPath: string, entry: DevModeEntry, requestedAt: number): Promise<DevModeStatus> {
+    private async launchNow(projectPath: string, entry: DevModeEntry, requestedAt: number, agent: boolean, client?: string): Promise<DevModeStatus> {
         const key = this.projectKey(projectPath);
         // Only this project's session is replaced; other projects keep running.
         const previous = this.sessions.get(key);
         if (previous && entry.kind === "story" && previous.window && !previous.window.isClosed()) {
+            // Before the window is focused: an agent's launch leaves a hidden window hidden, and the
+            // author's launch takes the session back and shows it.
+            this.setAgentHold(previous, agent, client);
             return this.relaunchInPlace(previous, entry);
         }
         if (previous) {
@@ -281,6 +410,7 @@ export class DevModeManager {
 
         const session = this.createSession(projectPath, entry, requestedAt);
         this.sessions.set(key, session);
+        this.setAgentHold(session, agent, client);
 
         try {
             this.emitVerbose(session, `launch requested: ${this.describeEntry(entry)}`);
@@ -428,11 +558,91 @@ export class DevModeManager {
             pendingStartStory: null,
             startToken: 0,
             reloadTimer: null,
+            agentHold: null,
+            takenOver: null,
         };
+    }
+
+    /**
+     * Hand the session to an agent, or back to the author.
+     *
+     * While an agent holds it, the window an agent's launch opens is hidden and stays hidden until the
+     * author asks to see it ({@link reveal}); its page turns away the author's own pointer and keys, so
+     * a stray click cannot move the game out from under the agent's play-test; closing it hides it
+     * instead of ending the session; and the session is stopped after {@link DEV_MODE_AGENT_IDLE_MS}
+     * without a play-test call. The author's own launch takes the session back. The workspace asks
+     * before the author stops or relaunches a held session.
+     */
+    private setAgentHold(session: DevModeSession, held: boolean, client?: string): void {
+        const was = session.agentHold !== null;
+        const clientChanged = held && session.agentHold?.client !== client;
+        if (session.agentHold) {
+            clearTimeout(session.agentHold.idleTimer);
+            session.agentHold = null;
+        }
+        if (held) {
+            session.takenOver = null;
+            session.agentHold = { idleTimer: this.armAgentIdleTimer(session), ...(client ? { client } : {}) };
+            // A window the author had open goes on rendering when they cover it; see `keepPainting`.
+            const window = session.window;
+            if (window && !window.isClosed() && window.win.webContents.getBackgroundThrottling()) {
+                window.win.webContents.setBackgroundThrottling(false);
+            }
+        }
+        if (was !== held) {
+            this.emitVerbose(session, held ? "held by an agent" : "released by the agent");
+        }
+        if (was !== held || clientChanged) {
+            this.sendAgentHold(session);
+        }
+    }
+
+    private touchAgentHold(session: DevModeSession): void {
+        if (!session.agentHold) {
+            return;
+        }
+        clearTimeout(session.agentHold.idleTimer);
+        session.agentHold.idleTimer = this.armAgentIdleTimer(session);
+    }
+
+    private armAgentIdleTimer(session: DevModeSession): ReturnType<typeof setTimeout> {
+        const timer = setTimeout(() => {
+            if (!session.agentHold || this.sessions.get(this.projectKey(session.projectPath)) !== session) {
+                return;
+            }
+            this.emitWorkspaceConsoleLog(session, {
+                level: "info",
+                source: "Dev Mode",
+                message: `closed: the agent that started it made no play-test call for ${Math.round(DEV_MODE_AGENT_IDLE_MS / 60_000)} minutes.`,
+            });
+            void this.stop(session.projectPath).catch(error => {
+                this.app.logger.warn("[DevMode] stopping an idle agent session failed", error);
+            });
+        }, DEV_MODE_AGENT_IDLE_MS);
+        // A pending idle stop is no reason to keep a quitting app alive.
+        timer.unref?.();
+        return timer;
+    }
+
+    private sendAgentHold(session: DevModeSession): void {
+        const window = session.window;
+        if (window && !window.isClosed() && session.windowReady) {
+            const hold = session.agentHold;
+            const takenOver = session.takenOver;
+            window.sendIpcEvent(IPCEventType.devModeAgentHoldChanged, hold
+                ? { held: true, ...(hold.client ? { client: hold.client } : {}) }
+                : takenOver
+                    ? { held: false, takenOver: true, ...(takenOver.client ? { client: takenOver.client } : {}) }
+                    : { held: false });
+        }
     }
 
     private async startOrFocusWindow(session: DevModeSession): Promise<void> {
         if (session.window && !session.window.isClosed()) {
+            if (session.agentHold) {
+                // Left where it is: hidden if the agent opened it, on screen if the author has it open.
+                return;
+            }
             this.emitVerbose(session, "focusing existing Dev Mode window");
             session.window.show();
             session.window.win.focus();
@@ -455,10 +665,18 @@ export class DevModeManager {
                 zero: session.requestedAt,
                 milestones: [{ name: "windowCreated", at: Math.max(session.requestedAt, Date.now()) }],
             },
-        });
+        }, {}, { hidden: session.agentHold !== null });
         session.window = window;
         session.windowReady = false;
         window.onClose(() => {
+            // Also the workspace's cue to read the status again: it polls a running session only every
+            // few seconds and relies on a console line to notice a change sooner. Sent before the
+            // session is forgotten, while the lookup can still find the workspace it reports into.
+            this.emitVerbose(session, "Dev Mode window closed");
+            if (session.agentHold) {
+                clearTimeout(session.agentHold.idleTimer);
+                session.agentHold = null;
+            }
             this.disposeWatcher(session);
             this.clearReloadTimer(session);
             this.forgetSession(session);
@@ -473,6 +691,9 @@ export class DevModeManager {
         window.onReady(() => {
             session.windowReady = true;
             this.emitVerbose(session, "Dev Mode window ready");
+            if (session.agentHold || session.takenOver) {
+                this.sendAgentHold(session);
+            }
             this.tryFlushPendingToDevWindow(session);
         });
         // Feeds the `On Fullscreen Changed` blueprint head, so it also fires for
@@ -503,6 +724,24 @@ export class DevModeManager {
         // bypasses this entirely - that path must never fire the blueprint close event.
         let closeRequestPending = false;
         window.setCloseGuard(() => {
+            if (session.agentHold) {
+                // The author looked at the agent's play-test and closed it: put it away, and leave
+                // the game running for the agent. Not a close the game's blueprints get a say in.
+                this.emitVerbose(session, "window hidden: an agent holds this session");
+                const win = window.win;
+                if (process.platform === "darwin" && win.isFullScreen()) {
+                    // Ordered out of its own Space, a fullscreen window leaves a black Space behind.
+                    win.once("leave-full-screen", () => {
+                        if (!win.isDestroyed()) {
+                            win.hide();
+                        }
+                    });
+                    win.setFullScreen(false);
+                } else {
+                    win.hide();
+                }
+                return true;
+            }
             if (closeRequestPending) {
                 // A second close while the last decision is still settling: surface the window
                 // rather than stacking requests.
@@ -596,30 +835,11 @@ export class DevModeManager {
         this.emitVerbose(session, `status set to ${session.status}`);
 
         try {
-            let started = Date.now();
-            this.emitVerbose(session, "nlang compile started");
-            // `sourcePath`, not `projectPath`, for all three stages below — that is the whole of it.
-            // The compile path is path-driven end to end, so running a past revision is a matter of
-            // which directory it reads - see `revisionLaunchSource.ts`.
-            const compileResult = await this.compiler.compile({ projectPath: session.sourcePath });
-            if (!compileResult.ok) {
-                const detail = (compileResult.errors ?? []).join("\n") || "nlang compile failed";
-                session.status = "error";
-                this.app.logger.error("[DevMode] nlang compile failed", compileResult.errors ?? []);
-                this.emitWorkspaceConsoleLog(session, {
-                    level: "error",
-                    source: "Dev Mode",
-                    message: `nlang compile failed:\n${detail}`,
-                });
-                // The window heads this with its own "session failed to start", in the author's
-                // language; an English label in front of the detail would only say it again.
-                this.queueSessionError(session, detail);
-                return;
-            }
-            this.emitVerbose(session, `nlang compile finished in ${Date.now() - started} ms`);
-
+            // `sourcePath`, not `projectPath`, for the stages below: the bundle is path-driven end to
+            // end, so running a past revision is a matter of which directory it reads - see
+            // `revisionLaunchSource.ts`.
             session.revision += 1;
-            started = Date.now();
+            let started = Date.now();
             this.emitVerbose(session, `bundle assembly started: revision ${session.revision}`);
             const runVariant = await resolveRunVariant(this.app.getGlobalState(), session.projectPath);
             const runDlc = await resolveRunDlc(this.app.getGlobalState(), session.projectPath);
@@ -646,9 +866,26 @@ export class DevModeManager {
                     source: "Dev Mode",
                     message,
                 }),
-                compiled: compileResult.artifacts,
             });
             this.emitVerbose(session, `bundle assembly finished in ${Date.now() - started} ms`);
+            // Read per rebuild like the variant: choosing a language in the run menu reloads the
+            // session, and the reload has to be the one that carries it. Checked against the
+            // languages this very bundle carries, so a language removed since it was chosen is
+            // caught by the same assembly that would otherwise have shipped the code to the game.
+            const runLocale = resolveRunLocale(
+                readRunLocaleChoice(this.app.getGlobalState(), session.projectPath),
+                bundle.localization,
+            );
+            if (runLocale.kind === "missing") {
+                const message = getMainTranslator(this.app).t("actions.run.languageMissingRun", { code: runLocale.code });
+                session.status = "error";
+                this.emitWorkspaceConsoleLog(session, { level: "error", source: "Dev Mode", message });
+                this.queueSessionError(session, message);
+                return;
+            }
+            if (runLocale.kind === "pinned") {
+                bundle.runLocale = runLocale.code;
+            }
             this.sendBundle(session, bundle);
             session.status = "running";
             this.emitVerbose(session, "status set to running");
@@ -833,6 +1070,10 @@ export class DevModeManager {
     }
 
     private async terminateSession(session: DevModeSession): Promise<void> {
+        if (session.agentHold) {
+            clearTimeout(session.agentHold.idleTimer);
+            session.agentHold = null;
+        }
         session.status = "stopping";
         this.emitVerbose(session, "terminating Dev Mode session");
         this.disposeWatcher(session);
@@ -918,6 +1159,7 @@ export class DevModeManager {
         const tracked = next.finally(() => {
             if (this.operations.get(key) === tracked) {
                 this.operations.delete(key);
+                this.stopGenerations.delete(key);
             }
         });
         this.operations.set(key, tracked);

@@ -85,6 +85,9 @@ export function CacheInventoryPanel() {
     const [measuring, setMeasuring] = useState(true);
     const [busy, setBusy] = useState<CacheBucketId | "all" | null>(null);
     const [freed, setFreed] = useState<number | null>(null);
+    const [clearFailed, setClearFailed] = useState(false);
+    /** "Clear all" pressed once; the second press clears. */
+    const [confirmingAll, setConfirmingAll] = useState(false);
 
     const measure = useCallback(async () => {
         setMeasuring(true);
@@ -99,9 +102,14 @@ export function CacheInventoryPanel() {
 
     const clear = useCallback(async (ids: CacheBucketId[], scope: CacheBucketId | "all") => {
         setBusy(scope);
+        setConfirmingAll(false);
+        setClearFailed(false);
         const result = await getInterface().app.clearCaches(ids).catch(() => null);
         if (result?.success) {
             setFreed(result.data.freedBytes);
+        } else {
+            setFreed(null);
+            setClearFailed(true);
         }
         setBusy(null);
         await measure();
@@ -116,7 +124,7 @@ export function CacheInventoryPanel() {
                     const bucket = report?.buckets.find(candidate => candidate.id === id);
                     const empty = !bucket || Boolean(bucket.error) || bucket.sizeBytes === 0;
                     return (
-                        <div key={id} className="group flex h-9 items-center gap-3 rounded-md px-2 hover:bg-fill-subtle">
+                        <div key={id} className="group -mx-2 flex h-8 items-center gap-3 rounded-md px-2 hover:bg-fill-subtle">
                             <div className="min-w-0 flex-1">
                                 <p className="truncate text-sm text-fg-muted" data-tip={bucket?.path ?? undefined}>
                                     {t(labelKey)}
@@ -125,7 +133,8 @@ export function CacheInventoryPanel() {
                             <span className="shrink-0 text-xs text-fg-subtle" data-tip={t(descriptionKey)}>
                                 {measuring
                                     ? t("settings.data.cache.measuring")
-                                    : bucket?.error
+                                    // No report at all is a failed read, not a row of zero-byte caches.
+                                    : !report || bucket?.error
                                         ? t("settings.data.cache.unavailable")
                                         : formatBytes(bucket?.sizeBytes ?? 0)}
                             </span>
@@ -143,23 +152,45 @@ export function CacheInventoryPanel() {
                 })}
             </div>
 
-            <div className="flex items-center gap-2">
-                <Button
-                    size="sm"
-                    variant="secondary"
-                    className="h-7"
-                    disabled={busy !== null || measuring || clearable.length === 0}
-                    onClick={() => void clear(clearable.map(bucket => bucket.id), "all")}
-                >
-                    {t("settings.data.cache.clearAll")}
-                </Button>
-                <Button size="sm" variant="ghost" className="h-7" disabled={measuring} onClick={() => void measure()}>
-                    {t("settings.data.cache.refresh")}
-                </Button>
+            {/* At the right, under the column of per-row Clear buttons: the actions on the whole list
+                sit where its rows keep theirs, as every settings row keeps its control on the right. */}
+            <div className="flex items-center justify-end gap-2">
                 {freed !== null && !measuring && (
-                    <span className="text-xs text-fg-subtle">
+                    <span className="mr-auto text-xs text-fg-subtle">
                         {t("settings.data.cache.freed", { size: formatBytes(freed) })}
                     </span>
+                )}
+                {clearFailed && !measuring && (
+                    <span className="mr-auto text-xs text-danger" role="alert">{t("settings.data.cache.clearFailed")}</span>
+                )}
+                <Button size="sm" variant="secondary" className="h-7" disabled={measuring} onClick={() => void measure()}>
+                    {t("settings.data.cache.refresh")}
+                </Button>
+                {confirmingAll ? (
+                    <>
+                        <Button size="sm" variant="ghost" className="h-7" onClick={() => setConfirmingAll(false)}>
+                            {t("common.cancel")}
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="primary"
+                            className="h-7"
+                            disabled={busy !== null || measuring}
+                            onClick={() => void clear(clearable.map(bucket => bucket.id), "all")}
+                        >
+                            {t("settings.data.cache.clearAllConfirm", { size: formatBytes(clearable.reduce((sum, bucket) => sum + bucket.sizeBytes, 0)) })}
+                        </Button>
+                    </>
+                ) : (
+                    <Button
+                        size="sm"
+                        variant="secondary"
+                        className="h-7"
+                        disabled={busy !== null || measuring || clearable.length === 0}
+                        onClick={() => setConfirmingAll(true)}
+                    >
+                        {t("settings.data.cache.clearAll")}
+                    </Button>
                 )}
             </div>
         </div>

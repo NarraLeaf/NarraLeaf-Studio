@@ -13,10 +13,7 @@ import {
     type SaveSchemaFieldType,
     type SaveSchemaRuntimeTable,
 } from "../types/saveSchema";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+import { isRecord } from "@shared/utils/isRecord";
 
 /** The closed type set, with `string` as the fallback for anything unreadable. */
 export function normalizeSaveSchemaFieldType(valueType: unknown): SaveSchemaFieldType {
@@ -186,7 +183,9 @@ export function readSaveMetadataFields(
     const stored = isRecord(metadata) ? metadata : {};
     const out: Record<string, LiteralValue> = {};
     for (const field of fields) {
-        const value = stored[field.storageKey];
+        const value = Object.prototype.hasOwnProperty.call(stored, field.storageKey)
+            ? stored[field.storageKey]
+            : undefined;
         out[field.id] = value === undefined ? saveSchemaFieldFallback(field) : (value as LiteralValue);
     }
     return out;

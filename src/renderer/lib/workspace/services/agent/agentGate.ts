@@ -28,14 +28,21 @@ export type AgentGateInput = {
     policy: AgentSessionPolicy;
     /** The author paused agents from the status bar. */
     paused: boolean;
+    /** Why: the switch itself, or the author taking over the Dev Mode the agent was play-testing in. */
+    pausedBy?: "author" | "devModeTakeover" | null;
     /** `getProjectWriteFreeze()` at the moment of the call. */
     freeze: WorkspaceFreeze | null;
-    /** A Team live session is running in this window, or being entered or left. */
-    liveSession: boolean;
 };
 
 /** Null when the call may run; otherwise the refusal to answer with. */
 export function gateAgentCall(input: AgentGateInput): AgentCallResult | null {
+    if (input.paused && input.pausedBy === "devModeTakeover" && (input.write || input.drivesGame)) {
+        return agentRefusal(
+            "paused",
+            "The author has taken over Dev Mode from you and paused the agent.",
+            "Stop and wait until the author tells you to continue (they resume you from Studio's status bar, or with Continue in the Dev Mode window, which also hands Dev Mode back to you). Do not start Dev Mode again before then. Read tools keep working; the game and the project may have changed when you come back, so look again first.",
+        );
+    }
     if (!input.write) {
         if (input.drivesGame && input.paused) {
             return agentRefusal(
@@ -68,13 +75,15 @@ export function gateAgentCall(input: AgentGateInput): AgentCallResult | null {
             "Wait for the author to resume, then read the page or scene again before writing - they may have changed it.",
         );
     }
-    // A live session arms a freeze of its own, a partial one; it is reported as the session rather
-    // than as a freeze, because the remedy is different (leave the session) and so is the sentence.
-    if (input.liveSession || input.freeze?.reason.kind === "live-session") {
+    // A Team project arms a partial freeze of its own (the kind is still called "live-session",
+    // and so is the code on the wire, which agents already match) - only for a read-only role, since
+    // an editor's agent writes go to the server like the editor's own. Reported as the Team project
+    // rather than as a freeze, because the remedy is different and so is the sentence.
+    if (input.freeze?.reason.kind === "live-session") {
         return agentRefusal(
             "live_session",
-            "A Team live session is running in this project, so agent writes would race the room.",
-            "Ask the author to leave the live session, or work read-only until it ends.",
+            "This is a Team project and the author's role in it is read-only, so no edit can be made from this Studio, by the author or by an agent.",
+            "Work read-only, or ask the project's owner on the team server for an editing role.",
         );
     }
     if (input.freeze) {

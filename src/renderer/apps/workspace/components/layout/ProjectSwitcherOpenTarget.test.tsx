@@ -44,15 +44,20 @@ vi.mock("../../hooks/useRecentProjects", () => ({
     useOpenRecentProject: () => recents.openRecent,
     // Decoration: neither project here ships a logo, so every row draws its folder glyph.
     useRecentProjectIcons: () => new Map<string, string>(),
+    useNotifyProjectOpenRefusal: () => () => false,
 }));
+
+// Both projects are on disk and neither belongs to a team server, so every row is pickable.
+vi.mock("@/lib/app/teamProjects", () => ({ readTeamProjects: async () => new Map() }));
 
 const bridge = vi.hoisted(() => ({
     open: false,
     isProjectOpen: vi.fn(),
-    launch: vi.fn(),
+    launch: vi.fn(() => Promise.resolve({ success: true })),
 }));
 vi.mock("@/lib/app/bridge", () => ({
     getInterface: () => ({
+        app: { checkRecentProjects: () => Promise.resolve({ success: true, data: { missing: [] } }) },
         workspace: { isProjectOpen: bridge.isProjectOpen, launch: bridge.launch },
     }),
 }));
@@ -113,6 +118,14 @@ describe("picking a project in the switcher", () => {
 
     it("asks when the question cannot be answered, rather than deciding on its own", async () => {
         bridge.isProjectOpen.mockImplementation(() => Promise.resolve({ success: false, error: "no answer" }));
+        pickElsewhere();
+
+        await waitFor(() => expect(dialog()).not.toBeNull());
+        expect(recents.openRecent).not.toHaveBeenCalled();
+    });
+
+    it("asks when the window lookup rejects", async () => {
+        bridge.isProjectOpen.mockRejectedValue(new Error("lookup unavailable"));
         pickElsewhere();
 
         await waitFor(() => expect(dialog()).not.toBeNull());

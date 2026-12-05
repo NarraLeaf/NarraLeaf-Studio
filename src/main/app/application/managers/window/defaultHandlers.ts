@@ -1,7 +1,7 @@
 import { IPCEventType } from "@shared/types/ipcEvents";
 import { IPCHandler } from "./handlers/IPCHandler";
 import { ProjectListScriptEditorsHandler, ProjectOpenScriptHandler } from "./handlers/projectScriptAction";
-import { AppGlobalStateGetAllHandler, AppGlobalStateGetHandler, AppGlobalStateSetHandler, AppAddRecentProjectHandler, AppRemoveRecentProjectHandler, AppRevealRecentProjectHandler, AppCheckRecentProjectsHandler, AppRecentProjectIconsHandler, AppClaimExperimentalNoticeHandler, AppInfoHandler, AppOpenExternalHandler, AppPickBackgroundImageHandler, AppPlatformInfoHandler, AppReadBackgroundImageHandler, AppReportRendererErrorHandler, AppTerminateHandler, AppWindowControlHandler, AppDetachedWindowControlHandler, AppWindowCloseHandler, AppWindowCloseWithHandler, AppWindowEditCommandHandler, AppWindowGetControlHandler, AppWindowGetFullscreenHandler, AppWindowReadyHandler, AppWindowControlAbilityHandler, AppPropsHandler, AppSystemPathHandler, AppExportDiagnosticsHandler, AppExportLogArchiveHandler, AppOpenLogsFolderHandler, AppOpenThirdPartyNoticesHandler, AppProbeDownloadSourceHandler, AppCacheInventoryHandler, AppCacheClearHandler, AppGlobalStateDeleteHandler, AppExportSettingsHandler, AppImportSettingsHandler, AppExportLibraryItemsHandler, AppImportLibraryItemsHandler } from "./handlers/appAction";
+import { AppGlobalStateGetAllHandler, AppGlobalStateGetHandler, AppGlobalStateSetHandler, AppAddRecentProjectHandler, AppRemoveRecentProjectHandler, AppRevealRecentProjectHandler, AppTrashRecentProjectHandler, AppCheckRecentProjectsHandler, AppRecentProjectIconsHandler, AppClaimExperimentalNoticeHandler, AppInfoHandler, AppOpenExternalHandler, AppPickBackgroundImageHandler, AppPlatformInfoHandler, AppReadBackgroundImageHandler, AppReportRendererErrorHandler, AppTerminateHandler, AppWindowControlHandler, AppDetachedWindowControlHandler, AppWindowCloseHandler, AppWindowCloseWithHandler, AppWindowEditCommandHandler, AppWindowGetControlHandler, AppWindowGetFullscreenHandler, AppTakeDeepLinkHandler, AppWindowReadyHandler, AppWindowControlAbilityHandler, AppPropsHandler, AppSystemPathHandler, AppExportDiagnosticsHandler, AppExportLogArchiveHandler, AppOpenLogsFolderHandler, AppOpenThirdPartyNoticesHandler, AppOpenPrivacyNoticeHandler, AppOpenLicensingNoticeHandler, AppProbeDownloadSourceHandler, AppCacheInventoryHandler, AppCacheClearHandler, AppGlobalStateDeleteHandler, AppExportSettingsHandler, AppImportSettingsHandler, AppExportLibraryItemsHandler, AppImportLibraryItemsHandler } from "./handlers/appAction";
 import { AppCountWorkspaceWindowsHandler, AppRequestWorkspaceViewHandler, AppSettingsWindowLaunchHandler } from "./handlers/settingAction";
 import {
     SpellcheckCheckHandler,
@@ -32,13 +32,21 @@ import {
     VcsGetRemoteHandler, VcsSetRemoteHandler, VcsGetSyncStateHandler, VcsPushHandler, VcsSyncHandler, VcsCloneHandler,
     VcsGetServerSessionHandler, VcsSignInHandler, VcsSignOutHandler, VcsTrustAuthorityHandler,
     VcsProbeServerHandler, VcsListServersHandler, VcsAddServerHandler, VcsRefreshServerHandler, VcsForgetServerHandler,
-    VcsSignInWithPasswordHandler, VcsPublishProjectHandler,
+    VcsSignInWithPasswordHandler, VcsSignInWithBrowserHandler, VcsCompleteBrowserSignInHandler,
+    VcsStartDeviceSignInHandler,
+    VcsFinishDeviceSignInHandler,
+    VcsCancelDeviceSignInHandler, VcsPublishProjectHandler,
     VcsListLocalRepositoriesHandler,
+    VcsDetachRecentProjectHandler,
     VcsGetMergeStateHandler, VcsGetMergeDocumentHandler, VcsResolveConflictsHandler, VcsCompleteMergeHandler, VcsUnresolveConflictsHandler,
     VcsRestartConflictsHandler, VcsAbortMergeHandler,
 } from "./handlers/vcsAction";
 import { VcsUseServerSessionHandler } from "./handlers/vcsServerSessionAction";
 import {
+    TeamAvatarHandler,
+    TeamStudioConfigHandler,
+    TeamUploadAttachmentHandler,
+    TeamUploadBuildHandler,
     TeamCallHandler,
     TeamConnectionsHandler,
     TeamOpenHandler,
@@ -61,6 +69,7 @@ import {
     MediaProbeHandler,
 } from "./handlers/mediaAction";
 import { FontCoverageProbeHandler } from "./handlers/fontAction";
+import { ManuscriptPrintPdfHandler, ManuscriptReadOfficeHandler, ManuscriptWriteDocxHandler } from "./handlers/manuscriptAction";
 import { StudioTasksGetOverviewHandler, StudioTasksPrebakeWeatherHandler } from "./handlers/studioTaskAction";
 import {
     ProjectTrustQueryHandler,
@@ -70,7 +79,7 @@ import {
     ProjectTrustForgetHandler,
     ProjectTrustPromptHandler,
 } from "./handlers/projectTrustAction";
-import { WorkspaceLaunchHandler, WorkspaceOpenRecentHandler, WorkspaceIsProjectOpenHandler, WorkspaceSelectFolderHandler, WorkspaceCloseHandler, WorkspaceReturnToLauncherHandler, WorkspaceExportConsoleLogsHandler, WorkspaceMenuSyncHandler, WorkspaceReportLoadResultHandler, WorkspaceCommandLineRunHandler, WorkspaceSetRecoveryModeHandler, WorkspaceAcquireSessionLockHandler, WorkspaceLiveIntentTakenHandler, WorkspaceOpenProjectFolderHandler } from "./handlers/workspaceAction";
+import { WorkspaceLaunchHandler, WorkspaceOpenRecentHandler, WorkspaceIsProjectOpenHandler, WorkspaceSelectFolderHandler, WorkspaceCloseHandler, WorkspaceReturnToLauncherHandler, WorkspaceExportConsoleLogsHandler, WorkspaceMenuSyncHandler, WorkspaceReportLoadResultHandler, WorkspaceCommandLineRunHandler, WorkspaceSetRecoveryModeHandler, WorkspaceAcquireSessionLockHandler, WorkspaceOpenProjectFolderHandler } from "./handlers/workspaceAction";
 import { WorkspaceReportWriteFreezeHandler } from "./handlers/workspaceFreezeAction";
 import {
     DevModeFullscreenGetHandler,
@@ -80,6 +89,10 @@ import {
     DevModeScreenshotSaveHandler,
     DevModeStageCaptureHandler,
     DevModeAgentControlHandler,
+    DevModeRevealHandler,
+    DevModeAgentTakeOverHandler,
+    DevModeAgentHandBackHandler,
+    DevModeAgentTakeoverEndHandler,
     DevModeScreenshotOpenFolderHandler,
     DevModeWindowScaleOptionsHandler,
     DevModeWindowSetStageSizeHandler,
@@ -95,6 +108,7 @@ import {
     DevModeForwardBlueprintDebugEventHandler,
     DevModeForwardStoryRowHandler,
     DevModeOpenStoryRowInWorkspaceHandler,
+    DevModePlaytestFeedbackHandler,
 } from "./handlers/devModeAction";
 import {
     DevModeSaveDeleteHandler,
@@ -137,6 +151,7 @@ import {
     SigningKeystoreAliasesHandler,
     SigningListHandler,
     SigningMacIdentitiesHandler,
+    SigningGeneratePlayerKeyHandler,
     SigningRemoveHandler,
 } from "./handlers/signingAction";
 import { DistributionCreateKeyHandler } from "./handlers/distributionAction";
@@ -173,7 +188,9 @@ import { AssetExportToFileHandler, AssetExportToFolderHandler, AssetFetchRemoteH
 import { AssetTransferOfferHandler, AssetTransferRedeemHandler } from "./handlers/assetTransferAction";
 import {
     ClipboardReadEditorSelectionHandler,
+    ClipboardReadPlainTextHandler,
     ClipboardWriteEditorSelectionHandler,
+    ClipboardWritePlainTextHandler,
 } from "./handlers/clipboardAction";
 import { PuppetRuntimeInstallSdkHandler } from "./handlers/puppetRuntimeAction";
 import {
@@ -234,6 +251,7 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new AppWindowCloseWithHandler(),
         new AppWindowGetControlHandler(),
         new AppWindowGetFullscreenHandler(),
+        new AppTakeDeepLinkHandler(),
         new AppWindowControlAbilityHandler(),
         new AppWindowReadyHandler(),
         new AppTerminateHandler(),
@@ -244,6 +262,7 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new AppAddRecentProjectHandler(),
         new AppRemoveRecentProjectHandler(),
         new AppRevealRecentProjectHandler(),
+        new AppTrashRecentProjectHandler(),
         new ProjectOpenScriptHandler(),
         new ProjectListScriptEditorsHandler(),
         new AppCheckRecentProjectsHandler(),
@@ -253,6 +272,8 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new AppExportLogArchiveHandler(),
         new AppOpenLogsFolderHandler(),
         new AppOpenThirdPartyNoticesHandler(),
+        new AppOpenPrivacyNoticeHandler(),
+        new AppOpenLicensingNoticeHandler(),
         new AppProbeDownloadSourceHandler(),
         new AppCacheInventoryHandler(),
         new AppCacheClearHandler(),
@@ -304,6 +325,9 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new PsdBakeHandler(),
         new MediaProbeHandler(),
         new FontCoverageProbeHandler(),
+        new ManuscriptReadOfficeHandler(),
+        new ManuscriptWriteDocxHandler(),
+        new ManuscriptPrintPdfHandler(),
         new MediaConvertStartHandler(),
         new MediaConvertCancelHandler(),
         new MediaConvertGetStatusHandler(),
@@ -337,7 +361,6 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new AgentInstallSkillHandler(),
         new AgentRevealExportedSkillHandler(),
         new AgentRequestFolderAccessHandler(),
-        new WorkspaceLiveIntentTakenHandler(),
         new AppClaimExperimentalNoticeHandler(),
         new WorkspaceOpenProjectFolderHandler(),
         new WorkspaceReportLoadResultHandler(),
@@ -355,6 +378,10 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new DevModeProcessMemoryHandler(),
         new DevModeScreenshotSaveHandler(),
         new DevModeAgentControlHandler(),
+        new DevModeRevealHandler(),
+        new DevModeAgentTakeOverHandler(),
+        new DevModeAgentHandBackHandler(),
+        new DevModeAgentTakeoverEndHandler(),
         new DevModeScreenshotOpenFolderHandler(),
         new DevModeStageCaptureHandler(),
         new DevModeWindowScaleOptionsHandler(),
@@ -363,6 +390,7 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new DevModeForwardBlueprintDebugEventHandler(),
         new DevModeForwardStoryRowHandler(),
         new DevModeOpenStoryRowInWorkspaceHandler(),
+        new DevModePlaytestFeedbackHandler(),
         new DevModeResolveAssetUrlHandler(),
         new DevModeResolveAllAssetUrlsHandler(),
         new DevModeResolveImageAssetUrlHandler(),
@@ -406,6 +434,7 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new SigningInspectHandler(),
         new SigningKeystoreAliasesHandler(),
         new SigningMacIdentitiesHandler(),
+        new SigningGeneratePlayerKeyHandler(),
 
         // Plugin build-config secrets (same vault; the value goes up, a handle comes back)
         new PluginBuildSecretSetHandler(),
@@ -463,6 +492,8 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new AssetTransferRedeemHandler(),
         new ClipboardWriteEditorSelectionHandler(),
         new ClipboardReadEditorSelectionHandler(),
+        new ClipboardReadPlainTextHandler(),
+        new ClipboardWritePlainTextHandler(),
         new PuppetRuntimeInstallSdkHandler(),
 
         // Actor-aware privileged facade handlers
@@ -540,9 +571,22 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new TeamUnsubscribeHandler(),
         // The sixth, and the only one that carries bytes rather than a question.
         new TeamTransferHandler(),
+        // An account's face, read with the session's token. See TeamAvatarHandler.
+        new TeamAvatarHandler(),
+        // A build of this project, or a picture beside its comments, put on its server.
+        new TeamUploadBuildHandler(),
+        new TeamUploadAttachmentHandler(),
+        // Studio's own settings kept with the account, from Settings. See TeamStudioConfigHandler.
+        new TeamStudioConfigHandler(),
     new VcsSignInWithPasswordHandler(),
+    new VcsSignInWithBrowserHandler(),
+    new VcsCompleteBrowserSignInHandler(),
+    new VcsStartDeviceSignInHandler(),
+    new VcsFinishDeviceSignInHandler(),
+    new VcsCancelDeviceSignInHandler(),
         new VcsPublishProjectHandler(),
         new VcsListLocalRepositoriesHandler(),
+        new VcsDetachRecentProjectHandler(),
         new VcsAddServerHandler(),
         new VcsRefreshServerHandler(),
         new VcsForgetServerHandler(),

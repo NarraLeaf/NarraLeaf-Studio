@@ -15,8 +15,8 @@ import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { StoryService } from "@/lib/workspace/services/story/StoryService";
 import { SearchService } from "@/lib/workspace/services/search/SearchService";
 import { parseSearchQuery } from "@/lib/workspace/services/search/searchIndexModel";
-import type { SearchGroup, SearchGroupResult } from "@/lib/workspace/services/search/searchIndexModel";
-import { compileMatcher } from "@/lib/workspace/services/search/textMatcher";
+import type { ParsedSearchQuery, SearchGroup, SearchGroupResult } from "@/lib/workspace/services/search/searchIndexModel";
+import { compileMatcher, type CompiledMatcher } from "@/lib/workspace/services/search/textMatcher";
 import {
     applyStoryReplace,
     planForEdit,
@@ -26,6 +26,7 @@ import {
 } from "@/lib/workspace/services/search/storyReplace";
 import { segmentPlainText } from "@/apps/workspace/modules/story/scene-editor/storyFindReplace";
 import type { TranslationKey } from "@shared/i18n";
+import type { WorkspaceContext } from "@/lib/workspace/services/services";
 import { SearchBox } from "../assets/components/SearchBox";
 import { jumpToSearchTarget } from "./searchJump";
 import { SEARCH_FOCUS_REQUEST_EVENT, consumeSearchFocusRequest } from "./searchFocusRequest";
@@ -40,6 +41,16 @@ const REPLACE_HISTORY_LABEL = { key: "workspace.history.entry.replaceText" as Tr
  * treatment the scene find bar gives the same three switches, so they read as one control set.
  */
 const ACTIVE_TOGGLE_CLASS = "bg-primary/15 text-primary";
+
+type PlannedReplace = {
+    value: ReplacePlan;
+    context: WorkspaceContext;
+    parsed: ParsedSearchQuery;
+    matcher: CompiledMatcher;
+    replacement: string;
+    results: SearchGroupResult[];
+    nonce: number;
+};
 
 export const SEARCH_GROUP_TITLE_KEYS: Record<SearchGroup, TranslationKey> = {
     scene: "workspace.shell.search.groups.scene" as TranslationKey,
@@ -129,6 +140,8 @@ export function SearchPanel() {
     const freeze = useFreezeGuard();
     const [query, setQuery] = useState("");
     const [building, setBuilding] = useState(true);
+    // An index that failed to build answers every query with nothing, which read as "no matches".
+    const [indexFailed, setIndexFailed] = useState(false);
     const [results, setResults] = useState<SearchGroupResult[]>([]);
     const [activeGroups, setActiveGroups] = useState<SearchGroup[]>([]);
     const [expandedGroups, setExpandedGroups] = useState<SearchGroup[]>([]);
@@ -147,12 +160,13 @@ export function SearchPanel() {
      * counts, rather than typing in it, so replacing a word with nothing stays reachable.
      */
     const [showReplace, setShowReplace] = useState(false);
-    const [plan, setPlan] = useState<ReplacePlan | null>(null);
-    /** Bumped after a write, so the plan refreshes without waiting for the index rebuild. */
+    const [planned, setPlanned] = useState<PlannedReplace | null>(null);
+    /** Bumped after an apply attempt, so a rejected or completed plan is recomputed. */
     const [planNonce, setPlanNonce] = useState(0);
     const queryRef = useRef(query);
     queryRef.current = query;
     const queryInputRef = useRef<HTMLInputElement | null>(null);
+    const resultsRef = useRef<HTMLDivElement | null>(null);
     const expandedRef = useRef(expandedGroups);
     expandedRef.current = expandedGroups;
 
@@ -209,6 +223,11 @@ export function SearchPanel() {
         () => compileMatcher(parsed.text, { caseSensitive, wholeWord, regex: useRegex }),
         [parsed.text, caseSensitive, wholeWord, useRegex],
     );
+    const plan = showReplace && planned?.context === context && planned.parsed === parsed
+        && planned.matcher === matcher && planned.replacement === replacement
+        && planned.results === results && planned.nonce === planNonce
+        ? planned.value
+        : null;
     // Only handed to the query when the author asked for refined matching. With all three off this
     // stays undefined and `querySearchIndex` runs the term path it always has.
     const queryMatcherRef = useRef(refined ? matcher : undefined);
@@ -235,12 +254,15 @@ export function SearchPanel() {
             .then(() => {
                 if (mounted) {
                     setBuilding(false);
+                    setIndexFailed(false);
                     runQuery();
                 }
             })
-            .catch(() => {
+            .catch(error => {
+                console.warn("[Search] could not build the index", error);
                 if (mounted) {
                     setBuilding(false);
+                    setIndexFailed(true);
                 }
             });
         const unsubscribe = searchService.onIndexChanged(runQuery);
@@ -256,8 +278,9 @@ export function SearchPanel() {
     }, [query, matcher, refined, runQuery]);
 
     // A new query is a new question: stop carrying the previous one's chips and expansions.
+    // The group chips the author picked stay picked as the query is refined - typing one more
+    // letter used to throw them away. Expansions are per result list and go with it.
     useEffect(() => {
-        setActiveGroups([]);
         setExpandedGroups([]);
     }, [query]);
 
@@ -270,11 +293,14 @@ export function SearchPanel() {
      */
     useEffect(() => {
         if (!context || !showReplace || !parsed.text) {
-            setPlan(null);
+            setPlanned(null);
             return;
         }
         const timer = setTimeout(() => {
-            setPlan(planStoryReplace(context, { matcher, replacement, filters: parsed.filters }));
+            setPlanned({
+                value: planStoryReplace(context, { matcher, replacement, filters: parsed.filters }),
+                context, parsed, matcher, replacement, results, nonce: planNonce,
+            });
         }, QUERY_DEBOUNCE_MS);
         return () => clearTimeout(timer);
     }, [context, showReplace, parsed, matcher, replacement, results, planNonce]);
@@ -323,15 +349,32 @@ export function SearchPanel() {
             if (!context || !target) {
                 return;
             }
-            if (applyStoryReplace(context, target, REPLACE_HISTORY_LABEL)) {
-                setPlanNonce(nonce => nonce + 1);
-                if (announce) {
-                    announceReplace(target);
-                }
+            const applied = applyStoryReplace(context, target, REPLACE_HISTORY_LABEL);
+            setPlanNonce(nonce => nonce + 1);
+            if (applied && announce) {
+                announceReplace(target);
             }
         },
         [announceReplace, context],
     );
+
+    /**
+     * "Replace all" across the project asks first, with the count: it was the one write in the panel
+     * that reached every scene on a single click, with only a toast afterwards to say it had.
+     */
+    const confirmReplaceAll = useCallback(async (target: ReplacePlan | null) => {
+        if (!context || !target) {
+            return;
+        }
+        const confirmed = await context.services.get<UIService>(Services.UI).showDestructiveConfirm(
+            t("workspace.shell.search.replaceAllConfirm", { count: target.occurrences }),
+            t("workspace.shell.search.replaceAllConfirmDetail"),
+            t("workspace.shell.search.replaceAll"),
+        );
+        if (confirmed) {
+            applyPlan(target, true);
+        }
+    }, [applyPlan, context, t]);
 
     const toggleGroup = useCallback((group: SearchGroup) => {
         setActiveGroups(current =>
@@ -400,6 +443,11 @@ export function SearchPanel() {
                         size="sm"
                         placeholder={t("workspace.shell.search.placeholder")}
                         className="min-w-[7.5rem] flex-1"
+                        // Down from the query goes into the results, as it does in the command palette.
+                        onArrowDown={() => {
+                            const first = resultsRef.current?.querySelector<HTMLButtonElement>("button[data-search-hit]");
+                            first?.focus();
+                        }}
                     />
                     <TooltipGroup className="flex shrink-0 items-center gap-1.5">
                         <ToolbarButton
@@ -479,7 +527,7 @@ export function SearchPanel() {
                         />
                         <button
                             type="button"
-                            onClick={() => applyPlan(plan, true)}
+                            onClick={() => void confirmReplaceAll(plan)}
                             {...freeze.writes(!replaceReady, replaceTitle)}
                             className={cn(
                                 "inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-md",
@@ -528,9 +576,11 @@ export function SearchPanel() {
                 </div>
             )}
 
-            <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+            <div ref={resultsRef} className="min-h-0 flex-1 overflow-y-auto pb-2">
                 {building ? (
                     <div className="px-3 py-4 text-sm text-fg-subtle">{t("workspace.shell.search.building")}</div>
+                ) : indexFailed && results.length === 0 ? (
+                    <div className="px-3 py-4 text-sm text-danger">{t("workspace.shell.search.indexFailed")}</div>
                 ) : trimmed && results.length === 0 ? (
                     <div className="px-3 py-4 text-sm text-fg-subtle">{t("workspace.shell.search.empty")}</div>
                 ) : !trimmed ? (
@@ -541,7 +591,7 @@ export function SearchPanel() {
                 ) : (
                     visibleResults.map(group => (
                         <div key={group.group}>
-                            <div className="px-3 pt-3 pb-1 text-xs font-medium text-fg-muted">
+                            <div className="px-3 pt-3 pb-1 text-2xs text-fg-muted">
                                 {t(SEARCH_GROUP_TITLE_KEYS[group.group])}
                             </div>
                             {group.hits.map(hit => {
@@ -553,7 +603,18 @@ export function SearchPanel() {
                                     <div key={hit.entry.id} className="group relative">
                                         <button
                                             type="button"
+                                            data-search-hit=""
                                             onClick={() => handleJump(hit.entry.target)}
+                                            onKeyDown={event => {
+                                                // Up and down move between results once the list has the keyboard.
+                                                if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                                                event.preventDefault();
+                                                const hits = Array.from(resultsRef.current?.querySelectorAll<HTMLButtonElement>("button[data-search-hit]") ?? []);
+                                                const index = hits.indexOf(event.currentTarget);
+                                                const next = hits[index + (event.key === "ArrowDown" ? 1 : -1)];
+                                                if (next) next.focus();
+                                                else if (event.key === "ArrowUp") queryInputRef.current?.focus();
+                                            }}
                                             className={cn(
                                                 "block w-full px-3 py-1.5 text-left transition-colors hover:bg-fill-subtle",
                                                 edit && "pr-10",
@@ -586,7 +647,7 @@ export function SearchPanel() {
                                         {edit && (
                                             <ToolbarButton
                                                 size="sm"
-                                                onClick={() => applyPlan(planForEdit(edit))}
+                                                onClick={() => plan && applyPlan(planForEdit(edit, plan.sourceRevision))}
                                                 aria-label={t("workspace.shell.search.replaceRow")}
                                                 {...freeze.writes(false, t("workspace.shell.search.replaceRow"))}
                                                 // Centred on the row by pinning both edges
@@ -604,7 +665,7 @@ export function SearchPanel() {
                                     </div>
                                 );
                             })}
-                            {group.total > group.hits.length && (
+                            {group.total > group.hits.length && !expandedGroups.includes(group.group) && (
                                 <button
                                     type="button"
                                     onClick={() => expandGroup(group.group)}
@@ -612,6 +673,13 @@ export function SearchPanel() {
                                 >
                                     {t("workspace.shell.search.more", { count: group.total - group.hits.length })}
                                 </button>
+                            )}
+                            {group.total > group.hits.length && expandedGroups.includes(group.group) && (
+                                // Expanded and still capped: say what to do, rather than repeat a
+                                // "N more" that can no longer be clicked.
+                                <div className="px-3 py-1 text-xs text-fg-subtle">
+                                    {t("workspace.shell.search.moreRefine", { count: group.total - group.hits.length })}
+                                </div>
                             )}
                         </div>
                     ))

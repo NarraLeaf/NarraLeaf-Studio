@@ -66,6 +66,7 @@ export const project = {
         crash: "Crashes",
         letterbox: "Letterbox",
         mobile: "Mobile",
+        player: "NarraLeaf Player",
     },
     /** The two ways a track's settings can be stated. */
     compressionMode: {
@@ -500,7 +501,7 @@ export const project = {
         networkPolicyDetail: {
             off: "Every HTTP and HTTPS request is refused.",
             allowlist: "Only addresses on the allowlist below can be requested. Every other request is refused.",
-            any: "The game can request any address over HTTP or HTTPS.",
+            any: "The game can request any internet address over HTTP or HTTPS. Local-network addresses are still refused; list one on an allowlist to reach it.",
         },
         networkPolicyWebHint: "The Web export is served over HTTP and cannot enforce No network access. The allowlist is enforced.",
         networkAllowlist: {
@@ -552,6 +553,19 @@ export const project = {
         // label a second line in a 318px panel.
         orientationTitle: "Orientation",
         orientationDescription: "The orientation mobile builds lock the game to when it starts.",
+        publisherTitle: "Publisher ID",
+        publisherDescription: "The first half of the game id. Leave it empty to use the author line.",
+        publisherPlaceholder: "mewbaka",
+        playerGameIdPreview: "Game id: {gameId}",
+        playerWideTileTitle: "Wide tile",
+        playerWideTileDescription: "Shown as a 2:1 tile in NarraLeaf Player. Leave it empty to use the project icon.",
+        playerLargeTileTitle: "Large tile",
+        playerLargeTileDescription: "Shown as a 4:3 tile in NarraLeaf Player. Leave it empty to use the project icon.",
+        playerTileChoose: "Choose image",
+        playerTileReplace: "Replace image",
+        playerTileRemove: "Remove tile image",
+        quickStartTitle: "Quick start",
+        quickStartDescription: "Let NarraLeaf Player skip the title screen and start at the Start Game target.",
         orientation: {
             landscape: "Landscape",
             portrait: "Portrait",
@@ -693,14 +707,5 @@ export const project = {
                 other: "{count} text effects",
             },
         },
-    },
-    // What a live session changes about this page. The build variants, the DLC and the palette are
-    // three of the documents a session carries, so all three stay editable - and a row somebody else
-    // is inside is read-only while they are in it, which is what the mark says.
-    live: {
-        // On the mark a row wears while somebody else is inside it, and on the row's own fields. A
-        // person is named: there is no width for a name beside the monogram, and a truncated one
-        // names nobody. One sentence for the three tables - the page already says which it is.
-        entryClaimed: "{name} is editing this entry",
     },
 } as const;

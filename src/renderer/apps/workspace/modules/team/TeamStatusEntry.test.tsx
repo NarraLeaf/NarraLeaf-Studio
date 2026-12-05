@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VcsServerSession } from "@shared/types/vcs";
 import { TeamStatusEntry } from "./TeamStatusEntry";
+import { StatusBarAgentContext } from "../status-bar/StatusEntry";
 import { isTeamPresenceReachable, openTeamPresence } from "./teamPresenceController";
 import type { VersionSurface } from "../../hooks/useVersionSurface";
 
@@ -48,14 +49,26 @@ vi.mock("@/lib/app/bridge", () => ({
     }),
 }));
 
+// The cell follows the latency preference and times the server through these; neither is what
+// these assertions are about, except the one that says where the figure goes.
+vi.mock("@/lib/settings/useGlobalSetting", () => ({ useGlobalSetting: () => true }));
+const latency = vi.hoisted(() => ({ current: null as { median: number; last: number } | "reconnecting" | null }));
+vi.mock("@/lib/team/useTeamLatency", async importOriginal => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    useTeamLatency: () => latency.current,
+}));
+
 const surface = vi.hoisted(() => ({ current: {} as VersionSurface }));
 vi.mock("../../hooks/useVersionSurface", () => ({ useVersionSurface: () => surface.current }));
 
-afterEach(cleanup);
+afterEach(() => {
+    cleanup();
+    latency.current = null;
+});
 
 const ONE = "lore://one.example.lan:41337";
 
-function cell(overrides: Partial<VersionSurface> = {}) {
+function cell(overrides: Partial<VersionSurface> = {}, { agent = false }: { agent?: boolean } = {}) {
     surface.current = {
         state: { kind: "current", head: "abc1234", number: 3 },
         authorName: "Ada Blackwood",
@@ -73,7 +86,11 @@ function cell(overrides: Partial<VersionSurface> = {}) {
         signOutOfServer: vi.fn(() => Promise.resolve()),
         ...overrides,
     } as unknown as VersionSurface;
-    render(<TeamStatusEntry />);
+    render(
+        <StatusBarAgentContext.Provider value={agent}>
+            <TeamStatusEntry />
+        </StatusBarAgentContext.Provider>,
+    );
 }
 
 function signedIn(): VcsServerSession {
@@ -160,5 +177,44 @@ describe("the Team cell", () => {
         expect(isTeamPresenceReachable()).toBe(true);
         act(() => openTeamPresence());
         expect(document.querySelector("[data-team-panel]")).not.toBeNull();
+    });
+});
+
+describe("the round trip", () => {
+    it("goes beside the server's name, coloured by how far", () => {
+        latency.current = { median: 420, last: 380 };
+        cell({ serverSession: signedIn() });
+        const figure = document.querySelector("[data-team-latency]");
+        expect(figure?.getAttribute("data-team-latency")).toBe("bad");
+        expect(figure?.className).toContain("text-danger");
+    });
+
+    it("takes the cell's ink over an agent wash, where its colours cannot be read", () => {
+        latency.current = { median: 120, last: 110 };
+        cell({ serverSession: signedIn() }, { agent: true });
+        expect(document.querySelector("[data-team-latency]")?.className)
+            .not.toMatch(/text-(fg-subtle|warning|danger)/);
+        cleanup();
+
+        latency.current = { median: 420, last: 380 };
+        cell({ serverSession: signedIn() }, { agent: true });
+        const bad = document.querySelector("[data-team-latency]");
+        expect(bad?.getAttribute("data-team-latency")).toBe("bad");
+        expect(bad?.className).not.toContain("text-danger");
+        expect(bad?.className).toContain("font-semibold");
+    });
+
+    it("gives its place to a spinning icon and a word while the session is re-opened", () => {
+        latency.current = "reconnecting";
+        cell({ serverSession: signedIn() });
+        const place = document.querySelector("[data-team-latency]");
+        expect(place?.getAttribute("data-team-latency")).toBe("reconnecting");
+        expect(place?.textContent).toBe("workspace.shell.team.latency.reconnecting");
+        expect(place?.querySelector("svg")?.getAttribute("class")).toContain("animate-spin");
+    });
+
+    it("is not drawn while there is no figure", () => {
+        cell({ serverSession: signedIn() });
+        expect(document.querySelector("[data-team-latency]")).toBeNull();
     });
 });

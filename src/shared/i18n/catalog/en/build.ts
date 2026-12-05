@@ -1,5 +1,9 @@
 /** `build` - production build dialog, platform/format labels, and status toasts. */
 export const build = {
+    railAttention: {
+        warning: "Something in this section needs a look",
+        error: "Something in this section stops the build",
+    },
     dialog: {
         title: "Build for distribution",
         start: "Build",
@@ -7,12 +11,15 @@ export const build = {
         runningBody: "A build is already running for this project. Its progress is in the console.",
         viewConsole: "View console",
         cancelBuild: "Cancel build",
+        cancelBuildConfirm: "Cancel the build in progress?",
+        cancelBuildDetail: "What has been built so far is discarded and the build starts over next time.",
     },
     platform: {
         windows: "Windows",
         macos: "macOS",
         linux: "Linux",
         web: "Web",
+        player: "Player",
         android: "Android",
         ios: "iOS",
     },
@@ -21,6 +28,7 @@ export const build = {
         macos: "Cannot build macOS apps on this machine.",
         linux: "Cannot build Linux apps on this machine.",
         web: "Web builds are available on every machine.",
+        player: "Player packages are available on every machine.",
         android: "Android builds are available on every machine.",
         ios: "iOS builds are available on every machine.",
     },
@@ -30,6 +38,7 @@ export const build = {
         macos: "Requires a Mac.",
         linux: "Not available on Windows.",
         web: "Not available on this machine.",
+        player: "Not available on this machine.",
         android: "Not available on this machine.",
         ios: "Not available on this machine.",
     },
@@ -39,6 +48,7 @@ export const build = {
         dmg: "Disk image",
         appimage: "AppImage",
         dir: "Folder",
+        nlgame: "NarraLeaf Player game",
         apk: "APK",
         aab: "AAB",
         ipa: "IPA",
@@ -235,6 +245,13 @@ export const build = {
         macIdentityNotDeveloperId: "not for distribution",
         notarized: "Notarized with Apple",
         notNotarized: "Not notarized; Gatekeeper warns players on first launch",
+        // Electron can only verify app.asar on signed Windows and macOS builds.
+        linuxIntegrity: "Linux builds are never integrity-checked, signed or not: anyone holding one can alter its game files and read the packed content",
+        fingerprint: "Fingerprint {fingerprint}",
+        generateKey: "Generate new key…",
+        generateKeyTitle: "Save the Player publisher key",
+        generateKeyHint: "Studio saves the private key where you choose, as your backup, then adds it to this machine's vault. Keep that file safe: installed copies of your games pin this key, and replacing it shows every player a warning on the next update.",
+        generateKeyNeedsLabel: "Enter a name first",
         kind: {
             "windows-pfx": "Certificate file",
             "windows-store": "Windows certificate store",
@@ -244,6 +261,7 @@ export const build = {
             "android-keystore": "Release keystore",
             "ios-apple": "Apple identity",
             "linux-gpg": "GPG key",
+            "player-ed25519": "Player publisher key",
         },
         field: {
             kind: "Type",
@@ -268,6 +286,7 @@ export const build = {
             notaryKey: "Notary key (.p8)",
             notaryKeyId: "Notary key ID",
             notaryIssuerId: "Notary issuer ID",
+            playerKey: "Private key (.pem)",
         },
     },
     output: {
@@ -377,12 +396,13 @@ export const build = {
         // Names the vendors' security prompts no longer: "Gatekeeper" and "SmartScreen" are their
         // vocabulary, not the author's, and what to expect is the same either way. The `build`
         // help topic carries the longer version.
-        unsigned: "Not code-signed. Players may see a security prompt the first time they open it.",
+        unsigned: "Not code-signed. Players may see a security prompt the first time they open it, and the game files are not integrity-checked, so anyone holding the build can alter them and read the packed content.",
         "unsigned-android": "Signed with a local debug identity. It works for sideloading, and an AAB signed with it is not usable as a Google Play upload key. Choose a release keystore to sign under a release identity.",
         // The chain caveat belongs here rather than on a later error: this is
         // what an author reads while they are exporting the .p12, and a leaf-only
         // export fails the signing step outright.
         "unsigned-ios": "This .ipa is unsigned, and iOS installs nothing unsigned. Choose an Apple signing credential. Export the .p12 from Keychain Access with its issuing certificate chain, or signing fails.",
+        "unsigned-player": "The Player package is unsigned. Players can install it, but cannot tell an update came from you, and a package from someone else raises no warning. Generate or import a Player publisher key in Project ▸ Settings ▸ Signing.",
         "signing-credential-missing": "The {platform} signing credential is not on this machine. Import it here, or clear the selection to build {platform} unsigned.",
         "signing-credential-expired": "The {platform} signing certificate is not valid today ({notBefore} to {notAfter}), so signing will fail. Renew it with the issuer and import the replacement.",
         "signing-credential-expiring": "The {platform} signing certificate expires on {notAfter}. Builds signed before then stay valid; later ones need a renewed certificate.",
@@ -400,6 +420,7 @@ export const build = {
         "output-not-empty": "The output folder is not empty. This build overwrites files with matching names.",
     },
     webStaticNotice: "The Web build is a static site for any web server. Asset encryption and the HTTP restriction do not apply to it.",
+    playerStaticNotice: "The Player build is a single .nlgame file that NarraLeaf Player installs. Asset encryption and the HTTP restriction do not apply to it.",
     toast: {
         submitted: "Build started. Progress is in the console.",
         done: "Build finished.",
@@ -418,6 +439,7 @@ export const build = {
      * an asset is an entry of the project's library. The report states both.
      */
     report: {
+        loadFailed: "The last build's record could not be read.",
         title: "Build report",
         empty: "No finished build to report.",
         outcome: {

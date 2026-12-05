@@ -187,7 +187,8 @@ export const playtestStart: AgentToolHandler = async (args, { ctx, request, foll
     const entriesBefore = before.success && before.data.kind === "state" && before.data.state.ready
         ? before.data.state.entries
         : -1;
-    let status = await service.launch(entry);
+    // As the agent: the window opens hidden and read-only, and closes after five idle minutes.
+    let status = await service.launch(entry, { agent: true, ...(request.clientName ? { agentClient: request.clientName } : {}) });
     // The launch answers once the window is asked for; compiling follows. Wait (bounded) for the game
     // to be running so the next playtest call has something to act on.
     const deadline = Date.now() + 60_000;
@@ -408,7 +409,7 @@ export const playtestVariables: AgentToolHandler = async (args, { ctx }) => {
 };
 
 export const playtestStop: AgentToolHandler = async (_args, { ctx }) => {
-    const status = await devMode(ctx).stop();
+    const status = await devMode(ctx).stop({ agent: true });
     return answer(`Dev Mode is ${status}.`, { status });
 };
 
@@ -551,8 +552,8 @@ export const internalBuild: AgentToolHandler = async (args, { ctx, request, foll
     const target = readOptionalString(args, "target") ?? "current";
     const output = readOptionalString(args, "output");
     const platform: GameBuildPlatform = target === "current" ? currentPlatform() : (target as GameBuildPlatform);
-    if (!["windows", "macos", "linux", "web"].includes(platform)) {
-        throw refuse("invalid_args", "`target` must be current, windows, macos, linux or web.");
+    if (!["windows", "macos", "linux", "web", "player"].includes(platform)) {
+        throw refuse("invalid_args", "`target` must be current, windows, macos, linux, web or player.");
     }
     const build = ctx.services.get<BuildService>(Services.Build);
     if (build.isBuilding()) {
@@ -560,7 +561,13 @@ export const internalBuild: AgentToolHandler = async (args, { ctx, request, foll
     }
     // The platform as the build dialog names it, not its id.
     follow.describeCall(request.callId, translateForAuthor(`build.platform.${platform}`));
-    let state = await build.start({ targets: [{ platform, formats: ["dir"] }], ...(output ? { outputDir: output } : {}) });
+    let state = await build.start({
+        targets: [{
+            platform,
+            formats: platform === "player" ? ["nlgame"] : ["dir"],
+        }],
+        ...(output ? { outputDir: output } : {}),
+    });
     const finished = (snapshot: GameBuildStateSnapshot) => snapshot.status === "done" || snapshot.status === "error" || snapshot.status === "idle";
     if (!finished(state)) {
         const settled = await waitFor<GameBuildStateSnapshot>(

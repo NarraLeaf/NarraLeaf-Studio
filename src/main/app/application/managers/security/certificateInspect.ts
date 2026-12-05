@@ -99,11 +99,12 @@ export function credentialKindHasCertificate(kind: SigningCredentialKind): boole
             return true;
         // The certificate is in the Windows store, in Azure, or in the login
         // keychain - real in every case, but not a file this process can open.
-        // `linux-gpg` has none at all.
+        // `linux-gpg` and the Player publisher key have none at all.
         case "windows-store":
         case "windows-azure":
         case "macos-keychain":
         case "linux-gpg":
+        case "player-ed25519":
             return false;
     }
 }

@@ -13,7 +13,7 @@ import type { PanelComponentProps } from "../types";
 import { ContextMenu, Progress, type ContextMenuDef } from "@/lib/components/elements";
 import { useWorkspace } from "../../context";
 import { freezeContextMenuRows, useFreezeGuard } from "../../components/ui/freezeGuard";
-import { translationDocumentFreezeScope } from "./localizationLiveSession";
+import { translationDocumentFreezeScope } from "./localizationFreezeScopes";
 
 /**
  * The localization locale menu row that keeps working under ANY freeze: the export.
@@ -124,7 +124,7 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
     const uiDocumentRevision = useUIDocumentRevision(uiDocumentService);
 
     const [config, setConfig] = useState<LocalizationConfiguration | null>(null);
-    const [rows, setRows] = useState<PanelRow[]>([]);
+    const [rows, setRows] = useState<PanelRow[] | null>(null);
     const [progressByLocale, setProgressByLocale] = useState<Record<string, LocalizationProgress>>({});
     const [refreshTick, setRefreshTick] = useState(0);
 
@@ -151,10 +151,19 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
             return;
         }
         let disposed = false;
+        let run = 0;
         const recompute = async () => {
-            const collected = await collectTranslatableUnits({ storyService, localizationService, characterService, uiDocumentService });
-            if (!disposed) {
-                setRows(collected);
+            const current = ++run;
+            setRows(null);
+            try {
+                const collected = await collectTranslatableUnits({ storyService, localizationService, characterService, uiDocumentService });
+                if (!disposed && current === run) {
+                    setRows(collected);
+                }
+            } catch {
+                if (!disposed && current === run) {
+                    setRows(null);
+                }
             }
         };
         void recompute();
@@ -178,7 +187,7 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
 
     // Per-language progress; recomputed when rows, config, or any translation change.
     useEffect(() => {
-        if (!localizationService || !config) {
+        if (!localizationService || !config || !rows) {
             return;
         }
         let disposed = false;
@@ -264,9 +273,10 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
             );
             return;
         }
-        const confirmed = await uiService.showConfirm(
+        const confirmed = await uiService.showDestructiveConfirm(
             t("workspace.localization.panel.removeConfirm", { name: displayName }),
             t("workspace.localization.panel.removeConfirmDetail"),
+            t("common.remove"),
         );
         if (!confirmed) {
             return;
@@ -420,9 +430,9 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
         <div className="flex h-full min-h-0 flex-col" data-panel-id={panelId}>
             <div className="min-h-0 flex-1 overflow-y-auto p-3">
                 <div className="flex flex-col gap-2">
-                    <div className="truncate text-xs font-medium text-fg">
+                    <h3 className="m-0 truncate text-xs font-semibold text-fg">
                         {t("workspace.localization.panel.languagesTitle")}
-                    </div>
+                    </h3>
                     <p className="text-2xs leading-snug text-fg-subtle">
                         {t("workspace.localization.panel.languagesHint")}
                     </p>
@@ -430,7 +440,10 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
                         so a bordered box repeating it is a second copy of the same button. */}
                     {locales.length === 0 ? null : (
                         <div className="flex flex-col gap-1">
-                            {locales.map(locale => {
+                            {/* The source language leads: it is what every other row is translated from. */}
+                            {[...locales]
+                                .sort((x, y) => Number(y.code === config?.sourceLocale) - Number(x.code === config?.sourceLocale))
+                                .map(locale => {
                                 const isSource = locale.code === config?.sourceLocale;
                                 const progress = progressByLocale[locale.code];
                                 const menuOpen = localeMenu?.code === locale.code;
@@ -485,7 +498,7 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
                                                 <Ellipsis className="h-3.5 w-3.5" />
                                             </button>
                                         </div>
-                                        {!isSource ? (
+                                        {!isSource && rows !== null ? (
                                             <div className="flex flex-col gap-1">
                                                 <Progress
                                                     value={progress ? progress.completed : 0}

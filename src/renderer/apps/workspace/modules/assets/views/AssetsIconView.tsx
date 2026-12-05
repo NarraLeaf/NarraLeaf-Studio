@@ -12,7 +12,8 @@ import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { AssetThumbnail } from "../components/AssetThumbnail";
 import { AssetSupportBadge } from "../components/AssetSupportBadge";
 import { ASSET_SET_REVEAL_RING, AssetSetIconTile } from "../components/AssetSetRow";
-import { AssetTransferSweep, assetLibraryFreezeScope } from "../assetLiveSession";
+import { assetLibraryFreezeScope } from "../assetFreezeScopes";
+import { AssetTransferSweep } from "../assetTransfers";
 import type { ResolvedAssetSet } from "../state/useAssetSets";
 import { cn } from "@/lib/utils/cn";
 import { formatAssetSetCoordinateReading, readAssetSetCoordinate } from "@shared/types/assetSetLabels";
@@ -858,7 +859,7 @@ function AssetSetInheritedTile({ asset, caption, onContextMenu }: {
                 </div>
             )}
             <div className="flex min-w-0 items-center gap-1.5">
-                <span className="truncate text-xs font-medium italic text-fg-muted" data-tip={asset.name}>{asset.name}</span>
+                <span className="truncate text-xs font-medium text-fg-muted" data-tip={asset.name}>{asset.name}</span>
                 <span className="ml-auto shrink-0 text-2xs text-fg-subtle">{t("assets.sets.inspector.variantInherited")}</span>
             </div>
             <span className="-mt-1 truncate text-2xs text-fg-subtle" data-tip={caption}>{caption}</span>
@@ -905,7 +906,6 @@ function AssetIconTile({ asset, category, caption, assetSetValue }: {
         handleItemSelect,
         handleAssetClick,
         handleAssetOpen,
-        isMultiSelectMode,
         showContextMenu,
         handleDragStart,
         handleDragEnd,
@@ -944,7 +944,7 @@ function AssetIconTile({ asset, category, caption, assetSetValue }: {
             onClick={(e) => {
                 const isMultiSelectIntent = e.ctrlKey || e.metaKey || e.shiftKey;
                 handleItemSelect(asset.id, false, e);
-                handleAssetClick(asset, isMultiSelectIntent || isMultiSelectMode);
+                handleAssetClick(asset, isMultiSelectIntent);
             }}
             onDoubleClick={() => handleAssetOpen(asset)}
             onContextMenu={(e) => showContextMenu(e, category, asset, false, assetSetValue)}

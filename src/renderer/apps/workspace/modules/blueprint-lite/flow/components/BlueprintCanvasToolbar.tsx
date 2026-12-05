@@ -14,7 +14,7 @@
  * Comments in English per project convention.
  */
 
-import { ChevronDown, Group, Hand, Map, MoveDown, MoveRight, MousePointer2, Wand2 } from "lucide-react";
+import { ChevronDown, Group, Hand, Map, MoveDown, MoveRight, MousePointer2, Plus, Wand2 } from "lucide-react";
 import { TooltipGroup } from "@/lib/tooltip";
 import { CANVAS_CORNER_CHROME_MAX_WIDTH } from "@/lib/components/layout/editorSidebarInset";
 import { useTranslation } from "@/lib/i18n";
@@ -33,7 +33,7 @@ import { BLUEPRINT_COMMENT_COLORS, blueprintCommentColorLabel } from "@/lib/ui-e
 import { BlueprintZoomMenu } from "./BlueprintZoomMenu";
 import type { BlueprintLayoutDirection } from "../blueprintAutoLayout";
 import type { BlueprintMinimapPreference } from "../blueprintMinimapPreference";
-import { interfaceDocumentFreezeScope } from "../../../ui-editor/uiLiveSession";
+import { interfaceDocumentFreezeScope } from "../../../ui-editor/uiFreezeScope";
 
 /** What a drag on empty canvas does. */
 export type BlueprintCanvasTool = "select" | "pan";
@@ -47,32 +47,44 @@ const FORMAT_DIRECTIONS = [
 export type BlueprintCanvasToolbarProps = {
     tool: BlueprintCanvasTool;
     onToolChange: (tool: BlueprintCanvasTool) => void;
+    /**
+     * The two edits that act on the whole graph. Optional, and drawn only when given: a canvas that
+     * is read rather than edited (the Page Overview) borrows the tools, the zoom and the overview
+     * without them.
+     */
     /** The colour the plain Group button uses - the last one the author picked. */
-    groupColor: string;
-    onCreateGroup: (color: string) => void;
+    groupColor?: string;
+    onCreateGroup?: (color: string) => void;
     /** False with nothing selected: a group has to be a group of something. */
-    canGroup: boolean;
+    canGroup?: boolean;
     /** The direction the plain Format button uses - the last one the author picked. */
-    formatDirection: BlueprintLayoutDirection;
-    onFormat: (direction: BlueprintLayoutDirection) => void;
+    formatDirection?: BlueprintLayoutDirection;
+    onFormat?: (direction: BlueprintLayoutDirection) => void;
     /** False on an empty graph, where formatting has nothing to arrange. */
-    canFormat: boolean;
+    canFormat?: boolean;
     /** Whether the graph overview is up, and how large. */
     minimap: BlueprintMinimapPreference;
     onMinimapChange: (preference: BlueprintMinimapPreference) => void;
+    /**
+     * Open the add-node menu in the middle of the canvas. An empty graph offered no visible way to
+     * add the first node: the menu was reachable only by right-clicking empty canvas or dragging a
+     * wire off a pin, and neither is something a new author tries first.
+     */
+    onAddNode?: () => void;
 };
 
 export function BlueprintCanvasToolbar({
     tool,
     onToolChange,
-    groupColor,
+    groupColor = "default",
     onCreateGroup,
-    canGroup,
-    formatDirection,
+    canGroup = false,
+    formatDirection = "horizontal",
     onFormat,
-    canFormat,
+    canFormat = false,
     minimap,
     onMinimapChange,
+    onAddNode,
 }: BlueprintCanvasToolbarProps) {
     const { t } = useTranslation();
     const freeze = useFreezeGuard(interfaceDocumentFreezeScope());
@@ -128,6 +140,17 @@ export function BlueprintCanvasToolbar({
             >
                 <Map className="h-4 w-4" />
             </SurfaceEditorToolbarButton>
+            {onAddNode ? (
+                <SurfaceEditorToolbarButton
+                    aria-label={t("blueprint.tool.addNode")}
+                    {...freeze.writes(false, t("blueprint.tool.addNode"))}
+                    onClick={onAddNode}
+                >
+                    <Plus className="h-4 w-4" />
+                </SurfaceEditorToolbarButton>
+            ) : null}
+            {onCreateGroup ? (
+                <>
             {/* The button groups in the colour the author last chose, and the chevron is where a
                 different one is picked - the same bargain the zoom control makes with its
                 percentage: the common answer costs one click, the rest cost two. */}
@@ -169,6 +192,10 @@ export function BlueprintCanvasToolbar({
                     />
                 ))}
             </SurfaceToolbarPopoverPanel>
+                </>
+            ) : null}
+            {onFormat ? (
+                <>
             {/* Same bargain as the group button beside it: the direction the author last formatted
                 in costs one click, the other one costs two. */}
             <SurfaceEditorToolbarButtonGroup aria-label={t("blueprint.format.graph")}>
@@ -205,6 +232,8 @@ export function BlueprintCanvasToolbar({
                     />
                 ))}
             </SurfaceToolbarPopoverPanel>
+                </>
+            ) : null}
         </TooltipGroup>
     );
 }

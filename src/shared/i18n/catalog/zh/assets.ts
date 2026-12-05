@@ -337,8 +337,8 @@ export const assets = {
             title: "新建资产集",
             subTitle: "在该取值下新建资产集",
             no: {
-                locale: "本项目只声明了一种语言。",
-                release: "本项目没有变体。",
+                locale: "本项目只声明了一种语言",
+                release: "本项目没有变体",
             },
             type: "文件类型",
             axis: "按什么变化",
@@ -346,14 +346,14 @@ export const assets = {
         inspector: {
             axes: "按什么变化",
             filter: "成员共同带有",
-            residencyBlocked: "按变体变化的资产集不能位于按语言变化的资产集之下。",
+            residencyBlocked: "按变体变化的资产集不能位于按语言变化的资产集之下",
             fallback: "兜底取值",
-            fallbackMissing: "该取值没有文件，整个资产集都无法解析。",
+            fallbackMissing: "该取值没有文件，整个资产集都无法解析",
             variants: "取值",
             variantInherited: "兜底",
             variantMissing: "无文件",
             variantAmbiguous: "{count} 个文件",
-            noVariants: "本项目没有可供该资产集变化的取值。",
+            noVariants: "本项目没有可供该资产集变化的取值",
         },
         history: {
             edit: "编辑资产集",
@@ -409,7 +409,7 @@ export const assets = {
         },
     },
     selector: {
-        selectType: "选择 {type}",
+        selectType: "选择{type}",
         importFromDisk: "从磁盘导入",
         noAssets: "没有符合当前筛选的资产",
         selectedCount: "已选 {count} 项",
@@ -585,6 +585,7 @@ export const assets = {
         cut: "剪切选中的资产",
         paste: "粘贴资产",
         delete: "删除选中的资产或分组",
+        deleteBackspace: "删除选中的资产或分组（退格键）",
         rename: "重命名选中的资产或分组",
     },
     previewEditor: {
@@ -601,6 +602,7 @@ export const assets = {
     textEditor: {
         loadFailed: "无法读取此文件",
         saveFailed: "无法保存此文件",
+        unsavedHeld: "「{name}」的修改没能保存，已暂存，重新打开该文件即可找回",
         caret: "行 {line}，列 {column}",
         selected: "（已选 {count} 个字符）",
         selectedInRanges: "（已选 {count} 个字符，共 {ranges} 处）",
@@ -614,7 +616,6 @@ export const assets = {
         actionFailed: "该操作执行失败",
     },
     live: {
-        recordClaimed: "{name} 正在编辑该资产",
         transferring: "该资产已传输 {percent}%",
         refusedTitle: "未导入到会话",
         refusedQuotaOne: "{name} 超过该项目可同时传输的容量，待传输中的文件到达后再导入",

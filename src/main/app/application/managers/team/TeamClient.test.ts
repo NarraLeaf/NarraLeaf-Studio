@@ -22,10 +22,13 @@ import type { TeamSocketClosed, TeamSocketOptions } from "./socket";
 class FakeSocket implements TeamSocketLike {
     readonly sent: Record<string, unknown>[] = [];
     closed = false;
+    /** The token this socket presented. */
+    readonly token: string;
     private readonly handlers: TeamSocketOptions["handlers"];
 
     constructor(options: TeamSocketOptions) {
         this.handlers = options.handlers;
+        this.token = options.token;
     }
 
     send(text: string): void {
@@ -76,18 +79,19 @@ interface Driven {
     events: { topic: string; seq: number; payload: unknown }[];
 }
 
-function drive(): Driven {
+function drive(log?: (line: string) => void): Driven {
     const sockets: FakeSocket[] = [];
     const states: TeamConnection["state"][] = [];
     const events: Driven["events"] = [];
     const client = new TeamClient({
         remoteOrigin: "lore://team.example.lan:41337",
-        authUrl: "https://team.example.lan:41402",
+        authUrl: "https://team.example.lan:54080",
         token: "a-token",
         userDataDir: "/tmp/userdata",
         identity: { installation: "installation-1", label: "Nomen", agent: "Studio 0.0.0-test" },
         onEvent: (event) => events.push(event),
         onStatus: (connection) => states.push(connection.state),
+        log,
         openSocket: (options) => {
             const socket = new FakeSocket(options);
             sockets.push(socket);
@@ -118,9 +122,9 @@ function current(driven: Driven): FakeSocket {
 
 describe("reading an address", () => {
     it("takes the https origin a session is stored with", () => {
-        expect(endpointOf("https://team.example.lan:41402")).toEqual({
+        expect(endpointOf("https://team.example.lan:54080")).toEqual({
             host: "team.example.lan",
-            port: 41402,
+            port: 54080,
         });
     });
 
@@ -233,6 +237,45 @@ describe("subscriptions", () => {
         ]);
     });
 
+    it("says in the log why there is no session, once per reason rather than once per retry", async () => {
+        vi.useFakeTimers();
+        try {
+            const lines: string[] = [];
+            const driven = drive((line) => lines.push(line));
+            driven.client.connect();
+            current(driven).drop({ detail: "connect EHOSTUNREACH 192.168.1.100:54080" });
+            await vi.advanceTimersByTimeAsync(1_000);
+            current(driven).drop({ detail: "connect EHOSTUNREACH 192.168.1.100:54080" });
+            await vi.advanceTimersByTimeAsync(2_000);
+            current(driven).drop({ detail: "that server answered 401", status: 401 });
+
+            const dropped = lines.filter((line) => line.startsWith("[Team] No session"));
+            expect(dropped).toEqual([
+                "[Team] No session with lore://team.example.lan:41337 at https://team.example.lan:54080: connect EHOSTUNREACH 192.168.1.100:54080",
+                "[Team] No session with lore://team.example.lan:41337 at https://team.example.lan:54080: that server answered 401 (HTTP 401)",
+            ]);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("logs the same reason again once a session has opened in between", async () => {
+        vi.useFakeTimers();
+        try {
+            const lines: string[] = [];
+            const driven = drive((line) => lines.push(line));
+            driven.client.connect();
+            current(driven).drop({ detail: "the connection closed" });
+            await vi.advanceTimersByTimeAsync(1_000);
+            current(driven).greet();
+            current(driven).drop({ detail: "the connection closed" });
+
+            expect(lines.filter((line) => line.startsWith("[Team] No session"))).toHaveLength(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it("asks for its topics again on a session it did not ask for", async () => {
         vi.useFakeTimers();
         try {
@@ -257,6 +300,110 @@ describe("subscriptions", () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it("opens one socket when a call arrives while it is waiting out a backoff", async () => {
+        vi.useFakeTimers();
+        try {
+            const driven = drive();
+            driven.client.connect();
+            current(driven).greet();
+            // Two drops in a row put the backoff at two seconds.
+            current(driven).drop({ detail: "the connection closed" });
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(driven.sockets).toHaveLength(2);
+            current(driven).drop({ detail: "the connection closed" });
+
+            // A screen asks before the backoff is up: that is the attempt.
+            const asked = driven.client.call("projects.list");
+            expect(driven.sockets).toHaveLength(3);
+            current(driven).greet();
+            await tick();
+            const frame = current(driven).sent.at(-1) as { id: number };
+            current(driven).say({ t: "result", id: frame.id, value: { projects: [] } });
+            await expect(asked).resolves.toEqual({ ok: true, value: { projects: [] } });
+
+            // The timer armed for that backoff must not open another socket over it.
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(driven.sockets).toHaveLength(3);
+            expect(driven.client.connection().state).toBe("ready");
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});
+
+describe("starting over after a wake or a new network", () => {
+    it("replaces a socket that still looks open, and its late close changes nothing", async () => {
+        vi.useFakeTimers();
+        try {
+            const driven = drive();
+            driven.client.connect();
+            current(driven).greet();
+            const old = current(driven);
+
+            driven.client.reconnectNow("the machine woke up");
+            expect(old.closed).toBe(true);
+            expect(driven.sockets).toHaveLength(2);
+            current(driven).greet();
+            expect(driven.client.connection().state).toBe("ready");
+
+            // Nothing the old socket said on its way out arms a retry over the new one.
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(driven.sockets).toHaveLength(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("does not wait out a backoff that had grown long", async () => {
+        vi.useFakeTimers();
+        try {
+            const driven = drive();
+            driven.client.connect();
+            for (let drop = 0; drop < 5; drop += 1) {
+                current(driven).drop({ detail: "the connection closed" });
+                await vi.advanceTimersByTimeAsync(60_000);
+            }
+            const before = driven.sockets.length;
+            current(driven).drop({ detail: "the connection closed" });
+
+            driven.client.reconnectNow();
+            expect(driven.sockets).toHaveLength(before + 1);
+
+            // And the backoff starts again from the first step.
+            current(driven).drop({ detail: "the connection closed" });
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(driven.sockets).toHaveLength(before + 2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("fails a call that was waiting on the old socket rather than leaving it to time out", async () => {
+        const driven = drive();
+        driven.client.connect();
+        current(driven).greet();
+        const asked = driven.client.call("projects.list");
+        await tick();
+
+        driven.client.reconnectNow("the network changed");
+        await expect(asked).resolves.toEqual({
+            ok: false,
+            problem: { kind: "offline", detail: "the network changed" },
+        });
+    });
+
+    it("leaves alone a client nobody opened, and one whose token was refused", () => {
+        const idle = drive();
+        idle.client.reconnectNow();
+        expect(idle.sockets).toHaveLength(0);
+
+        const refused = drive();
+        refused.client.connect();
+        current(refused).drop({ status: 401, detail: "the token has expired" });
+        refused.client.reconnectNow();
+        expect(refused.sockets).toHaveLength(1);
     });
 });
 
@@ -286,8 +433,33 @@ describe("when reconnecting would be pointless", () => {
 
         await expect(driven.client.call("projects.list")).resolves.toEqual({
             ok: false,
-            problem: { kind: "offline", detail: "the token has expired" },
+            problem: { kind: "signed-out" },
         });
+    });
+
+    it("says the token was refused, rather than only that it is not connected", () => {
+        const driven = drive();
+        driven.client.connect();
+        expect(driven.client.connection().problem).toBeUndefined();
+        current(driven).drop({ status: 401, detail: "the token has expired" });
+        expect(driven.client.connection().problem).toEqual({ kind: "signed-out" });
+    });
+
+    it("says nothing of the sort for a host that is only not answering", () => {
+        const driven = drive();
+        driven.client.connect();
+        current(driven).drop({ detail: "connect ECONNREFUSED" });
+        expect(driven.client.connection().state).toBe("offline");
+        expect(driven.client.connection().problem).toBeUndefined();
+    });
+
+    it("says it for a session the server ended because its token ran out", () => {
+        const driven = drive();
+        driven.client.connect();
+        current(driven).greet();
+        current(driven).say({ t: "bye", code: "unauthenticated", message: "the token has expired" });
+        current(driven).drop({ detail: "closed" });
+        expect(driven.client.connection().problem).toEqual({ kind: "signed-out" });
     });
 
     it("stops on a protocol number this build does not speak", async () => {
@@ -304,6 +476,75 @@ describe("when reconnecting would be pointless", () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+});
+
+/**
+ * A sign-in renewed or made again while a session exists.
+ *
+ * Measured on a real machine before this: the token lapsed a day after sign-in, the server
+ * refused the socket, and the session went on presenting that same token on every attempt -
+ * so even a sign-in that had since been renewed left the account reading "not connected" until
+ * Studio was restarted.
+ */
+describe("a token replaced under a session", () => {
+    it("opens again at once with the new token after a refusal", () => {
+        const driven = drive();
+        driven.client.connect();
+        current(driven).drop({ status: 401, detail: "the token has expired" });
+
+        driven.client.useToken("a-new-token");
+        expect(driven.sockets).toHaveLength(2);
+        expect(current(driven).token).toBe("a-new-token");
+        expect(driven.client.connection().problem).toBeUndefined();
+
+        current(driven).greet();
+        expect(driven.client.connection().state).toBe("ready");
+    });
+
+    it("leaves a working session alone, and presents the new token next time it opens", async () => {
+        vi.useFakeTimers();
+        try {
+            const driven = drive();
+            driven.client.connect();
+            current(driven).greet();
+
+            driven.client.useToken("a-new-token");
+            expect(driven.sockets).toHaveLength(1);
+
+            current(driven).drop({ detail: "the server restarted" });
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(driven.sockets).toHaveLength(2);
+            expect(current(driven).token).toBe("a-new-token");
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("does not stop over a refusal of the token it has already replaced", async () => {
+        vi.useFakeTimers();
+        try {
+            const driven = drive();
+            driven.client.connect();
+            // Renewed while the first socket was still opening with the old token.
+            driven.client.useToken("a-new-token");
+            current(driven).drop({ status: 401, detail: "the token has expired" });
+            expect(driven.client.connection().problem).toBeUndefined();
+
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(driven.sockets).toHaveLength(2);
+            expect(current(driven).token).toBe("a-new-token");
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("opens nothing for a client nobody has opened", () => {
+        const driven = drive();
+        driven.client.useToken("a-new-token");
+        expect(driven.sockets).toHaveLength(0);
+        driven.client.connect();
+        expect(current(driven).token).toBe("a-new-token");
     });
 });
 

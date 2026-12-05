@@ -1,5 +1,8 @@
+import { createCustomCommandFromSceneRows } from "../../story-commands/extractStoryCommand";
+import { openStoryCommandTab } from "../../story-commands/storyCommandTab";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type MouseEvent as ReactMouseEvent } from "react";
-import { BookOpen, Check, ChevronDown, ChevronRight, Code, FileText, Filter, Image as ImageIcon, Layers, MonitorPlay, Plus, Rows3, Trash2 } from "lucide-react";
+import { BookOpen, Check, ChevronDown, ChevronRight, Code, FileText, Filter, Image as ImageIcon, Layers, MonitorPlay, Plus, Rows3, Search, Trash2 } from "lucide-react";
+import { AgentEditorLockCapsule } from "../../agent/AgentEditorLockCapsule";
 import { closestCenter, DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useKeybindings, whenEditorFocused, type KeybindingDefinition } from "@/apps/workspace/hooks";
@@ -34,12 +37,13 @@ import { STORY_MOTION_PANEL_ID } from "../../story-motion";
 import { STORY_VARIABLES_PANEL_ID, type StoryVariablesPanelPayload } from "../../story-variables";
 import { STORY_SNAPSHOT_PANEL_ID, type StorySnapshotPanelPayload } from "../../story-snapshots";
 import { launchStoryRowInDevMode } from "./storyRowLaunch";
-import { getSpeakerCandidates, InsertRow, StoryBlockRow } from "./StorySceneEditorRows";
+import { getSpeakerCandidates, InsertRow, STORY_EDIT_BRANCH_CONDITION_EVENT, StoryBlockRow } from "./StorySceneEditorRows";
 import { useStableVisibleRows } from "./storyRowIdentity";
 import { useStoryRowReveal } from "./useStoryRowReveal";
 import { useRowFilterChange } from "./useRowFilterChange";
 import { ContextMenu, useContextMenu, type ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import { ShortcutContextMenu } from "@/apps/workspace/components/ui/ShortcutContextMenu";
+import { useStoryRowRefactorMenu } from "../../refactor/useStoryRowRefactorMenu";
 import { publishStoryInspectorState } from "./storyInspectorBridge";
 import {
     isSameStoryBlockSelection,
@@ -57,7 +61,6 @@ import {
 import { useStoryRowHighlight } from "@/apps/workspace/hooks/useStoryRowHighlight";
 import { useProjectDistrusted } from "@/apps/workspace/hooks/useProjectDistrusted";
 import { StoryRowActionsContext, type StoryRowActions } from "./storyRowActions";
-import { StoryRowClaimsProvider } from "./storyRowClaims";
 import { StoryPasteWizardModal } from "./StoryPasteWizardModal";
 import {
     StoryDocumentScopeProvider,
@@ -67,7 +70,7 @@ import {
 } from "./storySceneReadOnly";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { TranslationKey } from "@shared/i18n";
-import { filterOutSelectedDescendants, getCharacterName, getContainerHeaderInfo, getTextSegment } from "./storySceneBlockUtils";
+import { filterOutSelectedDescendants, getCharacterName, getContainerHeaderInfo, getTextSegment, resolveInsertSlotPlacement } from "./storySceneBlockUtils";
 import { StoryFindBar } from "./StoryFindBar";
 import { StoryRowFilterMenu } from "./StoryRowFilterMenu";
 import type { StoryPreviewLayersApi } from "./preview/StoryLayerStackView";
@@ -76,7 +79,10 @@ import { createBlockForCommand } from "./storyActionCommands";
 import { appendDeveloperIdSection } from "@/lib/developer";
 import { EMPTY_STORY_ROW_FILTER, storyRowFilterSize } from "./storyRowFilter";
 import { StoryCommandLineProvider, StoryCommandLineReader } from "./StoryCommandLineView";
+import { StoryRowHistoryModal, type StoryRowHistoryTarget } from "../../scene-history/StoryRowHistoryModal";
 import { StoryRefNavigationProvider } from "./StoryRefNavigationProvider";
+import { storyRowCommentText } from "./StoryRowCommentMark";
+import { openStoryCommentPopover, useStoryCommentPopoverTarget, useStoryCommentThreads } from "../../story-comments/storyCommentsState";
 import {
     getSegmentSlot,
     replaceInSegment,
@@ -95,14 +101,15 @@ import {
     STORY_EDITOR_DENSITIES,
 } from "./storyEditorSessionStore";
 import { useStorySceneEditorController } from "./useStorySceneEditorController";
-import { storyEditGuard, useStoryLiveSessionGuard } from "../storyLiveSession";
+import { useStoryFindHighlights } from "./useStoryFindHighlights";
 import { NarralangScriptView } from "../narralang/NarralangScriptView";
 import { useNarralangScript } from "../narralang/useNarralangScript";
 import { useNarralangCommit } from "../narralang/useNarralangCommit";
 import { narralangUiEnabled } from "../narralang/narralangUi";
 import { subscribeStoryRowHighlight } from "./storyRowHighlightBus";
 import { ResizableHandle } from "@/apps/workspace/components/ui/ResizableHandle";
-import { StoryScenePreviewPane } from "./preview/StoryScenePreviewPane";
+import { StoryScenePreviewPane, type StoryPreviewStageEditApi } from "./preview/StoryScenePreviewPane";
+import { resolveStageGizmoRow } from "./preview/stageGizmoModel";
 import { useStoryScenePreviewController } from "./preview/useStoryScenePreviewController";
 import { STORY_CONSOLE_CHANNEL } from "./preview/storyPreviewConsole";
 import {
@@ -133,6 +140,8 @@ const STORY_ROW_MENU_SHORTCUTS: Readonly<Record<string, string>> = {
     duplicate: "story.duplicate",
     "edit-as-text": "story.edit-line",
     delete: "story.delete",
+    indent: "story.indent",
+    outdent: "story.outdent",
 };
 
 /**
@@ -220,7 +229,7 @@ const EMPTY_DRAG_GROUP: Set<StoryBlockId> = new Set();
 /** The docked preview under the script: never more than its share of the body's height. */
 const STACKED_PREVIEW_STYLE: CSSProperties = { maxHeight: `${STORY_PREVIEW_STACK_MAX_FRACTION * 100}%` };
 
-const SCENE_FIELD_LABEL_CLASS = "mb-1 block text-2xs font-medium text-fg-subtle";
+const SCENE_FIELD_LABEL_CLASS = "mb-1 block text-2xs text-fg-muted";
 const SCENE_TEXT_FIELD_CLASS = "w-full rounded-md border border-edge bg-surface-raised px-3 py-2 text-sm text-fg outline-none transition-colors placeholder:text-fg-subtle focus:border-primary/50";
 
 /**
@@ -242,11 +251,7 @@ export function StorySceneOverviewBlock(props: {
     backgroundAsset: Asset<AssetType.Image> | null;
     onUpdateScene: (patch: StorySceneUpdate) => boolean;
     panelStateService: PanelStateService | null;
-    /**
-     * Whichever refusal applies to this card: the workspace's freeze, or a live session on this
-     * story. See `storyEditGuard` - the two are one question here, because every field commits
-     * through the same call.
-     */
+    /** The workspace's freeze on this story: every field commits through the same call. */
     writes: FreezeGuard;
 }) {
     const { t } = useTranslation();
@@ -340,7 +345,7 @@ export function StorySceneOverviewBlock(props: {
                 onClick={toggleCollapsed}
                 aria-expanded={!collapsed}
                 data-tip={collapsed ? t("common.expand") : t("common.collapse")}
-                className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-fill focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/60"
+                className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left outline-none transition-colors hover:bg-fill"
             >
                 {collapsed ? (
                     <ChevronRight className="h-4 w-4 shrink-0 text-fg-subtle" />
@@ -384,7 +389,7 @@ export function StorySceneOverviewBlock(props: {
             >
                 <button
                     type="button"
-                    className="group relative aspect-[16/9] min-h-40 overflow-hidden rounded-md border border-edge bg-surface text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/70 disabled:cursor-not-allowed"
+                    className="group relative aspect-[16/9] min-h-40 overflow-hidden rounded-md border border-edge bg-surface text-left focus-visible:outline-none disabled:cursor-not-allowed"
                     onClick={() => setSelectorOpen(true)}
                     {...writes.writes(false, backgroundAssetId ? t("story.sceneEditor.changeBackgroundTitle") : t("story.sceneEditor.selectBackgroundTitle"))}
                 >
@@ -475,7 +480,7 @@ export function StorySceneOverviewBlock(props: {
                                 {...writes.writes()}
                             >
                                 <ImageIcon className="h-3.5 w-3.5 shrink-0 text-fg-subtle" />
-                                <span className={["truncate", backgroundAsset ? "" : "italic text-fg-subtle"].join(" ")}>
+                                <span className={["truncate", backgroundAsset ? "" : "text-fg-subtle"].join(" ")}>
                                     {backgroundLabel}
                                 </span>
                             </button>
@@ -528,18 +533,11 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
     // density is editor state, not project data, and find on its own only navigates. Replace does
     // write, and is gated on the guard in both the bar and the callbacks (`replaceCurrentMatch`).
     //
-    // Scoped to this tab's story: everything routed through this guard writes that one document, so
-    // a live session on it leaves the editor working. The paths that reach further - a paste that
-    // creates characters or carries translations - ask the controller's unscoped answer instead.
+    // Scoped to this tab's story: everything routed through this guard writes that one document. The
+    // paths that reach further - a paste that creates characters or carries translations - ask the
+    // controller's unscoped answer instead.
     const storyScope = storyDocumentFreezeScope(payload?.storyId);
     const freeze = useFreezeGuard(storyScope);
-    // The other half of the same question, and the freeze cannot answer it: a session leaves this
-    // document writable on purpose, so what it takes away is not a file but a *route*. The three
-    // surfaces below rewrite the scene by routes a session does not carry - the script view replaces
-    // the whole scene, the overview card patches the scene record, and the launch prompt mints a
-    // Scene Snapshot inside it - and every one of them would leave this machine holding a scene the
-    // room has never seen.
-    const liveSession = useStoryLiveSessionGuard(payload?.storyId);
     // A third refusal, and neither of the two above stands in for it: a project that arrived from a
     // package or a remote source stays fully readable and fully editable, and only its EXECUTION
     // waits on the author vouching for it in Settings. The one thing in this editor that executes is
@@ -548,8 +546,10 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
     const editor = useStorySceneEditorController(tabId, payload);
     // The command reference overlay, opened from the header. Local state, not a panel — it is a
     // read-only reference the author dips into, not a docked surface, so it mirrors the cheat sheet.
+    // A drag starts once the pointer has moved a few pixels. Without the distance every press on the
+    // grip began one, flashing the selection to its "in the air" dim on a plain click.
     const sensors = useSensors(
-        useSensor(PointerSensor),
+        useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     );
     /** The rows currently in the air. Empty except during a drag; see {@link handleDragStart}. */
     const [draggingGroup, setDraggingGroup] = useState<Set<StoryBlockId>>(EMPTY_DRAG_GROUP);
@@ -571,22 +571,36 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
     const openFindRef = useRef<() => void>(() => {});
     /** Reads a row's line as the row prints it; published by the {@link StoryCommandLineReader} below. */
     const rowLineReaderRef = useRef<((block: StoryBlock) => string | null) | null>(null);
+    /** The row whose history dialog is open (row menu ▸ View line history), or null. */
+    const [rowHistoryTarget, setRowHistoryTarget] = useState<StoryRowHistoryTarget | null>(null);
+    const readRowLineForHistory = useCallback((block: StoryBlock) => rowLineReaderRef.current?.(block) ?? null, []);
     const rowLineOf = useCallback((blockId: StoryBlockId): string | null => {
         const block = editor.scene?.blocks[blockId];
         return block ? rowLineReaderRef.current?.(block) ?? null : null;
     }, [editor.scene]);
     /** F2 and the row menu's 以文本形式编辑: the row opened as text, caret at the end. */
     const editRowAsText = useCallback((blockId: StoryBlockId | null) => {
-        if (blockId) {
-            editor.editRowAsText(blockId, rowLineOf(blockId));
+        if (!blockId) {
+            return;
         }
-    }, [editor.editRowAsText, rowLineOf]);
+        // A branch that carries a condition has no line to edit; what there is to edit is the
+        // condition, so F2 opens that.
+        const block = editor.scene?.blocks[blockId];
+        if (block?.kind === "control" && block.payload.control === "conditionBranch" && block.payload.branch !== "else") {
+            window.dispatchEvent(new CustomEvent(STORY_EDIT_BRANCH_CONDITION_EVENT, { detail: { blockId } }));
+            return;
+        }
+        editor.editRowAsText(blockId, rowLineOf(blockId));
+    }, [editor.editRowAsText, editor.scene, rowLineOf]);
 
     const keybindings = useMemo<KeybindingDefinition[]>(() => [
         {
             id: "find",
             key: "mod+f",
             description: t("story.keybindings.find"),
+            // Writing is when you search: the caret is in a row far more often than not, and a find
+            // that first needed an Escape out of the line was a find that looked broken.
+            allowInEditable: true,
             handler: () => openFindRef.current(),
         },
         {
@@ -711,6 +725,18 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             key: "alt+arrowup",
             description: t("story.keybindings.moveRowUp"),
             handler: () => editor.moveSelectedRows("up"),
+        },
+        {
+            id: "fold-row",
+            key: "arrowleft",
+            description: t("story.keybindings.foldRow"),
+            handler: () => editor.foldActiveRow("collapse"),
+        },
+        {
+            id: "unfold-row",
+            key: "arrowright",
+            description: t("story.keybindings.unfoldRow"),
+            handler: () => editor.foldActiveRow("expand"),
         },
         {
             id: "select-first",
@@ -934,6 +960,18 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
     // them all repaint when the author changes it in the (separate) Settings window.
     const rowHighlight = useStoryRowHighlight();
     /**
+     * Whether this scene carries any review thread, or is being given its first. When it does, every
+     * row reserves the comment column so the marks stand in one line down the scene.
+     */
+    const commentThreads = useStoryCommentThreads();
+    const commentPopoverTarget = useStoryCommentPopoverTarget();
+    const commentColumn = useMemo(() => {
+        const blocks = editor.scene?.blocks;
+        if (!blocks) return false;
+        return commentThreads.some(thread => Boolean(blocks[thread.blockId]))
+            || Boolean(commentPopoverTarget && blocks[commentPopoverTarget.blockId]);
+    }, [commentThreads, commentPopoverTarget, editor.scene]);
+    /**
      * Hold each mounted row's projection at one identity for as long as it projects the same line.
      *
      * Applied here rather than in the controller because it is only wanted for the rows about to
@@ -1019,6 +1057,20 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
     }, [editor.density, rowVirtualizer]);
 
     /**
+     * Where the active "after this row" slot is drawn: the row that hosts it, and the depth it sits at.
+     *
+     * `afterBlockId` names the row the line lands after, and for an ordinary row that is also the row
+     * the slot is drawn under. A container header is the exception. The line it commits is a SIBLING
+     * of the container (see `getInsertionTargetAfter`), so drawing the slot between the header and its
+     * first child promised a line inside the container and then wrote one after it - in a menu, Enter
+     * appeared to add a stray row elsewhere while the slot came back under the header. Hosting the
+     * slot on the container's last visible descendant draws it exactly where the line will land; a
+     * collapsed container has no visible descendants, so it hosts its own slot and nothing changes.
+     */
+    const insertSlotPlacement = editor.editorMode.kind === "insert" && !editor.editorMode.slot.replaceBlockId
+        ? resolveInsertSlotPlacement(editor.editorMode.slot, editor.visibleRows)
+        : null;
+    /**
      * The row whose wrapper currently holds the insert slot, or null when no slot is inside one.
      *
      * A slot is not a row of its own: it renders *inside* its host row's wrapper — the very element
@@ -1031,6 +1083,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
     const insertSlotHostId: StoryBlockId | null = editor.editorMode.kind === "insert"
         ? editor.editorMode.slot.replaceBlockId
             ?? editor.editorMode.slot.target?.beforeBlockId
+            ?? insertSlotPlacement?.hostId
             ?? editor.editorMode.slot.afterBlockId
         : null;
     const measuredSlotHostRef = useRef<StoryBlockId | null>(null);
@@ -1632,15 +1685,12 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
     /**
      * Whether the script may be written back, and what to say when it may not.
      *
-     * Three independent refusals with one surface: a scene the script cannot say is read-only for
-     * good (the gate), a frozen workspace refuses every write of project data, and a live session
-     * refuses this one because a script commit rewrites the whole scene at once - which is not
-     * something a session can carry to the other machines. The freeze reason is the shared one
-     * `useFreezeGuard` hands every other control, so the author learns what frozen looks like once
-     * instead of reading a different excuse per panel; the session has a sentence of its own,
-     * because it is the case where the rest of the editor is still working.
+     * Two independent refusals with one surface: a scene the script cannot say is read-only for good
+     * (the gate), and a frozen workspace refuses every write of project data. The freeze reason is
+     * the shared one `useFreezeGuard` hands every other control, so the author learns what frozen
+     * looks like once instead of reading a different excuse per panel.
      */
-    const scriptWrites = storyEditGuard(freeze, liveSession);
+    const scriptWrites = freeze;
     const scriptEditable = script.editable && !scriptWrites.frozen;
     const scriptReadOnlyReason = scriptWrites.frozen ? scriptWrites.reason : t("story.narralang.view.readOnly");
     const scriptCommit = useNarralangCommit(
@@ -1829,6 +1879,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
     // so the menu's selection-scoped actions act on exactly what the author pointed at; inside the
     // selection, the whole selection is kept.
     const rowMenu = useContextMenu();
+    const storyRowRefactorMenu = useStoryRowRefactorMenu();
     const densityMenu = useContextMenu();
     /**
      * The row filter's panel, anchored to its toolbar button rather than to the pointer: it is a set of
@@ -1888,6 +1939,20 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             setSceneLayers: layers => editorRef.current.setSceneLayers(layers),
             createSceneLayer: () => editorRef.current.createSceneLayer(),
             layerUses: layerId => sceneLayerUses(editorRef.current.scene, layerId).length,
+        }
+        : undefined;
+    // The stage gizmo: the object the cursor's row places, dragged on the preview and written back to
+    // that row in one edit. Built every render for the same reason as the layers.
+    const gizmoBlock = editor.activeBlockId && editor.scene ? editor.scene.blocks[editor.activeBlockId] : null;
+    const stageEditApi: StoryPreviewStageEditApi | undefined = editor.scene
+        ? {
+            row: resolveStageGizmoRow(editor.scene, gizmoBlock, freeze.frozen),
+            commit: (blockId, nextPayload) => {
+                if (freeze.frozen) {
+                    return;
+                }
+                editorRef.current.updateBlockPayloadFor(blockId, nextPayload);
+            },
         }
         : undefined;
     // The selected row, when it is a camera row that states a pose and the preview shows it: the layer
@@ -1956,8 +2021,34 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
         return matches;
     }, [editor.visibleRows, findMatcher, findOpen, findQuery]);
 
+    /**
+     * Hits the search above deliberately skips - in rows a collapsed container or the row filter has
+     * put away. They are not searched or replaced, but they are counted: a Replace All that quietly
+     * left half a character's lines unrenamed because "dialogue only" was still on from last week is
+     * exactly the surprise the count is there to prevent.
+     */
+    const hiddenFindMatchCount = useMemo(() => {
+        const scene = editor.scene;
+        if (!findOpen || !findQuery || !scene) {
+            return 0;
+        }
+        const shown = new Set(editor.visibleRows.map(row => row.block.id));
+        let count = 0;
+        for (const block of Object.values(scene.blocks)) {
+            if (shown.has(block.id)) {
+                continue;
+            }
+            const slot = getSegmentSlot(block);
+            if (slot) {
+                count += findMatcher.findRanges(segmentPlainText(slot.segment)).length;
+            }
+        }
+        return count;
+    }, [editor.scene, editor.visibleRows, findMatcher, findOpen, findQuery]);
+
     // A shrinking result set must not leave the cursor pointing past the end.
     const activeFindIndex = findMatches.length === 0 ? 0 : findCursor % findMatches.length;
+    useStoryFindHighlights(editor.rootRef, findOpen && !scriptOpen, findMatches, activeFindIndex);
 
     const goToMatch = useCallback((index: number) => {
         const match = findMatches[index];
@@ -2030,12 +2121,21 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
         // One history entry for the sweep, not one per row.
         editor.updateBlockPayloads(edits);
         setFindCursor(0);
-    }, [editor, findMatcher, findMatches, findReplacement, freeze.frozen]);
+        // The sweep can rewrite lines far off screen; the count is the only sign of how much it did.
+        editor.context?.services.get<UIService>(Services.UI).notifications.info(tn("story.find.replaced", findMatches.length));
+    }, [editor, findMatcher, findMatches, findReplacement, freeze.frozen, tn]);
 
     const openFind = useCallback(() => {
+        // Text selected in a row is what the author wants to find, the way every editor reads it.
+        // One line only: a selection that crosses rows is a row selection, not a search term.
+        const selected = window.getSelection()?.toString() ?? "";
+        if (selected.trim() !== "" && !/[\r\n]/.test(selected) && editor.rootRef.current?.contains(window.getSelection()?.anchorNode ?? null)) {
+            setFindQuery(selected);
+            setFindCursor(0);
+        }
         setFindOpen(true);
         setFindFocusToken(token => token + 1);
-    }, []);
+    }, [editor.rootRef]);
     openFindRef.current = openFind;
 
     const openCommandManual = useCallback(() => {
@@ -2200,7 +2300,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
     }
 
     const lastVisibleRowId = editor.visibleRows[editor.visibleRows.length - 1]?.block.id ?? null;
-    const isInsertingAfterLastRow = editor.editorMode.kind === "insert" && !editor.editorMode.slot.replaceBlockId && editor.editorMode.slot.afterBlockId === lastVisibleRowId;
+    const isInsertingAfterLastRow = editor.editorMode.kind === "insert" && !editor.editorMode.slot.replaceBlockId && insertSlotPlacement?.hostId === lastVisibleRowId;
     // While an insert slot is open it *is* the active line (it carries its own highlight and the
     // caret), so no row shows as active/selected — otherwise the row the slot sits after would look
     // focused too. The row's own highlight comes back when the slot closes (commit selects the new
@@ -2280,7 +2380,13 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
     // Who the selected lines could speak as: the cast, and the bare names already in this story.
     // A name that is not in the document yet is not offered here - inventing one is what the `#`
     // chooser on a single line is for, and a bulk change is not the place to name somebody new.
-    const menuSpeakerChoices = menuTarget
+    // Only lines can take a speaker: dialogue changes who says it, and narration - a line nobody says
+    // yet - becomes dialogue spoken by the pick. Over action rows alone the menu is not offered.
+    const menuHasDialogue = menuSelectionIds.some(id => {
+        const block = scene.blocks[id];
+        return block?.kind === "nodeAction" && (block.payload.action === "dialogue" || block.payload.action === "narration");
+    });
+    const menuSpeakerChoices = menuTarget && menuHasDialogue
         ? [
             ...getSpeakerCandidates(editor.characters, [], "").flatMap(candidate => (candidate.kind === "character"
                 ? [{
@@ -2298,10 +2404,61 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
         : [];
     const rowMenuItems: ContextMenuDef = menuTarget ? [
         { id: "insert-above", label: t("story.rowMenu.insertAbove"), ...freeze.menuRow(), onClick: () => editor.startInsertBefore(menuTarget) },
-        { id: "insert-below", label: t("story.rowMenu.insertBelow"), ...freeze.menuRow(), onClick: () => editor.startInsertAfter(menuTarget, true) },
+        { id: "insert-below", label: t("story.rowMenu.insertBelow"), ...freeze.menuRow(), onClick: () => editor.insertBelowRow(menuTarget) },
         { id: "sep-insert", separator: true },
+        // Copy and cut run the editor's own clipboard handlers - the same rows, in the same format, as
+        // Mod+C / Mod+X - by handing the browser's command to the editor root, which owns them.
+        // The menu had neither, so a right-click author had no way to copy a line at all.
+        {
+            id: "copy",
+            label: t("story.rowMenu.copy"),
+            onClick: () => {
+                editor.focusRoot();
+                globalThis.document.execCommand("copy");
+            },
+        },
+        {
+            id: "cut",
+            label: t("story.rowMenu.cut"),
+            ...freeze.menuRow(),
+            onClick: () => {
+                editor.focusRoot();
+                globalThis.document.execCommand("cut");
+            },
+        },
         { id: "duplicate", label: t("story.rowMenu.duplicate"), ...freeze.menuRow(), onClick: () => editor.duplicateSelection() },
+        { id: "indent", label: t("story.rowMenu.indent"), ...freeze.menuRow(), onClick: () => editor.indentSelection("in") },
+        { id: "outdent", label: t("story.rowMenu.outdent"), ...freeze.menuRow(), onClick: () => editor.indentSelection("out") },
         { id: "disable", label: menuAllDisabled ? t("story.rowMenu.enable") : t("story.rowMenu.disable"), ...freeze.menuRow(), onClick: () => editor.toggleDisableSelection() },
+        // The selected rows, written once as a command of the project's own. The rows stay where they
+        // are; the author replaces them with a call when the command reads right.
+        {
+            id: "save-as-command",
+            label: t("story.rowMenu.saveAsCommand"),
+            ...freeze.menuRow(),
+            onClick: () => {
+                const context = editor.context;
+                if (!context) {
+                    return;
+                }
+                const { command, skipped } = createCustomCommandFromSceneRows(
+                    context,
+                    document,
+                    scene,
+                    menuSelectionIds,
+                    t("story.customCommands.newName"),
+                );
+                const notifications = context.services.get<UIService>(Services.UI).notifications;
+                if (!command) {
+                    notifications.warning(t("story.customCommands.extractNothing"), t("story.customCommands.extractNothingDetail"));
+                    return;
+                }
+                if (skipped > 0) {
+                    notifications.info(tn("story.customCommands.extractSkipped", skipped));
+                }
+                openStoryCommandTab(context, command.id, command.name);
+            },
+        },
         // Absent rather than greyed when there is nothing to repair or no character to repair it to:
         // this is a rung the author reaches for after a paste, not a standing property of a row.
         ...(menuSpeakerTargets.length > 0 ? [{
@@ -2334,6 +2491,18 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             onClick: () => void editor.splitSceneAtRow(menuTarget),
         }] : []),
         { id: "sep-op", separator: true },
+        // A review thread lives in its own document, so it is offered whatever the story allows; the
+        // popover itself greys out while the comments document cannot be written.
+        ...(payload?.storyId && payload.sceneId && scene.blocks[menuTarget] ? [{
+            id: "comment",
+            label: t("storyComments.add"),
+            onClick: () => openStoryCommentPopover({
+                storyId: payload.storyId,
+                sceneId: payload.sceneId,
+                blockId: menuTarget,
+                text: storyRowCommentText(scene.blocks[menuTarget]),
+            }),
+        }] : []),
         { id: "play", label: t("story.rowMenu.playFromHere"), onClick: () => playFromRow(menuTarget) },
         { id: "inspector", label: t("story.rowMenu.openInspector"), onClick: () => editor.activateBlockForInspectorOrOp(menuTarget) },
         // Only on a row a command line owns: a text row, a blank line and a draft row are text already,
@@ -2344,6 +2513,17 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             ...freeze.menuRow(),
             onClick: () => editRowAsText(menuTarget),
         }] : []),
+        // Reading history writes nothing, so it stays live on a frozen project; restoring from the
+        // dialog is what the freeze guards.
+        { id: "row-history", label: t("sceneHistory.rowMenu"), onClick: () => setRowHistoryTarget({ storyId: document.id, sceneId: scene.id, blockId: menuTarget }) },
+        // Rename / find references for what the row names: its variables, or the label it declares.
+        ...storyRowRefactorMenu({
+            block: scene.blocks[menuTarget],
+            storyId: document.id,
+            sceneId: scene.id,
+            variables: editor.commandContext.variables,
+            writeRow: () => freeze.menuRow(),
+        }),
         { id: "sep-del", separator: true },
         { id: "delete", label: t("story.rowMenu.delete"), ...freeze.menuRow(), onClick: () => void editor.deleteRows(editor.selectedBlockIds.size > 0 ? [...editor.selectedBlockIds] : [menuTarget]) },
     ] : [];
@@ -2375,10 +2555,6 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             which no scope of this document's covers. See `storySceneReadOnly`. */}
         <StoryDocumentScopeProvider value={storyScope}>
         <StoryRowActionsContext.Provider value={effectiveRowActions}>
-        {/* Who else in a live session is writing which row. One subscription for the whole list:
-            the session publishes on every operation anybody in the room applies, and a row asking
-            for itself would repaint the screenful on every remote keystroke. */}
-        <StoryRowClaimsProvider storyId={payload?.storyId}>
         <div
             ref={editor.rootRef}
             tabIndex={0}
@@ -2386,7 +2562,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             data-help-topic="storyScene"
             data-story-density={editor.density}
             style={storyEditorRootStyle(editor.density, editor.visibleRows.length)}
-            className="flex h-full min-h-0 flex-col bg-surface text-fg outline-none"
+            className="relative flex h-full min-h-0 flex-col bg-surface text-fg outline-none"
             onFocus={editor.focusWorkspace}
             onFocusCapture={handleEditorFocusCapture}
             // Freeze-wrapped for the same reason the paste is: this handler's one job is to arm the
@@ -2401,6 +2577,8 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             onCut={scriptOpen ? undefined : freeze.run(editor.cutSelectionToClipboard)}
             onPaste={scriptOpen ? undefined : freeze.run(editor.handlePaste)}
         >
+            {/* An agent set the story editor read-only while it works; the author can switch it back. */}
+            <AgentEditorLockCapsule area="story" />
             <div className="flex min-h-[44px] items-center gap-3 border-b border-edge px-3">
                 <div className="flex min-w-0 items-center gap-2">
                     <FileText className="h-4 w-4 shrink-0 text-primary" />
@@ -2417,6 +2595,18 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                         the three controls that remain do not move when these two go. */}
                     {!scriptOpen ? (
                     <>
+                    {/* Find and replace had a shortcut and nothing else: a writer who did not already
+                        know Mod+F had no way to learn the feature existed. */}
+                    <button
+                        type="button"
+                        onClick={() => (findOpen ? setFindOpen(false) : openFind())}
+                        data-tip={t("story.find.open")}
+                        aria-label={t("story.find.open")}
+                        aria-pressed={findOpen}
+                        className={["rounded-md p-1.5 transition-colors", findOpen ? "bg-primary/15 text-primary" : "text-fg-muted hover:bg-fill hover:text-fg"].join(" ")}
+                    >
+                        <Search className="h-4 w-4" />
+                    </button>
                     {/* One control for the whole of "what is on this page".
                         A separate "narrative only" toggle used to sit to its left, and it was a
                         mistake twice over: it was one point inside this button's own space, and its
@@ -2532,6 +2722,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                     invalidPattern={findMatcher.error !== undefined}
                     freeze={freeze}
                     matchCount={findMatches.length}
+                    hiddenMatchCount={hiddenFindMatchCount}
                     activeMatch={findMatches.length === 0 ? 0 : activeFindIndex + 1}
                     onNext={() => stepMatch(1)}
                     onPrevious={() => stepMatch(-1)}
@@ -2562,18 +2753,15 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                 onMouseDown={editor.focusRoot}
                 onScroll={handleScroll}
             >
-                {/* Both refusals, not one. The card used to be held back by the session alone, so
-                    an ordinary freeze - a version on screen, a merge, recovery - left its three
-                    fields taking input that the write boundary then discarded: the scene appeared
-                    to be renamed until the tab was reopened. `storyEditGuard` picks whichever of
-                    the two applies and hands over its sentence. */}
+                {/* The freeze, so an ordinary freeze - a version on screen, a merge, recovery -
+                    does not leave its fields taking input the write boundary then discards. */}
                 <StorySceneOverviewBlock
                     document={document}
                     scene={scene}
                     backgroundAsset={backgroundAsset}
                     onUpdateScene={editor.updateSceneMetadata}
                     panelStateService={panelStateService}
-                    writes={storyEditGuard(freeze, liveSession)}
+                    writes={freeze}
                 />
                 <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={handleDragStart} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
                     {/* `items` stays the WHOLE list, not the window. dnd-kit tolerates a rect it has
@@ -2588,6 +2776,17 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                                 return null;
                             }
                             const row = stabilizeRow(projected);
+                            const slotHere = editor.shouldRenderActiveInsertSlot && editor.editorMode.kind === "insert" && !editor.editorMode.slot.replaceBlockId && insertSlotPlacement !== null && insertSlotPlacement.hostId === row.block.id;
+                            /**
+                             * What the rails leaving this row should meet. Normally the next row of the
+                             * list (its own `nextRowDepth`), but a slot drawn in this row's wrapper is
+                             * not in that list — so at the end of a block the host's lookahead still
+                             * said "the branch ends here" while the slot below carried the rails on:
+                             * one elbow at the host's line, a gap, another at the slot's. With the
+                             * slot's depth as the lookahead the two become one line, ending where the
+                             * line being typed is (see `StoryBlockRowProps.nextDepthOverride`).
+                             */
+                            const slotFollowDepth = slotHere && insertSlotPlacement !== null ? insertSlotPlacement.depth : undefined;
                             return (
                             <div
                                 key={row.block.id}
@@ -2605,6 +2804,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                                     <InsertRow
                                         mode={editor.editorMode}
                                         depth={row.depth}
+                                        density={editor.density}
                                         characters={editor.characters}
                                         commandContext={editor.commandContext}
                                         inputRef={editor.insertInputRef}
@@ -2613,6 +2813,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                                         onCommitNarration={focusNext => editor.commitNarrationFromInsert(focusNext)}
                                         onDismissChooser={editor.dismissInsertChooser}
                                         onDiscardSlot={editor.discardInsertSlot}
+                                        onEscapeSlot={editor.escapeInsertSlot}
                                         onResolveLine={editor.resolveInsertLine}
                                         onCommitInvalid={editor.commitInvalidFromInsert}
                                         onChooseCommand={editor.chooseCommand}
@@ -2631,6 +2832,11 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                                     <InsertRow
                                         mode={editor.editorMode}
                                         depth={row.depth}
+                                        // The row this slot stands in for is gone while it is open, so the
+                                        // rails end here exactly where the row's own would have: at the
+                                        // lookahead the row already carries.
+                                        nextDepth={row.nextRowDepth ?? 0}
+                                        density={editor.density}
                                         characters={editor.characters}
                                         commandContext={editor.commandContext}
                                         inputRef={editor.insertInputRef}
@@ -2639,6 +2845,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                                         onCommitNarration={focusNext => editor.commitNarrationFromInsert(focusNext)}
                                         onDismissChooser={editor.dismissInsertChooser}
                                         onDiscardSlot={editor.discardInsertSlot}
+                                        onEscapeSlot={editor.escapeInsertSlot}
                                         onResolveLine={editor.resolveInsertLine}
                                         onCommitInvalid={editor.commitInvalidFromInsert}
                                         onChooseCommand={editor.chooseCommand}
@@ -2666,14 +2873,23 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                                     rowHighlight={rowHighlight}
                                     dragGroupSize={dragGroupSizeFor(row.block.id)}
                                     coDragging={draggingGroup.size > 1 && draggingGroup.has(row.block.id)}
+                                    commentColumn={commentColumn}
+                                    nextDepthOverride={slotFollowDepth}
                                 />
                                 )}
-                                {editor.shouldRenderActiveInsertSlot && editor.editorMode.kind === "insert" && !editor.editorMode.slot.replaceBlockId && editor.editorMode.slot.afterBlockId === row.block.id ? (
+                                {slotHere && editor.editorMode.kind === "insert" && insertSlotPlacement !== null ? (
                                     <InsertRow
                                         mode={editor.editorMode}
-                                        // Inserting *inside* this row (its `+ Add action`) nests one level
-                                        // deeper; a sibling-after slot keeps the row's own depth.
-                                        depth={editor.editorMode.slot.target?.parentId === row.block.id ? row.depth + 1 : row.depth}
+                                        emptyEnter={editor.insertSlotEnterAction}
+                                        // Where the line will land (see `resolveInsertSlotPlacement`):
+                                        // inside the host one level deeper, or beside it at its depth.
+                                        depth={insertSlotPlacement.depth}
+                                        // The slot is drawn under the host row, so whatever follows
+                                        // that row follows it too — the host's own lookahead is the
+                                        // slot's. At the end of a block that is 0, and the rails end
+                                        // with a turn into this line instead of running on past it.
+                                        nextDepth={row.nextRowDepth ?? 0}
+                                        density={editor.density}
                                         characters={editor.characters}
                                         commandContext={editor.commandContext}
                                         inputRef={editor.insertInputRef}
@@ -2682,6 +2898,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                                         onCommitNarration={focusNext => editor.commitNarrationFromInsert(focusNext)}
                                         onDismissChooser={editor.dismissInsertChooser}
                                         onDiscardSlot={editor.discardInsertSlot}
+                                        onEscapeSlot={editor.escapeInsertSlot}
                                         onResolveLine={editor.resolveInsertLine}
                                         onCommitInvalid={editor.commitInvalidFromInsert}
                                         onChooseCommand={editor.chooseCommand}
@@ -2702,6 +2919,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                     <InsertRow
                         mode={editor.editorMode}
                         depth={0}
+                        density={editor.density}
                         characters={editor.characters}
                         commandContext={editor.commandContext}
                         inputRef={editor.insertInputRef}
@@ -2710,6 +2928,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                         onCommitNarration={focusNext => editor.commitNarrationFromInsert(focusNext)}
                         onDismissChooser={editor.dismissInsertChooser}
                         onDiscardSlot={editor.discardInsertSlot}
+                                        onEscapeSlot={editor.escapeInsertSlot}
                         onResolveLine={editor.resolveInsertLine}
                         onCommitInvalid={editor.commitInvalidFromInsert}
                         onChooseCommand={editor.chooseCommand}
@@ -2726,7 +2945,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                         // Down off the last row lands the keyboard cursor here; the ring is how the
                         // author sees that Enter will open a new row (see moveActiveRowSelection).
                         className={[
-                            "mt-1 flex min-h-[32px] w-full items-center gap-2 pl-[var(--nl-story-gutter)] pr-3 text-left text-sm italic",
+                            "mt-1 flex min-h-[32px] w-full items-center gap-2 pl-[var(--nl-story-gutter)] pr-3 text-left text-sm ",
                             editor.addRowFocused
                                 ? "bg-primary/10 text-fg-muted ring-1 ring-inset ring-primary/50"
                                 : "text-fg-subtle hover:bg-fill-subtle hover:text-fg-muted",
@@ -2772,9 +2991,16 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                         <ul className="flex flex-col gap-1">
                             {EMPTY_SCENE_EXAMPLES.map(example => (
                                 <li key={example.commandId} className="flex flex-wrap items-baseline gap-x-2">
-                                    <code className="rounded-md border border-edge-subtle bg-surface-sunken px-1.5 py-0.5 font-mono text-2xs text-fg-muted">
+                                    {/* It looked like something to press, so it is: the line goes into a
+                                        new row as typed, with the caret after it for the arguments. */}
+                                    <button
+                                        type="button"
+                                        className="rounded-md border border-edge-subtle bg-surface-sunken px-1.5 py-0.5 font-mono text-2xs text-fg-muted transition-colors hover:border-primary/50 hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
+                                        onClick={() => editor.startTrailingSlotWith(`${emptyExampleLine(example.commandId, editor.slashAtAlias ? "@" : "/")} `)}
+                                        {...freeze.writes()}
+                                    >
                                         {emptyExampleLine(example.commandId, editor.slashAtAlias ? "@" : "/")}
-                                    </code>
+                                    </button>
                                     <span className="text-2xs">{t(example.key)}</span>
                                 </li>
                             ))}
@@ -2881,6 +3107,8 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                             onToggleSkipTyping={togglePreviewSkipTyping}
                             stageAspectRatio={previewStacked ? preview.designSize.width / preview.designSize.height : undefined}
                             layers={layersApi}
+                            stageEdit={stageEditApi}
+                            onRevealRow={blockId => editor.selectRow(blockId, undefined, "jump")}
                             camera={previewCamera}
                             view={previewPane?.view}
                             onSetView={setPreviewView}
@@ -2893,6 +3121,14 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             </div>
             {/* Opens already parsed, writes nothing until it is confirmed, and leaves the document
                 (and the cast) untouched on cancel. It is a paste affordance and has no menu entry. */}
+            <StoryRowHistoryModal
+                target={rowHistoryTarget}
+                onClose={() => setRowHistoryTarget(null)}
+                characters={editor.characters}
+                scene={scene}
+                scenes={document.scenes}
+                readLine={readRowLineForHistory}
+            />
             {editor.pasteWizard ? (
                 <StoryPasteWizardModal
                     open
@@ -2903,11 +3139,11 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                     onSaveSeparator={editor.savePasteSeparator}
                     onForgetSeparator={editor.forgetPasteSeparator}
                     onCancel={editor.cancelPasteWizard}
+                    onPastePlain={editor.pastePasteWizardAsPlain}
                     onConfirm={editor.confirmPasteWizard}
                 />
             ) : null}
         </div>
-        </StoryRowClaimsProvider>
         </StoryRowActionsContext.Provider>
         </StoryDocumentScopeProvider>
         </StoryRefNavigationProvider>

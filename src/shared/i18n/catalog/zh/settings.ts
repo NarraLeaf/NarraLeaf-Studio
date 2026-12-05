@@ -11,6 +11,7 @@ export const settings = {
     persistFailed: "保存设置失败",
     resetToDefault: "恢复默认值",
     customColor: "自定义颜色…",
+    actionDone: "已完成",
     source: {
         official: "官方源",
         noMirror: "不使用镜像",
@@ -28,6 +29,17 @@ export const settings = {
         denied: "无法读取系统字体。将窗口置于前台后重试",
         failed: "读取本机字体失败：{message}",
         notInstalled: "未安装",
+    },
+    groups: {
+        update: "更新",
+        story: "故事编辑器",
+        spellcheck: "拼写检查",
+        snapshots: "场景快照",
+        textEditor: "文本编辑器",
+        blueprint: "蓝图",
+        editorTabs: "标签与窗口",
+        cacheAndLogs: "缓存与日志",
+        reset: "还原",
     },
     categories: {
         general: {
@@ -155,7 +167,7 @@ export const settings = {
         },
         editorFontSize: {
             label: "故事编辑器字号",
-            description: "场景编辑器中故事文本的字号（px，{min}-{max}）",
+            description: "场景编辑器中故事文本的字号（{min}-{max}）",
         },
         editorFontFamily: {
             label: "故事编辑器字体",
@@ -184,7 +196,7 @@ export const settings = {
             description: "拖到空白画布后松开即可选择节点，该节点的输出连到此引脚",
         },
         slashAtAlias: {
-            label: "用“@”打开动作创建",
+            label: "用「@」打开动作创建",
             description: "以防中文输入法的「/」与「、」冲突",
         },
         localizedCommands: {
@@ -222,7 +234,7 @@ export const settings = {
         spellcheckLanguage: {
             label: "拼写检查语言",
             description: "在故事正文中标出拼写错误。译文一律不检查",
-            noDictionary: "尚未安装本项目所用语言的拼写词典。",
+            noDictionary: "尚未安装本项目所用语言的拼写词典",
             options: {
                 followProject: "跟随项目语言",
                 off: "不检查拼写",
@@ -285,6 +297,18 @@ export const settings = {
             label: "界面模板注册表地址",
             description: "模板商店索引的来源地址",
         },
+        autoSnapshotEnabled: {
+            label: "场景自动快照",
+            description: "按固定间隔为有改动的场景保存副本，可在「场景历史」面板中查看",
+        },
+        autoSnapshotInterval: {
+            label: "自动快照间隔",
+            description: "自首次未记录的改动起，经过该时长后保存快照",
+        },
+        autoSnapshotKeep: {
+            label: "保留的近期自动快照数",
+            description: "按场景计算；更早的自动快照每天保留一份、保留两周，手动快照不会被清理",
+        },
         checkpointInterval: {
             label: "自动检查点间隔",
             description: "相邻检查点的时间间隔，仅在确有改动时记录；设为 0 表示关闭",
@@ -299,7 +323,7 @@ export const settings = {
         },
         projectDefaultAuthor: {
             label: "新建项目的默认作者",
-            description: "创建项目时预填作者，已有项目保持不变",
+            description: "创建项目时预填作者，为空时作者栏留空；已有项目保持不变",
         },
         versionControlAuthor: {
             label: "作者名",
@@ -312,6 +336,10 @@ export const settings = {
         confirmBeforeClose: {
             label: "关闭工作区时弹出提示",
             description: "关闭工作区窗口时先询问确认",
+        },
+        closeShowsLauncher: {
+            label: "关闭工作区后显示启动器",
+            description: "关闭此项时，关闭工作区窗口后不显示启动器，NarraLeaf Studio 在后台继续运行",
         },
         reopenLastProject: {
             label: "启动时打开上次的项目",
@@ -340,6 +368,15 @@ export const settings = {
             description: "标题栏中「文件」「帮助」以及各面板菜单的位置",
             unsupportedPlatform: "在 macOS 上，这些菜单位于系统菜单栏",
         },
+        teamAvatarVisible: {
+            label: "显示 Team 头像",
+            description: "工程连接到 Team 服务器时，在标题栏显示你的 Team 账号头像",
+            noServer: "连接到 Team 服务器后可用",
+        },
+        teamLatencyVisible: {
+            label: "显示 Team 服务器延迟",
+            description: "在状态栏的服务器名称旁显示到 Team 服务器的往返延迟",
+        },
         titleBarSearchVisible: {
             label: "显示标题栏搜索框",
             description: "标题栏中间的搜索框",
@@ -360,6 +397,14 @@ export const settings = {
             label: "本机名称",
             description: "会与账号一同显示给协作者。为空时使用主机名",
         },
+        teamProjectsPlacement: {
+            label: "团队项目显示位置",
+            description: "Team 服务器上的项目在启动器中的显示位置",
+            options: {
+                projects: "显示在项目列表",
+                team: "显示在 Team 页面",
+            },
+        },
         agentAccess: {
             label: "MCP 端点",
         },
@@ -369,7 +414,7 @@ export const settings = {
         },
         projectTrust: {
             label: "受信任的项目",
-            description: "非 Studio 创建的项目，以及它们是否可以运行。",
+            description: "非 Studio 创建的项目，以及它们是否可以运行",
         },
         cacheInventory: {
             label: "缓存文件",
@@ -389,10 +434,10 @@ export const settings = {
             confirm: "还原布局",
         },
         resetAllPreferences: {
-            label: "还原所有设置",
+            label: "全部恢复默认值",
             description: "把所有设置恢复为默认值；项目、项目历史和统计数据不受影响",
-            action: "还原",
-            confirm: "全部还原",
+            action: "恢复",
+            confirm: "全部恢复",
         },
     },
     dictionaries: {
@@ -404,16 +449,16 @@ export const settings = {
         download: "下载",
         update: "更新",
         downloading: "正在下载…",
-        failed: "无法获取词典列表。检查设置中的网络策略。",
+        failed: "无法获取词典列表。检查设置中的网络策略",
+        removeFailed: "无法删除该词典，请重试",
         installed: {
             title: "已安装",
             emptyTitle: "尚未安装词典",
-            emptyDescription: "下载词典后即可对正文进行拼写检查。",
         },
         available: {
             title: "可下载",
-            prompt: "尚未获取词典列表。",
-            none: "可用词典已全部安装。",
+            prompt: "尚未获取词典列表",
+            none: "可用词典已全部安装",
         },
     },
     servers: {
@@ -428,11 +473,19 @@ export const settings = {
         signOut: "退出登录",
         usedBy: "使用此登录的项目：{projects}",
         unused: "尚无项目使用此登录",
+        // 有使用该服务器的项目打开时不允许退出登录：服务器设置只在项目之外修改。
+        signOutBlocked: "请先关闭使用此服务器的项目：{projects}",
+        signOutConfirm: "确认退出",
+        signOutWarning: "退出后，{projects} 将无法与该服务器同步，需重新登录",
+        signOutWarningUnused: "退出后需重新登录才能访问该服务器",
+        signOutFailed: "退出登录失败，请重试",
         signIn: "登录",
         signingIn: "正在登录…",
         addressLabel: "服务器地址",
-        addressPlaceholder: "nlteam://studio.example.lan:41402",
+        addressPlaceholder: "nlteam://studio.example.lan:54080",
         reached: "{address} 上的服务器是 {name}",
+        changeAddress: "更改地址",
+        replaces: "本机已在该服务器以 {name} 的身份登录，继续登录将替换该账号",
         tokenLabel: "访问令牌",
         tokenPlaceholder: "粘贴访问令牌",
         hint: "访问令牌由服务器管理员签发",
@@ -440,10 +493,42 @@ export const settings = {
         passwordLabel: "密码",
         useToken: "改用访问令牌",
         usePassword: "改用用户名和密码",
+        useBrowser: "改用浏览器登录",
+        useDevice: "改用设备码登录",
+        otherMethods: "其他登录方式",
+        // 浏览器没能自动回到 Studio 时（代理、端口被拦、扩展改写），回调地址仍停在浏览器地址栏里，
+        // 粘贴进来等同于回调本身。
+        browserCallback: {
+            done: "我已完成登录",
+            label: "回调地址",
+            hint: "如果浏览器没有自动返回，请复制浏览器地址栏中的完整地址并粘贴到此处",
+            mismatch: "该地址不是本次登录的回调地址",
+            gone: "本次登录已结束，请重新登录",
+        },
+        browserLead: "将在浏览器中打开 {name} 的登录页，登录并授权后会自动返回此处",
+        browserSignIn: "在浏览器中登录",
+        browserWaiting: "请在浏览器中完成登录…",
+        deviceLead: "适合浏览器无法回到 Studio 的情况（远程桌面、其他设备上的浏览器）。会显示一个代码，在 {name} 的页面上输入它并允许即可",
+        deviceSignIn: "获取设备码",
+        deviceWaiting: "等待在浏览器中确认…",
+        deviceCode: "在 {url} 输入此代码：",
+        deviceOpened: "已尝试在浏览器中打开这个页面；也可以在任何设备上手动打开",
+        browserProblems: {
+            denied: "已在浏览器中拒绝授权",
+            timeout: "等待浏览器登录超时，请重试",
+            refused: "服务器没有接受这次登录，请重试",
+            unreachable: "无法连接服务器",
+            unknown: "浏览器登录没有完成",
+        },
         signInRefused: "服务器未接受该用户名和密码",
         signInUnavailable: "本机无法使用密码登录",
+        codeLabel: "验证码",
+        codeLead: "这个账号还需要验证器应用里的 6 位验证码",
+        signInBadCode: "验证码不对，请输入验证器里当前显示的那一个",
+        signInNeedsEnrollment: "服务器要求两步验证，请先在网页控制台的“安全”里设置好，再回来登录",
         noAccount: "{name} 不签发账号，无法添加。请向其管理员索取账号",
         joined: {
+            title: "已添加服务器",
             signedInAs: "已以 {name} 的身份登录",
             projects: {
                 other: "{count} 个项目",
@@ -541,8 +626,12 @@ export const settings = {
             trust: "信任",
             revoke: "取消信任",
             delete: "从列表中移除",
+            revokeConfirm: "确认取消信任",
+            deleteConfirm: "确认移除",
+            failed: "操作失败，请重试",
+            loadFailed: "无法读取受信任项目列表",
             deleteCovered: "位于已信任的项目内，无法移除",
-            reloadNote: "已打开的项目在信任状态变更时重新载入。",
+            reloadNote: "已打开的项目在信任状态变更时重新载入",
             origin: {
                 package: "来自项目包",
                 remote: "来自远程源",
@@ -557,6 +646,8 @@ export const settings = {
             unavailable: "无法读取",
             clear: "清理",
             clearAll: "全部清理",
+            clearAllConfirm: "确认清理 {size}",
+            clearFailed: "清理失败，部分文件可能正在使用",
             refresh: "重新统计",
             freed: "已释放 {size}",
             buckets: {
@@ -629,6 +720,24 @@ export const settings = {
         planSummary: "{change} 项将变更，{same} 项已相同，{skipped} 项跳过",
         skippedUnknown: "{key}：当前版本的 Studio 不支持此设置",
         skippedInvalid: "{key}：{reason}",
+        team: {
+            hint: "已登录 Team 时，可以把这些设置备份到服务器；换电脑后登录同一个账号即可恢复",
+            server: "Team 服务器",
+            backup: "备份到 Team",
+            backupConfirmTitle: "备份到 {server}",
+            backupConfirmMessage: "服务器上该账号已有的设置备份会被本机当前的设置替换",
+            backupConfirmAction: "替换备份",
+            restore: "从 Team 恢复…",
+            backedUp: "已备份到 {server}",
+            nothingKept: "{server} 上还没有这个账号的设置备份",
+            signedOut: "没有登录这个服务器，或者登录已失效，请重新登录",
+            forbidden: "管理员没有为这个账号开启设置同步",
+            forbiddenUpload: "管理员设置为只能恢复，不能上传新的设置",
+            tooLarge: "设置文件超过了服务器允许的大小",
+            unsupported: "这个服务器的版本还不支持保存 Studio 设置",
+            unreachable: "连接不上服务器",
+            failed: "服务器拒绝了这次操作",
+        },
     },
     network: {
         test: "测试",

@@ -9,7 +9,7 @@
 - studio 入口必须是 ESM，默认导出 `definePlugin({ setup(app) {} })`，从 `narraleaf-studio/plugin` 导入 API。
 - runtime 入口必须是 ESM，默认导出 `defineRuntimePlugin({ setup(app) {} })`，从 `narraleaf-studio/runtime` 导入 API。
 - Studio 只加载 manifest 声明的 entry 文件；开发者必须自己打包源码和依赖，每个 entry 都是自包含单文件。
-- studio 入口的 React 相关包使用 Studio host external；runtime 入口不提供 React。
+- 两种入口的 React 相关包都使用宿主提供的 host external；runtime 入口不提供 `react-dom/client`。
 - 所有插件贡献的 ID、widget type、blueprint node type、action id、panel id、keybinding id 都必须以插件 ID 为前缀。
 - 不要 import `@/...`、preload、`getInterface()`、Electron API 或 Node API。studio 入口需要特权能力时用 `app.privileged`；runtime 入口没有特权能力。
 
@@ -159,7 +159,12 @@ plugin.fs.grant
 plugin.install.approve
 ```
 
-文件系统权限的 `path` 是真实路径字符串。授权按 `pluginId@version` 保存；插件版本号改变后需要用户重新授权。
+文件系统权限的 `path` 是真实路径字符串。
+
+授权记的是作者批准过的**权限集合**，不是版本号：更新后的 manifest 要的不比已批准的多，就沿用原授权、不再询问，
+无论版本号怎么变；多出一项运行时能力、sidecar、构建依赖、外部链接、网络地址、Agent 工具（或把只读工具改成写入工具）
+或手写权限，就重新询问。作者拒绝则插件被停用。`blueprintNodes`、`widgets`、`runtimeData` 这类 id 清单不派生权限，
+增删它们不会引起询问。
 
 ### 插件名称与说明的翻译
 
@@ -268,7 +273,7 @@ export default definePlugin({
   setup(app) {
     const disposeKeybinding = app.services.ui.keybindings.register({
       id: `${app.plugin.id}.hello`,
-      key: "cmd+shift+h",
+      key: "mod+shift+h", // mod：macOS 上是 Cmd，其他平台是 Ctrl
       description: "Show plugin greeting",
       handler: () => {
         app.services.ui.notifications.success("Hello from plugin");
@@ -854,16 +859,17 @@ export default defineConfig({
 
 ## 安装和验证
 
-1. 打开 Launcher。
-2. 进入 Plugins。
-3. 点击 Install Local。
-4. 选择包含 `manifest.json` 的插件目录。
-5. 点击 Approve Permissions。
-6. 如果授权成功，插件会自动启用；也可以手动 Enable。
-7. 打开 workspace。
-8. 检查 workspace notification 和 Launcher 插件状态。
+1. 打开 Launcher 的「插件」页（工作区左边栏的「插件」面板有同一份列表）。
+2. 选择「从文件夹安装」（Install from folder），选中包含 `manifest.json` 的插件目录（构建产物目录，例如 `dist/`）。
+3. 在弹出的权限窗口中批准。批准后插件自动启用。
+4. 打开项目，在插件面板中确认它显示「正在此处运行」。
 
-更新插件时提升 `manifest.version`，重新安装同一插件目录，然后重新授权。
+改完代码后的循环：重新构建，再「从文件夹安装」同一目录（同版本直接覆盖；权限没有扩大就沿用原授权），
+然后在工作区插件面板该插件行的菜单里选「在此工作区重新载入」。每次载入的 `import()` 都带一次性的查询参数，
+所以**同版本重装后重新载入跑的就是新代码**，不需要提升版本号，也不需要重开工作区。
+载入失败的插件在同一菜单里是「重试」。runtime 入口的改动在重新运行 Dev Mode 后生效。
+
+插件注册在 `window` 上的监听、打过的全局补丁收不回来；碰到这类残留时用插件面板横幅上的「重启」重启工作区。
 
 ## API 参考
 
@@ -880,10 +886,12 @@ export default definePlugin({
   async setup(app) {
     const prefix = app.plugin.id;
 
-    const disposeKeys = app.services.ui.keybindings.registerMany([
+    // 每个 register / registerMany 都返回 PluginCleanup，并由宿主记账：插件卸载时宿主会回收它们，
+    // 所以这里不必自己返回 cleanup。只有宿主不知道的资源（定时器、自己挂在 window 上的监听）才需要。
+    app.services.ui.keybindings.registerMany([
       {
         id: `${prefix}.command`,
-        key: "cmd+shift+p",
+        key: "mod+shift+p",
         description: "Run plugin command",
         handler: () => app.services.ui.notifications.info("Command executed"),
       },
@@ -897,10 +905,8 @@ export default definePlugin({
       order: 900,
     });
 
-    return () => {
-      disposeKeys();
-      app.services.ui.actions.unregister(`${prefix}.action`);
-    };
+    const timer = setInterval(() => { /* 宿主不知道的资源 */ }, 60_000);
+    return () => clearInterval(timer);
   },
 });
 ```
@@ -910,8 +916,10 @@ export default definePlugin({
 | 现象 | 检查 |
 | --- | --- |
 | 安装失败 | `manifest.json` 不是合法 JSON，或 `id` / `version` / `entries` 校验失败（`manifestVersion` 必须是 `2`，`entries` 至少声明一个 target，每个入口文件必须存在）。 |
-| 授权后仍不能启用 | `manifest.version` 已变更，需要重新批准当前版本。 |
-| workspace 不加载插件 | 插件不是 `enabled` 状态、没有声明 `entries.studio`，或上次有 `lastError`。改好代码后在插件面板按「重试」——它清掉 `lastError` 并在当前窗口重新载入。 |
+| 更新后仍不能启用 | 新版本的权限比已批准的多（新增运行时能力、网络地址、Agent 工具等），需要重新授权；拒绝会停用插件。 |
+| workspace 不加载插件 | 插件不是 `enabled` 状态、没有声明 `entries.studio`，或上次有 `lastError`。改好代码、重装后在插件面板该行的菜单里按「重试」，它清掉 `lastError` 并在当前窗口重新载入。 |
+| 重装后行为没变 | 还没重新载入。在插件面板该行的菜单里选「在此工作区重新载入」。 |
+| 快捷键只在 macOS 上生效 | `key` 写了 `cmd`，它在所有平台都表示 Meta 键。跨平台写 `mod`。 |
 | `import` 失败 | 入口不是 ESM，或打包后仍有未被处理的外部依赖。 |
 | `definePlugin` 不可用 | 插件不在 workspace plugin runtime 中运行，或导入名不是 `narraleaf-studio/plugin`。 |
 | `defineRuntimePlugin` 不可用 | 代码不在游戏执行环境（Dev Mode/Preview/Production）中运行，或导入名不是 `narraleaf-studio/runtime`。 |

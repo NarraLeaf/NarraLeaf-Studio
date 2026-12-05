@@ -47,7 +47,7 @@ import { FileSystemService } from "../core/FileSystem";
 import { ProjectService } from "../core/ProjectService";
 import { UuidService } from "../core/UuidService";
 import { EventEmitter } from "../ui/EventEmitter";
-import { HistoryService } from "../history/HistoryService";
+import { HistoryService, type HistoryPushRequest } from "../history/HistoryService";
 import type { HistoryLabel, HistoryScopeId } from "../history/historyModel";
 import { projectHistoryScope, storySceneHistoryScope } from "../history/historyScopes";
 import { reportWorkspaceAnomaly } from "@/lib/workspace/recovery/anomalyLog";
@@ -62,6 +62,19 @@ import { findDeclarationBlock } from "@shared/types/story/declarations";
 import { listSceneIdsInDocumentOrder } from "@shared/types/story/order";
 import { mintSceneRuntimeName, sceneRuntimeName } from "@shared/types/story/sceneRuntimeName";
 import { assertValidStoryId } from "@shared/utils/storyId";
+import { StoryDocumentJsonCache } from "./storyDocumentJson";
+import { applyStoryOpToDocument, storyOpSceneReach } from "@shared/story/applyStoryOp";
+import type { TeamStoryLibraryOp } from "@shared/authority/project";
+import { storyDiffToOps } from "@shared/story/storyDiffToOps";
+import { sameRecord } from "@/lib/live/recordRestore";
+import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
+import {
+    applyStoryOpToLibrary,
+    parseStoryDocument,
+    parseStoryLibrary,
+    STORY_LIBRARY_PATH,
+    storyDocumentPath,
+} from "@shared/authority/storyFiles";
 import {
     createChapter as createStoryChapterModel,
     createEmptyStoryDocument,
@@ -121,6 +134,12 @@ type BlockTarget = {
  * spell one of them. `false` is the ordinary answer for a story the sink does not speak for, and the
  * service then does precisely what it does with no sink at all.
  */
+/**
+ * How long a whole-scene send stands as the base of the next send to the same scene while its effects
+ * have not come back. A refused operation never lands, so this is what stops it being the base forever.
+ */
+const SCENE_IN_FLIGHT_MS = 10_000;
+
 export type StoryOpSink = {
     /**
      * Take one operation, or decline it.
@@ -133,8 +152,19 @@ export type StoryOpSink = {
      * the entries themselves have to - the machine that pasted read them out of its own memory, and
      * an effect saying "look this text id up in your own library" would derive nothing anywhere
      * else. Absent for every operation that derives nothing, which is all of them but a paste.
+     *
+     * `sent` is called, before this returns, with the id the operation went to the server under -
+     * only by a sink that sends it (a team project's), and only when it did. The service then shows
+     * the edit at once and settles it when that id's effect or refusal comes back; see
+     * {@link StoryService.applyLiveOp} and {@link StoryService.abandonPending}.
      */
-    handle(storyId: StoryId, op: LiveStoryOp, derived?: LiveDerived): boolean;
+    handle(storyId: StoryId, op: LiveStoryOp, derived?: LiveDerived, sent?: (clientId: string) => void): boolean;
+    /**
+     * Take making or removing a whole story, or decline it. Only a team project's sink offers this:
+     * a live session was always about stories that already existed, so its vocabulary has no such
+     * verb and a session leaves this absent - which keeps the ordinary behaviour.
+     */
+    library?(storyId: StoryId, op: TeamStoryLibraryOp): boolean;
 };
 
 /** See {@link StoryService.captureStoryStructure}. */
@@ -167,6 +197,34 @@ export class StoryService extends Service<StoryService> implements IStoryService
     private readonly events = new EventEmitter<StoryServiceEvents>();
     /** Where edits go instead of into the document, when something else owns them. See {@link StoryOpSink}. */
     private opSink: StoryOpSink | null = null;
+    /**
+     * While a team server has not yet answered some of this window's own edits to a story: the story
+     * as the server last confirmed it, and those edits in the order they were sent.
+     *
+     * ## Why there are two documents
+     *
+     * Handed to the server, an edit used to show only when its effect came back - a row typed and
+     * entered vanished for a round trip and then appeared. Now it is applied at once to the document
+     * the editors draw (`documents`), and the server's copy is kept apart here. Everything that has
+     * to be the server's truth reads this one: the disk (a refused edit must never have been saved),
+     * the offline base (an edit in it would never be replayed), and the team's undo (whose "before"
+     * is read immediately before an effect lands). An arriving effect lands here; the drawn document
+     * is then this one with the edits still waiting laid over it again. A refused edit simply drops
+     * out of that list, which takes it off the screen.
+     *
+     * Absent for a story with nothing waiting, which is every story outside a team project.
+     */
+    private readonly confirmedDocs = new Map<StoryId, StoryDocument>();
+    private readonly pendingOps = new Map<StoryId, { clientId: string; op: LiveStoryOp }[]>();
+    /** Set while an effect of this window's own oldest waiting edit lands: the drawn document already shows it. */
+    private landingOwnHead = false;
+    /** What a whole-scene send left each scene as, until its effects land. See {@link sendSceneThroughSession}. */
+    private readonly scenesInFlight = new Map<string, { scene: StoryScene; at: number }>();
+    /**
+     * While a step recorded offline is worked out for the server (see {@link sendStepThroughSink}):
+     * the copy of one story its writes land on, and the operations they made, in order.
+     */
+    private stepDraft: { storyId: StoryId; document: StoryDocument; ops: LiveStoryOp[] } | null = null;
     private dirty = false;
     private revision = 0;
     /**
@@ -194,6 +252,14 @@ export class StoryService extends Service<StoryService> implements IStoryService
      * all stay owed.
      */
     private readonly dirtyDocuments = new Set<StoryId>();
+    /**
+     * The scenes' file text from the last save, so the next one re-serialises only the scenes that
+     * changed. See {@link StoryDocumentJsonCache}; every {@link mutateDocument} invalidates it.
+     */
+    private readonly documentJson = new StoryDocumentJsonCache();
+    /** Stories whose cache is still being filled in idle time; see {@link scheduleDocumentJsonWarm}. */
+    private readonly documentJsonWarming = new Set<StoryId>();
+    private documentJsonWarmHandle: { cancel: () => void } | null = null;
     private readonly dirtyAnimationAssets = new Set<StoryAnimationAssetId>();
     /** Absolute directories already known to exist; see {@link ensureDir}. */
     private readonly verifiedDirs = new Set<string>();
@@ -269,7 +335,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     public createStory(name: string): StoryLibraryEntry {
-        const trimmed = this.cleanName(name, "Untitled Story");
+        const trimmed = this.cleanName(name, translate("story.defaultNames.story"));
         const now = new Date().toISOString();
         const uuid = this.getUuidService();
         const storyId = this.generateUniqueStoryId();
@@ -285,8 +351,16 @@ export class StoryService extends Service<StoryService> implements IStoryService
             name: trimmed,
             now,
             generateId: () => uuid.generate(),
+            firstChapterName: translate("story.defaultNames.firstChapter"),
+            firstSceneName: translate("story.defaultNames.firstScene"),
         });
 
+        if (this.opSink?.library?.(storyId, { op: "create-story", entry, document }) === true) {
+            // Not here yet: the story appears when the server's effect for it comes back.
+            return entry;
+        }
+
+        this.forgetPending(storyId);
         this.documents.set(storyId, document);
         // Owed before it is attempted. The eager write below is a floating promise whose failure is
         // only logged, and `ensureStoryDocumentDir` can reject before the write is even reached - so
@@ -360,18 +434,14 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applyStoryName(storyId: StoryId, name: string): void {
+        const op: LiveStoryOp = { op: "rename-story", name };
+        // Both halves through the shared appliers the Team server runs: the library entry, and the
+        // document when it is loaded (one that is not is read with the new name next time).
         this.mutateLibrary(index => {
-            const target = index.stories.find(story => story.id === storyId);
-            if (target) {
-                target.name = name;
-                target.updatedAt = new Date().toISOString();
-            }
+            applyStoryOpToLibrary(index, storyId, op, { now: new Date().toISOString() });
         });
-        const document = this.documents.get(storyId);
-        if (document) {
-            this.mutateDocument(storyId, doc => {
-                doc.name = name;
-            });
+        if (this.documents.get(storyId)) {
+            this.applyOp(storyId, op);
         }
     }
 
@@ -389,6 +459,11 @@ export class StoryService extends Service<StoryService> implements IStoryService
         if (!entry) {
             return false;
         }
+        if (this.opSink?.library?.(storyId, { op: "delete-story" }) === true) {
+            // In a team project an undo is not this window's to record: the story goes when the
+            // server's effect comes back, and a saved version is how it comes back.
+            return true;
+        }
         const document = await this.loadStory(storyId).catch(() => null);
         const index = this.getLibraryIndex();
         const position = index.stories.findIndex(story => story.id === storyId);
@@ -403,7 +478,23 @@ export class StoryService extends Service<StoryService> implements IStoryService
         this.getHistoryService().pushCommand(projectHistoryScope(), {
             label: { key: "story.history.deleteStory" as TranslationKey, params: { name: storedEntry.name } },
             undo: async () => {
+                if (this.opSink) {
+                    if (this.getStoryEntry(storyId)) {
+                        refuseTeamStep(this.getContext(), "undo", "changed");
+                    }
+                    if (!storedDocument) {
+                        // Nothing was read before the story went, so there is nothing to send back.
+                        refuseTeamStep(this.getContext(), "undo", "offline");
+                    }
+                    this.opSink.library?.(storyId, {
+                        op: "create-story",
+                        entry: JSON.parse(JSON.stringify(storedEntry)) as StoryLibraryEntry,
+                        document: JSON.parse(JSON.stringify(storedDocument)) as StoryDocument,
+                    });
+                    return;
+                }
                 if (storedDocument) {
+                    this.forgetPending(storyId);
                     this.documents.set(storyId, JSON.parse(JSON.stringify(storedDocument)) as StoryDocument);
                     this.dirtyDocuments.add(storyId);
                     await this.writeStoryDocument(storyId, this.getStoryDocument(storyId));
@@ -424,15 +515,54 @@ export class StoryService extends Service<StoryService> implements IStoryService
                 }
             },
             redo: () => {
+                if (this.opSink) {
+                    if (!this.getStoryEntry(storyId)) {
+                        refuseTeamStep(this.getContext(), "redo", "gone");
+                    }
+                    this.opSink.library?.(storyId, { op: "delete-story" });
+                    return;
+                }
                 this.removeStory(storyId);
             },
         });
         return true;
     }
 
+    /**
+     * Apply making or removing a whole story as the Team server applied it. Not recorded in the
+     * author's undo, like every other arriving effect.
+     */
+    public applyTeamLibraryOp(storyId: StoryId, op: TeamStoryLibraryOp): void {
+        if (op.op === "create-story") {
+            if (this.getStoryEntry(storyId)) {
+                return;
+            }
+            const document = structuredClone(op.document);
+            this.forgetPending(storyId);
+            this.documents.set(storyId, { ...document, id: storyId });
+            this.dirtyDocuments.add(storyId);
+            this.mutateLibrary(index => {
+                index.stories.push({ ...structuredClone(op.entry), id: storyId });
+                if (!index.defaultStoryId) {
+                    index.defaultStoryId = storyId;
+                }
+            });
+            void this.ensureStoryDocumentDir(storyId)
+                .then(() => this.writeStoryDocument(storyId, this.getStoryDocument(storyId)))
+                .catch(err => console.warn("[StoryService] failed to persist a story the team made", err));
+            this.events.emit("documentChanged", { storyId, document: this.getStoryDocument(storyId) });
+            return;
+        }
+        if (this.getStoryEntry(storyId)) {
+            this.removeStory(storyId);
+        }
+    }
+
     /** The deletion itself, so undo's `redo` and the original call cannot drift apart. */
     private removeStory(storyId: StoryId): void {
+        this.forgetPending(storyId);
         this.documents.delete(storyId);
+        this.documentJson.invalidate(storyId);
         // The file is about to go; a debt against it would only outlive the story it belonged to.
         this.dirtyDocuments.delete(storyId);
         this.mutateLibrary(index => {
@@ -474,6 +604,8 @@ export class StoryService extends Service<StoryService> implements IStoryService
                 source: "story",
                 operationKey: "workspace.recovery.operations.storyDocumentRead",
                 path,
+                // The file is `stories/<id>/storydoc.json`; the author knows it by this.
+                subject: entry.name,
                 error: result.error,
                 severity: "degraded",
             });
@@ -496,6 +628,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
             if (document.id !== storyId) {
                 throw new Error(`Story document id mismatch: expected ${storyId}, received ${document.id}`);
             }
+            this.forgetPending(storyId);
             this.documents.set(storyId, document);
             this.events.emit("documentChanged", { storyId, document });
             return document;
@@ -504,6 +637,8 @@ export class StoryService extends Service<StoryService> implements IStoryService
                 source: "story",
                 operationKey: "workspace.recovery.operations.storyDocumentParse",
                 path,
+                // The file is `stories/<id>/storydoc.json`; the author knows it by this.
+                subject: entry.name,
                 error,
                 severity: "degraded",
             });
@@ -529,6 +664,9 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     public getStoryDocument(storyId: StoryId): StoryDocument {
+        if (this.stepDraft?.storyId === storyId) {
+            return this.stepDraft.document;
+        }
         const document = this.documents.get(storyId);
         if (!document) {
             throw new RendererError(`Story document not loaded: ${storyId}`);
@@ -598,6 +736,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     public async reloadStory(storyId: StoryId): Promise<StoryDocument> {
+        this.forgetPending(storyId);
         this.documents.delete(storyId);
         return this.loadStory(storyId);
     }
@@ -624,7 +763,9 @@ export class StoryService extends Service<StoryService> implements IStoryService
         await this.readLibraryFromDisk();
         await this.loadAnimationIndex();
 
+        this.forgetPending();
         this.documents.clear();
+        this.documentJson.clear();
         this.animationAssets.clear();
         this.revision = 0;
         this.invalidateSceneContentRevisions();
@@ -650,6 +791,79 @@ export class StoryService extends Service<StoryService> implements IStoryService
         if (failures.length > 0) {
             throw new RendererError(`Could not re-read ${failures.length} story document(s): ${failures.join("; ")}`);
         }
+    }
+
+    /**
+     * Copies of every loaded story document, for a team project going offline: what this window and
+     * its Team server last agreed on, which offline editing is later compared against.
+     */
+    public snapshotLoadedDocuments(): Record<StoryId, StoryDocument> {
+        const copies: Record<StoryId, StoryDocument> = {};
+        for (const [storyId, document] of this.documents) {
+            // The server's copy: an edit still waiting for it, inside an offline base, would never be replayed.
+            copies[storyId] = structuredClone(this.confirmedDocs.get(storyId) ?? document);
+        }
+        return copies;
+    }
+
+    /**
+     * Put story documents back as given - a team project taking its offline edits out before it
+     * catches up and replays them as operations. Not recorded in the author's undo: nothing the
+     * author did is being undone, it is being re-sent.
+     */
+    public restoreTeamDocuments(stories: Record<StoryId, StoryDocument>): void {
+        for (const [storyId, document] of Object.entries(stories)) {
+            if (!this.documents.has(storyId)) {
+                continue;
+            }
+            this.forgetPending(storyId);
+            this.documents.set(storyId, structuredClone(document));
+            this.mutateDocument(storyId, () => undefined);
+        }
+    }
+
+    /**
+     * Replace every story with the files of a version the Team server saved.
+     *
+     * What a window that does not know where it stands starts from: the library and every story
+     * document, parsed through their document specs, written to disk, and drawn. A library with no
+     * stories list is treated as empty. Story files the version does not hold are left alone; a
+     * library entry with no document in the version is dropped from the library, because the version
+     * is the state that counts.
+     */
+    public async adoptTeamFiles(files: ReadonlyMap<string, string>): Promise<void> {
+        const libraryText = files.get(STORY_LIBRARY_PATH);
+        if (libraryText === undefined) {
+            return;
+        }
+        const library = parseStoryLibrary(libraryText);
+        library.stories ??= [];
+        const documents = new Map<StoryId, StoryDocument>();
+        for (const entry of library.stories) {
+            const text = files.get(storyDocumentPath(entry.id));
+            if (text !== undefined) {
+                documents.set(entry.id, parseStoryDocument(entry.id, text));
+            }
+        }
+        library.stories = library.stories.filter(entry => documents.has(entry.id));
+        this.index = library;
+        this.libraryIndexDirty = true;
+        this.forgetPending();
+        this.documents.clear();
+        this.documentJson.clear();
+        this.invalidateSceneContentRevisions();
+        for (const [storyId, document] of documents) {
+            this.forgetPending(storyId);
+            this.documents.set(storyId, document);
+            this.dirtyDocuments.add(storyId);
+        }
+        this.revision += 1;
+        this.setDirty(true);
+        this.events.emit("libraryChanged", library);
+        for (const [storyId, document] of documents) {
+            this.events.emit("documentChanged", { storyId, document });
+        }
+        await this.flush();
     }
 
     /**
@@ -1008,7 +1222,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
         const now = new Date().toISOString();
         const chapter = createStoryChapterModel({
             id: this.getUuidService().generate(),
-            name: this.cleanName(name, "New Chapter"),
+            name: this.cleanName(name, translate("story.defaultNames.chapter")),
             now,
         });
         if (this.handedToSink(storyId, { op: "create-chapter", chapter, beforeChapterId })) {
@@ -1037,26 +1251,13 @@ export class StoryService extends Service<StoryService> implements IStoryService
         entry: StorySceneId | undefined,
     ): void {
         // Copies, because the records may have arrived inside a message the sender is still holding
-        // - the host keeps every effect it broadcast - and the document is edited in place.
-        const restored = (scenes ?? []).map(scene => this.cloneScene(scene));
-        const record = JSON.parse(JSON.stringify(chapter)) as StoryChapter;
-        this.mutateDocument(storyId, document => {
-            if (!document.chapters.some(item => item.id === record.id)) {
-                const at = beforeChapterId === null
-                    ? -1
-                    : document.chapters.findIndex(item => item.id === beforeChapterId);
-                if (at === -1) {
-                    document.chapters.push(record);
-                } else {
-                    document.chapters.splice(at, 0, record);
-                }
-            }
-            for (const scene of restored) {
-                document.scenes[scene.id] = scene;
-            }
-            if (entry !== undefined && document.scenes[entry]) {
-                document.entrySceneId = entry;
-            }
+        // - the host keeps every effect it broadcast - and the applier writes them in as they are.
+        this.applyOp(storyId, {
+            op: "create-chapter",
+            chapter: JSON.parse(JSON.stringify(chapter)) as StoryChapter,
+            beforeChapterId,
+            ...(scenes === undefined ? {} : { scenes: scenes.map(scene => this.cloneScene(scene)) }),
+            ...(entry === undefined ? {} : { entry }),
         });
     }
 
@@ -1074,17 +1275,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applyChapterName(storyId: StoryId, chapterId: string, trimmed: string): boolean {
-        let changed = false;
-        this.mutateDocument(storyId, document => {
-            const chapter = document.chapters.find(item => item.id === chapterId);
-            if (!chapter) {
-                return;
-            }
-            chapter.name = trimmed;
-            chapter.meta = { ...chapter.meta, updatedAt: new Date().toISOString() };
-            changed = true;
-        });
-        return changed;
+        return this.applyOp(storyId, { op: "rename-chapter", chapterId, name: trimmed });
     }
 
     /**
@@ -1114,22 +1305,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applyChapterDelete(storyId: StoryId, chapterId: string): boolean {
-        let changed = false;
-        this.mutateDocument(storyId, document => {
-            const index = document.chapters.findIndex(chapter => chapter.id === chapterId);
-            if (index === -1) {
-                return;
-            }
-            const [chapter] = document.chapters.splice(index, 1);
-            chapter.sceneIds.forEach(sceneId => {
-                delete document.scenes[sceneId];
-            });
-            if (document.entrySceneId && !document.scenes[document.entrySceneId]) {
-                document.entrySceneId = this.firstSceneId(document);
-            }
-            changed = true;
-        });
-        return changed;
+        return this.applyOp(storyId, { op: "delete-chapter", chapterId });
     }
 
     public moveChapter(storyId: StoryId, chapterId: string, beforeChapterId: string | null): boolean {
@@ -1201,18 +1377,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
      * position, never a request to delete the chapter it says nothing about.
      */
     private applyChapterOrder(storyId: StoryId, chapterIds: readonly string[]): void {
-        this.mutateDocument(storyId, document => {
-            const byId = new Map(document.chapters.map(chapter => [chapter.id, chapter]));
-            const ordered: StoryChapter[] = [];
-            for (const id of chapterIds) {
-                const chapter = byId.get(id);
-                if (chapter) {
-                    ordered.push(chapter);
-                    byId.delete(id);
-                }
-            }
-            document.chapters = [...ordered, ...byId.values()];
-        });
+        this.applyOp(storyId, { op: "reorder-chapters", chapterIds });
     }
 
     /**
@@ -1225,7 +1390,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
         const document = this.getStoryDocument(storyId);
         const scene = createStorySceneModel({
             id: this.getUuidService().generate(),
-            name: this.cleanName(input.name, "New Scene"),
+            name: this.cleanName(input.name, translate("story.defaultNames.scene")),
             runtimeName: this.mintRuntimeName(document, input.name),
             now,
         });
@@ -1238,7 +1403,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
             : document.chapters[0];
         const chapter = existing ?? createStoryChapterModel({
             id: this.getUuidService().generate(),
-            name: "Chapter 1",
+            name: translate("story.defaultNames.firstChapter"),
             now,
         });
         const beforeSceneId = existing && input.beforeSceneId && existing.sceneIds.includes(input.beforeSceneId)
@@ -1291,11 +1456,12 @@ export class StoryService extends Service<StoryService> implements IStoryService
             chapter: JSON.parse(JSON.stringify(chapter)) as StoryChapter,
             beforeChapterId: before.chapters[index + 1]?.id ?? null,
         }]));
-        const result = history.withoutRecording(action);
         if (this.opSink !== null) {
-            // Inside a session an undo is the inverse operation, which is the session's to send.
-            return result;
+            // In a team project the edits go to the server, and the team's undo makes one step of
+            // the operations this one call sends (`teamUndo.ts`) - so they are not hidden from it.
+            return action();
         }
+        const result = history.withoutRecording(action);
         const after = this.getStoryDocument(storyId);
         const addedSceneIds = listSceneIdsInDocumentOrder(after).filter(id => !sceneNamesBefore.has(id));
         const addedChapterIds = after.chapters.map(chapter => chapter.id).filter(id => !chaptersBefore.has(id));
@@ -1383,7 +1549,11 @@ export class StoryService extends Service<StoryService> implements IStoryService
                 this.applySceneName(storyId, renamed.id, renamed.to);
             }
         };
-        history.pushCommand(projectHistoryScope(), { label, undo: take, redo: put });
+        history.pushCommand(projectHistoryScope(), {
+            label,
+            undo: () => (this.opSink ? this.sendStepThroughSink(storyId, take) : take()),
+            redo: () => (this.opSink ? this.sendStepThroughSink(storyId, put) : put()),
+        });
         return result;
     }
 
@@ -1403,30 +1573,14 @@ export class StoryService extends Service<StoryService> implements IStoryService
         chapter: StoryChapter | undefined,
         entry: boolean,
     ): void {
-        this.mutateDocument(storyId, document => {
-            let target = chapterId === null
-                ? undefined
-                : document.chapters.find(item => item.id === chapterId);
-            if (!target && chapter) {
-                target = JSON.parse(JSON.stringify(chapter)) as StoryChapter;
-                document.chapters.push(target);
-            }
-            document.scenes[scene.id] = scene;
-            if (target) {
-                const at = beforeSceneId === null ? -1 : target.sceneIds.indexOf(beforeSceneId);
-                if (at === -1) {
-                    target.sceneIds.push(scene.id);
-                } else {
-                    target.sceneIds.splice(at, 0, scene.id);
-                }
-            } else {
-                // A scene no chapter claims - what an imported document can hold. Named in the list
-                // that orders those, because a scene in neither list is one the outline never draws.
-                document.unassignedSceneIds = [...(document.unassignedSceneIds ?? []), scene.id];
-            }
-            if (entry || !document.entrySceneId) {
-                document.entrySceneId = scene.id;
-            }
+        this.applyOp(storyId, {
+            op: "create-scene",
+            scene,
+            chapterId,
+            beforeSceneId,
+            // A copy: the applier files the chapter into the document as it is.
+            ...(chapter === undefined ? {} : { chapter: JSON.parse(JSON.stringify(chapter)) as StoryChapter }),
+            entry,
         });
     }
 
@@ -1444,23 +1598,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applySceneName(storyId: StoryId, sceneId: StorySceneId, trimmed: string): boolean {
-        let changed = false;
-        this.mutateDocument(storyId, document => {
-            const scene = document.scenes[sceneId];
-            if (!scene) {
-                return;
-            }
-            // The internal name the scene compiled under a moment ago, pinned before the display
-            // name moves. A scene stored with an empty one compiles under its display name, so
-            // letting the rename through unpinned would move its variables - see
-            // `sceneRuntimeName`. Every machine in a session derives the same pin from the same
-            // record, which is why this one may be worked out on the receiving side.
-            scene.runtimeName = sceneRuntimeName(scene);
-            scene.name = trimmed;
-            scene.meta = { ...scene.meta, updatedAt: new Date().toISOString() };
-            changed = true;
-        });
-        return changed;
+        return this.applyOp(storyId, { op: "rename-scene", sceneId, name: trimmed });
     }
 
     // -----------------------------------------------------------------------
@@ -1612,15 +1750,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
         sceneId: StorySceneId,
         snapshots: readonly StorySceneSnapshot[],
     ): boolean {
-        let changed = false;
-        this.mutateDocument(storyId, document => {
-            const scene = document.scenes[sceneId];
-            if (!scene) return;
-            // Copies, because the list may have arrived inside a message the sender still holds.
-            scene.sceneSnapshots = snapshots.map(snapshot => ({ ...snapshot, values: { ...snapshot.values } }));
-            changed = true;
-        });
-        return changed;
+        return this.applyOp(storyId, { op: "set-scene-snapshots", sceneId, snapshots });
     }
 
     // -----------------------------------------------------------------------
@@ -1651,20 +1781,12 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applySceneLayers(storyId: StoryId, sceneId: StorySceneId, layers: readonly StorySceneLayer[]): boolean {
-        let changed = false;
-        this.mutateDocument(storyId, document => {
-            const scene = document.scenes[sceneId];
-            if (!scene) return;
-            // Copies, because the stack may have arrived inside a message the sender still holds.
-            const next = normalizeSceneLayerStack(structuredClone(layers) as StorySceneLayer[]);
-            if (isDefaultSceneLayerStack(next)) {
-                delete scene.layers;
-            } else {
-                scene.layers = next;
-            }
-            changed = true;
+        // A copy, because the stack may have arrived inside a message the sender still holds.
+        return this.applyOp(storyId, {
+            op: "set-scene-layers",
+            sceneId,
+            layers: structuredClone(layers) as StorySceneLayer[],
         });
-        return changed;
     }
 
     public renameSceneSnapshot(storyId: StoryId, sceneId: StorySceneId, snapshotId: string, name: string): boolean {
@@ -1910,30 +2032,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
      * both states the document spells as no key at all.
      */
     private applySceneFields(storyId: StoryId, sceneId: StorySceneId, fields: LiveSceneFields): void {
-        this.mutateDocument(storyId, document => {
-            const scene = document.scenes[sceneId];
-            if (!scene) {
-                return;
-            }
-            scene.name = fields.name;
-            scene.runtimeName = fields.runtimeName;
-            if (fields.description === undefined) {
-                delete scene.description;
-            } else {
-                scene.description = fields.description;
-            }
-            if (fields.defaultBackgroundAssetId === undefined) {
-                delete scene.defaultBackgroundAssetId;
-            } else {
-                scene.defaultBackgroundAssetId = fields.defaultBackgroundAssetId;
-            }
-            if (fields.bgm === undefined) {
-                delete scene.bgm;
-            } else {
-                scene.bgm = fields.bgm;
-            }
-            scene.meta = { ...scene.meta, updatedAt: new Date().toISOString() };
-        });
+        this.applyOp(storyId, { op: "update-scene", sceneId, fields });
     }
 
     public deleteScene(storyId: StoryId, sceneId: StorySceneId): boolean {
@@ -1956,26 +2055,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applySceneDelete(storyId: StoryId, sceneId: StorySceneId): boolean {
-        let changed = false;
-        this.mutateDocument(storyId, document => {
-            if (!document.scenes[sceneId]) {
-                return;
-            }
-            delete document.scenes[sceneId];
-            for (const chapter of document.chapters) {
-                chapter.sceneIds = chapter.sceneIds.filter(id => id !== sceneId);
-            }
-            if (document.unassignedSceneIds) {
-                // The list that orders the scenes no chapter claims. Left alone it would name a
-                // scene that is not in the document, which the next parse would have to repair.
-                document.unassignedSceneIds = document.unassignedSceneIds.filter(id => id !== sceneId);
-            }
-            if (document.entrySceneId === sceneId) {
-                document.entrySceneId = this.firstSceneId(document);
-            }
-            changed = true;
-        });
-        return changed;
+        return this.applyOp(storyId, { op: "delete-scene", sceneId });
     }
 
     public moveScene(storyId: StoryId, sceneId: StorySceneId, target: { chapterId: string; beforeSceneId?: string | null }): boolean {
@@ -2009,40 +2089,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
         chapterId: StoryChapterId | null,
         beforeSceneId: StorySceneId | null,
     ): boolean {
-        let changed = false;
-        this.mutateDocument(storyId, document => {
-            const targetChapter = chapterId === null
-                ? undefined
-                : document.chapters.find(chapter => chapter.id === chapterId);
-            if ((chapterId !== null && !targetChapter) || !document.scenes[sceneId]) {
-                return;
-            }
-            for (const chapter of document.chapters) {
-                chapter.sceneIds = chapter.sceneIds.filter(id => id !== sceneId);
-            }
-            if (document.unassignedSceneIds) {
-                document.unassignedSceneIds = document.unassignedSceneIds.filter(id => id !== sceneId);
-            }
-            if (!targetChapter) {
-                // Back to the scenes no chapter claims, which is where an inverse of a move OUT of
-                // that state has to put it.
-                document.unassignedSceneIds = [...(document.unassignedSceneIds ?? []), sceneId];
-                changed = true;
-                return;
-            }
-            if (!beforeSceneId) {
-                targetChapter.sceneIds.push(sceneId);
-            } else {
-                const index = targetChapter.sceneIds.indexOf(beforeSceneId);
-                if (index === -1) {
-                    targetChapter.sceneIds.push(sceneId);
-                } else {
-                    targetChapter.sceneIds.splice(index, 0, sceneId);
-                }
-            }
-            changed = true;
-        });
-        return changed;
+        return this.applyOp(storyId, { op: "move-scene", sceneId, chapterId, beforeSceneId });
     }
 
     public setEntryScene(storyId: StoryId, sceneId: StorySceneId | undefined): void {
@@ -2055,12 +2102,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applyEntryScene(storyId: StoryId, sceneId: StorySceneId | undefined): void {
-        this.mutateDocument(storyId, document => {
-            if (sceneId && !document.scenes[sceneId]) {
-                throw new RendererError(`Scene not found: ${sceneId}`);
-            }
-            document.entrySceneId = sceneId;
-        });
+        this.applyOp(storyId, { op: "set-entry-scene", sceneId: sceneId ?? null });
     }
 
     public insertBlock(storyId: StoryId, sceneId: StorySceneId, block: StoryBlock, target: BlockTarget): StoryBlock {
@@ -2075,10 +2117,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applyBlockInsert(storyId: StoryId, sceneId: StorySceneId, block: StoryBlock, target: BlockTarget): void {
-        this.mutateDocument(storyId, document => {
-            const scene = this.getSceneOrThrow(document, sceneId);
-            insertBlockInScene(scene, block, target);
-        });
+        this.applyOp(storyId, { op: "insert-block", sceneId, block, target });
     }
 
     /**
@@ -2113,12 +2152,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
         sceneId: StorySceneId,
         inserts: readonly { block: StoryBlock; target: BlockTarget }[],
     ): void {
-        this.mutateDocument(storyId, document => {
-            const scene = this.getSceneOrThrow(document, sceneId);
-            for (const insert of inserts) {
-                insertBlockInScene(scene, insert.block, insert.target);
-            }
-        });
+        this.applyOp(storyId, { op: "insert-blocks", sceneId, inserts });
     }
 
     public updateBlock(storyId: StoryId, sceneId: StorySceneId, blockId: StoryBlockId, payload: StoryBlock["payload"]): void {
@@ -2129,10 +2163,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applyBlockPayload(storyId: StoryId, sceneId: StorySceneId, blockId: StoryBlockId, payload: StoryBlock["payload"]): void {
-        this.mutateDocument(storyId, document => {
-            const scene = this.getSceneOrThrow(document, sceneId);
-            updateBlockPayload(scene, blockId, payload);
-        });
+        this.applyOp(storyId, { op: "update-block", sceneId, blockId, payload });
     }
 
     /**
@@ -2161,12 +2192,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
         storyId: StoryId,
         edits: readonly { sceneId: StorySceneId; blockId: StoryBlockId; payload: StoryBlock["payload"] }[],
     ): void {
-        this.mutateDocument(storyId, document => {
-            for (const edit of edits) {
-                const scene = this.getSceneOrThrow(document, edit.sceneId);
-                updateBlockPayload(scene, edit.blockId, edit.payload);
-            }
-        });
+        this.applyOp(storyId, { op: "update-blocks", edits });
     }
 
     public deleteBlock(storyId: StoryId, sceneId: StorySceneId, blockId: StoryBlockId): void {
@@ -2177,10 +2203,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applyBlockDelete(storyId: StoryId, sceneId: StorySceneId, blockId: StoryBlockId): void {
-        this.mutateDocument(storyId, document => {
-            const scene = this.getSceneOrThrow(document, sceneId);
-            deleteBlockFromScene(scene, blockId);
-        });
+        this.applyOp(storyId, { op: "delete-block", sceneId, blockId });
     }
 
     /**
@@ -2200,12 +2223,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applyBlockDeletes(storyId: StoryId, sceneId: StorySceneId, blockIds: readonly StoryBlockId[]): void {
-        this.mutateDocument(storyId, document => {
-            const scene = this.getSceneOrThrow(document, sceneId);
-            for (const blockId of blockIds) {
-                deleteBlockFromScene(scene, blockId);
-            }
-        });
+        this.applyOp(storyId, { op: "delete-blocks", sceneId, blockIds });
     }
 
     /** Set or clear a block's compiled-out flag (schema v7). Clearing deletes the field so an enabled block stays clean. */
@@ -2217,35 +2235,19 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applyBlockDisabled(storyId: StoryId, sceneId: StorySceneId, blockId: StoryBlockId, disabled: boolean): void {
-        this.mutateDocument(storyId, document => {
-            const scene = this.getSceneOrThrow(document, sceneId);
-            const block = scene.blocks[blockId];
-            if (!block) {
-                return;
-            }
-            if (disabled) {
-                block.disabled = true;
-            } else {
-                delete block.disabled;
-            }
-        });
+        this.applyOp(storyId, { op: "set-block-disabled", sceneId, blockId, disabled });
     }
 
     /**
      * Put a whole scene in the document, rows and all.
      *
-     * ⚠ **Refused while a session owns the story, and that is a ruling rather than a gap.** This is
-     * the one write here that states a scene without stating what changed in it: a script import and
-     * a NarraLang commit both print a document, parse it back and hand over the result, so the rows
-     * that "changed" are every row - including the ones somebody else has been writing while the
-     * buffer sat open. A verb for it would be whole-document last-writer-wins over the largest unit
-     * in the project, which is the one shape the vocabulary refuses; and the losing author would lose
-     * a scene rather than a word.
-     *
-     * The two surfaces that reach it say so on screen before the write - the script editor is
-     * read-only with the reason on it, and the import dialog names the session - so this is the
-     * second enforcement point rather than the only one: both of them commit from timers and blur
-     * handlers that can be in flight when a session opens. False means nothing was written.
+     * ⚠ **Refused while a session owns the story.** A whole scene written over the server's copy is
+     * whole-scene last-writer-wins: every row somebody else changed while the buffer sat open would be
+     * put back. The surfaces that commit a whole scene (a script import, a NarraLang commit, a history
+     * restore, an agent's write) go through {@link commitSceneReplacement} instead, which in a session
+     * sends only what changed from the scene the edit was made from. This refusal is what is left for
+     * a caller that states a scene with no base - the scene editor's own snapshot undo, which a team
+     * project does not record. False means nothing was written.
      */
     public replaceScene(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene): boolean {
         if (this.opSink !== null) {
@@ -2295,35 +2297,133 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     /**
-     * Put a whole scene in the document for an agent connected over MCP, as one step of undo on the
-     * scene's own stack.
+     * Commit a whole-scene edit with the scene's own undo scope, including when its editor is closed.
      *
-     * {@link replaceScene} records nothing - its two callers own their undo - and an agent's write
-     * has to be one Ctrl+Z in the scene editor like any edit the author makes there. A command over
-     * the two whole scenes, because both ends are known and the scene editor need not be open for
-     * the step to be taken back later. Refused, like `replaceScene`, while a session owns the story.
-     * False means nothing was written.
+     * While a team project's server (or a live session) owns the story, the edit goes out instead as
+     * the operations that turn `base` - the scene the edit was made from - into `scene`
+     * ({@link sendSceneThroughSession}), and the team's own undo records it. Without `base` the scene
+     * as it stands is the base.
      */
-    public applyAgentSceneReplacement(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene, label: HistoryLabel): boolean {
+    public commitSceneReplacement(
+        storyId: StoryId,
+        sceneId: StorySceneId,
+        scene: StoryScene,
+        historyEntry: HistoryPushRequest,
+        base?: StoryScene,
+    ): boolean {
         const current = this.getStoryDocument(storyId).scenes[sceneId];
-        if (!current || this.opSink !== null) {
+        if (!current) {
             return false;
+        }
+        if (this.opSink !== null) {
+            return this.sendSceneThroughSession(storyId, sceneId, scene, base);
+        }
+        const history = this.getHistoryService();
+        const scope = storySceneHistoryScope(storyId, sceneId);
+        if (history.checkpoint(scope, historyEntry)) {
+            return this.replaceScene(storyId, sceneId, scene);
         }
         const before = this.cloneScene(current);
         const after = this.cloneScene({ ...scene, id: sceneId });
         if (!this.replaceScene(storyId, sceneId, after)) {
             return false;
         }
-        this.getHistoryService().pushCommand(storySceneHistoryScope(storyId, sceneId), {
-            label,
+        history.pushCommand(scope, {
+            ...historyEntry,
             undo: () => {
+                if (this.opSink) {
+                    this.restoreStructureThroughSink(storyId, { scenes: { [sceneId]: after } }, { scenes: { [sceneId]: before } }, "undo", "scenes");
+                    return;
+                }
                 this.replaceScene(storyId, sceneId, before);
             },
             redo: () => {
+                if (this.opSink) {
+                    this.restoreStructureThroughSink(storyId, { scenes: { [sceneId]: before } }, { scenes: { [sceneId]: after } }, "redo", "scenes");
+                    return;
+                }
                 this.replaceScene(storyId, sceneId, after);
             },
         });
         return true;
+    }
+
+    /** True while a team project's server (or a live session) owns this window's story edits. */
+    public hasOperationSink(): boolean {
+        return this.opSink !== null;
+    }
+
+    /**
+     * Send a whole-scene edit to whoever owns the story's edits, as the row and field operations that
+     * turn `base` into `scene` - an agent's write, a script import, a NarraLang commit or a history
+     * restore in a team project.
+     *
+     * {@link replaceScene} refuses here: a whole scene written over the server's copy would put back
+     * every row somebody else changed meanwhile. The diff is taken from the scene the edit was made
+     * from rather than from the document now, so a row the edit did not touch sends nothing even
+     * when another author has changed it since - their change stands. Omitted, the scene as it
+     * stands is the base.
+     *
+     * Nothing lands here until the server's effects come back; {@link sceneMatches} tells when.
+     * Until then the scene this send leaves is the base of the next one for the same scene, so a
+     * second edit made from the not-yet-updated document (the script view commits on every pause)
+     * does not send the first one again. An operation the sink declines (the connection just went)
+     * is applied to this copy instead, as any edit is. False when there is no such scene or nobody
+     * owns the edits.
+     */
+    public sendSceneThroughSession(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene, base?: StoryScene): boolean {
+        const current = this.getStoryDocument(storyId);
+        if (this.opSink === null || !current.scenes[sceneId]) {
+            return false;
+        }
+        const key = `${storyId}\u0000${sceneId}`;
+        const inFlight = this.scenesInFlight.get(key);
+        const from = inFlight && Date.now() - inFlight.at < SCENE_IN_FLIGHT_MS && !this.sceneMatches(storyId, sceneId, inFlight.scene)
+            ? inFlight.scene
+            : base ?? current.scenes[sceneId];
+        const ops = storyDiffToOps(this.withScene(current, sceneId, from), this.withScene(current, sceneId, scene));
+        this.sendThroughSink(storyId, ops);
+        if (ops.length > 0) {
+            this.scenesInFlight.set(key, { scene: this.cloneScene({ ...scene, id: sceneId }), at: Date.now() });
+        }
+        return true;
+    }
+
+    /**
+     * Run a structural edit against a copy of the story and send what it changed, as operations -
+     * how moving rows to another scene, splitting and merging reach a team project's server, whose
+     * vocabulary has no verb for any of them. A row that changes scenes is an insert into one and a
+     * delete from the other; ids are unique per scene, so the two cannot collide. The team's undo
+     * makes one step of what one call sends. Answers what `edit` answered.
+     */
+    private sendDocumentEditThroughSink<T>(storyId: StoryId, edit: (draft: StoryDocument) => T): T {
+        const current = this.getStoryDocument(storyId);
+        const draft = JSON.parse(JSON.stringify(current)) as StoryDocument;
+        const result = edit(draft);
+        this.sendThroughSink(storyId, storyDiffToOps(current, draft));
+        return result;
+    }
+
+    private sendThroughSink(storyId: StoryId, ops: readonly LiveStoryOp[]): void {
+        for (const op of ops) {
+            if (!this.handedToSink(storyId, op)) {
+                this.applyOp(storyId, op);
+            }
+        }
+    }
+
+    /**
+     * Whether the scene, as the server has confirmed it, already reads as `scene` (no operation would
+     * change it) - what an agent waits on. The drawn document shows an edit before the server answers.
+     */
+    public sceneMatches(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene): boolean {
+        const current = this.getConfirmedStoryDocument(storyId);
+        return current.scenes[sceneId] !== undefined
+            && storyDiffToOps(current, this.withScene(current, sceneId, scene)).length === 0;
+    }
+
+    private withScene(document: StoryDocument, sceneId: StorySceneId, scene: StoryScene): StoryDocument {
+        return { ...document, scenes: { ...document.scenes, [sceneId]: this.cloneScene({ ...scene, id: sceneId }) } };
     }
 
     public moveBlock(storyId: StoryId, sceneId: StorySceneId, blockId: StoryBlockId, target: BlockTarget): void {
@@ -2334,10 +2434,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     private applyBlockMove(storyId: StoryId, sceneId: StorySceneId, blockId: StoryBlockId, target: BlockTarget): void {
-        this.mutateDocument(storyId, document => {
-            const scene = this.getSceneOrThrow(document, sceneId);
-            moveBlockInScene(scene, blockId, target);
-        });
+        this.applyOp(storyId, { op: "move-block", sceneId, blockId, target });
     }
 
     /**
@@ -2357,20 +2454,17 @@ export class StoryService extends Service<StoryService> implements IStoryService
         sceneId: StorySceneId,
         moves: readonly { blockIds: readonly StoryBlockId[]; target: BlockTarget }[],
     ): void {
-        this.mutateDocument(storyId, document => {
-            const scene = this.getSceneOrThrow(document, sceneId);
-            moveBlocksInScene(scene, moves.map(move => ({ blockIds: [...move.blockIds], target: move.target })));
-        });
+        this.applyOp(storyId, { op: "move-blocks", sceneId, moves });
     }
 
     /**
      * The three operations that reshape a story rather than a row - moving rows to another scene,
      * splitting a scene, merging two - each as one document revision and one undo step.
      *
-     * None of them is in the live-session vocabulary, so each refuses while a session holds the
-     * story, exactly as {@link replaceScene} does and for the same reason: the effect the other
-     * machines would receive does not exist, so the write can only be a local divergence. A refusal
-     * is returned rather than thrown; the caller says so on screen.
+     * None of them is in the live-session vocabulary, so while a session (a team project's server)
+     * holds the story each runs against a copy and sends the row and scene operations it amounts to
+     * ({@link sendDocumentEditThroughSink}); the document changes when their effects come back, and
+     * the team's undo takes the whole operation back as one step.
      *
      * `scopeId` names the stack the step lands on. The scene editor passes its own scene's scope so
      * Ctrl+Z there takes the operation back; callers with no editor in front of them leave it out
@@ -2385,7 +2479,8 @@ export class StoryService extends Service<StoryService> implements IStoryService
         options?: { scopeId?: HistoryScopeId },
     ): number {
         if (this.opSink !== null) {
-            return 0;
+            return this.sendDocumentEditThroughSink(storyId, draft =>
+                moveBlocksToScene(draft, sourceSceneId, targetSceneId, blockIds, placement));
         }
         const before = this.captureStoryStructure(storyId);
         let moved = 0;
@@ -2423,9 +2518,6 @@ export class StoryService extends Service<StoryService> implements IStoryService
         name: string,
         options?: { scopeId?: HistoryScopeId },
     ): { sceneId: StorySceneId; movedRowCount: number; jumpAdded: boolean } | null {
-        if (this.opSink !== null) {
-            return null;
-        }
         const document = this.getStoryDocument(storyId);
         const source = document.scenes[sceneId];
         if (!source) {
@@ -2441,7 +2533,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
         const now = new Date().toISOString();
         const created = createStorySceneModel({
             id: this.getUuidService().generate(),
-            name: this.cleanName(name, "New Scene"),
+            name: this.cleanName(name, translate("story.defaultNames.scene")),
             runtimeName: this.mintRuntimeName(document, name),
             now,
         });
@@ -2455,9 +2547,8 @@ export class StoryService extends Service<StoryService> implements IStoryService
             }
             : null;
         const chapterId = chapterOfScene(document, sceneId);
-        const before = this.captureStoryStructure(storyId);
         let movedRowCount = 0;
-        this.mutateDocument(storyId, target => {
+        const split = (target: StoryDocument) => {
             const scene = this.getSceneOrThrow(target, sceneId);
             const scenes = target.scenes as Record<StorySceneId, StoryScene>;
             scenes[created.id] = {
@@ -2481,7 +2572,13 @@ export class StoryService extends Service<StoryService> implements IStoryService
             if (jumpBlock) {
                 insertBlockInScene(scene, jumpBlock, { parentId: null, beforeBlockId: null });
             }
-        });
+        };
+        if (this.opSink !== null) {
+            this.sendDocumentEditThroughSink(storyId, split);
+            return { sceneId: created.id, movedRowCount, jumpAdded: Boolean(jumpBlock) };
+        }
+        const before = this.captureStoryStructure(storyId);
+        this.mutateDocument(storyId, split);
         this.recordStructuralChange(
             storyId,
             { key: "workspace.history.entry.storySplitScene" },
@@ -2506,11 +2603,12 @@ export class StoryService extends Service<StoryService> implements IStoryService
         externalReferrers: readonly StorySceneReferrer[] = [],
         options?: { scopeId?: HistoryScopeId },
     ): StorySceneMergePlan | null {
-        if (this.opSink !== null) {
-            return null;
-        }
         const plan = planSceneMerge(this.getStoryDocument(storyId), survivingSceneId, mergedSceneId, externalReferrers);
         if (!plan || plan.blockers.length > 0) {
+            return plan;
+        }
+        if (this.opSink !== null) {
+            this.sendDocumentEditThroughSink(storyId, draft => applySceneMerge(draft, plan));
             return plan;
         }
         const before = this.captureStoryStructure(storyId);
@@ -2533,7 +2631,167 @@ export class StoryService extends Service<StoryService> implements IStoryService
      * answer and one spelling. See {@link StoryOpSink}.
      */
     private handedToSink(storyId: StoryId, op: LiveStoryOp, derived?: LiveDerived): boolean {
-        return this.opSink !== null && this.opSink.handle(storyId, op, derived);
+        if (this.opSink === null) {
+            return false;
+        }
+        let clientId: string | null = null;
+        const taken = this.opSink.handle(storyId, op, derived, id => {
+            clientId = id;
+        });
+        if (taken && clientId !== null) {
+            this.showPending(storyId, op, clientId);
+        }
+        return taken;
+    }
+
+    /**
+     * Draw an operation this window sent without passing the sink - a step of the team's undo - before
+     * the server answers it. Settled like any other: by its effect, or by {@link abandonPending}.
+     */
+    public showSent(storyId: StoryId, op: LiveStoryOp, clientId: string): void {
+        this.showPending(storyId, op, clientId);
+    }
+
+    /**
+     * Draw an edit just sent to the server before it answers, keeping the server's copy apart. See
+     * {@link confirmedDocs}.
+     */
+    private showPending(storyId: StoryId, op: LiveStoryOp, clientId: string): void {
+        const visible = this.documents.get(storyId);
+        if (!visible) {
+            return;
+        }
+        if (!this.confirmedDocs.has(storyId)) {
+            this.confirmedDocs.set(storyId, structuredClone(visible));
+        }
+        const pending = this.pendingOps.get(storyId) ?? [];
+        pending.push({ clientId, op: structuredClone(op) });
+        this.pendingOps.set(storyId, pending);
+        try {
+            applyStoryOpToDocument(visible, structuredClone(op), { now: new Date().toISOString() });
+        } catch {
+            // Not something this copy can draw; the server's answer settles it either way.
+        }
+        // Drawn, not saved: nothing is marked dirty and the disk cache is left alone, because the
+        // disk holds the server's copy (see `writeStoryDocument`).
+        this.revision += 1;
+        this.events.emit("documentChanged", { storyId, document: visible });
+    }
+
+    /**
+     * Take back an edit drawn before the server answered, because the server refused it. True when
+     * there was one to take back. The row it added, or the change it made, leaves the screen.
+     */
+    public abandonPending(storyId: StoryId, clientId: string): boolean {
+        const pending = this.pendingOps.get(storyId);
+        const index = pending?.findIndex(entry => entry.clientId === clientId) ?? -1;
+        if (!pending || index < 0) {
+            return false;
+        }
+        const [dropped] = pending.splice(index, 1);
+        this.redrawPending(storyId, storyOpSceneReach(dropped.op));
+        this.settlePending(storyId);
+        this.revision += 1;
+        this.events.emit("documentChanged", { storyId, document: this.getStoryDocument(storyId) });
+        return true;
+    }
+
+    /** The story as the server last confirmed it - what the disk, the offline base and the team's undo read. */
+    public getConfirmedStoryDocument(storyId: StoryId): StoryDocument {
+        return this.confirmedDocs.get(storyId) ?? this.getStoryDocument(storyId);
+    }
+
+    /** Whether any edit this window drew in `storyId` is still waiting for the server. */
+    public hasPendingEdits(storyId: StoryId): boolean {
+        return (this.pendingOps.get(storyId)?.length ?? 0) > 0;
+    }
+
+    /**
+     * Make the drawn document the confirmed one with the edits still waiting laid over it - for the
+     * scenes `scenes` names (undefined: all of it) and every scene a waiting edit reaches.
+     *
+     * In place, scene object by scene object: the editors hold the scene records and rely on them
+     * keeping their identity (a memo keyed on a replaced scene would never see it again).
+     */
+    private redrawPending(storyId: StoryId, scenes: readonly StorySceneId[] | undefined): void {
+        const confirmed = this.confirmedDocs.get(storyId);
+        const visible = this.documents.get(storyId);
+        if (!confirmed || !visible) {
+            return;
+        }
+        const pending = this.pendingOps.get(storyId) ?? [];
+        let reach: Set<StorySceneId> | undefined = scenes === undefined ? undefined : new Set(scenes);
+        for (const entry of pending) {
+            const reached = storyOpSceneReach(entry.op);
+            if (reached === undefined) {
+                reach = undefined;
+            } else if (reach) {
+                for (const id of reached) reach.add(id);
+            }
+            if (reach === undefined) break;
+        }
+        const fresh: StoryDocument = reach === undefined
+            ? structuredClone(confirmed)
+            : {
+                ...confirmed,
+                scenes: {
+                    ...confirmed.scenes,
+                    ...Object.fromEntries([...reach].filter(id => confirmed.scenes[id]).map(id => [id, structuredClone(confirmed.scenes[id])])),
+                },
+            };
+        const now = new Date().toISOString();
+        for (const entry of pending) {
+            try {
+                applyStoryOpToDocument(fresh, structuredClone(entry.op), { now });
+            } catch {
+                // No longer drawable over what the server holds (another author removed its place);
+                // the server will say so when it answers.
+            }
+        }
+        const sceneIds = reach ?? new Set([...Object.keys(visible.scenes), ...Object.keys(fresh.scenes)]);
+        const scenesOut = visible.scenes as Record<StorySceneId, StoryScene>;
+        for (const id of sceneIds) {
+            const next = fresh.scenes[id];
+            const current = scenesOut[id];
+            if (!next) {
+                delete scenesOut[id];
+            } else if (!current) {
+                scenesOut[id] = reach === undefined ? next : structuredClone(next);
+            } else {
+                const target = current as unknown as Record<string, unknown>;
+                for (const key of Object.keys(target)) delete target[key];
+                Object.assign(target, reach === undefined ? next : structuredClone(next));
+            }
+        }
+        if (reach === undefined) {
+            const out = visible as unknown as Record<string, unknown>;
+            const source = fresh as unknown as Record<string, unknown>;
+            for (const key of new Set([...Object.keys(out), ...Object.keys(source)])) {
+                if (key === "scenes") continue;
+                if (source[key] === undefined) delete out[key];
+                else out[key] = source[key];
+            }
+        }
+    }
+
+    /** With nothing left waiting, the drawn document is the confirmed one again: stop keeping two. */
+    private settlePending(storyId: StoryId): void {
+        if ((this.pendingOps.get(storyId)?.length ?? 0) > 0) {
+            return;
+        }
+        this.pendingOps.delete(storyId);
+        this.confirmedDocs.delete(storyId);
+    }
+
+    /** Drop what is waiting for a story whose document is being replaced wholesale. */
+    private forgetPending(storyId?: StoryId): void {
+        if (storyId === undefined) {
+            this.pendingOps.clear();
+            this.confirmedDocs.clear();
+            return;
+        }
+        this.pendingOps.delete(storyId);
+        this.confirmedDocs.delete(storyId);
     }
 
     /** Send edits somewhere else, or take them back. Null restores the ordinary behaviour exactly. */
@@ -2561,115 +2819,56 @@ export class StoryService extends Service<StoryService> implements IStoryService
      * rule the next caller will not have. Inside a session, undo is sending the inverse of one's own
      * last operation instead; see the live layer's `inverseOf`.
      */
-    public applyLiveOp(storyId: StoryId, op: LiveStoryOp): void {
+    public applyLiveOp(storyId: StoryId, op: LiveStoryOp, clientId?: string): void {
+        // One of this window's own edits coming back: it is no longer waiting. When it is the oldest
+        // one, the drawn document already shows exactly what the server now holds plus the rest.
+        const pending = this.pendingOps.get(storyId);
+        const index = clientId !== undefined && pending ? pending.findIndex(entry => entry.clientId === clientId) : -1;
+        if (pending && index >= 0) {
+            pending.splice(index, 1);
+        }
+        this.landingOwnHead = index === 0;
+        try {
+            this.applyArrival(storyId, op);
+        } finally {
+            this.landingOwnHead = false;
+        }
+        this.settlePending(storyId);
+    }
+
+    private applyArrival(storyId: StoryId, op: LiveStoryOp): void {
         this.getHistoryService().withoutRecording(() => {
-            switch (op.op) {
-                case "insert-block":
-                    // A copy, because the block arrived inside a message the sender may still be
-                    // holding - the host keeps every effect it broadcast - and inserting writes the
-                    // block into the document and edits it on the way in.
-                    this.applyBlockInsert(storyId, op.sceneId, structuredClone(op.block), op.target);
-                    return;
-                case "update-block":
-                    this.applyBlockPayload(storyId, op.sceneId, op.blockId, structuredClone(op.payload));
-                    return;
-                case "update-blocks":
-                    this.applyBlockPayloads(storyId, op.edits.map(edit => ({
-                        sceneId: edit.sceneId,
-                        blockId: edit.blockId,
-                        payload: structuredClone(edit.payload),
-                    })));
-                    return;
-                case "insert-blocks":
-                    // Copies, for the reason a single insert takes one: the blocks arrived inside a
-                    // message the sender may still be holding, and inserting edits them on the way in.
-                    this.applyBlockInserts(storyId, op.sceneId, op.inserts.map(insert => ({
-                        block: structuredClone(insert.block),
-                        target: insert.target,
-                    })));
-                    return;
-                case "delete-block":
-                    this.applyBlockDelete(storyId, op.sceneId, op.blockId);
-                    return;
-                case "delete-blocks":
-                    this.applyBlockDeletes(storyId, op.sceneId, op.blockIds);
-                    return;
-                case "move-block":
-                    this.applyBlockMove(storyId, op.sceneId, op.blockId, op.target);
-                    return;
-                case "move-blocks":
-                    this.applyBlockMoves(storyId, op.sceneId, op.moves);
-                    return;
-                case "set-block-disabled":
-                    this.applyBlockDisabled(storyId, op.sceneId, op.blockId, op.disabled);
-                    return;
-                case "rename-scene":
-                    this.applySceneName(storyId, op.sceneId, op.name);
-                    return;
-                case "set-entry-scene":
-                    this.applyEntryScene(storyId, op.sceneId ?? undefined);
-                    return;
-                case "rename-story":
-                    this.applyStoryName(storyId, op.name);
-                    return;
-                case "create-scene":
-                    // A copy, with `insert-block`'s block: the scene arrived inside a message the
-                    // sender may still be holding - the host keeps every effect it broadcast - and
-                    // the document is edited in place from here on.
-                    this.applySceneCreate(
-                        storyId,
-                        this.cloneScene(op.scene),
-                        op.chapterId,
-                        op.beforeSceneId,
-                        op.chapter,
-                        op.entry === true,
-                    );
-                    return;
-                case "delete-scene":
-                    this.applySceneDelete(storyId, op.sceneId);
-                    return;
-                case "update-scene":
-                    this.applySceneFields(storyId, op.sceneId, op.fields);
-                    return;
-                case "move-scene":
-                    this.applySceneMove(storyId, op.sceneId, op.chapterId, op.beforeSceneId);
-                    return;
-                case "set-scene-snapshots":
-                    this.applySceneSnapshots(storyId, op.sceneId, op.snapshots);
-                    return;
-                case "set-scene-layers":
-                    this.applySceneLayers(storyId, op.sceneId, op.layers);
-                    return;
-                case "create-chapter":
-                    this.applyChapterCreate(storyId, op.chapter, op.beforeChapterId, op.scenes, op.entry);
-                    return;
-                case "rename-chapter":
-                    this.applyChapterName(storyId, op.chapterId, op.name);
-                    return;
-                case "delete-chapter":
-                    this.applyChapterDelete(storyId, op.chapterId);
-                    return;
-                case "reorder-chapters":
-                    this.applyChapterOrder(storyId, op.chapterIds);
-                    return;
-                default: {
-                    // The switch is exhaustive over the vocabulary and this is what says so. The
-                    // callback returns void, so a verb nobody applied here would otherwise be a
-                    // silent no-op: the effect lands everywhere else in the room and does nothing on
-                    // this machine, which is the divergence the digest catches one message too late.
-                    const unapplied: never = op;
-                    throw new Error(`No applier for live operation: ${JSON.stringify(unapplied)}`);
-                }
+            // A copy, because the operation arrived inside a message the sender may still be
+            // holding - the host keeps every effect it broadcast - and the applier writes what is
+            // inside it into the document as it is, editing blocks on the way in.
+            const owned = structuredClone(op);
+            if (owned.op === "rename-story") {
+                // The one verb that reaches the library as well as the document.
+                this.applyStoryName(storyId, owned.name);
+                return;
             }
+            this.applyOp(storyId, owned);
         });
     }
 
-    public canImportStoryPackage(): false {
-        return false;
-    }
-
-    public canExportStoryPackage(): false {
-        return false;
+    /**
+     * Apply one story operation through the shared applier, as one mutation.
+     *
+     * Every write to a story document's content ends here, whether it came from this author's
+     * gesture or from somebody else's effect - and the applier is `@shared/story/applyStoryOp`, the
+     * same code the Team server's project authority runs, so the two cannot disagree about what an
+     * operation does. Takes ownership of `op` (see the applier).
+     */
+    private applyOp(storyId: StoryId, op: LiveStoryOp): boolean {
+        if (this.stepDraft?.storyId === storyId) {
+            this.stepDraft.ops.push(structuredClone(op));
+            return applyStoryOpToDocument(this.stepDraft.document, structuredClone(op), { now: new Date().toISOString() }).changed;
+        }
+        let changed = false;
+        this.mutateDocument(storyId, document => {
+            changed = applyStoryOpToDocument(document, op, { now: new Date().toISOString() }).changed;
+        }, storyOpSceneReach(op));
+        return changed;
     }
 
     private mutateLibrary(mutator: (index: StoryLibraryIndex) => void): void {
@@ -2701,11 +2900,39 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     /** The one way a loaded story document changes. */
+    /**
+     * `scenes` names the only scenes the mutator can reach, for the row operations whose whole reach is
+     * the scene they were given; the next save then re-serialises just those. Left out - the default,
+     * and right for anything that is not plainly one scene's rows - the whole document is serialised
+     * again. Naming too few scenes is the one mistake here that writes a stale file, so a path that
+     * is not sure leaves it out.
+     */
     private mutateDocument(
         storyId: StoryId,
         mutator: (document: StoryDocument) => void,
+        scenes?: readonly StorySceneId[],
     ): void {
+        const confirmed = this.stepDraft?.storyId === storyId ? undefined : this.confirmedDocs.get(storyId);
+        if (confirmed) {
+            // Edits of this window's own are still waiting for the server: the write lands in the
+            // server's copy, and the drawn document is that copy with them laid over it again.
+            this.documentJson.invalidate(storyId, scenes);
+            mutator(confirmed);
+            confirmed.meta = { ...confirmed.meta, updatedAt: new Date().toISOString() };
+            if (!this.landingOwnHead) {
+                this.redrawPending(storyId, scenes);
+            }
+            const visible = this.getStoryDocument(storyId);
+            this.revision += 1;
+            this.dirtyDocuments.add(storyId);
+            this.setDirty(true);
+            this.scheduleAutoSave();
+            this.events.emit("documentChanged", { storyId, document: visible });
+            return;
+        }
         const document = this.getStoryDocument(storyId);
+        // Before the mutator, so a mutator that throws halfway has still dropped what it may have changed.
+        this.documentJson.invalidate(storyId, scenes);
         mutator(document);
         document.meta = {
             ...document.meta,
@@ -2910,10 +3137,13 @@ export class StoryService extends Service<StoryService> implements IStoryService
      * The `storyId` is a parameter rather than read off `document.id` so a document whose id has
      * drifted from its map key cannot silently write itself over a different story's file.
      */
-    private async writeStoryDocument(storyId: StoryId, document: StoryDocument): Promise<void> {
+    private async writeStoryDocument(storyId: StoryId, drawn: StoryDocument): Promise<void> {
         await this.ensureStoryDocumentDir(storyId);
-        const payload = JSON.stringify(document, null, 2);
+        // The server's copy, never an edit still waiting for it: a refused edit must not be on disk.
+        const document = this.confirmedDocs.get(storyId) ?? drawn;
+        const payload = this.documentJson.serialize(storyId, document);
         this.dirtyDocuments.delete(storyId);
+        this.scheduleDocumentJsonWarm(storyId);
         const result = await this.writeStoryFile(
             this.getStoryDocumentPath(storyId),
             payload,
@@ -2922,6 +3152,41 @@ export class StoryService extends Service<StoryService> implements IStoryService
         this.settleWrite(result, () => {
             this.dirtyDocuments.add(storyId);
         });
+    }
+
+    /**
+     * Fill a story's scene cache in idle time after a save, so the save after it can use it.
+     *
+     * The first save of a session finds the cache empty and serialises in one piece, as it always did
+     * ({@link StoryDocumentJsonCache.serialize} will not use a mostly cold cache, which would be
+     * slower). The scenes are then serialised a few at a time while the renderer has nothing else to
+     * do, instead of all at once inside the save that someone is typing through.
+     */
+    private scheduleDocumentJsonWarm(storyId?: StoryId): void {
+        if (storyId !== undefined) {
+            this.documentJsonWarming.add(storyId);
+        }
+        if (this.documentJsonWarmHandle || this.documentJsonWarming.size === 0) {
+            return;
+        }
+        this.documentJsonWarmHandle = whenIdle(hasTime => {
+            this.documentJsonWarmHandle = null;
+            for (const id of Array.from(this.documentJsonWarming)) {
+                const document = this.confirmedDocs.get(id) ?? this.documents.get(id);
+                if (document && !this.documentJson.warm(id, document, hasTime)) {
+                    break;
+                }
+                this.documentJsonWarming.delete(id);
+            }
+            this.scheduleDocumentJsonWarm();
+        });
+    }
+
+    public override dispose(_ctx: WorkspaceContext): void {
+        this.documentJsonWarmHandle?.cancel();
+        this.documentJsonWarmHandle = null;
+        this.documentJsonWarming.clear();
+        this.documentJson.clear();
     }
 
     private async writeAnimationIndex(): Promise<void> {
@@ -3011,15 +3276,6 @@ export class StoryService extends Service<StoryService> implements IStoryService
         return scene;
     }
 
-    private firstSceneId(document: StoryDocument): StorySceneId | undefined {
-        for (const chapter of document.chapters) {
-            if (chapter.sceneIds[0]) {
-                return chapter.sceneIds[0];
-            }
-        }
-        return undefined;
-    }
-
     private cloneScene(scene: StoryScene): StoryScene {
         return JSON.parse(JSON.stringify(scene)) as StoryScene;
     }
@@ -3083,9 +3339,97 @@ export class StoryService extends Service<StoryService> implements IStoryService
         const after = this.captureStoryStructure(storyId);
         this.getHistoryService().pushCommand(scopeId, {
             label,
-            undo: () => this.applyStoryStructure(storyId, before),
-            redo: () => this.applyStoryStructure(storyId, after),
+            undo: () => this.opSink
+                ? this.restoreStructureThroughSink(storyId, after, before, "undo", "outline")
+                : this.applyStoryStructure(storyId, before),
+            redo: () => this.opSink
+                ? this.restoreStructureThroughSink(storyId, before, after, "redo", "outline")
+                : this.applyStoryStructure(storyId, after),
         });
+    }
+
+    /*
+     * ⚠ Steps recorded while a team project was offline, taken after it reconnected. The server owns
+     * the stories by then: a write here would land on this machine alone, and a structure snapshot
+     * written back would also take back every scene other authors changed meanwhile. The two helpers
+     * below send what the step changed as operations instead.
+     */
+
+    /**
+     * Put back what a structure step changed - the scenes that differ between its two sides, and the
+     * outline when it changed - as operations, and only while each still reads as the step left it.
+     * `"scenes"` compares the scenes alone, for a step about one scene's contents.
+     */
+    private restoreStructureThroughSink(
+        storyId: StoryId,
+        expected: Partial<StoryStructureSnapshot>,
+        target: Partial<StoryStructureSnapshot>,
+        direction: "undo" | "redo",
+        reach: "outline" | "scenes",
+    ): void {
+        const current = this.getStoryDocument(storyId);
+        const next = JSON.parse(JSON.stringify(current)) as StoryDocument;
+        const sceneIds = new Set([...Object.keys(expected.scenes ?? {}), ...Object.keys(target.scenes ?? {})]);
+        for (const sceneId of sceneIds) {
+            const from = expected.scenes?.[sceneId];
+            const to = target.scenes?.[sceneId];
+            if (sameRecord(from, to)) {
+                continue;
+            }
+            if (!sameRecord(current.scenes[sceneId], from)) {
+                refuseTeamStep(this.getContext(), direction, from && !current.scenes[sceneId] ? "gone" : "changed");
+            }
+            if (to) {
+                next.scenes[sceneId] = this.cloneScene(to);
+            } else {
+                delete next.scenes[sceneId];
+            }
+        }
+        if (reach === "outline") {
+            const outline = (document: Partial<StoryStructureSnapshot>) => ({
+                chapters: document.chapters ?? [],
+                entrySceneId: document.entrySceneId ?? null,
+                unassignedSceneIds: document.unassignedSceneIds ?? [],
+            });
+            if (!sameRecord(outline(expected), outline(target))) {
+                if (!sameRecord(outline(current), outline(expected))) {
+                    refuseTeamStep(this.getContext(), direction, "changed");
+                }
+                const restored = JSON.parse(JSON.stringify(outline(target))) as ReturnType<typeof outline>;
+                next.chapters = restored.chapters;
+                if (restored.entrySceneId === null) {
+                    delete next.entrySceneId;
+                } else {
+                    next.entrySceneId = restored.entrySceneId;
+                }
+                if (target.unassignedSceneIds === undefined) {
+                    delete next.unassignedSceneIds;
+                } else {
+                    next.unassignedSceneIds = restored.unassignedSceneIds;
+                }
+            }
+        }
+        for (const op of storyDiffToOps(current, next)) {
+            this.handedToSink(storyId, op);
+        }
+    }
+
+    /**
+     * Run a step's own writes against a copy of the story and send the operations they made. For the
+     * steps that re-derive what to do from the document as it stands - they read and write through
+     * {@link getStoryDocument} and {@link applyOp}, which the copy stands in for meanwhile.
+     */
+    private sendStepThroughSink(storyId: StoryId, run: () => void): void {
+        const draft = { storyId, document: JSON.parse(JSON.stringify(this.getStoryDocument(storyId))) as StoryDocument, ops: [] as LiveStoryOp[] };
+        this.stepDraft = draft;
+        try {
+            run();
+        } finally {
+            this.stepDraft = null;
+        }
+        for (const op of draft.ops) {
+            this.handedToSink(storyId, op);
+        }
     }
 
     private getHistoryService(): HistoryService {
@@ -3236,3 +3580,19 @@ function describeStoryDocumentRefusal(storyName: string, error: unknown): string
     return null;
 }
 
+/**
+ * Run `work` when the renderer is idle, handing it a check for whether the idle period has time left.
+ * Falls back to a short timer where `requestIdleCallback` does not exist (tests, older hosts), with a
+ * fixed budget per turn.
+ */
+function whenIdle(work: (hasTime: () => boolean) => void): { cancel: () => void } {
+    if (typeof requestIdleCallback === "function") {
+        const handle = requestIdleCallback(deadline => work(() => deadline.timeRemaining() > 2), { timeout: 2000 });
+        return { cancel: () => cancelIdleCallback(handle) };
+    }
+    const handle = setTimeout(() => {
+        const until = Date.now() + 8;
+        work(() => Date.now() < until);
+    }, 50);
+    return { cancel: () => clearTimeout(handle) };
+}

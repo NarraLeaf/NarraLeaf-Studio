@@ -5,7 +5,7 @@ import type { BlueprintDocument } from "@shared/types/blueprint/document";
 import { BLUEPRINT_DOCUMENT_SCHEMA_VERSION } from "@shared/types/blueprint/schema";
 import { UI_DOCUMENT_SCHEMA_VERSION, type UIDocument, type UIElement, type UILayout } from "@shared/types/ui-editor/document";
 import { commandI18nStore } from "@/lib/i18n";
-import { ensureWidgetModulesRegistered } from "@/lib/ui-editor/widget-modules/registryInstance";
+import { ensureWidgetModulesRegistered } from "@/lib/ui-editor/widget-modules/registerBuiltinWidgetModules";
 import { HistoryService } from "../history/HistoryService";
 import { blueprintHistoryScope, projectHistoryScope, storySceneHistoryScope, uiSurfaceHistoryScope } from "../history/historyScopes";
 import { Services } from "../services";
@@ -107,7 +107,14 @@ function createHarness() {
                     case Services.UIDocument: return uidoc;
                     case Services.UIEditorHistory: return uiHistory;
                     case Services.UIGraph:
-                        return { getDocument: () => graphDocument, applyGraphMutation: (mutator: (document: typeof graphDocument) => void) => mutator(graphDocument) };
+                        return {
+                            getDocument: () => graphDocument,
+                            applyGraphMutation: (mutator: (document: typeof graphDocument) => void) => mutator(graphDocument),
+                            // Not a team project: nothing is sent, so there is nothing to wait for.
+                            collectSinkWrites: <T,>(action: () => T) => ({ result: action(), sent: [] }),
+                            sinkWritesLanded: () => true,
+                            onGraphsChanged: () => () => undefined,
+                        };
                     case Services.LocalBlueprint: return local;
                     case Services.UIBlueprintLifecycle: return { syncFromUidoc: () => undefined };
                     case Services.Assets: return { getAssets: () => ({}) };

@@ -110,6 +110,8 @@ import type {
     ProjectTransformPreset,
     ProjectTransformPresetDocument,
 } from "@shared/types/transformPreset";
+import type { StoryCustomCommand, StoryCustomCommandDocument } from "@shared/types/story/customCommands";
+import type { StoryCustomCommandLibrary } from "@shared/story/customCommands";
 import type { SpellcheckStatus } from "@shared/types/spellcheck";
 import type { SaveSchema, SaveSchemaField, SaveSchemaFieldType } from "@shared/types/saveSchema";
 import type { BrandPalette } from "@shared/brand/brandRegistry";
@@ -176,8 +178,6 @@ import type {
     BlueprintInspectorParamSelectOption,
     BlueprintPaletteContext,
 } from "../../ui-editor/blueprint-nodes/types";
-import type { LiveEntryFailure, LiveSessionView } from "./live/liveSessionView";
-import type { TeamLiveJoinRule, TeamLiveSession } from "@shared/types/team";
 
 interface WorkspaceContext {
     project: Porject;
@@ -229,15 +229,12 @@ enum Services {
     UIEditorFontFace = "uiEditorFontFace",
     /** Blueprint node definitions (built-ins + plugin extensions); editor + runtime registry */
     BlueprintNodeCatalog = "blueprintNodeCatalog",
-    // Storage = "storage",
     /** Command palette registry + aggregator (actions, menus, keybindings) */
     Command = "command",
     /** Global project search index (story text, variable names, UI text keys, blueprint node titles) */
     Search = "search",
     /** Asset reverse-lookup index: which stories, blueprints, widgets and takes use a given asset */
     Reference = "reference",
-    // Logger = "logger",
-    // Editor = "editor",
     Story = "story",
     Character = "character",
     Assets = "assets",
@@ -265,27 +262,24 @@ enum Services {
     Brand = "brand",
     /** The words the project spells on purpose, and the session's spellchecker they are pushed into */
     Dictionary = "dictionary",
+    /** Review threads on story rows, at `editor/story-comments.json`. Never compiled */
+    StoryComments = "storyComments",
     /** The transforms the project saved to reuse, offered beside the ones Studio ships */
     TransformPreset = "transformPreset",
+    /** The project's own story commands, at `editor/story/commands.json`; a call row plays one */
+    StoryCustomCommands = "storyCustomCommands",
     /** What one save slot carries besides the engine's own record; grows the pins on the save nodes */
     SaveSchema = "saveSchema",
     /** Aggregate "is my work on disk?" state: auto-saver states + the table of files that failed */
     SaveStatus = "saveStatus",
-    // Texture = "texture",
-    // Audio = "audio",
-    // Video = "video",
-    // Font = "font",
-    // Runtime = "runtime",
-    // Build = "build",
-    // Debug = "debug",
     Localization = "localization",
     Voice = "voice",
     /** Repository state for this project: availability, status snapshot, history */
     VersionControl = "versionControl",
     /** Whether project data may be written at all, and why not - the write-boundary freeze */
     WorkspaceFreeze = "workspaceFreeze",
-    /** The live session this window is in: which half of it this is, and the story it is about */
-    Live = "live",
+    /** A team project followed through its Team server, which holds its documents. */
+    TeamDocuments = "teamDocuments",
     /** "The working tree changed under the editors": drops in-memory documents and re-reads them */
     WorkspaceReload = "workspaceReload",
     /** Recovery mode's own state: which subsystems have been tried, and what they said */
@@ -294,6 +288,8 @@ enum Services {
     AgentFollow = "agentFollow",
     /** Carries out the calls an AI agent makes over Studio's MCP endpoint; see `agent/AgentBridgeService` */
     AgentBridge = "agentBridge",
+    /** Automatic and manual scene content snapshots, and per-row history; see `story/sceneHistory` */
+    SceneHistory = "sceneHistory",
     // Plugin = "plugin",
 }
 
@@ -380,19 +376,11 @@ interface IPanelStateService extends IService {
     replacePanelState<T extends Record<string, any>>(panelId: string, next: T): void;
 }
 
-interface IStorageService extends IService {
-    get<T extends Record<string, any>>(namespace: string, name: string): Promise<FsRequestResult<T>>
-    set<T extends Record<string, any>>(namespace: string, name: string, value: T): Promise<FsRequestResult<void>>;
-}
-
 /**
  * Command palette registry + aggregator. The concrete {@link CommandService} exposes
  * `register`/`unregister`/`getRegistered` (mirroring the keybinding service) and `collect`, which
  * converges toolbar actions, menu groups, and described keybindings into one runnable list.
  */
-interface ICommandService extends IService { }
-
-interface ILoggerService extends IService { }
 
 interface IUIService extends IService {
     showConfirm(message: string, detail?: string): Promise<boolean>;
@@ -552,7 +540,7 @@ interface IVariableRegistryService extends IService {
     setEntryValueType(id: string, valueType: StoryVariableValueType, defaultValue?: StoryLiteralValue): void;
     setEntryDefault(id: string, defaultValue: StoryLiteralValue | undefined): void;
     setEntryDescription(id: string, description: string | undefined): void;
-    /** False when a live session owns this registry - see `VariableRegistryService.canDeleteEntry`. */
+    /** False when the registry's shared document cannot carry a deletion - see `VariableRegistryService.canDeleteEntry`. */
     canDeleteEntry(): boolean;
     deleteEntry(id: string): boolean;
     replaceRegistry(registry: VariableRegistry): boolean;
@@ -756,6 +744,27 @@ interface IDictionaryService extends IService {
  * A preset seeds a row and is never referred to by one, so every mutator here is safe against open
  * documents: nothing on any stage changes when a preset is renamed or deleted.
  */
+/**
+ * The project's own story commands. See `@shared/story/customCommands` for the model and how a call
+ * becomes rows.
+ */
+interface IStoryCustomCommandService extends IService {
+    load(): Promise<void>;
+    getDocument(): StoryCustomCommandDocument;
+    listCommands(): StoryCustomCommand[];
+    getCommand(id: string): StoryCustomCommand | null;
+    library(): StoryCustomCommandLibrary;
+    nameProblem(name: string, selfId?: string): "empty" | "invalid" | "taken" | null;
+    createCommand(name: string, seed?: Partial<Pick<StoryCustomCommand, "rows" | "params" | "description">>): StoryCustomCommand | null;
+    updateCommand(id: string, patch: Partial<Omit<StoryCustomCommand, "id">>): boolean;
+    removeCommand(id: string): boolean;
+    importCommands(items: readonly StoryCustomCommand[]): StoryCustomCommand[];
+    onCommandsChanged(handler: (commands: StoryCustomCommand[]) => void): () => void;
+    onDirtyChanged(handler: (dirty: boolean) => void): () => void;
+    isDirty(): boolean;
+    getRevision(): number;
+}
+
 interface ITransformPresetService extends IService {
     load(): Promise<void>;
     save(document: ProjectTransformPresetDocument): Promise<void>;
@@ -1026,6 +1035,10 @@ interface UIEditorStateEvents {
     enteredStateChanged: UIEditorEnteredState | null;
     /** Outline panel expand/collapse memory (persisted); payload unused. */
     outlineExpansionChanged: null;
+    /** Editor-only layer flags - hidden on the canvas, locked against canvas picks - changed; payload unused. */
+    editorLayerFlagsChanged: null;
+    /** The outline row the pointer rests on, for the canvas to frame; `null` when none. */
+    outlineHoverChanged: string | null;
     /** Outline panel chrome collapsed state (persisted). */
     outlinePanelCollapsedChanged: boolean;
     /** Smart snap / smart guides toggle (persisted in project settings). */
@@ -1107,6 +1120,18 @@ interface IUIEditorStateService extends IService {
     /** Outline: branch is collapsed when true (editor-only, project settings). */
     isOutlineBranchCollapsed(elementId: string): boolean;
     setOutlineBranchCollapsed(elementId: string, collapsed: boolean): void;
+    /**
+     * Editor-only: the layer is not drawn on the editor canvas. The game is untouched - its own
+     * visibility is `layout.visible`, set in the properties panel.
+     */
+    isElementHiddenInEditor(elementId: string): boolean;
+    setElementHiddenInEditor(elementId: string, hidden: boolean): void;
+    /** Editor-only: the layer and everything inside it cannot be picked or dragged on the canvas. */
+    isElementLocked(elementId: string): boolean;
+    setElementLocked(elementId: string, locked: boolean): void;
+    /** The outline row the pointer rests on, framed on the canvas. */
+    getOutlineHover(): string | null;
+    setOutlineHover(elementId: string | null): void;
     /** Outline panel chrome: collapsed when true (editor-only global settings). */
     getOutlinePanelCollapsed(): boolean;
     setOutlinePanelCollapsed(collapsed: boolean): void;
@@ -1186,7 +1211,6 @@ interface IConsoleService extends IService {
 }
 
 // Editor Services
-interface IEditorService extends IService { }
 
 type StoryPluginActionCreateInput = {
     generateId: () => string;
@@ -1295,7 +1319,11 @@ interface IStoryService extends IService {
     ): StoryBlock;
     updateBlock(storyId: StoryId, sceneId: StorySceneId, blockId: StoryBlockId, payload: StoryBlock["payload"]): void;
     deleteBlock(storyId: StoryId, sceneId: StorySceneId, blockId: StoryBlockId): void;
-    replaceScene(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene): void;
+    replaceScene(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene): boolean;
+    commitSceneReplacement(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene, historyEntry: import("./history/HistoryService").HistoryPushRequest, base?: StoryScene): boolean;
+    hasOperationSink(): boolean;
+    sendSceneThroughSession(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene, base?: StoryScene): boolean;
+    sceneMatches(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene): boolean;
     moveBlock(
         storyId: StoryId,
         sceneId: StorySceneId,
@@ -1307,8 +1335,6 @@ interface IStoryService extends IService {
         sceneId: StorySceneId,
         moves: { blockIds: StoryBlockId[]; target: { parentId: StoryBlockId | null; beforeBlockId?: StoryBlockId | null } }[],
     ): void;
-    canImportStoryPackage(): false;
-    canExportStoryPackage(): false;
 }
 
 /**
@@ -1364,7 +1390,7 @@ interface ICharacterService extends IService {
         kind?: CharacterAppearanceKind,
         initial?: { color?: string; groupId?: string },
     ): Character;
-    renameCharacter(id: string, name: string, options?: { renameSpokenRows?: boolean }): Promise<boolean>;
+    renameCharacter(id: string, name: string, options?: { renameSpokenRows?: boolean; spokenRows?: readonly { storyId: string; rows: readonly { sceneId: string; blockId: string }[] }[] }): Promise<boolean>;
     countRowsSpeakingAs(speakerName: string): Promise<number>;
     /** Asynchronous because the baked avatar has to be read before it is deleted, for undo. */
     deleteCharacter(id: string): Promise<boolean>;
@@ -1442,16 +1468,7 @@ interface IServiceAssetsService extends IService {
     deleteFile(fileId: string): Promise<FsRequestResult<void>>;
 }
 
-interface ITextureService extends IService { }
-
-interface IAudioService extends IService { }
-
-interface IVideoService extends IService { }
-
-interface IFontService extends IService { }
-
 // Runtime Services
-interface IRuntimeService extends IService { }
 
 interface IPreviewService extends IService {
     getStatus(): PreviewStatus;
@@ -1519,8 +1536,6 @@ interface ITestRunService extends IService {
     listRuns(): TestRunRecord[];
     onChanged(listener: () => void): () => void;
 }
-
-interface IDebugService extends IService { }
 
 // Helper Services
 
@@ -1649,71 +1664,6 @@ interface IWorkspaceFreezeService extends IService {
 }
 
 /**
- * The live session this window is in, if it is in one.
- *
- * One per window: the freeze a session arms is a module-level latch carrying one writable path set,
- * so a second session would take the first one's away. Everything it answers is a value the
- * interface renders - see `live/liveSessionView` - because a service that produced sentences would
- * produce them in one language at a moment when nobody knows which surface is going to show them.
- */
-interface ILiveSessionService extends IService {
-    /** What the session is, right now. Read whole; a session's state changes as one thing. */
-    getView(): LiveSessionView;
-    onChanged(handler: (view: LiveSessionView) => void): () => void;
-    /** Whether a session owns this story document - the one question the story editor asks. */
-    ownsStory(storyId: StoryId): boolean;
-    /** Record a checkpoint, then open a room on that revision. Null means this window is in it. */
-    open(input: { storyId: StoryId; title?: string; rule?: TeamLiveJoinRule }): Promise<LiveEntryFailure | null>;
-    /** Change how people get into the running room. Host only; false where the server refused. */
-    setRule(rule: TeamLiveJoinRule): Promise<boolean>;
-    /** Say yes or no to somebody waiting to be let in. Host only. */
-    answerRequest(instance: string, admit: boolean): Promise<boolean>;
-    /**
-     * Join one somebody else opened, checkpointing and syncing on the way in.
-     *
-     * No story to name: which document the room is about is the room's own answer, and a caller
-     * that supplied one could only ever supply a document this machine already has.
-     */
-    join(input: { session: TeamLiveSession | string }): Promise<LiveEntryFailure | null>;
-    /** Leave: the freeze lifts and what is on disk is this author's own, committable as usual. */
-    leave(): Promise<void>;
-    /**
-     * Say that this window is writing a row, or that it has stopped.
-     *
-     * One method for taking and for giving back, because the two must be impossible to wire up
-     * separately: a claim that is never given back is a row nobody can edit for the rest of the
-     * session. Silent outside a session and for any other story's rows.
-     */
-    claimRow(storyId: StoryId, blockId: StoryBlockId, holding: boolean): void;
-    /**
-     * Say that this window is editing one character record, or that it has stopped.
-     *
-     * The cast's half of the same seam. Held while the record is open in the properties panel - the
-     * box being open, not the keyboard - because an author who has stopped to think about a
-     * description still has one half typed, and a claim that lapsed on their pause is a claim that
-     * lets somebody else take it.
-     */
-    claimCharacter(characterId: string, holding: boolean): void;
-    /**
-     * Say that this window is editing one variable registry entry, or that it has stopped.
-     *
-     * The registry's half of the same seam, held for the same span. One registry per project, so
-     * there is no document to name.
-     */
-    claimVariable(variableId: string, holding: boolean): void;
-    /** Say that this window is editing one named string, or that it has stopped. Addressed by name. */
-    claimLocalizationKey(name: string, holding: boolean): void;
-    /**
-     * Send the inverse of this window's last operation, rather than restoring a scene snapshot.
-     *
-     * False when there is nothing to send, and the view says why - never a snapshot as a fallback,
-     * and never a silent nothing.
-     */
-    undo(): boolean;
-    redo(): boolean;
-}
-
-/**
  * "The working tree is no longer what the editors are showing." Drops every in-memory document and
  * re-reads it, with project writes held off for the whole pass. Thaw is the first caller, restore
  * (`vcs:working-tree-changed`) the second - see WorkspaceReloadService, whose participant table is
@@ -1744,9 +1694,6 @@ interface IRecoveryService extends IService {
     onChanged(listener: () => void): () => void;
 }
 
-// Plugin Services
-interface IPluginService extends IService { }
-
 interface IProjectDependencyService extends IService {
     getResolution(): ProjectDependencyResolution | null;
     getSuppressedPluginIds(): string[];
@@ -1760,12 +1707,12 @@ interface IProjectDependencyService extends IService {
 }
 
 export {
-    IAssetService, IAudioService, IBlueprintNodeCatalogService, IBuildService, ICommandService, IDebugService, ILintService,
-    IEditorService, IFileSystemService, IFontService, ILocalizationService, ILoggerService,
-    IGlobalSettingsService, IPluginService, IPreviewService, IProjectService, IRuntimeService,
-    IService, IServiceAssetsService, IPanelStateService, IStorageService, IStoryService,
-    ITextureService, IUIService, IUuidService, IVersionControlService, IWorkspaceFreezeService, ILiveSessionService,
-    IWorkspaceReloadService, IVideoService,
+    IAssetService, IBlueprintNodeCatalogService, IBuildService, ILintService,
+    IFileSystemService, ILocalizationService,
+    IGlobalSettingsService, IPreviewService, IProjectService,
+    IService, IServiceAssetsService, IPanelStateService, IStoryService,
+    IUIService, IUuidService, IVersionControlService, IWorkspaceFreezeService,
+    IWorkspaceReloadService,
     ICharacterService, IHistoryService, IUIDocumentService, IUIEditorHistoryService, IUIGraphService, ILocalBlueprintService, IUIBlueprintLifecycleCoordinator,
     IUIRuntimeBridgeService, IUIEditorFontFaceService, IUIEditorStateService, IDevModeService, IConsoleService, UIEditorStateEvents,
     IProjectDependencyService, IVoiceService, IVariableRegistryService, IAudioTrackService, IAppTagService,
@@ -1773,6 +1720,7 @@ export {
     IBrandService,
     IDictionaryService,
     ITransformPresetService,
+    IStoryCustomCommandService,
     ISaveSchemaService,
     IPuppetDescriptionService,
     IMediaSupportService,

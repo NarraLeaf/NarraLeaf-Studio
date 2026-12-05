@@ -3,7 +3,7 @@ import { Plus } from "lucide-react";
 import { getInterface } from "@/lib/app/bridge";
 import { Button, FieldLabel } from "@/lib/components/elements";
 import { useTranslation } from "@/lib/i18n";
-import { ServerRow, signInWithPassword } from "@/lib/vcs/servers";
+import { ServerRow, signInWithBrowser, signInWithPassword } from "@/lib/vcs/servers";
 import { AddServerModal } from "@/apps/settings/panels";
 import type { VcsServerSession } from "@shared/types/vcs";
 import { useOnboardingServers } from "../onboardingServers";
@@ -27,6 +27,9 @@ export function TeamStep() {
     const { servers, loading, reload } = useOnboardingServers();
     const [adding, setAdding] = useState(false);
     const [busy, setBusy] = useState(false);
+    /** The server whose Sign out has been pressed once: the second press signs out, as in Settings. */
+    const [confirming, setConfirming] = useState<string | null>(null);
+    const [failed, setFailed] = useState(false);
 
     const leave = useCallback(() => {
         setAdding(false);
@@ -37,10 +40,14 @@ export function TeamStep() {
 
     const forget = useCallback(async (session: VcsServerSession) => {
         setBusy(true);
+        setFailed(false);
         const result = await getInterface().vcs.forgetServer(session.remoteOrigin).catch(() => null);
         setBusy(false);
+        setConfirming(null);
         if (result?.success) {
             void reload();
+        } else {
+            setFailed(true);
         }
     }, [reload]);
 
@@ -59,13 +66,25 @@ export function TeamStep() {
                                 key={session.remoteOrigin}
                                 session={session}
                                 size="sm"
-                                trailing={(
+                                trailing={confirming === session.remoteOrigin ? (
+                                    <span className="flex shrink-0 items-center gap-1">
+                                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(null)}>
+                                            {t("common.cancel")}
+                                        </Button>
+                                        <Button size="sm" variant="danger" disabled={busy} onClick={() => void forget(session)}>
+                                            {t("settings.servers.signOutConfirm")}
+                                        </Button>
+                                    </span>
+                                ) : (
                                     <Button
                                         size="sm"
                                         variant="ghost"
                                         className="shrink-0"
                                         disabled={busy}
-                                        onClick={() => void forget(session)}
+                                        onClick={() => {
+                                            setFailed(false);
+                                            setConfirming(session.remoteOrigin);
+                                        }}
                                     >
                                         {t("settings.servers.signOut")}
                                     </Button>
@@ -75,6 +94,11 @@ export function TeamStep() {
                     </div>
                 </div>
             )}
+
+            {confirming !== null && (
+                <p className="text-xs text-fg-muted">{t("settings.servers.signOutWarningUnused")}</p>
+            )}
+            {failed && <p className="text-xs text-danger">{t("settings.servers.signOutFailed")}</p>}
 
             <Button variant="secondary" onClick={() => setAdding(true)}>
                 <Plus className="h-4 w-4" />
@@ -88,6 +112,7 @@ export function TeamStep() {
                     onAdded={() => void reload()}
                     onClose={leave}
                     signInWithPassword={signInWithPassword}
+                    signInWithBrowser={signInWithBrowser}
                 />
             )}
         </div>

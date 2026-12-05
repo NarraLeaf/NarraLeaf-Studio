@@ -5,7 +5,6 @@ import { printNarralangScene } from "@/lib/story/narralang/narralangPrinter";
 import { reconcileNarralangScene, type NarralangParseDiagnostic } from "@/lib/story/narralang/narralangReconcile";
 import type { HistoryService } from "@/lib/workspace/services/history/HistoryService";
 import { storySceneHistoryScope } from "@/lib/workspace/services/history/historyScopes";
-import type { LiveSessionService } from "@/lib/workspace/services/live/LiveSessionService";
 import type { StoryService } from "@/lib/workspace/services/story/StoryService";
 import { Services } from "@/lib/workspace/services/services";
 import { useWorkspace } from "../../../context";
@@ -28,8 +27,9 @@ export type NarralangCommitKind =
     /** The text does not read as a script. The document is untouched. */
     | "refused"
     /**
-     * No scene, no document, the view is closed, the scene is one the script cannot write, or a
-     * live session owns the story - a whole-scene rewrite is not something a session can carry.
+     * No scene, no document, the view is closed, or the scene is one the script cannot write. In a
+     * team project the edit is sent as what changed and is "committed" here; it lands when the
+     * server's effects come back.
      */
     | "unavailable";
 
@@ -55,19 +55,9 @@ const NOTHING: NarralangCommitOutcome = { kind: "unavailable", diagnostics: [], 
  *
  * ## The path, and why it is this one
  *
- * `HistoryService.checkpoint` then `StoryService.replaceScene`, which is the shape every other
- * whole-scene write in the project already uses - the row editor's `recordHistory()` before
- * `updateBlock` (`useStorySceneEditorController.ts:865`), and the script importer's checkpoint before
- * `replaceScene` (`useStoryScriptIo.tsx:212`). Going around `StoryService` and writing the document
- * directly would detach four things at once, all of them silently: the unified undo stack, Dev Mode's
- * hot reload, project lint and the search index all hang off `mutateDocument`'s single
- * `documentChanged`.
- *
- * `replaceScene` is the only method that can set `rootBlockIds` and `blocks` together, which a script
- * edit has to - a line moved between two containers is a re-parent, and `updateBlocks` can only
- * rewrite payloads in place. The scene is spread rather than rebuilt so that `runtimeName`, `bgm`,
- * the snapshots and everything else `replaceScene` would take verbatim survive; the reconciler
- * returns the block tree and nothing else, and the block tree is all this may change.
+ * `StoryService.commitSceneReplacement` replaces the block tree and records the edit on the
+ * scene's own undo scope. The same document change feeds Dev Mode reload, project lint and search.
+ * The scene is spread so its runtime name, music, snapshots and other metadata survive the edit.
  *
  * ## One undo step per burst, not per pause
  *
@@ -123,25 +113,8 @@ export function useNarralangCommit(
         }
         const { services } = state.context;
 
-        // A session owns this story, so the buffer goes nowhere.
-        //
-        // `replaceScene` is not one of the operations a session carries, so a commit here would be
-        // written into this machine's document and into nobody else's; the next effect the host
-        // broadcasts about this scene would then find two different scenes and eject this window
-        // from the room. The view is already read-only with the reason on it - this is the second
-        // enforcement point, because a commit fires from a timer and from a blur handler, either of
-        // which can be in flight when a session opens.
-        //
-        // First, before anything is read or printed: nothing below this line can change the answer,
-        // and a refusal that had already walked the scene would be doing the work twice a second
-        // for the whole of a session.
-        if (services.get<LiveSessionService>(Services.Live).ownsStory(state.document.id)) {
-            return NOTHING;
-        }
-
         const storyService = services.get<StoryService>(Services.Story);
-        const historyService = services.get<HistoryService>(Services.History);
-        // Both directions off one pass: the names this commit prints and the names it reads back are
+                // Both directions off one pass: the names this commit prints and the names it reads back are
         // the same list, so a reference the scene can be shown with is one it can be re-read with.
         const { lookups, parseLookups } = narralangReferences(services, state.document);
 
@@ -179,20 +152,21 @@ export function useNarralangCommit(
 
         const storyId = state.document.id;
         const sceneId = state.scene.id;
-        historyService.checkpoint(storySceneHistoryScope(storyId, sceneId), {
-            label: { key: "workspace.history.entry.storyEdit" as TranslationKey },
-            mergeKey: narralangHistoryMergeKey(sceneId),
-            mergeWindowMs: NARRALANG_HISTORY_MERGE_WINDOW_MS,
-        });
-        // Spread rather than rebuilt: `replaceScene` stores what it is handed, so anything left out
+        // Spread rather than rebuilt: the service stores what it is handed, so anything left out
         // here - `runtimeName`, `bgm`, the scene's snapshots - would be dropped. The block tree is
-        // all a script edit may change, and the name is deliberately not part of it.
-        storyService.replaceScene(storyId, sceneId, {
+        // all a script edit may change, and the name is deliberately not part of it. The last argument
+        // is the scene this buffer was printed from: in a team project only what the buffer changed
+        // from it is sent, so a row another author edited meanwhile keeps their edit.
+        const committed = storyService.commitSceneReplacement(storyId, sceneId, {
             ...state.scene,
             rootBlockIds: result.rootBlockIds,
             blocks: result.blocks,
-        });
-        return { kind: "committed", diagnostics: [], renameIgnored };
+        }, {
+            label: { key: "workspace.history.entry.storyEdit" as TranslationKey },
+            mergeKey: narralangHistoryMergeKey(sceneId),
+            mergeWindowMs: NARRALANG_HISTORY_MERGE_WINDOW_MS,
+        }, state.scene);
+        return { kind: committed ? "committed" : "unavailable", diagnostics: [], renameIgnored };
     }, []);
 
     const breakMerge = useCallback(() => {

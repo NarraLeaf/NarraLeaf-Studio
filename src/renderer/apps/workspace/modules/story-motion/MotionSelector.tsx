@@ -501,10 +501,17 @@ export function MotionField(props: {
             return;
         }
         let disposed = false;
-        void storyService.loadAnimationAsset(animationId)
-            .then(loaded => { if (!disposed) setAsset(loaded); })
-            .catch(() => { if (!disposed) setAsset(null); });
-        return () => { disposed = true; };
+        let generation = 0;
+        setAsset(null);
+        const load = () => {
+            const current = ++generation;
+            void storyService.loadAnimationAsset(animationId)
+                .then(loaded => { if (!disposed && current === generation) setAsset(loaded); })
+                .catch(() => { if (!disposed && current === generation) setAsset(null); });
+        };
+        load();
+        const unsubscribe = storyService.onAnimationsChanged(load);
+        return () => { disposed = true; unsubscribe(); };
     }, [animationId, storyService]);
 
     const bind = useCallback((assetId: string) => {
@@ -535,7 +542,7 @@ export function MotionField(props: {
                     and, in an inspector-width panel, it won: a bound motion read as "Stag…" with a
                     tidy "0.42s / Position" beside it. The summary is one hover away in the picker and
                     on the row in the editor; which motion is bound is the thing this control is for. */}
-                <span className={["min-w-0 truncate", animationId ? "" : "italic text-fg-subtle"].join(" ")}>
+                <span className={["min-w-0 truncate", animationId ? "" : "text-fg-subtle"].join(" ")}>
                     {asset?.name ?? (animationId ? t("motion.field.motionAsset") : t("motion.field.choosePlaceholder"))}
                 </span>
             </button>

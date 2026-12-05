@@ -20,6 +20,7 @@ import {
     revertCharacterSpeakerFallback,
     planSpeakerNameRows,
     applySpeakerNameRename,
+    type CharacterSpeakerFallbackPlan,
 } from "../story/characterSpeakerFallback";
 import { rebindRows, sweepSpeakerName } from "../story/characterSweepLive";
 import type { StoryService } from "../story/StoryService";
@@ -31,6 +32,9 @@ import { FileSystemService } from "./FileSystem";
 import { ServiceAssetsService } from "./ServiceAssetsService";
 import { UIService } from "./UIService";
 import { reportWorkspaceAnomaly } from "@/lib/workspace/recovery/anomalyLog";
+import { sameRecord } from "@/lib/live/recordRestore";
+import { InFlightRecords, rebaseRecord } from "@/lib/live/inFlightRecords";
+import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
 
 /**
  * The project's cast, at `editor/services/character.json`.
@@ -162,6 +166,12 @@ export class CharacterService extends Service<CharacterService> implements IChar
      */
     private readonly lastKnown = new Map<string, StoredCharacter>();
     /**
+     * Records stated to a team server whose effects have not come back, by id. An edit made before
+     * then is carried onto the record still on its way rather than stated from the server's copy,
+     * which would put back what the earlier edit changed. See `@/lib/live/inFlightRecords`.
+     */
+    private readonly inFlight = new InFlightRecords<StoredCharacter>();
+    /**
      * True while an arriving operation is being applied.
      *
      * The applier writes through the same setters an author does, so without this every effect would
@@ -223,6 +233,7 @@ export class CharacterService extends Service<CharacterService> implements IChar
         // {@link applyLiveOp} - and callers that need it immediately are the reason this still hands
         // back an object rather than nothing.
         if (this.handedToSink({ op: "create-character", character: record })) {
+            this.inFlight.note(id, record, { created: true });
             return Character.fromJSON(record);
         }
         const character = Character.fromJSON(record);
@@ -268,8 +279,22 @@ export class CharacterService extends Service<CharacterService> implements IChar
         // Normalised through the model's own clone, so the comparison below and the record put in
         // place are the shape `toJSON` would produce - not whatever the caller happened to build.
         const after = Character.fromJSON(structuredClone(record) as StoredCharacter).toJSON() as StoredCharacter;
+        if (!existing && this.opSink) {
+            // A character created a moment ago and not back yet: this record replaces that one.
+            const created = this.inFlight.base(id, undefined);
+            if (created) {
+                if (sameRecord(created, after)) {
+                    return false;
+                }
+                if (this.handedToSink({ op: "update-character", characterId: id, character: after })) {
+                    this.inFlight.note(id, after, { created: true });
+                    return true;
+                }
+            }
+        }
         if (!existing) {
             if (this.handedToSink({ op: "create-character", character: after })) {
+                this.inFlight.note(id, after, { created: true });
                 return true;
             }
             const index = this.characterOrder.length;
@@ -279,12 +304,20 @@ export class CharacterService extends Service<CharacterService> implements IChar
             this.getHistoryService().pushCommand(projectHistoryScope(), {
                 label,
                 undo: () => {
+                    if (this.opSink) {
+                        this.restoreRecordsThroughSink([{ id, expected: after, target: null }], "undo");
+                        return;
+                    }
                     const current = this.characters[id];
                     if (current) {
                         this.removeCharacter(id, current, undefined);
                     }
                 },
                 redo: () => {
+                    if (this.opSink) {
+                        this.restoreRecordsThroughSink([{ id, expected: null, target: after }], "redo");
+                        return;
+                    }
                     if (!this.characters[id]) {
                         this.registerCharacter(Character.fromJSON(after), index);
                         this.markDirty();
@@ -295,11 +328,21 @@ export class CharacterService extends Service<CharacterService> implements IChar
             return true;
         }
         const before = existing.toJSON() as StoredCharacter;
+        if (this.opSink) {
+            // Built on the record still on its way, when there is one: `after` was shaped on the
+            // server's copy, which does not have the earlier edit yet.
+            const base = this.inFlight.base(id, before) ?? before;
+            const stated = base === before ? after : rebaseRecord(base, before, after);
+            if (sameRecord(base, stated)) {
+                return false;
+            }
+            if (this.handedToSink({ op: "update-character", characterId: id, character: stated })) {
+                this.inFlight.note(id, stated);
+                return true;
+            }
+        }
         if (JSON.stringify(before) === JSON.stringify(after)) {
             return false;
-        }
-        if (this.handedToSink({ op: "update-character", characterId: id, character: after })) {
-            return true;
         }
         // The caller shaped `after` on a copy of the live record, so its stamps are the live ones but
         // where it dropped one on purpose - an override replaces its differential's entry, bake and
@@ -308,10 +351,65 @@ export class CharacterService extends Service<CharacterService> implements IChar
         this.adoptRecord(id, after, "as-written");
         this.getHistoryService().pushCommand(projectHistoryScope(), {
             label,
-            undo: () => this.adoptRecord(id, before),
-            redo: () => this.adoptRecord(id, after),
+            undo: () => this.opSink
+                ? this.restoreRecordsThroughSink([{ id, expected: after, target: before }], "undo")
+                : this.adoptRecord(id, before),
+            redo: () => this.opSink
+                ? this.restoreRecordsThroughSink([{ id, expected: before, target: after }], "redo")
+                : this.adoptRecord(id, after),
         });
         return true;
+    }
+
+    /**
+     * Several existing characters' records landed as ONE step of undo - a change the author made to the
+     * whole cast in one gesture (a behaviour preset applied to every character) is taken back in one.
+     *
+     * The many-record form of {@link commitCharacterRecord}'s update arm: each record is normalised the
+     * same way, unchanged ones are left out, and a record for a character that no longer exists is
+     * skipped rather than created. Inside a live session each change goes to the sink as its own
+     * operation and no step is pushed, as everywhere else. Returns how many characters changed.
+     */
+    public commitCharacterRecords(records: readonly StoredCharacter[], label: HistoryLabel): number {
+        const changes: { id: string; before: StoredCharacter; after: StoredCharacter }[] = [];
+        for (const record of records) {
+            const id = record.profile.id;
+            const existing = this.characters[id];
+            if (!existing) {
+                continue;
+            }
+            const after = Character.fromJSON(structuredClone(record) as StoredCharacter).toJSON() as StoredCharacter;
+            const before = existing.toJSON() as StoredCharacter;
+            if (JSON.stringify(before) !== JSON.stringify(after)) {
+                changes.push({ id, before, after });
+            }
+        }
+        if (changes.length === 0) {
+            return 0;
+        }
+        if (this.opSink) {
+            for (const change of changes) {
+                const base = this.inFlight.base(change.id, change.before) ?? change.before;
+                const stated = base === change.before ? change.after : rebaseRecord(base, change.before, change.after);
+                if (this.handedToSink({ op: "update-character", characterId: change.id, character: stated })) {
+                    this.inFlight.note(change.id, stated);
+                }
+            }
+            return changes.length;
+        }
+        for (const change of changes) {
+            this.adoptRecord(change.id, change.after, "as-written");
+        }
+        this.getHistoryService().pushCommand(projectHistoryScope(), {
+            label,
+            undo: () => this.opSink
+                ? this.restoreRecordsThroughSink(changes.map(change => ({ id: change.id, expected: change.after, target: change.before })), "undo")
+                : changes.forEach(change => this.adoptRecord(change.id, change.before)),
+            redo: () => this.opSink
+                ? this.restoreRecordsThroughSink(changes.map(change => ({ id: change.id, expected: change.before, target: change.after })), "redo")
+                : changes.forEach(change => this.adoptRecord(change.id, change.after)),
+        });
+        return changes.length;
     }
 
     /**
@@ -357,6 +455,20 @@ export class CharacterService extends Service<CharacterService> implements IChar
         return this.getHistoryService().pushCommand(projectHistoryScope(), {
             label,
             undo: async () => {
+                if (this.opSink) {
+                    // The images the gesture wrote into the library are files on this machine with no
+                    // way through the server from here; the record alone would draw layers whose
+                    // images are not what it names.
+                    if (library && !library.isEmpty()) {
+                        refuseTeamStep(this.getContext(), "undo", "offline");
+                    }
+                    const live = this.characters[id] ? snapshot() : null;
+                    this.restoreRecordsThroughSink([{ id, expected: live, target: stored }], "undo");
+                    if (live) {
+                        after = live;
+                    }
+                    return;
+                }
                 const live = this.characters[id] ? snapshot() : null;
                 this.adoptRecord(id, stored);
                 try {
@@ -372,6 +484,13 @@ export class CharacterService extends Service<CharacterService> implements IChar
                 }
             },
             redo: async () => {
+                if (this.opSink) {
+                    if (library && !library.isEmpty()) {
+                        refuseTeamStep(this.getContext(), "redo", "offline");
+                    }
+                    this.restoreRecordsThroughSink([{ id, expected: stored, target: after }], "redo");
+                    return;
+                }
                 await library?.redo();
                 this.adoptRecord(id, after);
             },
@@ -427,15 +546,20 @@ export class CharacterService extends Service<CharacterService> implements IChar
      * Asynchronous only because finding those rows means reading every story document, including the
      * ones nobody has opened - the same reason {@link deleteCharacter} is.
      */
-    public async renameCharacter(id: string, name: string, options?: { renameSpokenRows?: boolean }): Promise<boolean> {
+    public async renameCharacter(
+        id: string,
+        name: string,
+        options?: { renameSpokenRows?: boolean; spokenRows?: CharacterSpeakerFallbackPlan },
+    ): Promise<boolean> {
         const character = this.characters[id];
         if (!character) {
             return false;
         }
         const previousName = character.profile.getName();
-        const spokenRows = options?.renameSpokenRows
-            ? await planSpeakerNameRows(this.getStoryService(), previousName)
-            : [];
+        // `spokenRows` is the rename preview's answer: the rows the author left ticked, rather than
+        // every row that speaks as the old name.
+        const spokenRows = options?.spokenRows
+            ?? (options?.renameSpokenRows ? await planSpeakerNameRows(this.getStoryService(), previousName) : []);
         const applyRename = (next: string, rowName: string) => {
             const current = this.characters[id];
             if (!current) {
@@ -520,6 +644,20 @@ export class CharacterService extends Service<CharacterService> implements IChar
                 params: { name: stored.profile.name },
             },
             undo: async () => {
+                if (this.opSink) {
+                    // The record through the server; the rows that spoke it go back the same way,
+                    // through the story service's own writes. The avatar file travels whole.
+                    this.restoreRecordsThroughSink([{ id, expected: null, target: stored }], "undo");
+                    if (thumbnailId && thumbnailBytes) {
+                        await this.getServiceAssetsService().restoreFile(
+                            thumbnailId,
+                            thumbnailBytes,
+                            storeWrite("workspace.shell.save.stores.characters", "notRetried"),
+                        );
+                    }
+                    revertCharacterSpeakerFallback(this.getStoryService(), spokenRows, id, speakerName);
+                    return;
+                }
                 if (thumbnailId && thumbnailBytes) {
                     await this.getServiceAssetsService().restoreFile(
                         thumbnailId,
@@ -535,6 +673,11 @@ export class CharacterService extends Service<CharacterService> implements IChar
                 revertCharacterSpeakerFallback(this.getStoryService(), spokenRows, id, speakerName);
             },
             redo: () => {
+                if (this.opSink) {
+                    // Every machine rewrites the rows from the one deletion; see `deleteCharacter`.
+                    this.restoreRecordsThroughSink([{ id, expected: stored, target: null }], "redo");
+                    return;
+                }
                 const current = this.characters[id];
                 if (!current) {
                     return;
@@ -545,6 +688,37 @@ export class CharacterService extends Service<CharacterService> implements IChar
         });
 
         return true;
+    }
+
+    /**
+     * Take a step over character records through the server: a step recorded while a team project
+     * was offline, taken after it reconnected. Its own writes (`adoptRecord`, `registerCharacter`,
+     * `removeCharacter`) would land on this machine alone, so each record goes as the operation the
+     * cast's mutators send - and only while every one of them still reads as the step left it
+     * (`expected`; null for "not there"). Somebody's change since refuses the whole step.
+     */
+    private restoreRecordsThroughSink(
+        changes: readonly { id: string; expected: StoredCharacter | null; target: StoredCharacter | null }[],
+        direction: "undo" | "redo",
+    ): void {
+        for (const { id, expected } of changes) {
+            const live = this.characters[id]?.toJSON() as StoredCharacter | undefined;
+            // The avatars' stamps are the live ones whatever the record says (see `adoptRecord`).
+            const comparable = live && expected ? withLiveAvatarStamps(expected, live) : expected;
+            if (!sameRecord(live ?? null, comparable)) {
+                refuseTeamStep(this.getContext(), direction, live || !expected ? "changed" : "gone");
+            }
+        }
+        for (const { id, target } of changes) {
+            const live = this.characters[id]?.toJSON() as StoredCharacter | undefined;
+            if (target === null) {
+                this.handedToSink({ op: "delete-character", characterId: id });
+            } else if (!live) {
+                this.handedToSink({ op: "create-character", character: structuredClone(target) });
+            } else {
+                this.handedToSink({ op: "update-character", characterId: id, character: withLiveAvatarStamps(target, live) });
+            }
+        }
     }
 
     /** The deletion itself, so undo's `redo` and the original call cannot drift apart. */
@@ -649,6 +823,13 @@ export class CharacterService extends Service<CharacterService> implements IChar
                 params: { name: stored.name },
             },
             undo: () => {
+                if (this.opSink) {
+                    if (this.groups[id]) {
+                        refuseTeamStep(this.getContext(), "undo", "changed");
+                    }
+                    this.handedToSink({ op: "set-character-group", groupId: id, group: { ...stored }, members: memberIds });
+                    return;
+                }
                 this.registerGroup({ ...stored });
                 for (const memberId of memberIds) {
                     this.characters[memberId]?.profile.setGroupId(id);
@@ -658,6 +839,13 @@ export class CharacterService extends Service<CharacterService> implements IChar
                 void this.flush();
             },
             redo: () => {
+                if (this.opSink) {
+                    if (!sameRecord(this.groups[id], stored)) {
+                        refuseTeamStep(this.getContext(), "redo", this.groups[id] ? "changed" : "gone");
+                    }
+                    this.handedToSink({ op: "delete-character-group", groupId: id });
+                    return;
+                }
                 this.removeGroup(id, memberIds);
             },
         });
@@ -906,6 +1094,7 @@ export class CharacterService extends Service<CharacterService> implements IChar
     public setOperationSink(sink: CharacterOpSink | null): void {
         this.opSink = sink;
         this.lastKnown.clear();
+        this.inFlight.clear();
         if (!sink) {
             return;
         }
@@ -1067,20 +1256,30 @@ export class CharacterService extends Service<CharacterService> implements IChar
      * Returns true when the change has been handed over and must not be saved.
      */
     private interceptChange(id: string, character: Character): boolean {
-        const next = character.toJSON();
+        const previous = this.lastKnown.get(id);
+        // The setter ran on the server's copy; a record still on its way gets this edit laid over it.
+        const edited = character.toJSON() as StoredCharacter;
+        const base = previous ? this.inFlight.base(id, previous) : undefined;
+        const next = base && previous && base !== previous ? rebaseRecord(base, previous, edited) : edited;
         if (!this.handedToSink({ op: "update-character", characterId: id, character: next })) {
             if (this.opSink) {
                 // Declined - not this sink's document - so the edit stands and becomes the baseline
                 // the next interception measures against.
-                this.lastKnown.set(id, next);
+                this.lastKnown.set(id, edited);
             }
             return false;
         }
-        const previous = this.lastKnown.get(id);
+        this.inFlight.note(id, next);
         if (previous) {
             character.adopt(previous);
         }
         return true;
+    }
+
+    /** Whether an edit this window stated for `id` has not come back from the server yet. */
+    public isCharacterInFlight(id: string): boolean {
+        const current = this.characters[id];
+        return this.inFlight.isInFlight(id, current ? current.toJSON() as StoredCharacter : undefined);
     }
 
     /** Re-read every record, after an operation that could have touched more than one of them. */

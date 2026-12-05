@@ -109,6 +109,47 @@ describe("the cast's live-session seam", () => {
                 .toBe("The one who arrives late.");
         });
 
+        it("carries a second field onto the record still on its way, so the server keeps both", () => {
+            // The setter runs on the record the room agreed, which does not have the first edit yet:
+            // stated as it stands, the second operation would put the name back.
+            const { service, sink, taken, declining } = createHarness();
+            service.setOperationSink(declining);
+            const ada = service.createCharacter("Ada");
+            service.setOperationSink(sink);
+
+            ada.profile.setName("Ada Lovelace");
+            ada.profile.setDescription("The one who arrives late.");
+
+            expect(taken).toHaveLength(2);
+            const second = taken[1];
+            expect(second.op === "update-character" && second.character.profile).toMatchObject({
+                name: "Ada Lovelace",
+                description: "The one who arrives late.",
+            });
+            expect(service.isCharacterInFlight(ada.profile.getId())).toBe(true);
+            for (const op of taken) {
+                service.applyLiveOp(op);
+            }
+            expect(ada.profile.getName()).toBe("Ada Lovelace");
+            expect(ada.profile.getDescription()).toBe("The one who arrives late.");
+            expect(service.isCharacterInFlight(ada.profile.getId())).toBe(false);
+        });
+
+        it("builds a whole record an agent shaped on the server's copy onto the one still on its way", () => {
+            const { service, sink, taken, declining } = createHarness();
+            service.setOperationSink(declining);
+            const ada = service.createCharacter("Ada");
+            service.setOperationSink(sink);
+            const read = structuredClone(ada.toJSON());
+
+            service.commitCharacterRecord({ ...read, profile: { ...read.profile, name: "Ada Lovelace" } }, { key: "x" as never });
+            // Shaped from the same read, before the first came back.
+            service.commitCharacterRecord({ ...read, profile: { ...read.profile, description: "Late" } }, { key: "x" as never });
+
+            const second = taken[1];
+            expect(second.op === "update-character" && second.character.profile).toMatchObject({ name: "Ada Lovelace", description: "Late" });
+        });
+
         it("puts the record back before anything is told, so nothing is applied optimistically", () => {
             const { service, sink, declining } = createHarness();
             service.setOperationSink(declining);
@@ -324,3 +365,46 @@ describe("the cast's live-session seam", () => {
         });
     });
 });
+
+/**
+ * A step recorded while a team project was offline, taken after it reconnected: the cast's own
+ * restore writes this window's store directly, so with a server owning the cast it has to go as the
+ * operation instead - and only while the record still reads as the step left it.
+ */
+describe("an offline cast step taken once a team server owns the cast", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    function editedOffline() {
+        const harness = createHarness();
+        const ada = harness.service.createCharacter("Ada");
+        const record = structuredClone(ada.toJSON());
+        record.profile.description = "Late";
+        harness.service.commitCharacterRecord(record as never, { key: "x" } as never);
+        harness.service.setOperationSink(harness.sink);
+        return { ...harness, id: ada.profile.getId() };
+    }
+
+    it("sends the record back as an operation rather than writing it here", () => {
+        const { service, history, taken, id } = editedOffline();
+
+        expect(history.undo(projectHistoryScope())).toBe(true);
+
+        expect(taken).toHaveLength(1);
+        expect(taken[0]).toMatchObject({ op: "update-character", characterId: id });
+        expect(taken[0].op === "update-character" && taken[0].character.profile.description).toBe("");
+        expect(service.getCharacter(id)?.profile.getDescription()).toBe("Late");
+    });
+
+    it("refuses, and keeps the step, once somebody else has changed the character", () => {
+        const { service, history, taken, id } = editedOffline();
+        const theirs = structuredClone(service.getCharacter(id)!.toJSON());
+        theirs.profile.description = "Theirs";
+        service.applyLiveOp({ op: "update-character", characterId: id, character: theirs as never });
+
+        expect(history.undo(projectHistoryScope())).toBe(false);
+        expect(taken).toEqual([]);
+        expect(history.canUndo(projectHistoryScope())).toBe(true);
+    });
+});
+

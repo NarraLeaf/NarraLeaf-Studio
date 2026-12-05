@@ -573,7 +573,7 @@ const BlueprintAddNodeRow = memo(function BlueprintAddNodeRow(props: {
                 aria-posinset={props.flatIndex + 1}
                 aria-setsize={props.itemCount}
                 data-bp-add-node-idx={props.flatIndex}
-                className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50"
+                className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 py-2 text-left focus-visible:outline-none"
                 data-tip={title}
                 onClick={() => props.onPick(props.entry)}
                 onMouseMove={event => props.onPointerMove(String(props.flatIndex), event)}

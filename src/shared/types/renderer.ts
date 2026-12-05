@@ -1,4 +1,5 @@
 import type { ProjectTrustRecord } from "./projectTrust";
+import type { TeamDeepLink } from "@shared/utils/teamDeepLink";
 import type { AgentCallRequest, AgentCallResult, AgentFolderAccessAnswer, AgentFolderAccessRequest } from "../agent/protocol";
 import type { AgentSettingsPatch, AgentSettingsSnapshot } from "../agent/settings";
 import type { AgentCopyConfigKind, AgentMainActivity, AgentQuickState, AgentQuickTogglePatch } from "../agent/workspaceAccess";
@@ -23,6 +24,7 @@ import type { MediaConvertRequest, MediaConvertStateSnapshot } from "./mediaConv
 import type { StudioTaskOverview } from "./studioTask";
 import type { WeatherBakeSpec } from "../weather/model";
 import type { MediaProbeOutcome } from "./mediaProbe";
+import type { OfficeReadResult } from "@shared/manuscript/officeRead";
 import type { FontCoverageResult } from "@shared/typography/fontCoverage";
 import type { PsdBakeRequest, PsdBakedLayer, PsdDocument } from "./psdImport";
 import { EditMenuRole, MenuActionId, NativeMenuModel } from "./menu";
@@ -33,7 +35,7 @@ import { GlobalStateValue } from "./state/globalState";
 import { GlobalStateKeys } from "./state/globalState";
 import type { MissingRecentProject, RecentProjectIcon } from "./state/appStateTypes";
 import { DevModeBlueprintDebugEventPayload, DevModeBundle, DevModeConsoleLogPayload, DevModeEntry, DevModeStatus, DevModeStoryRowHighlight, DevModeStoryRowOpenPayload, DevModeStoryRowOpenRequest, DevModeStoryRowPayload } from "./devMode";
-import type { DevModeAgentAction, DevModeAgentResult } from "./devMode";
+import type { DevModeAgentAction, DevModeAgentResult, DevModePlaytestFeedbackRequest, WorkspacePlaytestFeedback } from "./devMode";
 import type { GameRuntimeLaunchEntry, PreviewStatus } from "./gameRuntime";
 import type { GameProcessMemoryReading } from "./gameProcessMemory";
 import type { GameTestCommand, GameTestEventPayload, GameTestLaunchRequest, GameTestLaunchResult } from "./gameTest";
@@ -108,9 +110,14 @@ import type {
     TeamConnection,
     TeamEventMessage,
     TeamSubscribeOutcome,
+    TeamAttachment,
+    TeamBuild,
+    TeamUploadBuildRequest,
+    TeamStudioConfigOutcome,
+    TeamStudioConfigRequest,
 } from "./team";
 import type { TeamTransferOutcome, TeamTransferRequest } from "./teamTransfer";
-import type { RevisionId, VcsAddServerOutcome, VcsLocalRepository, VcsServerDescription, VcsAvailability, VcsCheckpointReason, VcsCommitOptions, VcsCommitResult, VcsConflictChoice, VcsHistoryEntry, VcsInitOptions, VcsMergeCompletion, VcsMergeDecision, VcsMergeDocument, VcsMergeResolveResult, VcsMergeState, VcsPasswordSignInOutcome, VcsProjectServerSession, VcsPublishOutcome, VcsRepositoryInfo, VcsPushResult, VcsRestoreOptions, VcsRestoreResult, VcsRevisionDiffResult, VcsServerSession, VcsSignInOutcome, VcsStatus, VcsSyncResult, VcsSyncState, VcsThreeWayResult, VcsWorkingFileRead, VcsWorkingTreeDiffResult } from "./vcs";
+import type { RevisionId, VcsAddServerOutcome, VcsLocalRepository, VcsServerDescription, VcsAvailability, VcsCheckpointReason, VcsCommitOptions, VcsCommitResult, VcsConflictChoice, VcsHistoryEntry, VcsInitOptions, VcsMergeCompletion, VcsMergeDecision, VcsMergeDocument, VcsMergeResolveResult, VcsMergeState, VcsPasswordSignInOutcome, VcsBrowserSignInOutcome, VcsDeviceSignInStart, VcsBrowserCallbackOutcome, VcsProjectServerSession, VcsPublishOutcome, VcsRepositoryInfo, VcsPushResult, VcsRestoreOptions, VcsRestoreResult, VcsRevisionDiffResult, VcsServerSession, VcsSignInOutcome, VcsStatus, VcsSyncResult, VcsSyncState, VcsThreeWayResult, VcsWorkingFileRead, VcsWorkingTreeDiffResult } from "./vcs";
 
 export interface RendererPrivilegedInterface {
     fs: {
@@ -319,6 +326,12 @@ export interface RendererPreloadedInterface {
      * not got, and because what comes back is a range list rather than a thirty-megabyte face.
      */
     probeFontCoverage(path: string): Promise<RequestStatus<{ result: FontCoverageResult }>>;
+    /** Script documents: read a .docx/.xlsx for import, write a .docx or a PDF for export. */
+    manuscript: {
+        readOffice(path: string): Promise<RequestStatus<{ result: OfficeReadResult }>>;
+        writeDocx(path: string, parts: { name: string; content: string }[]): Promise<RequestStatus<Record<string, never>>>;
+        printPdf(path: string, html: string, footerHtml: string): Promise<RequestStatus<Record<string, never>>>;
+    };
     /**
      * Converting a media file, polled the way a production build is.
      *
@@ -403,17 +416,6 @@ export interface RendererPreloadedInterface {
          * window holds may be written - see `workspace.sessionTakenOver`.
          */
         onSessionTakenOver(handler: (holder: ProjectSessionHolder) => void): AppEventToken;
-        /** Forget the room this window was told to join. See the prop's note in `window.ts`. */
-        liveIntentTaken(): Promise<RequestStatus<void>>;
-        /**
-         * A room the launcher wants this window to join, for a project it already had open.
-         *
-         * The prop's other half: one project is one window, so the launcher's request reaches a
-         * window that exists and has already read its props. See `workspace.joinLive`.
-         */
-        onJoinLive(
-            handler: (joinLive: NonNullable<WindowProps[WindowAppType.Workspace]["joinLive"]>) => void,
-        ): AppEventToken;
         /** Reveal this window's project folder in the OS file manager. */
         openProjectFolder(): Promise<RequestStatus<void>>;
         onConfirmClose(handler: () => Promise<RequestStatus<{ confirmed: boolean }>>): AppEventToken;
@@ -603,6 +605,10 @@ export interface RendererPreloadedInterface {
          * once the window is gone; a window closed without an answer resolves `false`.
          */
         promptServerTrust(props: ServerTrustPromptProps): Promise<RequestStatus<{ trusted: boolean }>>;
+        /** The `narraleaf://` link that opened the home screen, if one did. Handed over once. */
+        takeDeepLink(): Promise<RequestStatus<{ link: TeamDeepLink | null }>>;
+        /** A `narraleaf://` link that arrived while the home screen was up. */
+        onDeepLink(handler: (payload: { link: TeamDeepLink }) => void): AppEventToken;
         state: {
             getGlobalState<K extends GlobalStateKeys>(key: K): Promise<RequestStatus<{ value: GlobalStateValue<K> }>>;
             setGlobalState<K extends GlobalStateKeys>(key: K, value: GlobalStateValue<K>): Promise<RequestStatus<void>>;
@@ -624,6 +630,8 @@ export interface RendererPreloadedInterface {
         addRecentProject(name: string, path: string): Promise<RequestStatus<void>>;
         /** Removes by path; the main process owns the read-modify-write. */
         removeRecentProject(path: string): Promise<RequestStatus<void>>;
+        /** Move a remembered project's folder to the trash and drop it from the history. */
+        trashRecentProject(path: string): Promise<RequestStatus<void>>;
         /** Shows a remembered project's folder in the OS file manager. Paths outside the history are refused. */
         revealRecentProject(path: string): Promise<RequestStatus<void>>;
         /**
@@ -674,6 +682,8 @@ export interface RendererPreloadedInterface {
          * the one main knows, in the app's resources.
          */
         openThirdPartyNotices(): Promise<RequestStatus<void>>;
+        openPrivacyNotice(): Promise<RequestStatus<void>>;
+        openLicensingNotice(): Promise<RequestStatus<void>>;
         /**
          * Whether a download mirror answers. In the host because the renderer never opens a
          * network connection of its own, a URL the user just typed included.
@@ -730,11 +740,24 @@ export interface RendererPreloadedInterface {
     };
 
     devMode: {
-        launch(projectPath: string, entry: DevModeEntry): Promise<RequestStatus<{ status: DevModeStatus }>>;
+        /** `agent`: launched by an agent's play-test, which then holds the session (see `IPCEventType.devModeLaunch`). */
+        launch(projectPath: string, entry: DevModeEntry, options?: { agent?: boolean; agentClient?: string }): Promise<RequestStatus<{ status: DevModeStatus }>>;
+        /** From the Dev Mode window: the author takes over the session an agent holds. */
+        takeOverFromAgent(projectPath: string): Promise<RequestStatus<{ takenOver: boolean }>>;
+        /** In the workspace: the author took this project's Dev Mode over from the agent. */
+        onAgentTakenOver(handler: (payload: { projectPath: string }) => void): AppEventToken;
+        /** From the Dev Mode window: hand a session the author took over back to the agent. */
+        handBackToAgent(projectPath: string): Promise<RequestStatus<{ handedBack: boolean }>>;
+        /** In the workspace: the author handed this project's Dev Mode back to the agent. */
+        onAgentHandedBack(handler: (payload: { projectPath: string }) => void): AppEventToken;
+        /** From the workspace: the author resumed the agent another way; the window stops offering the hand-back. */
+        endAgentTakeover(projectPath: string): Promise<RequestStatus<{ ended: boolean }>>;
+        /** Show the project's Dev Mode window and bring it forward. */
+        reveal(projectPath: string): Promise<RequestStatus<{ revealed: boolean }>>;
         /** Dev Mode is per-project; these name the project rather than acting on "whatever runs". */
         stop(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus }>>;
         reload(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus }>>;
-        getStatus(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus }>>;
+        getStatus(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus; agentHeld: boolean }>>;
         /**
          * The stage inside the Dev Mode window, sized the way a packaged game sizes its own.
          *
@@ -786,6 +809,8 @@ export interface RendererPreloadedInterface {
         agentControl(projectPath: string, action: DevModeAgentAction): Promise<RequestStatus<DevModeAgentResult>>;
         /** Dev Mode window: answer the play-test actions main forwards to it. */
         onAgentDrive(handler: (payload: { action: DevModeAgentAction }) => Promise<RequestStatus<DevModeAgentResult>>): AppEventToken;
+        /** Whether an agent holds this Dev Mode window's session; sent on every change and once the window is ready. */
+        onAgentHoldChanged(handler: (payload: { held: boolean; client?: string; takenOver?: boolean }) => void): AppEventToken;
         onPayloadUpdate(handler: (payload: { bundle: DevModeBundle }) => void): AppEventToken;
         onControlReload(handler: (payload: { revision: number }) => void): AppEventToken;
         /**
@@ -813,6 +838,10 @@ export interface RendererPreloadedInterface {
         openStoryRowInWorkspace(payload: DevModeStoryRowOpenPayload): Promise<RequestStatus<void>>;
         /** Workspace side of {@link openStoryRowInWorkspace}. */
         onStoryRowOpen(handler: (payload: DevModeStoryRowOpenRequest) => void): AppEventToken;
+        /** Take a picture of this Dev Mode window and hand it to the project's workspace as a playtest note. */
+        sendPlaytestFeedback(payload: DevModePlaytestFeedbackRequest): Promise<RequestStatus<void>>;
+        /** Workspace side of {@link sendPlaytestFeedback}. */
+        onPlaytestFeedback(handler: (payload: WorkspacePlaytestFeedback) => void): AppEventToken;
         resolveAssetUrl(assetId: string, assetType?: string): Promise<RequestStatus<{ url: string }>>;
         /**
          * Produce the clip a weather seed describes, and grant this window a URL for it.
@@ -1201,7 +1230,26 @@ export interface RendererPreloadedInterface {
             authUrl: string,
             username: string,
             password: string,
+            code?: string,
         ): Promise<RequestStatus<VcsPasswordSignInOutcome>>;
+        /**
+         * Sign in through the system browser, on a server that announces `oauth`.
+         *
+         * Opens the server's approval page and waits for the person to finish there (up to
+         * five minutes). Hand the token to {@link addServer} exactly as a password sign-in's.
+         */
+        signInWithBrowser(authUrl: string): Promise<RequestStatus<VcsBrowserSignInOutcome>>;
+        /**
+         * Hand the waiting {@link signInWithBrowser} the address the browser was sent back
+         * to, when that redirect did not reach Studio by itself.
+         */
+        completeBrowserSignIn(callbackUrl: string): Promise<RequestStatus<{ outcome: VcsBrowserCallbackOutcome }>>;
+        /** Begin a device sign-in: the code to show, and the page it is typed on (opened too). */
+        startDeviceSignIn(authUrl: string): Promise<RequestStatus<VcsDeviceSignInStart>>;
+        /** Wait for the device sign-in {@link startDeviceSignIn} began. Answers as {@link signInWithBrowser} does. */
+        finishDeviceSignIn(): Promise<RequestStatus<VcsBrowserSignInOutcome>>;
+        /** Stop waiting for that device sign-in. */
+        cancelDeviceSignIn(): Promise<RequestStatus<Record<string, never>>>;
         /**
          * Put this project on a server: register it, connect it, send it.
          *
@@ -1226,6 +1274,12 @@ export interface RendererPreloadedInterface {
          * on the first project the author already has open.
          */
         listLocalRepositories(): Promise<RequestStatus<{ repositories: VcsLocalRepository[] }>>;
+        /**
+         * Take a remembered project's server address off, from the launcher. Local.
+         *
+         * Refused while a workspace window has the project open.
+         */
+        detachRecentProject(path: string): Promise<RequestStatus<void>>;
         /**
          * Send this branch's revisions to the server. Writes nothing locally, so a
          * failure leaves the project exactly as it was.
@@ -1298,6 +1352,25 @@ export interface RendererPreloadedInterface {
          * happen in the main process - see `@shared/types/teamTransfer`.
          */
         transfer(request: TeamTransferRequest): Promise<RequestStatus<TeamTransferOutcome>>;
+        /**
+         * An account's avatar, as a `data:` URL, or null where it has none or it could not be read.
+         * `path` is the `avatarUrl` the server put in a profile; the token stays in the main process.
+         */
+        avatar(remoteOrigin: string, path: string): Promise<RequestStatus<{ dataUrl: string | null }>>;
+        /**
+         * Back Studio's settings up to a server, or read them back. Settings and the launcher only;
+         * the renderer composes and checks the document, the main process only carries it.
+         */
+        studioConfig(request: TeamStudioConfigRequest): Promise<RequestStatus<TeamStudioConfigOutcome>>;
+        /**
+         * Put one artifact of this project's last build on its server. Names a path; the main
+         * process holds it to the artifacts the last build recorded and does the reading.
+         */
+        uploadBuild(request: TeamUploadBuildRequest): Promise<RequestStatus<{ build: TeamBuild }>>;
+        /** How far an upload this window started has got. */
+        onUploadProgress(handler: (payload: { artifact: string; sent: number; total: number }) => void): AppEventToken;
+        /** Put one picture (a `data:` URL) beside this project's comments on its server. */
+        uploadAttachment(remoteOrigin: string, projectId: string, dataUrl: string): Promise<RequestStatus<{ attachment: TeamAttachment; url: string }>>;
     };
 
     gameBuild: {
@@ -1396,6 +1469,8 @@ export interface RendererPreloadedInterface {
          * material is read.
          */
         macIdentities(): Promise<RequestStatus<{ identities: MacSigningIdentity[] }>>;
+        /** Generate a Player publisher key, saving a backup where the author picks. `null` when cancelled. */
+        generatePlayerKey(label: string): Promise<RequestStatus<{ credential: SigningCredential | null }>>;
     };
 
     /**
@@ -1595,8 +1670,13 @@ export interface RendererPreloadedInterface {
      * failure. See `@shared/types/studioClipboard`.
      */
     clipboard: {
-        writeEditorSelection(kind: StudioClipboardKind, payload: string): Promise<RequestStatus<{ stored: boolean }>>;
+        beginUiPublication(kind: "ui-elements" | "ui-surfaces"): Promise<RequestStatus<{ stored: boolean; publicationId?: number }>>;
+        writeEditorSelection(kind: StudioClipboardKind, payload: string, publicationId?: number): Promise<RequestStatus<{ stored: boolean }>>;
         readEditorSelection(kind: StudioClipboardKind): Promise<RequestStatus<{ payload: string | null }>>;
+        /** The clipboard's plain text; `null` when it holds none. Read by the blueprint canvas's text paste. */
+        readPlainText(): Promise<RequestStatus<{ text: string | null }>>;
+        /** Put plain text on the clipboard, replacing what is there. Written by the blueprint canvas's Copy as Text. */
+        writePlainText(text: string): Promise<RequestStatus<{ stored: boolean }>>;
     };
 
     /**

@@ -1,5 +1,6 @@
 import { AppSettingDefinition, SettingCategory, SettingScope } from "@/lib/settings/models";
 import { MENU_BAR_MODE_DEFAULT, MENU_BAR_MODE_KEY, MENU_BAR_MODES } from "@/lib/settings/menuBarOptions";
+import { TEAM_AVATAR_VISIBLE_DEFAULT, TEAM_AVATAR_VISIBLE_KEY, TEAM_LATENCY_VISIBLE_DEFAULT, TEAM_LATENCY_VISIBLE_KEY } from "@/lib/settings/teamAvatarOptions";
 import { SettingValueType } from "@/lib/settings/types";
 import {
     EDITOR_FONT_FAMILY_DEFAULT,
@@ -35,6 +36,11 @@ import {
     CHARACTER_LIST_GROUPING_KEY,
     CHARACTER_LIST_GROUPING_OPTIONS,
 } from "@/lib/settings/characterListOptions";
+import {
+    TEAM_PROJECTS_PLACEMENT_DEFAULT,
+    TEAM_PROJECTS_PLACEMENT_KEY,
+    TEAM_PROJECTS_PLACEMENT_OPTIONS,
+} from "@/lib/settings/teamProjectsPlacement";
 import {
     SPELLCHECK_FOLLOW_PROJECT,
     SPELLCHECK_LANGUAGE_DEFAULT,
@@ -244,6 +250,19 @@ export const AppSettingCategories: SettingCategory[] = [
  * their rows stay in place, closed, with the reason - an address typed there is kept, and the author
  * can see it is not the one in use.
  */
+/**
+ * The two Team rows (avatar, latency) only mean something once this machine is signed in to a Team
+ * server: without an account there is nothing to show or to time.
+ */
+async function teamSignInAvailability(): Promise<{ enabled: boolean; reasonKey?: "settings.items.teamAvatarVisible.noServer" }> {
+    const { getInterface } = await import("@/lib/app/bridge");
+    const listed = await getInterface().vcs.listServers().catch(() => null);
+    const signedIn = listed?.success === true && listed.data.servers.length > 0;
+    return signedIn
+        ? { enabled: true }
+        : { enabled: false, reasonKey: "settings.items.teamAvatarVisible.noServer" };
+}
+
 async function customStoreSourceAvailability(): Promise<{ enabled: boolean; reasonKey?: "settings.items.storeSource.customOnly" }> {
     const { getInterface } = await import("@/lib/app/bridge");
     const result = await getInterface().app.state.getGlobalState(STORE_SOURCE_KEY);
@@ -391,6 +410,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // for Updates row still work, so this turns off the *asking*, not the feature.
         key: UPDATE_AUTO_CHECK_KEY,
         category: "general",
+        group: "update",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Check for updates automatically",
@@ -404,6 +424,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // the two presses: the check announces the version, Download in the panel starts it.
         key: UPDATE_AUTO_DOWNLOAD_KEY,
         category: "general",
+        group: "update",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Download updates automatically",
@@ -421,6 +442,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // where Studio looks for a newer version and which release page it links to.
         key: UPDATE_SOURCE_KEY,
         category: "general",
+        group: "update",
         scope: SettingScope.Global,
         type: SettingValueType.Enum,
         label: "Update download source",
@@ -448,6 +470,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // and the tray's Check for Updates row both send it (`UPDATE_PANEL_SETTING_KEY`).
         key: UPDATE_PANEL_SETTING_KEY,
         category: "general",
+        group: "update",
         scope: SettingScope.Global,
         type: SettingValueType.Custom,
         panel: "softwareUpdate",
@@ -645,14 +668,16 @@ export const AppSettings: AppSettingDefinition[] = [
         // Applied by the Story scene editor via `storyEditorTextStyle.tsx`.
         key: "editor.fontSize",
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Integer,
         label: "Story editor font size",
         labelKey: "settings.items.editorFontSize.label",
-        description: `Font size (px) for story text in the scene editor (${EDITOR_FONT_SIZE_MIN}-${EDITOR_FONT_SIZE_MAX}).`,
+        description: `Font size for story text in the scene editor (${EDITOR_FONT_SIZE_MIN}-${EDITOR_FONT_SIZE_MAX}).`,
         descriptionKey: "settings.items.editorFontSize.description",
         descriptionParams: { min: EDITOR_FONT_SIZE_MIN, max: EDITOR_FONT_SIZE_MAX },
         defaultValue: EDITOR_FONT_SIZE_DEFAULT,
+        unit: "px",
     },
     {
         // Applied by the Story scene editor via `storyEditorTextStyle.tsx`.
@@ -663,6 +688,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // this list (see `editorFontCssFamily`, which is what actually has to accept it).
         key: "editor.fontFamily",
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Font,
         label: "Story editor font",
@@ -686,6 +712,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // settings change, which would take the undo stack with it.
         key: EDITOR_LINE_NUMBERS_KEY,
         category: "editor",
+        group: "textEditor",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Show line numbers",
@@ -699,6 +726,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // as the line-number gutter above.
         key: EDITOR_SOFT_WRAP_KEY,
         category: "editor",
+        group: "textEditor",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Wrap long lines",
@@ -711,6 +739,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // Applied by the workspace editor area (`EditorGroup` keep-alive logic).
         key: "editor.maxActiveEditors",
         category: "editor",
+        group: "editorTabs",
         scope: SettingScope.Global,
         type: SettingValueType.Integer,
         label: "Maximum active editors",
@@ -726,6 +755,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // the chosen one automatically. Gates only the exec-output direction.
         key: "blueprint.dragConnect.execOutput",
         category: "editor",
+        group: "blueprint",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Drag from execution output pins to create nodes",
@@ -739,6 +769,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // direction: only nodes that accept the dragged pin's value type are offered.
         key: "blueprint.dragConnect.dataOutput",
         category: "editor",
+        group: "blueprint",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Drag from data output pins to create nodes",
@@ -752,6 +783,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // input pin: the new node's matching output is wired into that input.
         key: "blueprint.dragConnect.input",
         category: "editor",
+        group: "blueprint",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Drag from input pins to create nodes",
@@ -768,6 +800,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // the editor's fallback, both come from `slashAtAliasDefault()`. See globalState.ts.
         key: SLASH_AT_ALIAS_KEY,
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Use “@” to open the action creator",
@@ -788,6 +821,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // canonical English spellings parse in every locale regardless.
         key: LOCALIZED_COMMANDS_KEY,
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Show story commands in the interface language",
@@ -806,6 +840,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // the words that told them apart.
         key: HIDE_PARAM_NAMES_KEY,
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Commands show only parameter values",
@@ -823,6 +858,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // writing, highlighting the directives suits staging.
         key: STORY_ROW_HIGHLIGHT_KEY,
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Enum,
         label: "Highlight story rows",
@@ -845,6 +881,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // cast groups sees the same list under both.
         key: CHARACTER_LIST_GROUPING_KEY,
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Enum,
         label: "Character lists",
@@ -866,6 +903,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // the matches either way.
         key: GROUP_SUBMENUS_KEY,
         category: "editor",
+        group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Show groups as submenus",
@@ -888,6 +926,7 @@ export const AppSettings: AppSettingDefinition[] = [
          */
         key: SPELLCHECK_LANGUAGE_KEY,
         category: "editor",
+        group: "spellcheck",
         scope: SettingScope.Global,
         type: SettingValueType.Enum,
         label: "Spellcheck language",
@@ -930,6 +969,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // the row above can have nothing to offer.
         key: "editor.dictionaries",
         category: "editor",
+        group: "spellcheck",
         scope: SettingScope.Global,
         type: SettingValueType.Custom,
         panel: "dictionaries",
@@ -945,6 +985,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // closing that window hands the editor back to the workspace or ends it.
         key: DETACHED_EDITOR_ON_CLOSE_KEY,
         category: "editor",
+        group: "editorTabs",
         scope: SettingScope.Global,
         type: SettingValueType.Enum,
         label: "When a detached editor window closes",
@@ -971,6 +1012,20 @@ export const AppSettings: AppSettingDefinition[] = [
         description: "Ask for confirmation when you close a workspace window.",
         descriptionKey: "settings.items.confirmBeforeClose.description",
         defaultValue: false,
+    },
+    {
+        // Applied by the main process in `App.handleWorkspaceExitRequest`, for the close box,
+        // the macOS red light and Cmd+W. Only when the window was the last workspace on screen;
+        // File ▸ Back to Launcher goes home whichever way this is set.
+        key: "workspace.closeShowsLauncher",
+        category: "workspace",
+        scope: SettingScope.Global,
+        type: SettingValueType.Boolean,
+        label: "Show the launcher after closing a workspace",
+        labelKey: "settings.items.closeShowsLauncher.label",
+        description: "Turn this off to keep NarraLeaf Studio running in the background with no window open.",
+        descriptionKey: "settings.items.closeShowsLauncher.description",
+        defaultValue: true,
     },
     {
         // Read once per launch by `App.resolveSessionStartupProject`. Closing a workspace is no
@@ -1075,6 +1130,26 @@ export const AppSettings: AppSettingDefinition[] = [
         defaultValue: "",
     },
     {
+        // Where the launcher lists the projects on the Team server the account menu shows: in
+        // the Projects tab beside the ones on this disk, or in the Team tab on their own. Read
+        // live by both tabs, so a change moves the list without reopening the window. See
+        // lib/settings/teamProjectsPlacement.
+        key: TEAM_PROJECTS_PLACEMENT_KEY,
+        category: "servers",
+        scope: SettingScope.Global,
+        type: SettingValueType.Enum,
+        label: "Team projects",
+        labelKey: "settings.items.teamProjectsPlacement.label",
+        description: "Where the launcher lists the projects on your Team server.",
+        descriptionKey: "settings.items.teamProjectsPlacement.description",
+        defaultValue: TEAM_PROJECTS_PLACEMENT_DEFAULT,
+        options: [...TEAM_PROJECTS_PLACEMENT_OPTIONS],
+        optionLabelKeys: {
+            projects: "settings.items.teamProjectsPlacement.options.projects",
+            team: "settings.items.teamProjectsPlacement.options.team",
+        },
+    },
+    {
         // Rendered by `SETTING_PANELS.agentAccess`. Nothing is stored under this key: agent access
         // lives in main (`<userData>/agent-mcp.json`, owner-only), because it holds the token and
         // decides whether an outside program may change a project - and every renderer can write
@@ -1123,6 +1198,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // measures the buckets over IPC and clears them the same way.
         key: "data.cache",
         category: "data",
+        group: "cacheAndLogs",
         scope: SettingScope.Global,
         type: SettingValueType.Custom,
         panel: "cacheInventory",
@@ -1137,6 +1213,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // so this cannot become a way to open an arbitrary directory.
         key: "data.openLogsFolder",
         category: "data",
+        group: "cacheAndLogs",
         scope: SettingScope.Global,
         type: SettingValueType.Action,
         label: "Studio's log files",
@@ -1176,6 +1253,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // reset below on purpose - see `resetSettings`.
         key: "data.resetWorkspaceLayout",
         category: "data",
+        group: "reset",
         scope: SettingScope.Global,
         type: SettingValueType.Action,
         label: "Reset the workspace layout",
@@ -1193,6 +1271,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // statistics are refused by the main process, so this cannot take them with it.
         key: "data.resetAllPreferences",
         category: "data",
+        group: "reset",
         scope: SettingScope.Global,
         type: SettingValueType.Action,
         label: "Reset all settings",
@@ -1212,6 +1291,7 @@ export const AppSettings: AppSettingDefinition[] = [
         // its own window and has no current project; the per-project reset lives on the dashboard.
         key: "dashboard.clearAllStats",
         category: "data",
+        group: "reset",
         scope: SettingScope.Global,
         type: SettingValueType.Action,
         label: "Clear all statistics data",
@@ -1282,6 +1362,35 @@ export const AppSettings: AppSettingDefinition[] = [
         description: "The search box in the middle of the title bar.",
         descriptionKey: "settings.items.titleBarSearchVisible.description",
         defaultValue: true,
+    },
+    {
+        // Read by the workspace title bar (`TeamAccountAvatar`). Only meaningful while a window has
+        // a session with a Team server, so the row stays disabled until this machine is signed in
+        // to one: without an account there is nothing for it to show or hide.
+        key: TEAM_AVATAR_VISIBLE_KEY,
+        category: "appearance",
+        scope: SettingScope.Global,
+        type: SettingValueType.Boolean,
+        label: "Show Team avatar",
+        labelKey: "settings.items.teamAvatarVisible.label",
+        description: "Your Team account in the title bar, while a project is connected to a Team server.",
+        descriptionKey: "settings.items.teamAvatarVisible.description",
+        defaultValue: TEAM_AVATAR_VISIBLE_DEFAULT,
+        availability: teamSignInAvailability,
+    },
+    {
+        // Read by the status bar's Team cell (`TeamStatusEntry`), which pings the server only while
+        // this is on. Disabled until this machine is signed in to a Team server, like the avatar.
+        key: TEAM_LATENCY_VISIBLE_KEY,
+        category: "appearance",
+        scope: SettingScope.Global,
+        type: SettingValueType.Boolean,
+        label: "Show Team server latency",
+        labelKey: "settings.items.teamLatencyVisible.label",
+        description: "The round trip to the Team server, beside its name in the status bar.",
+        descriptionKey: "settings.items.teamLatencyVisible.description",
+        defaultValue: TEAM_LATENCY_VISIBLE_DEFAULT,
+        availability: teamSignInAvailability,
     },
     {
         // Nothing is stored under this key - the background's own settings (image, opacity, fill,
@@ -1502,6 +1611,53 @@ export const AppSettings: AppSettingDefinition[] = [
         labelKey: "settings.items.downloadRewrites.label",
         description: "",
         defaultValue: null,
+    },
+    {
+        // Read by SceneHistoryService on every timer beat, so a change applies without a restart.
+        // Automatic scene snapshots are local history under `.nlstudio/`, separate from version
+        // control: they are taken only for scenes that changed, and never while the workspace is
+        // frozen.
+        key: "story.autoSnapshot.enabled",
+        category: "editor",
+        group: "snapshots",
+        scope: SettingScope.Global,
+        type: SettingValueType.Boolean,
+        label: "Automatic scene snapshots",
+        labelKey: "settings.items.autoSnapshotEnabled.label",
+        description: "Keeps a copy of every changed scene at a regular interval, shown in the Scene History panel.",
+        descriptionKey: "settings.items.autoSnapshotEnabled.description",
+        defaultValue: true,
+    },
+    {
+        key: "story.autoSnapshot.intervalMinutes",
+        category: "editor",
+        group: "snapshots",
+        scope: SettingScope.Global,
+        type: SettingValueType.Integer,
+        label: "Automatic snapshot interval",
+        labelKey: "settings.items.autoSnapshotInterval.label",
+        description: "How long after the first unrecorded change a snapshot is taken.",
+        descriptionKey: "settings.items.autoSnapshotInterval.description",
+        defaultValue: 10,
+        min: 1,
+        max: 240,
+        step: 1,
+        unit: "min",
+    },
+    {
+        key: "story.autoSnapshot.keepRecent",
+        category: "editor",
+        group: "snapshots",
+        scope: SettingScope.Global,
+        type: SettingValueType.Integer,
+        label: "Recent automatic snapshots kept",
+        labelKey: "settings.items.autoSnapshotKeep.label",
+        description: "Per scene. Older automatic snapshots are thinned to one a day for two weeks; manual snapshots are never removed.",
+        descriptionKey: "settings.items.autoSnapshotKeep.description",
+        defaultValue: 20,
+        min: 1,
+        max: 200,
+        step: 1,
     },
     {
         // Read by the renderer's CheckpointScheduler (VersionControlService) on every

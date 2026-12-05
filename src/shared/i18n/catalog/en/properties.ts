@@ -1,6 +1,8 @@
 /** `properties` - the Properties/Inspector panel and its per-type property editors. */
 export const properties = {
     saving: "Saving…",
+    saveFailed: "The change was not saved",
+    nameRequired: "A name is required",
     preview: "Preview",
     select: "Select",
     panel: {
@@ -71,6 +73,8 @@ export const properties = {
         unlockAspect: "Unlock aspect ratio",
         resetRotation: "Reset rotation",
         toggleVisibility: "Toggle visibility",
+        mixed: "Mixed",
+        opacity: "Opacity",
         animation: "Animation",
         uiElement: "UI Element",
         linkedComponent: "Linked Component",
@@ -241,6 +245,14 @@ export const properties = {
             stretch: "Stretch",
             crop: "Crop",
             tile: "Tile",
+            nineSlice: "Nine-slice",
+        },
+        slice: {
+            label: "Slice",
+            top: "Top",
+            right: "Right",
+            bottom: "Bottom",
+            left: "Left",
         },
     },
     menu: {

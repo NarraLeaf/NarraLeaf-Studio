@@ -50,8 +50,8 @@ export const uiEditor = {
         setEntryPage: "入口ページに設定",
         deleteSurface: "{label} を削除",
         surfaceActions: "{label} の操作",
-        deleteConfirm: "{label} を削除するか",
-        deleteDetail: "この {label} にある要素はすべて取り除かれる",
+        deleteConfirm: "{label}「{name}」を削除するか",
+        deleteDetail: "中の要素とブループリントも一緒に削除される。元に戻せる",
         duplicateFailed: "ページを複製できなかった",
         pageValidationHint: "作成する前にページ名と大きさを確認する",
         gameUiSlotHint: "作成する前に空いているゲーム UI スロットを選ぶ",
@@ -70,6 +70,7 @@ export const uiEditor = {
     // このパネルが履歴に残す名前（「インターフェース タイトル の移動を元に戻す」）。
     history: {
         moveSurface: "インターフェース {name} の移動",
+        deleteSurface: "インターフェース {name} の削除",
         setEntryPage: "入口ページ {name} の設定",
         setRootElement: "ルート要素 {name} の設定",
         wrapRoot: "{name} のコンテナへの格納",
@@ -82,6 +83,11 @@ export const uiEditor = {
         importSurfaces: "{count} 個のインターフェースの追加",
         importComponent: "コンポーネント {name} の追加",
         importComponents: "{count} 個のコンポーネントの追加",
+        teamUndoRefused: "元に戻せません",
+        teamRedoRefused: "やり直せません",
+        teamStepChanged: "この操作の後に関連する要素が変更されています。続けるとその変更が上書きされます",
+        teamStepPending: "この変更はサーバーの確認待ちです。しばらくしてからもう一度お試しください",
+        teamStepOffline: "この操作はオフライン中に記録されたため、チームプロジェクトの接続中は元に戻せません",
     },
     inputActions: {
         title: "入力アクション",
@@ -249,14 +255,18 @@ export const uiEditor = {
     },
     contextMenu: {
         pasteIntoContainer: "コンテナの中に貼り付け",
+        pasteHere: "ここに貼り付け",
         insert: "挿入",
         insertChild: "子として挿入",
         selectAll: "すべて選択",
+        selectLayer: "レイヤーを選択",
         expandAll: "すべて展開",
         collapseAll: "すべて折りたたむ",
         rename: "名前を変更…",
         showSelected: "選択中のものを表示",
         hideSelected: "選択中のものを隠す",
+        showInGame: "ゲーム内で表示",
+        hideInGame: "ゲーム内で非表示",
         addToComponentLibrary: "コンポーネントライブラリに追加",
         setAsRoot: "ルート要素にする",
         wrapRootInContainer: "コンテナで包む",
@@ -340,6 +350,136 @@ export const uiEditor = {
         slotTaken: "{slot} スロットにはすでにゲーム UI がある",
         surfaceNotAdded: "このインターフェースを貼り付けられなかった",
     },
+    designImport: {
+        open: "デザインを読み込む",
+        pickerTitle: "デザインファイルまたは画像を選択",
+        title: "Figma デザインの読み込み",
+        titlePsd: "PSD の読み込み",
+        titleImages: "画像の読み込み",
+        documents: "ドキュメント",
+        images: "画像",
+        imagesPageName: "読み込んだ画像",
+        frames: "フレーム",
+        size: "{width} × {height}",
+        import: "読み込む",
+        importing: "読み込み中…",
+        importingProgress: "画像を読み込み中 {done}/{total}…",
+        willAdd: {
+            other: "{count} ページを追加する",
+        },
+        willAddGameUi: {
+            other: "{count} 個のゲーム UI を読み込む",
+        },
+        willReplace: "プロジェクトの既存のゲーム UI を置き換える：{names}",
+        target: {
+            label: "読み込み先",
+            gameUi: "ゲーム UI",
+            page: "ページ",
+        },
+        gameUiReplaced: {
+            other: "{slot}のゲーム UI で「{name}」を置き換え、{count} 個の部品に機能をつないだ",
+        },
+        gameUiAdded: {
+            other: "{slot}のゲーム UI を追加し、{count} 個の部品に機能をつないだ",
+        },
+        historyReplace: "デザインからゲーム UI を読み込む",
+        added: {
+            other: "{count} ページを追加した",
+        },
+        buttons: {
+            other: "{count} 組の状態レイヤーをボタンにまとめた",
+        },
+        reportTitle: "読み込み時の簡略化",
+        noNotes: "すべてのレイヤーをデザインどおりに読み込んだ",
+        imagesSkipped: {
+            other: "{count} 枚の画像をアセットに追加できなかった",
+        },
+        error: {
+            mixed: "Figma の書き出しファイル 1 つ、PSD 1 つ、または任意の数の画像を選択する",
+            psdRead: "PSD を読み込めない",
+            imageRead: "「{name}」を読み込めない",
+            bake: "PSD のレイヤーを描画できない",
+            read: "ファイルを読み込めない",
+            notExport: "NarraLeaf の Figma 書き出しファイルではない",
+            tooNew: "新しいバージョンのプラグインで書き出されたファイル。読み込むには Studio を更新する",
+            noFrames: "フレームが含まれていない",
+            apply: "デザインを読み込めない",
+        },
+        note: {
+            rasterized: {
+                other: "{count} 個のレイヤーを画像として読み込んだ",
+            },
+            multipleFills: {
+                other: "{count} 個のレイヤーに複数の塗りがあり、最上位の塗りだけを残した",
+            },
+            missingFont: {
+                other: "{count} 種類のフォントに対応するアセットがなく、既定のフォントを使う",
+            },
+            letterSpacing: {
+                other: "{count} 個のテキストレイヤーの字間は読み込んでいない",
+            },
+            mixedTextStyles: {
+                other: "{count} 個のテキストレイヤーは複数のスタイルを含み、最初のスタイルに統一した",
+            },
+            justifiedText: {
+                other: "両端揃えのテキストレイヤー {count} 個を左揃えにした",
+            },
+            blendMode: {
+                other: "{count} 個のレイヤーの描画モードは読み込んでいない",
+            },
+            paintSimplified: {
+                other: "線やテキストのグラデーション・画像の塗り {count} 件を単色にした",
+            },
+            autoLayoutFlattened: {
+                other: "{count} 個のオートレイアウトフレームを固定配置にした",
+            },
+            missingImage: {
+                other: "ファイルに {count} 枚の画像が含まれていない",
+            },
+            aspectMismatch: {
+                other: "{count} 個のフレームは縦横比がプロジェクトと異なるため、中央に配置した",
+            },
+            blendMerged: {
+                other: "描画モードを使う {count} 個のレイヤーを下のレイヤーに結合した",
+            },
+            clipBaseDropped: {
+                other: "クリッピングのベースレイヤーが非表示のため、{count} 個のレイヤーは読み込んでいない",
+            },
+            layerStyles: {
+                other: "{count} 個のレイヤーのレイヤースタイル（ドロップシャドウ、境界線など）は読み込んでいない",
+            },
+            imageCentered: {
+                other: "{count} 枚の画像はキャンバスと大きさが異なるため、中央に配置した",
+            },
+            buttonNotRecognized: {
+                other: "{count} 組のボタン状態レイヤーにほかのレイヤーが含まれるため、ボタンにせずそのまま読み込んだ",
+            },
+            gameUiArtSkipped: {
+                other: "{count} 個のレイヤーはどのゲーム UI にも属さない（背景や立ち絵など）ため読み込んでいない",
+            },
+            gameUiSlotTwice: {
+                other: "{count} 個のグループが対応するゲーム UI のスロットはほかのグループが使っているため読み込んでいない",
+            },
+            dialogLineGuessed: {
+                other: "{count} 個のダイアログにセリフと名付けたテキストがないため、最も大きいテキストをセリフにした",
+            },
+            dialogNameGuessed: {
+                other: "名前と名付けたテキストがないため、セリフの上にある {count} 個のテキストを話者の名前にした",
+            },
+            dialogNoLine: {
+                other: "{count} 個のダイアログにセリフにできるテキストがない。「本文」を追加する",
+            },
+            listNotRecognized: {
+                other: "{count} 個の選択肢または通知のグループにテキストを含む項目がないため、そのまま読み込んだ",
+            },
+            quickMenuPageMissing: {
+                other: "{count} 個のクイックメニューのボタンが開くページがプロジェクトにないため、機能をつないでいない",
+            },
+            hiddenSkipped: {
+                other: "{count} 個の非表示レイヤーは読み込んでいない",
+            },
+        },
+    },
     templateStore: {
         open: "テンプレートから始める",
         title: "UI テンプレート",
@@ -380,7 +520,83 @@ export const uiEditor = {
             apply: "テンプレートを適用できなかった",
         },
     },
-    live: {
-        elementClaimed: "{name} がこの要素を編集している",
+    pageOverview: {
+        title: "ページ全体図",
+        open: "ページ全体図を開く",
+        cardMeta: {
+            other: "{count} ページ",
+        },
+        openForPage: "{label}をページ全体図で表示",
+        pages: "ページ",
+        modeLabel: "表示",
+        mode: {
+            current: "このページ",
+            all: "すべてのページ",
+        },
+        showJumps: "遷移の線",
+        showOwnership: "所属の線",
+        showAllElements: "すべての要素",
+        collapseAll: "すべて折りたたむ",
+        arrange: "並べ直す",
+        arrangeTip: "すべてのノードを自動配置の位置に戻す",
+        noPages: "プロジェクトにまだページがない",
+        noGroups: "このページにはプレイヤーが操作できる要素がない",
+        elements: {
+            other: "{count} 個の要素",
+        },
+        hidden: {
+            other: "操作できない要素 {count} 個は非表示",
+        },
+        dragHint: "プレビューの要素をドラッグすると移動できる",
+        placedByParent: "{name}はコンテナが並べている。キャンバスで調整する",
+        pageEvents: "ページのイベント",
+        group: {
+            expand: "{name}を展開",
+            collapse: "{name}を折りたたむ",
+            logic: "ロジック",
+            properties: "プロパティ",
+            noLogic: "ロジックはまだない",
+            addLogic: "ロジックを追加",
+            editInBlueprint: "ブループリントで編集",
+            moreProperties: "その他のプロパティ",
+            target: "遷移先",
+            targetTip: "遷移先のページを変更する。それ以外はブループリントで編集する",
+            scriptLayer: "スクリプトレイヤーでの遷移はここに表示されない",
+            component: "コンポーネントのインスタンス。中の要素はコンポーネントで編集する",
+        },
+        exit: {
+            goPage: "{target}を開く",
+            replacePage: "{target}に切り替える",
+            showLayer: "{target}を重ねて表示",
+            showConfirm: "{target}で確認する",
+            startGame: "{target}を開始",
+            quitGame: "ゲームを終えて{target}へ",
+            goBack: "前のページに戻る",
+            closeLayer: "このレイヤーを閉じる",
+            quitApp: "ゲームを終了",
+            callFunction: "{target}を呼び出す",
+        },
+        target: {
+            pageKind: "ページ",
+            storyKind: "ストーリー",
+            dynamicKind: "動的な遷移",
+            endKind: "終了",
+            unsetKind: "未設定",
+            functionKind: "関数",
+            dynamic: "実行時に決まる",
+            dynamicSub: "遷移先はワイヤーで渡される",
+            unset: "遷移先が未選択",
+            unsetSub: "ブループリントで選ぶ",
+            stackRoot: "最初のページ",
+            stackRootSub: "ページスタックを空にする",
+            back: "前のページ",
+            closeLayer: "レイヤーを閉じる",
+            quitApp: "ゲームを終了",
+            missingPage: "削除されたページ",
+            unknownStory: "不明なストーリー",
+            unnamedFunction: "名前のない関数",
+            functionSub: "行き先は関数しだい",
+            jumpToPage: "このページを表示",
+        },
     },
 } satisfies LocaleNamespace<"uiEditor">;

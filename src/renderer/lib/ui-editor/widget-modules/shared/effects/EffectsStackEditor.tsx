@@ -63,7 +63,7 @@ function ShadowStoredFields({
         return (
             <div className="space-y-2">
                 <textarea
-                    className="w-full min-h-[4rem] rounded-md border border-edge bg-surface-sunken px-2 py-1.5 font-mono text-2xs text-fg placeholder:text-fg-subtle focus:outline-none focus:ring-1 focus:ring-edge-strong"
+                    className="w-full min-h-[4rem] rounded-md border border-edge bg-surface-sunken px-2 py-1.5 font-mono text-2xs text-fg placeholder:text-fg-subtle focus:outline-none"
                     rows={4}
                     value={value.css}
                     onChange={e => onChange({ storage: "css", css: e.target.value })}
@@ -95,7 +95,7 @@ function ShadowStoredFields({
     return (
         <div className="grid grid-cols-2 gap-2 min-w-0">
             <div className="min-w-0">
-                <span className="text-2xs font-medium text-fg-subtle block mb-0.5">{t("widgetChrome.effects.shadowOffsetX")}</span>
+                <span className="text-2xs text-fg-muted block mb-0.5">{t("widgetChrome.effects.shadowOffsetX")}</span>
                 <NumericDraftEnhancedInput
                     popoverZIndex={EFFECTS_DETAIL_NUMERIC_POPOVER_Z_INDEX}
                     committedDisplay={String(L.offsetX)}
@@ -107,7 +107,7 @@ function ShadowStoredFields({
                 />
             </div>
             <div className="min-w-0">
-                <span className="text-2xs font-medium text-fg-subtle block mb-0.5">{t("widgetChrome.effects.shadowOffsetY")}</span>
+                <span className="text-2xs text-fg-muted block mb-0.5">{t("widgetChrome.effects.shadowOffsetY")}</span>
                 <NumericDraftEnhancedInput
                     popoverZIndex={EFFECTS_DETAIL_NUMERIC_POPOVER_Z_INDEX}
                     committedDisplay={String(L.offsetY)}
@@ -119,7 +119,7 @@ function ShadowStoredFields({
                 />
             </div>
             <div className="min-w-0">
-                <span className="text-2xs font-medium text-fg-subtle block mb-0.5">{t("widgetChrome.effects.shadowBlur")}</span>
+                <span className="text-2xs text-fg-muted block mb-0.5">{t("widgetChrome.effects.shadowBlur")}</span>
                 <NumericDraftEnhancedInput
                     popoverZIndex={EFFECTS_DETAIL_NUMERIC_POPOVER_Z_INDEX}
                     committedDisplay={String(Math.max(0, L.blur))}
@@ -133,7 +133,7 @@ function ShadowStoredFields({
                 />
             </div>
             <div className="min-w-0">
-                <span className="text-2xs font-medium text-fg-subtle block mb-0.5">{t("widgetChrome.effects.shadowSpread")}</span>
+                <span className="text-2xs text-fg-muted block mb-0.5">{t("widgetChrome.effects.shadowSpread")}</span>
                 <NumericDraftEnhancedInput
                     popoverZIndex={EFFECTS_DETAIL_NUMERIC_POPOVER_Z_INDEX}
                     committedDisplay={String(L.spread)}
@@ -186,7 +186,7 @@ function FilterStoredFields({
         return (
             <div className="space-y-2">
                 <textarea
-                    className="w-full min-h-[4rem] rounded-md border border-edge bg-surface-sunken px-2 py-1.5 font-mono text-2xs text-fg placeholder:text-fg-subtle focus:outline-none focus:ring-1 focus:ring-edge-strong"
+                    className="w-full min-h-[4rem] rounded-md border border-edge bg-surface-sunken px-2 py-1.5 font-mono text-2xs text-fg placeholder:text-fg-subtle focus:outline-none"
                     rows={4}
                     value={value.css}
                     onChange={e => onChange({ storage: "css", css: e.target.value })}
@@ -485,7 +485,7 @@ function EffectsAnchoredPanel({
 }
 
 const ROW_BTN =
-    "grid h-7 w-7 shrink-0 place-items-center rounded-md border border-edge bg-surface-sunken text-fg-muted transition-colors hover:border-edge-strong hover:bg-fill hover:text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-40 disabled:pointer-events-none";
+    "grid h-7 w-7 shrink-0 place-items-center rounded-md border border-edge bg-surface-sunken text-fg-muted transition-colors hover:border-edge-strong hover:bg-fill hover:text-fg focus:outline-none disabled:opacity-40 disabled:pointer-events-none";
 
 export type EffectsStackEditorProps = {
     values: ElementEffectValues;
@@ -519,14 +519,26 @@ export function EffectsStackEditor({
     const enabled = listEnabledKindsInOrder(values, supportedKinds);
     const remaining = listRemainingKinds(values, supportedKinds);
     const addOptions = remaining.map(k => ({ value: k, labelKey: EFFECT_KIND_LABEL_KEY[k] }));
+    const pendingAvailable = pendingAdd !== null && remaining.includes(pendingAdd);
+
+    useLayoutEffect(() => {
+        setPendingAdd(null);
+        closePanel();
+    }, [draftResetKey, closePanel]);
+
+    useEffect(() => {
+        if (pendingAdd && !pendingAvailable) {
+            setPendingAdd(null);
+        }
+    }, [pendingAdd, pendingAvailable]);
 
     const addSelected = useCallback(() => {
-        if (!pendingAdd) {
+        if (!pendingAdd || !pendingAvailable) {
             return;
         }
         onChange(mergeEffects(values, enableEffectKindPatch(pendingAdd)));
         setPendingAdd(null);
-    }, [pendingAdd, onChange, values]);
+    }, [pendingAdd, pendingAvailable, onChange, values]);
 
     const removeKind = useCallback(
         (kind: VisualEffectKind) => {
@@ -558,7 +570,7 @@ export function EffectsStackEditor({
                     size="md"
                     className="shrink-0 self-stretch px-3"
                     aria-label={t("widgetChrome.effects.addEffect")}
-                    disabled={!pendingAdd || addOptions.length === 0}
+                    disabled={!pendingAvailable}
                     onClick={addSelected}
                 >
                     <Plus className="h-4 w-4" />
@@ -568,7 +580,7 @@ export function EffectsStackEditor({
             {enabled.map(kind => (
                 <div key={kind} className="flex flex-col gap-0 min-w-0 rounded-md border border-edge bg-fill-subtle px-2 py-1.5">
                     <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-2xs font-medium text-fg-muted shrink-0 w-[4.5rem]">
+                        <span className="text-2xs text-fg-muted shrink-0 w-[4.5rem]">
                             {t(EFFECT_KIND_LABEL_KEY[kind])}
                         </span>
                         <span className="text-2xs text-fg-subtle truncate flex-1 min-w-0 font-mono">

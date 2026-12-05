@@ -1,5 +1,6 @@
 import { FileDetails, FileStat, FileEntry, DirectorySizeResult } from "@shared/utils/fs";
 import { AppInfo } from "./app";
+import type { TeamDeepLink } from "@shared/utils/teamDeepLink";
 import type { ProjectTrustRecord } from "./projectTrust";
 import type { AgentCallRequest, AgentCallResult, AgentFolderAccessAnswer, AgentFolderAccessRequest } from "../agent/protocol";
 import type { AgentSettingsPatch, AgentSettingsSnapshot } from "../agent/settings";
@@ -17,6 +18,7 @@ import { GlobalStateKeys, GlobalStateValue } from "./state/globalState";
 import type { MissingRecentProject, RecentProjectIcon } from "./state/appStateTypes";
 import type { DevModeAgentAction, DevModeAgentResult } from "./devMode";
 import { DevModeBlueprintDebugEventPayload, DevModeBundle, DevModeConsoleLogPayload, DevModeEntry, DevModeStatus, DevModeStoryRowHighlight, DevModeStoryRowOpenPayload, DevModeStoryRowOpenRequest, DevModeStoryRowPayload } from "./devMode";
+import type { DevModePlaytestFeedbackRequest, WorkspacePlaytestFeedback } from "./devMode";
 import type { GameRuntimeLaunchEntry, PreviewStatus } from "./gameRuntime";
 import type { GameTestCommand, GameTestEventPayload, GameTestLaunchRequest, GameTestLaunchResult } from "./gameTest";
 import type {
@@ -60,6 +62,7 @@ import type { StudioTaskOverview } from "./studioTask";
 import type { WeatherBakeSpec } from "../weather/model";
 import type { MediaProbeOutcome } from "./mediaProbe";
 import type { FontCoverageResult } from "@shared/typography/fontCoverage";
+import type { OfficeReadResult } from "@shared/manuscript/officeRead";
 import type { PluginRegistryFetchResult } from "./pluginRegistry";
 import type { PuppetRuntimeInstallResult } from "./puppetRuntime";
 import type { UITemplateBundle, UITemplateFetchResult, UITemplatePreview, UIThemePreview } from "./uiTemplateRegistry";
@@ -122,6 +125,9 @@ import type {
     VcsServerDescription,
     VcsServerProbe,
     VcsPasswordSignInOutcome,
+    VcsBrowserSignInOutcome,
+    VcsDeviceSignInStart,
+    VcsBrowserCallbackOutcome,
     VcsPublishOutcome,
     VcsProjectServerSession,
     VcsServerSession,
@@ -137,10 +143,15 @@ import type {
     VcsWorkingTreeDiffResult,
 } from "./vcs";
 import type {
+    TeamAttachment,
+    TeamBuild,
     TeamCallOutcome,
     TeamConnection,
     TeamEventMessage,
+    TeamStudioConfigOutcome,
+    TeamStudioConfigRequest,
     TeamSubscribeOutcome,
+    TeamUploadBuildRequest,
 } from "./team";
 import type { TeamTransferOutcome, TeamTransferRequest } from "./teamTransfer";
 
@@ -172,6 +183,8 @@ export enum IPCEventType {
     appWindowControlAbility = "app.window.getControlAbility",
     appWindowGetFullscreen = "app.window.getFullscreen",
     appWindowFullscreenChanged = "app.window.fullscreenChanged",
+    appDeepLink = "app.deepLink",
+    appTakeDeepLink = "app.takeDeepLink",
     appWindowProps = "app.window.props",
     appInfo = "app.info",
     appClaimExperimentalNotice = "app.claimExperimentalNotice",
@@ -198,6 +211,7 @@ export enum IPCEventType {
     appAddRecentProject = "app.addRecentProject",
     appRemoveRecentProject = "app.removeRecentProject",
     appRevealRecentProject = "app.revealRecentProject",
+    appTrashRecentProject = "app.trashRecentProject",
     appCheckRecentProjects = "app.checkRecentProjects",
     appRecentProjectIcons = "app.recentProjectIcons",
     appSystemPath = "app.systemPath",
@@ -205,6 +219,8 @@ export enum IPCEventType {
     appExportLogArchive = "app.exportLogArchive",
     appOpenLogsFolder = "app.openLogsFolder",
     appOpenThirdPartyNotices = "app.openThirdPartyNotices",
+    appOpenPrivacyNotice = "app.openPrivacyNotice",
+    appOpenLicensingNotice = "app.openLicensingNotice",
     appProbeDownloadSource = "app.probeDownloadSource",
     appCacheInventory = "app.cacheInventory",
     appCacheClear = "app.cacheClear",
@@ -266,6 +282,9 @@ export enum IPCEventType {
     psdBake = "psd.bake",
     mediaProbe = "media.probe",
     fontProbeCoverage = "font.probeCoverage",
+    manuscriptReadOffice = "manuscript.readOffice",
+    manuscriptWriteDocx = "manuscript.writeDocx",
+    manuscriptPrintPdf = "manuscript.printPdf",
     mediaConvertStart = "media.convert.start",
     mediaConvertCancel = "media.convert.cancel",
     mediaConvertGetStatus = "media.convert.getStatus",
@@ -284,8 +303,6 @@ export enum IPCEventType {
     projectTrustList = "projectTrust.list",
     projectTrustForget = "projectTrust.forget",
     projectTrustPrompt = "projectTrust.prompt",
-    workspaceLiveIntentTaken = "workspace.liveIntentTaken",
-    workspaceJoinLive = "workspace.joinLive",
     workspaceOpenProjectFolder = "workspace.openProjectFolder",
     workspaceConfirmClose = "workspace.confirmClose",
     workspaceCloseProgress = "workspace.closeProgress",
@@ -315,6 +332,8 @@ export enum IPCEventType {
     workspaceDevModeConsoleLog = "workspace.devMode.consoleLog",
     workspaceStoryRowHighlight = "workspace.storyRow.highlight",
     workspaceStoryRowOpen = "workspace.storyRow.open",
+    /** A picture of a playtest moment, from Dev Mode, for the author to send to the team as a note. */
+    workspacePlaytestFeedback = "workspace.playtestFeedback",
     
     devModeLaunch = "devMode.launch",
     devModeStop = "devMode.stop",
@@ -331,6 +350,8 @@ export enum IPCEventType {
     devModeForwardBlueprintDebugEvent = "devMode.blueprintDebug.forward",
     devModeForwardStoryRow = "devMode.storyRow.forward",
     devModeOpenStoryRowInWorkspace = "devMode.storyRow.openInWorkspace",
+    /** Take a picture of this Dev Mode window and hand it to the project's workspace as a playtest note. */
+    devModePlaytestFeedback = "devMode.playtestFeedback",
     devModeSaveWrite = "devMode.save.write",
     devModeSaveRead = "devMode.save.read",
     devModeSaveListIds = "devMode.save.listIds",
@@ -352,6 +373,13 @@ export enum IPCEventType {
     devModeWindowCloseRequested = "devMode.window.closeRequested",
     devModeAgentControl = "devMode.agent.control",
     devModeAgentDrive = "devMode.agent.drive",
+    devModeAgentHoldChanged = "devMode.agent.holdChanged",
+    devModeReveal = "devMode.reveal",
+    devModeAgentTakeOver = "devMode.agent.takeOver",
+    devModeAgentTakenOver = "devMode.agent.takenOver",
+    devModeAgentHandBack = "devMode.agent.handBack",
+    devModeAgentHandedBack = "devMode.agent.handedBack",
+    devModeAgentTakeoverEnd = "devMode.agent.takeoverEnd",
 
     previewLaunch = "preview.launch",
     previewStop = "preview.stop",
@@ -385,6 +413,7 @@ export enum IPCEventType {
     signingInspect = "signing.inspect",
     signingKeystoreAliases = "signing.keystoreAliases",
     signingMacIdentities = "signing.macIdentities",
+    signingGeneratePlayerKey = "signing.generatePlayerKey",
 
     distributionCreateKey = "distribution.createKey",
 
@@ -439,6 +468,8 @@ export enum IPCEventType {
 
     clipboardWriteEditorSelection = "clipboard.editorSelection.write",
     clipboardReadEditorSelection = "clipboard.editorSelection.read",
+    clipboardReadPlainText = "clipboard.plainText.read",
+    clipboardWritePlainText = "clipboard.plainText.write",
 
     puppetRuntimeInstallSdk = "puppetRuntime.installSdk",
 
@@ -491,8 +522,14 @@ export enum IPCEventType {
     vcsRefreshServer = "vcs.refreshServer",
     vcsForgetServer = "vcs.forgetServer",
     vcsSignInWithPassword = "vcs.signInWithPassword",
+    vcsSignInWithBrowser = "vcs.signInWithBrowser",
+    vcsCompleteBrowserSignIn = "vcs.completeBrowserSignIn",
+    vcsStartDeviceSignIn = "vcs.startDeviceSignIn",
+    vcsFinishDeviceSignIn = "vcs.finishDeviceSignIn",
+    vcsCancelDeviceSignIn = "vcs.cancelDeviceSignIn",
     vcsPublishProject = "vcs.publishProject",
     vcsListLocalRepositories = "vcs.listLocalRepositories",
+    vcsDetachRecentProject = "vcs.detachRecentProject",
     vcsTrustAuthority = "vcs.trustAuthority",
     vcsPush = "vcs.push",
     vcsSync = "vcs.sync",
@@ -542,6 +579,31 @@ export enum IPCEventType {
      * here rather than adding a seventh.
      */
     teamTransfer = "team.transfer",
+    /**
+     * One account's avatar image, read by the main process and handed back as a `data:` URL.
+     *
+     * A server serves avatars only to a signed-in caller, and a renderer never touches the network
+     * or the token, so the main process reads the image with the session's token and carries the
+     * bytes across. The path is the `avatarUrl` the server put in a profile, and it is checked
+     * against the one shape avatars are served under before anything is fetched.
+     */
+    teamAvatar = "team.avatar",
+    /**
+     * Put one artifact of the project's last build on its Team server, as a playable build.
+     *
+     * Names an artifact; never carries a byte. The path has to be one the project's own last build
+     * recorded - a window cannot have any other file read off its disk and sent.
+     */
+    teamUploadBuild = "team.uploadBuild",
+    /** How far an upload has got. Sent to the window that started it. */
+    teamUploadProgress = "team.uploadProgress",
+    /** Put one picture beside the project's comments on its Team server. Carries the picture as a `data:` URL. */
+    teamUploadAttachment = "team.uploadAttachment",
+    /**
+     * Back the author's Studio settings up to a Team server, or read them back. The renderer composes
+     * and reads the document; the main process only carries it, with the account's token.
+     */
+    teamStudioConfig = "team.studioConfig",
 }
 
 export type VoidRequestStatus = RequestStatus<void>;
@@ -753,6 +815,26 @@ export type IPCEvents = {
         consumer: IPCType.Client,
         data: { isFullscreen: boolean },
         response: never;
+    };
+    /**
+     * A `narraleaf://` link reached Studio while the home screen was open. Sent to the
+     * launcher only; see `shared/utils/teamDeepLink.ts` for what a link may ask.
+     */
+    [IPCEventType.appDeepLink]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Client,
+        data: { link: TeamDeepLink },
+        response: never;
+    };
+    /**
+     * The link that opened the home screen, if one did — asked once as it mounts, because a
+     * link that launched Studio arrives before there is a window to send it to.
+     */
+    [IPCEventType.appTakeDeepLink]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: {},
+        response: { link: TeamDeepLink | null };
     };
     [IPCEventType.appWindowProps]: {
         type: IPCMessageType.request,
@@ -1013,6 +1095,22 @@ export type IPCEvents = {
         response: void;
     };
     /**
+     * Move one remembered project's folder to the system trash and drop it from the history.
+     *
+     * The launcher's answer for a team project this machine is no longer signed in to: the copy
+     * on the server is the shared one, so the local folder can go. The trash rather than a delete,
+     * so a wrong click is recoverable from the file manager. Refused for a path that is not in the
+     * history, and for a project a workspace window has open.
+     */
+    [IPCEventType.appTrashRecentProject]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: {
+            path: string;
+        },
+        response: void;
+    };
+    /**
      * Open the project's scripts folder in whatever the author edits with.
      *
      * Studio deliberately has no script editor - `<project>/scripts/` is the one directory the disk
@@ -1166,6 +1264,23 @@ export type IPCEvents = {
      * this cannot be used to open anything else.
      */
     [IPCEventType.appOpenThirdPartyNotices]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: Record<string, never>;
+        response: void;
+    };
+    /**
+     * Open Studio's privacy notice (`PRIVACY.md` / `PRIVACY.zh-CN.md` at the repository root) in the
+     * system's text editor, in the interface language. Takes no path, like the notice above.
+     */
+    [IPCEventType.appOpenPrivacyNotice]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: Record<string, never>;
+        response: void;
+    };
+    /** Open Studio's licensing notice (`LICENSING.md` / `LICENSING.zh-CN.md`), like the privacy notice. */
+    [IPCEventType.appOpenLicensingNotice]: {
         type: IPCMessageType.request,
         consumer: IPCType.Host,
         data: Record<string, never>;
@@ -1727,8 +1842,56 @@ export type IPCVcsEvents = {
     [IPCEventType.vcsSignInWithPassword]: {
         type: IPCMessageType.request,
         consumer: IPCType.Host,
-        data: { authUrl: string; username: string; password: string },
+        data: { authUrl: string; username: string; password: string; code?: string },
         response: VcsPasswordSignInOutcome;
+    };
+    /**
+     * Sign in through the system browser, on a server that announces `oauth`.
+     *
+     * **Goes to the network and opens the browser**, then waits — up to five minutes —
+     * for the person to approve there. Answers a token as the password sign-in does.
+     */
+    [IPCEventType.vcsSignInWithBrowser]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: { authUrl: string };
+        response: VcsBrowserSignInOutcome;
+    };
+    /**
+     * Hand the waiting browser sign-in the address the browser was sent back to, pasted by
+     * the person when the redirect did not reach Studio by itself. The waiting
+     * `vcs.signInWithBrowser` call is what answers the token.
+     */
+    [IPCEventType.vcsCompleteBrowserSignIn]: {
+        type: IPCMessageType.request;
+        consumer: IPCType.Host;
+        data: { callbackUrl: string };
+        response: { outcome: VcsBrowserCallbackOutcome };
+    };
+    /**
+     * Begin a device sign-in (RFC 8628) on a server that announces `oauth`: answers the code
+     * to show and opens the page to type it on. The approval is collected by
+     * `vcs.finishDeviceSignIn`.
+     */
+    [IPCEventType.vcsStartDeviceSignIn]: {
+        type: IPCMessageType.request;
+        consumer: IPCType.Host;
+        data: { authUrl: string };
+        response: VcsDeviceSignInStart;
+    };
+    /** Wait for the device sign-in under way to be approved, refused or run out. */
+    [IPCEventType.vcsFinishDeviceSignIn]: {
+        type: IPCMessageType.request;
+        consumer: IPCType.Host;
+        data: Record<string, never>;
+        response: VcsBrowserSignInOutcome;
+    };
+    /** Stop waiting for the device sign-in under way. */
+    [IPCEventType.vcsCancelDeviceSignIn]: {
+        type: IPCMessageType.request;
+        consumer: IPCType.Host;
+        data: Record<string, never>;
+        response: Record<string, never>;
     };
     /**
      * Put the project that is open on to a server: register it, connect it, send it.
@@ -1807,6 +1970,20 @@ export type IPCVcsEvents = {
         consumer: IPCType.Host,
         data: {},
         response: { repositories: VcsLocalRepository[] };
+    };
+    /**
+     * Turn a remembered team project into a personal one: take its server address off, from the
+     * launcher, while no window has it open.
+     *
+     * Local. Nothing is sent and no version is touched; the project keeps its whole history and
+     * simply stops naming a server. Refused for a path that is not in the history and for a
+     * project a workspace window has open.
+     */
+    [IPCEventType.vcsDetachRecentProject]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: { path: string },
+        response: void;
     };
     /**
      * Take a server off this machine: the stored token and Studio's record of it.
@@ -1902,6 +2079,36 @@ export type IPCTeamEvents = {
         consumer: IPCType.Host,
         data: TeamTransferRequest,
         response: TeamTransferOutcome;
+    };
+    [IPCEventType.teamAvatar]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: { remoteOrigin: string; path: string },
+        response: { dataUrl: string | null };
+    };
+    [IPCEventType.teamUploadBuild]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: TeamUploadBuildRequest,
+        response: { build: TeamBuild };
+    };
+    [IPCEventType.teamUploadProgress]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Client,
+        data: { artifact: string; sent: number; total: number },
+        response: never;
+    };
+    [IPCEventType.teamUploadAttachment]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: { remoteOrigin: string; projectId: string; dataUrl: string },
+        response: { attachment: TeamAttachment; url: string };
+    };
+    [IPCEventType.teamStudioConfig]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: TeamStudioConfigRequest,
+        response: TeamStudioConfigOutcome;
     };
 };
 
@@ -2337,6 +2544,46 @@ export type IPCWorkspaceEvents = {
         };
     };
     /**
+     * Read the text of a Word document or a spreadsheet the author picked for a script import. In
+     * main because both are zip archives and only main has zlib; what crosses back is paragraphs or
+     * rows of text, never the archive.
+     */
+    [IPCEventType.manuscriptReadOffice]: {
+        type: IPCMessageType.request;
+        consumer: IPCType.Host;
+        data: {
+            path: string;
+        };
+        response: {
+            result: OfficeReadResult;
+        };
+    };
+    /** Zip the XML parts of a readable script into a .docx at a path the author chose. */
+    [IPCEventType.manuscriptWriteDocx]: {
+        type: IPCMessageType.request;
+        consumer: IPCType.Host;
+        data: {
+            path: string;
+            parts: { name: string; content: string }[];
+        };
+        response: Record<string, never>;
+    };
+    /**
+     * Print a readable script's HTML to a PDF at a path the author chose. Rendered in a hidden
+     * window with scripts off and every request refused, so the page can draw nothing it did not
+     * carry inline.
+     */
+    [IPCEventType.manuscriptPrintPdf]: {
+        type: IPCMessageType.request;
+        consumer: IPCType.Host;
+        data: {
+            path: string;
+            html: string;
+            footerHtml: string;
+        };
+        response: Record<string, never>;
+    };
+    /**
      * Convert one media file, in the shape `gameBuild` uses for a long task: `start` returns a job
      * id straight away, `getStatus` is polled while it runs, `cancel` stops it.
      *
@@ -2655,20 +2902,6 @@ export type IPCWorkspaceEvents = {
         };
     };
     /**
-     * Forget the live session this window was told to join, having now acted on it.
-     *
-     * Window props are read once by each load of the renderer and survive a reload, so an intent
-     * left in place would be taken up again by every later load of this window - dragging an
-     * author back into a room they had deliberately left. Cleared rather than remembered in the
-     * renderer, because the renderer is the thing a reload throws away.
-     */
-    [IPCEventType.workspaceLiveIntentTaken]: {
-        type: IPCMessageType.request,
-        consumer: IPCType.Host,
-        data: Record<string, never>;
-        response: void;
-    };
-    /**
      * Show this window's project folder in the OS file manager.
      *
      * Only ever the window's own project - the path is not a parameter - because "open a folder for
@@ -2723,7 +2956,12 @@ export type IPCWorkspaceEvents = {
         type: IPCMessageType.request,
         consumer: IPCType.Client,
         data: {};
-        response: RequestStatus<{ flushed: boolean }>;
+        /**
+         * `teamManaged` says the project's documents are held by a Team server, whose saved versions
+         * are its history: such a project records no checkpoints of its own, on close included.
+         * Absent from a window with no workspace, which has nothing to check point anyway.
+         */
+        response: RequestStatus<{ flushed: boolean; teamManaged?: boolean }>;
     };
     /**
      * Carry out one agent tool call, or one of main's internal calls (`__state`, `__test`,
@@ -2965,6 +3203,12 @@ export type IPCWorkspaceEvents = {
         data: DevModeStoryRowOpenRequest;
         response: never;
     };
+    [IPCEventType.workspacePlaytestFeedback]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Host,
+        data: WorkspacePlaytestFeedback;
+        response: never;
+    };
 };
 
 export type IPCDevModeEvents = {
@@ -2974,6 +3218,15 @@ export type IPCDevModeEvents = {
         data: {
             projectPath: string;
             entry: DevModeEntry;
+            /**
+             * Launched by an agent's `playtest_start`. The session is then held by the agent: its
+             * window opens hidden, takes no input from the author, hides rather than closes when the
+             * author closes it, and is stopped after {@link DEV_MODE_AGENT_IDLE_MS} without a
+             * play-test call. A launch without it hands the session back to the author.
+             */
+            agent?: boolean;
+            /** The agent's client as it introduced itself (`clientInfo.name`), for the window's notice. */
+            agentClient?: string;
         },
         response: {
             status: DevModeStatus;
@@ -3012,6 +3265,74 @@ export type IPCDevModeEvents = {
         },
         response: {
             status: DevModeStatus;
+            /** The session is held by an agent; see `agent` on {@link IPCEventType.devModeLaunch}. */
+            agentHeld: boolean;
+        };
+    };
+    /**
+     * The Dev Mode window → main: the author takes over the session an agent holds. The window becomes
+     * theirs (input, closing, no idle limit) and the workspace pauses the agent
+     * ({@link IPCEventType.devModeAgentTakenOver}).
+     */
+    [IPCEventType.devModeAgentTakeOver]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: {
+            projectPath: string;
+        },
+        response: {
+            takenOver: boolean;
+        };
+    };
+    /** Main → the project's workspace: the author took Dev Mode over from the agent; pause the agent. */
+    [IPCEventType.devModeAgentTakenOver]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Host,
+        data: {
+            projectPath: string;
+        },
+        response: never;
+    };
+    /** The Dev Mode window → main: the author hands a session they took over back to the agent. */
+    [IPCEventType.devModeAgentHandBack]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: {
+            projectPath: string;
+        },
+        response: {
+            handedBack: boolean;
+        };
+    };
+    /** Main → the project's workspace: the author handed Dev Mode back; resume the agent. */
+    [IPCEventType.devModeAgentHandedBack]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Host,
+        data: {
+            projectPath: string;
+        },
+        response: never;
+    };
+    /** The workspace → main: the author resumed the agent from the status bar; stop offering the hand-back. */
+    [IPCEventType.devModeAgentTakeoverEnd]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: {
+            projectPath: string;
+        },
+        response: {
+            ended: boolean;
+        };
+    };
+    /** Show the project's Dev Mode window and bring it forward; the way to look at one an agent holds. */
+    [IPCEventType.devModeReveal]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: {
+            projectPath: string;
+        },
+        response: {
+            revealed: boolean;
         };
     };
     /** Payload includes optional blueprint forward-compat fields on `DevModeBundle.ui` (M1+). */
@@ -3191,6 +3512,18 @@ export type IPCDevModeEvents = {
         data: { action: DevModeAgentAction };
         response: RequestStatus<DevModeAgentResult>;
     };
+    /**
+     * Main → the Dev Mode window: whether an agent holds this session. While it does the page turns
+     * away the author's own pointer and keys and says why; the agent's acts are synthetic events and
+     * pass. Sent on every change and again once the window is ready.
+     */
+    [IPCEventType.devModeAgentHoldChanged]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Host,
+        /** `takenOver`: not held because the author took it over; the window offers to hand it back. */
+        data: { held: boolean; client?: string; takenOver?: boolean };
+        response: never;
+    };
     [IPCEventType.devModeControlReload]: {
         type: IPCMessageType.message,
         consumer: IPCType.Host,
@@ -3279,6 +3612,12 @@ export type IPCDevModeEvents = {
         type: IPCMessageType.request,
         consumer: IPCType.Host,
         data: DevModeStoryRowOpenPayload;
+        response: void;
+    };
+    [IPCEventType.devModePlaytestFeedback]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: DevModePlaytestFeedbackRequest;
         response: void;
     };
     [IPCEventType.devModeSaveWrite]: {
@@ -3730,6 +4069,21 @@ export type IPCSigningEvents = {
         data: Record<string, never>,
         response: {
             identities: MacSigningIdentity[];
+        };
+    };
+    /**
+     * Create a NarraLeaf Player publisher key: ask where to save the backup, write the new private
+     * key there, then import that file into the vault. The key itself never crosses IPC; the
+     * redacted credential comes back, or `null` when the author cancelled the save picker.
+     */
+    [IPCEventType.signingGeneratePlayerKey]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: {
+            label: string;
+        },
+        response: {
+            credential: SigningCredential | null;
         };
     };
 };
@@ -4346,8 +4700,10 @@ export type IPCAssetEvents = {
         data: {
             kind: StudioClipboardKind;
             payload: string;
+            operation?: "begin";
+            publicationId?: number;
         },
-        response: { stored: boolean };
+        response: { stored: boolean; publicationId?: number };
     };
     /**
      * Read back whatever an editor selection format currently holds.
@@ -4363,6 +4719,30 @@ export type IPCAssetEvents = {
             kind: StudioClipboardKind;
         },
         response: { payload: string | null };
+    };
+    /**
+     * The clipboard's plain text, for an editor that accepts a text format on paste (the blueprint
+     * canvas reads the blueprint text format). `text: null` when there is none, or when it is larger
+     * than an editor selection may be.
+     */
+    [IPCEventType.clipboardReadPlainText]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: {},
+        response: { text: string | null };
+    };
+    /**
+     * Plain text onto the clipboard, for an editor that copies a text format (the blueprint canvas's
+     * Copy as Text). `stored: false` when main declined it: not a workspace window, empty, or larger
+     * than an editor selection may be.
+     */
+    [IPCEventType.clipboardWritePlainText]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: {
+            text: string;
+        },
+        response: { stored: boolean };
     };
 };
 
@@ -4440,21 +4820,6 @@ export type IPCMenuEvents = {
         type: IPCMessageType.message,
         consumer: IPCType.Client,
         data: { view: WorkspaceViewRequest },
-        response: never;
-    };
-    /**
-     * Main telling the already-open workspace which live session to join.
-     *
-     * The other half of the `joinLive` window prop, and needed for the same reason Settings needs
-     * `settingsHighlight`: one project is one window, so a launcher asking to join a room in a
-     * project this machine already has open reaches a window that exists - and a prop is read once,
-     * at load. Without this the intent would be dropped in silence, which is the commonest case of
-     * all now that the workspace has no join control of its own.
-     */
-    [IPCEventType.workspaceJoinLive]: {
-        type: IPCMessageType.message,
-        consumer: IPCType.Client,
-        data: { joinLive: NonNullable<WindowProps[WindowAppType.Workspace]["joinLive"]> },
         response: never;
     };
     /**
