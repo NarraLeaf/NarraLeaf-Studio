@@ -33,7 +33,9 @@
  * file started again on a fresh address; and every minute each upload says how far it has got,
  * because a run that is quiet for an hour cannot be told from one that is stuck.
  *
- * Re-running is safe: a file already there at the right size is skipped.
+ * Re-running is safe: a file already there with the same size is skipped. One whose size changed,
+ * or whose contents differ when small, is deleted and uploaded again - a rebuild produces different
+ * bytes under the same name, and the feeds must not keep pointing at the files they replaced.
  *
  * The token comes from GITCODE_TOKEN, or from --token-file (one line; lines starting with # are
  * ignored). It is sent only to api.gitcode.com and never printed.
@@ -60,6 +62,8 @@ const PROGRESS_EVERY_MS = 60_000;
 
 /** The same set release.yml attaches to the GitHub release. */
 const RELEASE_FILE = /\.(exe|dmg|zip|blockmap)$|^latest.*\.yml$/;
+/** Files this small are compared byte for byte; an installer is left to its size. */
+const SMALL_CONTENT_COMPARE = 1 << 20;
 
 function parseArgs(argv) {
     const args = {};
@@ -128,6 +132,20 @@ async function servedSize(tag, name) {
             return length === null ? null : Number(length);
         }
         return null;
+    } catch {
+        return null;
+    }
+}
+
+/** The served bytes of a small release file, or null when it cannot be read. */
+async function servedBytes(tag, name) {
+    const url = `${SITE}/${OWNER}/${REPO}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
+    try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+        if (!response.ok) {
+            return null;
+        }
+        return Buffer.from(await response.arrayBuffer());
     } catch {
         return null;
     }
@@ -241,7 +259,8 @@ async function main() {
     if (!tag || !/^v\d+\.\d+\.\d+/.test(tag) || !from) {
         throw new Error("Usage: --tag vX.Y.Z --from <directory holding the release's files> [--token-file <file>]");
     }
-    const call = api(readToken(args));
+    const token = readToken(args);
+    const call = api(token);
 
     const files = fs.readdirSync(from, { recursive: true, withFileTypes: true })
         .filter(entry => entry.isFile() && RELEASE_FILE.test(entry.name))
@@ -259,6 +278,7 @@ async function main() {
     const isFeed = file => path.basename(file).endsWith(".yml");
     files.sort((a, b) => Number(isFeed(a)) - Number(isFeed(b)) || fs.statSync(a).size - fs.statSync(b).size);
 
+    let releaseAssets = [];
     let release = await call("GET", `/repos/${OWNER}/${REPO}/releases/tags/${encodeURIComponent(tag)}`);
     if (release.status === 404 || (release.status === 400 && /release/i.test(release.text))) {
         console.log(`Creating the ${tag} release on GitCode.`);
@@ -271,20 +291,37 @@ async function main() {
         if (created.status < 200 || created.status >= 300) {
             throw new Error(`Creating the release answered ${created.status}: ${created.text.slice(0, 500)}`);
         }
+        releaseAssets = Array.isArray(created.json?.assets) ? created.json.assets : [];
     } else if (release.status !== 200) {
         throw new Error(`Reading the release answered ${release.status}: ${release.text.slice(0, 500)}`);
+    } else {
+        releaseAssets = Array.isArray(release.json?.assets) ? release.json.assets : [];
     }
 
     const upload = async file => {
         const name = path.basename(file);
         const size = fs.statSync(file).size;
         const already = await servedSize(tag, name);
-        if (already === size) {
+        let same = already === size;
+        if (same && size <= SMALL_CONTENT_COMPARE) {
+            const served = await servedBytes(tag, name);
+            same = served !== null && served.equals(fs.readFileSync(file));
+        }
+        if (same) {
             console.log(`= ${name} (${formatSize(size)}) is already there.`);
             return;
         }
         if (already !== null) {
-            throw new Error(`${name} is already on GitCode at ${already} bytes, not ${size}. Delete it from the release page and run this again.`);
+            const id = releaseAssets.find(asset => asset?.type === "attach" && asset.name === name)?.id;
+            if (!id) {
+                throw new Error(`${name} is already on GitCode at ${already} bytes, not ${size}, and its attachment id is not in the release. Delete it from the release page and run this again.`);
+            }
+            console.log(`~ ${name} changed (${formatSize(already)} -> ${formatSize(size)}); replacing it.`);
+            const removed = await call("DELETE", `/repos/${OWNER}/${REPO}/releases/${encodeURIComponent(tag)}/attach_files/${id}?access_token=${encodeURIComponent(token)}`);
+            if (removed.status < 200 || removed.status >= 300) {
+                throw new Error(`Deleting the old ${name} answered ${removed.status}: ${removed.text.slice(0, 200)}`);
+            }
+            releaseAssets = releaseAssets.filter(asset => asset.id !== id);
         }
 
         let done = false;
