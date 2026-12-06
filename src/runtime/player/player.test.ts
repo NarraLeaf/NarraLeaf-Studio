@@ -154,6 +154,36 @@ describe("player.js", () => {
         });
     });
 
+    it("reports an allowed link as opened even though noopener returns no window", async () => {
+        const open = vi.fn(() => null);
+        vi.stubGlobal("open", open);
+        await import("./player");
+        const bridge = (window as unknown as Record<string, unknown>)[GAME_RUNTIME_BRIDGE_KEY] as {
+            externalLink: {
+                open: (request: unknown) => Promise<unknown>;
+                openForPlugin: (pluginId: string, request: unknown) => Promise<unknown>;
+            };
+        };
+        expect(await bridge.externalLink.open({ url: "https://example.com/" }))
+            .toEqual({ outcome: "opened", error: null });
+        expect(open).toHaveBeenCalledWith("https://example.com/", "_blank", "noopener,noreferrer");
+    });
+
+    it("still refuses a link the resolver rejects", async () => {
+        const open = vi.fn(() => null);
+        vi.stubGlobal("open", open);
+        await import("./player");
+        const bridge = (window as unknown as Record<string, unknown>)[GAME_RUNTIME_BRIDGE_KEY] as {
+            externalLink: { open: (request: unknown) => Promise<unknown> };
+        };
+        const result = await bridge.externalLink.open({ url: "javascript:alert(1)" }) as {
+            outcome: string;
+            error: string | null;
+        };
+        expect(result.outcome).toBe("refused");
+        expect(open).not.toHaveBeenCalled();
+    });
+
     it("reads the pack from the package root", async () => {
         await import("./player");
         const bridge = (window as unknown as Record<string, unknown>)[GAME_RUNTIME_BRIDGE_KEY] as {
