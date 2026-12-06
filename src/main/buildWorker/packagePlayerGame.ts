@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { finished } from "node:stream/promises";
 import {
     encodePlayerPackageIndex,
     isSafePlayerPackagePath,
@@ -121,9 +122,15 @@ export async function packagePlayerGame(input: {
         throw new Error(`The build has more than ${PLAYER_PACKAGE_FILE_MAX} package entries`);
     }
     assertCaseInsensitiveUnique([...walked.directories, ...files.map(file => file.relativePath)]);
-    const out = createWriteStream(input.packagePath, { flags: "wx" });
-    await once(out, "open");
+    const temporaryDir = await fs.mkdtemp(path.join(path.dirname(input.packagePath), ".nls-player-package-"));
+    const temporaryPath = path.join(temporaryDir, "game.nlgame");
+    const out = createWriteStream(temporaryPath, { flags: "wx" });
+    const closed = new Promise<void>(resolve => out.once("close", resolve));
+    const completed = finished(out, { cleanup: true });
+    // The output stream can fail while the next source chunk is being read.
+    void completed.catch(() => undefined);
     try {
+        await once(out, "open");
         const entries: PlayerPackageFileEntry[] = [];
         let byteLength = PLAYER_PACKAGE_BODY_OFFSET;
         await writeChunk(out, playerPackageMagic());
@@ -164,18 +171,19 @@ export async function packagePlayerGame(input: {
         await writeChunk(out, trailer);
         byteLength += indexBytes.byteLength + PLAYER_PACKAGE_INDEX_LENGTH_SIZE;
         out.end();
-        await once(out, "finish");
+        await completed;
+        await closed;
+        await fs.rename(temporaryPath, input.packagePath);
         return {
             fileCount: entries.length,
             byteLength,
             skippedCount: walked.skippedCount,
             fingerprint: signingKey?.fingerprint ?? null,
         };
-    } catch (error) {
+    } finally {
         out.destroy();
-        await once(out, "close").catch(() => undefined);
-        await fs.rm(input.packagePath, { force: true }).catch(() => undefined);
-        throw error;
+        await closed;
+        await fs.rm(temporaryDir, { recursive: true, force: true }).catch(() => undefined);
     }
 }
 
@@ -271,6 +279,9 @@ function assertCaseInsensitiveUnique(paths: readonly string[]): void {
 }
 
 async function writeChunk(out: WriteStream, chunk: Uint8Array): Promise<void> {
+    if (out.errored) {
+        throw out.errored;
+    }
     if (!out.write(chunk)) {
         await once(out, "drain");
     }
