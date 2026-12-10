@@ -54,6 +54,13 @@ import {
 import { ComponentLibraryPanel } from "./panel/ComponentLibraryPanel";
 import { InputActionLibraryPanel } from "./input/InputActionLibraryPanel";
 import { getComponentEditorSurfaceId, getComponentTabId } from "./editors/componentEditorAdapter";
+import { showUiSurfaceEditorTab } from "./openUiSurfaceEditorTab";
+import { useDetachUiSurfaceEditor } from "@/apps/workspace/detached/detachUiSurfaceEditor";
+import {
+    isEditorDetached,
+    releaseDetachedEditor,
+    updateDetachedEditorTitle,
+} from "@/apps/workspace/detached/detachedEditors";
 import { createBlueprintEntryEditorTab } from "../blueprint-lite/openBlueprintEditorTab";
 import type { BlueprintEntryTabPayload } from "../blueprint-lite/blueprintEntryTabId";
 import { useBlueprintDocumentRevision } from "../blueprint-lite/hooks/useBlueprintDocumentRevision";
@@ -157,6 +164,7 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
     const { context } = useWorkspace();
     const { editorLayout, openEditorTab, closeEditorTabs } = useRegistry();
     const openBlueprintTarget = useOpenBlueprintTarget();
+    const detachSurfaceEditor = useDetachUiSurfaceEditor();
     const [surfaces, setSurfaces] = useState<UISurface[]>([]);
     const [entrySurfaceId, setEntrySurfaceId] = useState<string | null>(null);
     const [kind, setKind] = useState<UISurfaceKind>("appSurface");
@@ -270,7 +278,7 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
     );
 
     const handleOpenSurface = useCallback((surface: UISurface) => {
-        openEditorTab(createSurfaceEditorTab(surface));
+        showUiSurfaceEditorTab(createSurfaceEditorTab(surface), openEditorTab);
     }, [openEditorTab]);
 
     // Through `useOpenBlueprintTarget` rather than `openEditorTab` directly, so this entry behaves
@@ -306,7 +314,7 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
     }, [context, panelId]);
 
     const handleOpenComponent = useCallback((component: UIComponentDefinition) => {
-        openEditorTab(createComponentEditorTab(component));
+        showUiSurfaceEditorTab(createComponentEditorTab(component), openEditorTab);
         // The same bargain a page card makes: opening it also makes it the panel's subject. For a
         // component that subject is where its params are declared - its root is the outline's root
         // and so not selectable, leaving nothing inside it to hang them on.
@@ -414,6 +422,12 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
             key: "uiEditor.history.deleteSurface",
             params: { name: surface.name },
         });
+        // A window holding the deleted surface goes with it. Releasing, not restoring: closing that
+        // window must not put back a tab for something that no longer exists.
+        const detachedTabId = getSurfaceTabId(surface.id);
+        if (isEditorDetached(detachedTabId)) {
+            releaseDetachedEditor(detachedTabId);
+        }
         for (const { groupId, tabIds } of tabsToClose) {
             closeEditorTabs(tabIds, groupId);
         }
@@ -442,6 +456,9 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
             return;
         }
         const tabId = getSurfaceTabId(surface.id);
+        // An editor in a window of its own has no tab to rename; the window and the tab it goes
+        // back to take the new name from here instead.
+        updateDetachedEditorTitle(tabId, updatedSurface.name);
         const groupId = findEditorGroupIdByTabId(editorLayout, tabId);
         if (groupId) {
             uiService.getStore().openEditorTabInGroup(createSurfaceEditorTab(updatedSurface), groupId, false);
@@ -560,6 +577,13 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
                     label: t("uiEditor.panel.openSurface", { label }),
                     onClick: () => handleOpenSurface(surface),
                 },
+                {
+                    // Where the card's editor is already in a window, this brings that window
+                    // forward instead of opening a second view onto the surface.
+                    id: "open-surface-window",
+                    label: t("uiEditor.editor.detach"),
+                    onClick: () => detachSurfaceEditor({ surfaceId: surface.id, title: surface.name }),
+                },
                 ...(surface.kind === "appSurface" && context
                     ? [{
                         id: "page-overview",
@@ -628,7 +652,7 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
             ));
             showMenu(event);
         },
-        [freeze, showMenu, hideMenu, uiService, documentService, context, handleOpenSurface, handleRenameSurface, handleCopySurface, handleDuplicateSurface, handleDeleteSurface, t],
+        [freeze, showMenu, hideMenu, uiService, documentService, context, handleOpenSurface, handleRenameSurface, handleCopySurface, handleDuplicateSurface, handleDeleteSurface, detachSurfaceEditor, t],
     );
 
     const promptCreateSurface = useCallback(

@@ -41,11 +41,12 @@ import {
 import { uiEditorSnapSelectionToGrid } from "@/lib/ui-editor/commands/uiEditorGridSnap";
 import { isEditableKeyboardTarget } from "@/lib/workspace/services/ui/keyboardEditable";
 import { openFloatingLayerCount } from "@/lib/components/layout/floatingLayer";
+import { useHostDocument } from "@/lib/components/layout";
 import type { UIService } from "@/lib/workspace/services/core/UIService";
 import { UI_EDITOR_WRITABLE, type UIEditorReadOnly } from "./readOnlyInteraction";
 
-function isTypingInField(): boolean {
-    return isEditableKeyboardTarget(document.activeElement);
+function isTypingInField(doc: Document): boolean {
+    return isEditableKeyboardTarget(doc.activeElement);
 }
 
 /**
@@ -55,8 +56,8 @@ function isTypingInField(): boolean {
  * not while any popover, menu or dialog is open: the arrows walk its list, and the canvas behind it
  * is not what the author is pointing them at.
  */
-function areArrowKeysFreeForCanvas(): boolean {
-    return !isTypingInField() && openFloatingLayerCount(document) === 0;
+function areArrowKeysFreeForCanvas(doc: Document): boolean {
+    return !isTypingInField(doc) && openFloatingLayerCount(doc) === 0;
 }
 
 function getUiSelection(stateService: UIEditorStateService, surfaceId: string): UIElementSelection | null {
@@ -121,6 +122,11 @@ export function useUIEditorKeybindings(params: UseUIEditorKeybindingsParams): vo
         readOnly = UI_EDITOR_WRITABLE,
     } = params;
     const readOnlyActive = readOnly.active;
+    // The document this editor is drawn in. A detached editor's fields and menus live in the
+    // popup's document, and judging "is the author typing" against the workspace document would
+    // miss them (or worse, read a field the author left focused over there).
+    const hostDocument = useHostDocument();
+    const isTyping = useCallback(() => isTypingInField(hostDocument), [hostDocument]);
 
     const keybindings = useMemo<KeybindingDefinition[]>(() => {
         if (!surfaceId) {
@@ -143,75 +149,75 @@ export function useUIEditorKeybindings(params: UseUIEditorKeybindingsParams): vo
             }));
 
         const copy = () => {
-            if (!documentService || !localBlueprint || !stateService || isTypingInField()) {
+            if (!documentService || !localBlueprint || !stateService || isTyping()) {
                 return;
             }
             const s = getUiSelection(stateService, surfaceId);
             uiEditorCopySelection(documentService, localBlueprint, surfaceId, s);
         };
         const cut = () => {
-            if (!documentService || !localBlueprint || !stateService || isTypingInField()) {
+            if (!documentService || !localBlueprint || !stateService || isTyping()) {
                 return;
             }
             const s = getUiSelection(stateService, surfaceId);
             uiEditorCutSelection(documentService, localBlueprint, stateService, surfaceId, s, uiService);
         };
         const paste = () => {
-            if (!documentService || !localBlueprint || !stateService || isTypingInField()) {
+            if (!documentService || !localBlueprint || !stateService || isTyping()) {
                 return;
             }
             const s = getUiSelection(stateService, surfaceId);
             void uiEditorPasteAfterSelection(documentService, localBlueprint, stateService, surfaceId, s);
         };
         const duplicate = () => {
-            if (!documentService || !localBlueprint || !stateService || isTypingInField()) {
+            if (!documentService || !localBlueprint || !stateService || isTyping()) {
                 return;
             }
             const s = getUiSelection(stateService, surfaceId);
             uiEditorDuplicateSelection(documentService, localBlueprint, stateService, surfaceId, s);
         };
         const group = () => {
-            if (!documentService || !stateService || isTypingInField()) {
+            if (!documentService || !stateService || isTyping()) {
                 return;
             }
             const s = getUiSelection(stateService, surfaceId);
             uiEditorGroupSelection(documentService, stateService, surfaceId, s);
         };
         const ungroup = () => {
-            if (!documentService || !stateService || isTypingInField()) {
+            if (!documentService || !stateService || isTyping()) {
                 return;
             }
             const s = getUiSelection(stateService, surfaceId);
             uiEditorUngroupSelection(documentService, stateService, surfaceId, s, uiService);
         };
         const selectAll = () => {
-            if (!documentService || !stateService || isTypingInField()) {
+            if (!documentService || !stateService || isTyping()) {
                 return;
             }
             uiEditorSelectAllInSurface(documentService, stateService, surfaceId, uiService);
         };
         const del = () => {
-            if (!documentService || !stateService || isTypingInField()) {
+            if (!documentService || !stateService || isTyping()) {
                 return;
             }
             const s = getUiSelection(stateService, surfaceId);
             uiEditorDeleteSelection(documentService, stateService, surfaceId, s, uiService);
         };
         const align = (op: UiEditorAlignOp) => () => {
-            if (!documentService || !stateService || isTypingInField()) {
+            if (!documentService || !stateService || isTyping()) {
                 return;
             }
             uiEditorAlign(documentService, surfaceId, getUiSelection(stateService, surfaceId), op);
         };
         const arrange = (op: UiEditorArrangeOp) => () => {
-            if (!documentService || !stateService || isTypingInField()) {
+            if (!documentService || !stateService || isTyping()) {
                 return;
             }
             uiEditorArrange(documentService, surfaceId, getUiSelection(stateService, surfaceId), op);
         };
         // After an undo or redo, what it changed is selected (`elementsChangedByHistoryStep`).
         const stepHistory = (direction: "undo" | "redo") => {
-            if (isTypingInField() || !historyService) {
+            if (isTyping() || !historyService) {
                 return;
             }
             const before = documentService?.getDocument();
@@ -328,6 +334,7 @@ export function useUIEditorKeybindings(params: UseUIEditorKeybindingsParams): vo
         uiService,
         requestRenamePrimary,
         readOnlyActive,
+        isTyping,
     ]);
 
     // The keys that move the selection without a modifier: the arrows, one design pixel a press and
@@ -503,7 +510,7 @@ export function useUIEditorKeybindings(params: UseUIEditorKeybindingsParams): vo
     useKeybindings({
         keybindings,
         enabled: enabled && Boolean(surfaceId && documentService && localBlueprint && historyService && stateService),
-        when: and(whenEditorFocused(tabId), fromGetter(() => !isTypingInField())),
+        when: and(whenEditorFocused(tabId), fromGetter(() => !isTyping())),
         idPrefix: `ui-surface-editor-${tabId}`,
         catalogPrefix: "ui-editor.",
     });
@@ -511,7 +518,7 @@ export function useUIEditorKeybindings(params: UseUIEditorKeybindingsParams): vo
     useKeybindings({
         keybindings: nudgeKeybindings,
         enabled: enabled && Boolean(surfaceId && documentService && stateService),
-        when: and(whenEditorFocused(tabId), fromGetter(areArrowKeysFreeForCanvas)),
+        when: and(whenEditorFocused(tabId), fromGetter(() => areArrowKeysFreeForCanvas(hostDocument))),
         idPrefix: `ui-surface-editor-${tabId}`,
         catalogPrefix: "ui-editor.",
     });

@@ -302,12 +302,14 @@ export function UIEditorInteractionLayer({
         };
         const up = () => widgetRuntimeStore.setActivePointerTarget(null);
         root.addEventListener("pointerdown", down, true);
-        window.addEventListener("pointerup", up, true);
-        window.addEventListener("pointercancel", up, true);
+        // Released in the window the canvas is drawn in, which a detached editor's is not this one.
+        const view = root.ownerDocument.defaultView ?? window;
+        view.addEventListener("pointerup", up, true);
+        view.addEventListener("pointercancel", up, true);
         return () => {
             root.removeEventListener("pointerdown", down, true);
-            window.removeEventListener("pointerup", up, true);
-            window.removeEventListener("pointercancel", up, true);
+            view.removeEventListener("pointerup", up, true);
+            view.removeEventListener("pointercancel", up, true);
         };
     }, [containerRef, widgetRuntimeStore]);
 
@@ -565,14 +567,17 @@ export function UIEditorInteractionLayer({
     ]);
 
     useEffect(() => {
-        if (!hasFloatingToolbar) {
+        if (!hasFloatingToolbar || !surfaceElement) {
             return undefined;
         }
-        window.addEventListener("resize", updateFloatingToolbarPosition);
+        // Resizing the detached window must move the floating toolbar with it; the opener's window
+        // never fires that resize.
+        const view = surfaceElement.ownerDocument.defaultView ?? window;
+        view.addEventListener("resize", updateFloatingToolbarPosition);
         return () => {
-            window.removeEventListener("resize", updateFloatingToolbarPosition);
+            view.removeEventListener("resize", updateFloatingToolbarPosition);
         };
-    }, [hasFloatingToolbar, updateFloatingToolbarPosition]);
+    }, [hasFloatingToolbar, surfaceElement, updateFloatingToolbarPosition]);
 
     useEffect(() => {
         if (!hasFloatingToolbar) {

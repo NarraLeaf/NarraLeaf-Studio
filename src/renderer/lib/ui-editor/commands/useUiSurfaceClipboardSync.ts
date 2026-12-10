@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { useHostWindow } from "@/lib/components/layout";
 import { getUiSurfaceClipboard, subscribeUiSurfaceClipboard } from "./uiSurfaceClipboard";
 import { refreshUiSurfaceClipboardFromSystem } from "./uiSurfaceCommands";
 
@@ -15,18 +16,20 @@ import { refreshUiSurfaceClipboardFromSystem } from "./uiSurfaceCommands";
  */
 export function useUiSurfaceClipboardPresence(enabled: boolean): boolean {
     const payload = useSyncExternalStore(subscribeUiSurfaceClipboard, getUiSurfaceClipboard, getUiSurfaceClipboard);
+    // The window this editor is drawn in - a detached editor's focus events are its own.
+    const hostWindow = useHostWindow();
 
     useEffect(() => {
-        if (!enabled) {
+        if (!enabled || !hostWindow) {
             return undefined;
         }
         const refresh = () => {
             void refreshUiSurfaceClipboardFromSystem();
         };
         refresh();
-        window.addEventListener("focus", refresh);
-        return () => window.removeEventListener("focus", refresh);
-    }, [enabled]);
+        hostWindow.addEventListener("focus", refresh);
+        return () => hostWindow.removeEventListener("focus", refresh);
+    }, [enabled, hostWindow]);
 
     return enabled && payload != null;
 }

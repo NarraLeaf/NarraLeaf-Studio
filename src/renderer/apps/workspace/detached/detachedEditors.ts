@@ -1,3 +1,4 @@
+import type { EditorLayout } from "@/apps/workspace/registry/types";
 import type { BlueprintEntryTabPayload } from "../modules/blueprint-lite/blueprintEntryTabId";
 
 /**
@@ -10,8 +11,8 @@ import type { BlueprintEntryTabPayload } from "../modules/blueprint-lite/bluepri
  * is how it goes back to being a tab and how view state that is keyed by tab id - the graph
  * viewport, the member panel - survives the round trip.
  *
- * The blueprint editor is the only detachable editor today; the entry names its kind so that
- * adding a second one is an addition rather than a rewrite.
+ * An entry names its kind so the host knows which editor to draw and where closing the window takes
+ * the author back to.
  */
 export type DetachedBlueprintEditor = {
     kind: "blueprint";
@@ -24,7 +25,21 @@ export type DetachedBlueprintEditor = {
     payload: BlueprintEntryTabPayload;
 };
 
-export type DetachedEditor = DetachedBlueprintEditor;
+/** What the interface editor needs to show a surface, or a component definition, again. */
+export type UiSurfaceEditorPayload = { surfaceId?: string; componentId?: string };
+
+export type DetachedUiSurfaceEditor = {
+    kind: "uiSurface";
+    /** The id the tab had, and gets back. Also the popup window's key. */
+    tabId: string;
+    /** Window title. */
+    title: string;
+    /** The name the tab strip gave it, restored with it. */
+    tabTitle: string;
+    payload: UiSurfaceEditorPayload;
+};
+
+export type DetachedEditor = DetachedBlueprintEditor | DetachedUiSurfaceEditor;
 
 let detached: readonly DetachedEditor[] = [];
 const listeners = new Set<() => void>();
@@ -64,18 +79,37 @@ export function detachEditor(entry: DetachedEditor): void {
 }
 
 /**
- * Update what a detached editor would be restored as.
+ * Update what a detached blueprint editor would be restored as.
  *
  * A docked editor keeps its view state (which graph is open, which node is focused) in its tab's
  * payload; detached, there is no tab to write to, so it writes here instead and the state survives
- * the trip back. No-op for an editor that is not detached.
+ * the trip back. No-op for an editor that is not detached, and for every kind whose payload is not
+ * view state (an interface editor's surface/component never changes under it).
  */
-export function updateDetachedEditorPayload(tabId: string, payload: DetachedEditor["payload"]): boolean {
+export function updateDetachedEditorPayload(tabId: string, payload: BlueprintEntryTabPayload): boolean {
+    const existing = detached.find(item => item.tabId === tabId);
+    if (!existing || existing.kind !== "blueprint") {
+        return false;
+    }
+    detached = detached.map(item =>
+        item.tabId === tabId && item.kind === "blueprint" ? { ...item, payload } : item,
+    );
+    notify();
+    return true;
+}
+
+/**
+ * Rename a detached editor - the subject was renamed while its window was open.
+ *
+ * Both names travel: the window title follows the document now, and the tab this editor returns to
+ * carries the same name as one that had stayed docked.
+ */
+export function updateDetachedEditorTitle(tabId: string, title: string): boolean {
     const existing = detached.find(item => item.tabId === tabId);
     if (!existing) {
         return false;
     }
-    detached = detached.map(item => (item.tabId === tabId ? { ...item, payload } : item));
+    detached = detached.map(item => (item.tabId === tabId ? { ...item, title, tabTitle: title } : item));
     notify();
     return true;
 }
@@ -89,4 +123,20 @@ export function releaseDetachedEditor(tabId: string): DetachedEditor | null {
     detached = detached.filter(item => item.tabId !== tabId);
     notify();
     return entry;
+}
+
+/** The group a tab lives in, or null when no group holds it. */
+export function findEditorGroupIdForTab(layout: Readonly<EditorLayout>, tabId: string): string | null {
+    if ("tabs" in layout) {
+        return layout.tabs.some(tab => tab.id === tabId) ? layout.id : null;
+    }
+    return findEditorGroupIdForTab(layout.first, tabId) ?? findEditorGroupIdForTab(layout.second, tabId);
+}
+
+/** The tab strip's own name for a tab, so a detached editor can be restored under it. */
+export function findEditorTabTitle(layout: Readonly<EditorLayout>, tabId: string): string | null {
+    if ("tabs" in layout) {
+        return layout.tabs.find(tab => tab.id === tabId)?.title ?? null;
+    }
+    return findEditorTabTitle(layout.first, tabId) ?? findEditorTabTitle(layout.second, tabId);
 }

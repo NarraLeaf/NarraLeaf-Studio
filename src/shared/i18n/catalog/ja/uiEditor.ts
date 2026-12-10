@@ -214,6 +214,7 @@ export const uiEditor = {
         expandOutline: "アウトラインパネルを広げる",
         collapseOutline: "アウトラインパネルを畳む",
         loadingServices: "エディタのサービスを読み込んでいる…",
+        detach: "別のウィンドウで開く",
         selectTool: "選択ツール",
         panTool: "キャンバスを動かす",
         openInDevMode: "このインターフェースを開発モードで開く",
