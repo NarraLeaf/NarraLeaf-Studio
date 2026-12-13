@@ -34,6 +34,51 @@ function apply(document: StoryDocument, op: LiveStoryOp) {
 }
 
 describe("applyStoryOpToDocument", () => {
+    describe("batch placement", () => {
+        const condition = (): StoryBlock => ({
+            id: "c", kind: "control", parentId: null, childrenIds: [], payload: { control: "condition" },
+        });
+        const branch = (): StoryBlock => ({
+            id: "b", kind: "control", parentId: null, childrenIds: [], payload: { control: "conditionBranch", branch: "if" },
+        });
+
+        it("leaves the entire document intact if a narration follows a valid branch under a condition", () => {
+            const { document, sceneId } = freshDocument();
+            apply(document, { op: "insert-block", sceneId, block: condition(), target: { parentId: null } });
+            const before = structuredClone(document);
+            expect(() => apply(document, { op: "insert-blocks", sceneId, inserts: [
+                { block: branch(), target: { parentId: "c" } },
+                { block: narration("line", "Misplaced"), target: { parentId: "c" } },
+            ] })).toThrow(/cannot accept/);
+            expect(document).toStrictEqual(before);
+        });
+
+        it("rejects duplicate ids within the batch before inserting any roots", () => {
+            const { document, sceneId } = freshDocument();
+            const before = structuredClone(document);
+            expect(() => apply(document, { op: "insert-blocks", sceneId, inserts: [
+                { block: narration("same", "First"), target: { parentId: null } },
+                { block: narration("same", "Second"), target: { parentId: null } },
+            ] })).toThrow(/already exists/);
+            expect(document).toStrictEqual(before);
+        });
+
+        it("accepts parents and sibling anchors from earlier in the batch", () => {
+            const { document, sceneId } = freshDocument();
+            apply(document, { op: "insert-blocks", sceneId, inserts: [
+                { block: condition(), target: { parentId: null } },
+                { block: branch(), target: { parentId: "c" } },
+                { block: narration("last", "Last"), target: { parentId: "b" } },
+                { block: narration("first", "First"), target: { parentId: "b", beforeBlockId: "last" } },
+            ] });
+            const scene = document.scenes[sceneId];
+            expect(scene.rootBlockIds).toEqual(["c"]);
+            expect(scene.blocks.c.childrenIds).toEqual(["b"]);
+            expect(scene.blocks.b.childrenIds).toEqual(["first", "last"]);
+            expect(scene.blocks.first.parentId).toBe("b");
+        });
+    });
+
     it("inserts, updates, moves, disables and deletes rows", () => {
         const { document, sceneId } = freshDocument();
         apply(document, { op: "insert-block", sceneId, block: narration("a", "one"), target: { parentId: null } });
