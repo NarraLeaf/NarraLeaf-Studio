@@ -520,14 +520,16 @@ export function moveBlocksInScene(
     scene: StoryScene,
     moves: { blockIds: StoryBlockId[]; target: { parentId: StoryBlockId | null; beforeBlockId?: StoryBlockId | null } }[],
 ): void {
-    // A previous group can turn a later target into a descendant of the block being moved.
-    // Replay those moves in order, copying only blocks whose parent or children can change.
+    // A previous group can turn a later target into a descendant of the block being moved - or
+    // detach one, which makes a move that is invalid against the starting tree valid. Replay those
+    // moves in order, copying only blocks whose parent or children can change, and check each one
+    // against the tree it will actually see rather than the one the batch started from.
     const preview = moves.length > 1
         ? { ...scene, rootBlockIds: [...scene.rootBlockIds], blocks: { ...scene.blocks } }
         : null;
     for (const move of moves) {
         for (const blockId of move.blockIds) {
-            assertBlockMoveAllowed(scene, blockId, move.target);
+            assertBlockMoveAllowed(preview ?? scene, blockId, move.target);
             if (preview) {
                 for (const id of [blockId, preview.blocks[blockId].parentId, move.target.parentId]) {
                     if (id && scene.blocks[id] && preview.blocks[id] === scene.blocks[id]) {
