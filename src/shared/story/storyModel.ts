@@ -32,12 +32,12 @@ import {
     StoryTransformSequenceProps,
 } from "@shared/types/story";
 import { assertValidStoryEntityId, assertValidStoryId, isValidStoryEntityId, isValidStoryId } from "@shared/utils/storyId";
-import { migrateStoryDocumentToLatest, STORY_DOCUMENT_MIN_SUPPORTED_VERSION } from "@shared/story/migrateStoryDocument";
+import { migrateStoryDocumentToLatest, STORY_DOCUMENT_MIN_SUPPORTED_VERSION, type StoryMigrationOptions } from "@shared/story/migrateStoryDocument";
 import {
     assertSupportedStoryDocument,
     normalizeOptionalNonNegativeNumber,
     normalizeOptionalString,
-    normalizeStoryDocument,
+    normalizeStoryDocument as normalizeDocument,
 } from "@shared/story/normalizeStoryDocument";
 
 export type StoryIdFactory = () => string;
@@ -294,22 +294,43 @@ export function normalizeStoryAnimationIndex(index: StoryAnimationIndex, now: st
 // Schema migration
 // ---------------------------------------------------------------------------
 
-/**
- * Re-exported rather than defined here: the ladder moved to `@shared/story/migrateStoryDocument`
- * so the main process can run it on a document it read off disk (see that module's note). This is
- * the import path the renderer has always used.
- *
- * `normalizeStoryDocument` and `assertSupportedStoryDocument` made the same move, one milestone
- * later and for the next reason along: the main process now has to WRITE a story back - the
- * per-change conflict resolver composes one out of three sides and hands it to
- * `storySpec.serialize`. See `@shared/story/normalizeStoryDocument`.
- */
 export {
     assertSupportedStoryDocument,
     migrateStoryDocumentToLatest,
-    normalizeStoryDocument,
     STORY_DOCUMENT_MIN_SUPPORTED_VERSION,
 };
+
+type InvalidBlockPlacement = { sceneId: StorySceneId; parentId: StoryBlockId | null; blockId: StoryBlockId };
+
+function warnInvalidPlacement(issue: InvalidBlockPlacement): void {
+    console.warn("Invalid story block placement", issue);
+}
+
+/** Preserve authored rows and their order. The compiler also checks the live tree after edits. */
+export function normalizeStoryDocument(
+    document: StoryDocument,
+    now?: string,
+    options?: StoryMigrationOptions & { onInvalidPlacement?: (issue: InvalidBlockPlacement) => void },
+): StoryDocument {
+    const normalized = normalizeDocument(document, now, options);
+    const report = options?.onInvalidPlacement ?? warnInvalidPlacement;
+    for (const scene of Object.values(normalized.scenes)) {
+        // Follow the same lists as the compiler, even when a row's parentId is stale.
+        const check = (parent: StoryBlock | null, ids: StoryBlockId[]) => {
+            for (const blockId of ids) {
+                const child = scene.blocks[blockId];
+                if (child && !canPlaceBlockUnder(parent, child)) {
+                    report({ sceneId: scene.id, parentId: parent?.id ?? null, blockId });
+                }
+            }
+        };
+        check(null, scene.rootBlockIds);
+        for (const parent of Object.values(scene.blocks)) {
+            check(parent, parent.childrenIds);
+        }
+    }
+    return normalized;
+}
 
 export function normalizeStoryAnimationAsset(asset: StoryAnimationAsset, now: string): StoryAnimationAsset {
     assertSupportedStoryAnimationAsset(asset);
@@ -367,23 +388,59 @@ export function createScene(input: { id: string; name: string; runtimeName: stri
     };
 }
 
-export function insertBlockInScene(
+function assertBlockPlacement(
     scene: StoryScene,
     block: StoryBlock,
-    target: { parentId: StoryBlockId | null; beforeBlockId?: StoryBlockId | null },
+    parentId: StoryBlockId | null,
+    pending?: ReadonlyMap<StoryBlockId, StoryBlock>,
+): void {
+    const parent = parentId === null ? null : pending?.get(parentId) ?? scene.blocks[parentId];
+    if (parentId !== null && !parent) {
+        throw new Error("Target parent block not found");
+    }
+    if (!canPlaceBlockUnder(parent, block)) {
+        throw new Error("Target parent cannot accept child blocks of this kind");
+    }
+}
+
+type BlockInsertTarget = { parentId: StoryBlockId | null; beforeBlockId?: StoryBlockId | null };
+
+function assertBlockInsertAllowed(
+    scene: StoryScene,
+    block: StoryBlock,
+    target: BlockInsertTarget,
+    pending?: ReadonlyMap<StoryBlockId, StoryBlock>,
 ): void {
     if (block.kind === "jump" && block.childrenIds.length > 0) {
         throw new Error("Jump blocks cannot have children");
     }
-    if (target.parentId && !canAcceptChildren(scene.blocks[target.parentId])) {
-        throw new Error("Target parent cannot accept child blocks");
-    }
-    if (target.parentId && !scene.blocks[target.parentId]) {
-        throw new Error("Target parent block not found");
-    }
-    if (scene.blocks[block.id]) {
+    assertBlockPlacement(scene, block, target.parentId, pending);
+    if (scene.blocks[block.id] || pending?.has(block.id)) {
         throw new Error(`Block already exists: ${block.id}`);
     }
+}
+
+export function insertBlockInScene(scene: StoryScene, block: StoryBlock, target: BlockInsertTarget): void {
+    assertBlockInsertAllowed(scene, block, target);
+    insertValidatedBlock(scene, block, target);
+}
+
+export function insertBlocksInScene(
+    scene: StoryScene,
+    inserts: readonly { block: StoryBlock; target: BlockInsertTarget }[],
+): void {
+    // A later row can name an earlier parent. Validate the whole batch before touching either input.
+    const pending = new Map<StoryBlockId, StoryBlock>();
+    for (const { block, target } of inserts) {
+        assertBlockInsertAllowed(scene, block, target, pending);
+        pending.set(block.id, block);
+    }
+    for (const { block, target } of inserts) {
+        insertValidatedBlock(scene, block, target);
+    }
+}
+
+function insertValidatedBlock(scene: StoryScene, block: StoryBlock, target: BlockInsertTarget): void {
     block.parentId = target.parentId;
     block.childrenIds = [];
     scene.blocks[block.id] = block;
@@ -424,9 +481,7 @@ function assertBlockMoveAllowed(
     if (!scene.blocks[blockId]) {
         throw new Error(`Block not found: ${blockId}`);
     }
-    if (target.parentId && !canAcceptChildren(scene.blocks[target.parentId])) {
-        throw new Error("Target parent cannot accept child blocks");
-    }
+    assertBlockPlacement(scene, scene.blocks[blockId], target.parentId);
     if (target.parentId && collectBlockSubtree(scene, blockId).includes(target.parentId)) {
         throw new Error("Cannot move a block into its own subtree");
     }
@@ -465,9 +520,23 @@ export function moveBlocksInScene(
     scene: StoryScene,
     moves: { blockIds: StoryBlockId[]; target: { parentId: StoryBlockId | null; beforeBlockId?: StoryBlockId | null } }[],
 ): void {
+    // A previous group can turn a later target into a descendant of the block being moved.
+    // Replay those moves in order, copying only blocks whose parent or children can change.
+    const preview = moves.length > 1
+        ? { ...scene, rootBlockIds: [...scene.rootBlockIds], blocks: { ...scene.blocks } }
+        : null;
     for (const move of moves) {
         for (const blockId of move.blockIds) {
             assertBlockMoveAllowed(scene, blockId, move.target);
+            if (preview) {
+                for (const id of [blockId, preview.blocks[blockId].parentId, move.target.parentId]) {
+                    if (id && scene.blocks[id] && preview.blocks[id] === scene.blocks[id]) {
+                        const block = scene.blocks[id];
+                        preview.blocks[id] = { ...block, childrenIds: [...block.childrenIds] };
+                    }
+                }
+                moveBlockInScene(preview, blockId, move.target);
+            }
         }
     }
     for (const move of moves) {
@@ -522,9 +591,7 @@ export function canAcceptChildren(block: StoryBlock | undefined): boolean {
  *
  * `canAcceptChildren` answers "is this a container at all"; this answers "would the compiler accept
  * this tree". Two containers are typed: a condition holds only its branches and a choice holds only
- * its options, and those two kinds live nowhere else. A gesture that moves an existing row - Tab, a
- * drag - has to ask this, because nothing downstream refuses the shape: the scene builds and then
- * fails to compile.
+ * its options, and those two kinds live nowhere else. The editor, model and compiler share this rule.
  */
 export function canPlaceBlockUnder(parent: StoryBlock | null | undefined, child: StoryBlock): boolean {
     const isBranch = child.kind === "control" && child.payload.control === "conditionBranch";
