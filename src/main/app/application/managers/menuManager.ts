@@ -34,7 +34,7 @@ import { requireOpenableFromWorkspace } from "./window/recentProjectGuard";
  */
 export class MenuManager {
     private static readonly DocumentationUrl = "https://www.narraleaf.com/docs/studio";
-    private static readonly FeedbackUrl = "https://go.mewbaka.cn/nl-feed";
+    private static readonly FeedbackUrl = "https://github.com/NarraLeaf/NarraLeaf-Studio/issues/new/choose";
 
     private menu: Menu | null = null;
     /**
