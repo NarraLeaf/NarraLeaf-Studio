@@ -275,10 +275,13 @@ const bridge: GameRuntimePreloadBridge = {
                 console.warn(`[GameRuntime] Open Link refused: ${decision.result.error}`);
                 return decision.result;
             }
-            const opened = window.open(decision.url, "_blank", "noopener,noreferrer");
-            return opened
-                ? { outcome: "opened", error: null }
-                : { outcome: "failed", error: "The window did not open the link." };
+            // `noopener` makes `window.open` return null even when the page opened, so its return
+            // value says nothing about the outcome. The host answers the request by handing the
+            // address to the system browser and denying the Electron window, which leaves this
+            // call with no way to observe a failure: the address having passed the resolver and
+            // reached the host is the whole of what can be confirmed here.
+            window.open(decision.url, "_blank", "noopener,noreferrer");
+            return { outcome: "opened", error: null };
         },
         openForPlugin: async (pluginId, request) => {
             const pack = await readPack();
@@ -287,10 +290,8 @@ const bridge: GameRuntimePreloadBridge = {
                 console.warn(`[GameRuntime] Plugin Open Link refused: ${decision.result.error}`);
                 return decision.result;
             }
-            const opened = window.open(decision.url, "_blank", "noopener,noreferrer");
-            return opened
-                ? { outcome: "opened", error: null }
-                : { outcome: "failed", error: "The window did not open the link." };
+            window.open(decision.url, "_blank", "noopener,noreferrer");
+            return { outcome: "opened", error: null };
         },
     },
     progress: {
