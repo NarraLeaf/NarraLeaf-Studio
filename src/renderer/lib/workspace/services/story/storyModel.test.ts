@@ -745,6 +745,25 @@ describe("typed story containers", () => {
         expect(scene.blocks.branch.childrenIds).toEqual(["menu"]);
     });
 
+    it("allows nesting under a block an earlier move detached", () => {
+        const doc = createEmptyStoryDocument({ id: STORY_ID_1, name: "Story", now: "2026-06-08T00:00:00.000Z", generateId: idFactory() });
+        const scene = doc.scenes[doc.entrySceneId!];
+        const root = { parentId: null, childrenIds: [] };
+        insertBlockInScene(scene, { ...root, id: "outer", kind: "action", payload: { action: "nvl" } }, root);
+        insertBlockInScene(scene, { ...root, id: "inner", kind: "action", payload: { action: "nvl" } }, { parentId: "outer" });
+
+        // `outer` contains `inner` in the starting tree, so the second move is only valid after
+        // the first has detached `inner` from it.
+        moveBlocksInScene(scene, [
+            { blockIds: ["inner"], target: { parentId: null } },
+            { blockIds: ["outer"], target: { parentId: "inner" } },
+        ]);
+
+        expect(scene.rootBlockIds).toEqual(["inner"]);
+        expect(scene.blocks.inner.childrenIds).toEqual(["outer"]);
+        expect(scene.blocks.outer.parentId).toBe("inner");
+    });
+
     it("validates the last move before applying the first and allows changing bodies", () => {
         const scene = tree();
         const before = structuredClone(scene);
