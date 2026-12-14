@@ -367,6 +367,33 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
         );
     }
 
+    /** Keep send order for a team transaction whose server reply is still outstanding. */
+    public reserveTeamCommand(
+        scopeId: HistoryScopeId,
+        request: HistoryPushRequest & {
+            undo: HistoryCommandBody["undo"];
+            redo: HistoryCommandBody["redo"];
+            dispose?: () => void;
+            fold?: HistoryCommandBody["fold"];
+            payload?: unknown;
+        },
+    ): (landed: boolean, prefix?: HistoryCommandBody) => void {
+        if (this.suppressionDepth > 0) {
+            request.dispose?.();
+            return () => {};
+        }
+        const entry = createCommandEntry({ ...request, scopeId, now: Date.now(), waitsOnly: true });
+        const stack = this.ensureStack(scopeId);
+        const retained = stack.reserveCommand(entry, { now: entry.createdAt, mergeWindowMs: request.mergeWindowMs });
+        this.touch(scopeId);
+        this.events.emit("changed", { scopeId, cause: "record" });
+        return (landed, prefix) => {
+            if (stack.settleCommand(retained, landed, prefix)) {
+                this.events.emit("changed", { scopeId, cause: landed ? "record" : "clear" });
+            }
+        };
+    }
+
     /**
      * Record one operation that left a step on several stacks, and one step on `scopeId` that takes
      * those steps back together.

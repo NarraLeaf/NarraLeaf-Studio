@@ -4,6 +4,8 @@ import type { StoryDocument, StoryId, StoryLibraryEntry } from "@shared/types/st
 import { storyDiffToOps } from "@shared/story/storyDiffToOps";
 import { applyStoryOpToDocument } from "@shared/story/applyStoryOp";
 import type { TeamDocHandler } from "./teamDocWiring";
+import type { TeamBefore } from "./teamUndo";
+import type { UITransactionReply } from "../ui-editor/UIDocumentService";
 import { TeamEarlyEdits } from "./teamEarly";
 import {
     bytesOf,
@@ -23,6 +25,8 @@ import {
 const SCAN_DELAY_MS = 400;
 /** And how often regardless: some writers (the project file) do not pass through the observed boundary. */
 const SCAN_EVERY_MS = 10_000;
+
+type WriteAnswer = "landed" | "refused" | "timeout";
 
 /**
  * One window's half of a team project whose documents live on the Team server.
@@ -123,6 +127,8 @@ export class TeamDocSync {
     private readonly collecting: string[][] = [];
     /** How each collected edit was answered (true: it is in the document), until it is asked. */
     private readonly answered = new Map<string, boolean>();
+    /** UI transactions keep their own history even after the agent stops waiting. */
+    private readonly uiTransactions = new Map<string, UITransactionReply>();
     private readonly answerWaiters = new Map<string, Set<() => void>>();
     /**
      * Per-language libraries (translations, voice takes) the server has been checked to hold, or is
@@ -138,6 +144,11 @@ export class TeamDocSync {
                 apply: (document, op, derived) => this.ports.documents.apply(document, op, derived),
                 before: (document, op) => undo.before(document, op) as never,
                 takeBack: (document, op, derived, before) => undo.takeBack!(document, op, derived, before),
+                redrawn: (id, snapshot) => {
+                    if (snapshot.kind === "live" && snapshot.before?.op === "write-ui") {
+                        this.uiTransactions.get(id)?.({ kind: "redrawn", before: snapshot.before.parts });
+                    }
+                },
                 diverged: detail => {
                     this.ports.notify({ kind: "diverged", detail });
                     void this.persist(-1).catch(error => this.storageFailure(error));
@@ -163,23 +174,30 @@ export class TeamDocSync {
      * Whether every edit `sent` names is in the document - its effect came back, or it was applied
      * here to be replayed later. False as soon as one is refused, or when `timeoutMs` passes first.
      */
-    public whenAnswered(sent: readonly string[], timeoutMs: number): Promise<boolean> {
+    public async whenAnswered(sent: readonly string[], timeoutMs: number): Promise<boolean> {
+        return await this.waitForAnswer(sent, timeoutMs) === "landed";
+    }
+
+    public waitForAnswer(sent: readonly string[], timeoutMs: number): Promise<WriteAnswer> {
         return new Promise(resolve => {
             let timer: ReturnType<typeof setTimeout> | null = null;
             const check = (): boolean => {
-                if (sent.some(id => this.answered.get(id) === false)) return finish(false);
-                if (sent.every(id => this.answered.get(id) === true)) return finish(true);
+                if (sent.some(id => this.answered.get(id) === false)) return finish("refused");
+                if (sent.every(id => this.answered.get(id) === true)) return finish("landed");
                 return false;
             };
-            const finish = (landed: boolean): true => {
+            const finish = (answer: WriteAnswer): true => {
                 if (timer !== null) clearTimeout(timer);
                 for (const id of sent) {
                     this.answered.delete(id);
                     const waiters = this.answerWaiters.get(id);
                     waiters?.delete(check);
-                    if (waiters?.size === 0) this.answerWaiters.delete(id);
+                    if (waiters?.size === 0) {
+                        this.answerWaiters.delete(id);
+                        this.collectedIds.delete(id);
+                    }
                 }
-                resolve(landed);
+                resolve(answer);
                 return true;
             };
             if (check()) return;
@@ -188,12 +206,16 @@ export class TeamDocSync {
                 waiters.add(check);
                 this.answerWaiters.set(id, waiters);
             }
-            timer = setTimeout(() => finish(false), timeoutMs);
+            timer = setTimeout(() => finish("timeout"), timeoutMs);
         });
     }
 
     /** Note how a collected edit was answered. */
     private noteAnswer(clientId: string, landed: boolean): void {
+        if (!landed) {
+            this.uiTransactions.get(clientId)?.({ kind: "refused" });
+            this.uiTransactions.delete(clientId);
+        }
         if (!this.answerWaiters.has(clientId) && !this.collectedIds.has(clientId)) return;
         this.collectedIds.delete(clientId);
         this.answered.set(clientId, landed);
@@ -282,6 +304,9 @@ export class TeamDocSync {
         this.scanInterval = null;
         this.install(null);
         this.early?.clear();
+        // Release history commands waiting for an effect this session can no longer deliver.
+        for (const receive of this.uiTransactions.values()) receive({ kind: "refused" });
+        this.uiTransactions.clear();
         this.online = false;
         this.agreed = null;
         this.started = false;
@@ -1338,7 +1363,7 @@ export class TeamDocSync {
         return true;
     };
 
-    private readonly handler: TeamDocHandler = (document, op, derived, sent) => {
+    private readonly handler: TeamDocHandler = (document, op, derived, sent, uiTransaction) => {
         if (!this.online || !this.view.mayEdit) {
             return false;
         }
@@ -1359,6 +1384,7 @@ export class TeamDocSync {
         const clientId = this.mintSent();
         this.ports.undo?.intended(clientId, document);
         sent?.(clientId);
+        if (uiTransaction) this.uiTransactions.set(clientId, uiTransaction(clientId));
         this.early?.show(document as LiveDocument, op, derived, clientId);
         void this.send(document, op, derived, undefined, clientId).then(answer => {
             if (answer.kind === "refusal" && answer.reason === "unreachable") {
@@ -1516,15 +1542,22 @@ export class TeamDocSync {
     /** Apply an edit of this window's own here, showing it to the undo as an effect of its own. */
     private applyOwn(clientId: string, document: LiveDocument, op: ProjectOp, derived?: LiveDerived): void {
         const undo = this.ports.undo;
-        const land = (drawnBefore?: unknown): void => {
-            // `drawnBefore`: already on screen, drawn when it was sent, and read before it was.
-            if (!undo?.tracks(clientId)) {
-                if (drawnBefore === undefined) this.ports.documents.apply(document, op, derived, clientId);
-                return;
-            }
-            const before = drawnBefore ?? undo.before(document, op);
+        const land = (drawnBefore?: TeamBefore): void => {
+            const transaction = this.uiTransactions.get(clientId);
+            const tracked = undo?.tracks(clientId);
+            // An edit at the head was read before it was drawn. Reordered effects land after
+            // lifting the optimistic edits, so their undo needs the baseline at this point.
+            const before = drawnBefore ?? (tracked || transaction ? undo?.before(document, op) : undefined);
             if (drawnBefore === undefined) this.ports.documents.apply(document, op, derived, clientId);
-            undo.landed(clientId, { document, op, ...(derived === undefined ? {} : { derived }) }, before);
+            if (undo && tracked) {
+                undo.landed(clientId, { document, op, ...(derived === undefined ? {} : { derived }) }, before);
+            }
+            if (transaction) {
+                const snapshot = before as TeamBefore | undefined;
+                const inverse = snapshot?.kind === "live" ? snapshot.before : undefined;
+                transaction({ kind: "landed", before: inverse?.op === "write-ui" ? inverse.parts : undefined });
+                this.uiTransactions.delete(clientId);
+            }
         };
         if (this.early === null) {
             land();
@@ -1560,7 +1593,9 @@ export class TeamDocSync {
             ...(basedOn === undefined ? {} : { basedOn }),
         });
         if (!answered.ok) {
-            return { kind: "refusal", reason: "unreachable", detail: answered.problem.detail };
+            // An explicit UI denial must withdraw the optimistic edit and keep it out of offline replay.
+            const reason = document.doc === "ui" && answered.problem.code === "refused" ? "refused" : "unreachable";
+            return { kind: "refusal", reason, detail: answered.problem.detail };
         }
         const kind = readText(answered.value, "kind");
         if (kind === "effect") {
