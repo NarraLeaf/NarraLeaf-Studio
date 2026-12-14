@@ -111,6 +111,7 @@ type StoryServiceEvents = {
     libraryChanged: StoryLibraryIndex;
     animationsChanged: StoryAnimationIndex;
     documentChanged: { storyId: StoryId; document: StoryDocument };
+    scriptRecoveryChanged: string;
     dirtyChanged: boolean;
     pluginActionsChanged: StoryPluginActionRegistration[];
 };
@@ -139,6 +140,40 @@ type BlockTarget = {
  * have not come back. A refused operation never lands, so this is what stops it being the base forever.
  */
 const SCENE_IN_FLIGHT_MS = 10_000;
+
+type ScriptDraft = {
+    text: string;
+    base: StoryScene;
+    local: StoryScene;
+    /** Rows restored locally while a different payload is still awaiting its receipt. */
+    withdrawn?: StoryBlockId[];
+};
+
+// A replacement ends optimistic drawing. The transport can still answer the original request.
+type DetachedWithdrawal = { desired: StoryBlock; remaining: number; accepted?: StoryBlock };
+
+type DetachedReceipt = {
+    sceneId: StorySceneId;
+    text: string;
+    withdrawal?: DetachedWithdrawal;
+    /** Set while this receipt belongs to a scene that still owes a withdrawal no receipt carries. */
+    owed?: DetachedScene;
+};
+
+/**
+ * Rows a detached draft withdrew whose own operation had already been answered when the document
+ * was replaced. Nothing is waiting on them, so they are written once every receipt of the scene has
+ * answered - the moment the draft itself would have finished its withdrawals.
+ */
+type DetachedScene = { sceneId: StorySceneId; text: string; outstanding: number; owed: DetachedWithdrawal[] };
+
+export type ScriptRecovery = { text: string; dismiss: () => void };
+
+type PendingScriptEdit = {
+    refused?: boolean;
+    before: StoryScene;
+    operations: { op: LiveStoryOp; clientId: string | null }[];
+};
 
 export type StoryOpSink = {
     /**
@@ -218,8 +253,17 @@ export class StoryService extends Service<StoryService> implements IStoryService
     private readonly pendingOps = new Map<StoryId, { clientId: string; op: LiveStoryOp }[]>();
     /** Set while an effect of this window's own oldest waiting edit lands: the drawn document already shows it. */
     private landingOwnHead = false;
+    // The text and its parsing base outlive both Monaco and the optimistic scene. A refusal can
+    // arrive after the panel has closed, or after another editor has replaced scenesInFlight.
+    private readonly scriptDrafts = new Map<string, ScriptDraft & { ids: Set<string>; rejected: boolean }>();
+    private readonly detachedReceipts = new Map<string, DetachedReceipt>();
+    private readonly scriptRecoveries = new Map<string, Set<string>>();
     /** What a whole-scene send left each scene as, until its effects land. See {@link sendSceneThroughSession}. */
-    private readonly scenesInFlight = new Map<string, { scene: StoryScene; at: number }>();
+    private readonly scenesInFlight = new Map<string, {
+        scene: StoryScene;
+        at: number;
+        script?: PendingScriptEdit;
+    }>();
     /**
      * While a step recorded offline is worked out for the server (see {@link sendStepThroughSink}):
      * the copy of one story its writes land on, and the operations they made, in order.
@@ -2310,13 +2354,14 @@ export class StoryService extends Service<StoryService> implements IStoryService
         scene: StoryScene,
         historyEntry: HistoryPushRequest,
         base?: StoryScene,
+        draft?: ScriptDraft,
     ): boolean {
         const current = this.getStoryDocument(storyId).scenes[sceneId];
         if (!current) {
             return false;
         }
         if (this.opSink !== null) {
-            return this.sendSceneThroughSession(storyId, sceneId, scene, base);
+            return this.sendSceneThroughSession(storyId, sceneId, scene, base, draft);
         }
         const history = this.getHistoryService();
         const scope = storySceneHistoryScope(storyId, sceneId);
@@ -2353,6 +2398,59 @@ export class StoryService extends Service<StoryService> implements IStoryService
         return this.opSink !== null;
     }
 
+    public scriptDraft(storyId: StoryId, sceneId: StorySceneId) {
+        return this.scriptDrafts.get(`${storyId}\u0000${sceneId}`);
+    }
+
+    /** Refused text from a replaced document is available for copying alongside the current script. */
+    public watchScriptRecoveries(storyId: StoryId, sceneId: StorySceneId, show: (items: ScriptRecovery[]) => void) {
+        const key = `${storyId}\u0000${sceneId}`;
+        const refresh = () => show(Array.from(this.scriptRecoveries.get(key) ?? [], text => ({
+            text,
+            dismiss: () => {
+                const items = this.scriptRecoveries.get(key);
+                if (!items?.delete(text)) return;
+                if (!items.size) this.scriptRecoveries.delete(key);
+                this.events.emit("scriptRecoveryChanged", key);
+            },
+        })));
+        refresh();
+        return this.events.on("scriptRecoveryChanged", changed => {
+            if (changed === key) refresh();
+        });
+    }
+
+    private keepScriptText(key: string, text: string): void {
+        const items = this.scriptRecoveries.get(key) ?? new Set<string>();
+        items.add(text);
+        this.scriptRecoveries.set(key, items);
+        this.events.emit("scriptRecoveryChanged", key);
+    }
+
+    public resolveScriptRejection(storyId: StoryId, sceneId: StorySceneId, revised: ScriptDraft): void {
+        const key = `${storyId}\u0000${sceneId}`;
+        const draft = this.scriptDrafts.get(key);
+        if (!draft || !(draft.rejected || draft.withdrawn?.length || revised.withdrawn?.length)) return;
+        if (!draft.ids.size) {
+            this.scriptDrafts.delete(key);
+            return;
+        }
+        // Withdrawing a rejected row can match the optimistic scene without sending anything.
+        // The remaining receipts must recover the revised buffer and its own retry base.
+        this.scriptDrafts.set(key, { ...structuredClone(revised), ids: draft.ids, rejected: false });
+    }
+
+    /** The confirmed base and target of script operations whose effects have yet to arrive. */
+    public pendingScriptEdit(storyId: StoryId, sceneId: StorySceneId) {
+        const entry = this.scenesInFlight.get(`${storyId}\u0000${sceneId}`);
+        if (!this.opSink || !entry?.script) return null;
+        // Team edits have explicit acknowledgements. Apply the existing timeout to anonymous sends.
+        const tracked = entry.script.operations.some(operation => operation.clientId !== null);
+        if (!tracked && Date.now() - entry.at >= SCENE_IN_FLIGHT_MS) return null;
+        const updated = new Set(entry.script.operations.flatMap(({ op }) => op.op === "update-block" ? [op.blockId] : []));
+        return { before: entry.script.before, sent: entry.scene, tracked, updated };
+    }
+
     /**
      * Send a whole-scene edit to whoever owns the story's edits, as the row and field operations that
      * turn `base` into `scene` - an agent's write, a script import, a NarraLang commit or a history
@@ -2369,24 +2467,56 @@ export class StoryService extends Service<StoryService> implements IStoryService
      * second edit made from the not-yet-updated document (the script view commits on every pause)
      * does not send the first one again. An operation the sink declines (the connection just went)
      * is applied to this copy instead, as any edit is. False when there is no such scene or nobody
-     * owns the edits.
+     * owns the edits, or when the team sink refused a script operation before dispatch.
      */
-    public sendSceneThroughSession(storyId: StoryId, sceneId: StorySceneId, scene: StoryScene, base?: StoryScene): boolean {
+    public sendSceneThroughSession(
+        storyId: StoryId,
+        sceneId: StorySceneId,
+        scene: StoryScene,
+        base?: StoryScene,
+        draft?: ScriptDraft,
+    ): boolean {
         const current = this.getStoryDocument(storyId);
         if (this.opSink === null || !current.scenes[sceneId]) {
             return false;
         }
         const key = `${storyId}\u0000${sceneId}`;
         const inFlight = this.scenesInFlight.get(key);
-        const from = inFlight && Date.now() - inFlight.at < SCENE_IN_FLIGHT_MS && !this.sceneMatches(storyId, sceneId, inFlight.scene)
+        // Rebased script edits already include pending operations and intervening remote edits.
+        const from = !draft && inFlight && Date.now() - inFlight.at < SCENE_IN_FLIGHT_MS
+            && !this.sceneMatches(storyId, sceneId, inFlight.scene)
             ? inFlight.scene
             : base ?? current.scenes[sceneId];
         const ops = storyDiffToOps(this.withScene(current, sceneId, from), this.withScene(current, sceneId, scene));
-        this.sendThroughSink(storyId, ops);
-        if (ops.length > 0) {
-            this.scenesInFlight.set(key, { scene: this.cloneScene({ ...scene, id: sceneId }), at: Date.now() });
+        if (ops.length === 0) return true;
+        let script: PendingScriptEdit | undefined;
+        if (draft) {
+            const confirmed = this.getConfirmedStoryDocument(storyId).scenes[sceneId];
+            if (!confirmed) return false;
+            const previous = this.pendingScriptEdit(storyId, sceneId) && inFlight?.script;
+            script = { before: this.cloneScene(confirmed), operations: previous?.operations.slice() ?? [] };
         }
-        return true;
+        const previousCount = script?.operations.length ?? 0;
+        this.sendThroughSink(storyId, ops, script);
+        if (script && draft) {
+            if (script.refused && script.operations.length === previousCount) return false;
+            const ids = new Set(this.scriptDrafts.get(key)?.ids);
+            for (const { clientId } of script.operations) {
+                if (clientId !== null) ids.add(clientId);
+            }
+            if (ids.size) {
+                this.scriptDrafts.set(key, { ...structuredClone(draft), ids, rejected: !!script.refused });
+            } else {
+                this.scriptDrafts.delete(key);
+            }
+        }
+        if (script && !script.operations.length) {
+            this.scenesInFlight.delete(key);
+        } else {
+            const sent = script?.refused ? this.getStoryDocument(storyId).scenes[sceneId] : scene;
+            this.scenesInFlight.set(key, { scene: this.cloneScene({ ...sent, id: sceneId }), at: Date.now(), script });
+        }
+        return !script?.refused;
     }
 
     /**
@@ -2404,11 +2534,12 @@ export class StoryService extends Service<StoryService> implements IStoryService
         return result;
     }
 
-    private sendThroughSink(storyId: StoryId, ops: readonly LiveStoryOp[]): void {
+    private sendThroughSink(storyId: StoryId, ops: readonly LiveStoryOp[], script?: PendingScriptEdit): void {
         for (const op of ops) {
-            if (!this.handedToSink(storyId, op)) {
+            if (!this.handedToSink(storyId, op, undefined, script)) {
                 this.applyOp(storyId, op);
             }
+            if (script?.refused) break;
         }
     }
 
@@ -2630,14 +2761,22 @@ export class StoryService extends Service<StoryService> implements IStoryService
      * The single place the eleven mutators ask, so "is this story somebody else's to change" has one
      * answer and one spelling. See {@link StoryOpSink}.
      */
-    private handedToSink(storyId: StoryId, op: LiveStoryOp, derived?: LiveDerived): boolean {
+    private handedToSink(storyId: StoryId, op: LiveStoryOp, derived?: LiveDerived, script?: PendingScriptEdit): boolean {
         if (this.opSink === null) {
             return false;
         }
         let clientId: string | null = null;
-        const taken = this.opSink.handle(storyId, op, derived, id => {
+        const sink = this.opSink;
+        const taken = sink.handle(storyId, op, derived, id => {
             clientId = id;
         });
+        // Only a team sink offers library operations. It consumes a denied edit to suppress
+        // local fallback, but calls sent synchronously for every intent it actually queues.
+        if (script && taken && sink.library && clientId === null) {
+            script.refused = true;
+            return true;
+        }
+        if (taken) script?.operations.push({ op: structuredClone(op), clientId });
         if (taken && clientId !== null) {
             this.showPending(storyId, op, clientId);
         }
@@ -2683,12 +2822,14 @@ export class StoryService extends Service<StoryService> implements IStoryService
      * there was one to take back. The row it added, or the change it made, leaves the screen.
      */
     public abandonPending(storyId: StoryId, clientId: string): boolean {
+        this.settleDetachedReceipt(storyId, clientId);
         const pending = this.pendingOps.get(storyId);
         const index = pending?.findIndex(entry => entry.clientId === clientId) ?? -1;
         if (!pending || index < 0) {
             return false;
         }
         const [dropped] = pending.splice(index, 1);
+        this.settleScriptOperation(storyId, dropped.op, clientId, true);
         this.redrawPending(storyId, storyOpSceneReach(dropped.op));
         this.settlePending(storyId);
         this.revision += 1;
@@ -2783,8 +2924,76 @@ export class StoryService extends Service<StoryService> implements IStoryService
         this.confirmedDocs.delete(storyId);
     }
 
+    /** Preserve only receipt ownership across replacement. Already rejected drafts without
+     * pending operations still belong to the editor's correction and retry path. */
+    private detachScriptReceipts(id: StoryId): void {
+        const pending = this.pendingOps.get(id);
+        if (!pending) return;
+        const withdrawals = new Map<string, DetachedWithdrawal>();
+        const detached = new Set<string>();
+        const receiptsByKey = new Map<string, DetachedReceipt[]>();
+        const sceneIdByKey = new Map<string, StorySceneId>();
+        for (const { clientId, op } of pending) {
+            if (!("sceneId" in op) || op.sceneId === null) continue;
+            const key = `${id}\u0000${op.sceneId}`;
+            const draft = this.scriptDrafts.get(key);
+            if (!draft?.ids.has(clientId)) continue;
+            detached.add(key);
+            sceneIdByKey.set(key, op.sceneId);
+            const receipt: DetachedReceipt = { sceneId: op.sceneId, text: draft.text };
+            if (op.op === "update-block" && draft.withdrawn?.includes(op.blockId)) {
+                const row = `${key}\u0000${op.blockId}`;
+                const withdrawal = withdrawals.get(row) ?? {
+                    desired: draft.local.blocks[op.blockId], remaining: 0,
+                };
+                withdrawal.remaining++;
+                withdrawals.set(row, withdrawal);
+                receipt.withdrawal = withdrawal;
+            }
+            this.detachedReceipts.set(`${id}\u0000${clientId}`, receipt);
+            const receipts = receiptsByKey.get(key);
+            if (receipts) receipts.push(receipt);
+            else receiptsByKey.set(key, [receipt]);
+        }
+        for (const key of detached) {
+            const draft = this.scriptDrafts.get(key);
+            if (draft) {
+                // A row this author withdrew whose own operation already settled is still owed: the
+                // draft would have written it once its last id came back, and no receipt carries it.
+                const owed: DetachedWithdrawal[] = [];
+                let unresolved = false;
+                for (const blockId of draft.withdrawn ?? []) {
+                    if (withdrawals.has(`${key}\u0000${blockId}`)) continue;
+                    const desired = draft.local.blocks[blockId];
+                    const accepted = draft.base.blocks[blockId];
+                    if (!desired || !accepted) {
+                        unresolved = true;
+                        break;
+                    }
+                    owed.push({ desired: structuredClone(desired), remaining: 0, accepted: structuredClone(accepted) });
+                }
+                const sceneId = sceneIdByKey.get(key);
+                if (unresolved) {
+                    // The draft refuses a withdrawal it can no longer check; keep its text instead.
+                    this.keepScriptText(key, draft.text);
+                } else if (owed.length > 0 && sceneId !== undefined) {
+                    const scene: DetachedScene = {
+                        sceneId, text: draft.text, outstanding: receiptsByKey.get(key)?.length ?? 0, owed,
+                    };
+                    for (const receipt of receiptsByKey.get(key) ?? []) receipt.owed = scene;
+                }
+            }
+            this.scriptDrafts.delete(key);
+            if (draft?.rejected) this.keepScriptText(key, draft.text);
+        }
+    }
+
     /** Drop what is waiting for a story whose document is being replaced wholesale. */
     private forgetPending(storyId?: StoryId): void {
+        for (const id of storyId === undefined ? this.pendingOps.keys() : [storyId]) {
+            this.detachScriptReceipts(id);
+        }
+        this.clearScriptEdits(storyId);
         if (storyId === undefined) {
             this.pendingOps.clear();
             this.confirmedDocs.clear();
@@ -2794,9 +3003,190 @@ export class StoryService extends Service<StoryService> implements IStoryService
         this.confirmedDocs.delete(storyId);
     }
 
+    /** A late answer owns its submitted text and any withdrawal of that row, never a newer draft. */
+    private settleDetachedReceipt(storyId: StoryId, clientId: string, effect?: LiveStoryOp): void {
+        const id = `${storyId}\u0000${clientId}`;
+        const receipt = this.detachedReceipts.get(id);
+        if (!receipt) return;
+        this.detachedReceipts.delete(id);
+        const { sceneId, text, withdrawal } = receipt;
+        const key = `${storyId}\u0000${sceneId}`;
+        const scene = receipt.owed;
+        if (scene) {
+            scene.outstanding--;
+            if (scene.outstanding === 0) {
+                for (const owed of scene.owed) {
+                    this.scheduleDetachedWithdrawal(storyId, scene.sceneId, key, owed, scene.text);
+                }
+            }
+        }
+        if (!withdrawal) {
+            if (!effect) this.keepScriptText(key, text);
+            return;
+        }
+        const { desired } = withdrawal;
+        if (effect?.op === "update-block" && effect.sceneId === sceneId && effect.blockId === desired.id) {
+            withdrawal.accepted = structuredClone(desired);
+            withdrawal.accepted.payload = structuredClone(effect.payload);
+        }
+        withdrawal.remaining--;
+        if (withdrawal.remaining > 0 || !withdrawal.accepted) return;
+        this.scheduleDetachedWithdrawal(storyId, sceneId, key, withdrawal, text);
+    }
+
+    /** Write a withdrawn row back once its own accepted value is still what the document holds. */
+    private scheduleDetachedWithdrawal(
+        storyId: StoryId, sceneId: StorySceneId, key: string, withdrawal: DetachedWithdrawal, text: string,
+    ): void {
+        const { desired, accepted } = withdrawal;
+        if (!accepted) return;
+        // Finish the incoming effect before drawing a compensating operation. Only our own
+        // accepted value can authorize it, even if a peer has reused the same block id.
+        queueMicrotask(() => {
+            const current = this.documents.get(storyId)?.scenes[sceneId];
+            const row = current?.blocks[desired.id];
+            if (sameRecord(row, desired)) return;
+            if (current && this.opSink && sameRecord(row, accepted)
+                && sameRecord(this.getConfirmedStoryDocument(storyId).scenes[sceneId]?.blocks[desired.id], accepted)) {
+                const script: PendingScriptEdit = { before: current, operations: [] };
+                const op: LiveStoryOp = { op: "update-block", sceneId, blockId: desired.id, payload: desired.payload };
+                try {
+                    this.handedToSink(storyId, op, undefined, script);
+                    const sent = script.operations[0]?.clientId;
+                    if (sent) {
+                        this.detachedReceipts.set(`${storyId}\u0000${sent}`, { sceneId, text });
+                        return;
+                    }
+                } catch {
+                    // A failed dispatch leaves the withdrawal available for recovery.
+                }
+            }
+            this.keepScriptText(key, text);
+        });
+    }
+
     /** Send edits somewhere else, or take them back. Null restores the ordinary behaviour exactly. */
     public setOperationSink(sink: StoryOpSink | null): void {
+        if (this.opSink !== sink) this.clearScriptEdits();
         this.opSink = sink;
+    }
+
+    private clearScriptEdits(storyId?: StoryId): void {
+        for (const [key, entry] of this.scenesInFlight) {
+            if (entry.script && (storyId === undefined || key.startsWith(`${storyId}\u0000`))) {
+                this.scenesInFlight.delete(key);
+            }
+        }
+    }
+
+    // A partial echo advances only the base of the outstanding operations. An unrelated remote
+    // edit must still be compared with that base, even when an optimistic edit hides it on screen.
+    private settleScriptOperation(storyId: StoryId, op: LiveStoryOp, clientId?: string, refused = false): void {
+        if (!("sceneId" in op)) return;
+        const key = `${storyId}\u0000${op.sceneId}`;
+        const draft = this.scriptDrafts.get(key);
+        if (clientId !== undefined && draft?.ids.delete(clientId)) {
+            const withdrawn = draft.withdrawn;
+            if (refused && !(op.op === "update-block" && withdrawn?.includes(op.blockId))) draft.rejected = true;
+            if (!draft.ids.size && !draft.rejected && !withdrawn?.length) {
+                this.scriptDrafts.delete(key);
+            } else if (!refused) {
+                // Advance only this author's confirmed rows. Remote changes still have to merge
+                // against the original text, including changes hidden by an optimistic edit.
+                const base = this.cloneScene(draft.base);
+                try {
+                    this.applyScriptEffect(storyId, base, op);
+                    draft.base = base;
+                    // A later accepted update can supersede an earlier refusal on the same row.
+                    if (!draft.ids.size && sameRecord(base.rootBlockIds, draft.local.rootBlockIds)
+                        && sameRecord(base.blocks, draft.local.blocks)) {
+                        this.scriptDrafts.delete(key);
+                    }
+                } catch {
+                    // A transformed operation may reference a row outside this print.
+                    draft.rejected = true;
+                }
+            }
+            if (!draft.ids.size && withdrawn?.length && op.sceneId !== null) {
+                const sceneId = op.sceneId;
+                // Let the receipt finish redrawing the document and retiring its pending ops.
+                queueMicrotask(() => {
+                    if (this.scriptDrafts.get(key) !== draft) return;
+                    this.finishWithdrawals(storyId, sceneId, key, draft, withdrawn);
+                });
+            }
+        }
+        const entry = this.scenesInFlight.get(key);
+        const script = entry?.script;
+        if (!script) return;
+        const index = script.operations.findIndex(sent => sent.clientId === null
+            ? sameRecord(sent.op, op)
+            : sent.clientId === clientId);
+        if (index < 0) return;
+        script.operations.splice(index, 1);
+        if (!script.operations.length) {
+            this.scenesInFlight.delete(key);
+            return;
+        }
+        try {
+            if (refused) {
+                entry.scene = this.cloneScene(script.before);
+                for (const remaining of script.operations) this.applyScriptEffect(storyId, entry.scene, remaining.op);
+            } else {
+                this.applyScriptEffect(storyId, script.before, op);
+            }
+        } catch {
+            // A transformed effect can depend on a row absent from the cached base.
+            this.scenesInFlight.delete(key);
+        }
+    }
+
+    private finishWithdrawals(
+        storyId: StoryId, sceneId: StorySceneId, key: string,
+        draft: ScriptDraft & { rejected: boolean }, withdrawn: StoryBlockId[],
+    ): void {
+        const document = this.getLoadedStoryDocument(storyId);
+        if (!document) {
+            draft.rejected = true;
+            return;
+        }
+        try {
+            const current = document.scenes[sceneId];
+            const confirmed = this.getConfirmedStoryDocument(storyId).scenes[sceneId];
+            const target = this.cloneScene(current);
+            let changed = false;
+            for (const id of withdrawn) {
+                const desired = draft.local.blocks[id];
+                const accepted = draft.base.blocks[id];
+                if (desired && sameRecord(confirmed?.blocks[id], desired)
+                    && sameRecord(current.blocks[id], desired)) continue;
+                if (!accepted || !desired || !sameRecord(confirmed?.blocks[id], accepted)
+                    || !sameRecord(current.blocks[id], accepted)) {
+                    draft.rejected = true;
+                    break;
+                }
+                target.blocks[id].payload = desired.payload;
+                changed = true;
+            }
+            if (!draft.rejected) {
+                if (!changed) {
+                    this.scriptDrafts.delete(key);
+                    return;
+                }
+                const { text, base, local } = draft;
+                if (this.sendSceneThroughSession(storyId, sceneId, target, current, { text, base, local })) return;
+            }
+        } catch {
+            // Keep the revised text available if the scene or session disappeared.
+        }
+        draft.rejected = true;
+        this.events.emit("documentChanged", { storyId, document: this.getStoryDocument(storyId) });
+    }
+
+    private applyScriptEffect(storyId: StoryId, scene: StoryScene, op: LiveStoryOp): void {
+        const document = this.getConfirmedStoryDocument(storyId);
+        const scenes = { [scene.id]: scene };
+        applyStoryOpToDocument({ ...document, scenes }, structuredClone(op), { now: new Date().toISOString() });
     }
 
     /**
@@ -2830,6 +3220,8 @@ export class StoryService extends Service<StoryService> implements IStoryService
         this.landingOwnHead = index === 0;
         try {
             this.applyArrival(storyId, op);
+            if (clientId !== undefined) this.settleDetachedReceipt(storyId, clientId, op);
+            this.settleScriptOperation(storyId, op, clientId);
         } finally {
             this.landingOwnHead = false;
         }
@@ -3183,6 +3575,9 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     public override dispose(_ctx: WorkspaceContext): void {
+        this.scriptDrafts.clear();
+        this.detachedReceipts.clear();
+        this.scriptRecoveries.clear();
         this.documentJsonWarmHandle?.cancel();
         this.documentJsonWarmHandle = null;
         this.documentJsonWarming.clear();
