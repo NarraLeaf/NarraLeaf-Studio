@@ -1281,6 +1281,7 @@ export const story = {
         },
         flow: {
             missingRow: "A row this scene refers to is missing from the story.",
+            unreachableRow: "This row is in neither the scene's root list nor any row's child list, so it is never compiled. Add it back to the scene or delete it.",
             pluginInjectionOutsideScene: "A plugin's compile step addressed a row that is not in this scene.",
             customCommandNotExpanded: "This call to a custom command plays nothing: the command is gone, an argument is missing, or it calls itself.",
             optionOutsideMenu: "This option is not inside a menu.",
