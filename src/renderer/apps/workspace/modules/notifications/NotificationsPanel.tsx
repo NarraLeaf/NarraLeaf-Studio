@@ -23,9 +23,9 @@ function formatTime(timestamp: number, locale: string): string {
 }
 
 /**
- * Notification center as a right-dock panel: the ring-buffered toast history (dismissed ones
- * included) with a one-click clear. Being mounted marks the history as seen, so the bell badge
- * resets however the panel was reached (bell click or rail icon).
+ * Workspace notifications as a right-dock panel: the ring-buffered toast history (dismissed ones
+ * included) with a one-click clear. Being mounted marks the history as seen, so the status-bar
+ * entry's badge resets however the panel was reached (status-bar entry or rail icon).
  */
 export function NotificationsPanel() {
     const { t, tn, locale } = useTranslation();

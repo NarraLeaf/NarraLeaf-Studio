@@ -997,9 +997,9 @@ export const workspace = {
                 closeOtherGroups: "ほかのエディタの組を閉じる",
             },
         },
-        // 通知センター（操作バーのベル。すべてのトーストを一定数まで残す）。
+        // ワークスペース通知（右ドックのパネルとステータスバーの項目。すべてのトーストを一定数まで残す）。
         notifications: {
-            title: "通知",
+            title: "ワークスペース通知",
             clearAll: "消去",
             empty: "まだ何もない",
             queued: {
@@ -1118,7 +1118,7 @@ export const workspace = {
                 unsavedChanges: "未保存の変更",
                 wordCount: "ストーリーの統計",
                 shortcuts: "ショートカットとマウス操作",
-                notifications: "通知",
+                notifications: "ワークスペース通知",
                 theme: "テーマの切り替え",
                 zoom: "拡大率",
                 version: "バージョン",

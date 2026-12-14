@@ -310,8 +310,9 @@ export class UIService extends Service<UIService> implements IUIService {
      *
      * `actions` are buttons on the toast; `sticky` keeps it up until the reader dismisses it, which
      * is what an outcome nobody was watching for needs. Neither survives dismissal: the history the
-     * notifications panel reads keeps the message and the detail and drops the callbacks, so the
-     * message has to make sense on its own once the action is gone (see {@link NotificationService}).
+     * workspace notifications panel reads keeps the message and the detail and drops the callbacks,
+     * so the message has to make sense on its own once the action is gone (see
+     * {@link NotificationService}).
      */
     public showNotification(
         message: string,

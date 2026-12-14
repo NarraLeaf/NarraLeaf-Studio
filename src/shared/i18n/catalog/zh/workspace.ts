@@ -982,9 +982,9 @@ export const workspace = {
                 closeOtherGroups: "关闭其他编辑器组",
             },
         },
-        // 通知中心（控制栏铃铛；所有 toast 的环形历史）。
+        // 工作区通知（右栏面板与状态栏入口；所有 toast 的环形历史）。
         notifications: {
-            title: "通知",
+            title: "工作区通知",
             clearAll: "清空",
             empty: "还没有消息",
             queued: {
@@ -1101,7 +1101,7 @@ export const workspace = {
                 unsavedChanges: "未保存的更改",
                 wordCount: "故事统计",
                 shortcuts: "快捷键与鼠标操作",
-                notifications: "通知",
+                notifications: "工作区通知",
                 theme: "主题切换",
                 zoom: "缩放比例",
                 version: "版本",

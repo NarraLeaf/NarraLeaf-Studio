@@ -1070,9 +1070,9 @@ export const workspace = {
                 closeOtherGroups: "Close Other Editor Groups",
             },
         },
-        // Notification center (bell in the control bar; ring-buffered history of all toasts).
+        // Workspace notifications (right-dock panel and its status-bar entry; ring-buffered history of all toasts).
         notifications: {
-            title: "Notifications",
+            title: "Workspace Notifications",
             clearAll: "Clear",
             empty: "No messages yet",
             // Under the toast stack when the corner cannot hold every card at once. Read with
@@ -1203,7 +1203,7 @@ export const workspace = {
                 unsavedChanges: "Unsaved changes",
                 wordCount: "Story stats",
                 shortcuts: "Shortcuts and mouse actions",
-                notifications: "Notifications",
+                notifications: "Workspace Notifications",
                 theme: "Theme switcher",
                 zoom: "Zoom level",
                 version: "Version",

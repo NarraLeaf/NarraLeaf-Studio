@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Bell, BookText, CircleDot, GitBranch, History, Keyboard, Loader2, Monitor, Moon, ShieldAlert, Sun, TriangleAlert } from "lucide-react";
+import { BookText, CircleDot, GitBranch, History, Inbox, Keyboard, Loader2, Monitor, Moon, ShieldAlert, Sun, TriangleAlert } from "lucide-react";
 import { useWorkspace } from "../../context";
 import { useTranslation } from "@/lib/i18n";
 import { Services } from "@/lib/workspace/services/services";
@@ -389,6 +389,13 @@ export function ThemeEntry() {
     );
 }
 
+/**
+ * The status-bar entry for workspace notifications: opens the right-dock panel holding the toast
+ * history.
+ *
+ * Not the Team bell in the title bar - that one is other people's mentions and replies. This cell
+ * is this workspace's own messages, so it keeps the same tray glyph as the panel it opens.
+ */
 export function NotificationsEntry() {
     const { t } = useTranslation();
     const { context } = useWorkspace();
@@ -406,7 +413,7 @@ export function NotificationsEntry() {
             }}
         >
             <span className="relative flex items-center">
-                <Bell className="h-3 w-3" />
+                <Inbox className="h-3 w-3" />
                 {unread > 0 && (
                     <span className="absolute -right-1.5 -top-1.5 flex h-3 min-w-3 items-center justify-center rounded-full bg-primary px-0.5 text-2xs leading-none text-on-primary">
                         {unread > 9 ? "9+" : unread}
