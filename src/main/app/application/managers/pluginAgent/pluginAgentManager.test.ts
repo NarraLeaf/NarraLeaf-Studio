@@ -1,0 +1,471 @@
+import fs from "fs/promises";
+import os from "os";
+import path from "path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AGENT_TOOLS, AGENT_TOOLS_BY_NAME } from "@shared/agent/tools";
+import type { AgentAccessPromptProps } from "@shared/types/agentAccess";
+import { WindowAppType } from "@shared/types/window";
+import type { App } from "../../../app";
+import type { AppWindow } from "../window/appWindow";
+
+/**
+ * What main does for a plugin's own agent, against a real vault in a temp directory and a fake
+ * everything else.
+ *
+ * The properties pinned here are the ones the trust rests on: the author is asked in Studio's own
+ * window before anything leaves the machine or changes the project, a plugin names a secret and
+ * never holds one, a call goes to the window's own project whatever it says, and an allowance one
+ * plugin was given is not another's.
+ */
+
+let sealing = true;
+
+vi.mock("electron", () => ({
+    safeStorage: {
+        isEncryptionAvailable: () => sealing,
+        encryptString: (plainText: string) => Buffer.concat([Buffer.from("sealed:"), Buffer.from(plainText, "utf8")]),
+        decryptString: (encrypted: Buffer) => {
+            const text = encrypted.toString("utf8");
+            if (!text.startsWith("sealed:")) {
+                throw new Error("not sealed by this keyring");
+            }
+            return text.slice("sealed:".length);
+        },
+    },
+}));
+
+const { PluginAgentManager } = await import("./pluginAgentManager");
+
+const PLUGIN = { kind: "plugin" as const, pluginId: "narraleaf.sidechat", version: "1.0.0" };
+const OTHER = { kind: "plugin" as const, pluginId: "narraleaf.other", version: "1.0.0" };
+const PROJECT = "/Users/author/game";
+const SECRET = "sk-author-typed-this";
+
+type Answer = { allowed: true; scope?: "once" | "session"; secret?: string } | { allowed: false } | null;
+
+let vaultRoot: string;
+let asked: AgentAccessPromptProps[];
+let answers: Record<string, Answer | "wait">;
+let callTool: ReturnType<typeof vi.fn>;
+let fetchMock: ReturnType<typeof vi.fn>;
+
+function makeWindow(projectPath: string | null = PROJECT) {
+    const closedHandlers: (() => void)[] = [];
+    const frames: { event: string; data: unknown }[] = [];
+    let closed = false;
+    const window = {
+        getWindowType: () => WindowAppType.Workspace,
+        getProps: () => (projectPath === null ? {} : { projectPath }),
+        isClosed: () => closed,
+        refuseUnattendedPrompt: vi.fn(),
+        sendIpcEvent: (event: string, data: unknown) => frames.push({ event, data }),
+        onEvent: (name: string, handler: () => void) => {
+            if (name === "closed") {
+                closedHandlers.push(handler);
+            }
+            return { cancel: () => undefined };
+        },
+    } as unknown as AppWindow;
+    return {
+        window,
+        frames,
+        close: () => {
+            closed = true;
+            for (const handler of closedHandlers) {
+                handler();
+            }
+        },
+    };
+}
+
+function makeManager() {
+    const agent = {
+        listTools: () => AGENT_TOOLS,
+        findTool: (name: string) => AGENT_TOOLS_BY_NAME.get(name) ?? null,
+        unknownTool: () => null,
+        callTool,
+    };
+    const app = {
+        getAgentManager: () => agent,
+        pluginManager: {
+            listPlugins: async () => [
+                { pluginId: PLUGIN.pluginId, manifest: { name: "Sidechat" } },
+                { pluginId: OTHER.pluginId, manifest: { name: "Other" } },
+            ],
+        },
+        storageManager: { getNamespacePath: () => vaultRoot },
+        ownLoopbackPorts: () => [47219],
+        logger: { info: vi.fn(), warn: vi.fn() },
+        askAgentAccess: vi.fn(async (_window: AppWindow, props: AgentAccessPromptProps, options?: { signal?: AbortSignal }) => {
+            asked.push(props);
+            if (options?.signal?.aborted) {
+                return null;
+            }
+            const answer = answers[props.kind] ?? null;
+            if (answer === "wait") {
+                return new Promise<Answer>(resolve => {
+                    options?.signal?.addEventListener("abort", () => resolve(null), { once: true });
+                });
+            }
+            return answer;
+        }),
+    };
+    return new PluginAgentManager(app as unknown as App);
+}
+
+beforeEach(async () => {
+    vaultRoot = await fs.mkdtemp(path.join(os.tmpdir(), "nls-plugin-agent-"));
+    asked = [];
+    answers = {};
+    sealing = true;
+    callTool = vi.fn(async () => ({ ok: true as const, content: [{ type: "text" as const, text: "done" }] }));
+    fetchMock = vi.fn(async () => new Response("data: {}\n\n", { status: 200, headers: { "content-type": "text/event-stream" } }));
+    vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(async () => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    await fs.rm(vaultRoot, { recursive: true, force: true });
+});
+
+const request = (over: Record<string, unknown> = {}) => ({
+    requestId: "r1",
+    url: "https://model.example/v1/messages",
+    method: "POST" as const,
+    ...over,
+});
+
+// ── Tools ─────────────────────────────────────────────────────────────────────────────────────
+
+describe("calling a tool", () => {
+    it("runs a read without asking, in the window's own project, under the plugin's name", async () => {
+        const { window } = makeWindow();
+        const result = await makeManager().callTool(window, PLUGIN, { name: "story_show", args: { project: "/somewhere/else", scene: "hallway" } });
+        expect(asked).toEqual([]);
+        expect(callTool).toHaveBeenCalledTimes(1);
+        const [descriptor, args, context] = callTool.mock.calls[0];
+        expect(descriptor.name).toBe("story_show");
+        expect(args).toEqual({ project: PROJECT, scene: "hallway" });
+        expect(context).toEqual({ clientName: "Sidechat", writesConfirmed: false });
+        expect(result).toEqual({ ok: true, content: [{ type: "text", text: "done" }] });
+    });
+
+    it("leaves the arguments of a tool that names no project alone", async () => {
+        const { window } = makeWindow();
+        await makeManager().callTool(window, PLUGIN, { name: "project_open", args: { path: "/elsewhere/game" } });
+        expect(callTool.mock.calls[0][1]).toEqual({ path: "/elsewhere/game" });
+    });
+
+    it("refuses arguments that do not fit the tool's schema, and calls nothing", async () => {
+        const { window } = makeWindow();
+        const result = await makeManager().callTool(window, PLUGIN, { name: "story_show", args: { scene: 7 } });
+        expect(result.ok).toBe(false);
+        expect(result.ok === false && result.error.code).toBe("invalid_args");
+        expect(callTool).not.toHaveBeenCalled();
+    });
+
+    it("answers an unknown tool as a refusal the model can read", async () => {
+        const { window } = makeWindow();
+        const result = await makeManager().callTool(window, PLUGIN, { name: "no_such_tool" });
+        expect(result.ok).toBe(false);
+        expect(result.ok === false && result.error.code).toBe("unknown_tool");
+    });
+
+    it("is not offered to a window that is not a workspace, or has no project", async () => {
+        const launcher = { getWindowType: () => WindowAppType.Launcher, getProps: () => ({}) } as unknown as AppWindow;
+        await expect(makeManager().callTool(launcher, PLUGIN, { name: "story_show" })).rejects.toThrow(/Only a workspace window/);
+        const { window } = makeWindow(null);
+        await expect(makeManager().callTool(window, PLUGIN, { name: "story_show" })).rejects.toThrow(/no project open/);
+    });
+});
+
+describe("a tool that changes the project", () => {
+    it("is put to the author in Studio's own window, naming the plugin, the tool and what it names", async () => {
+        const { window } = makeWindow();
+        answers.pluginToolCall = { allowed: true, scope: "once" };
+        await makeManager().callTool(window, PLUGIN, { name: "scene_delete", args: { project: "/somewhere/else", scene: "hallway", story: "main" } });
+        expect(asked).toEqual([{
+            kind: "pluginToolCall",
+            clientName: "Sidechat",
+            tool: "scene_delete",
+            title: AGENT_TOOLS_BY_NAME.get("scene_delete")?.title,
+            project: "game",
+            summary: "scene: hallway · story: main",
+        }]);
+        expect(callTool.mock.calls[0][1]).toEqual({ project: PROJECT, scene: "hallway", story: "main" });
+        expect(callTool.mock.calls[0][2]).toEqual({ clientName: "Sidechat", writesConfirmed: true });
+    });
+
+    it("runs nothing when the author declines, and says so without naming a new refusal code", async () => {
+        const { window } = makeWindow();
+        answers.pluginToolCall = { allowed: false };
+        const result = await makeManager().callTool(window, PLUGIN, { name: "story_apply", args: { source: "hallway" } });
+        expect(callTool).not.toHaveBeenCalled();
+        expect(result.ok).toBe(false);
+        if (result.ok === false) {
+            expect(result.error.code).toBe("unavailable");
+            expect(result.error.message).toBe("The author declined to run story_apply. Nothing was changed.");
+        }
+    });
+
+    it("runs nothing when the window closes without an answer", async () => {
+        const { window, close } = makeWindow();
+        answers.pluginToolCall = "wait";
+        const pending = makeManager().callTool(window, PLUGIN, { name: "story_apply", args: { source: "hallway" } });
+        close();
+        const result = await pending;
+        expect(callTool).not.toHaveBeenCalled();
+        expect(result.ok === false && result.error.message).toMatch(/window closed before they answered/);
+    });
+
+    it("runs nothing when the plugin takes the question back", async () => {
+        const { window } = makeWindow();
+        answers.pluginToolCall = "wait";
+        const manager = makeManager();
+        const pending = manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "hallway" } });
+        await vi.waitFor(() => expect(asked).toHaveLength(1));
+        expect(manager.toolsCancel(window, PLUGIN)).toEqual({ cancelled: 1 });
+        const result = await pending;
+        expect(callTool).not.toHaveBeenCalled();
+        expect(result.ok === false && result.error.message).toMatch(/stopped the conversation/);
+    });
+
+    it("runs nothing when nobody answers in time", async () => {
+        vi.useFakeTimers();
+        const { window } = makeWindow();
+        answers.pluginToolCall = "wait";
+        const pending = makeManager().callTool(window, PLUGIN, { name: "story_apply", args: { source: "hallway" } });
+        await vi.advanceTimersByTimeAsync(30 * 60 * 1000 + 1);
+        const result = await pending;
+        expect(callTool).not.toHaveBeenCalled();
+        expect(result.ok === false && result.error.message).toMatch(/did not answer in time/);
+    });
+
+    it("does not ask again for a tool the author allowed for the session, and still asks for another", async () => {
+        const { window } = makeWindow();
+        answers.pluginToolCall = { allowed: true, scope: "session" };
+        const manager = makeManager();
+        await manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "a" } });
+        await manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "b" } });
+        expect(asked).toHaveLength(1);
+        await manager.callTool(window, PLUGIN, { name: "scene_delete", args: { scene: "a" } });
+        expect(asked).toHaveLength(2);
+        expect(callTool).toHaveBeenCalledTimes(3);
+    });
+
+    it("does not ask at all once the author gave this plugin full access, and asks again when it is taken back", async () => {
+        const { window } = makeWindow();
+        answers.pluginFullAccess = { allowed: true };
+        const manager = makeManager();
+        expect(await manager.toolsFullAccess(window, PLUGIN, true)).toEqual({ fullAccess: true });
+        await manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "a" } });
+        expect(asked.map(prompt => prompt.kind)).toEqual(["pluginFullAccess"]);
+        expect(await manager.toolsFullAccess(window, PLUGIN, false)).toEqual({ fullAccess: false });
+        answers.pluginToolCall = { allowed: true, scope: "once" };
+        await manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "b" } });
+        expect(asked.map(prompt => prompt.kind)).toEqual(["pluginFullAccess", "pluginToolCall"]);
+    });
+
+    it("gives one plugin's allowances to nobody else", async () => {
+        const { window } = makeWindow();
+        answers.pluginToolCall = { allowed: true, scope: "session" };
+        answers.pluginFullAccess = { allowed: true };
+        const manager = makeManager();
+        await manager.toolsFullAccess(window, PLUGIN, true);
+        await manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "a" } });
+        asked = [];
+        answers.pluginToolCall = { allowed: false };
+        const result = await manager.callTool(window, OTHER, { name: "story_apply", args: { source: "a" } });
+        expect(asked.map(prompt => prompt.kind)).toEqual(["pluginToolCall"]);
+        expect(asked[0].kind === "pluginToolCall" && asked[0].clientName).toBe("Other");
+        expect(result.ok).toBe(false);
+    });
+
+    it("cancels only the calls of the plugin that asked, in the window that asked", async () => {
+        const { window } = makeWindow();
+        answers.pluginToolCall = "wait";
+        const manager = makeManager();
+        const mine = manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "a" } });
+        const theirs = manager.callTool(window, OTHER, { name: "story_apply", args: { source: "b" } });
+        await vi.waitFor(() => expect(asked).toHaveLength(2));
+        expect(manager.toolsCancel(window, OTHER)).toEqual({ cancelled: 1 });
+        const theirResult = await theirs;
+        expect(theirResult.ok === false && theirResult.error.message).toMatch(/stopped the conversation/);
+        answers.pluginToolCall = { allowed: true, scope: "once" };
+        const other = makeWindow();
+        expect(manager.toolsCancel(other.window, PLUGIN)).toEqual({ cancelled: 0 });
+        // Still waiting: the first call's question was not taken back.
+        await manager.callTool(other.window, PLUGIN, { name: "story_apply", args: { source: "c" } });
+        expect(callTool).toHaveBeenCalledTimes(1);
+        void mine;
+    });
+});
+
+// ── Network ───────────────────────────────────────────────────────────────────────────────────
+
+describe("sending a request", () => {
+    it("asks the author about an address first, and sends nothing when they decline", async () => {
+        const { window } = makeWindow();
+        answers.pluginNetwork = { allowed: false };
+        await expect(makeManager().networkRequest(window, PLUGIN, request())).rejects.toThrow("https://model.example is not allowed for this plugin.");
+        expect(asked).toEqual([{ kind: "pluginNetwork", clientName: "Sidechat", origin: "https://model.example" }]);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("asks once for an address, and not again for the same plugin", async () => {
+        const { window } = makeWindow();
+        answers.pluginNetwork = { allowed: true };
+        const manager = makeManager();
+        await manager.networkRequest(window, PLUGIN, request({ requestId: "r1" }));
+        await manager.networkRequest(window, PLUGIN, request({ requestId: "r2" }));
+        expect(asked).toHaveLength(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("asks another plugin about the same address separately", async () => {
+        const { window } = makeWindow();
+        answers.pluginNetwork = { allowed: true };
+        const manager = makeManager();
+        await manager.networkRequest(window, PLUGIN, request({ requestId: "r1" }));
+        await manager.networkRequest(window, OTHER, request({ requestId: "r1" }));
+        expect(asked).toHaveLength(2);
+    });
+
+    it("refuses Studio's own local services", async () => {
+        const { window } = makeWindow();
+        answers.pluginNetwork = { allowed: true };
+        await expect(makeManager().networkRequest(window, PLUGIN, request({ url: "http://127.0.0.1:47219/mcp" })))
+            .rejects.toThrow(/one of NarraLeaf Studio's own local services/);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("answers the status and headers as they came, and never follows a redirect", async () => {
+        const { window } = makeWindow();
+        answers.pluginNetwork = { allowed: true };
+        fetchMock.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: "https://elsewhere.example/v1", "X-Hop": "1" } }));
+        const response = await makeManager().networkRequest(window, PLUGIN, request());
+        expect(response.status).toBe(302);
+        expect(response.headers).toEqual({ location: "https://elsewhere.example/v1", "x-hop": "1" });
+        expect(fetchMock.mock.calls[0][1].redirect).toBe("manual");
+    });
+
+    it("pushes the body to the window under the plugin's own id", async () => {
+        const { window, frames } = makeWindow();
+        answers.pluginNetwork = { allowed: true };
+        await makeManager().networkRequest(window, PLUGIN, request());
+        await vi.waitFor(() => expect(frames.some(frame => (frame.data as { kind: string }).kind === "end")).toBe(true));
+        expect(frames.map(frame => frame.data)).toEqual([
+            { pluginId: PLUGIN.pluginId, requestId: "r1", kind: "chunk", data: "data: {}\n\n" },
+            { pluginId: PLUGIN.pluginId, requestId: "r1", kind: "end" },
+        ]);
+    });
+
+    it("lets one plugin stop only its own request", async () => {
+        const { window } = makeWindow();
+        answers.pluginNetwork = { allowed: true };
+        let seen: AbortSignal | undefined;
+        fetchMock.mockImplementationOnce((_url: string, init: RequestInit) => {
+            seen = init.signal ?? undefined;
+            return new Promise<Response>((_resolve, reject) => {
+                init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+            });
+        });
+        const manager = makeManager();
+        const pending = manager.networkRequest(window, PLUGIN, request({ requestId: "r1" }));
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+        manager.networkCancel(window, OTHER, "r1");
+        expect(seen?.aborted).toBe(false);
+        manager.networkCancel(window, PLUGIN, "r1");
+        expect(seen?.aborted).toBe(true);
+        await expect(pending).rejects.toThrow(/stopped before the server answered/);
+    });
+
+    it("stops a request when the window that asked closes", async () => {
+        const { window, close } = makeWindow();
+        answers.pluginNetwork = { allowed: true };
+        fetchMock.mockImplementationOnce((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+            init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+        }));
+        const pending = makeManager().networkRequest(window, PLUGIN, request());
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+        close();
+        await expect(pending).rejects.toThrow(/stopped before the server answered/);
+    });
+});
+
+// ── Secrets ───────────────────────────────────────────────────────────────────────────────────
+
+describe("a credential", () => {
+    it("is typed in Studio's own window and never handed to the plugin", async () => {
+        const { window, frames } = makeWindow();
+        answers.pluginSecret = { allowed: true, secret: SECRET };
+        const manager = makeManager();
+        expect(await manager.secretSet(window, PLUGIN, { name: "anthropic", label: "Anthropic API key" })).toEqual({ stored: true });
+        expect(asked).toEqual([{ kind: "pluginSecret", clientName: "Sidechat", name: "anthropic", label: "Anthropic API key" }]);
+        expect(await manager.secretList(PLUGIN)).toEqual({ secrets: [{ name: "anthropic", available: true }] });
+        expect(JSON.stringify(frames)).not.toContain(SECRET);
+    });
+
+    it("is not stored when the author closes the window without typing one", async () => {
+        const { window } = makeWindow();
+        answers.pluginSecret = { allowed: false };
+        const manager = makeManager();
+        expect(await manager.secretSet(window, PLUGIN, { name: "anthropic", label: "Anthropic API key" })).toEqual({ stored: false, cancelled: true });
+        expect(await manager.secretList(PLUGIN)).toEqual({ secrets: [] });
+    });
+
+    it("is reported as unavailable, not as set, on a machine whose keyring will not seal it", async () => {
+        const { window } = makeWindow();
+        answers.pluginSecret = { allowed: true, secret: SECRET };
+        sealing = false;
+        const manager = makeManager();
+        expect(await manager.secretSet(window, PLUGIN, { name: "anthropic", label: "Anthropic API key" })).toEqual({ stored: false });
+        expect(await manager.secretList(PLUGIN)).toEqual({ secrets: [{ name: "anthropic", available: false }] });
+    });
+
+    it("is not on disk in the clear", async () => {
+        const { window } = makeWindow();
+        answers.pluginSecret = { allowed: true, secret: SECRET };
+        await makeManager().secretSet(window, PLUGIN, { name: "anthropic", label: "Anthropic API key" });
+        expect(await fs.readFile(path.join(vaultRoot, "credentials.json"), "utf8")).not.toContain(SECRET);
+    });
+
+    it("is sent by main as the header the plugin names, and nothing the plugin sent authenticates", async () => {
+        const { window } = makeWindow();
+        answers.pluginSecret = { allowed: true, secret: SECRET };
+        answers.pluginNetwork = { allowed: true };
+        const manager = makeManager();
+        await manager.secretSet(window, PLUGIN, { name: "anthropic", label: "Anthropic API key" });
+        await manager.networkRequest(window, PLUGIN, request({
+            headers: { "content-type": "application/json", authorization: "Bearer sk-plugin-own", "x-api-key": "sk-plugin-own" },
+            body: "{}",
+            auth: { secret: "anthropic", header: "x-api-key" },
+        }));
+        const sent = fetchMock.mock.calls[0][1];
+        expect(sent.headers).toEqual({ "content-type": "application/json", "x-api-key": SECRET });
+        expect(JSON.stringify(sent.headers)).not.toContain("sk-plugin-own");
+    });
+
+    it("is refused when the plugin names one it has not got", async () => {
+        const { window } = makeWindow();
+        answers.pluginNetwork = { allowed: true };
+        await expect(makeManager().networkRequest(window, PLUGIN, request({ auth: { secret: "anthropic", header: "x-api-key" } })))
+            .rejects.toThrow('No secret named "anthropic" is available for this plugin.');
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("belongs to the plugin that stored it", async () => {
+        const { window } = makeWindow();
+        answers.pluginSecret = { allowed: true, secret: SECRET };
+        answers.pluginNetwork = { allowed: true };
+        const manager = makeManager();
+        await manager.secretSet(window, PLUGIN, { name: "anthropic", label: "Anthropic API key" });
+        expect(await manager.secretList(OTHER)).toEqual({ secrets: [] });
+        await expect(manager.networkRequest(window, OTHER, request({ auth: { secret: "anthropic", header: "x-api-key" } })))
+            .rejects.toThrow(/No secret named "anthropic"/);
+        expect(await manager.secretForget(OTHER, "anthropic")).toEqual({ forgotten: false });
+        expect(await manager.secretForget(PLUGIN, "anthropic")).toEqual({ forgotten: true });
+        expect(await manager.secretList(PLUGIN)).toEqual({ secrets: [] });
+    });
+});

@@ -1,0 +1,357 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Check, Loader2, MessageSquare, Settings, Square, Trash2, X } from "lucide-react";
+import { ui, type PluginApp } from "narraleaf-studio/plugin";
+import { Markdown } from "./markdown";
+import { useSidechatTranslator, type SidechatMessageKey, type SidechatTranslator } from "./messages";
+import type { SidechatToolCall, SidechatTurnView } from "./conversation";
+import type { SidechatError } from "./providers";
+import type { SidechatEntry, SidechatSession, SidechatSettings, SidechatSnapshot } from "./session";
+
+/**
+ * The conversation, in the right dock.
+ *
+ * The panel draws a snapshot from {@link SidechatSession} and holds nothing else, so what it shows
+ * is what the session says, including the outcome of every tool call, which comes from the host
+ * and not from anything this component decides.
+ *
+ * What the author is told is kept to what they need to act: the state of a call, a failure in
+ * words, and how much the conversation cost. The question the host asks before a write is not
+ * drawn here, because this page runs plugin code and the answer must come from somewhere it
+ * cannot reach.
+ *
+ * Comments in English per project convention.
+ */
+
+const ERROR_KEYS: Record<SidechatError["kind"], SidechatMessageKey> = {
+    auth: "errorAuth",
+    not_found: "errorNotFound",
+    rate_limit: "errorRateLimit",
+    network: "errorNetwork",
+    no_tools: "errorNoTools",
+    context_length: "errorContextLength",
+    generic: "errorGeneric",
+    host: "errorHost",
+    aborted: "errorStopped",
+};
+
+function ToolRow({ tool, tr }: { tool: SidechatToolCall; tr: SidechatTranslator }) {
+    const label = tool.state === "running" ? tr.t("toolRunning") : tool.state === "done" ? tr.t("toolDone") : tr.t("toolFailed");
+    return (
+        <div
+            className="flex min-w-0 items-start gap-2 rounded-md border border-edge px-2 py-1.5"
+            data-sidechat-tool={tool.name}
+            data-sidechat-tool-state={tool.state}
+        >
+            <span className="mt-0.5 shrink-0 text-fg-subtle" aria-hidden>
+                {tool.state === "running"
+                    ? <Loader2 className="h-3 w-3 animate-spin" />
+                    : tool.state === "done"
+                        ? <Check className="h-3 w-3 text-success" />
+                        : <X className="h-3 w-3 text-danger" />}
+            </span>
+            <div className="min-w-0">
+                <div className="truncate text-xs text-fg">{tool.title}</div>
+                <div className="text-2xs leading-4 text-fg-subtle">{label}</div>
+                {tool.message ? <div className="mt-0.5 break-words text-2xs leading-4 text-fg-muted">{tool.message}</div> : null}
+            </div>
+        </div>
+    );
+}
+
+function AgentTurn({ view, tr }: { view: SidechatTurnView; tr: SidechatTranslator }) {
+    return (
+        <div className="flex min-w-0 flex-col gap-2" aria-busy={view.state === "streaming"} data-sidechat-turn-state={view.state}>
+            {view.tools.map(tool => <ToolRow key={tool.id} tool={tool} tr={tr} />)}
+            {view.text ? <Markdown text={view.text} /> : null}
+            {view.state === "stopped" ? <div className="text-2xs leading-4 text-fg-subtle">{tr.t("stopped")}</div> : null}
+            {view.state === "failed" && view.error ? <div className="text-xs leading-5 text-danger">{tr.t(ERROR_KEYS[view.error.kind])}</div> : null}
+            {view.usage && view.state !== "streaming" ? (
+                <div className="text-2xs leading-4 text-fg-subtle">
+                    {tr.t("usage", { input: view.usage.input, output: view.usage.output, cached: view.usage.cached })}
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
+function Entry({ entry, tr }: { entry: SidechatEntry; tr: SidechatTranslator }) {
+    if (entry.kind === "user") {
+        return (
+            <div className="min-w-0 rounded-md bg-fill-subtle px-2 py-1.5">
+                <p className="whitespace-pre-wrap break-words text-xs leading-5 text-fg">{entry.text}</p>
+            </div>
+        );
+    }
+    return <AgentTurn view={entry.view} tr={tr} />;
+}
+
+/** A failure that is not part of a turn: one raised before the model was asked at all. */
+function Notice({ error, tr }: { error: SidechatError; tr: SidechatTranslator }) {
+    return (
+        <div className="rounded-md border border-danger/25 bg-danger/10 px-2 py-1.5 text-xs leading-5 text-fg" role="status">
+            {tr.t(ERROR_KEYS[error.kind])}
+        </div>
+    );
+}
+
+/**
+ * The provider settings.
+ *
+ * The credential row acts on the address that is stored, not on the one being typed: the host
+ * keeps one credential per address, so a key entered here would belong to a different provider
+ * than the one it is saved against. The row says so by being disabled until the address is saved.
+ */
+function SettingsDialog({
+    session,
+    snapshot,
+    tr,
+    onClose,
+}: {
+    session: SidechatSession;
+    snapshot: SidechatSnapshot;
+    tr: SidechatTranslator;
+    onClose: () => void;
+}) {
+    const [draft, setDraft] = useState<SidechatSettings>(snapshot.settings);
+    const [saving, setSaving] = useState(false);
+    const [credentialBusy, setCredentialBusy] = useState(false);
+    const freeze = ui.useFreezeGuard();
+    const stored = snapshot.settings;
+    const saved = stored.baseUrl !== "" && stored.baseUrl === draft.baseUrl.trim();
+    const storedCredential = snapshot.credential === "set";
+
+    const save = freeze.run(async () => {
+        setSaving(true);
+        const done = await session.saveSettings(draft);
+        setSaving(false);
+        if (done) {
+            onClose();
+        }
+    });
+    const enterCredential = async () => {
+        setCredentialBusy(true);
+        await session.enterCredential(tr.t("credentialLabel"));
+        setCredentialBusy(false);
+    };
+    const removeCredential = async () => {
+        setCredentialBusy(true);
+        await session.removeCredential();
+        setCredentialBusy(false);
+    };
+
+    return (
+        <ui.Modal
+            isOpen
+            onClose={onClose}
+            title={tr.t("settingsTitle")}
+            footer={
+                <>
+                    <ui.Button variant="secondary" size="md" onClick={onClose}>{tr.t("cancel")}</ui.Button>
+                    <ui.Button variant="primary" size="md" {...freeze.writes(saving)} onClick={save}>{tr.t("save")}</ui.Button>
+                </>
+            }
+        >
+            <ui.ModalBody>
+                <div className="flex flex-col gap-3">
+                    <div>
+                        <div className="text-xs text-fg-muted">{tr.t("protocol")}</div>
+                        <ui.Select
+                            className="mt-1"
+                            fullWidth
+                            size="md"
+                            ariaLabel={tr.t("protocol")}
+                            value={draft.protocol}
+                            options={[
+                                { value: "anthropic", label: tr.t("protocolAnthropic") },
+                                { value: "openai", label: tr.t("protocolOpenai") },
+                            ]}
+                            onChange={value => setDraft({ ...draft, protocol: value === "openai" ? "openai" : "anthropic" })}
+                        />
+                    </div>
+                    <div>
+                        <div className="text-xs text-fg-muted">{tr.t("baseUrl")}</div>
+                        <ui.Input
+                            className="mt-1"
+                            size="md"
+                            fullWidth
+                            value={draft.baseUrl}
+                            placeholder="https://api.anthropic.com"
+                            onChange={event => setDraft({ ...draft, baseUrl: event.target.value })}
+                        />
+                        <div className="mt-1 text-2xs leading-4 text-fg-subtle">{tr.t("baseUrlHint")}</div>
+                    </div>
+                    <div>
+                        <div className="text-xs text-fg-muted">{tr.t("model")}</div>
+                        <ui.Input
+                            className="mt-1"
+                            size="md"
+                            fullWidth
+                            value={draft.model}
+                            onChange={event => setDraft({ ...draft, model: event.target.value })}
+                        />
+                        <div className="mt-1 text-2xs leading-4 text-fg-subtle">{tr.t("modelHint")}</div>
+                    </div>
+                    <div className="flex min-w-0 items-center justify-between gap-3 border-t border-edge pt-3">
+                        <div className="min-w-0">
+                            <div className="text-xs text-fg">{tr.t("credential")}</div>
+                            <div className="text-2xs leading-4 text-fg-subtle">
+                                {storedCredential ? tr.t("credentialSet") : tr.t("credentialUnset")}
+                            </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                            {storedCredential ? (
+                                <ui.Button variant="secondary" size="sm" disabled={credentialBusy} onClick={() => void removeCredential()}>
+                                    {tr.t("credentialRemove")}
+                                </ui.Button>
+                            ) : null}
+                            <ui.Button variant="secondary" size="sm" disabled={credentialBusy || !saved} onClick={() => void enterCredential()}>
+                                {storedCredential ? tr.t("credentialReplace") : tr.t("credentialEnter")}
+                            </ui.Button>
+                        </div>
+                    </div>
+                    <div className="text-2xs leading-4 text-fg-subtle">{tr.t("storageNote")}</div>
+                </div>
+            </ui.ModalBody>
+        </ui.Modal>
+    );
+}
+
+export function SidechatPanel({ app, session }: { app: PluginApp; session: SidechatSession }) {
+    const tr = useSidechatTranslator(app);
+    const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
+    const [draft, setDraft] = useState("");
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const scroller = useRef<HTMLDivElement | null>(null);
+    const pinned = useRef(true);
+
+    // Follow the conversation while the author is at the bottom, and leave it alone once they
+    // have scrolled up to read something.
+    useEffect(() => {
+        const element = scroller.current;
+        if (element && pinned.current) {
+            element.scrollTop = element.scrollHeight;
+        }
+    }, [snapshot.entries]);
+
+    const send = () => {
+        const text = draft;
+        if (text.trim() === "" || snapshot.running) {
+            return;
+        }
+        setDraft("");
+        void session.send(text);
+    };
+    const streaming = snapshot.entries.find(entry => entry.kind === "agent" && entry.view.state === "streaming");
+    const settled = snapshot.entries.filter(entry => entry.kind === "user" || entry.view.state !== "streaming");
+
+    return (
+        <ui.Panel.Root padded={false}>
+            <div className="flex items-center justify-between gap-2 border-b border-edge px-3 py-2">
+                <div className="min-w-0 text-sm font-semibold text-fg">{tr.t("title")}</div>
+                <div className="flex shrink-0 items-center gap-1">
+                    <ui.IconButton
+                        size="sm"
+                        aria-label={tr.t("clear")}
+                        data-tip={tr.t("clear")}
+                        disabled={snapshot.running || snapshot.entries.length === 0}
+                        onClick={() => session.clear()}
+                    >
+                        <Trash2 className="h-3.5 w-3.5" />
+                    </ui.IconButton>
+                    <ui.IconButton size="sm" aria-label={tr.t("settings")} data-tip={tr.t("settings")} onClick={() => setSettingsOpen(true)}>
+                        <Settings className="h-3.5 w-3.5" />
+                    </ui.IconButton>
+                </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-b border-edge px-3 py-2">
+                <div className="min-w-0">
+                    <div className="text-xs text-fg">{tr.t("fullAccess")}</div>
+                    <div className="text-2xs leading-4 text-fg-subtle">{tr.t("fullAccessHint")}</div>
+                </div>
+                <ui.Switch
+                    size="sm"
+                    checked={snapshot.fullAccess}
+                    aria-label={tr.t("fullAccess")}
+                    onCheckedChange={next => void session.setFullAccess(next)}
+                />
+            </div>
+
+            <div
+                ref={scroller}
+                className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+                onScroll={event => {
+                    const element = event.currentTarget;
+                    pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
+                }}
+            >
+                {!snapshot.ready ? (
+                    <div className="flex h-full items-center justify-center text-fg-subtle">
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                    </div>
+                ) : snapshot.entries.length === 0 && !snapshot.error ? (
+                    <ui.Panel.EmptyState
+                        className="border-0"
+                        icon={<MessageSquare className="h-5 w-5" />}
+                        title={snapshot.configured ? tr.t("emptyTitle") : tr.t("notConfiguredTitle")}
+                        description={snapshot.configured ? tr.t("emptyDescription") : tr.t("notConfiguredDescription")}
+                        actions={snapshot.configured ? undefined : (
+                            <ui.Button size="sm" variant="secondary" onClick={() => setSettingsOpen(true)}>{tr.t("configure")}</ui.Button>
+                        )}
+                    />
+                ) : (
+                    <div className="flex min-w-0 flex-col gap-2">
+                        {/*
+                          * Only what is finished is announced: a reply arriving token by token would
+                          * otherwise be read out word by word. The turn still being written is drawn
+                          * right after it, with its own announcements off.
+                          */}
+                        <div role="log" aria-live="polite" aria-relevant="additions" aria-label={tr.t("transcriptAria")} className="flex min-w-0 flex-col gap-2 empty:hidden">
+                            {settled.map(entry => <Entry key={entry.kind === "user" ? entry.id : entry.view.id} entry={entry} tr={tr} />)}
+                        </div>
+                        {streaming && streaming.kind === "agent" ? (
+                            <div aria-live="off" className="flex min-w-0 flex-col gap-2">
+                                <AgentTurn view={streaming.view} tr={tr} />
+                            </div>
+                        ) : null}
+                        {snapshot.error ? <Notice error={snapshot.error} tr={tr} /> : null}
+                    </div>
+                )}
+            </div>
+
+            <div className="border-t border-edge px-3 py-2">
+                <ui.TextArea
+                    size="sm"
+                    fullWidth
+                    rows={2}
+                    value={draft}
+                    placeholder={tr.t("composerPlaceholder")}
+                    aria-label={tr.t("composerAria")}
+                    onChange={event => setDraft(event.target.value)}
+                    onKeyDown={event => {
+                        if (event.key === "Enter" && !event.shiftKey) {
+                            event.preventDefault();
+                            send();
+                        }
+                    }}
+                />
+                <div className="mt-2 flex justify-end">
+                    {snapshot.running ? (
+                        <ui.Button variant="secondary" size="sm" onClick={() => session.stop()}>
+                            <Square className="h-3 w-3" aria-hidden />
+                            {tr.t("stop")}
+                        </ui.Button>
+                    ) : (
+                        <ui.Button variant="primary" size="sm" disabled={!snapshot.configured || draft.trim() === ""} onClick={send}>
+                            {tr.t("send")}
+                        </ui.Button>
+                    )}
+                </div>
+            </div>
+
+            {settingsOpen ? (
+                <SettingsDialog session={session} snapshot={snapshot} tr={tr} onClose={() => setSettingsOpen(false)} />
+            ) : null}
+        </ui.Panel.Root>
+    );
+}

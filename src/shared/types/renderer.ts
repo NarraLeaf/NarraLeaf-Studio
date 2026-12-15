@@ -102,6 +102,18 @@ import type {
     PrivilegedBashExecuteResult,
     PrivilegedWriteBatchEntry,
 } from "./privileged";
+import type {
+    PluginAgentToolCall,
+    PluginAgentToolCallResult,
+    PluginAgentToolsState,
+    PluginAgentToolSummary,
+    PluginNetworkFrame,
+    PluginNetworkRequest,
+    PluginNetworkResponse,
+    PluginSecretSetRequest,
+    PluginSecretSetResult,
+    PluginSecretSummary,
+} from "./pluginCapabilities";
 import { AppEventToken } from "./app";
 import type { LocaleContribution } from "@shared/i18n";
 import type { VcsServerProbe } from "./vcs";
@@ -160,6 +172,32 @@ export interface RendererPrivilegedInterface {
     };
     bash: {
         execute(actor: PrivilegedActor, command: string, cwd?: string): Promise<RequestStatus<PrivilegedBashExecuteResult>>;
+    };
+    /**
+     * What a plugin may ask main to do for an agent it runs itself. Studio's own code does not use
+     * this: the plugin's binding of the facade reaches it, and each call carries the plugin's actor.
+     *
+     * `network.onFrame` is the one subscription here. Main pushes a response body to the window as
+     * it arrives, and Studio's bootstrap hands each frame to the plugin it is for.
+     */
+    agent: {
+        network: {
+            request(actor: PrivilegedActor, request: PluginNetworkRequest): Promise<RequestStatus<PluginNetworkResponse>>;
+            cancel(actor: PrivilegedActor, requestId: string): Promise<RequestStatus<void>>;
+            onFrame(handler: (frame: PluginNetworkFrame) => void): AppEventToken;
+        };
+        secrets: {
+            list(actor: PrivilegedActor): Promise<RequestStatus<{ secrets: PluginSecretSummary[] }>>;
+            set(actor: PrivilegedActor, request: PluginSecretSetRequest): Promise<RequestStatus<PluginSecretSetResult>>;
+            forget(actor: PrivilegedActor, name: string): Promise<RequestStatus<{ forgotten: boolean }>>;
+        };
+        tools: {
+            list(actor: PrivilegedActor): Promise<RequestStatus<{ tools: PluginAgentToolSummary[] }>>;
+            call(actor: PrivilegedActor, call: PluginAgentToolCall): Promise<RequestStatus<PluginAgentToolCallResult>>;
+            state(actor: PrivilegedActor): Promise<RequestStatus<PluginAgentToolsState>>;
+            setFullAccess(actor: PrivilegedActor, on: boolean): Promise<RequestStatus<PluginAgentToolsState>>;
+            cancel(actor: PrivilegedActor): Promise<RequestStatus<{ cancelled: number }>>;
+        };
     };
 }
 

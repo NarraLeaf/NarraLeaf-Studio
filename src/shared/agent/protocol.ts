@@ -272,6 +272,23 @@ export function agentRefusal(code: AgentErrorCode, message: string, hint?: strin
     return { ok: false, error: { code, message, hint } };
 }
 
+/**
+ * A refusal as the model is told about it: one piece of text naming the code, the sentence and
+ * the hint.
+ *
+ * Shared so that every way a call can reach an agent says the same thing in the same words. A
+ * client that finds `structuredContent` may show the model that alone, so nothing here is data
+ * about the answer: the text carries all of it.
+ */
+export function agentRefusalText(error: AgentError): string {
+    return `${error.code}: ${error.message}${error.hint ? `\nHint: ${error.hint}` : ""}`;
+}
+
+/** The one content piece a refusal is answered with. */
+export function agentRefusalContent(result: Extract<AgentCallResult, { ok: false }>): AgentContent[] {
+    return [{ type: "text", text: agentRefusalText(result.error) }];
+}
+
 /** MCP protocol revision this server speaks. Older clients that ask for 2025-03-26 are answered in it too. */
 export const AGENT_MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 

@@ -581,6 +581,34 @@ export const workspace = {
                 detail: "Connected agents can then change projects and read files in any folder without asking, except Studio's own folders, the home folder as a whole and drive roots. Turn it off in the Agent menu or in Settings ▸ Agent access.",
                 allow: "Allow full access",
             },
+            // A plugin that runs an agent of its own asks in this window too: the workspace the
+            // plugin runs in cannot be trusted to draw the question.
+            pluginToolCall: {
+                title: "Allow this change?",
+                message: "{client} wants to make this change",
+                detail: "{tool} changes the project. Most changes can be undone.",
+                allowOnce: "Allow once",
+                allowSession: "Allow for this session",
+                deny: "Deny",
+            },
+            pluginNetwork: {
+                title: "Allow requests to this address?",
+                message: "{client} wants to send requests to this address",
+                detail: "The conversation, the project content the agent reads and the results of its tools are sent to this address. A credential is sent with the request when the agent names one.",
+                allow: "Allow",
+                deny: "Deny",
+            },
+            pluginFullAccess: {
+                title: "Let {client} change projects without asking?",
+                detail: "{client} can then create, change and delete content in open projects without a confirmation for each change. Most changes can be undone. Pause it from the status bar.",
+                allow: "Allow without asking",
+                deny: "Deny",
+            },
+            pluginSecret: {
+                title: "{client} needs a credential",
+                detail: "The value is stored on this machine and is not shown to the plugin.",
+                save: "Save",
+            },
         },
         // The Agent log panel (`AgentLogPanel`).
         log: {

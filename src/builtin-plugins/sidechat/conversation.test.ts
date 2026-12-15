@@ -1,0 +1,343 @@
+import { describe, expect, it, vi } from "vitest";
+import type { AgentCallResult, PluginAgentToolSummary } from "narraleaf-studio/plugin";
+import { messagesForRequest, runExchange, type ToolsBridge } from "./conversation";
+import { SidechatError, type SidechatEvent, type SidechatMessage, type SidechatPart, type SidechatProvider, type SidechatTurn } from "./providers";
+
+/**
+ * The tool loop: what the model is sent, what a tool call does, and when a turn ends.
+ *
+ * The provider is scripted here - it answers whatever the test tells it to - because what is
+ * pinned is the loop around it: every call goes through the host bridge, a refusal is a result the
+ * model reads and the turn goes on, and a turn stops when the author stops it.
+ */
+
+const TOOLS: PluginAgentToolSummary[] = [
+    {
+        name: "story_show",
+        title: "Read a scene",
+        description: "Reads a scene as text.",
+        inputSchema: { type: "object", properties: { scene: { type: "string" } }, required: ["scene"], additionalProperties: false },
+        write: false,
+        drivesGame: false,
+    },
+    {
+        name: "story_apply",
+        title: "Write a scene",
+        description: "Writes a scene.",
+        inputSchema: { type: "object", properties: { source: { type: "string" } }, required: ["source"], additionalProperties: false },
+        write: true,
+        drivesGame: false,
+    },
+];
+
+const text = (value: string): SidechatPart => ({ type: "text", text: value });
+const call = (id: string, name: string, args: Record<string, unknown> = {}): SidechatPart => ({ type: "tool_call", id, name, args });
+
+function turn(parts: SidechatPart[], stop: SidechatTurn["stop"] = "end_turn"): SidechatTurn {
+    return { parts, raw: { role: "assistant", content: parts }, stop, usage: { input: 10, output: 5, cached: 0 } };
+}
+
+/** A provider that replays scripted turns and reports every event it is told to. */
+function scriptedProvider(turns: SidechatTurn[]): { provider: SidechatProvider; requests: { system: string; messages: SidechatMessage[]; tools: readonly PluginAgentToolSummary[] }[]; signals: AbortSignal[] } {
+    const requests: { system: string; messages: SidechatMessage[]; tools: readonly PluginAgentToolSummary[] }[] = [];
+    const signals: AbortSignal[] = [];
+    let index = 0;
+    const provider: SidechatProvider = {
+        async stream(request, onEvent, signal) {
+            requests.push(request);
+            signals.push(signal);
+            const next = turns[Math.min(index, turns.length - 1)];
+            index += 1;
+            for (const part of next.parts) {
+                const event: SidechatEvent = part.type === "text" ? { type: "text", text: part.text } : { type: "tool_call", id: part.id, name: part.name, args: part.args };
+                onEvent(event);
+            }
+            onEvent({ type: "usage", usage: next.usage });
+            if (signal.aborted) {
+                throw new SidechatError("aborted", "");
+            }
+            return next;
+        },
+    };
+    return { provider, requests, signals };
+}
+
+function makeTools(answers: Record<string, AgentCallResult> = {}): { tools: ToolsBridge; calls: { name: string; args?: Record<string, unknown> }[]; cancelled: number } {
+    const calls: { name: string; args?: Record<string, unknown> }[] = [];
+    const state = { cancelled: 0 };
+    const tools: ToolsBridge = {
+        list: async () => ({ success: true, data: { tools: TOOLS } }),
+        call: async request => {
+            calls.push(request);
+            return { success: true, data: answers[request.name] ?? { ok: true, content: [{ type: "text", text: `ran ${request.name}` }] } };
+        },
+        cancel: async () => {
+            state.cancelled += 1;
+        },
+    };
+    return { tools, calls, get cancelled() { return state.cancelled; } };
+}
+
+describe("what the model is sent", () => {
+    it("starts with the author's message and the tool table", async () => {
+        const { provider, requests } = scriptedProvider([turn([text("Done.")])]);
+        const { tools } = makeTools();
+        const messages: SidechatMessage[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages, text: "Read the hallway scene", signal: new AbortController().signal, onView: () => undefined, titleOf: name => name });
+        expect(requests[0].tools).toEqual(TOOLS);
+        expect(requests[0].messages).toEqual([{ role: "user", text: "Read the hallway scene" }]);
+        expect(requests[0].system).toMatch(/NarraLeaf Studio/);
+    });
+
+    it("replays the provider's own assistant content verbatim", async () => {
+        const { provider, requests } = scriptedProvider([turn([call("c1", "story_show", { scene: "hallway" })], "tool_use"), turn([text("Read it.")])]);
+        const { tools } = makeTools();
+        const messages: SidechatMessage[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages, text: "go", signal: new AbortController().signal, onView: () => undefined, titleOf: name => name });
+        const assistant = requests[1].messages.find(message => message.role === "assistant");
+        expect(assistant && assistant.role === "assistant" && assistant.raw).toEqual({ role: "assistant", content: [call("c1", "story_show", { scene: "hallway" })] });
+    });
+
+    it("leaves old tool results as a stub, and the recent ones as they are", () => {
+        const messages: SidechatMessage[] = [{ role: "user", text: "start" }];
+        for (let index = 0; index < 12; index += 1) {
+            messages.push({ role: "assistant", protocol: "openai", parts: [call(`c${index}`, "story_show", { scene: "s" })] });
+            messages.push({ role: "tool", results: [{ callId: `c${index}`, name: "story_show", isError: false, content: [{ type: "text", text: `scene ${index}` }] }] });
+        }
+        const sent = messagesForRequest(messages);
+        const results = sent.filter(message => message.role === "tool");
+        const textOf = (index: number) => {
+            const message = results[index];
+            return message && message.role === "tool" ? message.results[0].content.map(piece => (piece.type === "text" ? piece.text : "")).join("") : "";
+        };
+        expect(textOf(0)).toMatch(/left out to keep the conversation short/);
+        expect(textOf(3)).toMatch(/left out to keep the conversation short/);
+        expect(textOf(4)).toBe("scene 4");
+        expect(textOf(11)).toBe("scene 11");
+    });
+
+    it("never drops what the author said", () => {
+        const messages: SidechatMessage[] = Array.from({ length: 30 }, (_, index) => ({ role: "user" as const, text: `message ${index}` }));
+        expect(messagesForRequest(messages)).toEqual(messages);
+    });
+
+    it("cuts one very long tool result and says how to read the rest", () => {
+        const long = "x".repeat(70_000);
+        const sent = messagesForRequest([
+            { role: "tool", results: [{ callId: "c1", name: "story_show", isError: false, content: [{ type: "text", text: long }] }] },
+        ]);
+        const message = sent[0];
+        const text = message && message.role === "tool" ? message.results[0].content.map(piece => (piece.type === "text" ? piece.text : "")).join("") : "";
+        expect(text.length).toBeLessThan(long.length);
+        expect(text).toMatch(/Call the tool again with a narrower request/);
+    });
+
+    it("keeps the two most recent screenshots and stands the rest in for text", () => {
+        const image = (id: string) => ({
+            role: "tool" as const,
+            results: [{ callId: id, name: "ui_screenshot", isError: false, content: [{ type: "text" as const, text: "shot" }, { type: "image" as const, mimeType: "image/png", data: id }] }],
+        });
+        const sent = messagesForRequest([image("a"), image("b"), image("c")]);
+        const images = sent.flatMap(message => message.role === "tool" ? message.results.flatMap(result => result.content.filter(piece => piece.type === "image")) : []);
+        expect(images.map(piece => (piece.type === "image" ? piece.data : ""))).toEqual(["b", "c"]);
+        const first = sent[0];
+        expect(first && first.role === "tool" && first.results[0].content.some(piece => piece.type === "text" && /screenshot was left out/.test(piece.text))).toBe(true);
+    });
+});
+
+describe("a turn", () => {
+    it("ends when the model answers without calling a tool", async () => {
+        const { provider } = scriptedProvider([turn([text("All done.")])]);
+        const { tools, calls } = makeTools();
+        const views: { text: string; state: string }[] = [];
+        const messages: SidechatMessage[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages, text: "go", signal: new AbortController().signal, onView: view => views.push({ text: view.text, state: view.state }), titleOf: name => name });
+        expect(calls).toEqual([]);
+        expect(views.at(-1)).toEqual({ text: "All done.", state: "done" });
+        expect(messages.at(-1)).toMatchObject({ role: "assistant" });
+    });
+
+    it("calls each tool through the host and hands the results back", async () => {
+        const { provider, requests } = scriptedProvider([
+            turn([call("c1", "story_show", { scene: "hallway" }), call("c2", "story_apply", { source: "…" })], "tool_use"),
+            turn([text("Read and wrote.")]),
+        ]);
+        const { tools, calls } = makeTools();
+        const messages: SidechatMessage[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages, text: "go", signal: new AbortController().signal, onView: () => undefined, titleOf: name => name });
+        expect(calls).toEqual([{ name: "story_show", args: { scene: "hallway" } }, { name: "story_apply", args: { source: "…" } }]);
+        const second = requests[1].messages.find(message => message.role === "tool");
+        expect(second && second.role === "tool" && second.results.map(result => [result.callId, result.name, result.isError])).toEqual([
+            ["c1", "story_show", false],
+            ["c2", "story_apply", false],
+        ]);
+    });
+
+    it("carries on after a tool refuses, telling the model what the refusal said", async () => {
+        const { provider, requests } = scriptedProvider([
+            turn([call("c1", "story_apply", { source: "…" })], "tool_use"),
+            turn([text("Understood.")]),
+        ]);
+        const { tools } = makeTools({
+            story_apply: { ok: false, error: { code: "unavailable", message: "The author declined to run story_apply. Nothing was changed.", hint: "Ask what they would prefer." } },
+        });
+        const views: { state: string; tools: { state: string; code?: string }[] }[] = [];
+        const messages: SidechatMessage[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages, text: "go", signal: new AbortController().signal, onView: view => views.push({ state: view.state, tools: view.tools.map(tool => ({ state: tool.state, code: tool.code })) }), titleOf: name => name });
+        const tool = requests[1].messages.find(message => message.role === "tool");
+        expect(tool && tool.role === "tool" && tool.results[0]).toMatchObject({ isError: true });
+        expect(tool && tool.role === "tool" && tool.results[0].content[0]).toEqual({
+            type: "text",
+            text: "unavailable: The author declined to run story_apply. Nothing was changed.\nHint: Ask what they would prefer.",
+        });
+        expect(views.at(-1)?.tools[0]).toEqual({ state: "failed", code: "unavailable" });
+        expect(views.at(-1)?.state).toBe("done");
+    });
+
+    it("carries an image a tool returned", async () => {
+        const { provider, requests } = scriptedProvider([turn([call("c1", "story_show")], "tool_use"), turn([text("Looked.")])]);
+        const { tools } = makeTools({
+            story_show: { ok: true, content: [{ type: "text", text: "shot" }, { type: "image", mimeType: "image/png", data: "AAAA" }] },
+        });
+        const messages: SidechatMessage[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages, text: "go", signal: new AbortController().signal, onView: () => undefined, titleOf: name => name });
+        const tool = requests[1].messages.find(message => message.role === "tool");
+        expect(tool && tool.role === "tool" && tool.results[0].content).toEqual([{ type: "text", text: "shot" }, { type: "image", mimeType: "image/png", data: "AAAA" }]);
+    });
+
+    it("does not run a tool call the model was cut off while writing", async () => {
+        const { provider } = scriptedProvider([turn([call("c1", "story_apply", { source: "half" })], "max_tokens")]);
+        const { tools, calls } = makeTools();
+        const views: { state: string }[] = [];
+        const messages: SidechatMessage[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages, text: "go", signal: new AbortController().signal, onView: view => views.push({ state: view.state }), titleOf: name => name });
+        expect(calls).toEqual([]);
+        expect(views.at(-1)?.state).toBe("failed");
+    });
+
+    it("stops at a refusal by the model", async () => {
+        const { provider } = scriptedProvider([turn([text("I cannot help with that.")], "refusal")]);
+        const { tools, calls } = makeTools();
+        const views: { state: string }[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: new AbortController().signal, onView: view => views.push({ state: view.state }), titleOf: name => name });
+        expect(calls).toEqual([]);
+        expect(views.at(-1)?.state).toBe("failed");
+    });
+
+    it("reports a provider failure as the panel's own kind", async () => {
+        const provider: SidechatProvider = {
+            async stream() {
+                throw new SidechatError("rate_limit", "slow down");
+            },
+        };
+        const { tools } = makeTools();
+        const views: { state: string; error?: SidechatError }[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: new AbortController().signal, onView: view => views.push({ state: view.state, error: view.error }), titleOf: name => name });
+        expect(views.at(-1)?.state).toBe("failed");
+        expect(views.at(-1)?.error?.kind).toBe("rate_limit");
+    });
+
+    it("does nothing when the author stopped it before the turn started", async () => {
+        const { provider } = scriptedProvider([turn([text("never")])]);
+        const { tools } = makeTools();
+        const controller = new AbortController();
+        controller.abort();
+        const views: { state: string }[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: controller.signal, onView: view => views.push({ state: view.state }), titleOf: name => name });
+        expect(views.at(-1)?.state).toBe("stopped");
+    });
+
+    it("stops between tool calls when the author stops it", async () => {
+        const controller = new AbortController();
+        const { tools } = makeTools();
+        const stoppingTools: ToolsBridge = {
+            ...tools,
+            call: async request => {
+                controller.abort();
+                return tools.call(request);
+            },
+        };
+        const { provider } = scriptedProvider([turn([call("c1", "story_show"), call("c2", "story_apply")], "tool_use"), turn([text("never")])]);
+        const views: { state: string; tools: unknown[] }[] = [];
+        await runExchange({ protocol: "openai", provider, tools: stoppingTools, messages: [], text: "go", signal: controller.signal, onView: view => views.push({ state: view.state, tools: view.tools }), titleOf: name => name });
+        expect(views.at(-1)?.state).toBe("stopped");
+    });
+
+    it("stops when the host refuses a tool call outright", async () => {
+        const { provider } = scriptedProvider([turn([call("c1", "story_show")], "tool_use")]);
+        const tools: ToolsBridge = {
+            list: async () => ({ success: true, data: { tools: TOOLS } }),
+            call: async () => ({ success: false, error: "Plugin capability permission denied" }),
+            cancel: async () => undefined,
+        };
+        const views: { state: string; error?: SidechatError }[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: new AbortController().signal, onView: view => views.push({ state: view.state, error: view.error }), titleOf: name => name });
+        expect(views.at(-1)?.state).toBe("failed");
+        expect(views.at(-1)?.error?.kind).toBe("host");
+    });
+
+    it("stops when the tool table itself cannot be read", async () => {
+        const { provider } = scriptedProvider([turn([text("never")])]);
+        const tools: ToolsBridge = {
+            list: async () => ({ success: false, error: "The plugin narraleaf.sidechat is not enabled." }),
+            call: async () => ({ success: true, data: { ok: true, content: [] } }),
+            cancel: async () => undefined,
+        };
+        const views: { state: string; error?: SidechatError }[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: new AbortController().signal, onView: view => views.push({ state: view.state, error: view.error }), titleOf: name => name });
+        expect(views.at(-1)?.error?.message).toBe("The plugin narraleaf.sidechat is not enabled.");
+    });
+
+    it("gives up after a model that never stops calling tools", async () => {
+        const { provider } = scriptedProvider([turn([call("c1", "story_show")], "tool_use")]);
+        const { tools, calls } = makeTools();
+        const views: { state: string }[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: new AbortController().signal, onView: view => views.push({ state: view.state }), titleOf: name => name });
+        expect(calls).toHaveLength(60);
+        expect(views.at(-1)?.state).toBe("failed");
+    });
+
+    it("names each tool on its card with the title the host gave", async () => {
+        const { provider } = scriptedProvider([turn([call("c1", "story_show")], "tool_use"), turn([text("Done.")])]);
+        const { tools } = makeTools();
+        let last: { id: string; title: string }[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: new AbortController().signal, onView: view => { last = view.tools.map(tool => ({ id: tool.id, title: tool.title })); }, titleOf: name => (name === "story_show" ? "Read a scene" : name) });
+        // The view is published many times as a turn progresses; the last one is what the panel shows.
+        expect(last).toEqual([{ id: "c1", title: "Read a scene" }]);
+    });
+});
+
+describe("the abort signal", () => {
+    it("is the one the provider was handed", async () => {
+        const controller = new AbortController();
+        const { provider, signals } = scriptedProvider([turn([text("ok")])]);
+        const { tools } = makeTools();
+        await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: controller.signal, onView: () => undefined, titleOf: name => name });
+        expect(signals[0]).toBe(controller.signal);
+    });
+
+    it("marks a provider that threw because of it as stopped", async () => {
+        const controller = new AbortController();
+        const provider: SidechatProvider = {
+            async stream(_request, _onEvent, signal) {
+                controller.abort();
+                expect(signal.aborted).toBe(true);
+                throw new SidechatError("aborted", "");
+            },
+        };
+        const { tools } = makeTools();
+        const views: { state: string }[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: controller.signal, onView: view => views.push({ state: view.state }), titleOf: name => name });
+        expect(views.at(-1)?.state).toBe("stopped");
+    });
+});
+
+describe("nothing the loop does", () => {
+    it("reaches the host's cancel on its own; stopping is the session's call", async () => {
+        const spy = vi.fn();
+        const { provider } = scriptedProvider([turn([text("ok")])]);
+        const tools: ToolsBridge = { list: async () => ({ success: true, data: { tools: TOOLS } }), call: async () => ({ success: true, data: { ok: true, content: [] } }), cancel: async () => { spy(); } };
+        await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: new AbortController().signal, onView: () => undefined, titleOf: name => name });
+        expect(spy).not.toHaveBeenCalled();
+    });
+});

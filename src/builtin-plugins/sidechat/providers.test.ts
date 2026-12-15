@@ -1,0 +1,219 @@
+import { describe, expect, it } from "vitest";
+import type { PluginNetworkFrame, PluginNetworkRequest } from "narraleaf-studio/plugin";
+import {
+    HostRequestError,
+    SidechatError,
+    classifyProviderError,
+    createRelay,
+    normalizeBaseUrl,
+    resetLearnedFeatures,
+    type NetworkBridge,
+} from "./providers";
+
+/**
+ * The half of the provider layer that does not need a model: the address an author types, the
+ * `fetch` that sends every request through main, and how a failure is read.
+ */
+
+type Recorded = { request?: PluginNetworkRequest; cancelled: string[]; frames: ((frame: PluginNetworkFrame) => void)[] };
+
+function makeNetwork(
+    answer: (request: PluginNetworkRequest) => Promise<{ success: boolean; data?: { requestId: string; status: number; headers: Record<string, string> }; error?: string }>,
+): { network: NetworkBridge; recorded: Recorded } {
+    const recorded: Recorded = { cancelled: [], frames: [] };
+    const network: NetworkBridge = {
+        request: async request => {
+            recorded.request = request;
+            return answer(request);
+        },
+        cancel: async requestId => {
+            recorded.cancelled.push(requestId);
+        },
+        onFrame: handler => {
+            recorded.frames.push(handler);
+            return { cancel: () => undefined };
+        },
+    };
+    return { network, recorded };
+}
+
+const ok = async (request: PluginNetworkRequest) => ({
+    success: true as const,
+    data: { requestId: request.requestId, status: 200, headers: { "content-type": "text/event-stream" } },
+});
+
+describe("the address an author types", () => {
+    it("is accepted with or without the path and version the SDK adds itself", () => {
+        expect(normalizeBaseUrl("anthropic", "https://api.anthropic.com")).toBe("https://api.anthropic.com");
+        expect(normalizeBaseUrl("anthropic", "https://api.anthropic.com/")).toBe("https://api.anthropic.com");
+        expect(normalizeBaseUrl("anthropic", "https://api.anthropic.com/v1")).toBe("https://api.anthropic.com");
+        expect(normalizeBaseUrl("anthropic", "https://api.anthropic.com/v1/messages")).toBe("https://api.anthropic.com");
+        expect(normalizeBaseUrl("anthropic", "https://proxy.example/anthropic/v1/")).toBe("https://proxy.example/anthropic");
+        expect(normalizeBaseUrl("openai", "https://api.openai.com/v1")).toBe("https://api.openai.com/v1");
+        expect(normalizeBaseUrl("openai", "https://api.openai.com/v1/chat/completions")).toBe("https://api.openai.com/v1");
+        expect(normalizeBaseUrl("openai", "http://localhost:11434/v1")).toBe("http://localhost:11434/v1");
+    });
+
+    it("keeps a version segment the OpenAI path needs", () => {
+        expect(normalizeBaseUrl("openai", "https://api.openai.com")).toBe("https://api.openai.com");
+    });
+
+    it("drops a query and a fragment, which mean nothing to an API address", () => {
+        expect(normalizeBaseUrl("anthropic", "https://api.anthropic.com/v1?x=1#top")).toBe("https://api.anthropic.com");
+    });
+
+    it("is refused when it is not a web address", () => {
+        for (const typed of ["", "api.anthropic.com", "ftp://example.com", "javascript:alert(1)"]) {
+            expect(() => normalizeBaseUrl("anthropic", typed)).toThrow(SidechatError);
+        }
+    });
+
+    it("is refused when it carries a user name or password", () => {
+        expect(() => normalizeBaseUrl("openai", "https://user:secret@api.example.com/v1")).toThrow(/user name or password/);
+    });
+});
+
+describe("the fetch the SDKs are given", () => {
+    it("sends the request through main and answers the status and headers as they came", async () => {
+        const { network, recorded } = makeNetwork(async request => ({
+            success: true,
+            data: { requestId: request.requestId, status: 302, headers: { Location: "https://elsewhere.example/v1", "X-Hop": "1" } },
+        }));
+        const response = await createRelay(network, null)("https://model.example/v1/messages", { method: "POST", body: "{}" });
+        expect(response.status).toBe(302);
+        expect(response.headers.get("location")).toBe("https://elsewhere.example/v1");
+        expect(response.headers.get("x-hop")).toBe("1");
+        expect(recorded.request).toMatchObject({ url: "https://model.example/v1/messages", method: "POST", body: "{}" });
+    });
+
+    it("passes the headers the SDK set, and asks main to add the sealed credential", async () => {
+        const { network, recorded } = makeNetwork(ok);
+        await createRelay(network, { secret: "anthropic", header: "x-api-key" })("https://model.example/v1/messages", {
+            method: "POST",
+            headers: { "content-type": "application/json", "anthropic-version": "2026-10-21" },
+            body: "{}",
+        });
+        expect(recorded.request?.headers).toEqual({ "content-type": "application/json", "anthropic-version": "2026-10-21" });
+        expect(recorded.request?.auth).toEqual({ secret: "anthropic", header: "x-api-key" });
+    });
+
+    it("hands main the headers the SDK set and names the sealed credential to send", async () => {
+        const { network, recorded } = makeNetwork(ok);
+        await createRelay(network, { secret: "anthropic", header: "x-api-key", prefix: "Bearer " })("https://model.example/v1", {
+            method: "POST",
+            headers: { authorization: "Bearer sk-sdk-own" },
+            body: "{}",
+        });
+        // The SDK's own placeholder key travels with the request, and main drops every
+        // authentication header before adding the sealed one. Stripping it here would be a second
+        // rule in a place plugin code can reach; the host is where it is enforced.
+        expect(recorded.request?.headers).toEqual({ authorization: "Bearer sk-sdk-own" });
+        expect(recorded.request?.auth).toEqual({ secret: "anthropic", header: "x-api-key", prefix: "Bearer " });
+    });
+
+    it("refuses a method the host does not send", async () => {
+        const { network } = makeNetwork(ok);
+        await expect(createRelay(network, null)("https://model.example/v1", { method: "DELETE" })).rejects.toThrow(HostRequestError);
+    });
+
+    it("answers a refusal from the host as a failure, with the host's own sentence", async () => {
+        const { network } = makeNetwork(async () => ({ success: false, error: "https://model.example is not allowed for this plugin." }));
+        await expect(createRelay(network, null)("https://model.example/v1", { method: "POST", body: "{}" }))
+            .rejects.toThrow("https://model.example is not allowed for this plugin.");
+    });
+
+    it("carries the body, in order, even when frames arrive before the answer", async () => {
+        // Held on an object: a plain `let` assigned inside a callback is still read as null here.
+        const gate: { release?: () => void } = {};
+        const { network, recorded } = makeNetwork(request => new Promise(resolve => {
+            gate.release = () => resolve({ success: true, data: { requestId: request.requestId, status: 200, headers: {} } });
+        }));
+        const pending = createRelay(network, null)("https://model.example/v1", { method: "POST", body: "{}" });
+        await Promise.resolve();
+        await Promise.resolve();
+        const id = recorded.request?.requestId ?? "";
+        const feed = recorded.frames[0];
+        feed({ pluginId: "p", requestId: id, kind: "chunk", data: "data: one\n\n" });
+        feed({ pluginId: "p", requestId: id, kind: "chunk", data: "data: two\n\n" });
+        feed({ pluginId: "p", requestId: id, kind: "end" });
+        gate.release?.();
+        const response = await pending;
+        expect(await response.text()).toBe("data: one\n\ndata: two\n\n");
+    });
+
+    it("ignores a frame meant for another request", async () => {
+        const { network, recorded } = makeNetwork(ok);
+        const response = await createRelay(network, null)("https://model.example/v1", { method: "POST", body: "{}" });
+        const id = recorded.request?.requestId ?? "";
+        const feed = recorded.frames[0];
+        feed({ pluginId: "p", requestId: "someone-else", kind: "chunk", data: "wrong" });
+        feed({ pluginId: "p", requestId: id, kind: "chunk", data: "right" });
+        feed({ pluginId: "p", requestId: id, kind: "end" });
+        expect(await response.text()).toBe("right");
+    });
+
+    it("ends the body with the failure when the host reports one mid-stream", async () => {
+        const { network, recorded } = makeNetwork(ok);
+        const response = await createRelay(network, null)("https://model.example/v1", { method: "POST", body: "{}" });
+        const id = recorded.request?.requestId ?? "";
+        recorded.frames[0]({ pluginId: "p", requestId: id, kind: "chunk", data: "data: one\n\n" });
+        recorded.frames[0]({ pluginId: "p", requestId: id, kind: "error", message: "The response is larger than 64 MB and was not read in full." });
+        await expect(response.text()).rejects.toThrow(/larger than 64 MB/);
+    });
+
+    it("stops the request when the caller aborts", async () => {
+        const { network, recorded } = makeNetwork(ok);
+        const controller = new AbortController();
+        const response = await createRelay(network, null)("https://model.example/v1", { method: "POST", body: "{}", signal: controller.signal });
+        controller.abort();
+        expect(recorded.cancelled).toEqual([recorded.request?.requestId]);
+        await expect(response.text()).rejects.toThrow();
+    });
+
+    it("refuses at once when the caller had already aborted", async () => {
+        const { network } = makeNetwork(ok);
+        const controller = new AbortController();
+        controller.abort();
+        await expect(createRelay(network, null)("https://model.example/v1", { method: "POST", body: "{}", signal: controller.signal }))
+            .rejects.toThrow();
+    });
+});
+
+describe("how a failure is read", () => {
+    it("tells a refused credential, an unknown model, a rate limit and a network failure apart", () => {
+        expect(classifyProviderError({ status: 401, message: "invalid x-api-key" }).kind).toBe("auth");
+        expect(classifyProviderError({ status: 403, message: "forbidden" }).kind).toBe("auth");
+        expect(classifyProviderError({ status: 404, message: "model not found" }).kind).toBe("not_found");
+        expect(classifyProviderError({ status: 429, message: "slow down" }).kind).toBe("rate_limit");
+        expect(classifyProviderError(new TypeError("fetch failed")).kind).toBe("network");
+    });
+
+    it("reads a refusal the host raised, whatever the SDK wrapped it in", () => {
+        const host = new HostRequestError("https://model.example is not allowed for this plugin.");
+        expect(classifyProviderError(host).kind).toBe("host");
+        expect(classifyProviderError(new Error("Connection error.", { cause: host })).kind).toBe("host");
+    });
+
+    it("reads a model that does not accept tools, and a conversation too long for it", () => {
+        expect(classifyProviderError({ status: 400, message: "This model does not support tools" }).kind).toBe("no_tools");
+        expect(classifyProviderError({ status: 400, message: "unrecognized request argument supplied: tools" }).kind).toBe("no_tools");
+        expect(classifyProviderError({ status: 400, message: "prompt is too long" }).kind).toBe("context_length");
+        expect(classifyProviderError({ status: 400, message: "maximum context length is 8192 tokens" }).kind).toBe("context_length");
+    });
+
+    it("reads an abort as an abort", () => {
+        expect(classifyProviderError({ name: "APIUserAbortError", message: "Request was aborted." }).kind).toBe("aborted");
+        expect(classifyProviderError({ name: "AbortError", message: "The operation was aborted." }).kind).toBe("aborted");
+    });
+
+    it("never says more than the provider's own sentence", () => {
+        expect(classifyProviderError({ status: 500, message: "Internal server error" }).message).toBe("Internal server error");
+    });
+});
+
+describe("what an endpoint has already refused", () => {
+    it("is forgotten on request, so a new conversation starts from nothing", () => {
+        resetLearnedFeatures();
+        expect(() => resetLearnedFeatures()).not.toThrow();
+    });
+});

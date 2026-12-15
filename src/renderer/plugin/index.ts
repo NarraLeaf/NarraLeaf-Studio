@@ -277,6 +277,32 @@ export type {
     PluginAgentToolResult,
 } from "@shared/agent/pluginTools";
 
+/**
+ * What a plugin may ask main to do for an agent it runs itself (`app.privileged.agent`).
+ *
+ * Listed one name at a time, like the block above: the types package is generated with
+ * `exportReferencedTypes: false`, so a type that is only reachable *through* another export is
+ * emitted without being exported and silently disappears from `narraleaf-studio/plugin`.
+ */
+export type {
+    PluginAgentToolCall,
+    PluginAgentToolCallResult,
+    PluginAgentToolsState,
+    PluginAgentToolSummary,
+    PluginCapability,
+    PluginNetworkFrame,
+    PluginNetworkRequest,
+    PluginNetworkResponse,
+    PluginSecretSetRequest,
+    PluginSecretSetResult,
+    PluginSecretSummary,
+} from "@shared/types/pluginCapabilities";
+/** What a tool call answers, and the pieces a plugin narrows on to read it. */
+export type { AgentCallResult, AgentContent, AgentError, AgentErrorCode } from "@shared/agent/protocol";
+/** What `app.privileged.agent.network.onFrame` hands back. */
+export type { AppEventToken } from "@shared/types/app";
+export type { BoundPrivilegedFacade } from "@/lib/app/privilegedFacade";
+
 export type PluginCleanup = () => void | Promise<void>;
 
 export type PluginSetupResult = void | PluginCleanup;

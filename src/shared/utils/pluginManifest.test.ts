@@ -1288,7 +1288,7 @@ describe("validatePluginManifest contributes.agentTools / agentGuide", () => {
 });
 
 describe("built-in plugin manifests", () => {
-    const BUILT_INS = ["gallery", "menu-bar", "quick-save"];
+    const BUILT_INS = ["gallery", "menu-bar", "quick-save", "sidechat"];
     /** Every language Studio ships besides the one the plain fields are written in. */
     const TRANSLATED = SUPPORTED_LOCALES.filter(locale => locale !== SOURCE_LOCALE);
 

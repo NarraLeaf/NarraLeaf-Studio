@@ -149,6 +149,11 @@ type PluginInstallPermission =
 | capability | 说明 |
 | --- | --- |
 | `bash.execute` | 授权检查已接入；V1 handler 当前仍返回未实现。 |
+| `network.request` | 由主进程向作者允许过的地址发送请求；凭据由主进程封存并作为请求头注入。 |
+| `secrets.use` | 在主进程封存凭据，插件只知道「是否已存」，读不到值。 |
+| `agentTools.call` | 调用 Studio 的 Agent 工具；会改工程的调用由主进程在 Studio 窗口中逐条向作者确认。 |
+
+后三项是给「插件自带 Agent」的（`app.privileged.agent`），用途与边界见下面「自带 Agent」一节。
 
 以下 capability 是 Studio 内部权限窗口和后续能力保留项，不要让普通插件声明：
 
@@ -648,6 +653,43 @@ app.services.agent.registerTools([{
 - 工具随插件卸载而撤销；工具列表变化时，已连接的客户端会收到 `notifications/tools/list_changed`（打开了通知流的客户端），其余客户端下次 `tools/list` 时看到。
 
 内建的 Gallery（`src/builtin-plugins/gallery/agentTools.ts` 与 `agent/guide.md`）是完整的参考实现。
+
+## 自带 Agent（`app.privileged.agent`）
+
+「给 AI Agent 的工具」是插件**向**外部 Agent 提供工具；这一节相反，是插件**自己**运行一个 Agent，让它改当前工程。
+工作区渲染进程被关在网络笼子里，插件存储是工程里的明文 JSON，`AgentManager` 也没有任何 IPC 入口，
+所以联网、凭据、调工具三件事都只能由主进程代做，并各自按插件身份校验。
+
+在 `permissions` 里声明需要的 capability（见上文表格），然后：
+
+```ts
+const { network, secrets, tools } = app.privileged.agent;
+
+// 1. 读工具表：与 MCP 端点给外部 Agent 的是同一张表
+const listed = await tools.list();          // { success, data?: { tools }, error? }
+
+// 2. 凭据：作者在 Studio 自己的窗口里输入；插件只拿得到「是否已存」
+await secrets.set({ name: "api.anthropic.com", label: "Anthropic API key" });
+const stored = await secrets.list();        // [{ name, available }]
+
+// 3. 调工具：会改工程的调用先由主进程在 Studio 窗口里问作者
+const result = await tools.call({ name: "story_show", args: { scene: "hallway" } });
+// result.data 是 { ok: true, content } 或 { ok: false, error: { code, message, hint } }；拒绝是结果，不是传输失败
+```
+
+发请求要自己拼一个 `fetch` 交给模型 SDK（`network.request` / `network.cancel` / `network.onFrame`）：
+请求体以流式帧推回窗口，主进程会剥掉请求里的所有认证头再注入封存的凭据。
+
+边界（都会让调用失败，失败原因在 `error` 里）：
+
+- **地址**要经作者允许，按「插件 × 地址」记，只到关闭 Studio 为止；只发 GET / POST，请求体 16 MB。
+- **不跟随重定向**。开启「使用系统代理」时，Chromium 会把重定向直接报成失败，不会返回 3xx。
+- **工程**永远取调用窗口自己的，插件不能指定别的工程。
+- **写入确认**：每个 `write: true` 的调用逐条在 Studio 窗口里确认；`tools.setFullAccess(true)` 之后不再逐条问
+  （打开时同样要作者确认）；`tools.cancel()` 收回本插件在该窗口里还没被回答的问题。
+- **暂停 / 冻结 / 不可信工程 / 团队只读**照常拒绝，不受上面两个开关影响。
+
+内建的 Sidechat（`src/builtin-plugins/sidechat/`）是完整的参考实现。
 
 ## runtime.js（runtime entry）
 

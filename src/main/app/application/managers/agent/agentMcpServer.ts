@@ -5,6 +5,7 @@ import {
     AGENT_MCP_PATH,
     AGENT_MCP_PROTOCOL_VERSIONS,
     AGENT_MCP_SERVER_NAME,
+    agentRefusalContent,
     type AgentCallResult,
 } from "@shared/agent/protocol";
 import {
@@ -74,6 +75,17 @@ export interface AgentMcpHost {
 export type AgentCallContext = {
     /** `clientInfo.name` from `initialize`, when the client's session is known. */
     clientName: string | null;
+    /**
+     * The author has already answered for this call's write, one call at a time, in Studio's own
+     * agent access window. Absent for every MCP call, whose writes are governed by the author's
+     * Settings switch alone, and for every read.
+     *
+     * It lets exactly one refusal past - `writes_disabled`, the switch that governs agents
+     * connected from outside. Pause, a frozen workspace, an untrusted project, a read-only Team
+     * role and a write that names no project are all checked after it and refuse as they always
+     * have.
+     */
+    writesConfirmed?: boolean;
 };
 
 export type AgentMcpServerOptions = {
@@ -612,11 +624,7 @@ export function toToolResult(result: AgentCallResult) {
     if (result.ok) {
         return { content: result.content, isError: false };
     }
-    const { code, message, hint } = result.error;
-    return {
-        content: [{ type: "text", text: `${code}: ${message}${hint ? `\nHint: ${hint}` : ""}` }],
-        isError: true,
-    };
+    return { content: agentRefusalContent(result), isError: true };
 }
 
 export function missingGuideText(chapter: string): string {

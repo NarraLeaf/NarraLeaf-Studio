@@ -56,6 +56,49 @@ export type AgentAccessPromptProps =
         kind: "skillOverwrite";
         /** The skill folders whose `SKILL.md` differs, each in full. */
         folders: string[];
+    }
+    | {
+        /**
+         * One call a plugin's own agent wants to make that changes the project. Asked before the
+         * call runs, one call at a time; the plugin is told the outcome, never the question.
+         */
+        kind: "pluginToolCall";
+        /** The plugin main recorded as the caller. Never the renderer's word. */
+        clientName: string;
+        /** The tool's name in the tool table, and the title the table gives it. */
+        tool: string;
+        title: string;
+        /** The project the call would change, as the author knows it. */
+        project: string;
+        /** What the call names, as main reads it off the arguments: one line. */
+        summary: string;
+    }
+    | {
+        /** A plugin's own agent wants to send requests to an address the author has not allowed yet. */
+        kind: "pluginNetwork";
+        clientName: string;
+        /** `scheme://host[:port]`, no path. */
+        origin: string;
+    }
+    | {
+        /**
+         * A plugin's own agent asks to change projects without a confirmation for each call. The
+         * widest thing a plugin can be handed, so it is asked in a warning tone.
+         */
+        kind: "pluginFullAccess";
+        clientName: string;
+    }
+    | {
+        /**
+         * A plugin's own agent needs a credential. The author types it here, in Studio's own
+         * window: it is sealed on this machine and the plugin is only ever told that it was set.
+         */
+        kind: "pluginSecret";
+        clientName: string;
+        /** The name the secret is kept under, as the plugin will refer to it. */
+        name: string;
+        /** What the window calls the value, in the plugin's words. */
+        label: string;
     };
 
 export type AgentAccessPromptKind = AgentAccessPromptProps["kind"];
@@ -65,5 +108,13 @@ export type AgentAccessPromptKind = AgentAccessPromptProps["kind"];
  *
  * `allowed` is the author's answer. `null` where the window closed without one - Escape, the
  * window it was raised over going away - which every caller reads as "no".
+ *
+ * `scope` is only read for a `pluginToolCall`: `session` also lets later calls of the same tool
+ * through. `secret` is only read for a `pluginSecret`: what the author typed. Both stay in the
+ * main process - a close result is handed to the caller that raised the window and goes nowhere
+ * else.
  */
-export type AgentAccessPromptResult = { allowed: boolean } | null;
+export type AgentAccessPromptResult =
+    | { allowed: true; scope?: "once" | "session"; secret?: string }
+    | { allowed: false }
+    | null;
