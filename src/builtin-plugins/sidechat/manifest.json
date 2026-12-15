@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "narraleaf.sidechat",
   "name": "Sidechat",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "An AI agent that works on the open project from a chat panel inside Studio, using a model provider the author connects.",
   "localized": {
     "zh": {

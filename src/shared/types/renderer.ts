@@ -113,6 +113,11 @@ import type {
     PluginSecretSetRequest,
     PluginSecretSetResult,
     PluginSecretSummary,
+    PluginStorageListResult,
+    PluginStorageReadResult,
+    PluginStorageRef,
+    PluginStorageRemoveResult,
+    PluginStorageWriteResult,
 } from "./pluginCapabilities";
 import { AppEventToken } from "./app";
 import type { LocaleContribution } from "@shared/i18n";
@@ -198,6 +203,17 @@ export interface RendererPrivilegedInterface {
             setFullAccess(actor: PrivilegedActor, on: boolean): Promise<RequestStatus<PluginAgentToolsState>>;
             cancel(actor: PrivilegedActor): Promise<RequestStatus<{ cancelled: number }>>;
         };
+    };
+    /**
+     * The plugin's own documents on this machine, under the project the window has open. Not
+     * project content: the store is outside the project tree. Every call carries the plugin's
+     * actor, and main keeps each plugin's documents apart by it.
+     */
+    storage: {
+        read(actor: PrivilegedActor, ref: PluginStorageRef): Promise<RequestStatus<PluginStorageReadResult>>;
+        write(actor: PrivilegedActor, ref: PluginStorageRef, value: unknown): Promise<RequestStatus<PluginStorageWriteResult>>;
+        remove(actor: PrivilegedActor, ref: PluginStorageRef): Promise<RequestStatus<PluginStorageRemoveResult>>;
+        list(actor: PrivilegedActor, namespace: string): Promise<RequestStatus<PluginStorageListResult>>;
     };
 }
 

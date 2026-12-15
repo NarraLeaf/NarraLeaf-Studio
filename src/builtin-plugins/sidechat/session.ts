@@ -60,7 +60,7 @@ export type SidechatSnapshot = {
     fullAccess: boolean;
     running: boolean;
     entries: readonly SidechatEntry[];
-    /** A failure that happened before a turn started, or one that ended it. */
+    /** A failure that happened before a turn started, one that ended it, or one that kept the conversation from being saved. */
     error: SidechatError | null;
 };
 

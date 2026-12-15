@@ -91,8 +91,8 @@ function restoreEntry(entry: StoredEntry): SidechatEntry {
     if (entry.kind === "user") {
         return { kind: "user", id: entry.id, text: entry.text };
     }
-    const view = entry.view;
-    return { kind: "agent", view: view.error ? { ...view, error: new SidechatError(view.error.kind, view.error.message) } : view };
+    const { error, ...view } = entry.view;
+    return { kind: "agent", view: error ? { ...view, error: new SidechatError(error.kind, error.message) } : view };
 }
 
 const TURN_STATES = ["streaming", "done", "stopped", "failed"];
