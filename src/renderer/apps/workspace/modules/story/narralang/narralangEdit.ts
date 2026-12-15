@@ -1,4 +1,5 @@
-import type { StoryBlock, StoryBlockId, StoryScene, StorySceneId } from "@shared/types/story";
+import { merge3Story } from "@shared/documents/specs/storyMerge3";
+import type { StoryBlock, StoryBlockId, StoryDocument, StoryScene, StorySceneId } from "@shared/types/story";
 import type { InterpolationParams, TranslationKey } from "@shared/i18n";
 import type { NarralangParseDiagnostic } from "@/lib/story/narralang/narralangReconcile";
 
@@ -10,6 +11,18 @@ import type { NarralangParseDiagnostic } from "@/lib/story/narralang/narralangRe
  * written back to the document, when a change from elsewhere may replace what is on screen, and what
  * a line that does not parse is allowed to do (nothing).
  */
+
+/** Use the story merger's row and structure rules for just the scene being edited. */
+export function mergeNarralangScene(
+    document: StoryDocument,
+    base: StoryScene,
+    local: StoryScene,
+    current: StoryScene,
+): StoryScene | null {
+    const project = (scene: StoryScene) => ({ ...document, scenes: { [scene.id]: scene } });
+    const result = merge3Story(project(base), project(local), project(current));
+    return result.conflicts || result.refusal ? null : result.document.scenes[base.id];
+}
 
 /**
  * How long the buffer sits still before it is written to the document.

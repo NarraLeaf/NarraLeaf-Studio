@@ -566,6 +566,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
      * table below stands down while it is true.
      */
     const [scriptOpen, setScriptOpen] = useState(false);
+    const flushScript = useRef<(() => boolean) | null>(null);
     // The find bar's opener lives with the rest of the find state, further down; the binding table is
     // built before it exists, so it reaches the current one through a ref.
     const openFindRef = useRef<() => void>(() => {});
@@ -2655,7 +2656,14 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                     {narralangUiEnabled() ? (
                         <button
                             type="button"
-                            onClick={() => setScriptOpen(open => !open)}
+                            onMouseDown={event => {
+                                if (scriptOpen) event.preventDefault();
+                            }}
+                            onClick={() => {
+                                if (!scriptOpen || flushScript.current?.() !== false) {
+                                    setScriptOpen(!scriptOpen);
+                                }
+                            }}
                             data-tip={scriptOpen ? t("story.narralang.view.close") : t("story.narralang.view.open")}
                             aria-label={scriptOpen ? t("story.narralang.view.close") : t("story.narralang.view.open")}
                             aria-pressed={scriptOpen}
@@ -3062,12 +3070,15 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             {scriptOpen ? (
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col" style={scriptColumnStyle}>
                     <NarralangScriptView
+                        flushRef={flushScript}
+                        base={script.base}
                         text={script.text}
                         rows={script.rows}
                         ready={script.ready}
                         editable={scriptEditable}
                         readOnlyReason={scriptReadOnlyReason}
                         commit={scriptCommit.commit}
+                        watchRejection={scriptCommit.watchRejection}
                         breakMerge={scriptCommit.breakMerge}
                     />
                 </div>
