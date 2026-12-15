@@ -2,6 +2,7 @@
 // @vitest-environment-options {"url":"https://pub.game.game.localhost/"}
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PlayerHostBridge } from "@shared/types/playerHost";
+import { observeRuntimeMutation, runtimeSaveNotices } from "../runtimeSaveFailures";
 import { createPlayerSaves } from "./playerSaves";
 
 const ok = (result: unknown) => ({ ok: true, result });
@@ -45,7 +46,7 @@ describe("Player runtime save adapter", () => {
         expect(send.mock.calls.slice(-2)).toEqual([["saves.delete", { id: "a" }], ["persistence.removeValue", { key: " a " }]]);
     });
 
-    it("keeps the reservation through timeout, missing evidence, late success and restart", async () => {
+    it("keeps the reservation through timeout, missing evidence and restart", async () => {
         vi.useFakeTimers();
         const { send, open, log } = setup();
         const saves = open();
@@ -57,7 +58,6 @@ describe("Player runtime save adapter", () => {
         await failure;
         const id = localStorage.getItem(slotKey);
         expect(id).toBeTruthy();
-        late.resolve(ok({ written: true }));
         await open().initialize();
         expect(log).toHaveBeenCalledWith("warning", expect.stringContaining("no receipt"));
         await expect(saves.delete("a")).rejects.toThrow("outstanding");
@@ -65,6 +65,148 @@ describe("Player runtime save adapter", () => {
         expect(localStorage.getItem(slotKey)).toBe(id);
         expect(send.mock.calls.filter(([method]) => method === "saves.write")).toHaveLength(1);
         expect(send).toHaveBeenLastCalledWith("saves.read", { id: "a" });
+    });
+
+    it("rejects at the deadline even with stalled lookups, then releases only matching late successes", async () => {
+        vi.useFakeTimers();
+        const { send, open } = setup();
+        const saves = open();
+        await saves.initialize();
+        const save = Promise.withResolvers<unknown>();
+        const set = Promise.withResolvers<unknown>();
+        send.mockReturnValueOnce(save.promise).mockReturnValueOnce(set.promise)
+            .mockImplementation(() => new Promise(() => {}));
+        const game = {};
+        const notices = runtimeSaveNotices(game);
+        const original = observeRuntimeMutation("save", slot.id, f => saves.write(slot, f), game);
+        const failed = expect(original).rejects.toThrow("timed out");
+        void observeRuntimeMutation("set", " a ", f => saves.setValue(" a ", 2, f), game);
+        await vi.advanceTimersByTimeAsync(9999);
+        expect(notices.snapshot()).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(1);
+        await failed;
+        expect(notices.snapshot()).toHaveLength(2);
+        const id = localStorage.getItem(slotKey);
+        expect(id).toBeTruthy();
+        set.resolve(ok(null));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(localStorage.getItem(slotKey)).toBe(id);
+        expect(localStorage.getItem(prefKey)).toBeNull();
+        expect(notices.snapshot().map(item => item.kind)).toEqual(["save"]);
+        save.resolve(ok({ written: true }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(localStorage.getItem(slotKey)).toBeNull();
+        expect(notices.snapshot()).toEqual([]);
+        await expect(original).rejects.toThrow("timed out");
+        expect(send.mock.calls.filter(([m]) => ["saves.write", "persistence.setValue"].includes(m))).toHaveLength(2);
+        send.mockResolvedValueOnce(ok({ written: true }));
+        await saves.write(slot);
+        expect(send.mock.lastCall?.[1].operationId).not.toBe(id);
+    });
+
+    it.each([
+        ["refusal", fail("invalid_argument")], ["exception", new Error("disconnected")],
+        ["envelope", { ok: 1, result: { written: true } }], ["missing result", ok(undefined)],
+        ["slot", ok({ written: false })], ["key", ok({ written: true })],
+    ] as const)("keeps the reservation after a late invalid reply (%s)", async (kind, response) => {
+        vi.useFakeTimers();
+        const { send, open, log } = setup();
+        const saves = open();
+        await saves.initialize();
+        const late = Promise.withResolvers<unknown>();
+        send.mockReturnValueOnce(late.promise);
+        const key = kind === "key" ? prefKey : slotKey;
+        const failure = expect(kind === "key" ? saves.setValue(" a ", 1) : saves.write(slot)).rejects.toThrow("timed out");
+        await vi.advanceTimersByTimeAsync(10000);
+        await failure;
+        const id = localStorage.getItem(key);
+        expect(id).toBeTruthy();
+        if (response instanceof Error) late.reject(response);
+        else late.resolve(response);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(localStorage.getItem(key)).toBe(id);
+        expect(log).toHaveBeenCalledWith("warning", expect.stringContaining("Late"));
+    });
+
+    it("keeps a newer instance's reservation and notice when the previous transport completes", async () => {
+        vi.useFakeTimers();
+        const { send, open } = setup();
+        const saves = open();
+        await saves.initialize();
+        const late = Promise.withResolvers<unknown>();
+        send.mockReturnValueOnce(late.promise);
+        const game = {};
+        const store = runtimeSaveNotices(game);
+        void observeRuntimeMutation("save", "a", f => saves.write(slot, f), game);
+        await vi.advanceTimersByTimeAsync(10000);
+        const oldId = localStorage.getItem(slotKey);
+        const oldNotice = store.snapshot()[0]!;
+        send.mockResolvedValueOnce(ok({ operationId: oldId, phase: "COMPLETE", current: "matches" }))
+            .mockResolvedValueOnce(ok(record));
+        await store.check(oldNotice);
+        expect(store.snapshot()[0]?.phase).toBe("checked");
+        expect(localStorage.getItem(slotKey)).toBeNull();
+        const next = open();
+        await next.initialize();
+        send.mockRejectedValueOnce(new Error("offline"));
+        await expect(observeRuntimeMutation("save", " a ", f => next.write(slot, f), game)).rejects.toThrow("offline");
+        const newId = localStorage.getItem(slotKey);
+        const current = store.snapshot()[0];
+        expect(newId).toBeTruthy();
+        expect(newId).not.toBe(oldId);
+        late.resolve(ok({ written: true }));
+        await vi.advanceTimersByTimeAsync(0);
+        await store.check(oldNotice);
+        expect(localStorage.getItem(slotKey)).toBe(newId);
+        expect(store.snapshot()[0]).toBe(current);
+        expect(send.mock.calls.filter(([m]) => m === "saves.write")).toHaveLength(2);
+    });
+
+    it("recognizes the exact reservation already checked by the timeout lookup", async () => {
+        vi.useFakeTimers();
+        const { send, open } = setup();
+        const saves = open();
+        await saves.initialize();
+        const game = {};
+        const store = runtimeSaveNotices(game);
+        send.mockReturnValueOnce(new Promise(() => {})).mockImplementationOnce(async (_, params) =>
+            ok({ operationId: params.operationId, phase: "COMPLETE", current: "matches" }))
+            .mockResolvedValueOnce(ok(record));
+        const failed = expect(observeRuntimeMutation("save", "a", f => saves.write(slot, f), game)).rejects.toThrow("timed out");
+        await vi.advanceTimersByTimeAsync(10000);
+        await failed;
+        expect(localStorage.getItem(slotKey)).toBeNull();
+        send.mockClear();
+        await store.check(store.snapshot()[0]!);
+        expect(store.snapshot()[0]?.phase).toBe("checked");
+        expect(send).not.toHaveBeenCalled();
+    });
+
+    it("reviews only the selected request and keeps protection after missing evidence or a failed read", async () => {
+        const { send, open } = setup();
+        const saves = open();
+        await saves.initialize();
+        const game = {};
+        const store = runtimeSaveNotices(game);
+        send.mockRejectedValueOnce(new Error("offline"));
+        await expect(observeRuntimeMutation("save", "a", f => saves.write(slot, f), game)).rejects.toThrow("offline");
+        const operationId = localStorage.getItem(slotKey);
+        localStorage.setItem(prefKey, "other");
+        send.mockClear();
+        await store.check(store.snapshot()[0]!);
+        expect(store.snapshot()[0]?.phase).toBe("unknownResult");
+        const receipt = ok({ operationId, phase: "COMPLETE", current: "matches" });
+        send.mockResolvedValueOnce(receipt).mockRejectedValueOnce(new Error("read failed"));
+        await store.check(store.snapshot()[0]!);
+        expect(localStorage.getItem(slotKey)).toBe(operationId);
+        send.mockResolvedValueOnce(receipt).mockResolvedValueOnce(ok(record));
+        await store.check(store.snapshot()[0]!);
+        expect(store.snapshot()[0]?.phase).toBe("checked");
+        expect(localStorage.getItem(slotKey)).toBeNull();
+        expect(localStorage.getItem(prefKey)).toBe("other");
+        expect(send.mock.calls).toEqual(Array(3).fill([
+            ["saves.getOperation", { operationId }], ["saves.read", { id: "a" }],
+        ]).flat());
     });
 
     it.each([

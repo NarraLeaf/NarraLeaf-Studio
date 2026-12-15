@@ -139,6 +139,57 @@ describe("packaged game startup failures", () => {
         expect(runtimeSaveNotices(left).snapshot()).toEqual([]);
     });
 
+    it.each([true, false])("offers a single explicit review for an ignored failure (before mount: %s)", async early => {
+        const game = bridge(async () => pack());
+        runtime.bridge = game;
+        const pending = Promise.withResolvers<"unknown">();
+        const review = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce("checked");
+        const write = vi.fn(() => observeRuntimeMutation("save", "slot", feedback => {
+            feedback.offer(review);
+            return Promise.reject(new Error("lost"));
+        }, game));
+        if (early) void write();
+        render(<GameRuntimeApp />);
+        await waitFor(() => expect(runtime.host?.ready).toBe(true));
+        if (!early) await act(async () => { void write(); });
+        expect(screen.getAllByRole("alert")).toHaveLength(1);
+        const check = screen.getByRole("button", { name: "game.storage.check" });
+        fireEvent.click(check);
+        expect(check.hasAttribute("disabled")).toBe(true);
+        fireEvent.click(check);
+        expect(review).toHaveBeenCalledTimes(1);
+        await act(async () => { pending.resolve("unknown"); });
+        expect(screen.getByText("game.storage.unknownResult")).toBeTruthy();
+        fireEvent.click(check);
+        await screen.findByText("game.storage.checked");
+        expect(screen.queryByText("game.storage.check")).toBeNull();
+        expect(write).toHaveBeenCalledTimes(1);
+        fireEvent.click(screen.getByRole("button", { name: "game.storage.dismiss" }));
+        expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("ignores an old review or a late confirmation after the same target fails again", async () => {
+        const game = {};
+        const store = runtimeSaveNotices(game);
+        const pending = Promise.withResolvers<"checked">();
+        let resolve!: () => void;
+        void observeRuntimeMutation("set", "theme", feedback => {
+            feedback.offer(() => pending.promise);
+            resolve = feedback.resolve;
+            return Promise.reject(new Error("timed out"));
+        }, game);
+        await Promise.resolve();
+        const checking = store.check(store.snapshot()[0]!);
+        void observeRuntimeMutation("set", "theme", () => Promise.reject(new Error("lost")), game);
+        await Promise.resolve();
+        const current = store.snapshot()[0];
+        resolve();
+        pending.resolve("checked");
+        await checking;
+        expect(current).toBeDefined();
+        expect(store.snapshot()[0]).toBe(current);
+    });
+
     it("shows ignored slot and synchronous state failures above the game, with no repeat write", async () => {
         const failure = new Error("Host unavailable");
         const write = vi.fn().mockRejectedValue(failure);

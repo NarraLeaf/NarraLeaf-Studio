@@ -16,6 +16,10 @@ export const game = {
         remove: "设置或进度删除未确认",
         unknown: "未知目标",
         verify: "请先核对存档栏位或设置，再决定是否重试。若无法查看，请先检查存储空间和连接。",
+        check: "复查",
+        checking: "正在核对这次请求并读取当前数据…",
+        checked: "已核对当前数据。请查看后再决定下一步。",
+        unknownResult: "结果仍未确认。为保护当前数据，此项暂时不能写入或删除。",
         dismiss: "知道了",
     },
     saveLoad: {

@@ -5,6 +5,7 @@ import {
     type PlayerSaveRecord,
     type PlayerSaveWriteInput,
 } from "@shared/types/playerHost";
+import type { RuntimeSaveFeedback } from "../runtimeSaveFailures";
 import { createPlayerSaveClient, type RecoveredSave } from "./save-client";
 
 type Client = ReturnType<typeof createPlayerSaveClient>;
@@ -87,21 +88,31 @@ function validateUntaggedResult(method: string, result: unknown) {
 }
 
 export function createPlayerSaves(send: PlayerHostBridge["request"], log: Log) {
-    // The client must see the timeout before a late reply can release its reservation.
-    async function request<T>(method: string, params?: unknown): Promise<PlayerHostResponse<T>> {
+    async function dispatch<T>(method: string, params?: unknown): Promise<PlayerHostResponse<T>> {
+        const reply = await send<T>(method, params);
+        if (typeof reply?.ok !== "boolean") throw new Error(`Unexpected Player response: ${method}`);
+        return reply;
+    }
+
+    async function bounded<T>(method: string, response: Promise<T>, onTimeout?: () => void): Promise<T> {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-            const reply = await Promise.race([
-                send<T>(method, params),
+            return await Promise.race([
+                response,
                 new Promise<never>((_, reject) => {
-                    timer = setTimeout(() => reject(new Error(`Player host timed out: ${method}`)), 10000);
+                    timer = setTimeout(() => {
+                        onTimeout?.();
+                        reject(new Error(`Player host timed out: ${method}`));
+                    }, 10000);
                 }),
             ]);
-            if (typeof reply?.ok !== "boolean") throw new Error(`Unexpected Player response: ${method}`);
-            return reply;
         } finally {
             clearTimeout(timer);
         }
+    }
+
+    function request<T>(method: string, params?: unknown) {
+        return bounded(method, dispatch<T>(method, params));
     }
 
     async function probeReceipts(): Promise<"supported" | "unsupported" | "unavailable"> {
@@ -132,7 +143,16 @@ export function createPlayerSaves(send: PlayerHostBridge["request"], log: Log) {
     // Scope the shared client's recovery scan to one target. Acknowledgements still read live storage.
     function targetClient(gameId: string, targetKey: string) {
         const key = `nl.save.v1:${gameId}:${targetKey}`;
-        const client = createPlayerSaveClient({ request }, gameId, {
+        let expired = false;
+        let releasedId: string | null = null;
+        // Keep the original transport alive for the client's validation and exact-ID cleanup.
+        async function transport<T>(method: string, params?: unknown) {
+            if (method !== "saves.write" && method !== "persistence.setValue") return request<T>(method, params);
+            const reply = await dispatch<T>(method, params);
+            if (expired && !reply.ok) throw new Error(`Late refusal: ${reply.error.message}`);
+            return reply;
+        }
+        const client = createPlayerSaveClient({ request: transport }, gameId, {
             length: 1,
             key: index => index === 0 ? key : null,
             getItem: name => localStorage.getItem(name),
@@ -140,13 +160,23 @@ export function createPlayerSaves(send: PlayerHostBridge["request"], log: Log) {
                 localStorage.setItem(name, value);
                 if (localStorage.getItem(name) !== value) throw new Error("Save reservation was not stored");
             },
-            removeItem: name => localStorage.removeItem(name),
+            removeItem(name) {
+                const id = localStorage.getItem(name);
+                localStorage.removeItem(name);
+                if (localStorage.getItem(name) === null) releasedId = id;
+            },
         });
-        return { client, owns: (id: string) => localStorage.getItem(key) === id };
+        return {
+            client,
+            pendingId: () => localStorage.getItem(key),
+            expire() { expired = true; },
+            get expired() { return expired; },
+            get releasedId() { return releasedId; },
+        };
     }
 
     const queues = new Map<string, Promise<void>>();
-    function mutate<T>(method: string, params: unknown, target: string, start?: (client: Client) => {
+    function mutate<T>(method: string, params: unknown, target: string, feedback?: RuntimeSaveFeedback, start?: (client: Client) => {
         operationId: string;
         response: Promise<PlayerHostResponse<unknown>>;
     }): Promise<T> {
@@ -156,19 +186,52 @@ export function createPlayerSaves(send: PlayerHostBridge["request"], log: Log) {
             const receipts = await ready();
             const scope = gameId ? targetClient(gameId, key) : null;
             const client = scope?.client;
+            function offerReview(id: string) {
+                if (!scope || receipts === "unsupported") return;
+                feedback?.offer(async () => {
+                    if (scope.pendingId() === id) await recover(scope.client, log);
+                    return scope.releasedId === id && scope.pendingId() === null ? "checked" : "unknown";
+                });
+            }
             if (client?.hasPending(pendingMethod, target)) {
                 if (receipts !== "unsupported") await recover(client, log);
-                if (client.hasPending(pendingMethod, target)) throw new Error("Check the outstanding save operation first");
+                const id = scope?.pendingId();
+                if (id != null) {
+                    offerReview(id);
+                    throw new Error("Check the outstanding save operation first");
+                }
             }
             const operation = client && receipts !== "unsupported" && start ? start(client) : null;
             try {
-                const reply = await (operation?.response ?? request<T>(method, params));
+                const reply = operation && scope
+                    ? await bounded(method, operation.response, scope.expire)
+                    : await request<T>(method, params);
                 if (!reply.ok) throw new Error(`Player host refused ${method}: ${reply.error.message}`);
                 if (!operation) validateUntaggedResult(method, reply.result);
                 return reply.result as T;
             } catch (error) {
-                if (operation && receipts === "supported" && scope?.owns(operation.operationId)) {
-                    await recover(scope.client, log);
+                if (operation && scope) {
+                    const id = operation.operationId;
+                    if (scope.expired) {
+                        void operation.response.then(reply => {
+                            if (reply.ok && scope.releasedId === id && scope.pendingId() === null) feedback?.resolve();
+                        }).catch(reason => log("warning", `Late ${method} failed: ${String(reason)}`));
+                    }
+                    try {
+                        if (scope.pendingId() === id) {
+                            offerReview(id);
+                            if (receipts === "supported") {
+                                const lookup = recover(scope.client, log);
+                                if (scope.expired) {
+                                    void lookup.catch(reason => log("warning", `Save lookup failed: ${String(reason)}`));
+                                } else {
+                                    await lookup;
+                                }
+                            }
+                        }
+                    } catch (reason) {
+                        log("warning", `Save lookup failed: ${String(reason)}`);
+                    }
                 }
                 throw error;
             }
@@ -191,11 +254,13 @@ export function createPlayerSaves(send: PlayerHostBridge["request"], log: Log) {
                 log("warning", `Save recovery unavailable: ${String(error)}`);
             }
         },
-        write: (input: Omit<PlayerSaveWriteInput, "operationId">) =>
-            mutate<void>(PLAYER_HOST_METHOD.savesWrite, input, input.id.trim(), client => client.write(input)),
-        setValue: (key: string, value: unknown) =>
-            mutate<void>(PLAYER_HOST_METHOD.persistenceSetValue, { key, value }, key, client => client.setValue(key, value)),
-        delete: (id: string) => mutate<{ deleted: boolean }>(PLAYER_HOST_METHOD.savesDelete, { id }, id.trim()),
-        removeValue: (key: string) => mutate<void>(PLAYER_HOST_METHOD.persistenceRemoveValue, { key }, key),
+        write: (input: Omit<PlayerSaveWriteInput, "operationId">, feedback?: RuntimeSaveFeedback) =>
+            mutate<void>(PLAYER_HOST_METHOD.savesWrite, input, input.id.trim(), feedback, client => client.write(input)),
+        setValue: (key: string, value: unknown, feedback?: RuntimeSaveFeedback) =>
+            mutate<void>(PLAYER_HOST_METHOD.persistenceSetValue, { key, value }, key, feedback, client => client.setValue(key, value)),
+        delete: (id: string, feedback?: RuntimeSaveFeedback) =>
+            mutate<{ deleted: boolean }>(PLAYER_HOST_METHOD.savesDelete, { id }, id.trim(), feedback),
+        removeValue: (key: string, feedback?: RuntimeSaveFeedback) =>
+            mutate<void>(PLAYER_HOST_METHOD.persistenceRemoveValue, { key }, key, feedback),
     };
 }

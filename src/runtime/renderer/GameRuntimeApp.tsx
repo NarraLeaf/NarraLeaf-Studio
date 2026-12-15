@@ -377,7 +377,12 @@ function StorageAlerts({ bridge }: { bridge: GameRuntimePreloadBridge }) {
                     color: "white", background: "#322338", overflowWrap: "anywhere", userSelect: "text" }}>
                     <strong>{translate(`game.storage.${notice.kind}`)}</strong>
                     <div>{notice.target || translate("game.storage.unknown")}</div>
-                    <p>{translate("game.storage.verify")}</p>
+                    <p aria-live="polite">{translate(`game.storage.${notice.phase ?? "verify"}`)}</p>
+                    {notice.review && notice.phase !== "checked" && (
+                        <button type="button" disabled={notice.phase === "checking"} onClick={() => void store.check(notice)}>
+                            {translate("game.storage.check")}
+                        </button>
+                    )}
                     <button type="button" onClick={() => store.dismiss(notice)}>{translate("game.storage.dismiss")}</button>
                 </div>
             ))}

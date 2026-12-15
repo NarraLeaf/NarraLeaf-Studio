@@ -23,6 +23,10 @@ export const game = {
         remove: "Setting or progress removal unconfirmed",
         unknown: "Unknown target",
         verify: "Check the save slot or setting before trying again. If it is unavailable, check storage space and reconnect first.",
+        check: "Check again",
+        checking: "Checking this request and reading the current data…",
+        checked: "Current data checked. Review it before deciding what to do next.",
+        unknownResult: "The outcome is still unknown. Changes and deletion are paused for this item to protect your data.",
         dismiss: "Dismiss",
     },
     saveLoad: {
