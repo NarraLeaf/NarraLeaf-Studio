@@ -152,8 +152,9 @@ type PluginInstallPermission =
 | `network.request` | 由主进程向作者允许过的地址发送请求；凭据由主进程封存并作为请求头注入。 |
 | `secrets.use` | 在主进程封存凭据，插件只知道「是否已存」，读不到值。 |
 | `agentTools.call` | 调用 Studio 的 Agent 工具；会改工程的调用由主进程在 Studio 窗口中逐条向作者确认。 |
+| `storage.use` | 在机器本地保存插件的 JSON 文档（不进工程、不进版本库），按当前打开的工程与插件隔离。 |
 
-后三项是给「插件自带 Agent」的（`app.privileged.agent`），用途与边界见下面「自带 Agent」一节。
+`network.request`、`secrets.use`、`agentTools.call` 是给「插件自带 Agent」的（`app.privileged.agent`），用途与边界见下面「自带 Agent」一节；`storage.use` 对应 `app.privileged.storage`，见「机器本地存储」一节。
 
 以下 capability 是 Studio 内部权限窗口和后续能力保留项，不要让普通插件声明：
 
@@ -690,6 +691,27 @@ const result = await tools.call({ name: "story_show", args: { scene: "hallway" }
 - **暂停 / 冻结 / 不可信工程 / 团队只读**照常拒绝，不受上面两个开关影响。
 
 内建的 Sidechat（`src/builtin-plugins/sidechat/`）是完整的参考实现。
+
+## 机器本地存储（`app.privileged.storage`）
+
+`storage.use` 给插件一块属于自己的机器本地 JSON 存储。它**不在工程目录里**：工程受版本控制，插件写进去的东西会跟着作者的提交一起走。文件在用户数据目录的 `plugin-storage/project-<hash>/<pluginId>/<namespace>.json`，`<hash>` 与 Dev Mode 存档用同一套工程身份，所以移动工程文件夹不会丢。
+
+```ts
+const ref = { namespace: "conversation", key: "current" };
+await app.privileged.storage.write(ref, { version: 1 });
+const answer = await app.privileged.storage.read(ref);
+if (answer.success && answer.data.found) {
+    // answer.data.value
+}
+await app.privileged.storage.list("conversation");  // { keys: string[] }
+await app.privileged.storage.remove(ref);           // { removed: boolean }
+```
+
+- **归谁**：插件 id 取自主进程解析的 actor，不在 payload 里，一个插件碰不到另一个插件的存储；工程永远是当前窗口打开的那个。
+- **值**：任意 JSON 值，序列化后最多 4 MB；一个 namespace 最多 64 个键。
+- **名字**：namespace 最多 64 字符、key 最多 128 字符，均为 `[A-Za-z0-9][A-Za-z0-9._-]*`。
+- **写入**：每个 namespace 一个文件，经临时文件原子替换；同一文件的写入在主进程里排队。
+- **失败**：读不到、写不进都以 `success: false` 返回，由插件决定怎么告诉作者。
 
 ## runtime.js（runtime entry）
 
