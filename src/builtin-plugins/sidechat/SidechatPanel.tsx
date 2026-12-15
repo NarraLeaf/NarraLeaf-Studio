@@ -239,7 +239,7 @@ function SessionRow({ summary, active, running, tr, onOpen, onDelete }: {
     onDelete: (summary: SidechatSessionSummary) => void;
 }) {
     return (
-        <li className="flex min-w-0 items-center gap-1 rounded-md pr-1" data-sidechat-session={summary.id}>
+        <li className="group flex min-w-0 items-center gap-1 rounded-md pr-1" data-sidechat-session={summary.id}>
             <button
                 type="button"
                 aria-current={active ? "true" : undefined}
@@ -257,6 +257,7 @@ function SessionRow({ summary, active, running, tr, onOpen, onDelete }: {
                 aria-label={tr.t("historyDelete")}
                 data-tip={tr.t("historyDelete")}
                 disabled={running}
+                className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
                 onClick={() => onDelete(summary)}
             >
                 <Trash2 className="h-3.5 w-3.5" />
