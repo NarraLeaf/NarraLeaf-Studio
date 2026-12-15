@@ -1,3 +1,4 @@
+import { createPlayerSaves } from "./playerSaves";
 import {
     GAME_RUNTIME_BRIDGE_KEY,
     type GameRuntimePackV1,
@@ -72,6 +73,8 @@ function readLaunchOptions(): PlayerLaunchOptions | undefined {
 
 const launchOptions = readLaunchOptions();
 
+const saves = createPlayerSaves(hostRequest, (level, message) => bridge.log(level, message));
+
 function readPack(): Promise<GameRuntimePackV1> {
     packPromise ??= (async () => {
         const response = await fetch("./pack.json", { cache: "no-cache" });
@@ -79,6 +82,7 @@ function readPack(): Promise<GameRuntimePackV1> {
             throw new Error(`Failed to load pack.json (HTTP ${response.status})`);
         }
         const pack = await response.json() as GameRuntimePackV1;
+        await saves.initialize();
         loadedPack = pack;
         return pack;
     })();
@@ -223,7 +227,7 @@ const bridge: GameRuntimePreloadBridge = {
     storageDurability: async () => "durable",
     save: {
         write: async (id, savedGame, capture, metadata, compatibility, playtimeSeconds) => {
-            await requireHost(PLAYER_HOST_METHOD.savesWrite, {
+            await saves.write({
                 id,
                 savedGame,
                 ...(capture !== undefined ? { capture } : {}),
@@ -240,17 +244,13 @@ const bridge: GameRuntimePreloadBridge = {
         listHeaders: async () => (await requireHost<PlayerSaveHeader[]>(PLAYER_HOST_METHOD.savesList))
             .map(toSaveHeader),
         readPreview: async id => requireHost<string | null>(PLAYER_HOST_METHOD.savesReadPreview, { id }),
-        delete: async id => requireHost<{ deleted: boolean }>(PLAYER_HOST_METHOD.savesDelete, { id }),
+        delete: saves.delete,
     },
     persistence: {
         getAll: async () => requireHost(PLAYER_HOST_METHOD.persistenceGetAll),
         getValue: async key => requireHost(PLAYER_HOST_METHOD.persistenceGetValue, { key }),
-        setValue: async (key, value) => {
-            await requireHost(PLAYER_HOST_METHOD.persistenceSetValue, { key, value });
-        },
-        removeValue: async key => {
-            await requireHost(PLAYER_HOST_METHOD.persistenceRemoveValue, { key });
-        },
+        setValue: saves.setValue,
+        removeValue: saves.removeValue,
     },
     network: {
         fetch: async request => {

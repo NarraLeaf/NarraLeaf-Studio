@@ -507,6 +507,27 @@ describe("createDevModeBlueprintHostApi frame scope", () => {
         expect(createHostApi({ onGetNametag: () => "   " }).game.getNametag()).toBeNull();
     });
 
+    it("reports background persistence failures and rejects awaited writes", async () => {
+        const scope = new ScopeStoreBridge();
+        const failure = new Error("Lost host reply");
+        scope.setPersistenceAdapter({
+            getAll: async () => ({}),
+            getValue: async () => null,
+            setValue: async () => { throw failure; },
+        });
+        const hostApi = createHostApi({ scope });
+        const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            hostApi.state.set("persistence", "theme", "dark");
+            expect(scope.persistenceGet("theme")).toBe("dark");
+            await expect(hostApi.persistence.set("theme", "light")).rejects.toBe(failure);
+            expect(report).toHaveBeenCalledTimes(2);
+            expect(report).toHaveBeenCalledWith("Failed to persist runtime state", failure);
+        } finally {
+            report.mockRestore();
+        }
+    });
+
     it("routes persistence get/set through the async store adapter", async () => {
         const scope = new ScopeStoreBridge();
         const store: Record<string, unknown> = { theme: "dark" };

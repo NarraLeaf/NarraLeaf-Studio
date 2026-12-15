@@ -151,7 +151,10 @@ export class ScopeStoreBridge {
         // that stood in for it steps aside rather than coming back on the next re-read.
         this.sessionOnlyValues.delete(key);
         this.applyPersistenceLocally(key, value);
-        return this.writePersistenceThrough(key, value);
+        const write = this.writePersistenceThrough(key, value);
+        // Synchronous state setters can only report failures. Awaiting callers still receive the rejection.
+        void write.catch(error => console.error("Failed to persist runtime state", error));
+        return write;
     }
 
     /**

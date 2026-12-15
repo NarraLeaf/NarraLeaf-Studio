@@ -107,6 +107,19 @@ describe("packaged game startup failures", () => {
         vi.restoreAllMocks();
     });
 
+    it("passes slot and persistence failures back to the running game", async () => {
+        const failure = new Error("Player write timed out");
+        const write = vi.fn().mockRejectedValue(failure);
+        const setValue = vi.fn().mockRejectedValue(failure);
+        runtime.bridge = Object.assign(bridge(async () => pack()), { save: { write }, persistence: { setValue } });
+        render(<GameRuntimeApp />);
+        await waitFor(() => expect(runtime.host?.ready).toBe(true));
+        await expect(runtime.host!.saveStore.write("slot", { page: 1 }, undefined, {}, undefined, 12)).rejects.toBe(failure);
+        await expect(runtime.host!.persistenceAdapter!.setValue("theme", "dark")).rejects.toBe(failure);
+        expect(write).toHaveBeenCalledWith("slot", { page: 1 }, undefined, {}, undefined, 12);
+        expect(setValue).toHaveBeenCalledWith("theme", "dark");
+    });
+
     it("retains the restart count until the game reports its first frame", async () => {
         claimAutomaticRestart(3);
         claimAutomaticRestart(3);
