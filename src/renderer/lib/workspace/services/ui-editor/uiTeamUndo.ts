@@ -54,6 +54,23 @@ export class UITeamStep {
     ) {}
 }
 
+/** Whether an inverse would write a record still owned by another pending edit. */
+export function uiRecordsOverlap(a: LiveUIParts, b: LiveUIParts): boolean {
+    const shared = (left?: object, right?: object) =>
+        !!left && !!right && Object.keys(left).some(id => Object.hasOwn(right, id));
+    return (a.name !== undefined && b.name !== undefined)
+        || (a.entrySurfaceId !== undefined && b.entrySurfaceId !== undefined)
+        || shared(a.elements, b.elements) || shared(a.surfaces, b.surfaces)
+        || shared(a.actions, b.actions) || shared(a.structs, b.structs)
+        || shared(a.components, b.components)
+        || Object.entries(a.componentElements ?? {}).some(([id, elements]) => shared(elements, b.componentElements?.[id]));
+}
+
+/** Shared records agree at the join exactly when either overlay order gives the same records. */
+export function uiRecordsJoin(after: LiveUIParts, before: LiveUIParts): boolean {
+    return comparableRecords(composeUIParts(after, before)) === comparableRecords(composeUIParts(before, after));
+}
+
 /** The parts of a delta that are records rather than lists, for comparing two states of them. */
 function comparableRecords(parts: LiveUIParts): string {
     const { surfaceOrder: _surfaceOrder, componentOrder: _componentOrder, ...records } = parts;

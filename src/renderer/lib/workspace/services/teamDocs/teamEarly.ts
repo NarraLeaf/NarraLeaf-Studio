@@ -44,6 +44,8 @@ export type TeamEarlyPorts = {
     before(document: LiveDocument, op: ProjectOp): TeamBefore;
     /** The operation that takes `op` back, read immediately after it was applied - or null. */
     takeBack(document: LiveDocument, op: ProjectOp, derived: LiveDerived | undefined, before: TeamBefore): { op: ProjectOp; derived?: LiveDerived } | null;
+    /** A pending edit was reapplied on a different baseline after another edit settled. */
+    redrawn?(clientId: string, before: TeamBefore): void;
     /** This window's copy of a document could not be brought back to the server's. */
     diverged(detail: string): void;
 };
@@ -186,7 +188,7 @@ export class TeamEarlyEdits {
     }
 
     /** Apply one edit to the screen, noting what takes it back. False when it could not be drawn. */
-    private draw(edit: Early): boolean {
+    private draw(edit: Early, redraw = false): boolean {
         let before: TeamBefore;
         try {
             before = this.ports.before(edit.document, edit.op);
@@ -202,6 +204,7 @@ export class TeamEarlyEdits {
             back = null;
         }
         edit.drawn = { before, back };
+        if (redraw) this.ports.redrawn?.(edit.clientId, before);
         return true;
     }
 
@@ -225,7 +228,7 @@ export class TeamEarlyEdits {
     private redraw(path: string, rest: Early[]): void {
         const kept = rest.filter(edit => {
             edit.drawn = undefined;
-            return this.draw(edit);
+            return this.draw(edit, true);
         });
         if (kept.length > 0) this.edits.set(path, kept);
     }

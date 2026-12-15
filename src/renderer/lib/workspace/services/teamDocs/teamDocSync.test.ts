@@ -1743,6 +1743,43 @@ describe("edits drawn before the server answers", () => {
         expect(ada.terms()).toEqual(["Ada:a-da"]);
     });
 
+    it("keeps a drawn edit and its history step when the session stops before the answer", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", false, true);
+        await ada.sync.start();
+        const held = gate();
+        ada.answerGate = held.promise;
+
+        const answers: string[] = [];
+        const settleStep = ada.history!.reserveTeamCommand(projectHistoryScope(), {
+            label: { key: "workspace.history.entry.edit" },
+            undo: () => undefined,
+            redo: () => undefined,
+        });
+        ada.sink?.(
+            { doc: "dictionary" },
+            { op: "set-dictionary-entry", term: "Ada", entry: { term: "Ada", reading: "a-da" } },
+            undefined,
+            undefined,
+            () => answer => {
+                answers.push(answer.kind);
+                settleStep(answer.kind === "landed", undefined);
+            },
+        );
+        await Promise.resolve();
+        // Drawn while the server has not answered, and its step is reserved on the stack.
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+        expect(ada.history!.describe().find(stack => stack.scopeId === projectHistoryScope())?.undo).toBe(1);
+
+        // Made a personal copy: the window stops following, and the copy keeps what is on screen.
+        ada.sync.stop();
+        await settle();
+        expect(answers).toEqual(["landed"]);
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+        // The step the screen shows is the step Ctrl+Z takes - not one the session removed under it.
+        expect(ada.history!.describe().find(stack => stack.scopeId === projectHistoryScope())?.undo).toBe(1);
+    });
+
     it("draws a story undo step before the server answers it", async () => {
         const server = new FakeServer();
         const ada = new Window(server, "ada");
