@@ -85,7 +85,7 @@ Sidechat is the built-in plugin that runs an AI agent from a chat panel inside S
 - **When a request is made.** Studio asks you, in a Studio window, before it sends anything to an address it has not been allowed to reach in this session. An allowed address stays allowed until Studio is closed.
 - **Your credential.** You type it in a Studio window. It is encrypted with the operating system's encryption facility and kept in the `signing` folder of the user data folder with the code signing credentials; it is sent as a request header to the provider and is never shown to the plugin. On a machine where that encryption is unavailable, it is not stored.
 - **Changes to the project.** Every tool call that changes the project is shown to you in a Studio window before it runs, unless you turn on "Change projects without asking" for the plugin. You can pause the agent from the status bar, and each change is one undo step.
-- **The settings and the conversation.** The provider address and model name are stored in the project and travel with it. The conversation is stored on this machine, in Studio's user data folder, under the project it belongs to; it is not written into the project and does not travel with it.
+- **The settings and the conversations.** The provider address and model name are stored in the project and travel with it. Conversations are stored on this machine, in Studio's user data folder, under the project they belong to; they are not written into the project and do not travel with it.
 
 ## Plugins
 

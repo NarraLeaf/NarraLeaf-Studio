@@ -697,13 +697,13 @@ const result = await tools.call({ name: "story_show", args: { scene: "hallway" }
 `storage.use` 给插件一块属于自己的机器本地 JSON 存储。它**不在工程目录里**：工程受版本控制，插件写进去的东西会跟着作者的提交一起走。文件在用户数据目录的 `plugin-storage/project-<hash>/<pluginId>/<namespace>.json`，`<hash>` 与 Dev Mode 存档用同一套工程身份，所以移动工程文件夹不会丢。
 
 ```ts
-const ref = { namespace: "conversation", key: "current" };
+const ref = { namespace: "drafts", key: "current" };
 await app.privileged.storage.write(ref, { version: 1 });
 const answer = await app.privileged.storage.read(ref);
 if (answer.success && answer.data.found) {
     // answer.data.value
 }
-await app.privileged.storage.list("conversation");  // { keys: string[] }
+await app.privileged.storage.list("drafts");  // { keys: string[] }
 await app.privileged.storage.remove(ref);           // { removed: boolean }
 ```
 
@@ -712,6 +712,8 @@ await app.privileged.storage.remove(ref);           // { removed: boolean }
 - **名字**：namespace 最多 64 字符、key 最多 128 字符，均为 `[A-Za-z0-9][A-Za-z0-9._-]*`。
 - **写入**：每个 namespace 一个文件，经临时文件原子替换；同一文件的写入在主进程里排队。
 - **失败**：读不到、写不进都以 `success: false` 返回，由插件决定怎么告诉作者。
+
+一个 namespace 里放多少份文档由插件自己决定。Sidechat 的会话列表把顺序和标题写进 `sessions/index`，每段会话各占 `sessions/session-<id>`，所以列出会话不必读正文。键数上限 64 是硬的，超出后写入失败。
 
 ## runtime.js（runtime entry）
 
