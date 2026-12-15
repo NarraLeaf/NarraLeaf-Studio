@@ -1,3 +1,4 @@
+import { translate } from "../../i18n/store";
 import { isUnchangedStateWrite, SurfaceStateStore } from "./SurfaceStateStore";
 import {
     announceBlueprintStateWrite,
@@ -176,9 +177,9 @@ export class ScopeStoreBridge {
             try {
                 submitted = copyValue(value);
             } finally {
-                await previous?.then(() => undefined, () => undefined);
+                if (previous) await previous.then(() => undefined, () => undefined);
             }
-            if (version !== this.persistenceAdapterVersion) throw new Error("Persistence session changed");
+            if (version !== this.persistenceAdapterVersion) throw new Error(translate("blueprint.runtimeError.persistenceSessionChanged"));
             await this.writePersistenceThrough(adapter, key, submitted);
             if (version === this.persistenceAdapterVersion) this.confirm(key, submitted);
         })();
@@ -211,7 +212,7 @@ export class ScopeStoreBridge {
                     const values = await Promise.race([
                         adapter.getAll(),
                         new Promise<never>((_, reject) => {
-                            timer = setTimeout(() => reject(new Error("Persistence read timed out")), 2000);
+                            timer = setTimeout(() => reject(new Error(translate("blueprint.runtimeError.persistenceReadTimeout"))), 2000);
                         }),
                     ]);
                     if (this.writes.get(key) === write) this.confirm(key, storedValue(values, key));
@@ -356,7 +357,7 @@ export class ScopeStoreBridge {
         this.revisions.set(key, revision);
         let value = await adapter.getValue(key);
         if (value === null) value = storedValue(await adapter.getAll(), key);
-        if (version !== this.persistenceAdapterVersion) throw new Error("Persistence session changed");
+        if (version !== this.persistenceAdapterVersion) throw new Error(translate("blueprint.runtimeError.persistenceSessionChanged"));
         if (!this.writes.has(key) && this.revisions.get(key) === revision && this.latestReload < revision) {
             this.confirm(key, value);
             if (!this.sessionOnlyValues.has(key)) {

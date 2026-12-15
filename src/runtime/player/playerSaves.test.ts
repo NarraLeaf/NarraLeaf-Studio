@@ -10,13 +10,26 @@ const fail = (code: string) => ({ ok: false, error: { code, message: code } });
 const slot = { id: " a ", savedGame: { page: 1 } };
 const slotKey = 'nl.save.v1:@pub/game:["saves.write","a"]';
 const prefKey = 'nl.save.v1:@pub/game:["persistence.setValue"," a "]';
-const record = { version: 1, metadata: { type: "save", id: "a" }, savedGame: { page: 2 } };
+const record = {
+    version: 1,
+    metadata: { type: "save", id: "a", createdAt: "2026-12-02T00:00:00Z", updatedAt: "2026-12-02T00:01:00Z" },
+    savedGame: { page: 2 },
+};
 
 function setup() {
-    const send = vi.fn().mockResolvedValue(ok(null));
+    const send = vi.fn().mockImplementation(async method => ok(method === "persistence.getAll" ? {} : null));
+    const list = vi.fn().mockResolvedValue(fail("unsupported"));
+    const status = vi.fn().mockResolvedValue(fail("unsupported"));
+    const acknowledge = vi.fn().mockResolvedValue(fail("unsupported"));
+    const request = vi.fn((method: string, params?: unknown) => {
+        if (method === "saves.listPendingWrites") return list(params);
+        if (method === "saves.getWriteStatus") return status(params);
+        if (method === "saves.acknowledgeWrite") return acknowledge(params);
+        return send(method, params);
+    });
     const log = vi.fn();
-    const open = () => createPlayerSaves(send as PlayerHostBridge["request"], log);
-    return { send, log, open };
+    const open = () => createPlayerSaves(request as PlayerHostBridge["request"], log);
+    return { send, log, open, list, status, acknowledge, request };
 }
 
 afterEach(() => {
@@ -27,7 +40,9 @@ afterEach(() => {
 
 describe("Player runtime save adapter", () => {
     it("reserves each target before sending, serializes updates and leaves deletes untagged", async () => {
-        const { send, open } = setup();
+        const { send, open, list, acknowledge } = setup();
+        list.mockResolvedValue(ok([]));
+        acknowledge.mockResolvedValue(ok(null));
         const saves = open();
         await saves.initialize();
         send.mockImplementation(async (method, params) => {
@@ -43,6 +58,8 @@ describe("Player runtime save adapter", () => {
         expect(localStorage.length).toBe(0);
         await expect(saves.delete("a")).resolves.toEqual({ deleted: true });
         await saves.removeValue(" a ");
+        expect(list.mock.calls).toEqual(Array(5).fill([{}]));
+        expect(acknowledge.mock.calls).toEqual(send.mock.calls.slice(1, 4).map(([, params]) => [{ operationId: params.operationId }]));
         expect(send.mock.calls.slice(-2)).toEqual([["saves.delete", { id: "a" }], ["persistence.removeValue", { key: " a " }]]);
     });
 
@@ -151,7 +168,8 @@ describe("Player runtime save adapter", () => {
         send.mockRejectedValueOnce(new Error("offline"));
         await expect(observeRuntimeMutation("save", " a ", f => next.write(slot, f), game)).rejects.toThrow("offline");
         const newId = localStorage.getItem(slotKey);
-        const current = store.snapshot()[0];
+        const current = store.snapshot().find(item => item.key === `write:${newId}`);
+        expect(current).toBeDefined();
         expect(newId).toBeTruthy();
         expect(newId).not.toBe(oldId);
         late.resolve(ok({ written: true }));
@@ -169,6 +187,8 @@ describe("Player runtime save adapter", () => {
         await saves.initialize();
         const game = {};
         const store = runtimeSaveNotices(game);
+        const notices = vi.fn(() => store.snapshot());
+        store.subscribe(notices);
         send.mockReturnValueOnce(new Promise(() => {})).mockImplementationOnce(async (_, params) =>
             ok({ operationId: params.operationId, phase: "COMPLETE", current: "matches" }))
             .mockResolvedValueOnce(ok(record));
@@ -176,13 +196,17 @@ describe("Player runtime save adapter", () => {
         await vi.advanceTimersByTimeAsync(10000);
         await failed;
         expect(localStorage.getItem(slotKey)).toBeNull();
+        const notice = notices.mock.results[0].value[0];
+        expect(notice.key).toBe(`write:${send.mock.calls[1][1].operationId}`);
+        expect(store.snapshot()).toEqual([]);
         send.mockClear();
-        await store.check(store.snapshot()[0]!);
-        expect(store.snapshot()[0]?.phase).toBe("checked");
+        await store.check(notice);
+        expect(store.snapshot()).toEqual([]);
         expect(send).not.toHaveBeenCalled();
     });
 
     it("reviews only the selected request and keeps protection after missing evidence or a failed read", async () => {
+        vi.useFakeTimers();
         const { send, open } = setup();
         const saves = open();
         await saves.initialize();
@@ -190,14 +214,16 @@ describe("Player runtime save adapter", () => {
         const store = runtimeSaveNotices(game);
         send.mockRejectedValueOnce(new Error("offline"));
         await expect(observeRuntimeMutation("save", "a", f => saves.write(slot, f), game)).rejects.toThrow("offline");
+        await vi.advanceTimersByTimeAsync(0);
         const operationId = localStorage.getItem(slotKey);
         localStorage.setItem(prefKey, "other");
         send.mockClear();
         await store.check(store.snapshot()[0]!);
-        expect(store.snapshot()[0]?.phase).toBe("unknownResult");
+        expect(store.snapshot()[0]?.phase).toBe("unsupported");
         const receipt = ok({ operationId, phase: "COMPLETE", current: "matches" });
         send.mockResolvedValueOnce(receipt).mockRejectedValueOnce(new Error("read failed"));
         await store.check(store.snapshot()[0]!);
+        expect(store.snapshot()[0]?.phase).toBe("readFailed");
         expect(localStorage.getItem(slotKey)).toBe(operationId);
         send.mockResolvedValueOnce(receipt).mockResolvedValueOnce(ok(record));
         await store.check(store.snapshot()[0]!);
@@ -217,7 +243,7 @@ describe("Player runtime save adapter", () => {
         ["COMPLETE", "matches", null, false],
         ["COMPLETE", "changed", { wrong: true }, false],
         ["ABORTED", "absent", null, true],
-        ["RETAINED", "changed", record, true],
+        ["RETAINED", "changed", record, false],
         ["PUBLISHING", "matches", record, false],
     ] as const)("reviews %s and current file %s before release (%j)", async (phase, current, value, released) => {
         const { send, open, log } = setup();
@@ -231,7 +257,7 @@ describe("Player runtime save adapter", () => {
         expect(localStorage.getItem(slotKey)).toBe(released ? null : "lost");
         expect(localStorage.getItem(other)).toBe("foreign");
         expect(send).toHaveBeenNthCalledWith(2, "saves.getOperation", { operationId: "lost" });
-        expect(send).toHaveBeenCalledTimes(phase === "PUBLISHING" ? 2 : 3);
+        expect(send).toHaveBeenCalledTimes(phase === "PUBLISHING" || phase === "RETAINED" ? 2 : 3);
         expect(log).toHaveBeenCalledWith(released && current === "matches" ? "info" : "warning",
             expect.stringContaining(`${phase}, current file: ${current}`));
     });
@@ -248,9 +274,9 @@ describe("Player runtime save adapter", () => {
         await saves.initialize();
         await expect(saves.removeValue(" a ")).rejects.toThrow("outstanding");
         expect(localStorage.getItem(prefKey)).toBe("pending");
-        send.mockResolvedValueOnce(ok(null)).mockResolvedValueOnce(receipt);
+        send.mockResolvedValueOnce(ok(null)).mockResolvedValueOnce(receipt).mockResolvedValueOnce(ok({ " a ": null }));
         await open().initialize();
-        expect(send).toHaveBeenLastCalledWith("persistence.getValue", { key: " a " });
+        expect(send).toHaveBeenLastCalledWith("persistence.getAll", undefined);
         expect(localStorage.getItem(prefKey)).toBeNull();
     });
 
@@ -277,8 +303,11 @@ describe("Player runtime save adapter", () => {
         const write = saves.write(slot);
         const remove = saves.removeValue(" a ");
         await saves.setValue("a", 3);
-        expect(send.mock.calls.map(([method]) => method)).toEqual([
-            "saves.getOperation", "saves.getOperation", "saves.getOperation", "saves.read", "persistence.setValue",
+        expect(send.mock.calls).toEqual([
+            ["saves.getOperation", { operationId: "studio.receipts.v1" }],
+            ["saves.getOperation", { operationId: "slot" }], ["saves.getOperation", { operationId: "key" }],
+            ["saves.read", { id: "a" }], ["saves.getOperation", { operationId: "slot" }],
+            ["persistence.setValue", { key: "a", value: 3, operationId: expect.any(String) }],
         ]);
         expect(localStorage.getItem(slotKey)).toBe("slot");
         read.resolve(ok(record));
@@ -289,7 +318,7 @@ describe("Player runtime save adapter", () => {
         await expect(remove).rejects.toThrow("outstanding");
         await startup;
         expect(localStorage.getItem(prefKey)).toBe("key");
-        expect(send).toHaveBeenCalledTimes(6);
+        expect(send).toHaveBeenCalledTimes(7);
     });
 
     it("shares a slow probe with an immediate mutation and keeps a failed reread protected", async () => {
@@ -329,7 +358,7 @@ describe("Player runtime save adapter", () => {
         await init;
         expect(send.mock.calls.slice(1)).toEqual([
             ["saves.getOperation", { operationId: "old-slot" }], ["saves.getOperation", { operationId: "old-key" }],
-            ["saves.read", { id: "a" }], ["persistence.getValue", { key: " a " }],
+            ["saves.read", { id: "a" }], ["persistence.getAll", undefined],
         ]);
         await expect(saves.write(slot)).rejects.toThrow("outstanding");
         await expect(saves.delete("a")).rejects.toThrow("outstanding");
@@ -353,8 +382,8 @@ describe("Player runtime save adapter", () => {
         expect(send.mock.calls.slice(5)).toEqual([
             ["saves.getOperation", { operationId: "old-slot" }], ["saves.read", { id: "a" }],
             ["saves.getOperation", { operationId: "old-slot" }], ["saves.read", { id: "a" }],
-            ["saves.getOperation", { operationId: "old-key" }], ["persistence.getValue", { key: " a " }],
-            ["saves.getOperation", { operationId: "old-key" }], ["persistence.getValue", { key: " a " }],
+            ["saves.getOperation", { operationId: "old-key" }], ["persistence.getAll", undefined],
+            ["saves.getOperation", { operationId: "old-key" }], ["persistence.getAll", undefined],
             ["saves.write", { ...next, operationId: expect.any(String) }],
             ["persistence.setValue", { key: "a", value: "dark", operationId: expect.any(String) }],
             ["saves.delete", { id: " b " }], ["persistence.removeValue", { key: "a" }],
@@ -398,7 +427,7 @@ describe("Player runtime save adapter", () => {
         await a;
         await expect(b).rejects.toThrow("outstanding");
         expect(send.mock.calls.slice(2)).toEqual([
-            ["saves.getOperation", { operationId: "replacement" }], ["persistence.getValue", { key: " a " }],
+            ["saves.getOperation", { operationId: "replacement" }], ["persistence.getAll", undefined],
         ]);
         expect(localStorage.getItem(prefKey)).toBe("replacement");
         expect(localStorage.getItem(slotKey)).toBe("other");
@@ -429,7 +458,7 @@ describe("Player runtime save adapter", () => {
         const lookup = Promise.withResolvers<unknown>();
         const sent = Promise.withResolvers<void>();
         send.mockImplementationOnce(() => { sent.resolve(); return lookup.promise; })
-            .mockResolvedValueOnce(ok({ written: true })).mockResolvedValueOnce(ok("dark"));
+            .mockResolvedValueOnce(ok({ written: true })).mockResolvedValueOnce(ok({ " a ": "dark" }));
         const pending = saves.setValue(" a ", "dark");
         await sent.promise;
         await saves.write(slot);
@@ -438,7 +467,7 @@ describe("Player runtime save adapter", () => {
         expect(send.mock.calls.slice(1)).toEqual([
             ["saves.getOperation", { operationId: "lost" }],
             ["saves.write", { ...slot, operationId: expect.any(String) }],
-            ["persistence.getValue", { key: " a " }],
+            ["persistence.getAll", undefined],
         ]);
         expect(localStorage.getItem(prefKey)).toBe("lost");
     });
@@ -515,7 +544,11 @@ describe("Player runtime save adapter", () => {
         await saves.write(slot);
         await saves.setValue("different", 1);
         await expect(saves.setValue(" a ", 2)).rejects.toThrow("outstanding");
-        expect(send.mock.calls.slice(-2)).toEqual([["saves.write", slot], ["persistence.setValue", { key: "different", value: 1 }]]);
+        expect(send.mock.calls.slice(1)).toEqual([
+            ["saves.write", slot], ["persistence.setValue", { key: "different", value: 1 }],
+            ["saves.getOperation", { operationId: "pending" }], ["persistence.getAll", undefined],
+        ]);
+        expect(localStorage.getItem(prefKey)).toBe("pending");
     });
 
     it("rejects malformed acknowledgments and requires durable storage before dispatch", async () => {

@@ -99,11 +99,19 @@ export function createPlayerSaves(
     let startup: Promise<void> | undefined;
     let shared: Client | undefined;
     let listed = false;
+    const reads = new Map<string, Promise<PlayerHostResponse<unknown>>>();
     let listing: Promise<PlayerHostResponse<unknown>> | undefined;
 
     // Only the caller's deadline expires. The client owns the original response and its acknowledgement.
     function transport<T>(method: string, params?: unknown): Promise<PlayerHostResponse<T>> {
         if (method === "saves.write" || method === "persistence.setValue") return dispatch<T>(method, params);
+        // Share overlapping recovery reads on receipt-only hosts. Numbered writes require fresh evidence after status changes.
+        if (!listed && (method === "saves.getOperation" || method === "saves.read")) {
+            const key = JSON.stringify([method, params]);
+            const active = reads.get(key) ?? request(method, params).finally(() => { reads.delete(key); });
+            reads.set(key, active);
+            return active as Promise<PlayerHostResponse<T>>;
+        }
         if (method !== "saves.listPendingWrites") return request<T>(method, params);
         listing ??= request(method, params).then(reply => {
             if (reply.ok) listed = true;
@@ -174,7 +182,15 @@ export function createPlayerSaves(
             const { entry } = item.value;
             if (!client.isPending(entry)) continue;
             const state = await settle(client, item.value);
+            const { result } = item.value;
+            if (result.state === "noEvidence") log("warning", "Save lookup returned no receipt");
+            if ("receipt" in result) {
+                const { phase, current } = result.receipt;
+                log(state.phase === "checked" && current === "matches" ? "info" : "warning", `${phase}, current file: ${current}`);
+            }
             if (!client.isPending(entry)) continue;
+            // A queued mutation reviews its own target and publishes the failure with the requested action.
+            if (!scope && queues.has(JSON.stringify([entry.method, entry.target]))) continue;
             const check = checkFor(client, entry);
             if (feedback && !offered) {
                 feedback.offer(check, `write:${entry.operationId}`, state);

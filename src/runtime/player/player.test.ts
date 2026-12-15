@@ -99,7 +99,10 @@ describe("player.js", () => {
         await Promise.all([write, remove]);
         expect(host.request).toHaveBeenCalledWith("saves.write", { id: "slot", savedGame: {}, operationId: expect.any(String) });
         expect(host.request).toHaveBeenCalledWith("saves.delete", { id: "other" });
-        expect(host.request).toHaveBeenCalledTimes(6); // Probe, two reads, warning and two mutations.
+        expect(host.request).toHaveBeenCalledWith("saves.listPendingWrites", {});
+        const input = vi.mocked(host.request).mock.calls.find(([method]) => method === "saves.write")![1] as { operationId: string };
+        expect(host.request).toHaveBeenCalledWith("saves.acknowledgeWrite", { operationId: input.operationId });
+        expect(host.request).toHaveBeenCalledTimes(8);
         expect(localStorage.length).toBe(0);
     });
 
@@ -109,7 +112,10 @@ describe("player.js", () => {
         const foreign = key.replace("@pub/game", "@pub/other");
         localStorage.setItem(key, "lost");
         localStorage.setItem(foreign, "foreign");
-        host.request = vi.fn(() => { throw new Error("offline"); });
+        host.request = vi.fn(async method => {
+            if (method === "saves.listPendingWrites") return { ok: true, result: [] };
+            throw new Error("offline");
+        }) as PlayerHostBridge["request"];
         await import("./player");
         const bridge = window[GAME_RUNTIME_BRIDGE_KEY]!;
         await expect(bridge.readPack()).resolves.toBe(pack);
@@ -118,9 +124,13 @@ describe("player.js", () => {
         expect(host.request).not.toHaveBeenCalledWith("saves.getOperation", { operationId: "foreign" });
         const { runtimeSaveNotices } = await import("../runtimeSaveFailures");
         const store = runtimeSaveNotices(bridge);
-        expect(store.snapshot()).toEqual([{ key: "state: a ", target: " a ", kind: "set", review: expect.any(Function) }]);
+        expect(store.snapshot()).toEqual([{ key: "scan", target: "", kind: "scan", number: 1, phase: "checkFailed", review: expect.any(Function) }]);
         await store.check(store.snapshot()[0]);
-        expect(store.snapshot()[0].phase).toBe("unknownResult");
+        expect(store.snapshot()[0].phase).toBe("checkFailed");
+        expect(vi.mocked(host.request).mock.calls.filter(([method]) => method === "saves.getOperation")).toEqual([
+            ["saves.getOperation", { operationId: "studio.receipts.v1" }],
+            ["saves.getOperation", { operationId: "lost" }], ["saves.getOperation", { operationId: "lost" }],
+        ]);
         expect(localStorage.getItem(key)).toBe("lost");
         expect(localStorage.getItem(foreign)).toBe("foreign");
     });
@@ -129,8 +139,13 @@ describe("player.js", () => {
         vi.useFakeTimers();
         vi.spyOn(console, "error").mockImplementation(() => undefined);
         const write = Promise.withResolvers<unknown>();
-        host.request = vi.fn(async method => method === "saves.write"
-            ? write.promise : { ok: true, result: null }) as PlayerHostBridge["request"];
+        const lookup = Promise.withResolvers<unknown>();
+        host.request = vi.fn(async (method, params) => {
+            if (method === "saves.write") return write.promise;
+            if (method === "saves.getOperation" && params.operationId !== "studio.receipts.v1") return lookup.promise;
+            if (method === "saves.getWriteStatus") return { ok: false, error: { code: "unsupported", message: "unsupported" } };
+            return { ok: true, result: method === "saves.listPendingWrites" ? [] : null };
+        }) as PlayerHostBridge["request"];
         await import("./player");
         const bridge = window[GAME_RUNTIME_BRIDGE_KEY]!;
         const { runtimeSaveNotices } = await import("../runtimeSaveFailures");
@@ -148,6 +163,10 @@ describe("player.js", () => {
         write.resolve({ ok: true, result: { written: true } });
         await vi.advanceTimersByTimeAsync(0);
         expect(store.snapshot()).toEqual([]);
+        lookup.resolve({ ok: true, result: null });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store.snapshot()).toEqual([]);
+        expect(listener).toHaveBeenCalledTimes(2);
         expect(localStorage.length).toBe(0);
     });
 
@@ -157,7 +176,8 @@ describe("player.js", () => {
         const key = 'nl.save.v1:@pub/game:["saves.write","a"]';
         localStorage.setItem(key, "lost");
         const lookup = Promise.withResolvers<unknown>();
-        host.request = vi.fn(async (_, params) => params.operationId === "lost" ? lookup.promise : { ok: true, result: null }) as PlayerHostBridge["request"];
+        host.request = vi.fn(async (method, params) => params?.operationId === "lost"
+            ? lookup.promise : { ok: true, result: method === "saves.listPendingWrites" ? [] : null }) as PlayerHostBridge["request"];
         await import("./player");
         const bridge = window[GAME_RUNTIME_BRIDGE_KEY]!;
         const { runtimeSaveNotices } = await import("../runtimeSaveFailures");
@@ -166,15 +186,19 @@ describe("player.js", () => {
         store.subscribe(listener);
         await bridge.readPack();
         await vi.advanceTimersByTimeAsync(0);
-        expect(host.request).toHaveBeenCalledTimes(2);
+        expect(host.request).toHaveBeenCalledTimes(3);
         void bridge.save.delete(" a ");
         lookup.resolve({ ok: true, result: { operationId: "lost", phase: "PUBLISHING", current: "unknown" } });
         await vi.advanceTimersByTimeAsync(0);
         expect(listener).toHaveBeenCalledTimes(1);
-        expect(store.snapshot()).toEqual([expect.objectContaining({ key: "slot:a", kind: "delete", review: expect.any(Function) })]);
+        expect(store.snapshot()).toEqual([expect.objectContaining({ key: "write:lost", phase: "pending", kind: "delete", review: expect.any(Function) })]);
         expect(localStorage.getItem(key)).toBe("lost");
+        expect(vi.mocked(host.request).mock.calls.filter(([method]) => method === "saves.getOperation").slice(1)).toEqual([
+            ["saves.getOperation", { operationId: "lost" }], ["saves.getOperation", { operationId: "lost" }],
+        ]);
         expect(vi.mocked(host.request).mock.calls.map(([method]) => method)).toEqual([
-            "saves.getOperation", "saves.getOperation", "log.write", "log.write",
+            "saves.getOperation", "saves.listPendingWrites", "saves.getOperation", "saves.listPendingWrites",
+            "log.write", "saves.getOperation", "log.write", "log.write",
         ]);
     });
 
