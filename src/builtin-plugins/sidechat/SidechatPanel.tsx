@@ -316,11 +316,23 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
     };
     const streaming = snapshot.entries.find(entry => entry.kind === "agent" && entry.view.state === "streaming");
     const settled = snapshot.entries.filter(entry => entry.kind === "user" || entry.view.state !== "streaming");
+    const activeTitle = snapshot.sessions.find(summary => summary.id === snapshot.activeId)?.title ?? "";
+    // A conversation gets its title from its first message, which is saved when the turn ends: until
+    // then it has an id and no name, and must not read as a brand new conversation.
+    const heading = snapshot.activeId
+        ? activeTitle || tr.t("historyUntitled")
+        : tr.t("historyNew");
 
     return (
         <ui.Panel.Root padded={false}>
+            {/*
+              * The dock's own header already names the panel, so this row names the conversation
+              * instead. Repeating the panel title here read as two title bars stacked.
+              */}
             <div className="flex items-center justify-between gap-2 border-b border-edge px-3 py-2">
-                <div className="min-w-0 text-sm font-semibold text-fg">{tr.t("title")}</div>
+                <div className="min-w-0 truncate text-xs text-fg-muted">
+                    {heading}
+                </div>
                 <div className="flex shrink-0 items-center gap-1">
                     <ui.IconButton
                         size="sm"
@@ -422,7 +434,10 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                             aria-label={tr.t("composerAria")}
                             onChange={event => setDraft(event.target.value)}
                             onKeyDown={event => {
-                                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                                // Enter belongs to the candidate window while an input method is
+                                // composing, so a half-converted line is never sent.
+                                const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+                                if (event.key === "Enter" && !event.shiftKey && !composing) {
                                     event.preventDefault();
                                     send();
                                 }
@@ -450,7 +465,7 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                                     size="sm"
                                     aria-pressed={snapshot.fullAccess}
                                     data-tip={tr.t("fullAccess")}
-                                    className={snapshot.fullAccess ? "bg-fill text-fg" : undefined}
+                                    className={snapshot.fullAccess ? "bg-primary/15 text-fg" : undefined}
                                     onClick={() => void session.setFullAccess(!snapshot.fullAccess)}
                                 >
                                     <Zap className="h-3 w-3" aria-hidden />
