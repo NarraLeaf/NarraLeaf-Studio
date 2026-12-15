@@ -47,6 +47,18 @@ function fields(value: unknown, ...names: string[]): value is Record<string, unk
     return object(value) && Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value, name));
 }
 
+/**
+ * A fresh operation id, in the shape `validId` accepts.
+ *
+ * `crypto.randomUUID` needs a secure context and a WebView new enough to have it; the id only
+ * has to be unique for one installation, which a timestamp and a random suffix already are. The
+ * Player repo's copy of this file carries the same helper - keep the two in step.
+ */
+function newOperationId(): string {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 function validId(id: unknown): id is string {
     return typeof id === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(id);
 }
@@ -277,7 +289,7 @@ export function createPlayerSaveClient(host: Pick<PlayerHostBridge, "request">, 
     }
 
     function start<M extends SaveMethod>(method: M, target: string, params: Omit<PlayerHostParams<M>, "operationId">) {
-        const operationId = crypto.randomUUID();
+        const operationId = newOperationId();
         const entry = { method, target, operationId };
         local.reserve(entry);
         const input = { ...params, operationId };

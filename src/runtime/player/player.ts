@@ -74,11 +74,6 @@ function readLaunchOptions(): PlayerLaunchOptions | undefined {
 
 const launchOptions = readLaunchOptions();
 
-const saves = createPlayerSaves(hostRequest, (level, message) => bridge.log(level, message), (entry, check, state) => {
-    const kind = !entry ? "scan" : entry.method === "saves.write" ? "save" : "set";
-    runtimeSaveNotices(bridge).publish(kind, entry?.target ?? "", entry ? `write:${entry.operationId}` : "scan", check, state);
-});
-
 function readPack(): Promise<GameRuntimePackV1> {
     packPromise ??= (async () => {
         const response = await fetch("./pack.json", { cache: "no-cache" });
@@ -320,6 +315,13 @@ const bridge: GameRuntimePreloadBridge = {
 };
 
 window[GAME_RUNTIME_BRIDGE_KEY] = bridge;
+
+// After the bridge, because every notice it publishes is filed against that object - and it is
+// only reachable from here on, so a log line during construction would have nowhere to go.
+const saves = createPlayerSaves(hostRequest, (level, message) => bridge.log(level, message), (entry, check, state) => {
+    const kind = !entry ? "scan" : entry.method === "saves.write" ? "save" : "set";
+    runtimeSaveNotices(bridge).publish(kind, entry?.target ?? "", entry ? `write:${entry.operationId}` : "scan", check, state);
+});
 
 installHistoryGuard({
     readState: () => window.history.state,
