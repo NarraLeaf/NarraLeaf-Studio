@@ -1,4 +1,4 @@
-import { observeRuntimeMutation } from "../runtimeSaveFailures";
+import { observeRuntimeMutation, runtimeSaveNotices } from "../runtimeSaveFailures";
 import { createPlayerSaves } from "./playerSaves";
 import {
     GAME_RUNTIME_BRIDGE_KEY,
@@ -50,12 +50,12 @@ const host = (window as unknown as Record<string, unknown>)[PLAYER_HOST_GLOBAL] 
     | undefined;
 const hostCapabilities = new Set(host?.capabilities ?? []);
 
-function hostRequest<T>(method: string, params?: unknown): Promise<PlayerHostResponse<T>> {
+async function hostRequest<T>(method: string, params?: unknown): Promise<PlayerHostResponse<T>> {
     if (!host) {
-        return Promise.resolve({
+        return {
             ok: false,
             error: { code: "unsupported", message: "This page was not opened by NarraLeaf Player" },
-        });
+        };
     }
     return host.request<T>(method, params);
 }
@@ -74,7 +74,16 @@ function readLaunchOptions(): PlayerLaunchOptions | undefined {
 
 const launchOptions = readLaunchOptions();
 
-const saves = createPlayerSaves(hostRequest, (level, message) => bridge.log(level, message));
+const saves = createPlayerSaves(hostRequest, (level, message) => bridge.log(level, message), (entry, check) => {
+    const kind = entry.method === "saves.write" ? "save" : "set";
+    const store = runtimeSaveNotices(bridge);
+    // A write can time out before pack loading starts. Preserve its live late-reply handler.
+    const key = kind === "save" ? `slot:${entry.target.trim()}` : `state:${entry.target}`;
+    if (store.snapshot().some(item => item.key === key && item.review)) return;
+    const notice = store.begin(kind, entry.target);
+    notice.feedback.offer(check);
+    notice.finish(true);
+});
 
 function readPack(): Promise<GameRuntimePackV1> {
     packPromise ??= (async () => {
@@ -83,7 +92,8 @@ function readPack(): Promise<GameRuntimePackV1> {
             throw new Error(`Failed to load pack.json (HTTP ${response.status})`);
         }
         const pack = await response.json() as GameRuntimePackV1;
-        await saves.initialize();
+        // Only mutations need to wait for receipt support and target recovery.
+        void saves.initialize();
         loadedPack = pack;
         return pack;
     })();

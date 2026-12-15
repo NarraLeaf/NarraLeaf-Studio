@@ -254,6 +254,63 @@ describe("Player runtime save adapter", () => {
         expect(localStorage.getItem(prefKey)).toBeNull();
     });
 
+    it("joins the target's startup read while an unrelated lookup is still pending", async () => {
+        const { send, open } = setup();
+        const saves = open();
+        localStorage.setItem(slotKey, "slot");
+        localStorage.setItem(prefKey, "key");
+        const lookup = Promise.withResolvers<unknown>();
+        const read = Promise.withResolvers<unknown>();
+        const reading = Promise.withResolvers<void>();
+        send.mockImplementation(async (method, params) => {
+            if (params.operationId === "key") return lookup.promise;
+            if (params.operationId === "slot") return ok({ operationId: "slot", phase: "COMPLETE", current: "matches" });
+            if (method === "saves.read") {
+                reading.resolve();
+                return read.promise;
+            }
+            return ok(method === "saves.write" ? { written: true } : null);
+        });
+        const startup = saves.initialize();
+        expect(saves.initialize()).toBe(startup);
+        await reading.promise;
+        const write = saves.write(slot);
+        const remove = saves.removeValue(" a ");
+        await saves.setValue("a", 3);
+        expect(send.mock.calls.map(([method]) => method)).toEqual([
+            "saves.getOperation", "saves.getOperation", "saves.getOperation", "saves.read", "persistence.setValue",
+        ]);
+        expect(localStorage.getItem(slotKey)).toBe("slot");
+        read.resolve(ok(record));
+        await write;
+        expect(localStorage.getItem(slotKey)).toBeNull();
+        expect(send).toHaveBeenLastCalledWith("saves.write", { ...slot, operationId: expect.any(String) });
+        lookup.resolve(ok({ operationId: "key", phase: "PUBLISHING", current: "unknown" }));
+        await expect(remove).rejects.toThrow("outstanding");
+        await startup;
+        expect(localStorage.getItem(prefKey)).toBe("key");
+        expect(send).toHaveBeenCalledTimes(6);
+    });
+
+    it("shares a slow probe with an immediate mutation and keeps a failed reread protected", async () => {
+        const { send, open } = setup();
+        localStorage.setItem(slotKey, "old");
+        const probe = Promise.withResolvers<unknown>();
+        send.mockReturnValueOnce(probe.promise).mockResolvedValueOnce(ok({
+            operationId: "old", phase: "COMPLETE", current: "matches",
+        })).mockRejectedValueOnce(new Error("read failed"));
+        const saves = open();
+        const startup = saves.initialize();
+        const remove = saves.delete(" a ");
+        await Promise.resolve();
+        expect(send).toHaveBeenCalledTimes(1);
+        probe.resolve(ok(null));
+        await expect(remove).rejects.toThrow("outstanding");
+        await startup;
+        expect(send).toHaveBeenCalledTimes(3);
+        expect(localStorage.getItem(slotKey)).toBe("old");
+    });
+
     it.each<[string, () => unknown]>([
         ["internal", () => fail("internal")],
         ["IPC", () => { throw new Error("IPC"); }],
@@ -270,6 +327,10 @@ describe("Player runtime save adapter", () => {
         const init = saves.initialize();
         await vi.advanceTimersByTimeAsync(10000);
         await init;
+        expect(send.mock.calls.slice(1)).toEqual([
+            ["saves.getOperation", { operationId: "old-slot" }], ["saves.getOperation", { operationId: "old-key" }],
+            ["saves.read", { id: "a" }], ["persistence.getValue", { key: " a " }],
+        ]);
         await expect(saves.write(slot)).rejects.toThrow("outstanding");
         await expect(saves.delete("a")).rejects.toThrow("outstanding");
         await expect(saves.setValue(" a ", 1)).rejects.toThrow("outstanding");
@@ -289,8 +350,7 @@ describe("Player runtime save adapter", () => {
         await expect(saves.delete(" b ")).resolves.toEqual({ deleted: false });
         await saves.removeValue("a");
         expect(log).toHaveBeenCalledWith("warning", expect.stringContaining("probe"));
-        expect(send.mock.calls).toEqual([
-            ["saves.getOperation", { operationId: "studio.receipts.v1" }],
+        expect(send.mock.calls.slice(5)).toEqual([
             ["saves.getOperation", { operationId: "old-slot" }], ["saves.read", { id: "a" }],
             ["saves.getOperation", { operationId: "old-slot" }], ["saves.read", { id: "a" }],
             ["saves.getOperation", { operationId: "old-key" }], ["persistence.getValue", { key: " a " }],

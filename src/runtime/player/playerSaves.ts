@@ -87,7 +87,12 @@ function validateUntaggedResult(method: string, result: unknown) {
     throw new Error(`Unexpected save response: ${method}`);
 }
 
-export function createPlayerSaves(send: PlayerHostBridge["request"], log: Log) {
+type Check = Parameters<RuntimeSaveFeedback["offer"]>[0];
+
+export function createPlayerSaves(
+    send: PlayerHostBridge["request"], log: Log,
+    notify?: (entry: RecoveredSave["entry"], check: Check) => void,
+) {
     async function dispatch<T>(method: string, params?: unknown): Promise<PlayerHostResponse<T>> {
         const reply = await send<T>(method, params);
         if (typeof reply?.ok !== "boolean") throw new Error(`Unexpected Player response: ${method}`);
@@ -176,6 +181,48 @@ export function createPlayerSaves(send: PlayerHostBridge["request"], log: Log) {
     }
 
     const queues = new Map<string, Promise<void>>();
+    const startupChecks = new Map<string, Promise<void>>();
+    let startup: Promise<void> | undefined;
+
+    function checkFor(scope: ReturnType<typeof targetClient>, id: string): Check {
+        return async () => {
+            if (scope.pendingId() === id) await recover(scope.client, log);
+            return scope.releasedId === id && scope.pendingId() === null ? "checked" : "unknown";
+        };
+    }
+
+    async function checkAtStartup(game: string, key: string) {
+        const [method, target] = JSON.parse(key);
+        if (key !== JSON.stringify([method, target])) throw new Error("Invalid pending save key");
+        const scope = targetClient(game, key);
+        const operationId = scope.pendingId();
+        await recover(scope.client, log);
+        // A queued mutation owns feedback for its target. Keep earlier checks out of newer notices.
+        if (!operationId || queues.has(key) || scope.pendingId() !== operationId) return;
+        notify?.({ method, target, operationId }, checkFor(scope, operationId));
+    }
+
+    async function initialize() {
+        try {
+            if (await ready() === "unsupported" || !gameId) return;
+            const prefix = `nl.save.v1:${gameId}:`;
+            for (let i = 0; i < localStorage.length; i++) {
+                const name = localStorage.key(i);
+                if (!name?.startsWith(prefix)) continue;
+                const key = name.slice(prefix.length);
+                // Mutations already waiting on the probe perform their own check before dispatch.
+                if (queues.has(key)) continue;
+                const check = checkAtStartup(gameId, key)
+                    .catch(error => log("warning", `Save recovery unavailable: ${String(error)}`))
+                    .finally(() => startupChecks.delete(key));
+                startupChecks.set(key, check);
+            }
+            await Promise.all(startupChecks.values());
+        } catch (error) {
+            log("warning", `Save recovery unavailable: ${String(error)}`);
+        }
+    }
+
     function mutate<T>(method: string, params: unknown, target: string, feedback?: RuntimeSaveFeedback, start?: (client: Client) => {
         operationId: string;
         response: Promise<PlayerHostResponse<unknown>>;
@@ -188,13 +235,10 @@ export function createPlayerSaves(send: PlayerHostBridge["request"], log: Log) {
             const client = scope?.client;
             function offerReview(id: string) {
                 if (!scope || receipts === "unsupported") return;
-                feedback?.offer(async () => {
-                    if (scope.pendingId() === id) await recover(scope.client, log);
-                    return scope.releasedId === id && scope.pendingId() === null ? "checked" : "unknown";
-                });
+                feedback?.offer(checkFor(scope, id));
             }
             if (client?.hasPending(pendingMethod, target)) {
-                if (receipts !== "unsupported") await recover(client, log);
+                if (receipts !== "unsupported") await (startupChecks.get(key) ?? recover(client, log));
                 const id = scope?.pendingId();
                 if (id != null) {
                     offerReview(id);
@@ -245,15 +289,7 @@ export function createPlayerSaves(send: PlayerHostBridge["request"], log: Log) {
     }
 
     return {
-        initialize: async () => {
-            try {
-                if (await ready() === "supported" && gameId) {
-                    await recover(createPlayerSaveClient({ request }, gameId, localStorage), log);
-                }
-            } catch (error) {
-                log("warning", `Save recovery unavailable: ${String(error)}`);
-            }
-        },
+        initialize: () => startup ??= initialize(),
         write: (input: Omit<PlayerSaveWriteInput, "operationId">, feedback?: RuntimeSaveFeedback) =>
             mutate<void>(PLAYER_HOST_METHOD.savesWrite, input, input.id.trim(), feedback, client => client.write(input)),
         setValue: (key: string, value: unknown, feedback?: RuntimeSaveFeedback) =>

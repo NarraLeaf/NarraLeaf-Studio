@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// @vitest-environment-options {"url":"https://pub.game.game.localhost/"}
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GAME_RUNTIME_BRIDGE_KEY } from "@shared/types/gameRuntime";
 import { PLAYER_HOST_GLOBAL, type PlayerHostBridge } from "@shared/types/playerHost";
@@ -65,6 +66,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.useRealTimers();
+    localStorage.clear();
     delete (window as unknown as Record<string, unknown>)[PLAYER_HOST_GLOBAL];
     delete (window as unknown as Record<string, unknown>)[GAME_RUNTIME_BRIDGE_KEY];
     vi.unstubAllGlobals();
@@ -72,6 +75,109 @@ afterEach(() => {
 });
 
 describe("player.js", () => {
+    it("reads the pack once and starts ordinary reads before a silent probe times out", async () => {
+        vi.useFakeTimers();
+        const request = host.request;
+        host.request = vi.fn((method, params) => method === "saves.getOperation"
+            ? new Promise(() => {}) : request(method, params)) as PlayerHostBridge["request"];
+        await import("./player");
+        const bridge = window[GAME_RUNTIME_BRIDGE_KEY]!;
+        const loaded = bridge.readPack();
+        expect(bridge.readPack()).toBe(loaded);
+        await expect(loaded).resolves.toBe(pack);
+        await expect(bridge.save.listIds()).resolves.toEqual(["@autosave.1"]);
+        await expect(bridge.persistence.getAll()).resolves.toEqual({ textRead: true });
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(host.request).toHaveBeenCalledTimes(3);
+        expect(host.request).toHaveBeenNthCalledWith(1, "saves.getOperation", { operationId: "studio.receipts.v1" });
+        const write = bridge.save.write("slot", {});
+        const remove = bridge.save.delete("other");
+        await vi.advanceTimersByTimeAsync(9999);
+        expect(localStorage.length).toBe(0);
+        expect(host.request).toHaveBeenCalledTimes(3);
+        await vi.advanceTimersByTimeAsync(1);
+        await Promise.all([write, remove]);
+        expect(host.request).toHaveBeenCalledWith("saves.write", { id: "slot", savedGame: {}, operationId: expect.any(String) });
+        expect(host.request).toHaveBeenCalledWith("saves.delete", { id: "other" });
+        expect(host.request).toHaveBeenCalledTimes(6); // Probe, two reads, warning and two mutations.
+        expect(localStorage.length).toBe(0);
+    });
+
+    it("retains startup notices for the renderer even when probe, lookup and logging throw", async () => {
+        vi.useFakeTimers();
+        const key = 'nl.save.v1:@pub/game:["persistence.setValue"," a "]';
+        const foreign = key.replace("@pub/game", "@pub/other");
+        localStorage.setItem(key, "lost");
+        localStorage.setItem(foreign, "foreign");
+        host.request = vi.fn(() => { throw new Error("offline"); });
+        await import("./player");
+        const bridge = window[GAME_RUNTIME_BRIDGE_KEY]!;
+        await expect(bridge.readPack()).resolves.toBe(pack);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(host.request).toHaveBeenCalledWith("saves.getOperation", { operationId: "lost" });
+        expect(host.request).not.toHaveBeenCalledWith("saves.getOperation", { operationId: "foreign" });
+        const { runtimeSaveNotices } = await import("../runtimeSaveFailures");
+        const store = runtimeSaveNotices(bridge);
+        expect(store.snapshot()).toEqual([{ key: "state: a ", target: " a ", kind: "set", review: expect.any(Function) }]);
+        await store.check(store.snapshot()[0]);
+        expect(store.snapshot()[0].phase).toBe("unknownResult");
+        expect(localStorage.getItem(key)).toBe("lost");
+        expect(localStorage.getItem(foreign)).toBe("foreign");
+    });
+
+    it("keeps the late reply attached to a timeout that preceded pack loading", async () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const write = Promise.withResolvers<unknown>();
+        host.request = vi.fn(async method => method === "saves.write"
+            ? write.promise : { ok: true, result: null }) as PlayerHostBridge["request"];
+        await import("./player");
+        const bridge = window[GAME_RUNTIME_BRIDGE_KEY]!;
+        const { runtimeSaveNotices } = await import("../runtimeSaveFailures");
+        const store = runtimeSaveNotices(bridge);
+        const listener = vi.fn();
+        store.subscribe(listener);
+        void bridge.save.write(" a ", {});
+        await vi.advanceTimersByTimeAsync(10000);
+        const notice = store.snapshot()[0];
+        expect(notice.review).toBeTypeOf("function");
+        await bridge.readPack();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store.snapshot()[0]).toBe(notice);
+        expect(listener).toHaveBeenCalledTimes(1);
+        write.resolve({ ok: true, result: { written: true } });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store.snapshot()).toEqual([]);
+        expect(localStorage.length).toBe(0);
+    });
+
+    it("publishes only the current mutation failure while a startup review is running", async () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const key = 'nl.save.v1:@pub/game:["saves.write","a"]';
+        localStorage.setItem(key, "lost");
+        const lookup = Promise.withResolvers<unknown>();
+        host.request = vi.fn(async (_, params) => params.operationId === "lost" ? lookup.promise : { ok: true, result: null }) as PlayerHostBridge["request"];
+        await import("./player");
+        const bridge = window[GAME_RUNTIME_BRIDGE_KEY]!;
+        const { runtimeSaveNotices } = await import("../runtimeSaveFailures");
+        const store = runtimeSaveNotices(bridge);
+        const listener = vi.fn();
+        store.subscribe(listener);
+        await bridge.readPack();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(host.request).toHaveBeenCalledTimes(2);
+        void bridge.save.delete(" a ");
+        lookup.resolve({ ok: true, result: { operationId: "lost", phase: "PUBLISHING", current: "unknown" } });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(store.snapshot()).toEqual([expect.objectContaining({ key: "slot:a", kind: "delete", review: expect.any(Function) })]);
+        expect(localStorage.getItem(key)).toBe("lost");
+        expect(vi.mocked(host.request).mock.calls.map(([method]) => method)).toEqual([
+            "saves.getOperation", "saves.getOperation", "log.write", "log.write",
+        ]);
+    });
+
     it("installs the runtime bridge with the host's launch options", async () => {
         await import("./player");
         const bridge = (window as unknown as Record<string, unknown>)[GAME_RUNTIME_BRIDGE_KEY] as {
