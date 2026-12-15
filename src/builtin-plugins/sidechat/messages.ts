@@ -18,7 +18,7 @@ const en = {
     stop: "Stop",
     settings: "Settings",
     clear: "Clear conversation",
-    clearHint: "The conversation is kept until Studio is closed",
+    clearHint: "The conversation is saved on this machine for this project",
     emptyTitle: "No conversation yet",
     emptyDescription: "Ask for a change to the open project. Each change is one undo step.",
     notConfiguredTitle: "No model connected",
@@ -55,7 +55,7 @@ const en = {
     cancel: "Cancel",
     saved: "Model provider saved",
     saveFailed: "The model provider could not be saved",
-    storageNote: "The address and model are stored in the project and travel with it. The credential stays on this machine.",
+    storageNote: "The address and model are stored in the project and travel with it. The credential and the conversation stay on this machine.",
     errorAuth: "The provider refused the credential.",
     errorNotFound: "The provider does not know this model or address.",
     errorRateLimit: "The provider is rate limiting. Send the message again in a moment.",
@@ -65,6 +65,7 @@ const en = {
     errorGeneric: "The provider could not answer.",
     errorStopped: "The conversation was stopped.",
     errorHost: "Studio refused the request",
+    errorStorage: "The conversation could not be saved on this machine.",
     usage: "{input} in, {output} out, {cached} cached",
 };
 
@@ -75,7 +76,7 @@ const zh = {
     stop: "停止",
     settings: "设置",
     clear: "清空对话",
-    clearHint: "对话内容只保留到关闭 Studio",
+    clearHint: "对话保存在本机，与当前项目对应",
     emptyTitle: "还没有对话",
     emptyDescription: "描述要对当前项目做的修改，每次修改是一步撤销",
     notConfiguredTitle: "尚未连接模型",
@@ -112,7 +113,7 @@ const zh = {
     cancel: "取消",
     saved: "模型供应商已保存",
     saveFailed: "无法保存模型供应商",
-    storageNote: "地址与模型保存在项目中并随之同步；凭据只留在本机",
+    storageNote: "地址与模型保存在项目中并随之同步；凭据与对话只留在本机",
     errorAuth: "供应商拒绝了该凭据",
     errorNotFound: "供应商不认识该模型或地址",
     errorRateLimit: "供应商正在限流，请稍后重新发送",
@@ -122,6 +123,7 @@ const zh = {
     errorGeneric: "供应商未能给出回答",
     errorStopped: "对话已停止",
     errorHost: "Studio 拒绝了该请求",
+    errorStorage: "无法将对话保存到本机",
     usage: "输入 {input}，输出 {output}，缓存 {cached}",
 };
 
@@ -132,7 +134,7 @@ const ja = {
     stop: "停止",
     settings: "設定",
     clear: "会話を消去",
-    clearHint: "会話は Studio を閉じるまで保持される",
+    clearHint: "会話はこの端末に、このプロジェクトのものとして保存される",
     emptyTitle: "会話はまだない",
     emptyDescription: "開いているプロジェクトへの変更を伝える。変更はそれぞれ取り消し 1 ステップになる",
     notConfiguredTitle: "モデルが未接続",
@@ -169,7 +171,7 @@ const ja = {
     cancel: "キャンセル",
     saved: "モデルプロバイダーを保存した",
     saveFailed: "モデルプロバイダーを保存できなかった",
-    storageNote: "アドレスとモデルはプロジェクトに保存され、プロジェクトと一緒に移動する。認証情報はこの端末にだけ残る",
+    storageNote: "アドレスとモデルはプロジェクトに保存され、プロジェクトと一緒に移動する。認証情報と会話はこの端末にだけ残る",
     errorAuth: "プロバイダーが認証情報を拒否した",
     errorNotFound: "プロバイダーがこのモデルまたはアドレスを認識しない",
     errorRateLimit: "プロバイダーがレート制限中。しばらくしてから再送信する",
@@ -179,6 +181,7 @@ const ja = {
     errorGeneric: "プロバイダーが応答できなかった",
     errorStopped: "会話を停止した",
     errorHost: "Studio がリクエストを拒否した",
+    errorStorage: "会話をこの端末に保存できなかった",
     usage: "入力 {input}、出力 {output}、キャッシュ {cached}",
 };
 

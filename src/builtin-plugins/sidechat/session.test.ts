@@ -36,7 +36,7 @@ function replyFrames(url: string): string[] {
     ].map(chunk).concat("data: [DONE]\n\n");
 }
 
-function makeApp(options: { frozen?: boolean; secrets?: { name: string; available: boolean }[]; fullAccess?: boolean; tools?: PluginAgentToolSummary[] } = {}) {
+function makeApp(options: { frozen?: boolean; storageFails?: boolean; secrets?: { name: string; available: boolean }[]; fullAccess?: boolean; tools?: PluginAgentToolSummary[] } = {}) {
     const written: Stored = {};
     const sent: PluginNetworkRequest[] = [];
     const cancelled: string[] = [];
@@ -100,6 +100,26 @@ function makeApp(options: { frozen?: boolean; secrets?: { name: string; availabl
             }),
         },
     };
+    const storageDocuments = new Map<string, unknown>();
+    const storage = {
+        read: vi.fn(async (ref: { namespace: string; key: string }) => {
+            const id = ref.namespace + "/" + ref.key;
+            return storageDocuments.has(id)
+                ? answer({ found: true as const, value: storageDocuments.get(id) })
+                : answer({ found: false as const });
+        }),
+        write: vi.fn(async (ref: { namespace: string; key: string }, value: unknown) => {
+            if (options.storageFails) {
+                return { success: false as const, error: "the disk is full" };
+            }
+            storageDocuments.set(ref.namespace + "/" + ref.key, value);
+            return answer({ bytes: 1 });
+        }),
+        remove: vi.fn(async (ref: { namespace: string; key: string }) => {
+            return answer({ removed: storageDocuments.delete(ref.namespace + "/" + ref.key) });
+        }),
+        list: vi.fn(async () => answer({ keys: [...storageDocuments.keys()] })),
+    };
     const app = {
         services: {
             storage: {
@@ -113,9 +133,9 @@ function makeApp(options: { frozen?: boolean; secrets?: { name: string; availabl
             },
             workspace: { frozen: options.frozen ?? false },
         },
-        privileged: { agent },
+        privileged: { agent, storage },
     } as unknown as PluginApp;
-    return { app, written, sent, cancelled, toolCalls, toolCancels, secretSets, frameHandlers, agent };
+    return { app, written, sent, cancelled, toolCalls, toolCancels, secretSets, frameHandlers, agent, storage, storageDocuments };
 }
 
 const SETTINGS = { protocol: "anthropic" as const, baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5" };
@@ -401,5 +421,40 @@ describe("what a subscriber is given", () => {
         listener.mockClear();
         await session.saveSettings(SETTINGS);
         expect(listener).not.toHaveBeenCalled();
+    });
+});
+
+describe("the conversation on this machine", () => {
+    it("is written when an exchange ends and comes back when the panel opens again", async () => {
+        const { app, written, storageDocuments } = makeApp({ tools: [] });
+        written.settings = SETTINGS;
+        const first = new SidechatSession(app);
+        await first.load();
+        await first.send("read the hallway");
+        expect(storageDocuments.size).toBe(1);
+        const second = new SidechatSession(app);
+        await second.load();
+        expect(second.getSnapshot().entries).toEqual(first.getSnapshot().entries);
+    });
+
+    it("is removed when the conversation is cleared", async () => {
+        const { app, written, storageDocuments } = makeApp({ tools: [] });
+        written.settings = SETTINGS;
+        const session = new SidechatSession(app);
+        await session.load();
+        await session.send("go");
+        expect(storageDocuments.size).toBe(1);
+        session.clear();
+        expect(storageDocuments.size).toBe(0);
+    });
+
+    it("says so when the store cannot be written, and keeps the turn on screen", async () => {
+        const { app, written } = makeApp({ tools: [], storageFails: true });
+        written.settings = SETTINGS;
+        const session = new SidechatSession(app);
+        await session.load();
+        await session.send("go");
+        expect(session.getSnapshot().error?.kind).toBe("storage");
+        expect(session.getSnapshot().entries.length).toBeGreaterThan(0);
     });
 });

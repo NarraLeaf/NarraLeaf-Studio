@@ -22,6 +22,7 @@
   "permissions": [
     { "kind": "api", "capability": "network.request" },
     { "kind": "api", "capability": "secrets.use" },
-    { "kind": "api", "capability": "agentTools.call" }
+    { "kind": "api", "capability": "agentTools.call" },
+    { "kind": "api", "capability": "storage.use" }
   ]
 }

@@ -95,6 +95,7 @@ export type SidechatErrorKind =
     | "context_length"
     | "generic"
     | "host"
+    | "storage"
     | "aborted";
 
 /** A failure the panel has words for. `message` is the provider's own sentence when it gave one. */

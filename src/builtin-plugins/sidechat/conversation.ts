@@ -191,11 +191,17 @@ export async function runExchange(options: {
     signal: AbortSignal;
     onView: (view: SidechatTurnView) => void;
     titleOf: (name: string) => string;
+    /**
+     * The id this turn's view is known by. The session passes one from its own counter, which
+     * survives a restart with the conversation it saved; a caller that does not gets the next id
+     * of this run's counter.
+     */
+    id?: string;
 }): Promise<void> {
     const { protocol, provider, tools, messages, signal, onView, titleOf } = options;
     messages.push({ role: "user", text: options.text });
     turnCounter += 1;
-    const view: SidechatTurnView = { id: `turn-${turnCounter}`, text: "", tools: [], state: "streaming" };
+    const view: SidechatTurnView = { id: options.id ?? `turn-${turnCounter}`, text: "", tools: [], state: "streaming" };
     const publish = () => onView({ ...view, tools: view.tools.map(tool => ({ ...tool })) });
     publish();
 

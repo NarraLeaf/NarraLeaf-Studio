@@ -11,13 +11,16 @@
  *   `app.services.storage`, so they travel with the project and are versioned with it.
  * - **The credential** is the host's. This class names it, asks the host to have the author type it
  *   in a Studio window, and learns whether one is stored. It never sees the value.
- * - **The conversation** is this session's memory only. Closing Studio ends it.
+ * - **The conversation** is kept through `app.privileged.storage`: on this machine and outside the
+ *   project, keyed to the project the window has open. It is written when an exchange ends and read
+ *   back when the panel opens, so closing Studio does not end it.
  *
  * Comments in English per project convention.
  */
 
 import type { AgentCallResult, PluginAgentToolSummary, PluginApp } from "narraleaf-studio/plugin";
-import { runExchange, type SidechatTurnView, type ToolsBridge } from "./conversation";
+import { messagesForRequest, runExchange, type SidechatTurnView, type ToolsBridge } from "./conversation";
+import { CONVERSATION_KEY, CONVERSATION_NAMESPACE, restoreConversation, storeConversation } from "./history";
 import {
     SidechatError,
     createProvider,
@@ -132,6 +135,7 @@ export class SidechatSession {
                 fullAccess: access.success && access.data?.fullAccess === true,
             });
             await this.refreshCredential();
+            await this.restore();
         } catch (error) {
             this.patch({ ready: true, error: toSidechatError(error) });
         }
@@ -259,6 +263,7 @@ export class SidechatSession {
                 tools,
                 messages: this.messages,
                 text: message,
+                id: `turn-${this.entryCounter}`,
                 signal: controller.signal,
                 titleOf: (toolName: string) => titles.get(toolName) ?? toolName,
                 onView: view => {
@@ -272,6 +277,7 @@ export class SidechatSession {
         } finally {
             this.controller = null;
             this.patch({ running: false });
+            await this.save();
         }
     }
 
@@ -287,13 +293,16 @@ export class SidechatSession {
         void this.host.tools.cancel().catch(() => undefined);
     }
 
-    /** Forget the conversation. The provider settings stay. */
+    /** Forget the conversation, on screen and in this machine's store. The provider settings stay. */
     public clear(): void {
         if (this.snapshot.running) {
             return;
         }
         this.messages.length = 0;
         this.patch({ entries: [], error: null });
+        void this.app.privileged.storage
+            .remove({ namespace: CONVERSATION_NAMESPACE, key: CONVERSATION_KEY })
+            .catch(() => undefined);
     }
 
     /** The panel is going away. */
@@ -306,6 +315,44 @@ export class SidechatSession {
 
     private get host() {
         return this.app.privileged.agent;
+    }
+
+    /** Write the conversation where it is kept. A failure is shown, never thrown. */
+    private async save(): Promise<void> {
+        if (this.disposed) {
+            return;
+        }
+        try {
+            const answer = await this.app.privileged.storage.write(
+                { namespace: CONVERSATION_NAMESPACE, key: CONVERSATION_KEY },
+                storeConversation(this.snapshot.entries, messagesForRequest(this.messages), this.entryCounter),
+            );
+            if (!answer.success) {
+                throw new Error(answer.error ?? "Studio refused the request");
+            }
+        } catch (error) {
+            this.patch({ error: new SidechatError("storage", error instanceof Error ? error.message : String(error)) });
+        }
+    }
+
+    /** Read the conversation this project had last. A store that cannot be read is an empty panel. */
+    private async restore(): Promise<void> {
+        try {
+            const answer = await this.app.privileged.storage.read({ namespace: CONVERSATION_NAMESPACE, key: CONVERSATION_KEY });
+            if (!answer.success || !answer.data?.found) {
+                return;
+            }
+            const stored = restoreConversation(answer.data.value);
+            if (!stored) {
+                return;
+            }
+            this.messages.length = 0;
+            this.messages.push(...stored.messages);
+            this.entryCounter = stored.entryCounter;
+            this.patch({ entries: stored.entries });
+        } catch {
+            // The conversation stays empty; sending a message starts a new one.
+        }
     }
 
     private credentialName(): string | null {
