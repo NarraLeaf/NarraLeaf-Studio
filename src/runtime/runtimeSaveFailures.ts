@@ -19,6 +19,9 @@ type Failure = Omit<Partial<ReviewState>, "phase"> & {
     hidden?: boolean;
 };
 
+/** One card in the shell's review stack. */
+export type RuntimeSaveNotice = Failure;
+
 function createNotices() {
     const listeners = new Set<() => void>();
     const latest = new Map<string, symbol>();
@@ -93,6 +96,10 @@ function createNotices() {
 // The preload and renderer are separate bundles. Retain early failures until the shell mounts.
 const registry = Symbol.for("NarraLeaf.runtime.saveFailures");
 type Registry = WeakMap<object, ReturnType<typeof createNotices>>;
+
+/** What the shell reads and acts on: one stack per game. */
+export type RuntimeSaveNotices = ReturnType<typeof createNotices>;
+
 export function runtimeSaveNotices(game: object) {
     const root = globalThis as typeof globalThis & { [registry]?: Registry };
     const games = root[registry] ??= new WeakMap();

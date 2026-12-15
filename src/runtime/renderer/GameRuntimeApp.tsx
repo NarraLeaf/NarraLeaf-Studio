@@ -1,5 +1,5 @@
 import type { GameMenuModel } from "@shared/types/gameMenu";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { WINDOW_SCALE_DESIGN } from "@shared/types/appWindow";
 import {
     SCREENSHOT_UNSUPPORTED_MESSAGE,
@@ -19,7 +19,7 @@ import type { GameRuntimePackV1, GameRuntimePreloadBridge, GameSessionClaim } fr
 import type { UISurface } from "@shared/types/ui-editor/document";
 import { resolveEntrySurface } from "@shared/types/ui-editor/entrySurface";
 import { createMutationQueue } from "@/lib/ui-editor/runtime/app/mutationQueue";
-import { observeRuntimeMutation, runtimeSaveNotices } from "../runtimeSaveFailures";
+import { observeRuntimeMutation } from "../runtimeSaveFailures";
 import { translate } from "@/lib/i18n";
 import { ElementRendererRegistry } from "@/lib/ui-editor/runtime/ElementRendererRegistry";
 import { getSurfaceBackgroundColor } from "@/lib/ui-editor/runtime/surfaceBackground";
@@ -38,6 +38,7 @@ import { RuntimePluginHostController } from "@/lib/ui-editor/runtime/plugins/run
 import { carryRendererFailure } from "./RuntimeCrashBoundary";
 import { readStoryPosition } from "@/lib/ui-editor/runtime/app/lastStoryPosition";
 import { RuntimeSessionTakenScreen } from "./RuntimeSessionTakenScreen";
+import { StorageAlerts } from "./StorageAlerts";
 import { clearAutomaticRestarts, setRuntimeCrashPolicy } from "./crashPolicy";
 import { RuntimeSidecarBackend } from "./runtimeSidecarBackend";
 import { isMobileShellDocument, resolveStageViewport } from "./stageViewportConfig";
@@ -363,41 +364,6 @@ function runtimePersistence(bridge: GameRuntimePreloadBridge) {
         removeValue: (key: string) => observeRuntimeMutation("remove", key,
             () => enqueue(key, () => bridge.persistence.removeValue(key)), bridge),
     };
-}
-
-function StorageAlerts({ bridge }: { bridge: GameRuntimePreloadBridge }) {
-    const store = runtimeSaveNotices(bridge);
-    const notices = useSyncExternalStore(store.subscribe, store.snapshot);
-    if (!notices.length) return null;
-    return (
-        <div style={{ position: "fixed", top: "5%", right: "5%", maxWidth: "min(90vw, 26rem)",
-            maxHeight: "85vh", overflow: "auto", zIndex: 2147483647 }}>
-            {notices.some(item => item.hidden) && (
-                <button type="button" style={{ background: "#322338", color: "white", padding: 12 }} onClick={() => store.restore()}>
-                    {translate("game.storage.restore")}
-                </button>
-            )}
-            {notices.filter(item => !item.hidden).map(notice => (
-                <div key={notice.key} role="alert" style={{ padding: 16, marginBottom: 8, borderRadius: 8,
-                    color: "white", background: "#322338", overflowWrap: "anywhere", userSelect: "text" }}>
-                    <strong>{translate(`game.storage.${notice.kind}`)} {notice.number}</strong>
-                    {notice.kind !== "scan" && <div>{notice.target || translate("game.storage.unknown")}</div>}
-                    {notice.history && <div>{translate(`game.storage.${notice.history}`)}</div>}
-                    {notice.current && <div>{translate(`game.storage.${notice.current}`)}</div>}
-                    <p aria-live="polite">{translate(`game.storage.${notice.phase ?? "verify"}`)}</p>
-                    {notice.review && notice.phase !== "checked" && (
-                        <button type="button" disabled={notice.phase === "checking"} onClick={() => void store.check(notice)}>
-                            {translate("game.storage.check")}
-                        </button>
-                    )}
-                    {notice.close && notice.phase !== "checking" && (
-                        <button type="button" onClick={() => void store.check(notice, true)}>{translate("game.storage.stop")}</button>
-                    )}
-                    <button type="button" disabled={notice.phase === "checking"} onClick={() => store.dismiss(notice)}>{translate("game.storage.dismiss")}</button>
-                </div>
-            ))}
-        </div>
-    );
 }
 
 /**
