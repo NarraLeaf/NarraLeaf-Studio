@@ -20,7 +20,22 @@
 
 import type { AgentCallResult, PluginAgentToolSummary, PluginApp } from "narraleaf-studio/plugin";
 import { messagesForRequest, runExchange, type SidechatTurnView, type ToolsBridge } from "./conversation";
-import { CONVERSATION_KEY, CONVERSATION_NAMESPACE, restoreConversation, storeConversation } from "./history";
+import {
+    CONVERSATION_KEY,
+    CONVERSATION_NAMESPACE,
+    MAX_SESSIONS,
+    SESSIONS_NAMESPACE,
+    SESSION_INDEX_KEY,
+    createSessionId,
+    restoreConversation,
+    restoreSessionIndex,
+    sessionKey,
+    storeConversation,
+    storeSessionIndex,
+    titleOf,
+    type SessionIndex,
+    type SidechatSessionSummary,
+} from "./history";
 import {
     SidechatError,
     createProvider,
@@ -60,6 +75,10 @@ export type SidechatSnapshot = {
     fullAccess: boolean;
     running: boolean;
     entries: readonly SidechatEntry[];
+    /** The conversations this project keeps, most recently used first. */
+    sessions: readonly SidechatSessionSummary[];
+    /** The conversation on screen; null while the author is on a blank one. */
+    activeId: string | null;
     /** A failure that happened before a turn started, one that ended it, or one that kept the conversation from being saved. */
     error: SidechatError | null;
 };
@@ -104,10 +123,14 @@ export class SidechatSession {
         fullAccess: false,
         running: false,
         entries: [],
+        sessions: [],
+        activeId: null,
         error: null,
     };
     private readonly listeners = new Set<() => void>();
     private readonly messages: SidechatMessage[] = [];
+    private sessions: SidechatSessionSummary[] = [];
+    private activeId: string | null = null;
     private controller: AbortController | null = null;
     private entryCounter = 0;
     private disposed = false;
@@ -233,9 +256,16 @@ export class SidechatSession {
         }
         const controller = new AbortController();
         this.controller = controller;
+        this.ensureSession();
         this.entryCounter += 1;
         const userEntry: SidechatEntry = { kind: "user", id: `user-${this.entryCounter}`, text: message };
-        this.patch({ running: true, error: null, entries: [...this.snapshot.entries, userEntry] });
+        this.patch({
+            running: true,
+            error: null,
+            entries: [...this.snapshot.entries, userEntry],
+            sessions: [...this.sessions],
+            activeId: this.activeId,
+        });
         try {
             const listed = await this.host.tools.list();
             if (!listed.success || !listed.data) {
@@ -293,16 +323,64 @@ export class SidechatSession {
         void this.host.tools.cancel().catch(() => undefined);
     }
 
-    /** Forget the conversation, on screen and in this machine's store. The provider settings stay. */
-    public clear(): void {
+    /**
+     * Start a new conversation. What is on screen is saved first, so a blank panel is reached by
+     * pressing this and never by losing the conversation that was there.
+     */
+    public async startNew(): Promise<void> {
         if (this.snapshot.running) {
             return;
         }
+        await this.flush();
         this.messages.length = 0;
-        this.patch({ entries: [], error: null });
-        void this.app.privileged.storage
-            .remove({ namespace: CONVERSATION_NAMESPACE, key: CONVERSATION_KEY })
-            .catch(() => undefined);
+        this.entryCounter = 0;
+        this.activeId = null;
+        this.patch({ entries: [], activeId: null, error: null });
+        await this.saveIndex();
+    }
+
+    /** Open one of the conversations this project keeps. */
+    public async open(id: string): Promise<void> {
+        if (this.snapshot.running || id === this.activeId) {
+            return;
+        }
+        await this.flush();
+        try {
+            const answer = await this.storage.read({ namespace: SESSIONS_NAMESPACE, key: sessionKey(id) });
+            if (!answer.success) {
+                throw new Error(answer.error ?? "Studio refused the request");
+            }
+            const stored = answer.data.found ? restoreConversation(answer.data.value) : null;
+            this.messages.length = 0;
+            this.entryCounter = 0;
+            if (stored) {
+                this.messages.push(...stored.messages);
+                this.entryCounter = stored.entryCounter;
+            }
+            this.activeId = stored ? id : null;
+            this.patch({ entries: stored ? stored.entries : [], activeId: this.activeId, error: null });
+            await this.saveIndex();
+        } catch (error) {
+            this.patch({ error: new SidechatError("storage", error instanceof Error ? error.message : String(error)) });
+        }
+    }
+
+    /** Forget one conversation, whichever is open. The provider settings stay. */
+    public async remove(id: string): Promise<void> {
+        if (this.snapshot.running) {
+            return;
+        }
+        this.sessions = this.sessions.filter(summary => summary.id !== id);
+        if (this.activeId === id) {
+            this.messages.length = 0;
+            this.entryCounter = 0;
+            this.activeId = null;
+            this.patch({ entries: [], sessions: [...this.sessions], activeId: null, error: null });
+        } else {
+            this.patch({ sessions: [...this.sessions] });
+        }
+        await this.removeDocument(id);
+        await this.saveIndex();
     }
 
     /** The panel is going away. */
@@ -317,15 +395,52 @@ export class SidechatSession {
         return this.app.privileged.agent;
     }
 
+    private get storage() {
+        return this.app.privileged.storage;
+    }
+
     /** Write the conversation where it is kept. A failure is shown, never thrown. */
     private async save(): Promise<void> {
         if (this.disposed) {
             return;
         }
+        const id = this.activeId;
+        if (!id || this.snapshot.entries.length === 0) {
+            await this.saveIndex();
+            return;
+        }
         try {
-            const answer = await this.app.privileged.storage.write(
-                { namespace: CONVERSATION_NAMESPACE, key: CONVERSATION_KEY },
+            const answer = await this.storage.write(
+                { namespace: SESSIONS_NAMESPACE, key: sessionKey(id) },
                 storeConversation(this.snapshot.entries, messagesForRequest(this.messages), this.entryCounter),
+            );
+            if (!answer.success) {
+                throw new Error(answer.error ?? "Studio refused the request");
+            }
+            const title = titleOf(this.snapshot.entries);
+            const now = Date.now();
+            const existing = this.sessions.find(summary => summary.id === id);
+            this.sessions = [
+                { id, title, createdAt: existing?.createdAt ?? now, updatedAt: now },
+                ...this.sessions.filter(summary => summary.id !== id),
+            ];
+            this.trimSessions();
+            this.patch({ sessions: [...this.sessions] });
+            await this.saveIndex();
+        } catch (error) {
+            this.patch({ error: new SidechatError("storage", error instanceof Error ? error.message : String(error)) });
+        }
+    }
+
+    /** Write the list of conversations, including which one was open. */
+    private async saveIndex(): Promise<void> {
+        if (this.disposed) {
+            return;
+        }
+        try {
+            const answer = await this.storage.write(
+                { namespace: SESSIONS_NAMESPACE, key: SESSION_INDEX_KEY },
+                storeSessionIndex(this.activeId, this.sessions),
             );
             if (!answer.success) {
                 throw new Error(answer.error ?? "Studio refused the request");
@@ -335,24 +450,116 @@ export class SidechatSession {
         }
     }
 
-    /** Read the conversation this project had last. A store that cannot be read is an empty panel. */
+    /** Save what is on screen before the panel moves to another conversation. */
+    private async flush(): Promise<void> {
+        if (this.activeId && this.snapshot.entries.length > 0) {
+            await this.save();
+        }
+    }
+
+    /** Give the conversation on screen an id, so the next save has somewhere to put it. */
+    private ensureSession(): void {
+        if (this.activeId) {
+            return;
+        }
+        const id = createSessionId(Date.now());
+        const now = Date.now();
+        this.activeId = id;
+        this.sessions = [{ id, title: "", createdAt: now, updatedAt: now }, ...this.sessions];
+    }
+
+    /** Keep the list inside the store's limits: the oldest conversation goes first. */
+    private trimSessions(): void {
+        const dropped = this.sessions.slice(MAX_SESSIONS);
+        if (dropped.length === 0) {
+            return;
+        }
+        this.sessions = this.sessions.slice(0, MAX_SESSIONS);
+        for (const summary of dropped) {
+            void this.removeDocument(summary.id);
+        }
+    }
+
+    private async removeDocument(id: string): Promise<void> {
+        try {
+            await this.storage.remove({ namespace: SESSIONS_NAMESPACE, key: sessionKey(id) });
+        } catch {
+            // The list no longer names it; a file left behind is the store's to reclaim.
+        }
+    }
+
+    /**
+     * Read the list this project keeps, and open the conversation that was open last.
+     *
+     * A store written before conversations were listed has one document under `conversation`, so
+     * that one is adopted into the list rather than left invisible: the author had it on screen,
+     * and an upgrade must not read as losing it.
+     */
     private async restore(): Promise<void> {
         try {
-            const answer = await this.app.privileged.storage.read({ namespace: CONVERSATION_NAMESPACE, key: CONVERSATION_KEY });
-            if (!answer.success || !answer.data?.found) {
+            const index = await this.readIndex();
+            if (index) {
+                this.sessions = index.sessions;
+                this.activeId = null;
+                this.patch({ sessions: [...this.sessions], activeId: null });
+                if (index.activeId) {
+                    await this.openStored(index.activeId);
+                }
                 return;
             }
-            const stored = restoreConversation(answer.data.value);
-            if (!stored) {
-                return;
-            }
-            this.messages.length = 0;
-            this.messages.push(...stored.messages);
-            this.entryCounter = stored.entryCounter;
-            this.patch({ entries: stored.entries });
+            await this.adoptLegacyConversation();
         } catch {
             // The conversation stays empty; sending a message starts a new one.
         }
+    }
+
+    private async readIndex() {
+        const answer = await this.storage.read({ namespace: SESSIONS_NAMESPACE, key: SESSION_INDEX_KEY });
+        if (!answer.success) {
+            throw new Error(answer.error ?? "Studio refused the request");
+        }
+        return answer.data.found ? restoreSessionIndex(answer.data.value) : null;
+    }
+
+    private async adoptLegacyConversation(): Promise<void> {
+        const answer = await this.storage.read({ namespace: CONVERSATION_NAMESPACE, key: CONVERSATION_KEY });
+        if (!answer.success || !answer.data.found) {
+            return;
+        }
+        const stored = restoreConversation(answer.data.value);
+        if (!stored) {
+            return;
+        }
+        const id = createSessionId(Date.now());
+        const now = Date.now();
+        this.sessions = [{ id, title: titleOf(stored.entries), createdAt: now, updatedAt: now }];
+        this.activeId = id;
+        this.messages.length = 0;
+        this.messages.push(...stored.messages);
+        this.entryCounter = stored.entryCounter;
+        this.patch({ sessions: [...this.sessions], activeId: id, entries: stored.entries });
+        await this.storage.write(
+            { namespace: SESSIONS_NAMESPACE, key: sessionKey(id) },
+            storeConversation(stored.entries, stored.messages, stored.entryCounter),
+        );
+        await this.storage.remove({ namespace: CONVERSATION_NAMESPACE, key: CONVERSATION_KEY });
+        await this.saveIndex();
+    }
+
+    private async openStored(id: string): Promise<void> {
+        const answer = await this.storage.read({ namespace: SESSIONS_NAMESPACE, key: sessionKey(id) });
+        if (!answer.success || !answer.data.found) {
+            return;
+        }
+        const stored = restoreConversation(answer.data.value);
+        if (!stored) {
+            return;
+        }
+        this.messages.length = 0;
+        this.messages.push(...stored.messages);
+        this.entryCounter = stored.entryCounter;
+        this.activeId = id;
+        this.patch({ entries: stored.entries, activeId: id });
     }
 
     private credentialName(): string | null {

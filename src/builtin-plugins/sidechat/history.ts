@@ -14,12 +14,49 @@ import type { SidechatEntry } from "./session";
  * `{ kind, message }` and made an error again on the way in. Everything read back is checked: the
  * file is on disk, was written by an older version, or is a document another tool edited - the
  * panel must not be handed a shape it cannot draw.
+ *
+ * ## More than one conversation
+ *
+ * A project keeps a list of conversations, not one. The list is an index document (id, title, when
+ * it was last used) and each conversation is its own document, so opening one reads one file and
+ * the panel can show the list without reading any. The index names which one was open last, and a
+ * conversation becomes a document the first time a message is sent - a blank panel is not a
+ * conversation to list.
  */
 
 /** The namespace and key the conversation is kept under in this plugin's store. */
 export const CONVERSATION_NAMESPACE = "conversation";
 export const CONVERSATION_KEY = "current";
 export const CONVERSATION_VERSION = 1;
+
+/** The namespace the list and the conversations are kept under, one document each. */
+export const SESSIONS_NAMESPACE = "sessions";
+export const SESSION_INDEX_KEY = "index";
+export const SESSION_KEY_PREFIX = "session-";
+export const SESSION_INDEX_VERSION = 1;
+
+/** How many conversations one project keeps. The oldest goes when another arrives. */
+export const MAX_SESSIONS = 50;
+
+/** How much of the first message becomes the title. */
+const TITLE_MAX = 48;
+
+/** One conversation in the list: enough to draw a row without reading the conversation itself. */
+export type SidechatSessionSummary = {
+    id: string;
+    /** Taken from the first message; empty for a conversation that has none yet. */
+    title: string;
+    createdAt: number;
+    updatedAt: number;
+};
+
+export type SessionIndex = {
+    version: typeof SESSION_INDEX_VERSION;
+    /** The conversation that was open last, or null when the panel was left on a blank one. */
+    activeId: string | null;
+    /** Most recently used first. */
+    sessions: SidechatSessionSummary[];
+};
 
 type StoredError = { kind: SidechatErrorKind; message: string };
 
@@ -138,3 +175,57 @@ function isMessage(value: unknown): value is SidechatMessage {
     }
     return false;
 }
+
+/** The key one conversation's document is kept under. */
+export function sessionKey(id: string): string {
+    return SESSION_KEY_PREFIX + id;
+}
+
+/** A conversation's id: valid as a storage key and unique enough for one project's list. */
+export function createSessionId(now: number, random: string = Math.random().toString(36).slice(2, 8)): string {
+    return `s${now.toString(36)}${random}`;
+}
+
+/** The first thing the author said, in one line, as the list shows a conversation. */
+export function titleOf(entries: readonly SidechatEntry[]): string {
+    const first = entries.find(entry => entry.kind === "user");
+    if (!first || first.kind !== "user") {
+        return "";
+    }
+    const line = first.text.replace(/\s+/g, " ").trim();
+    return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1)}…` : line;
+}
+
+export function storeSessionIndex(activeId: string | null, sessions: readonly SidechatSessionSummary[]): SessionIndex {
+    return {
+        version: SESSION_INDEX_VERSION,
+        activeId,
+        sessions: sessions.map(summary => ({ ...summary })),
+    };
+}
+
+export function restoreSessionIndex(value: unknown): SessionIndex | null {
+    if (!isRecord(value) || value.version !== SESSION_INDEX_VERSION) {
+        return null;
+    }
+    if (value.activeId !== null && typeof value.activeId !== "string") {
+        return null;
+    }
+    if (!Array.isArray(value.sessions) || !value.sessions.every(isSessionSummary)) {
+        return null;
+    }
+    const sessions = [...value.sessions].sort((left, right) => right.updatedAt - left.updatedAt);
+    const activeId = typeof value.activeId === "string" && sessions.some(summary => summary.id === value.activeId)
+        ? value.activeId
+        : null;
+    return { version: SESSION_INDEX_VERSION, activeId, sessions };
+}
+
+function isSessionSummary(value: unknown): value is SidechatSessionSummary {
+    return isRecord(value)
+        && typeof value.id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value.id)
+        && typeof value.title === "string"
+        && typeof value.createdAt === "number" && Number.isFinite(value.createdAt)
+        && typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt);
+}
+

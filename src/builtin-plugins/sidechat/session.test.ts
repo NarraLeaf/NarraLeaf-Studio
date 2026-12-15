@@ -374,7 +374,7 @@ describe("stopping", () => {
     });
 });
 
-describe("clearing", () => {
+describe("deleting", () => {
     it("forgets the conversation and keeps the provider settings", async () => {
         const { app, written, agent } = makeApp({ tools: [] });
         written.settings = SETTINGS;
@@ -382,7 +382,7 @@ describe("clearing", () => {
         await session.load();
         await session.send("go");
         expect(session.getSnapshot().entries.length).toBeGreaterThan(0);
-        session.clear();
+        await session.remove(session.getSnapshot().activeId!);
         expect(session.getSnapshot().entries).toEqual([]);
         expect(session.getSnapshot().settings).toEqual(SETTINGS);
         expect(agent.network.cancel).not.toHaveBeenCalled();
@@ -396,7 +396,7 @@ describe("clearing", () => {
         await session.load();
         void session.send("go");
         await Promise.resolve();
-        session.clear();
+        await session.remove(session.getSnapshot().activeId!);
         expect(session.getSnapshot().entries).toHaveLength(1);
         session.dispose();
     });
@@ -425,13 +425,15 @@ describe("what a subscriber is given", () => {
 });
 
 describe("the conversation on this machine", () => {
+    const sessionDocuments = (documents: Map<string, unknown>) => [...documents.keys()].filter(key => key.startsWith("sessions/session-"));
+
     it("is written when an exchange ends and comes back when the panel opens again", async () => {
         const { app, written, storageDocuments } = makeApp({ tools: [] });
         written.settings = SETTINGS;
         const first = new SidechatSession(app);
         await first.load();
         await first.send("read the hallway");
-        expect(storageDocuments.size).toBe(1);
+        expect(sessionDocuments(storageDocuments)).toHaveLength(1);
         const second = new SidechatSession(app);
         await second.load();
         expect(second.getSnapshot().entries).toEqual(first.getSnapshot().entries);
@@ -443,9 +445,9 @@ describe("the conversation on this machine", () => {
         const session = new SidechatSession(app);
         await session.load();
         await session.send("go");
-        expect(storageDocuments.size).toBe(1);
-        session.clear();
-        expect(storageDocuments.size).toBe(0);
+        expect(sessionDocuments(storageDocuments)).toHaveLength(1);
+        await session.remove(session.getSnapshot().activeId!);
+        expect(sessionDocuments(storageDocuments)).toHaveLength(0);
     });
 
     it("says so when the store cannot be written, and keeps the turn on screen", async () => {
@@ -456,5 +458,115 @@ describe("the conversation on this machine", () => {
         await session.send("go");
         expect(session.getSnapshot().error?.kind).toBe("storage");
         expect(session.getSnapshot().entries.length).toBeGreaterThan(0);
+    });
+});
+
+describe("several conversations", () => {
+    it("lists a conversation once its first message is sent, not before", async () => {
+        const { app, written } = makeApp({ tools: [] });
+        written.settings = SETTINGS;
+        const session = new SidechatSession(app);
+        await session.load();
+        expect(session.getSnapshot().sessions).toEqual([]);
+        expect(session.getSnapshot().activeId).toBeNull();
+        await session.send("read the hallway");
+        const snapshot = session.getSnapshot();
+        expect(snapshot.sessions).toHaveLength(1);
+        expect(snapshot.sessions[0].title).toBe("read the hallway");
+        expect(snapshot.activeId).toBe(snapshot.sessions[0].id);
+    });
+
+    it("keeps what is on screen when another is started, and opens it again", async () => {
+        const { app, written } = makeApp({ tools: [] });
+        written.settings = SETTINGS;
+        const session = new SidechatSession(app);
+        await session.load();
+        await session.send("first conversation");
+        const firstId = session.getSnapshot().activeId;
+        const firstEntries = session.getSnapshot().entries;
+        await session.startNew();
+        expect(session.getSnapshot().activeId).toBeNull();
+        expect(session.getSnapshot().entries).toEqual([]);
+        expect(session.getSnapshot().sessions).toHaveLength(1);
+        await session.send("second conversation");
+        expect(session.getSnapshot().sessions).toHaveLength(2);
+        expect(session.getSnapshot().sessions[0].title).toBe("second conversation");
+        await session.open(firstId!);
+        expect(session.getSnapshot().activeId).toBe(firstId);
+        expect(session.getSnapshot().entries).toEqual(firstEntries);
+    });
+
+    it("removes a conversation and its document when it is deleted", async () => {
+        const { app, written, storageDocuments } = makeApp({ tools: [] });
+        written.settings = SETTINGS;
+        const session = new SidechatSession(app);
+        await session.load();
+        await session.send("first conversation");
+        const firstId = session.getSnapshot().activeId!;
+        await session.startNew();
+        await session.send("second conversation");
+        expect(storageDocuments.has("sessions/session-" + firstId)).toBe(true);
+        await session.remove(firstId);
+        expect(session.getSnapshot().sessions).toHaveLength(1);
+        expect(storageDocuments.has("sessions/session-" + firstId)).toBe(false);
+    });
+
+    it("empties the panel when the conversation it is showing is deleted", async () => {
+        const { app, written } = makeApp({ tools: [] });
+        written.settings = SETTINGS;
+        const session = new SidechatSession(app);
+        await session.load();
+        await session.send("go");
+        const id = session.getSnapshot().activeId!;
+        await session.remove(id);
+        expect(session.getSnapshot().activeId).toBeNull();
+        expect(session.getSnapshot().entries).toEqual([]);
+        expect(session.getSnapshot().sessions).toEqual([]);
+    });
+
+    it("adopts a store written before conversations were listed", async () => {
+        const { app, storageDocuments } = makeApp({ tools: [] });
+        const legacyEntries = [
+            { kind: "user", id: "user-1", text: "hello" },
+            { kind: "agent", view: { id: "turn-1", text: "Done.", tools: [], state: "done" } },
+        ];
+        storageDocuments.set("conversation/current", {
+            version: 1,
+            entryCounter: 1,
+            entries: legacyEntries,
+            messages: [{ role: "user", text: "hello" }],
+        });
+        const session = new SidechatSession(app);
+        await session.load();
+        expect(session.getSnapshot().entries).toEqual(legacyEntries);
+        expect(session.getSnapshot().sessions).toHaveLength(1);
+        expect(session.getSnapshot().sessions[0].title).toBe("hello");
+        expect(storageDocuments.has("conversation/current")).toBe(false);
+        const id = session.getSnapshot().activeId;
+        expect(storageDocuments.has("sessions/session-" + id)).toBe(true);
+    });
+
+    it("comes back on the conversation that was open, or on a blank one if that is where it was left", async () => {
+        const { app, written } = makeApp({ tools: [] });
+        written.settings = SETTINGS;
+        const first = new SidechatSession(app);
+        await first.load();
+        await first.send("go");
+        const openId = first.getSnapshot().activeId;
+        const entries = first.getSnapshot().entries;
+
+        const reopened = new SidechatSession(app);
+        await reopened.load();
+        expect(reopened.getSnapshot().activeId).toBe(openId);
+        expect(reopened.getSnapshot().entries).toEqual(entries);
+
+        await reopened.startNew();
+        const blank = new SidechatSession(app);
+        await blank.load();
+        expect(blank.getSnapshot().activeId).toBeNull();
+        expect(blank.getSnapshot().entries).toEqual([]);
+        expect(blank.getSnapshot().sessions).toHaveLength(1);
+        await blank.open(openId!);
+        expect(blank.getSnapshot().entries).toEqual(entries);
     });
 });

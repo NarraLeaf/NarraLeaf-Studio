@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Check, Loader2, MessageSquare, Settings, Square, Trash2, X } from "lucide-react";
+import { Check, History, Loader2, MessageSquare, Plus, Settings, Square, Trash2, X } from "lucide-react";
 import { ui, type PluginApp } from "narraleaf-studio/plugin";
 import { Markdown } from "./markdown";
 import { useSidechatTranslator, type SidechatMessageKey, type SidechatTranslator } from "./messages";
 import type { SidechatToolCall, SidechatTurnView } from "./conversation";
+import type { SidechatSessionSummary } from "./history";
 import type { SidechatError } from "./providers";
 import type { SidechatEntry, SidechatSession, SidechatSettings, SidechatSnapshot } from "./session";
 
@@ -217,11 +218,81 @@ function SettingsDialog({
     );
 }
 
+/** When a conversation was last used, in the reader's own language. */
+function formatUpdated(at: number, locale: string): string {
+    return new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(at);
+}
+
+type ListProps = {
+    snapshot: SidechatSnapshot;
+    tr: SidechatTranslator;
+    onOpen: (id: string) => void;
+    onDelete: (summary: SidechatSessionSummary) => void;
+};
+
+function SessionRow({ summary, active, running, tr, onOpen, onDelete }: {
+    summary: SidechatSessionSummary;
+    active: boolean;
+    running: boolean;
+    tr: SidechatTranslator;
+    onOpen: (id: string) => void;
+    onDelete: (summary: SidechatSessionSummary) => void;
+}) {
+    return (
+        <li className="flex min-w-0 items-center gap-1 rounded-md pr-1" data-sidechat-session={summary.id}>
+            <button
+                type="button"
+                aria-current={active ? "true" : undefined}
+                disabled={running}
+                onClick={() => onOpen(summary.id)}
+                className={"min-w-0 flex-1 rounded-md px-2 py-1.5 text-left hover:bg-fill disabled:cursor-not-allowed " + (active ? "bg-fill" : "")}
+            >
+                <span className="block truncate text-xs text-fg">{summary.title || tr.t("historyUntitled")}</span>
+                <span className="block truncate text-2xs leading-4 text-fg-subtle">
+                    {tr.t("historyUpdated", { time: formatUpdated(summary.updatedAt, tr.locale) })}
+                </span>
+            </button>
+            <ui.IconButton
+                size="sm"
+                aria-label={tr.t("historyDelete")}
+                data-tip={tr.t("historyDelete")}
+                disabled={running}
+                onClick={() => onDelete(summary)}
+            >
+                <Trash2 className="h-3.5 w-3.5" />
+            </ui.IconButton>
+        </li>
+    );
+}
+
+function ConversationList({ snapshot, tr, onOpen, onDelete }: ListProps) {
+    if (snapshot.sessions.length === 0) {
+        return <ui.Panel.EmptyState className="border-0" icon={<History className="h-5 w-5" />} title={tr.t("historyEmpty")} />;
+    }
+    return (
+        <ul className="flex min-w-0 flex-col" aria-label={tr.t("history")}>
+            {snapshot.sessions.map(summary => (
+                <SessionRow
+                    key={summary.id}
+                    summary={summary}
+                    active={summary.id === snapshot.activeId}
+                    running={snapshot.running}
+                    tr={tr}
+                    onOpen={onOpen}
+                    onDelete={onDelete}
+                />
+            ))}
+        </ul>
+    );
+}
+
 export function SidechatPanel({ app, session }: { app: PluginApp; session: SidechatSession }) {
     const tr = useSidechatTranslator(app);
     const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
     const [draft, setDraft] = useState("");
     const [settingsOpen, setSettingsOpen] = useState(false);
+    const [historyOpen, setHistoryOpen] = useState(false);
+    const [pendingDelete, setPendingDelete] = useState<SidechatSessionSummary | null>(null);
     const scroller = useRef<HTMLDivElement | null>(null);
     const pinned = useRef(true);
 
@@ -252,12 +323,25 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                 <div className="flex shrink-0 items-center gap-1">
                     <ui.IconButton
                         size="sm"
-                        aria-label={tr.t("clear")}
-                        data-tip={tr.t("clear")}
-                        disabled={snapshot.running || snapshot.entries.length === 0}
-                        onClick={() => session.clear()}
+                        aria-label={tr.t("history")}
+                        data-tip={tr.t("history")}
+                        aria-pressed={historyOpen}
+                        className={historyOpen ? "bg-fill" : undefined}
+                        onClick={() => setHistoryOpen(open => !open)}
                     >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <History className="h-3.5 w-3.5" />
+                    </ui.IconButton>
+                    <ui.IconButton
+                        size="sm"
+                        aria-label={tr.t("historyNew")}
+                        data-tip={tr.t("historyNew")}
+                        disabled={snapshot.running}
+                        onClick={() => {
+                            setHistoryOpen(false);
+                            void session.startNew();
+                        }}
+                    >
+                        <Plus className="h-3.5 w-3.5" />
                     </ui.IconButton>
                     <ui.IconButton size="sm" aria-label={tr.t("settings")} data-tip={tr.t("settings")} onClick={() => setSettingsOpen(true)}>
                         <Settings className="h-3.5 w-3.5" />
@@ -278,81 +362,113 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                 />
             </div>
 
-            <div
-                ref={scroller}
-                className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
-                onScroll={event => {
-                    const element = event.currentTarget;
-                    pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
-                }}
-            >
-                {!snapshot.ready ? (
-                    <div className="flex h-full items-center justify-center text-fg-subtle">
-                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                    </div>
-                ) : snapshot.entries.length === 0 && !snapshot.error ? (
-                    <ui.Panel.EmptyState
-                        className="border-0"
-                        icon={<MessageSquare className="h-5 w-5" />}
-                        title={snapshot.configured ? tr.t("emptyTitle") : tr.t("notConfiguredTitle")}
-                        description={snapshot.configured ? tr.t("emptyDescription") : tr.t("notConfiguredDescription")}
-                        actions={snapshot.configured ? undefined : (
-                            <ui.Button size="sm" variant="secondary" onClick={() => setSettingsOpen(true)}>{tr.t("configure")}</ui.Button>
-                        )}
+            {historyOpen ? (
+                <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+                    <ConversationList
+                        snapshot={snapshot}
+                        tr={tr}
+                        onOpen={id => {
+                            setHistoryOpen(false);
+                            void session.open(id);
+                        }}
+                        onDelete={setPendingDelete}
                     />
-                ) : (
-                    <div className="flex min-w-0 flex-col gap-2">
-                        {/*
-                          * Only what is finished is announced: a reply arriving token by token would
-                          * otherwise be read out word by word. The turn still being written is drawn
-                          * right after it, with its own announcements off.
-                          */}
-                        <div role="log" aria-live="polite" aria-relevant="additions" aria-label={tr.t("transcriptAria")} className="flex min-w-0 flex-col gap-2 empty:hidden">
-                            {settled.map(entry => <Entry key={entry.kind === "user" ? entry.id : entry.view.id} entry={entry} tr={tr} />)}
-                        </div>
-                        {streaming && streaming.kind === "agent" ? (
-                            <div aria-live="off" className="flex min-w-0 flex-col gap-2">
-                                <AgentTurn view={streaming.view} tr={tr} />
-                            </div>
-                        ) : null}
-                        {snapshot.error ? <Notice error={snapshot.error} tr={tr} /> : null}
-                    </div>
-                )}
-            </div>
-
-            <div className="border-t border-edge px-3 py-2">
-                <ui.TextArea
-                    size="sm"
-                    fullWidth
-                    rows={2}
-                    value={draft}
-                    placeholder={tr.t("composerPlaceholder")}
-                    aria-label={tr.t("composerAria")}
-                    onChange={event => setDraft(event.target.value)}
-                    onKeyDown={event => {
-                        if (event.key === "Enter" && !event.shiftKey) {
-                            event.preventDefault();
-                            send();
-                        }
+                </div>
+            ) : (
+                <div
+                    ref={scroller}
+                    className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+                    onScroll={event => {
+                        const element = event.currentTarget;
+                        pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
                     }}
-                />
-                <div className="mt-2 flex justify-end">
-                    {snapshot.running ? (
-                        <ui.Button variant="secondary" size="sm" onClick={() => session.stop()}>
-                            <Square className="h-3 w-3" aria-hidden />
-                            {tr.t("stop")}
-                        </ui.Button>
+                >
+                    {!snapshot.ready ? (
+                        <div className="flex h-full items-center justify-center text-fg-subtle">
+                            <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                        </div>
+                    ) : snapshot.entries.length === 0 && !snapshot.error ? (
+                        <ui.Panel.EmptyState
+                            className="border-0"
+                            icon={<MessageSquare className="h-5 w-5" />}
+                            title={snapshot.configured ? tr.t("emptyTitle") : tr.t("notConfiguredTitle")}
+                            description={snapshot.configured ? tr.t("emptyDescription") : tr.t("notConfiguredDescription")}
+                            actions={snapshot.configured ? undefined : (
+                                <ui.Button size="sm" variant="secondary" onClick={() => setSettingsOpen(true)}>{tr.t("configure")}</ui.Button>
+                            )}
+                        />
                     ) : (
-                        <ui.Button variant="primary" size="sm" disabled={!snapshot.configured || draft.trim() === ""} onClick={send}>
-                            {tr.t("send")}
-                        </ui.Button>
+                        <div className="flex min-w-0 flex-col gap-2">
+                            {/*
+                              * Only what is finished is announced: a reply arriving token by token would
+                              * otherwise be read out word by word. The turn still being written is drawn
+                              * right after it, with its own announcements off.
+                              */}
+                            <div role="log" aria-live="polite" aria-relevant="additions" aria-label={tr.t("transcriptAria")} className="flex min-w-0 flex-col gap-2 empty:hidden">
+                                {settled.map(entry => <Entry key={entry.kind === "user" ? entry.id : entry.view.id} entry={entry} tr={tr} />)}
+                            </div>
+                            {streaming && streaming.kind === "agent" ? (
+                                <div aria-live="off" className="flex min-w-0 flex-col gap-2">
+                                    <AgentTurn view={streaming.view} tr={tr} />
+                                </div>
+                            ) : null}
+                            {snapshot.error ? <Notice error={snapshot.error} tr={tr} /> : null}
+                        </div>
                     )}
                 </div>
-            </div>
+            )}
+
+            {historyOpen ? null : (
+                <div className="border-t border-edge px-3 py-2">
+                    <ui.TextArea
+                        size="sm"
+                        fullWidth
+                        rows={2}
+                        value={draft}
+                        placeholder={tr.t("composerPlaceholder")}
+                        aria-label={tr.t("composerAria")}
+                        onChange={event => setDraft(event.target.value)}
+                        onKeyDown={event => {
+                            if (event.key === "Enter" && !event.shiftKey) {
+                                event.preventDefault();
+                                send();
+                            }
+                        }}
+                    />
+                    <div className="mt-2 flex justify-end">
+                        {snapshot.running ? (
+                            <ui.Button variant="secondary" size="sm" onClick={() => session.stop()}>
+                                <Square className="h-3 w-3" aria-hidden />
+                                {tr.t("stop")}
+                            </ui.Button>
+                        ) : (
+                            <ui.Button variant="primary" size="sm" disabled={!snapshot.configured || draft.trim() === ""} onClick={send}>
+                                {tr.t("send")}
+                            </ui.Button>
+                        )}
+                    </div>
+                </div>
+            )}
 
             {settingsOpen ? (
                 <SettingsDialog session={session} snapshot={snapshot} tr={tr} onClose={() => setSettingsOpen(false)} />
             ) : null}
+
+            <ui.ConfirmModal
+                isOpen={pendingDelete !== null}
+                onClose={() => setPendingDelete(null)}
+                onConfirm={() => {
+                    const target = pendingDelete;
+                    setPendingDelete(null);
+                    if (target) {
+                        void session.remove(target.id);
+                    }
+                }}
+                title={tr.t("historyDeleteTitle")}
+                message={tr.t("historyDeleteMessage")}
+                confirmText={tr.t("delete")}
+                cancelText={tr.t("cancel")}
+            />
         </ui.Panel.Root>
     );
 }

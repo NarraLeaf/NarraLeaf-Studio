@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { restoreConversation, storeConversation } from "./history";
+import {
+    createSessionId,
+    restoreConversation,
+    restoreSessionIndex,
+    sessionKey,
+    storeConversation,
+    storeSessionIndex,
+    titleOf,
+} from "./history";
 import { SidechatError, type SidechatMessage } from "./providers";
 import type { SidechatEntry } from "./session";
 
@@ -45,5 +53,49 @@ describe("the conversation as it is kept", () => {
         expect(restoreConversation({ version: 1, entryCounter: 1, entries: "no", messages: [] })).toBeNull();
         expect(restoreConversation({ version: 1, entryCounter: 1, entries: [{ kind: "user" }], messages: [] })).toBeNull();
         expect(restoreConversation({ version: 1, entryCounter: 1, entries: [], messages: [{ role: "narrator" }] })).toBeNull();
+    });
+});
+
+describe("the list of conversations", () => {
+    const SUMMARIES = [
+        { id: "solder", title: "the hallway", createdAt: 10, updatedAt: 20 },
+        { id: "snewer", title: "the garden", createdAt: 30, updatedAt: 40 },
+    ];
+
+    it("keeps which one was open and gives the list back most recently used first", () => {
+        const restored = restoreSessionIndex(throughJson(storeSessionIndex("snewer", SUMMARIES)));
+        expect(restored?.activeId).toBe("snewer");
+        expect(restored?.sessions.map(summary => summary.id)).toEqual(["snewer", "solder"]);
+    });
+
+    it("forgets which one was open when the list no longer has it", () => {
+        const restored = restoreSessionIndex({ version: 1, activeId: "sgone", sessions: SUMMARIES });
+        expect(restored?.activeId).toBeNull();
+        expect(restored?.sessions).toHaveLength(2);
+    });
+
+    it("answers null for a list this version cannot draw", () => {
+        expect(restoreSessionIndex(null)).toBeNull();
+        expect(restoreSessionIndex({ version: 2, activeId: null, sessions: [] })).toBeNull();
+        expect(restoreSessionIndex({ version: 1, activeId: 7, sessions: [] })).toBeNull();
+        const badId = [{ id: "bad id", title: "", createdAt: 1, updatedAt: 1 }];
+        expect(restoreSessionIndex({ version: 1, activeId: null, sessions: badId })).toBeNull();
+        const badTitle = [{ id: "s1", title: 7, createdAt: 1, updatedAt: 1 }];
+        expect(restoreSessionIndex({ version: 1, activeId: null, sessions: badTitle })).toBeNull();
+    });
+});
+
+describe("a conversation's id and its title", () => {
+    it("makes an id that is a valid store key, and a key that carries it", () => {
+        const id = createSessionId(1000, "abcdef");
+        expect(id).toBe("srsabcdef");
+        expect(sessionKey(id)).toBe("session-srsabcdef");
+        expect(createSessionId(1000, "abcdef")).not.toBe(createSessionId(1000, "ghijkl"));
+    });
+
+    it("takes the title from the first thing the author said, in one line", () => {
+        expect(titleOf([])).toBe("");
+        expect(titleOf([{ kind: "user", id: "u", text: "  read\n\nthe   hallway  " }])).toBe("read the hallway");
+        expect(titleOf([{ kind: "user", id: "u", text: "x".repeat(60) }])).toBe("x".repeat(47) + "…");
     });
 });
