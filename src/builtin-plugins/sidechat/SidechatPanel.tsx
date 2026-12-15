@@ -318,10 +318,9 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
     const settled = snapshot.entries.filter(entry => entry.kind === "user" || entry.view.state !== "streaming");
     const activeTitle = snapshot.sessions.find(summary => summary.id === snapshot.activeId)?.title ?? "";
     // A conversation gets its title from its first message, which is saved when the turn ends: until
-    // then it has an id and no name, and must not read as a brand new conversation.
-    const heading = snapshot.activeId
-        ? activeTitle || tr.t("historyUntitled")
-        : tr.t("historyNew");
+    // then it has an id and no name. A blank one shows nothing here rather than repeating what the
+    // empty state below it already says.
+    const heading = snapshot.activeId ? activeTitle || tr.t("historyUntitled") : "";
 
     return (
         <ui.Panel.Root padded={false}>
@@ -330,7 +329,7 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
               * instead. Repeating the panel title here read as two title bars stacked.
               */}
             <div className="flex items-center justify-between gap-2 border-b border-edge px-3 py-2">
-                <div className="min-w-0 truncate text-xs text-fg-muted">
+                <div className={"min-w-0 truncate text-xs " + (snapshot.activeId ? "text-fg" : "text-fg-subtle")}>
                     {heading}
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
@@ -451,8 +450,8 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                             <ui.Button
                                 variant="ghost"
                                 size="sm"
-                                className="min-w-0"
-                                data-tip={tr.t("settings")}
+                                className="min-w-0 px-1"
+                                data-tip={tr.t("settingsTitle")}
                                 onClick={() => setSettingsOpen(true)}
                             >
                                 <span className="truncate text-2xs">
