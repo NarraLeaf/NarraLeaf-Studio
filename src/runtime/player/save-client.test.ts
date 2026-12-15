@@ -16,6 +16,20 @@ function setup() {
 }
 
 describe("first-write receipts", () => {
+    it("scopes pending writes by game, method and target until the host confirms them", async () => {
+        const { request, open } = setup();
+        const client = open();
+        request.mockResolvedValueOnce({ ok: true, result: { written: true } });
+        expect(client.hasPending("saves.write", "slot")).toBe(false);
+        const { response } = client.write({ id: " slot ", savedGame: {} });
+        expect(client.hasPending("saves.write", "slot")).toBe(true);
+        expect(client.hasPending("saves.write", "other")).toBe(false);
+        expect(client.hasPending("persistence.setValue", "slot")).toBe(false);
+        expect(open("@studio/other").hasPending("saves.write", "slot")).toBe(false);
+        await response;
+        expect(client.hasPending("saves.write", "slot")).toBe(false);
+    });
+
     it("persists the target before dispatch and separates publication from later changes", async () => {
         const { data, request, open } = setup();
         request.mockImplementationOnce(async (_, params) => {
@@ -37,8 +51,10 @@ describe("first-write receipts", () => {
         expect(request.mock.calls.slice(1)).toEqual([
             ["saves.getOperation", { operationId }], ["saves.read", { id: "slot" }],
         ]);
+        expect(open().hasPending("saves.write", "slot")).toBe(true);
         expect(data.size).toBe(1);
         if (item?.status === "fulfilled") item.value.acknowledge?.();
+        expect(open().hasPending("saves.write", "slot")).toBe(false);
         expect(data.size).toBe(0);
     });
 
@@ -49,6 +65,9 @@ describe("first-write receipts", () => {
         await expect(response).rejects.toThrow("timeout");
         request.mockResolvedValueOnce({ ok: true, result: { operationId, phase, current: "matches" } });
         expect(await open().recoverPending()).toMatchObject([{ value: { result: { state: "pending" } } }]);
+        expect(open().hasPending("persistence.setValue", "k")).toBe(true);
+        expect(open().hasPending("persistence.setValue", "other")).toBe(false);
+        expect(open().hasPending("saves.write", "k")).toBe(false);
         expect(request).toHaveBeenCalledTimes(2);
         expect(data.size).toBe(1);
     });
@@ -67,6 +86,8 @@ describe("first-write receipts", () => {
         expect(request).toHaveBeenLastCalledWith("persistence.getValue", { key: " k " });
         request.mockResolvedValueOnce({ ok: false, error: { code: "unsupported", message: "method" } });
         expect(await open().recoverPending()).toMatchObject([{ value: { result: { state: "unavailable" } } }]);
+        expect(open().hasPending("persistence.setValue", " k ")).toBe(true);
+        expect(open().hasPending("persistence.setValue", "k")).toBe(false);
         expect(data.size).toBe(1);
     });
 
