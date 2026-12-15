@@ -62,6 +62,13 @@ export type AgentErrorCode =
     | "untrusted"
     /** The call is valid but the operation is not possible in this state. */
     | "unavailable"
+    /**
+     * The author did not allow this call to run: they declined it, or the question went unanswered
+     * because the conversation was stopped, the window closed or the wait ran out. Nothing was
+     * changed. Separate from `unavailable` so a refused write reads as not run rather than as a
+     * failure - it is an answer, not a fault.
+     */
+    | "declined"
     /** Something broke that is not the agent's fault. */
     | "internal";
 
@@ -84,6 +91,7 @@ const AGENT_ERROR_CODE_SET: Record<AgentErrorCode, true> = {
     path_not_allowed: true,
     untrusted: true,
     unavailable: true,
+    declined: true,
     internal: true,
 };
 

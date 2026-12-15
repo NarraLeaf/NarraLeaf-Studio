@@ -15,6 +15,7 @@ import type {
     PluginSecretSummary,
 } from "@shared/types/pluginCapabilities";
 import { agentRefusal, type AgentCallResult } from "@shared/agent/protocol";
+import { agentToolTitle } from "@shared/agent/toolTitles";
 import { validateAgentArgs } from "@shared/agent/validateArgs";
 import { isRecord } from "@shared/utils/isRecord";
 import type { App } from "../../../app";
@@ -24,6 +25,7 @@ import { lookupHostAddresses, refuseOwnLoopbackDestination } from "../../utils/o
 import { currentUseSystemProxy } from "../downloadProxy";
 import { machineVault } from "../security/machineVault";
 import { summarizeCallArgs } from "./callSummary";
+import { getMainTranslator } from "../../i18n";
 import {
     originOf,
     pluginRequestHeaders,
@@ -374,13 +376,30 @@ export class PluginAgentManager {
         return {
             tools: this.app.getAgentManager().listTools().map(tool => ({
                 name: tool.name,
-                title: tool.title,
+                title: this.toolTitle(tool.name, tool.title),
                 description: tool.description,
                 inputSchema: tool.inputSchema,
                 write: tool.write,
                 drivesGame: tool.drivesGame === true,
             })),
         };
+    }
+
+    /**
+     * A tool's title in the interface language.
+     *
+     * The title is what the author reads - in the panel's tool rows and in the window that asks
+     * before a write - so it follows the interface language, the way the Agent log's does. The name
+     * is what the model calls and never changes with it. A run with no language to read (a test, a
+     * headless build) keeps the table's English title.
+     */
+    private toolTitle(name: string, fallback: string): string {
+        try {
+            const { t, has } = getMainTranslator(this.app);
+            return agentToolTitle({ t, has }, name);
+        } catch {
+            return fallback;
+        }
     }
 
     /** What this plugin's author has allowed for this session. */
@@ -474,7 +493,7 @@ export class PluginAgentManager {
 
         let writesConfirmed = false;
         if (descriptor.write) {
-            const decision = await this.confirmWrite(window, actor.pluginId, clientName, descriptor.name, descriptor.title, projectPath, args);
+            const decision = await this.confirmWrite(window, actor.pluginId, clientName, descriptor.name, this.toolTitle(descriptor.name, descriptor.title), projectPath, args);
             if (decision !== "allowed") {
                 return notRun(name, decision);
             }
@@ -486,7 +505,7 @@ export class PluginAgentManager {
         const routed = Object.prototype.hasOwnProperty.call(descriptor.inputSchema.properties ?? {}, "project")
             ? { ...args, project: projectPath }
             : args;
-        return agent.callTool(descriptor, routed, { clientName, writesConfirmed });
+        return agent.callTool(descriptor, routed, { clientName, writesConfirmed, writesAskPerCall: true });
     }
 
     /** Put one write to the author, unless this plugin is already allowed to make it. */
@@ -649,7 +668,7 @@ function notRun(
         window_closed: `The author's window closed before they answered, so ${tool} was not run. Nothing was changed.`,
     };
     return agentRefusal(
-        "unavailable",
+        "declined",
         sentences[reason],
         "Ask what they would prefer, or continue with tools that do not change the project.",
     );

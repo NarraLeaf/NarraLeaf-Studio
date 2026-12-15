@@ -60,6 +60,20 @@ describe("a reply", () => {
         expect(markup).toContain("https://example.com/guide");
     });
 
+    it("draws a quote as a quote, with its inline pieces", () => {
+        const markup = html("Before.\n\n> 雨夜，街灯在积水里碎成一片金色。\n> 第二行\n\nAfter.");
+        expect(markup).toContain("<blockquote");
+        expect(markup).toContain("雨夜，街灯在积水里碎成一片金色。\n第二行");
+        expect(markup).toContain("Before.");
+        expect(markup).toContain("After.");
+    });
+
+    it("does not take a quote's marker for the start of a quote in a fenced block", () => {
+        const markup = html("```\n> quoted code\n```");
+        expect(markup).not.toContain("<blockquote");
+        expect(markup).toContain("&gt; quoted code");
+    });
+
     it("does not turn markup a model wrote into elements", () => {
         const markup = html('<img src="https://example.com/x.png" onerror="alert(1)"> <b>bold</b> <script>alert(1)</script>');
         // No element is made of any of it: the tags are escaped, so the words inside them are text.

@@ -86,6 +86,13 @@ export type AgentCallContext = {
      * have.
      */
     writesConfirmed?: boolean;
+    /**
+     * This client asks the author about each write itself, in Studio's own window, so
+     * `writes_disabled` does not describe it: its writes are governed by that question, not by the
+     * Settings switch. Set by the plugin's agent runner, whose windows are the question; every MCP
+     * call leaves it unset.
+     */
+    writesAskPerCall?: boolean;
 };
 
 export type AgentMcpServerOptions = {

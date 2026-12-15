@@ -614,6 +614,7 @@ export const workspace = {
                 path_not_allowed: "許可されていないフォルダー",
                 untrusted: "信頼されていないプロジェクト",
                 unavailable: "実行できない",
+                declined: "未実行",
                 internal: "内部エラー",
             },
         },

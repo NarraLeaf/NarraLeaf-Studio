@@ -655,6 +655,7 @@ export const workspace = {
                 path_not_allowed: "Folder not allowed",
                 untrusted: "Project not trusted",
                 unavailable: "Unavailable",
+                declined: "Not run",
                 internal: "Internal error",
             },
         },

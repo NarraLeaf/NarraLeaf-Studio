@@ -22,7 +22,10 @@ const VALUE_MAX = 48;
 /** One value as the author reads it: text for a string, a compact form for anything else. */
 function readable(value: unknown): string {
     if (typeof value === "string") {
-        return value;
+        // A `.story` source carries `⟦…⟧` anchors: row and scene ids the model writes back so the
+        // write lands on the same rows. They are bookkeeping, and an id is not something the author
+        // reads, so the line names the scene without them.
+        return value.replace(/\s*⟦[^⟧\n]*⟧/g, "");
     }
     if (typeof value === "number" || typeof value === "boolean" || value === null) {
         return String(value);

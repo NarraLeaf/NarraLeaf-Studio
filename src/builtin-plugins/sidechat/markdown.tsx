@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 /**
  * A small Markdown renderer for what a model writes back.
  *
- * It covers what a reply in this panel actually contains: paragraphs, lists, fenced code, inline
- * code, emphasis, and links. Everything else is shown as the text it was written as.
+ * It covers what a reply in this panel actually contains: paragraphs, lists, quotes, fenced code,
+ * inline code, emphasis, and links. Everything else is shown as the text it was written as.
  *
  * Two things it deliberately does not do:
  *
@@ -19,14 +19,16 @@ import type { ReactNode } from "react";
 type Block =
     | { kind: "paragraph"; text: string }
     | { kind: "code"; language: string; code: string }
-    | { kind: "list"; items: string[] };
+    | { kind: "list"; items: string[] }
+    | { kind: "quote"; text: string };
 
-/** Split a reply into blocks: fenced code first, then blank-line-separated paragraphs and lists. */
+/** Split a reply into blocks: fenced code first, then blank-line-separated paragraphs, lists and quotes. */
 function toBlocks(source: string): Block[] {
     const blocks: Block[] = [];
     const lines = source.replace(/\r\n?/g, "\n").split("\n");
     let paragraph: string[] = [];
     let list: string[] = [];
+    let quote: string[] = [];
     const endParagraph = () => {
         if (paragraph.length > 0) {
             blocks.push({ kind: "paragraph", text: paragraph.join("\n") });
@@ -39,11 +41,18 @@ function toBlocks(source: string): Block[] {
             list = [];
         }
     };
+    const endQuote = () => {
+        if (quote.length > 0) {
+            blocks.push({ kind: "quote", text: quote.join("\n") });
+            quote = [];
+        }
+    };
     for (let index = 0; index < lines.length; index += 1) {
         const line = lines[index];
         if (line.trimStart().startsWith("```")) {
             endParagraph();
             endList();
+            endQuote();
             const language = line.trimStart().slice(3).trim();
             const code: string[] = [];
             index += 1;
@@ -57,19 +66,30 @@ function toBlocks(source: string): Block[] {
         if (line.trim() === "") {
             endParagraph();
             endList();
+            endQuote();
+            continue;
+        }
+        const quoted = /^\s*>\s?(.*)$/.exec(line);
+        if (quoted) {
+            endParagraph();
+            endList();
+            quote.push(quoted[1]);
             continue;
         }
         const item = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line);
         if (item) {
             endParagraph();
+            endQuote();
             list.push(item[1]);
             continue;
         }
         endList();
+        endQuote();
         paragraph.push(line);
     }
     endParagraph();
     endList();
+    endQuote();
     return blocks;
 }
 
@@ -142,6 +162,13 @@ export function Markdown({ text }: { text: string }) {
                                 <li key={key + "-" + String(itemIndex)} className="break-words">{toInline(item, key + "-" + String(itemIndex))}</li>
                             ))}
                         </ul>
+                    );
+                }
+                if (block.kind === "quote") {
+                    return (
+                        <blockquote key={key} className="border-l-2 border-edge-strong pl-2 text-fg-muted">
+                            <p className="whitespace-pre-wrap break-words">{toInline(block.text, key)}</p>
+                        </blockquote>
                     );
                 }
                 return (

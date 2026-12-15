@@ -605,6 +605,7 @@ export const workspace = {
                 path_not_allowed: "文件夹未授权",
                 untrusted: "项目未受信任",
                 unavailable: "无法执行",
+                declined: "未执行",
                 internal: "内部错误",
             },
         },

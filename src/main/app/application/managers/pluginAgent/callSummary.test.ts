@@ -53,4 +53,9 @@ describe("the line for one call", () => {
     it("shows a value as it was given, without interpreting it", () => {
         expect(summarizeCallArgs({ name: "<b>bold</b>" })).toBe("name: <b>bold</b>");
     });
+
+    it("drops the row and scene anchors a story source carries, which name nothing a person reads", () => {
+        const source = "#nlstory 1 #story 骨架 #scene 走廊 ⟦f306e2d5-70c0-421b-ba8a-c7b2d3ce9d33⟧\nNarra: 你迟到了。 ⟦4f2a91c0⟧";
+        expect(summarizeCallArgs({ source })).toBe("source: #nlstory 1 #story 骨架 #scene 走廊 Narra: 你迟到了。");
+    });
 });

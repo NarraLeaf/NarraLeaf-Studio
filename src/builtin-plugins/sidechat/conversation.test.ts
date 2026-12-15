@@ -179,7 +179,7 @@ describe("a turn", () => {
             turn([text("Understood.")]),
         ]);
         const { tools } = makeTools({
-            story_apply: { ok: false, error: { code: "unavailable", message: "The author declined to run story_apply. Nothing was changed.", hint: "Ask what they would prefer." } },
+            story_apply: { ok: false, error: { code: "declined", message: "The author declined to run story_apply. Nothing was changed.", hint: "Ask what they would prefer." } },
         });
         const views: { state: string; tools: { state: string; code?: string }[] }[] = [];
         const messages: SidechatMessage[] = [];
@@ -188,9 +188,9 @@ describe("a turn", () => {
         expect(tool && tool.role === "tool" && tool.results[0]).toMatchObject({ isError: true });
         expect(tool && tool.role === "tool" && tool.results[0].content[0]).toEqual({
             type: "text",
-            text: "unavailable: The author declined to run story_apply. Nothing was changed.\nHint: Ask what they would prefer.",
+            text: "declined: The author declined to run story_apply. Nothing was changed.\nHint: Ask what they would prefer.",
         });
-        expect(views.at(-1)?.tools[0]).toEqual({ state: "failed", code: "unavailable" });
+        expect(views.at(-1)?.tools[0]).toEqual({ state: "failed", code: "declined" });
         expect(views.at(-1)?.state).toBe("done");
     });
 

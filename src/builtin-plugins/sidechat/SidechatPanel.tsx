@@ -36,8 +36,21 @@ const ERROR_KEYS: Record<SidechatError["kind"], SidechatMessageKey> = {
     aborted: "errorStopped",
 };
 
+/**
+ * A refused call reads as "not run", not as a failure: the author said no, or the host had no
+ * answer to give, and nothing in the project changed. Only the codes that describe something going
+ * wrong keep the failure label and their sentence, which the model also relays in the author's
+ * language.
+ */
+const NOT_RUN_CODES = new Set(["declined"]);
+
 function ToolRow({ tool, tr }: { tool: SidechatToolCall; tr: SidechatTranslator }) {
-    const label = tool.state === "running" ? tr.t("toolRunning") : tool.state === "done" ? tr.t("toolDone") : tr.t("toolFailed");
+    const notRun = tool.state === "failed" && tool.code !== undefined && NOT_RUN_CODES.has(tool.code);
+    const label = tool.state === "running"
+        ? tr.t("toolRunning")
+        : tool.state === "done"
+            ? tr.t("toolDone")
+            : notRun ? tr.t("toolRefused") : tr.t("toolFailed");
     return (
         <div
             className="flex min-w-0 items-start gap-2 rounded-md border border-edge px-2 py-1.5"
@@ -49,12 +62,12 @@ function ToolRow({ tool, tr }: { tool: SidechatToolCall; tr: SidechatTranslator 
                     ? <Loader2 className="h-3 w-3 animate-spin" />
                     : tool.state === "done"
                         ? <Check className="h-3 w-3 text-success" />
-                        : <X className="h-3 w-3 text-danger" />}
+                        : notRun ? <X className="h-3 w-3 text-fg-subtle" /> : <X className="h-3 w-3 text-danger" />}
             </span>
             <div className="min-w-0">
                 <div className="truncate text-xs text-fg">{tool.title}</div>
                 <div className="text-2xs leading-4 text-fg-subtle">{label}</div>
-                {tool.message ? <div className="mt-0.5 break-words text-2xs leading-4 text-fg-muted">{tool.message}</div> : null}
+                {tool.message && !notRun ? <div className="mt-0.5 break-words text-2xs leading-4 text-fg-muted">{tool.message}</div> : null}
             </div>
         </div>
     );

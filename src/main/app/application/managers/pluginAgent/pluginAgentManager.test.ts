@@ -78,7 +78,7 @@ function makeWindow(projectPath: string | null = PROJECT) {
     };
 }
 
-function makeManager() {
+function makeManager(options: { language?: string; headless?: boolean } = {}) {
     const agent = {
         listTools: () => AGENT_TOOLS,
         findTool: (name: string) => AGENT_TOOLS_BY_NAME.get(name) ?? null,
@@ -87,6 +87,11 @@ function makeManager() {
     };
     const app = {
         getAgentManager: () => agent,
+        // The interface language tool titles are read in. A headless run has none; every other
+        // launch reads the stored setting, which this stands in for.
+        getCommandLineBuild: () => (options.headless === true ? {} : null),
+        getCommandLineCheck: () => (options.headless === true ? {} : null),
+        globalState: { get: (key: string) => (key === "app.language" ? options.language : undefined) },
         pluginManager: {
             listPlugins: async () => [
                 { pluginId: PLUGIN.pluginId, manifest: { name: "Sidechat" } },
@@ -147,7 +152,7 @@ describe("calling a tool", () => {
         const [descriptor, args, context] = callTool.mock.calls[0];
         expect(descriptor.name).toBe("story_show");
         expect(args).toEqual({ project: PROJECT, scene: "hallway" });
-        expect(context).toEqual({ clientName: "Sidechat", writesConfirmed: false });
+        expect(context).toEqual({ clientName: "Sidechat", writesConfirmed: false, writesAskPerCall: true });
         expect(result).toEqual({ ok: true, content: [{ type: "text", text: "done" }] });
     });
 
@@ -192,9 +197,26 @@ describe("a tool that changes the project", () => {
             title: AGENT_TOOLS_BY_NAME.get("scene_delete")?.title,
             project: "game",
             summary: "scene: hallway · story: main",
-        }]);
-        expect(callTool.mock.calls[0][1]).toEqual({ project: PROJECT, scene: "hallway", story: "main" });
-        expect(callTool.mock.calls[0][2]).toEqual({ clientName: "Sidechat", writesConfirmed: true });
+        }]);        expect(callTool.mock.calls[0][1]).toEqual({ project: PROJECT, scene: "hallway", story: "main" });
+        expect(callTool.mock.calls[0][2]).toEqual({ clientName: "Sidechat", writesConfirmed: true, writesAskPerCall: true });
+    });
+
+    it("names the tool in the interface language in the panel and in the question", async () => {
+        const { window } = makeWindow();
+        answers.pluginToolCall = { allowed: true, scope: "once" };
+        const manager = makeManager({ language: "zh" });
+        const listed = manager.toolsList().tools.find(tool => tool.name === "scene_delete");
+        expect(listed?.title).toBe("删除场景");
+        await manager.callTool(window, PLUGIN, { name: "scene_delete", args: { scene: "hallway" } });
+        expect(asked[0]).toMatchObject({ kind: "pluginToolCall", title: "删除场景", tool: "scene_delete" });
+    });
+
+    it("keeps the table's English title when there is no interface language to read", async () => {
+        const { window } = makeWindow();
+        answers.pluginToolCall = { allowed: true, scope: "once" };
+        const manager = makeManager({ headless: true });
+        await manager.callTool(window, PLUGIN, { name: "scene_delete", args: { scene: "hallway" } });
+        expect(asked[0]).toMatchObject({ title: AGENT_TOOLS_BY_NAME.get("scene_delete")?.title });
     });
 
     it("runs nothing when the author declines, and says so without naming a new refusal code", async () => {
@@ -204,7 +226,7 @@ describe("a tool that changes the project", () => {
         expect(callTool).not.toHaveBeenCalled();
         expect(result.ok).toBe(false);
         if (result.ok === false) {
-            expect(result.error.code).toBe("unavailable");
+            expect(result.error.code).toBe("declined");
             expect(result.error.message).toBe("The author declined to run story_apply. Nothing was changed.");
         }
     });
