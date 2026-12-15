@@ -9,6 +9,7 @@ import type {
     PluginNetworkFrame,
     PluginNetworkRequest,
     PluginSecretSetRequest,
+    PluginStorageRef,
 } from "@shared/types/pluginCapabilities";
 import type { PrivilegedBashExecuteResult, PrivilegedWriteBatchEntry } from "@shared/types/privileged";
 import { getPrivilegedInterface } from "./bridge";
@@ -231,6 +232,19 @@ function createBoundPrivilegedFacade(token: PrivilegedFacadeToken, subscriptions
                 setFullAccess: (on: boolean) => privileged().agent.tools.setFullAccess(actor(), on),
                 cancel: () => privileged().agent.tools.cancel(actor()),
             },
+        },
+        /**
+         * The plugin's own JSON documents on this machine, for the project this window has open.
+         *
+         * Not project content: they live under the machine's data directory, keyed by the
+         * project's identity, so they are never committed with the author's work. A plugin reaches
+         * only its own store, since main takes the id from the actor this facade resolved.
+         */
+        storage: {
+            read: (ref: PluginStorageRef) => privileged().storage.read(actor(), ref),
+            write: (ref: PluginStorageRef, value: unknown) => privileged().storage.write(actor(), ref, value),
+            remove: (ref: PluginStorageRef) => privileged().storage.remove(actor(), ref),
+            list: (namespace: string) => privileged().storage.list(actor(), namespace),
         },
     };
 }

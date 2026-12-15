@@ -108,6 +108,14 @@ import type {
     PluginSecretSetPayload,
     PluginSecretSetResult,
     PluginSecretSummary,
+    PluginStorageListPayload,
+    PluginStorageListResult,
+    PluginStorageReadPayload,
+    PluginStorageReadResult,
+    PluginStorageRemovePayload,
+    PluginStorageRemoveResult,
+    PluginStorageWritePayload,
+    PluginStorageWriteResult,
 } from "./pluginCapabilities";
 import type {
     EditMenuRole,
@@ -481,6 +489,10 @@ export enum IPCEventType {
     pluginAgentToolsState = "pluginAgent.tools.state",
     pluginAgentToolsFullAccess = "pluginAgent.tools.fullAccess",
     pluginAgentToolsCancel = "pluginAgent.tools.cancel",
+    pluginStorageRead = "pluginStorage.read",
+    pluginStorageWrite = "pluginStorage.write",
+    pluginStorageRemove = "pluginStorage.remove",
+    pluginStorageList = "pluginStorage.list",
 
     uiTemplateRegistryFetch = "uiTemplate.registryFetch",
     uiTemplateFetchBundle = "uiTemplate.fetchBundle",
@@ -4805,8 +4817,9 @@ export type IPCPrivilegedEvents = {
 };
 
 /**
- * The three things a plugin may ask main to do for an agent it runs itself: send a request to an
- * address the author allowed, keep a secret the plugin never sees, and call Studio's agent tools.
+ * What a plugin may ask main to do beyond reading and writing files: send a request to an address
+ * the author allowed, keep a secret the plugin never sees, call Studio's agent tools, and keep JSON
+ * documents of its own outside the project.
  *
  * Every one carries the plugin's own actor and is checked against that plugin's grants, so a
  * window running several plugins tells them apart. See `@shared/types/pluginCapabilities`.
@@ -4887,6 +4900,34 @@ export type IPCPluginAgentEvents = {
         consumer: IPCType.Host,
         data: PluginAgentToolsCancelPayload,
         response: { cancelled: number };
+    };
+    /**
+     * The plugin's own documents on this machine, under the project the window has open. Never
+     * inside the project tree: that is version controlled. See `PluginStorageRef`.
+     */
+    [IPCEventType.pluginStorageRead]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginStorageReadPayload,
+        response: PluginStorageReadResult;
+    };
+    [IPCEventType.pluginStorageWrite]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginStorageWritePayload,
+        response: PluginStorageWriteResult;
+    };
+    [IPCEventType.pluginStorageRemove]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginStorageRemovePayload,
+        response: PluginStorageRemoveResult;
+    };
+    [IPCEventType.pluginStorageList]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginStorageListPayload,
+        response: PluginStorageListResult;
     };
 };
 

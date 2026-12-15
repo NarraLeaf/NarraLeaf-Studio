@@ -62,6 +62,7 @@ import type {
     PluginNetworkFrame,
     PluginNetworkRequest,
     PluginSecretSetRequest,
+    PluginStorageRef,
 } from "@shared/types/pluginCapabilities";
 import type { RemoteAssetValidators } from "@shared/types/remoteAsset";
 import type { AssetExportEntry, AssetExportFileEntry } from "@shared/types/assetExport";
@@ -216,6 +217,16 @@ function createPrivilegedBridge(guarded: boolean): RendererPrivilegedInterface {
                     invoke(IPCEventType.pluginAgentToolsFullAccess, { actor, on }),
                 cancel: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentToolsCancel, { actor }),
             },
+        },
+        storage: {
+            read: (actor: PrivilegedActor, ref: PluginStorageRef) =>
+                invoke(IPCEventType.pluginStorageRead, { actor, ref }),
+            write: (actor: PrivilegedActor, ref: PluginStorageRef, value: unknown) =>
+                invoke(IPCEventType.pluginStorageWrite, { actor, ref, value }),
+            remove: (actor: PrivilegedActor, ref: PluginStorageRef) =>
+                invoke(IPCEventType.pluginStorageRemove, { actor, ref }),
+            list: (actor: PrivilegedActor, namespace: string) =>
+                invoke(IPCEventType.pluginStorageList, { actor, namespace }),
         },
     };
 }

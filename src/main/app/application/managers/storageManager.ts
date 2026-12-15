@@ -873,6 +873,10 @@ export class StorageManager extends Manager {
             // Reachable only through the signing IPC surface, which never hands
             // back a secret - the file-system facade must not be a way around it.
             path.join(this.app.getUserDataDir(), UserDataNamespace.Signing),
+            // Every plugin's own documents. Reachable only through `storage.use`, which hands a
+            // plugin its own directory and nobody else's - a file-system grant over this root
+            // would be a way around that.
+            path.join(this.app.getUserDataDir(), UserDataNamespace.PluginStorage),
             this.app.getBuiltInPluginsDir(),
         ];
     }

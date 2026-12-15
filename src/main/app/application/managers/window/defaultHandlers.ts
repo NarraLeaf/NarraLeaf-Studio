@@ -233,6 +233,12 @@ import {
     AgentRevealExportedSkillHandler,
 } from "./handlers/agentQuickAction";
 import {
+    PluginStorageListHandler,
+    PluginStorageReadHandler,
+    PluginStorageRemoveHandler,
+    PluginStorageWriteHandler,
+} from "./handlers/pluginStorageAction";
+import {
     PluginAgentNetworkCancelHandler,
     PluginAgentNetworkRequestHandler,
     PluginAgentSecretForgetHandler,
@@ -525,6 +531,10 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new PluginAgentToolsStateHandler(),
         new PluginAgentToolsFullAccessHandler(),
         new PluginAgentToolsCancelHandler(),
+        new PluginStorageReadHandler(),
+        new PluginStorageWriteHandler(),
+        new PluginStorageRemoveHandler(),
+        new PluginStorageListHandler(),
 
         // File system handlers
         new FsStatHandler(),

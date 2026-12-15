@@ -3,9 +3,9 @@ import type { AgentJsonSchema } from "../agent/tools";
 import type { PrivilegedActor } from "./privileged";
 
 /**
- * The three things a plugin can ask the main process to do for it beyond reading and writing files:
- * make a request to an address the author approved, keep a secret the plugin never sees, and call
- * one of Studio's agent tools.
+ * The things a plugin can ask the main process to do for it beyond reading and writing files: make
+ * a request to an address the author approved, keep a secret the plugin never sees, call one of
+ * Studio's agent tools, and keep data of its own on this machine.
  *
  * Each is a capability string like any other plugin `api` permission: a plugin declares it in its
  * manifest or asks for it at run time through `app.privileged.permissions.request`, and main checks
@@ -31,6 +31,11 @@ import type { PrivilegedActor } from "./privileged";
  *   agent's goes through, so it is one undo step, follows the author's pause, and is refused on a
  *   frozen or untrusted project. A tool that changes the project is put to the author in a Studio
  *   window first.
+ * - **storage** - main keeps the plugin's own JSON documents outside the project, under the data
+ *   directory of this machine. The project's tree is version controlled, so anything a plugin kept
+ *   there would be committed with the author's work; a conversation the author had about a project
+ *   is not content of that project. The store belongs to the project the window has open, and a
+ *   plugin reaches only its own.
  *
  * Comments in English per project convention.
  */
@@ -43,6 +48,8 @@ export const PluginCapability = {
     SecretsUse: "secrets.use",
     /** List and call Studio's agent tools. */
     AgentToolsCall: "agentTools.call",
+    /** Keep JSON documents of its own in this machine's data directory, outside the project. */
+    StorageUse: "storage.use",
 } as const;
 
 export type PluginCapability = typeof PluginCapability[keyof typeof PluginCapability];
@@ -223,3 +230,69 @@ export type PluginAgentToolsFullAccessPayload = {
 
 /** What `agentTools.call` answers: a refusal is a result the caller reads, never a transport failure. */
 export type PluginAgentToolCallResult = AgentCallResult;
+
+// ── storage ─────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * One document's address in a plugin's machine-local store.
+ *
+ * The store is the plugin's own: two plugins may each use a namespace called `settings` and
+ * neither sees the other's values. It is also the project's: a document lives under the project the
+ * window has open, keyed off the same identity the Dev Mode stores use, so a conversation about one
+ * project is not shown in another and moving the project folder keeps it. Nothing here is written
+ * into the project tree, which is version controlled and would carry the author's conversations
+ * with it.
+ *
+ * Both parts are `[A-Za-z0-9][A-Za-z0-9._-]*`: a namespace of at most 64 characters, a key of at
+ * most 128. A value is any JSON value of at most 4 MB as JSON, and a namespace holds at most 64
+ * keys.
+ */
+export type PluginStorageRef = {
+    namespace: string;
+    key: string;
+};
+
+export type PluginStorageReadPayload = {
+    actor: PrivilegedActor;
+    ref: PluginStorageRef;
+};
+
+export type PluginStorageWritePayload = {
+    actor: PrivilegedActor;
+    ref: PluginStorageRef;
+    /** Any JSON value. `undefined` is not one, and a value over 4 MB is refused. */
+    value: unknown;
+};
+
+export type PluginStorageRemovePayload = {
+    actor: PrivilegedActor;
+    ref: PluginStorageRef;
+};
+
+/** Every key of one namespace of this plugin's store for this project. */
+export type PluginStorageListPayload = {
+    actor: PrivilegedActor;
+    namespace: string;
+};
+
+/**
+ * What `storage.read` answers. `found: false` is a key nothing is stored under, and is told apart
+ * from a stored `null`; a store that cannot be read is a failure instead, never an empty answer.
+ */
+export type PluginStorageReadResult =
+    | { found: false }
+    | { found: true; value: unknown };
+
+/** What `storage.write` answers: the size the document took as JSON. */
+export type PluginStorageWriteResult = {
+    bytes: number;
+};
+
+export type PluginStorageListResult = {
+    keys: string[];
+};
+
+export type PluginStorageRemoveResult = {
+    removed: boolean;
+};
+

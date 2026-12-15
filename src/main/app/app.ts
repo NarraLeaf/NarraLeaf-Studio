@@ -44,6 +44,7 @@ import { TrayManager } from "./application/managers/trayManager";
 import { UpdateManager } from "./application/managers/updateManager";
 import { AgentManager } from "./application/managers/agent/agentManager";
 import { PluginAgentManager } from "./application/managers/pluginAgent/pluginAgentManager";
+import { PluginStorage } from "./application/managers/pluginAgent/pluginStorage";
 import { SpellcheckManager } from "./application/managers/spellcheck/spellcheckManager";
 import { ProjectSessionLockManager } from "./application/managers/projectSessionLockManager";
 import { emptyUndoTrash } from "./application/utils/undoTrash";
@@ -258,6 +259,9 @@ export class App extends BaseApp {
         // What a plugin may ask main to do for an agent it runs itself. Stateless until something
         // asks, so it needs no start-up step.
         this.pluginAgentManager = new PluginAgentManager(this);
+        // The JSON documents plugins keep on this machine, outside any project. Stateless until a
+        // call arrives, like the manager above.
+        this.pluginStorage = new PluginStorage(this);
 
         this.updateManager = new UpdateManager(this);
         this.confirmQuitManager = new ConfirmQuitManager(this);
@@ -351,6 +355,7 @@ export class App extends BaseApp {
     private readonly confirmQuitManager: ConfirmQuitManager;
     private readonly agentManager: AgentManager;
     private readonly pluginAgentManager: PluginAgentManager;
+    private readonly pluginStorage: PluginStorage;
     private readonly spellcheckManager: SpellcheckManager;
     private readonly projectSessionLockManager: ProjectSessionLockManager;
 
@@ -430,9 +435,14 @@ export class App extends BaseApp {
         return this.agentManager;
     }
 
-    /** The three things a plugin may ask main to do for an agent it runs itself. See {@link PluginAgentManager}. */
+    /** What a plugin may ask main to do beyond the file system. See {@link PluginAgentManager}. */
     public getPluginAgentManager(): PluginAgentManager {
         return this.pluginAgentManager;
+    }
+
+    /** The JSON documents plugins keep on this machine, outside any project. See {@link PluginStorage}. */
+    public getPluginStorage(): PluginStorage {
+        return this.pluginStorage;
     }
 
     /** The base app's ports, and the agent MCP endpoint's while it is listening. */

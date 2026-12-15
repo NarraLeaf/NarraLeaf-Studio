@@ -278,7 +278,9 @@ export type {
 } from "@shared/agent/pluginTools";
 
 /**
- * What a plugin may ask main to do for an agent it runs itself (`app.privileged.agent`).
+ * What a plugin may ask main to do beyond the file system (`app.privileged.agent` and
+ * `app.privileged.storage`): run an agent, keep a secret, and keep its own documents on this
+ * machine.
  *
  * Listed one name at a time, like the block above: the types package is generated with
  * `exportReferencedTypes: false`, so a type that is only reachable *through* another export is
@@ -296,6 +298,11 @@ export type {
     PluginSecretSetRequest,
     PluginSecretSetResult,
     PluginSecretSummary,
+    PluginStorageListResult,
+    PluginStorageReadResult,
+    PluginStorageRef,
+    PluginStorageRemoveResult,
+    PluginStorageWriteResult,
 } from "@shared/types/pluginCapabilities";
 /** What a tool call answers, and the pieces a plugin narrows on to read it. */
 export type { AgentCallResult, AgentContent, AgentError, AgentErrorCode } from "@shared/agent/protocol";

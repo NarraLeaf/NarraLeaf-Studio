@@ -38,7 +38,7 @@ import type { PluginAgentActor, PluginAgentManager } from "../../pluginAgent/plu
  */
 
 /** The plugin behind a payload, once it is known to be one that may use this channel. */
-async function pluginActor(window: AppWindow, actor: PrivilegedActor | undefined, capability: string): Promise<PluginAgentActor> {
+export async function pluginActor(window: AppWindow, actor: PrivilegedActor | undefined, capability: string): Promise<PluginAgentActor> {
     if (!actor || actor.kind !== "plugin" || typeof actor.pluginId !== "string" || actor.pluginId.length === 0) {
         throw new Error("This channel answers a plugin's own agent, and nothing else.");
     }
