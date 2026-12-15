@@ -372,18 +372,28 @@ function StorageAlerts({ bridge }: { bridge: GameRuntimePreloadBridge }) {
     return (
         <div style={{ position: "fixed", top: "5%", right: "5%", maxWidth: "min(90vw, 26rem)",
             maxHeight: "85vh", overflow: "auto", zIndex: 2147483647 }}>
-            {notices.map(notice => (
+            {notices.some(item => item.hidden) && (
+                <button type="button" style={{ background: "#322338", color: "white", padding: 12 }} onClick={() => store.restore()}>
+                    {translate("game.storage.restore")}
+                </button>
+            )}
+            {notices.filter(item => !item.hidden).map(notice => (
                 <div key={notice.key} role="alert" style={{ padding: 16, marginBottom: 8, borderRadius: 8,
                     color: "white", background: "#322338", overflowWrap: "anywhere", userSelect: "text" }}>
-                    <strong>{translate(`game.storage.${notice.kind}`)}</strong>
-                    <div>{notice.target || translate("game.storage.unknown")}</div>
+                    <strong>{translate(`game.storage.${notice.kind}`)} {notice.number}</strong>
+                    {notice.kind !== "scan" && <div>{notice.target || translate("game.storage.unknown")}</div>}
+                    {notice.history && <div>{translate(`game.storage.${notice.history}`)}</div>}
+                    {notice.current && <div>{translate(`game.storage.${notice.current}`)}</div>}
                     <p aria-live="polite">{translate(`game.storage.${notice.phase ?? "verify"}`)}</p>
                     {notice.review && notice.phase !== "checked" && (
                         <button type="button" disabled={notice.phase === "checking"} onClick={() => void store.check(notice)}>
                             {translate("game.storage.check")}
                         </button>
                     )}
-                    <button type="button" onClick={() => store.dismiss(notice)}>{translate("game.storage.dismiss")}</button>
+                    {notice.close && notice.phase !== "checking" && (
+                        <button type="button" onClick={() => void store.check(notice, true)}>{translate("game.storage.stop")}</button>
+                    )}
+                    <button type="button" disabled={notice.phase === "checking"} onClick={() => store.dismiss(notice)}>{translate("game.storage.dismiss")}</button>
                 </div>
             ))}
         </div>

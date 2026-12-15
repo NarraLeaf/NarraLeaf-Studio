@@ -2,11 +2,10 @@ import {
     PLAYER_HOST_METHOD,
     type PlayerHostBridge,
     type PlayerHostResponse,
-    type PlayerSaveRecord,
     type PlayerSaveWriteInput,
 } from "@shared/types/playerHost";
-import type { RuntimeSaveFeedback } from "../runtimeSaveFailures";
-import { createPlayerSaveClient, type RecoveredSave } from "./save-client";
+import type { RuntimeSaveFeedback, ReviewState } from "../runtimeSaveFailures";
+import { createPlayerSaveClient, validateSaveExchange, type RecoveredSave } from "./save-client";
 
 type Client = ReturnType<typeof createPlayerSaveClient>;
 type Log = (level: "info" | "warning" | "error", message: string) => void;
@@ -24,59 +23,6 @@ function gameIdFromHostname(hostname: string): string | null {
     return `@${publisher}/${game}`;
 }
 
-function review({ entry, result, current, readError, acknowledge }: RecoveredSave, log: Log) {
-    const operation = `${entry.method} ${entry.operationId}`;
-    if (result.state === "unavailable") {
-        log("warning", `${operation} lookup failed: ${result.error.message}`);
-        return;
-    }
-    const read = !current?.ok || current.result === undefined
-        ? `unavailable (${String(readError ?? (current && !current.ok ? current.error.message : undefined) ?? "invalid reply")})`
-        : current.result === null ? "null" : "present";
-    if (result.state === "noEvidence") {
-        log("warning", `${operation} has no receipt, fresh read: ${read}. The outcome remains unresolved.`);
-        return;
-    }
-    const { receipt } = result;
-    const summary = `${operation}: ${receipt.phase}, current file: ${receipt.current}`;
-    if (result.state === "pending" || receipt.current === "unknown") {
-        log("warning", summary);
-        return;
-    }
-    if (!current?.ok || current.result === undefined) {
-        log("warning", `${summary}, fresh read: ${read}`);
-        return;
-    }
-    const value = current.result;
-    if (entry.method === "saves.write" && value !== null) {
-        const record = value as PlayerSaveRecord;
-        if (record.version !== 1 || record.metadata?.type !== "save" || record.metadata.id !== entry.target ||
-            record.savedGame === undefined) {
-            log("warning", `${summary}. Unexpected slot record.`);
-            return;
-        }
-    }
-    // A null persistence value can also be the value that was written.
-    if ((receipt.current === "absent" && value !== null) ||
-        (result.state === "complete" && receipt.current === "matches" && entry.method === "saves.write" && value === null)) {
-        log("warning", `${summary}. The fresh read conflicts with the receipt.`);
-        return;
-    }
-    const matched = result.state === "complete" && receipt.current === "matches";
-    log(matched ? "info" : "warning", `${summary}, fresh read: ${read}${receipt.refusal ? ` (${receipt.refusal})` : ""}`);
-    acknowledge?.();
-}
-
-async function recover(client: Client, log: Log) {
-    for (const outcome of await client.recoverPending()) {
-        if (outcome.status === "fulfilled") {
-            review(outcome.value, log);
-        } else {
-            log("warning", `Save lookup failed: ${String(outcome.reason)}`);
-        }
-    }
-}
-
 function validateUntaggedResult(method: string, result: unknown) {
     if (method === "persistence.removeValue") return;
     if (method === "persistence.setValue" && result === null) return;
@@ -91,7 +37,7 @@ type Check = Parameters<RuntimeSaveFeedback["offer"]>[0];
 
 export function createPlayerSaves(
     send: PlayerHostBridge["request"], log: Log,
-    notify?: (entry: RecoveredSave["entry"], check: Check) => void,
+    notify?: (entry: RecoveredSave["entry"] | undefined, check: Check, state: ReviewState) => void,
 ) {
     async function dispatch<T>(method: string, params?: unknown): Promise<PlayerHostResponse<T>> {
         const reply = await send<T>(method, params);
@@ -123,7 +69,9 @@ export function createPlayerSaves(
     async function probeReceipts(): Promise<"supported" | "unsupported" | "unavailable"> {
         // Both generations advertise saves.file. Only an explicit unsupported reply selects legacy writes.
         try {
-            const probe = await request(PLAYER_HOST_METHOD.savesGetOperation, { operationId: "studio.receipts.v1" });
+            const params = { operationId: "studio.receipts.v1" };
+            const probe = await request(PLAYER_HOST_METHOD.savesGetOperation, params);
+            validateSaveExchange("saves.getOperation", params, probe);
             if (!probe.ok) {
                 if (probe.error.code === "unsupported") return "unsupported";
                 throw new Error(probe.error.message);
@@ -145,82 +93,111 @@ export function createPlayerSaves(
         return receipts;
     }
 
-    // Scope the shared client's recovery scan to one target. Acknowledgements still read live storage.
-    function targetClient(gameId: string, targetKey: string) {
-        const key = `nl.save.v1:${gameId}:${targetKey}`;
-        let expired = false;
-        let releasedId: string | null = null;
-        // Keep the original transport alive for the client's validation and exact-ID cleanup.
-        async function transport<T>(method: string, params?: unknown) {
-            if (method !== "saves.write" && method !== "persistence.setValue") return request<T>(method, params);
-            const reply = await dispatch<T>(method, params);
-            if (expired && !reply.ok) throw new Error(`Late refusal: ${reply.error.message}`);
-            return reply;
-        }
-        const client = createPlayerSaveClient({ request: transport }, gameId, {
-            length: 1,
-            key: index => index === 0 ? key : null,
-            getItem: name => localStorage.getItem(name),
-            setItem(name, value) {
-                localStorage.setItem(name, value);
-                if (localStorage.getItem(name) !== value) throw new Error("Save reservation was not stored");
-            },
-            removeItem(name) {
-                const id = localStorage.getItem(name);
-                localStorage.removeItem(name);
-                if (localStorage.getItem(name) === null) releasedId = id;
-            },
-        });
-        return {
-            client,
-            pendingId: () => localStorage.getItem(key),
-            expire() { expired = true; },
-            get expired() { return expired; },
-            get releasedId() { return releasedId; },
-        };
-    }
-
+    type Entry = RecoveredSave["entry"];
+    type Scope = Pick<Entry, "method" | "target">;
     const queues = new Map<string, Promise<void>>();
-    const startupChecks = new Map<string, Promise<void>>();
     let startup: Promise<void> | undefined;
+    let shared: Client | undefined;
+    let listed = false;
+    let listing: Promise<PlayerHostResponse<unknown>> | undefined;
 
-    function checkFor(scope: ReturnType<typeof targetClient>, id: string): Check {
+    // Only the caller's deadline expires. The client owns the original response and its acknowledgement.
+    function transport<T>(method: string, params?: unknown): Promise<PlayerHostResponse<T>> {
+        if (method === "saves.write" || method === "persistence.setValue") return dispatch<T>(method, params);
+        if (method !== "saves.listPendingWrites") return request<T>(method, params);
+        listing ??= request(method, params).then(reply => {
+            if (reply.ok) listed = true;
+            return reply;
+        }).finally(() => { listing = undefined; });
+        return listing as Promise<PlayerHostResponse<T>>;
+    }
+
+    function clientForGame() {
+        if (!gameId) throw new Error("Unknown Player game origin");
+        return shared ??= createPlayerSaveClient({ request: transport }, gameId, localStorage, { reconciliation: true });
+    }
+
+    function checkFor(client: Client, entry: Entry, stop = false): () => Promise<ReviewState> {
         return async () => {
-            if (scope.pendingId() === id) await recover(scope.client, log);
-            return scope.releasedId === id && scope.pendingId() === null ? "checked" : "unknown";
+            if (!client.isPending(entry)) return { phase: "unknownResult" };
+            if (stop) {
+                const response = await client.closeOperation(entry);
+                if (!response.ok) return { phase: response.error.code === "unsupported" ? "unsupported" : "checkFailed" };
+            }
+            for (const item of await client.recoverPending(entry)) {
+                if (item.status === "fulfilled" && item.value.entry.operationId === entry.operationId) {
+                    return settle(client, item.value);
+                }
+            }
+            return { phase: "checkFailed" };
         };
     }
 
-    async function checkAtStartup(game: string, key: string) {
-        const [method, target] = JSON.parse(key);
-        if (key !== JSON.stringify([method, target])) throw new Error("Invalid pending save key");
-        const scope = targetClient(game, key);
-        const operationId = scope.pendingId();
-        await recover(scope.client, log);
-        // A queued mutation owns feedback for its target. Keep earlier checks out of newer notices.
-        if (!operationId || queues.has(key) || scope.pendingId() !== operationId) return;
-        notify?.({ method, target, operationId }, checkFor(scope, operationId));
+    async function settle(client: Client, review: RecoveredSave): Promise<ReviewState> {
+        const { entry, result, status, present, current } = review;
+        const details: Pick<ReviewState, "history" | "current"> = {
+            history: status?.state === "closed" ? "closed" : result.state === "complete" ? "firstComplete"
+                : result.state === "aborted" ? "firstAborted" : result.state === "refused" ? "refused" : "historyUnknown",
+            current: present === false ? "missing" : present && current?.ok
+                ? current.result === null ? "storedNull" : "present" : undefined,
+        };
+        if (review.acknowledge) {
+            try {
+                await review.acknowledge();
+                return { ...details, phase: client.isPending(entry) ? "ackFailed" : "checked" };
+            } catch (error) {
+                log("warning", `Save confirmation failed: ${String(error)}`);
+                return { ...details, phase: "ackFailed" };
+            }
+        }
+        if (result.state === "unavailable") {
+            return { ...details, phase: result.error.code === "unsupported" ? "unsupported" : "checkFailed" };
+        }
+        if (result.state === "pending" || status?.state === "pending") return { ...details, phase: "pending" };
+        if (status?.state === "unseen" && result.state === "noEvidence") {
+            return { ...details, phase: "unseen", close: checkFor(client, entry, true) };
+        }
+        if (review.readError || (current && present === undefined)) return { ...details, phase: "readFailed" };
+        if (!status && result.state === "noEvidence" && current) return { ...details, phase: "unsupported" };
+        return { ...details, phase: current ? "unknownResult" : "checkFailed" };
+    }
+
+    async function recover(client: Client, scope?: Scope, feedback?: RuntimeSaveFeedback) {
+        let failed = false;
+        let offered = false;
+        for (const item of await client.recoverPending(scope)) {
+            if (item.status === "rejected") {
+                log("warning", `Save lookup failed: ${String(item.reason)}`);
+                failed = true;
+                continue;
+            }
+            const { entry } = item.value;
+            if (!client.isPending(entry)) continue;
+            const state = await settle(client, item.value);
+            if (!client.isPending(entry)) continue;
+            const check = checkFor(client, entry);
+            if (feedback && !offered) {
+                feedback.offer(check, `write:${entry.operationId}`, state);
+                offered = true;
+            } else notify?.(entry, check, state);
+        }
+        if (failed) throw new Error("Could not check all outstanding writes");
+    }
+
+    async function scan(): Promise<ReviewState> {
+        try {
+            const receipts = await ready();
+            if (gameId || receipts !== "unsupported") await recover(clientForGame());
+            return { phase: "checked" };
+        } catch (error) {
+            log("warning", `Save recovery unavailable: ${String(error)}`);
+            return { phase: "checkFailed" };
+        }
     }
 
     async function initialize() {
-        try {
-            if (await ready() === "unsupported" || !gameId) return;
-            const prefix = `nl.save.v1:${gameId}:`;
-            for (let i = 0; i < localStorage.length; i++) {
-                const name = localStorage.key(i);
-                if (!name?.startsWith(prefix)) continue;
-                const key = name.slice(prefix.length);
-                // Mutations already waiting on the probe perform their own check before dispatch.
-                if (queues.has(key)) continue;
-                const check = checkAtStartup(gameId, key)
-                    .catch(error => log("warning", `Save recovery unavailable: ${String(error)}`))
-                    .finally(() => startupChecks.delete(key));
-                startupChecks.set(key, check);
-            }
-            await Promise.all(startupChecks.values());
-        } catch (error) {
-            log("warning", `Save recovery unavailable: ${String(error)}`);
-        }
+        const state = await scan();
+        if (state.phase !== "checked") notify?.(undefined, scan, state);
     }
 
     function mutate<T>(method: string, params: unknown, target: string, feedback?: RuntimeSaveFeedback, start?: (client: Client) => {
@@ -231,50 +208,41 @@ export function createPlayerSaves(
         const key = JSON.stringify([pendingMethod, target]);
         const write = (queues.get(key) ?? Promise.resolve()).then(async () => {
             const receipts = await ready();
-            const scope = gameId ? targetClient(gameId, key) : null;
-            const client = scope?.client;
-            function offerReview(id: string) {
-                if (!scope || receipts === "unsupported") return;
-                feedback?.offer(checkFor(scope, id));
-            }
-            if (client?.hasPending(pendingMethod, target)) {
-                if (receipts !== "unsupported") await (startupChecks.get(key) ?? recover(client, log));
-                const id = scope?.pendingId();
-                if (id != null) {
-                    offerReview(id);
-                    throw new Error("Check the outstanding save operation first");
+            const client = gameId ? clientForGame() : undefined;
+            const scope: Scope = { method: pendingMethod, target };
+            if (client) {
+                try {
+                    await recover(client, scope, feedback);
+                } catch (error) {
+                    feedback?.offer(scan, "scan", { phase: "checkFailed" });
+                    throw error;
                 }
+                if (client.hasPending(pendingMethod, target)) throw new Error("Check the outstanding save operation first");
             }
-            const operation = client && receipts !== "unsupported" && start ? start(client) : null;
+            const operation = client && (receipts !== "unsupported" || listed) && start ? start(client) : null;
+            let expired = false;
             try {
-                const reply = operation && scope
-                    ? await bounded(method, operation.response, scope.expire)
+                const reply = operation ? await bounded(method, operation.response, () => { expired = true; })
                     : await request<T>(method, params);
                 if (!reply.ok) throw new Error(`Player host refused ${method}: ${reply.error.message}`);
                 if (!operation) validateUntaggedResult(method, reply.result);
-                return reply.result as T;
+                return (start ? undefined : reply.result) as T;
             } catch (error) {
-                if (operation && scope) {
-                    const id = operation.operationId;
-                    if (scope.expired) {
+                if (client && operation) {
+                    const entry = { ...scope, operationId: operation.operationId };
+                    const check = checkFor(client, entry);
+                    feedback?.offer(check, `write:${entry.operationId}`);
+                    if (expired) {
                         void operation.response.then(reply => {
-                            if (reply.ok && scope.releasedId === id && scope.pendingId() === null) feedback?.resolve();
+                            if (reply.ok) feedback?.resolve();
+                            else log("warning", `Late ${method} refused: ${reply.error.message}`);
                         }).catch(reason => log("warning", `Late ${method} failed: ${String(reason)}`));
                     }
-                    try {
-                        if (scope.pendingId() === id) {
-                            offerReview(id);
-                            if (receipts === "supported") {
-                                const lookup = recover(scope.client, log);
-                                if (scope.expired) {
-                                    void lookup.catch(reason => log("warning", `Save lookup failed: ${String(reason)}`));
-                                } else {
-                                    await lookup;
-                                }
-                            }
-                        }
-                    } catch (reason) {
-                        log("warning", `Save lookup failed: ${String(reason)}`);
+                    if (receipts === "supported") {
+                        void check().then(state => {
+                            if (state.phase === "checked") feedback?.resolve();
+                            else if (client.isPending(entry)) notify?.(entry, check, state);
+                        }).catch(reason => log("warning", `Save lookup failed: ${String(reason)}`));
                     }
                 }
                 throw error;

@@ -74,15 +74,9 @@ function readLaunchOptions(): PlayerLaunchOptions | undefined {
 
 const launchOptions = readLaunchOptions();
 
-const saves = createPlayerSaves(hostRequest, (level, message) => bridge.log(level, message), (entry, check) => {
-    const kind = entry.method === "saves.write" ? "save" : "set";
-    const store = runtimeSaveNotices(bridge);
-    // A write can time out before pack loading starts. Preserve its live late-reply handler.
-    const key = kind === "save" ? `slot:${entry.target.trim()}` : `state:${entry.target}`;
-    if (store.snapshot().some(item => item.key === key && item.review)) return;
-    const notice = store.begin(kind, entry.target);
-    notice.feedback.offer(check);
-    notice.finish(true);
+const saves = createPlayerSaves(hostRequest, (level, message) => bridge.log(level, message), (entry, check, state) => {
+    const kind = !entry ? "scan" : entry.method === "saves.write" ? "save" : "set";
+    runtimeSaveNotices(bridge).publish(kind, entry?.target ?? "", entry ? `write:${entry.operationId}` : "scan", check, state);
 });
 
 function readPack(): Promise<GameRuntimePackV1> {

@@ -1,61 +1,87 @@
 import { GAME_RUNTIME_BRIDGE_KEY } from "@shared/types/gameRuntime";
 
 type Operation = "save" | "delete" | "set" | "remove";
-type Review = () => Promise<"checked" | "unknown">;
-export type RuntimeSaveFeedback = { offer: (review: Review) => void; resolve: () => void };
-type Failure = {
+export type ReviewState = {
+    phase: "checked" | "unknownResult" | "pending" | "unseen" | "unsupported" | "readFailed" | "ackFailed" | "checkFailed";
+    history?: "firstComplete" | "firstAborted" | "historyUnknown" | "closed" | "refused";
+    current?: "present" | "missing" | "storedNull";
+    close?: Review;
+};
+type Review = () => Promise<ReviewState | "checked" | "unknown">;
+export type RuntimeSaveFeedback = { offer: (review: Review, id?: string, state?: ReviewState) => void; resolve: () => void };
+type Failure = Omit<Partial<ReviewState>, "phase"> & {
     key: string;
-    kind: Operation;
+    kind: Operation | "scan";
     target: string;
     review?: Review;
-    phase?: "checking" | "checked" | "unknownResult";
+    phase?: ReviewState["phase"] | "checking";
+    number?: number;
+    hidden?: boolean;
 };
 
 function createNotices() {
     const listeners = new Set<() => void>();
     const latest = new Map<string, symbol>();
     let notices: Failure[] = [];
+    let sequence = 0;
     function replace(next: Failure[]) {
         notices = next;
         for (const listener of listeners) listener();
     }
+    function publish(kind: Failure["kind"], target: string, key: string, review: Review, state?: ReviewState) {
+        const previous = notices.find(item => item.key === key);
+        if (previous?.phase === "checking") return;
+        const next = { kind, target, key, review, number: previous?.number ?? ++sequence, ...state };
+        replace(previous ? notices.map(item => item === previous ? next : item) : [...notices, next]);
+    }
     return {
+        publish,
         subscribe(listener: () => void) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
         snapshot: () => notices,
         dismiss(notice: Failure) {
-            replace(notices.filter(item => item !== notice));
+            if (notice.review && notice.phase !== "checked") {
+                replace(notices.map(item => item === notice ? { ...item, hidden: true } : item));
+            } else replace(notices.filter(item => item !== notice));
         },
-        async check(notice: Failure) {
-            if (!notice.review || notice.phase === "checking" || notice.phase === "checked" || !notices.includes(notice)) return;
+        restore() {
+            replace(notices.map(item => item.hidden ? { ...item, hidden: false } : item));
+        },
+        async check(notice: Failure, stop = false) {
+            const action = stop ? notice.close : notice.review;
+            if (!action || notice.phase === "checking" || notice.phase === "checked" || !notices.includes(notice)) return;
             const checking = { ...notice, phase: "checking" as const };
             replace(notices.map(item => item === notice ? checking : item));
-            const result = await notice.review().catch(() => "unknown");
-            if (!notices.includes(checking)) return;
-            const phase = result === "checked" ? "checked" : "unknownResult";
-            replace(notices.map(item => item === checking ? { ...item, phase } : item));
+            const result = await action().catch(() => ({ phase: "checkFailed" as const }));
+            const state: ReviewState = typeof result === "string" ? { phase: result === "checked" ? "checked" : "unknownResult" } : result;
+            replace(notices.map(item => item === checking ? { ...item, close: undefined, history: undefined, current: undefined, ...state } : item));
         },
         begin(kind: Operation, target: string) {
             const key = kind === "save" || kind === "delete" ? `slot:${target.trim()}` : `state:${target}`;
             const generation = Symbol();
             latest.set(key, generation);
             let review: Review | undefined;
+            let operationKey: string | undefined;
+            let state: ReviewState | undefined;
             let resolved = false;
             const feedback: RuntimeSaveFeedback = {
-                offer(check) { review = check; },
+                offer(check, id, initial) { review = check; operationKey = id; state = initial; },
                 resolve() {
                     resolved = true;
-                    if (review && notices.some(item => item.review === review)) {
-                        replace(notices.filter(item => item.review !== review));
-                    }
+                    if (review) replace(notices.filter(item => operationKey ? item.key !== operationKey : item.review !== review));
                 },
             };
             const finish = (failed: boolean) => {
                 if (latest.get(key) !== generation) return;
                 latest.delete(key);
-                const next = notices.filter(item => item.key !== key);
+                if (failed && !resolved && operationKey && review) {
+                    publish(kind, target, operationKey, review, state);
+                    return;
+                }
+                const next = notices.filter(item => item.key !== key && !(item.target === target && item.phase === "checked" &&
+                    (kind === "save" || kind === "delete") === (item.kind === "save" || item.kind === "delete")));
                 if (failed && !resolved) next.push({ key, kind, target, review });
                 if (failed || next.length !== notices.length) replace(next);
             };
