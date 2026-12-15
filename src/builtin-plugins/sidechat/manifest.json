@@ -1,17 +1,17 @@
 {
   "manifestVersion": 2,
   "id": "narraleaf.sidechat",
-  "name": "Sidechat",
-  "version": "1.2.0",
-  "description": "An AI agent that works on the open project from a chat panel inside Studio, using a model provider the author connects.",
+  "name": "Sidekick",
+  "version": "1.2.1",
+  "description": "An AI agent that works on the open project from a side panel inside Studio, using a model provider the author connects.",
   "localized": {
     "zh": {
-      "name": "侧边对话",
-      "description": "在 Studio 内的对话面板里，用作者自己连接的模型供应商，让 AI Agent 修改当前打开的项目"
+      "name": "侧栏助手",
+      "description": "在 Studio 的侧边面板里，用作者自己连接的模型供应商，让 AI Agent 修改当前打开的项目"
     },
     "ja": {
-      "name": "サイドチャット",
-      "description": "Studio 内のチャットパネルで、作者が接続したモデルプロバイダーを使い、AI エージェントが開いているプロジェクトを編集する"
+      "name": "サイドキック",
+      "description": "Studio のサイドパネルで、作者が接続したモデルプロバイダーを使い、AI エージェントが開いているプロジェクトを編集する"
     }
   },
   "publisher": "NarraLeaf Studio",

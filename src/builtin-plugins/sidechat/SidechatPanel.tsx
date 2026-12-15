@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Check, History, Loader2, MessageSquare, Plus, Settings, Square, Trash2, X } from "lucide-react";
+import { Check, History, Loader2, Plus, Settings, Square, Trash2, WandSparkles, X } from "lucide-react";
 import { ui, type PluginApp } from "narraleaf-studio/plugin";
 import { Markdown } from "./markdown";
 import { useSidechatTranslator, type SidechatMessageKey, type SidechatTranslator } from "./messages";
@@ -391,7 +391,7 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                     ) : snapshot.entries.length === 0 && !snapshot.error ? (
                         <ui.Panel.EmptyState
                             className="border-0"
-                            icon={<MessageSquare className="h-5 w-5" />}
+                            icon={<WandSparkles className="h-5 w-5" />}
                             title={snapshot.configured ? tr.t("emptyTitle") : tr.t("notConfiguredTitle")}
                             description={snapshot.configured ? tr.t("emptyDescription") : tr.t("notConfiguredDescription")}
                             actions={snapshot.configured ? undefined : (

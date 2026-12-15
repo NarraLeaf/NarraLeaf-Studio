@@ -690,7 +690,7 @@ const result = await tools.call({ name: "story_show", args: { scene: "hallway" }
   （打开时同样要作者确认）；`tools.cancel()` 收回本插件在该窗口里还没被回答的问题。
 - **暂停 / 冻结 / 不可信工程 / 团队只读**照常拒绝，不受上面两个开关影响。
 
-内建的 Sidechat（`src/builtin-plugins/sidechat/`）是完整的参考实现。
+内建的 Sidekick（`src/builtin-plugins/sidechat/`）是完整的参考实现。
 
 ## 机器本地存储（`app.privileged.storage`）
 
@@ -713,7 +713,7 @@ await app.privileged.storage.remove(ref);           // { removed: boolean }
 - **写入**：每个 namespace 一个文件，经临时文件原子替换；同一文件的写入在主进程里排队。
 - **失败**：读不到、写不进都以 `success: false` 返回，由插件决定怎么告诉作者。
 
-一个 namespace 里放多少份文档由插件自己决定。Sidechat 的会话列表把顺序和标题写进 `sessions/index`，每段会话各占 `sessions/session-<id>`，所以列出会话不必读正文。键数上限 64 是硬的，超出后写入失败。
+一个 namespace 里放多少份文档由插件自己决定。Sidekick 的会话列表把顺序和标题写进 `sessions/index`，每段会话各占 `sessions/session-<id>`，所以列出会话不必读正文。键数上限 64 是硬的，超出后写入失败。
 
 ## runtime.js（runtime entry）
 

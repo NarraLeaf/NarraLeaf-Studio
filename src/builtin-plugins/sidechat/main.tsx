@@ -11,7 +11,7 @@
  * the author opens it and connects a provider.
  */
 
-import { MessageSquare } from "lucide-react";
+import { WandSparkles } from "lucide-react";
 import { PanelPosition, definePlugin } from "narraleaf-studio/plugin";
 import { createSidechatTranslator } from "./messages";
 import { SidechatSession } from "./session";
@@ -32,7 +32,7 @@ export default definePlugin({
             get title() {
                 return tr.t("title");
             },
-            icon: <MessageSquare size={16} />,
+            icon: <WandSparkles size={16} />,
             position: PanelPosition.Right,
             component: () => <SidechatPanel app={app} session={session} />,
             defaultVisible: false,

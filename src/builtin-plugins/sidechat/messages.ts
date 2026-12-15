@@ -12,7 +12,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { PluginApp, PluginMessageBundle } from "narraleaf-studio/plugin";
 
 const en = {
-    title: "Sidechat",
+    title: "Sidekick",
     composerPlaceholder: "Ask for a change to this project",
     send: "Send",
     stop: "Stop",
@@ -77,7 +77,7 @@ const en = {
 };
 
 const zh = {
-    title: "侧边对话",
+    title: "侧栏助手",
     composerPlaceholder: "描述要对这个项目做的修改",
     send: "发送",
     stop: "停止",
@@ -142,7 +142,7 @@ const zh = {
 };
 
 const ja = {
-    title: "サイドチャット",
+    title: "サイドキック",
     composerPlaceholder: "このプロジェクトへの変更を伝える",
     send: "送信",
     stop: "停止",

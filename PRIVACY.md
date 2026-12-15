@@ -77,9 +77,9 @@ Agent integration is off by default. When it is on, Studio runs an MCP server on
 
 A connected AI tool can read and change the open project, create new projects, and read files in folders you approve one by one; Studio does not open the user data folder, your home folder or the file system root to it. Whatever the AI tool sends to its own provider is governed by that provider's terms, which NarraLeaf does not control.
 
-## Sidechat (the built-in agent)
+## Sidekick (the built-in agent)
 
-Sidechat is the built-in plugin that runs an AI agent from a chat panel inside Studio. It ships switched off and sends nothing until you turn it on, connect a model provider and send a message.
+Sidekick is the built-in plugin that runs an AI agent from a side panel inside Studio. It ships switched off and sends nothing until you turn it on, connect a model provider and send a message.
 
 - **What is sent, and where.** Each message you send goes to the address you typed for the model provider, together with the conversation so far, the project content the agent reads through its tools and the results of those tools. NarraLeaf does not run that provider and does not see what is sent; the provider's own terms govern it.
 - **When a request is made.** Studio asks you, in a Studio window, before it sends anything to an address it has not been allowed to reach in this session. An allowed address stays allowed until Studio is closed.
