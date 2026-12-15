@@ -110,6 +110,79 @@ describe("player.js", () => {
         expect(host.request).toHaveBeenCalledWith("log.write", { level: "info", message: "hello" });
     });
 
+    it("keeps the public write result void and forwards all optional fields", async () => {
+        await import("./player");
+        const { save } = window[GAME_RUNTIME_BRIDGE_KEY]!;
+        const compatibility = { protocol: 1, storyId: "story", storyHash: "hash", gameVersion: "1" };
+        await expect(save.write("slot", {}, "", null, compatibility, 0)).resolves.toBeUndefined();
+        expect(host.request).toHaveBeenCalledWith("saves.write", {
+            id: "slot", savedGame: {}, capture: "", metadata: null, compatibility, playtimeSeconds: 0,
+        });
+    });
+
+    it("hands ignored storage failures to the renderer once, even before it subscribes", async () => {
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const request = host.request;
+        const methods = ["saves.write", "saves.delete", "persistence.setValue", "persistence.removeValue"];
+        host.request = async (method, params) => {
+            if (methods.includes(method)) throw new Error("offline");
+            return request(method, params);
+        };
+        await import("./player");
+        const bridge = window[GAME_RUNTIME_BRIDGE_KEY]!;
+        void bridge.save.write("", {});
+        void bridge.save.delete("slot");
+        void bridge.persistence.setValue("slot", false);
+        void bridge.persistence.removeValue(" theme ");
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        const { runtimeSaveNotices } = await import("../runtimeSaveFailures");
+        const notices = runtimeSaveNotices(bridge);
+        expect(notices.snapshot()).toHaveLength(4);
+        expect(notices.snapshot()).toEqual(expect.arrayContaining([
+            { key: "slot:", kind: "save", target: "" },
+            { key: "slot:slot", kind: "delete", target: "slot" },
+            { key: "state:slot", kind: "set", target: "slot" },
+            { key: "state: theme ", kind: "remove", target: " theme " },
+        ]));
+        host.request = request;
+        await expect(bridge.save.delete("slot")).resolves.toEqual({ deleted: true });
+        expect(notices.snapshot().map(item => item.key)).not.toContain("slot:slot");
+        expect(notices.snapshot()).toHaveLength(3);
+    });
+
+    it("keeps the rejection and publishes one notice when the renderer also observes the write", async () => {
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const failure = new Error("offline");
+        const request = host.request;
+        host.request = async (method, params) => {
+            if (method === "saves.write") throw failure;
+            return request(method, params);
+        };
+        await import("./player");
+        const bridge = window[GAME_RUNTIME_BRIDGE_KEY]!;
+        const { observeRuntimeMutation, runtimeSaveNotices } = await import("../runtimeSaveFailures");
+        const notices = runtimeSaveNotices(bridge);
+        const changed = vi.fn();
+        const unsubscribe = notices.subscribe(changed);
+        const write = observeRuntimeMutation("save", "slot", () => bridge.save.write(" slot ", {}), bridge);
+        await expect(write).rejects.toBe(failure);
+        expect(changed).toHaveBeenCalledTimes(1);
+        expect(notices.snapshot()).toEqual([{ key: "slot:slot", kind: "save", target: " slot " }]);
+        unsubscribe();
+    });
+
+    it("turns a synchronous write setup failure into the original observed rejection", async () => {
+        await import("./player");
+        const bridge = window[GAME_RUNTIME_BRIDGE_KEY]!;
+        const failure = new Error("invalid slot");
+        const id = { trim() { throw failure; }, toString: () => "slot" } as unknown as string;
+        await expect(bridge.save.write(id, {})).rejects.toBe(failure);
+        const { runtimeSaveNotices } = await import("../runtimeSaveFailures");
+        expect(runtimeSaveNotices(bridge).snapshot()).toEqual([{ key: "slot:slot", kind: "save", target: "slot" }]);
+        expect(host.request).not.toHaveBeenCalledWith("saves.write", expect.anything());
+    });
+
     it("carries progress through the host", async () => {
         await import("./player");
         const bridge = (window as unknown as Record<string, unknown>)[GAME_RUNTIME_BRIDGE_KEY] as {

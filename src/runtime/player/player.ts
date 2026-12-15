@@ -1,3 +1,4 @@
+import { observeRuntimeMutation } from "../runtimeSaveFailures";
 import { createPlayerSaves } from "./playerSaves";
 import {
     GAME_RUNTIME_BRIDGE_KEY,
@@ -226,16 +227,15 @@ const bridge: GameRuntimePreloadBridge = {
     claimSession: async () => "granted",
     storageDurability: async () => "durable",
     save: {
-        write: async (id, savedGame, capture, metadata, compatibility, playtimeSeconds) => {
-            await saves.write({
+        write: (id, savedGame, capture, metadata, compatibility, playtimeSeconds) =>
+            observeRuntimeMutation("save", id, () => saves.write({
                 id,
                 savedGame,
                 ...(capture !== undefined ? { capture } : {}),
                 ...(metadata !== undefined ? { metadata } : {}),
                 ...(compatibility !== undefined ? { compatibility } : {}),
                 ...(playtimeSeconds !== undefined ? { playtimeSeconds } : {}),
-            });
-        },
+            }).then(() => undefined), bridge),
         read: async id => toSaveRecord(
             await requireHost<PlayerSaveRecord | null>(PLAYER_HOST_METHOD.savesRead, { id }),
         ),
@@ -244,13 +244,13 @@ const bridge: GameRuntimePreloadBridge = {
         listHeaders: async () => (await requireHost<PlayerSaveHeader[]>(PLAYER_HOST_METHOD.savesList))
             .map(toSaveHeader),
         readPreview: async id => requireHost<string | null>(PLAYER_HOST_METHOD.savesReadPreview, { id }),
-        delete: saves.delete,
+        delete: id => observeRuntimeMutation("delete", id, () => saves.delete(id), bridge),
     },
     persistence: {
         getAll: async () => requireHost(PLAYER_HOST_METHOD.persistenceGetAll),
         getValue: async key => requireHost(PLAYER_HOST_METHOD.persistenceGetValue, { key }),
-        setValue: saves.setValue,
-        removeValue: saves.removeValue,
+        setValue: (key, value) => observeRuntimeMutation("set", key, () => saves.setValue(key, value), bridge),
+        removeValue: key => observeRuntimeMutation("remove", key, () => saves.removeValue(key), bridge),
     },
     network: {
         fetch: async request => {
