@@ -112,13 +112,202 @@ describe("Player runtime save adapter", () => {
         expect(localStorage.getItem(prefKey)).toBeNull();
     });
 
-    it("requires explicit legacy support and protects pending targets across a downgrade", async () => {
+    it.each<[string, () => unknown]>([
+        ["internal", () => fail("internal")],
+        ["IPC", () => { throw new Error("IPC"); }],
+        ["timeout", () => new Promise(() => {})],
+        ["non-null probe", () => ok({ phase: "COMPLETE" })],
+        ["invalid reply", () => undefined],
+    ])("keeps clean targets usable after %s without retrying the probe", async (_, probe) => {
+        vi.useFakeTimers();
+        const { send, open, log } = setup();
+        localStorage.setItem(slotKey, "old-slot");
+        localStorage.setItem(prefKey, "old-key");
+        send.mockImplementationOnce(probe);
+        const saves = open();
+        const init = saves.initialize();
+        await vi.advanceTimersByTimeAsync(10000);
+        await init;
+        await expect(saves.write(slot)).rejects.toThrow("outstanding");
+        await expect(saves.delete("a")).rejects.toThrow("outstanding");
+        await expect(saves.setValue(" a ", 1)).rejects.toThrow("outstanding");
+        await expect(saves.removeValue(" a ")).rejects.toThrow("outstanding");
+        const next = { ...slot, id: " b " };
+        const otherKey = slotKey.replace('"a"', '"b"');
+        const key = prefKey.replace('" a "', '"a"');
+        send.mockImplementationOnce(async (_, params) => {
+            expect(localStorage.getItem(otherKey)).toBe(params.operationId);
+            return ok({ written: true });
+        }).mockImplementationOnce(async (_, params) => {
+            expect(localStorage.getItem(key)).toBe(params.operationId);
+            return ok(null);
+        }).mockResolvedValueOnce(ok({ deleted: false }));
+        await saves.write(next);
+        await saves.setValue("a", "dark");
+        await expect(saves.delete(" b ")).resolves.toEqual({ deleted: false });
+        await saves.removeValue("a");
+        expect(log).toHaveBeenCalledWith("warning", expect.stringContaining("probe"));
+        expect(send.mock.calls).toEqual([
+            ["saves.getOperation", { operationId: "studio.receipts.v1" }],
+            ["saves.getOperation", { operationId: "old-slot" }], ["saves.read", { id: "a" }],
+            ["saves.getOperation", { operationId: "old-slot" }], ["saves.read", { id: "a" }],
+            ["saves.getOperation", { operationId: "old-key" }], ["persistence.getValue", { key: " a " }],
+            ["saves.getOperation", { operationId: "old-key" }], ["persistence.getValue", { key: " a " }],
+            ["saves.write", { ...next, operationId: expect.any(String) }],
+            ["persistence.setValue", { key: "a", value: "dark", operationId: expect.any(String) }],
+            ["saves.delete", { id: " b " }], ["persistence.removeValue", { key: "a" }],
+        ]);
+        expect(localStorage.length).toBe(2);
+        expect(localStorage.getItem(slotKey)).toBe("old-slot");
+        expect(localStorage.getItem(prefKey)).toBe("old-key");
+    });
+
+    it("orders one normalized target while other slots and keys proceed independently", async () => {
         const { send, open } = setup();
-        send.mockRejectedValueOnce(new Error("lost probe")).mockResolvedValueOnce(fail("internal"));
         const saves = open();
         await saves.initialize();
+        const delayed = Promise.withResolvers<unknown>();
+        send.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce(ok({ written: true }))
+            .mockResolvedValueOnce(ok(null)).mockResolvedValueOnce(ok({ deleted: true }));
+        const first = saves.write(slot);
+        const queued = saves.delete("a");
+        await saves.write({ ...slot, id: "b" });
+        await saves.setValue("a", 2);
+        expect(send.mock.calls.slice(1).map(([method]) => method)).toEqual(["saves.write", "saves.write", "persistence.setValue"]);
+        delayed.resolve(ok({ written: true }));
+        await first;
+        await queued;
+        expect(send).toHaveBeenLastCalledWith("saves.delete", { id: "a" });
+    });
+
+    it("refreshes only the queued key and never clears a replacement on a late acknowledgement", async () => {
+        const { send, open } = setup();
+        const saves = open();
+        await saves.initialize();
+        const first = Promise.withResolvers<unknown>();
+        const sent = Promise.withResolvers<void>();
+        send.mockImplementationOnce(() => { sent.resolve(); return first.promise; });
+        const a = saves.setValue(" a ", 1);
+        const b = saves.setValue(" a ", 2);
+        await sent.promise;
+        localStorage.setItem(slotKey, "other");
+        localStorage.setItem(prefKey, "replacement");
+        first.resolve(ok(null));
+        await a;
+        await expect(b).rejects.toThrow("outstanding");
+        expect(send.mock.calls.slice(2)).toEqual([
+            ["saves.getOperation", { operationId: "replacement" }], ["persistence.getValue", { key: " a " }],
+        ]);
+        expect(localStorage.getItem(prefKey)).toBe("replacement");
+        expect(localStorage.getItem(slotKey)).toBe("other");
+    });
+
+    it("keeps failed writes separate from probe errors and never resends them untagged", async () => {
+        const { send, open } = setup();
+        send.mockResolvedValueOnce(fail("internal")).mockResolvedValueOnce(fail("unsupported"))
+            .mockResolvedValueOnce(ok(false));
+        const saves = open();
+        await expect(saves.write(slot)).rejects.toThrow("unsupported");
+        await expect(saves.setValue(" a ", 2)).rejects.toThrow("Unexpected save response");
+        expect(send).toHaveBeenCalledTimes(3);
+        expect(localStorage.getItem(slotKey)).toBe(send.mock.calls[1][1].operationId);
+        expect(localStorage.getItem(prefKey)).toBe(send.mock.calls[2][1].operationId);
+        vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+        await expect(saves.write({ ...slot, id: "b" })).rejects.toThrow("quota");
+        await expect(saves.setValue("b", 1)).rejects.toThrow("quota");
+        expect(send).toHaveBeenCalledTimes(3);
+    });
+
+    it("allows clean targets during a stalled lookup and keeps equal data without a receipt unresolved", async () => {
+        const { send, open } = setup();
+        send.mockRejectedValueOnce(new Error("lost probe"));
+        const saves = open();
+        await saves.initialize();
+        localStorage.setItem(prefKey, "lost");
+        const lookup = Promise.withResolvers<unknown>();
+        const sent = Promise.withResolvers<void>();
+        send.mockImplementationOnce(() => { sent.resolve(); return lookup.promise; })
+            .mockResolvedValueOnce(ok({ written: true })).mockResolvedValueOnce(ok("dark"));
+        const pending = saves.setValue(" a ", "dark");
+        await sent.promise;
+        await saves.write(slot);
+        lookup.resolve(ok(null));
+        await expect(pending).rejects.toThrow("outstanding");
+        expect(send.mock.calls.slice(1)).toEqual([
+            ["saves.getOperation", { operationId: "lost" }],
+            ["saves.write", { ...slot, operationId: expect.any(String) }],
+            ["persistence.getValue", { key: " a " }],
+        ]);
+        expect(localStorage.getItem(prefKey)).toBe("lost");
+    });
+
+    it("rechecks only the current target before delete and requires a matching receipt", async () => {
+        const { send, open } = setup();
+        const saves = open();
+        await saves.initialize();
+        localStorage.setItem(slotKey, "lost");
+        localStorage.setItem(prefKey, "other");
+        const foreign = slotKey.replace("@pub/game", "@pub/other");
+        localStorage.setItem(foreign, "foreign");
+        const complete = { phase: "COMPLETE", current: "matches" };
+        send.mockResolvedValueOnce(ok({ ...complete, operationId: "other" }))
+            .mockResolvedValueOnce(ok({ ...complete, operationId: "lost" }))
+            .mockResolvedValueOnce(ok(record)).mockResolvedValueOnce(ok({ deleted: true }));
+        await expect(saves.delete(" a ")).rejects.toThrow("outstanding");
+        expect(localStorage.getItem(slotKey)).toBe("lost");
+        await expect(saves.delete(" a ")).resolves.toEqual({ deleted: true });
+        expect(send.mock.calls.slice(1)).toEqual([
+            ["saves.getOperation", { operationId: "lost" }], ["saves.getOperation", { operationId: "lost" }],
+            ["saves.read", { id: "a" }], ["saves.delete", { id: " a " }],
+        ]);
+        expect(localStorage.getItem(slotKey)).toBeNull();
+        expect(localStorage.getItem(prefKey)).toBe("other");
+        expect(localStorage.getItem(foreign)).toBe("foreign");
+    });
+
+    it("never recovers another reservation on a rejected write", async () => {
+        const { send, open } = setup();
+        const saves = open();
+        await saves.initialize();
+        localStorage.setItem(prefKey, "unrelated");
+        send.mockImplementationOnce(async () => {
+            localStorage.setItem(slotKey, "replacement");
+            return fail("internal");
+        });
         await expect(saves.write(slot)).rejects.toThrow("internal");
-        expect(send.mock.calls.every(([method]) => method === "saves.getOperation")).toBe(true);
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(localStorage.getItem(slotKey)).toBe("replacement");
+        expect(localStorage.getItem(prefKey)).toBe("unrelated");
+    });
+
+    it("stops before dispatch when storage silently drops a reservation", async () => {
+        const { send, open } = setup();
+        send.mockResolvedValueOnce(fail("internal"));
+        const saves = open();
+        vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => undefined);
+        await expect(saves.write(slot)).rejects.toThrow("reservation");
+        await expect(saves.setValue(" a ", 2)).rejects.toThrow("reservation");
+        expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it("propagates malformed legacy responses and deletion failures without replay", async () => {
+        const { send, open } = setup();
+        send.mockResolvedValueOnce(fail("unsupported")).mockResolvedValueOnce(ok({ written: false }))
+            .mockResolvedValueOnce(ok(false)).mockResolvedValueOnce(ok(null)).mockResolvedValueOnce(fail("internal"));
+        const saves = open();
+        await expect(saves.write(slot)).rejects.toThrow("Unexpected save response");
+        await expect(saves.setValue(" a ", 1)).rejects.toThrow("Unexpected save response");
+        await expect(saves.delete("a")).rejects.toThrow("Unexpected save response");
+        await expect(saves.removeValue(" a ")).rejects.toThrow("internal");
+        expect(send.mock.calls.slice(1)).toEqual([
+            ["saves.write", slot], ["persistence.setValue", { key: " a ", value: 1 }],
+            ["saves.delete", { id: "a" }], ["persistence.removeValue", { key: " a " }],
+        ]);
+    });
+
+    it("requires explicit legacy support and protects pending targets across a downgrade", async () => {
+        const { send, open } = setup();
+        const saves = open();
         localStorage.setItem(prefKey, "pending");
         send.mockResolvedValueOnce(fail("unsupported")).mockResolvedValueOnce(ok({ written: true }));
         await saves.write(slot);

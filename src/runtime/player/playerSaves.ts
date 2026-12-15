@@ -76,6 +76,16 @@ async function recover(client: Client, log: Log) {
     }
 }
 
+function validateUntaggedResult(method: string, result: unknown) {
+    if (method === "persistence.removeValue") return;
+    if (method === "persistence.setValue" && result === null) return;
+    if (result && typeof result === "object") {
+        if (method === "saves.write" && "written" in result && result.written === true) return;
+        if (method === "saves.delete" && "deleted" in result && typeof result.deleted === "boolean") return;
+    }
+    throw new Error(`Unexpected save response: ${method}`);
+}
+
 export function createPlayerSaves(send: PlayerHostBridge["request"], log: Log) {
     // The client must see the timeout before a late reply can release its reservation.
     async function request<T>(method: string, params?: unknown): Promise<PlayerHostResponse<T>> {
@@ -94,53 +104,89 @@ export function createPlayerSaves(send: PlayerHostBridge["request"], log: Log) {
         }
     }
 
-    async function connect() {
+    async function probeReceipts(): Promise<"supported" | "unsupported" | "unavailable"> {
         // Both generations advertise saves.file. Only an explicit unsupported reply selects legacy writes.
-        const probe = await request(PLAYER_HOST_METHOD.savesGetOperation, { operationId: "studio.receipts.v1" });
-        const gameId = gameIdFromHostname(location.hostname);
-        if (!probe.ok && probe.error.code !== "unsupported") throw new Error(probe.error.message);
-        if (probe.ok && probe.result !== null) throw new Error("Unexpected save operation probe response");
-        if (probe.ok && !gameId) throw new Error("Unknown Player game origin");
-        const client = gameId ? createPlayerSaveClient({ request }, gameId, localStorage) : null;
-        if (client && probe.ok) await recover(client, log);
-        return { client, receipts: probe.ok };
+        try {
+            const probe = await request(PLAYER_HOST_METHOD.savesGetOperation, { operationId: "studio.receipts.v1" });
+            if (!probe.ok) {
+                if (probe.error.code === "unsupported") return "unsupported";
+                throw new Error(probe.error.message);
+            }
+            if (probe.result !== null) throw new Error("Unexpected save operation probe response");
+            return "supported";
+        } catch (error) {
+            log("warning", `Save receipt probe failed: ${String(error)}`);
+            return "unavailable";
+        }
     }
 
-    let connection: ReturnType<typeof connect> | undefined;
-    function ready() {
-        return connection ??= connect().catch(error => {
-            connection = undefined;
-            throw error;
+    const gameId = gameIdFromHostname(location.hostname);
+    // Share a single probe. A target with a reservation can still query its own ID after a probe failure.
+    let probe: ReturnType<typeof probeReceipts> | undefined;
+    async function ready() {
+        const receipts = await (probe ??= probeReceipts());
+        if (!gameId && receipts !== "unsupported") throw new Error("Unknown Player game origin");
+        return receipts;
+    }
+
+    // Scope the shared client's recovery scan to one target. Acknowledgements still read live storage.
+    function targetClient(gameId: string, targetKey: string) {
+        const key = `nl.save.v1:${gameId}:${targetKey}`;
+        const client = createPlayerSaveClient({ request }, gameId, {
+            length: 1,
+            key: index => index === 0 ? key : null,
+            getItem: name => localStorage.getItem(name),
+            setItem(name, value) {
+                localStorage.setItem(name, value);
+                if (localStorage.getItem(name) !== value) throw new Error("Save reservation was not stored");
+            },
+            removeItem: name => localStorage.removeItem(name),
         });
+        return { client, owns: (id: string) => localStorage.getItem(key) === id };
     }
 
-    // Serialize mutations through recovery, including consecutive fire-and-forget preference updates.
-    let queue = Promise.resolve();
+    const queues = new Map<string, Promise<void>>();
     function mutate<T>(method: string, params: unknown, target: string, start?: (client: Client) => {
+        operationId: string;
         response: Promise<PlayerHostResponse<unknown>>;
     }): Promise<T> {
-        const write = queue.then(async () => {
-            const { client, receipts } = await ready();
-            const pendingMethod = method.startsWith("saves.") ? "saves.write" : "persistence.setValue";
-            if (client?.hasPending(pendingMethod, target)) throw new Error("Check the outstanding save operation first");
-            const operation = client && receipts && start ? start(client) : null;
+        const pendingMethod = method.startsWith("saves.") ? "saves.write" : "persistence.setValue";
+        const key = JSON.stringify([pendingMethod, target]);
+        const write = (queues.get(key) ?? Promise.resolve()).then(async () => {
+            const receipts = await ready();
+            const scope = gameId ? targetClient(gameId, key) : null;
+            const client = scope?.client;
+            if (client?.hasPending(pendingMethod, target)) {
+                if (receipts !== "unsupported") await recover(client, log);
+                if (client.hasPending(pendingMethod, target)) throw new Error("Check the outstanding save operation first");
+            }
+            const operation = client && receipts !== "unsupported" && start ? start(client) : null;
             try {
                 const reply = await (operation?.response ?? request<T>(method, params));
                 if (!reply.ok) throw new Error(`Player host refused ${method}: ${reply.error.message}`);
+                if (!operation) validateUntaggedResult(method, reply.result);
                 return reply.result as T;
             } catch (error) {
-                if (operation && client?.hasPending(pendingMethod, target)) await recover(client, log);
+                if (operation && receipts === "supported" && scope?.owns(operation.operationId)) {
+                    await recover(scope.client, log);
+                }
                 throw error;
             }
         });
-        queue = write.then(() => undefined, error => log("error", `${method} failed: ${String(error)}`));
+        const tail = write.then(() => undefined, error => log("error", `${method} failed: ${String(error)}`));
+        queues.set(key, tail);
+        void tail.then(() => {
+            if (queues.get(key) === tail) queues.delete(key);
+        });
         return write;
     }
 
     return {
         initialize: async () => {
             try {
-                await ready();
+                if (await ready() === "supported" && gameId) {
+                    await recover(createPlayerSaveClient({ request }, gameId, localStorage), log);
+                }
             } catch (error) {
                 log("warning", `Save recovery unavailable: ${String(error)}`);
             }
