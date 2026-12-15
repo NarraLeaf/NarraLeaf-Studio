@@ -315,6 +315,8 @@ export const blueprint = {
         needsGame: "“{node}” needs a running game.",
         needsGameAny: "This node needs a running game.",
         needsSaves: "Saves are not available here.",
+        persistenceSessionChanged: "The persistence session changed.",
+        persistenceReadTimeout: "Reading persistent data timed out.",
         needsWindow: "The game window is not available here.",
         needsLayers: "Layers are not available here.",
         needsStory: "This node runs only inside a story.",

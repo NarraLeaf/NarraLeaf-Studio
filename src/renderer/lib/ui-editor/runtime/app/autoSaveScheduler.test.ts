@@ -144,7 +144,7 @@ describe("AutoSaveScheduler", () => {
         expect(menu.written).toEqual([]);
     });
 
-    it("retries the same slot after a failed write instead of consuming it", async () => {
+    it("waits for new progress before using a failed slot again", async () => {
         const { scheduler, written, logs } = harness({ failWrites: 1 });
 
         scheduler.markStoryAdvanced();
@@ -152,8 +152,9 @@ describe("AutoSaveScheduler", () => {
         expect(written).toEqual([]);
         expect(logs[0]).toContain("disk is on fire");
 
-        // The flag is still up, so the very next tick retries - into slot 0,
-        // which the failure never reached.
+        await scheduler.tick();
+        expect(written).toEqual([]);
+        scheduler.markStoryAdvanced();
         await scheduler.tick();
         expect(written).toEqual([autoSaveSlotId(0)]);
     });
@@ -374,7 +375,7 @@ describe("AutoSaveScheduler", () => {
         expect(written).toEqual([autoSaveSlotId(0)]);
     });
 
-    it("keeps advances captured by an explicit write when that write fails", async () => {
+    it("does not replay an explicit snapshot on the timer after a lost reply", async () => {
         let release = () => undefined as void;
         let started = () => undefined as void;
         const firstStarted = new Promise<void>(resolve => { started = resolve; });
@@ -403,6 +404,9 @@ describe("AutoSaveScheduler", () => {
         scheduler.markStoryAdvanced();
         release();
         await expect(saving).rejects.toThrow("disk full");
+        await scheduler.tick();
+        expect(written).toEqual([autoSaveSlotId(0)]);
+        scheduler.markStoryAdvanced();
         await scheduler.tick();
 
         expect(written).toEqual([autoSaveSlotId(0), autoSaveSlotId(0)]);
