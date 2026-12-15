@@ -251,6 +251,8 @@ export class HistoryStack {
     private readonly reserved = new WeakSet<HistoryEntry>();
     /** A pending tail can still earn a new slot after its confirmed prefix aged out. */
     private trimmed = new WeakSet<HistoryEntry>();
+    /** Entries whose disposer has run: one put back after trimming must not run it a second time. */
+    private readonly released = new WeakSet<HistoryEntry>();
     // HistoryService serializes steps, but ordinary edits may arrive during the wait.
     private inverse?: { entry: HistoryEntry; prior: Set<HistoryEntry>; direction: "undo" | "redo" };
     private limit: number;
@@ -339,6 +341,14 @@ export class HistoryStack {
             } else {
                 return false;
             }
+        } else if (landed && !group && this.trimmed.delete(entry)) {
+            // A later reservation merged into this confirmed entry, so it has no group of its own.
+            // It was sent before the steps that pushed it out, so it goes back below them and keeps
+            // the slot it earned - trimming it again would leave its effect on the document with no
+            // step to take it back. The next ordinary push trims it if the stack is still full.
+            this.provisional.delete(entry);
+            this.undoEntries.unshift(entry);
+            return true;
         } else if (!group || (!landed && --group.pending > 0)) {
             return false;
         }
@@ -376,7 +386,7 @@ export class HistoryStack {
             if (group) this.dropRedoBranch(group.redo);
         } else {
             side.splice(index, 1);
-            disposeEntry(entry);
+            this.release(entry);
         }
         return true;
     }
@@ -440,7 +450,7 @@ export class HistoryStack {
 
     public clear(): void {
         this.trimmed = new WeakSet();
-        [...this.undoEntries, ...this.redoEntries].forEach(disposeEntry);
+        [...this.undoEntries, ...this.redoEntries].forEach(entry => this.release(entry));
         this.undoEntries = [];
         this.redoEntries = [];
         for (const entry of this.inFlight.keys()) {
@@ -472,7 +482,7 @@ export class HistoryStack {
         if (this.inverse?.entry === entry) this.inverse = undefined;
         this.inFlight.delete(entry);
         if (discarded) {
-            disposeEntry(entry);
+            this.release(entry);
             return false;
         }
         if (index >= 0 && entries === this.undoEntries) {
@@ -485,7 +495,7 @@ export class HistoryStack {
                 for (const later of this.undoEntries.slice(index)) {
                     const group = this.provisional.get(later);
                     if (!group) {
-                        disposeEntry(entry);
+                        this.release(entry);
                         return false;
                     }
                     group.redo.add(entry);
@@ -504,7 +514,7 @@ export class HistoryStack {
     private dropRedoBranch(branch?: Set<HistoryEntry>): void {
         const dropped = branch ? this.redoEntries.filter(entry => branch.has(entry)) : this.redoEntries;
         this.redoEntries = branch ? this.redoEntries.filter(entry => !branch.has(entry)) : [];
-        dropped.forEach(disposeEntry);
+        dropped.forEach(entry => this.release(entry));
     }
 
     /**
@@ -528,7 +538,7 @@ export class HistoryStack {
         this.redoEntries = this.redoEntries.filter(keep);
         for (const [entry] of running) this.inFlight.set(entry, true);
         this.mergeBarrier = true;
-        dropped.forEach(disposeEntry);
+        dropped.forEach(entry => this.release(entry));
         return dropped.length + running.length;
     }
 
@@ -550,7 +560,7 @@ export class HistoryStack {
         this.undoEntries = this.undoEntries.filter(entry => !predicate(entry));
         this.redoEntries = this.redoEntries.filter(entry => !predicate(entry));
         this.mergeBarrier = true;
-        dropped.forEach(disposeEntry);
+        dropped.forEach(entry => this.release(entry));
         return dropped.length;
     }
 
@@ -587,6 +597,16 @@ export class HistoryStack {
         const dropped = new Set(confirmed.slice(0, excess));
         for (const entry of dropped) if (this.reserved.has(entry)) this.trimmed.add(entry);
         this.undoEntries = this.undoEntries.filter(entry => !dropped.has(entry));
-        dropped.forEach(disposeEntry);
+        dropped.forEach(entry => this.release(entry));
+    }
+
+    /**
+     * Run an entry's disposer, at most once per entry: a reserved entry trimmed for capacity may be
+     * put back when its answer lands, and must not be released a second time when it finally goes.
+     */
+    private release(entry: HistoryEntry): void {
+        if (this.released.has(entry)) return;
+        this.released.add(entry);
+        disposeEntry(entry);
     }
 }

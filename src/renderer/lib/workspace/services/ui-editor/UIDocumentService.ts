@@ -3084,6 +3084,9 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 };
             } : options.onStepSent);
             if (sent.kind === "refused" && options.onStepSent) {
+                // Silent: a sink only says "refused" after telling the author itself (the session's
+                // area or synchronization notice). What is left here is keeping the step, which the
+                // throw does - a returned step would be taken as applied.
                 throw new RendererError("Team session refused the history step");
             }
             if (sent.kind === "sent") {

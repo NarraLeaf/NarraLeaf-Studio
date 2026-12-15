@@ -304,8 +304,9 @@ export class TeamDocSync {
         this.scanInterval = null;
         this.install(null);
         this.early?.clear();
-        // Release history commands waiting for an effect this session can no longer deliver.
-        for (const receive of this.uiTransactions.values()) receive({ kind: "refused" });
+        // The draws stay: this window's copy keeps them (a detach commits it as a personal copy), so
+        // the history command behind each one is settled as landed rather than removed under it.
+        for (const receive of this.uiTransactions.values()) receive({ kind: "landed" });
         this.uiTransactions.clear();
         this.online = false;
         this.agreed = null;
@@ -1594,6 +1595,10 @@ export class TeamDocSync {
         });
         if (!answered.ok) {
             // An explicit UI denial must withdraw the optimistic edit and keep it out of offline replay.
+            // Only `refused`, and only for the interface: the other outer codes are conditions a retry
+            // outlives (a lapsed sign-in renews, a server coming back answers), and an edit kept for
+            // replay is recovered while one withdrawn is lost. The interface is the document whose
+            // edit is also owed to a reserved history command and to the agent that asked for it.
             const reason = document.doc === "ui" && answered.problem.code === "refused" ? "refused" : "unreachable";
             return { kind: "refusal", reason, detail: answered.problem.detail };
         }
