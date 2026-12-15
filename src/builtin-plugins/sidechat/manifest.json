@@ -15,6 +15,7 @@
     }
   },
   "publisher": "NarraLeaf Studio",
+  "icon": "icon.png",
   "entries": {
     "studio": "main.js"
   },
