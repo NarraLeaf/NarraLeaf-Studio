@@ -174,6 +174,7 @@ function createHostApi(options?: {
     readWidgetPatches?: () => Readonly<Record<string, DevModeWidgetRuntimePatch>> | undefined;
     onWriteSave?: (id: string, metadata: unknown, screenshot?: boolean) => Promise<void> | void;
     onLoadSave?: (id: string) => Promise<boolean> | boolean;
+    onWriteAutoSave?: () => Promise<void> | void;
     onDeleteSave?: (id: string) => Promise<void> | void;
     onListSaveIds?: () => Promise<string[]> | string[];
     onGetSaveMetadata?: (id: string) => Promise<unknown> | unknown;
@@ -214,6 +215,7 @@ function createHostApi(options?: {
         onFrameEmit: options?.onFrameEmit,
         onWriteSave: options?.onWriteSave,
         onLoadSave: options?.onLoadSave,
+        onWriteAutoSave: options?.onWriteAutoSave,
         onDeleteSave: options?.onDeleteSave,
         onListSaveIds: options?.onListSaveIds,
         onGetSaveMetadata: options?.onGetSaveMetadata,
@@ -507,6 +509,30 @@ describe("createDevModeBlueprintHostApi frame scope", () => {
         expect(createHostApi({ onGetNametag: () => "   " }).game.getNametag()).toBeNull();
     });
 
+    it("observes ignored blueprint promises and keeps the original failure for awaiters", async () => {
+        const scope = new ScopeStoreBridge();
+        const failure = new Error("offline");
+        const failures: string[] = [];
+        const fail = async () => { throw failure; };
+        scope.setPersistenceAdapter({
+            getAll: async () => ({}), getValue: async () => null, setValue: fail,
+            observeMutation(kind, key, start) {
+                const result = start();
+                void result.catch(() => failures.push(`${kind}/${key}`));
+                return result;
+            },
+        });
+        const api = createHostApi({ scope, onWriteSave: fail, onDeleteSave: fail, onWriteAutoSave: fail });
+        void api.game.writeSave("slot");
+        void api.game.writeAutoSave();
+        await expect(api.game.writeAutoSave()).rejects.toBe(failure);
+        void api.game.deleteSave("old");
+        void api.persistence.set("theme", "navy");
+        await expect(api.game.writeSave("wait")).rejects.toBe(failure);
+        await expect(api.persistence.set("theme", "pink")).rejects.toBe(failure);
+        expect(failures).toEqual(expect.arrayContaining(["save/slot", "delete/old", "set/theme", "save/wait"]));
+    });
+
     it("reports background persistence failures and rejects awaited writes", async () => {
         const scope = new ScopeStoreBridge();
         const failure = new Error("Lost host reply");
@@ -523,6 +549,29 @@ describe("createDevModeBlueprintHostApi frame scope", () => {
             await expect(hostApi.persistence.set("theme", "light")).rejects.toBe(failure);
             expect(report).toHaveBeenCalledTimes(2);
             expect(report).toHaveBeenCalledWith("Failed to persist runtime state", failure);
+        } finally {
+            report.mockRestore();
+        }
+    });
+
+    it("reconciles both synchronous and awaited blueprint writes with the host", async () => {
+        const scope = new ScopeStoreBridge();
+        const failure = new Error("Pending operation");
+        const store = { theme: "navy", font: "normal" };
+        const setValue = vi.fn().mockRejectedValue(failure);
+        scope.setPersistenceAdapter({ getAll: async () => ({ ...store }), getValue: async () => store.theme, setValue });
+        await scope.reloadPersistenceSnapshot();
+        const api = createHostApi({ scope });
+        const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            api.state.set("persistence", "theme", "yellow");
+            expect(api.state.get("persistence", "theme")).toBe("yellow");
+            await vi.waitFor(() => expect(report).toHaveBeenCalled());
+            expect(api.state.get("persistence", "theme")).toBe("navy");
+            await expect(api.persistence.set("theme", "pink")).rejects.toBe(failure);
+            expect(api.state.get("persistence", "theme")).toBe("navy");
+            expect(api.state.get("persistence", "font")).toBe("normal");
+            expect(setValue).toHaveBeenCalledTimes(2);
         } finally {
             report.mockRestore();
         }

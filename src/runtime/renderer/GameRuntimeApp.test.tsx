@@ -56,6 +56,8 @@ vi.mock("./RuntimeBootScreen", () => ({
     },
 }));
 
+import { ScopeStoreBridge } from "@/lib/ui-editor/blueprint-runtime/ScopeStoreBridge";
+import { observeRuntimeMutation, runtimeSaveNotices } from "../runtimeSaveFailures";
 import { GameRuntimeApp } from "./GameRuntimeApp";
 import { RuntimeCrashBoundary } from "./RuntimeCrashBoundary";
 import { claimAutomaticRestart, clearAutomaticRestarts, setRuntimeCrashPolicy } from "./crashPolicy";
@@ -118,6 +120,69 @@ describe("packaged game startup failures", () => {
         await expect(runtime.host!.persistenceAdapter!.setValue("theme", "dark")).rejects.toBe(failure);
         expect(write).toHaveBeenCalledWith("slot", { page: 1 }, undefined, {}, undefined, 12);
         expect(setValue).toHaveBeenCalledWith("theme", "dark");
+    });
+
+    it("retains early errors for their own game and ignores late failures after a newer deletion", async () => {
+        const left = {};
+        const right = {};
+        const first = Promise.withResolvers<void>();
+        const stale = observeRuntimeMutation("save", " slot ", () => first.promise, left);
+        const failure = new Error("offline");
+        void observeRuntimeMutation("save", "slot", () => { throw failure; }, right);
+        void observeRuntimeMutation("set", "slot", () => Promise.reject(failure), left);
+        await observeRuntimeMutation("delete", "slot", async () => undefined, left);
+        first.reject(failure);
+        await expect(stale).rejects.toBe(failure);
+        expect(runtimeSaveNotices(left).snapshot().map(n => n.kind)).toEqual(["set"]);
+        expect(runtimeSaveNotices(right).snapshot().map(n => n.kind)).toEqual(["save"]);
+        await observeRuntimeMutation("remove", "slot", async () => undefined, left);
+        expect(runtimeSaveNotices(left).snapshot()).toEqual([]);
+    });
+
+    it("shows ignored slot and synchronous state failures above the game, with no repeat write", async () => {
+        const failure = new Error("Host unavailable");
+        const write = vi.fn().mockRejectedValue(failure);
+        const setValue = vi.fn().mockRejectedValue(failure);
+        runtime.bridge = Object.assign(bridge(async () => pack()), {
+            save: { write }, persistence: { setValue, getAll: async () => ({ theme: "navy" }) },
+        });
+        render(<GameRuntimeApp />);
+        await waitFor(() => expect(runtime.host?.ready).toBe(true));
+        const scope = new ScopeStoreBridge();
+        scope.setPersistenceAdapter(runtime.host!.persistenceAdapter!);
+        await scope.reloadPersistenceSnapshot();
+        await act(async () => {
+            void runtime.host!.saveStore.write("slot", {}, undefined, {});
+            void scope.persistenceSet("theme", "yellow");
+        });
+        expect(screen.getAllByRole("alert")).toHaveLength(2);
+        expect(screen.getByText("slot")).toBeTruthy();
+        expect(screen.getByText("theme")).toBeTruthy();
+        expect(scope.persistenceGet("theme")).toBe("navy");
+        fireEvent.click(screen.getAllByRole("button")[0]!);
+        expect(screen.getAllByRole("alert")).toHaveLength(1);
+        expect(write).toHaveBeenCalledTimes(1);
+        expect(setValue).toHaveBeenCalledTimes(1);
+    });
+
+    it("orders writes and deletes by slot and lets other slots proceed", async () => {
+        const first = Promise.withResolvers<void>();
+        const write = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(undefined);
+        const remove = vi.fn().mockResolvedValue({ deleted: true });
+        runtime.bridge = Object.assign(bridge(async () => pack()), { save: { write, delete: remove } });
+        render(<GameRuntimeApp />);
+        await waitFor(() => expect(runtime.host?.ready).toBe(true));
+        const store = runtime.host!.saveStore;
+        const a = store.write("slot", {}, undefined, {});
+        const b = store.remove("slot");
+        await store.write("other", {}, undefined, {});
+        expect(remove).not.toHaveBeenCalled();
+        await act(async () => {
+            first.reject(new Error("Lost reply"));
+            await expect(a).rejects.toThrow("Lost reply");
+            await b;
+        });
+        expect(remove).toHaveBeenCalledTimes(1);
     });
 
     it("retains the restart count until the game reports its first frame", async () => {

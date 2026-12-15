@@ -16,6 +16,15 @@ export const game = {
         advance: "Next",
         stageControls: "Menu",
     },
+    storage: {
+        save: "Save unconfirmed",
+        delete: "Save deletion unconfirmed",
+        set: "Setting or progress change unconfirmed",
+        remove: "Setting or progress removal unconfirmed",
+        unknown: "Unknown target",
+        verify: "Check the save slot or setting before trying again. If it is unavailable, check storage space and reconnect first.",
+        dismiss: "Dismiss",
+    },
     saveLoad: {
         refused: "This save could not be loaded. The game continues from the current point.",
         refusedOtherStory:

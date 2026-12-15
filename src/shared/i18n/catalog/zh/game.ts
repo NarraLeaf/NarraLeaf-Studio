@@ -9,6 +9,15 @@ export const game = {
         advance: "继续",
         stageControls: "菜单",
     },
+    storage: {
+        save: "存档写入未确认",
+        delete: "存档删除未确认",
+        set: "设置或进度修改未确认",
+        remove: "设置或进度删除未确认",
+        unknown: "未知目标",
+        verify: "请先核对存档栏位或设置，再决定是否重试。若无法查看，请先检查存储空间和连接。",
+        dismiss: "知道了",
+    },
     saveLoad: {
         refused: "该存档无法读取。游戏从当前位置继续。",
         refusedOtherStory: "该存档来自另一个版本的故事。游戏从当前位置继续。",
