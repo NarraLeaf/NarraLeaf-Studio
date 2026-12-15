@@ -69,6 +69,25 @@ export type PlayerSaveOperation = {
     refusal?: string;
 };
 
+/** Admission and finality only. First-write evidence stays in PlayerSaveOperation. */
+export type PlayerSaveWriteStatus = {
+    operationId: string;
+    state: "unseen" | "pending" | "ended" | "closed";
+};
+
+/** A successful close must account for the ID, even when the write is still pending. */
+export type PlayerKnownWriteStatus = {
+    operationId: string;
+    state: Exclude<PlayerSaveWriteStatus["state"], "unseen">;
+};
+
+/** An unacknowledged write in the calling game's installation. */
+export type PlayerPendingWrite = PlayerKnownWriteStatus & {
+    kind: "slot" | "persistence";
+    /** Normalized slot ID or exact persistence key. */
+    target: string;
+};
+
 export type PlayerSaveWriteInput = {
     operationId?: string;
     id: string;
@@ -98,6 +117,10 @@ export const PLAYER_HOST_METHOD = {
     savesList: "saves.list",
     savesRead: "saves.read",
     savesGetOperation: "saves.getOperation",
+    savesGetWriteStatus: "saves.getWriteStatus",
+    savesCloseOperation: "saves.closeOperation",
+    savesListPendingWrites: "saves.listPendingWrites",
+    savesAcknowledgeWrite: "saves.acknowledgeWrite",
     savesWrite: "saves.write",
     savesDelete: "saves.delete",
     savesReadPreview: "saves.readPreview",
@@ -121,6 +144,10 @@ export const PLAYER_HOST_METHOD = {
 export type PlayerHostMethodMap = {
     "saves.read": { params: { id: string }; result: PlayerSaveRecord | null };
     "saves.getOperation": { params: { operationId: string }; result: PlayerSaveOperation | null };
+    "saves.getWriteStatus": { params: { operationId: string }; result: PlayerSaveWriteStatus };
+    "saves.closeOperation": { params: { operationId: string }; result: PlayerKnownWriteStatus };
+    "saves.listPendingWrites": { params: Record<string, never>; result: PlayerPendingWrite[] };
+    "saves.acknowledgeWrite": { params: { operationId: string }; result: null };
     "saves.write": { params: PlayerSaveWriteInput; result: { written: true } };
     "persistence.getValue": { params: { key: string }; result: unknown };
     "persistence.setValue": { params: { key: string; value: unknown; operationId?: string }; result: null };
