@@ -1392,6 +1392,7 @@ export async function compileStudioStoryToNlr(input: CompileInput): Promise<Comp
     // Document order, so the Problems panel reads down the story instead of down a UUID sort.
     for (const sourceScene of listScenesInDocumentOrder(input.document)) {
         const scene = restoreJumpChildren(sourceScene);
+        reportUnreachableRows(diagnostics, scene);
         const nlrScene = allScenes[scene.id];
         const sceneMusic = sceneBackgroundMusic.get(scene.id);
         const sceneFnCatalog = collectSceneStoryActionFns({
@@ -8910,6 +8911,36 @@ function poseOwner(ctx: SceneCompileContext, characterId: string, pose: { id: st
         character: characterNameById(ctx, characterId),
         pose: appearance?.kind === "preset" ? poseDisplayName(appearance, pose) : objectLabel(pose.name),
     });
+}
+
+/**
+ * Rows no list in this scene contains. The compile walks the tree from the roots, so such a row is
+ * never reached and never compiled: a parent that no longer lists its child drops the child's whole
+ * subtree without a word. Say so and leave the tree alone - putting rows back is the author's call.
+ */
+function reportUnreachableRows(diagnostics: NlrStoryCompileDiagnostic[], scene: StoryScene): void {
+    const reached = new Set<StoryBlockId>();
+    const visit = (blockId: StoryBlockId): void => {
+        if (reached.has(blockId)) {
+            return;
+        }
+        const block = scene.blocks[blockId];
+        if (!block) {
+            return;
+        }
+        reached.add(blockId);
+        for (const childId of block.childrenIds) {
+            visit(childId);
+        }
+    };
+    for (const blockId of scene.rootBlockIds) {
+        visit(blockId);
+    }
+    for (const blockId of Object.keys(scene.blocks)) {
+        if (!reached.has(blockId)) {
+            pushDiagnostic(diagnostics, "warning", blockId, say("story.compile.flow.unreachableRow"));
+        }
+    }
 }
 
 function pushDiagnostic(
