@@ -79,7 +79,7 @@ describe("translateForPlayer", () => {
         release = setRuntimeLocaleSource({ getLocale: () => locale, sourceLocale: "zh", locales: chineseProject.locales });
         expect(translateForPlayer("game.saveLoad.refused")).toBe("このセーブは読み込めなかった。ゲームは現在の位置から続く");
         locale = "zh";
-        expect(translateForPlayer("game.saveLoad.refused")).toBe("该存档无法读取。游戏从当前位置继续。");
+        expect(translateForPlayer("game.saveLoad.refused")).toBe("该存档无法读取。游戏从当前位置继续");
         locale = "ko";
         expect(translateForPlayer("widgets.frame.missingPage")).toBe("ページが見つからない");
     });

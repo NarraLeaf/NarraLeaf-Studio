@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { EditorComponentProps } from "../../../types";
 import { useWorkspace } from "../../../../context";
@@ -22,7 +22,7 @@ import {
     type PluginTextEditorActionDef,
     type PluginTextEditorPreviewDef,
 } from "@/lib/workspace/services/ui/textEditorContributions";
-import { detectTextEncodingFromBom, type TextEncodingId } from "@shared/types/textEncoding";
+import { detectTextEncodingFromBom, textEncodingLabel, type TextEncodingId } from "@shared/types/textEncoding";
 import type {
     TextDocumentCommands,
     TextDocumentSelection,
@@ -110,11 +110,11 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     /**
-     * Bumped by "reopen with encoding". The load effect keys on this rather than on `asset.hash`,
+     * A request from "reopen with encoding". The load effect keys on this rather than on `asset.hash`,
      * because saving mutates the record's hash in place - keying on it would make every save
      * schedule a reload that could land on top of the next keystroke.
      */
-    const [reload, setReload] = useState<{ token: number; encoding: TextEncodingId | null }>({ token: 0, encoding: null });
+    const [reload, setReload] = useState<{ encoding: TextEncodingId; version: number } | null>(null);
 
     /** Set once Monaco has loaded and the editor exists; the load effect waits on it. */
     const [editorReady, setEditorReady] = useState(false);
@@ -173,6 +173,9 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
     const editorRef = useRef<StudioMonaco.monaco.editor.IStandaloneCodeEditor | null>(null);
     const saveTimerRef = useRef<number | null>(null);
     const saveNeedsRetryRef = useRef(false);
+    const pendingSaveRef = useRef<Promise<boolean> | null>(null);
+    const frozenRef = useRef(freeze.frozen);
+    frozenRef.current = freeze.frozen;
     /**
      * Gutter and wrapping, from settings. Mirrored into a ref for the same reason `encoding` is:
      * the create effect must not list them, or changing a checkbox in the Settings window would
@@ -251,27 +254,39 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
         if (!context || !asset || !model) {
             return false;
         }
-        // A frozen workspace refuses writes by answering them as a no-op success, so a save that
-        // went through would clear the dirty flag over bytes that never left memory - and this path
-        // is reachable while frozen: a timer armed a moment before the freeze still flushes on
-        // deactivation. The buffer stays dirty and stays on screen instead.
-        if (freeze.frozen) {
-            saveNeedsRetryRef.current = true;
-            return false;
+        // Capture while the model is live, even when closing. Writes from this tab must commit
+        // in order: an older rename after a successful flush would make reopen read stale bytes.
+        const version = model.getVersionId();
+        const text = model.getValue();
+        const saveEncoding = encodingRef.current;
+        const write = async () => {
+            // The workspace may freeze while a save is waiting its turn.
+            if (frozenRef.current) return false;
+            try {
+                const result = await context.services
+                    .get<AssetsService>(Services.Assets)
+                    .writeAssetTextContent(asset, text, saveEncoding);
+                if (!result.success) setError(result.error ?? t("assets.textEditor.saveFailed"));
+                return result.success;
+            } catch {
+                setError(t("assets.textEditor.saveFailed"));
+                return false;
+            }
+        };
+        const previous = pendingSaveRef.current;
+        saveNeedsRetryRef.current = false;
+        const pending = previous ? previous.then(write) : write();
+        pendingSaveRef.current = pending;
+        const saved = await pending;
+        if (pendingSaveRef.current === pending) {
+            pendingSaveRef.current = null;
+            saveNeedsRetryRef.current = !saved;
+            if (saved && editorRef.current?.getModel() === model && model.getVersionId() === version) {
+                setModified(false);
+            }
         }
-        const result = await context.services
-            .get<AssetsService>(Services.Assets)
-            .writeAssetTextContent(asset, model.getValue(), encodingRef.current);
-        if (result.success) {
-            saveNeedsRetryRef.current = false;
-            setModified(false);
-            return true;
-        } else {
-            saveNeedsRetryRef.current = true;
-            setError(result.error ?? t("assets.textEditor.saveFailed"));
-            return false;
-        }
-    }, [context, asset, setModified, t, freeze.frozen]);
+        return saved;
+    }, [context, asset, setModified, t]);
 
     const saveRef = useRef(save);
     saveRef.current = save;
@@ -283,10 +298,10 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
         }
     }, []);
 
-    /** Write now if a debounced save is outstanding - the deactivate and unmount path. */
+    /** Flush a pending edit, or wait for the write that already captured it. */
     const flush = useCallback(async () => {
         if (saveTimerRef.current === null && !saveNeedsRetryRef.current) {
-            return true;
+            return pendingSaveRef.current ?? true;
         }
         cancelPendingSave();
         return await saveRef.current();
@@ -445,13 +460,9 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
             if (lossyRef.current && unsaved !== undefined) {
                 // Never written automatically (see `lossyDecode`), so nothing below would save it.
                 hold();
-            } else if (saveTimerRef.current !== null || saveNeedsRetryRef.current) {
-                // The pending save reads the model synchronously, so start it before disposing the editor.
-                if (saveTimerRef.current !== null) {
-                    window.clearTimeout(saveTimerRef.current);
-                }
-                saveTimerRef.current = null;
-                void saveRef.current().then(saved => {
+            } else if (unsaved !== undefined || saveTimerRef.current !== null || saveNeedsRetryRef.current) {
+                // Capture a pending edit before disposal or follow the write already in progress.
+                void flush().then(saved => {
                     if (!saved) hold();
                 });
             }
@@ -459,7 +470,7 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
         };
         // Created once for the life of the tab: a re-create would drop the undo stack and the
         // caret. `handleContentChanged` is stable for the same reason.
-    }, [handleContentChanged]);
+    }, [handleContentChanged, flush]);
 
     // Settings changes reach a live editor through updateOptions, never through a re-create.
     useEffect(() => {
@@ -470,6 +481,24 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
     }, [viewOptions, editorReady]);
 
     // ---- loading ------------------------------------------------------------
+
+    const canReopen = useCallback((next: TextEncodingId, version: number) => {
+        // A lossy decode can leave an edited or restored buffer dirty without a timer.
+        const unchanged = editorRef.current?.getModel()?.getVersionId() === version;
+        if (unchanged && !modifiedRef.current && !pendingSaveRef.current && !saveNeedsRetryRef.current) {
+            return true;
+        }
+        context?.services.get<UIService>(Services.UI).showNotification(
+            tRef.current("workspace.shell.statusBar.unsavedChanges"),
+            "warning",
+            { detail: `${tRef.current("assets.textEditor.reopenWithEncoding")} · ${textEncodingLabel(next)}` },
+        );
+        return false;
+    }, [context]);
+
+    const recordReopen = useEffectEvent((next: TextEncodingId) => {
+        persistPreference("reopen-with", { encoding: next });
+    });
 
     useEffect(() => {
         if (!context || !asset || !assetPath || !editorReady) {
@@ -485,7 +514,7 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
             // owns that order and the argument for it. Nothing is guessed from the byte histogram;
             // see `detectTextEncodingFromBom`. The first read is for those three bytes, the second
             // asks the main process to decode under the answer.
-            let chosen = reload.encoding;
+            let chosen = reload?.encoding ?? null;
             if (!chosen) {
                 const raw = await fs.readRaw(assetPath);
                 if (!mounted) {
@@ -520,6 +549,11 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
             if (!editor || !studio) {
                 return;
             }
+            // A plugin can change the model during the read, even while typing is disabled.
+            if (reload && !canReopen(chosen, reload.version)) {
+                setLoading(false);
+                return;
+            }
             // Content first, then the record, then the platform: a file with lines in it has already
             // answered, and only an empty one has to fall back. See `resolveLineEnding`.
             const ending = resolveLineEnding(text.data, recordedRef.current.lineEnding);
@@ -549,6 +583,7 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
             const previous = editor.getModel();
             editor.setModel(next);
             previous?.dispose();
+            if (reload) recordReopen(chosen);
 
             setEncoding(chosen);
             // U+FFFD in the decoded text means the file is not in this encoding. Nothing here
@@ -576,7 +611,7 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
         return () => {
             mounted = false;
         };
-    }, [context, asset?.id, assetPath, reload, editorReady, setModified]);
+    }, [context, asset?.id, assetPath, reload, editorReady, setModified, canReopen]);
 
     // ---- freeze -------------------------------------------------------------
 
@@ -633,16 +668,17 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
     const reopenWith = useCallback(
         (next: TextEncodingId) => {
             void (async () => {
-                // Flush first: the buffer is still in the *old* encoding, and re-reading before
-                // writing would throw away whatever the last 400ms typed.
-                if (!(await flush())) {
-                    return;
-                }
-                persistPreference("reopen-with", { encoding: next });
-                setReload(current => ({ token: current.token + 1, encoding: next }));
+                // Edits made after the click belong to the current model, even if a later
+                // autosave has already cleared the dirty flag by the time the read returns.
+                const model = editorRef.current?.getModel();
+                if (!model) return;
+                const version = model.getVersionId();
+                const saved = await flush();
+                if (editorRef.current?.getModel() !== model || !canReopen(next, version) || !saved) return;
+                setReload({ encoding: next, version });
             })();
         },
-        [flush, persistPreference],
+        [flush, canReopen],
     );
 
     const saveWith = useCallback(

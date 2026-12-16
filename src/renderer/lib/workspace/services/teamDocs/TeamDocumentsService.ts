@@ -169,14 +169,14 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
     }
 
     /**
-     * Run `action` and wait for the server's answer to every edit it sent: true when each is in the
-     * document, false when one was refused or `timeoutMs` passed. Outside a team project the edits
-     * landed as they were made. What an agent waits on, since every edit is drawn before it lands.
+     * `landed` means every edit is in the document. A refusal sets `refused` immediately.
+     * Both flags stay false when the wait expires with edits still pending.
      */
-    public async sendAndAwait<T>(action: () => T, timeoutMs: number): Promise<{ result: T; landed: boolean }> {
-        if (this.sync === null) return { result: action(), landed: true };
+    public async sendAndAwait<T>(action: () => T, timeoutMs: number): Promise<{ result: T; landed: boolean; refused: boolean }> {
+        if (this.sync === null) return { result: action(), landed: true, refused: false };
         const { result, sent } = this.sync.collectSent(action);
-        return { result, landed: sent.length === 0 || await this.sync.whenAnswered(sent, timeoutMs) };
+        const answer = sent.length === 0 ? "landed" : await this.sync.waitForAnswer(sent, timeoutMs);
+        return { result, landed: answer === "landed", refused: answer === "refused" };
     }
 
     public async saveVersion(label?: string) {

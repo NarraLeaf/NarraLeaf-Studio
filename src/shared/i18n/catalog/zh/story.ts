@@ -1140,6 +1140,7 @@ export const story = {
         },
         flow: {
             missingRow: "该场景引用的一行已不在故事中",
+            unreachableRow: "该行既不在场景的根列表里，也不在任何一行的子列表里，因此不会被编译。请把它加回场景或删除它",
             pluginInjectionOutsideScene: "插件的编译步骤指向了不在该场景中的行",
             customCommandNotExpanded: "这行自定义指令没有可播放的内容：指令已删除、缺少参数，或调用了自身",
             optionOutsideMenu: "该选项不在菜单之内",

@@ -386,9 +386,17 @@ jobs:
           esac
 
       # Trusted publishing needs npm 11.5.1 or later; Node 22 bundles npm 10.
+      # npm refuses a pre-release version without a dist-tag; publish a beta under `beta` so
+      # `latest` stays on the last stable release.
       - name: Publish narraleaf-studio
         if: steps.published.outputs.done == 'false'
         working-directory: packages/plugin-types
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           npm install --global npm@^11.5.1
-          npm publish
+          tag=()
+          if [[ "$VERSION" == *-* ]]; then
+            tag=(--tag beta)
+          fi
+          npm publish "${tag[@]}"
