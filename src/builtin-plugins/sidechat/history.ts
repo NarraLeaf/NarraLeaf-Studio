@@ -62,15 +62,16 @@ export type SessionIndex = {
 type StoredError = { kind: SidechatErrorKind; message: string };
 
 /**
- * A turn as an older version stored it has none of thinking, pending or activity, so they stay
- * optional on the way in and are filled when the conversation is restored. An activity name a
- * newer version wrote that this one does not know reads as "thinking".
+ * A turn as an older version stored it has none of thinking, pending, activity or duration, so
+ * they stay optional on the way in and are filled when the conversation is restored. An activity
+ * name a newer version wrote that this one does not know reads as "thinking".
  */
-type StoredTurnView = Omit<SidechatTurnView, "error" | "thinking" | "pending" | "activity"> & {
+type StoredTurnView = Omit<SidechatTurnView, "error" | "thinking" | "pending" | "activity" | "durationMs"> & {
     error?: StoredError;
     thinking?: string;
     pending?: boolean;
     activity?: string;
+    durationMs?: number;
 };
 
 type StoredEntry =
@@ -302,6 +303,7 @@ function isStoredEntry(value: unknown): value is StoredEntry {
         && (view.thinking === undefined || typeof view.thinking === "string")
         && (view.pending === undefined || typeof view.pending === "boolean")
         && (view.activity === undefined || typeof view.activity === "string")
+        && (view.durationMs === undefined || (typeof view.durationMs === "number" && Number.isFinite(view.durationMs) && view.durationMs >= 0))
         && Array.isArray(view.tools) && view.tools.every(isStoredTool)
         && typeof view.state === "string" && TURN_STATES.includes(view.state)
         && (view.error === undefined || isStoredError(view.error));

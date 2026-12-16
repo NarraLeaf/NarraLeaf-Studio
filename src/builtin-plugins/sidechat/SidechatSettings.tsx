@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, ChevronRight, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronRight, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { ui } from "narraleaf-studio/plugin";
 import { SIDECHAT_REASONING_LABEL_KEYS, type SidechatMessageKey, type SidechatTranslator } from "./messages";
 import {
@@ -8,6 +8,7 @@ import {
     DEFAULT_REASONING_LEVEL,
     SIDECHAT_REASONING_LEVELS,
     createModelConfig,
+    isPlainHttpOffMachineAddress,
     type SidechatError,
     type SidechatModelConfig,
     type SidechatModelListing,
@@ -736,6 +737,7 @@ export function SettingsDialog({
     const [credentialBusy, setCredentialBusy] = useState(false);
     const [pickerOpen, setPickerOpen] = useState(false);
     const [pendingDelete, setPendingDelete] = useState<DraftProvider | null>(null);
+    const [httpWarningOpen, setHttpWarningOpen] = useState(false);
     const freeze = ui.useFreezeGuard();
 
     const selected = draft.providers.find(provider => provider.id === selectedProviderId) ?? draft.providers[0];
@@ -842,7 +844,7 @@ export function SettingsDialog({
         onClose();
     };
 
-    const save = freeze.run(async () => {
+    const persist = async () => {
         setSaving(true);
         setSaveState("idle");
         const done = await session.saveSettings(fromDraft(draft));
@@ -857,6 +859,19 @@ export function SettingsDialog({
             ? previous
             : latest.settings.activeProviderId || latest.settings.providers[0]?.id || null);
         setSaveState("saved");
+    };
+    const save = freeze.run(async () => {
+        // Plain http to another machine sends the conversation and the credential in the clear.
+        // The warning belongs to the moment the author settles a provider, not to every request.
+        if (draft.providers.some(provider => isPlainHttpOffMachineAddress(provider.baseUrl))) {
+            setHttpWarningOpen(true);
+            return;
+        }
+        await persist();
+    });
+    const confirmHttpWarning = freeze.run(async () => {
+        setHttpWarningOpen(false);
+        await persist();
     });
 
     const enterCredential = async () => {
@@ -903,6 +918,34 @@ export function SettingsDialog({
     const protocolLabel = (protocol: SidechatProtocol) => protocol === "anthropic"
         ? tr.t("protocolAnthropic")
         : tr.t("protocolOpenai");
+
+    if (httpWarningOpen) {
+        return (
+            <ui.Modal
+                isOpen
+                onClose={() => setHttpWarningOpen(false)}
+                title={tr.t("httpWarningTitle")}
+                size="sm"
+                footer={
+                    <>
+                        <ui.Button variant="secondary" size="md" onClick={() => setHttpWarningOpen(false)}>{tr.t("cancel")}</ui.Button>
+                        <ui.Button variant="primary" size="md" {...freeze.writes(saving)} onClick={confirmHttpWarning}>{tr.t("httpWarningConfirm")}</ui.Button>
+                    </>
+                }
+            >
+                <ui.ModalBody>
+                    <div
+                        className="flex items-start gap-2 rounded-md border border-warning/25 bg-warning/10 px-3 py-2 text-xs leading-5 text-fg"
+                        role="alert"
+                        data-sidechat-http-warning
+                    >
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden />
+                        <span className="min-w-0 break-words">{tr.t("httpWarningMessage")}</span>
+                    </div>
+                </ui.ModalBody>
+            </ui.Modal>
+        );
+    }
 
     return (
         <>

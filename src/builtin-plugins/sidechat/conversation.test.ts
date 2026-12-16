@@ -405,6 +405,38 @@ describe("a turn", () => {
         expect(views.at(-1)).toBe("");
     });
 
+    it("records how long the exchange ran when the turn ends", async () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(10_000);
+            const provider: SidechatProvider = {
+                async stream(_request, onEvent) {
+                    onEvent({ type: "thinking", text: "Look." });
+                    vi.setSystemTime(11_500);
+                    onEvent({ type: "text", text: "Done." });
+                    return turn([text("Done.")]);
+                },
+            };
+            const { tools } = makeTools();
+            const views: { state: string; durationMs?: number }[] = [];
+            await runExchange({
+                protocol: "openai",
+                provider,
+                tools,
+                messages: [],
+                text: "go",
+                startedAt: 10_000,
+                signal: new AbortController().signal,
+                onView: view => views.push({ state: view.state, durationMs: view.durationMs }),
+                titleOf: name => name,
+            });
+            expect(views.find(view => view.state === "streaming")?.durationMs).toBeUndefined();
+            expect(views.at(-1)).toEqual({ state: "done", durationMs: 1500 });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it("says what it is doing as the turn moves from thinking to a tool and back to answering", async () => {
         let step = 0;
         const provider: SidechatProvider = {

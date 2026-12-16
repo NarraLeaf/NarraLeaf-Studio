@@ -109,6 +109,8 @@ export type SidechatTurnView = {
     pending: boolean;
     /** What the model is doing now. */
     activity: SidechatActivity;
+    /** How long the exchange ran, set when the turn ends. */
+    durationMs?: number;
     error?: SidechatError;
     usage?: SidechatUsage;
 };
@@ -469,9 +471,15 @@ export async function runExchange(options: {
      * of this run's counter.
      */
     id?: string;
+    /**
+     * When the author sent the message, so the recorded duration matches the timer the panel
+     * showed. A caller that does not pass one starts counting when the exchange begins.
+     */
+    startedAt?: number;
 }): Promise<void> {
     const { protocol, provider, tools, messages, signal, onView, titleOf } = options;
     const supportsImage = options.supportsImage !== false;
+    const startedAt = options.startedAt ?? Date.now();
     messages.push({
         role: "user",
         text: options.text,
@@ -489,13 +497,18 @@ export async function runExchange(options: {
         pending: true,
         activity: "thinking",
     };
-    const publish = () => onView({
-        ...view,
-        tools: view.tools.map(tool => ({
-            ...tool,
-            ...(tool.targets ? { targets: [...tool.targets] } : {}),
-        })),
-    });
+    const publish = () => {
+        if (view.state !== "streaming" && view.durationMs === undefined) {
+            view.durationMs = Math.max(0, Date.now() - startedAt);
+        }
+        onView({
+            ...view,
+            tools: view.tools.map(tool => ({
+                ...tool,
+                ...(tool.targets ? { targets: [...tool.targets] } : {}),
+            })),
+        });
+    };
     const approvalSubscription = tools.onApproval?.(request => {
         const target = view.tools.find(tool => tool.name === request.tool && tool.state === "running");
         if (!target) {

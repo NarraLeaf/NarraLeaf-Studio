@@ -716,6 +716,7 @@ export class SidechatSession {
         this.controller = controller;
         this.ensureSession();
         this.entryCounter += 1;
+        const startedAt = Date.now();
         const userEntry: SidechatEntry = {
             kind: "user",
             id: `user-${this.entryCounter}`,
@@ -724,7 +725,7 @@ export class SidechatSession {
         };
         this.patch({
             running: true,
-            runStartedAt: Date.now(),
+            runStartedAt: startedAt,
             error: null,
             entries: [...this.snapshot.entries, userEntry],
             sessions: [...this.sessions],
@@ -764,6 +765,7 @@ export class SidechatSession {
                 id: `turn-${this.entryCounter}`,
                 signal: controller.signal,
                 supportsImage: modelConfig.supportsImage,
+                startedAt,
                 titleOf: (toolName: string) => titles.get(toolName) ?? toolName,
                 onView: view => {
                     const entry: SidechatEntry = { kind: "agent", view };

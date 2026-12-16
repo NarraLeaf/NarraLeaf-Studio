@@ -10,26 +10,12 @@ import {
     requestShapeRefusal,
     requestTimeoutMs,
     requestUrlRefusal,
-    isPlainHttpOffMachine,
 } from "./networkRules";
 
 /**
  * The rules a plugin agent's request is checked against. Everything here is untrusted input, so
  * each rule is asked about the shapes a plugin could send rather than about well-formed requests.
  */
-
-const lookup = async (hostname: string): Promise<readonly string[]> => {
-    if (hostname === "localhost") {
-        return ["127.0.0.1", "::1"];
-    }
-    if (hostname === "rebind.example") {
-        return ["127.0.0.1"];
-    }
-    if (hostname === "model.example") {
-        return ["203.0.113.7"];
-    }
-    throw new Error("no such host");
-};
 
 const shape = (over: Record<string, unknown> = {}) => ({
     requestId: "r1",
@@ -58,19 +44,6 @@ describe("an address", () => {
         expect(await requestUrlRefusal(new URL("http://[::1]:11434/v1/chat"))).toBeNull();
         expect(await requestUrlRefusal(new URL("http://model.example/v1"))).toBeNull();
         expect(await requestUrlRefusal(new URL("http://192.168.1.100:3425/v1"))).toBeNull();
-    });
-
-    it("knows when plain http leaves this machine", async () => {
-        expect(await isPlainHttpOffMachine(new URL("http://localhost:11434/v1/chat"), lookup)).toBe(false);
-        expect(await isPlainHttpOffMachine(new URL("http://127.0.0.1:11434/v1/chat"), lookup)).toBe(false);
-        expect(await isPlainHttpOffMachine(new URL("http://[::1]:11434/v1/chat"), lookup)).toBe(false);
-        expect(await isPlainHttpOffMachine(new URL("http://model.example/v1"), lookup)).toBe(true);
-        expect(await isPlainHttpOffMachine(new URL("https://model.example/v1"), lookup)).toBe(false);
-    });
-
-    it("counts a name that resolves to this machine as this machine", async () => {
-        expect(await isPlainHttpOffMachine(new URL("http://rebind.example/v1"), lookup)).toBe(false);
-        expect(await isPlainHttpOffMachine(new URL("https://rebind.example/v1"), lookup)).toBe(false);
     });
 });
 

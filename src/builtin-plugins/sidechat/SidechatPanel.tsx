@@ -260,9 +260,38 @@ function finishedSummary(view: SidechatTurnView, tr: SidechatTranslator): string
     return view.state === "done" ? tr.t("completed") : null;
 }
 
+/** Whole seconds since an exchange started, ticking once a second; null when no start is known. */
+function useElapsedSeconds(startedAt: number | null): number | null {
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        if (startedAt === null) {
+            return;
+        }
+        setNow(Date.now());
+        const timer = window.setInterval(() => setNow(Date.now()), 1000);
+        return () => window.clearInterval(timer);
+    }, [startedAt]);
+    return startedAt === null ? null : Math.max(0, Math.floor((now - startedAt) / 1000));
+}
+
 /** The model's own reasoning, folded or open, only when the model returned some. */
-function ThinkingBlock({ text, tr, defaultOpen }: { text: string; tr: SidechatTranslator; defaultOpen: boolean }) {
+function ThinkingBlock({
+    text,
+    tr,
+    defaultOpen,
+    startedAt = null,
+    durationMs,
+}: {
+    text: string;
+    tr: SidechatTranslator;
+    defaultOpen: boolean;
+    /** When the exchange being drawn started, while it is still running. */
+    startedAt?: number | null;
+    /** How long the exchange ran, once the turn has ended. */
+    durationMs?: number;
+}) {
     const [open, setOpen] = useState(defaultOpen);
+    const seconds = useElapsedSeconds(startedAt) ?? (durationMs !== undefined ? Math.max(0, Math.floor(durationMs / 1000)) : null);
     const title = open
         ? tr.t("thinking")
         : tr.t("thinkingPreview", { preview: previewLine(text) });
@@ -282,6 +311,11 @@ function ThinkingBlock({ text, tr, defaultOpen }: { text: string; tr: SidechatTr
                     ? <ChevronDown className="h-3 w-3 shrink-0" aria-hidden />
                     : <ChevronRight className="h-3 w-3 shrink-0" aria-hidden />}
                 <span className="min-w-0 flex-1 truncate">{title}</span>
+                {seconds !== null ? (
+                    <span className="shrink-0 tabular-nums" data-sidechat-thinking-elapsed="">
+                        {elapsedText(tr, seconds)}
+                    </span>
+                ) : null}
             </button>
             {open ? (
                 <div className="whitespace-pre-wrap break-words border-t border-edge px-2 py-1.5 text-2xs leading-4 text-fg-muted">
@@ -400,9 +434,12 @@ function ModifiedItemsCard({ items, tr }: { items: readonly string[]; tr: Sidech
 function MinimalProcess({
     view,
     tr,
+    startedAt = null,
 }: {
     view: SidechatTurnView;
     tr: SidechatTranslator;
+    /** When the exchange being drawn started, while it is still running. */
+    startedAt?: number | null;
 }) {
     const [open, setOpen] = useState(false);
     const thinking = view.thinking.trim();
@@ -441,7 +478,15 @@ function MinimalProcess({
             {open && canExpand ? (
                 <div className="flex min-w-0 flex-col gap-2" data-sidechat-minimal-expanded="">
                     {thinking !== ""
-                        ? <ThinkingBlock text={view.thinking} tr={tr} defaultOpen={false} />
+                        ? (
+                            <ThinkingBlock
+                                text={view.thinking}
+                                tr={tr}
+                                defaultOpen={false}
+                                startedAt={view.state === "streaming" ? startedAt : null}
+                                durationMs={view.durationMs}
+                            />
+                        )
                         : null}
                     {plainTools.length > 0
                         ? <ToolCallsBlock tools={plainTools} tr={tr} defaultOpen={false} />
@@ -475,13 +520,7 @@ function elapsedText(tr: SidechatTranslator, seconds: number): string {
 
 /** What the model is doing now, and how long this exchange has been running. */
 function ActivityRow({ tr, activity, startedAt }: { tr: SidechatTranslator; activity: SidechatActivity; startedAt: number }) {
-    const [now, setNow] = useState(() => Date.now());
-    useEffect(() => {
-        setNow(Date.now());
-        const timer = window.setInterval(() => setNow(Date.now()), 1000);
-        return () => window.clearInterval(timer);
-    }, [startedAt]);
-    const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+    const seconds = useElapsedSeconds(startedAt) ?? 0;
     const Spinner = ACTIVITY_SPINNERS[Math.floor(seconds / SPINNER_HOLD_SECONDS) % ACTIVITY_SPINNERS.length] ?? LoaderCircle;
     return (
         <div
@@ -534,7 +573,15 @@ function AgentTurn({
         <div className="flex min-w-0 flex-col gap-2" aria-busy={view.state === "streaming"} data-sidechat-turn-state={view.state} data-sidechat-display-mode={displayMode}>
             {displayMode === "detailed" ? (
                 <>
-                    {thinking ? <ThinkingBlock text={view.thinking} tr={tr} defaultOpen /> : null}
+                    {thinking ? (
+                        <ThinkingBlock
+                            text={view.thinking}
+                            tr={tr}
+                            defaultOpen
+                            startedAt={view.state === "streaming" ? startedAt : null}
+                            durationMs={view.durationMs}
+                        />
+                    ) : null}
                     {view.tools.map(tool => tool.state === "awaiting_approval" && tool.approval
                         ? (
                             <ApprovalCard
@@ -549,14 +596,22 @@ function AgentTurn({
                 </>
             ) : displayMode === "standard" ? (
                 <>
-                    {thinking ? <ThinkingBlock text={view.thinking} tr={tr} defaultOpen={false} /> : null}
+                    {thinking ? (
+                        <ThinkingBlock
+                            text={view.thinking}
+                            tr={tr}
+                            defaultOpen={false}
+                            startedAt={view.state === "streaming" ? startedAt : null}
+                            durationMs={view.durationMs}
+                        />
+                    ) : null}
                     {approvalCards}
                     {plainTools.length > 0 ? <ToolCallsBlock tools={plainTools} tr={tr} defaultOpen={false} /> : null}
                 </>
             ) : (
                 <>
                     {view.state === "streaming" || hasProcess || finalSummary !== null
-                        ? <MinimalProcess view={view} tr={tr} />
+                        ? <MinimalProcess view={view} tr={tr} startedAt={startedAt} />
                         : null}
                     {approvalCards}
                 </>

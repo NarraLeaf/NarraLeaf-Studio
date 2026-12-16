@@ -513,7 +513,7 @@ describe("sending a request", () => {
         const { window } = makeWindow();
         answers.pluginNetwork = { allowed: false };
         await expect(makeManager().networkRequest(window, PLUGIN, request())).rejects.toThrow("https://model.example is not allowed for this plugin.");
-        expect(asked).toEqual([{ kind: "pluginNetwork", clientName: "Sidechat", origin: "https://model.example", plainHttp: false }]);
+        expect(asked).toEqual([{ kind: "pluginNetwork", clientName: "Sidechat", origin: "https://model.example" }]);
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
@@ -527,19 +527,19 @@ describe("sending a request", () => {
         expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
-    it("allows a plain http address, and says the request leaves this machine unencrypted", async () => {
+    it("allows a plain http address, asking like any other", async () => {
         const { window } = makeWindow();
         answers.pluginNetwork = { allowed: true };
         await makeManager().networkRequest(window, PLUGIN, request({ url: "http://192.168.1.100:3425/v1/chat/completions" }));
-        expect(asked).toEqual([{ kind: "pluginNetwork", clientName: "Sidechat", origin: "http://192.168.1.100:3425", plainHttp: true }]);
+        expect(asked).toEqual([{ kind: "pluginNetwork", clientName: "Sidechat", origin: "http://192.168.1.100:3425" }]);
         expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
-    it("does not warn about plain http to this machine", async () => {
+    it("asks about a plain http address on this machine the same way", async () => {
         const { window } = makeWindow();
         answers.pluginNetwork = { allowed: true };
         await makeManager().networkRequest(window, PLUGIN, request({ url: "http://127.0.0.1:11434/v1/chat/completions" }));
-        expect(asked).toEqual([{ kind: "pluginNetwork", clientName: "Sidechat", origin: "http://127.0.0.1:11434", plainHttp: false }]);
+        expect(asked).toEqual([{ kind: "pluginNetwork", clientName: "Sidechat", origin: "http://127.0.0.1:11434" }]);
     });
 
     it("asks another plugin about the same address separately", async () => {

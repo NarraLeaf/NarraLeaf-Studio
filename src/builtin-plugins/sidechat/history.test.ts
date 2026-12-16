@@ -19,7 +19,7 @@ const MESSAGES: SidechatMessage[] = [
 
 const ENTRIES: SidechatEntry[] = [
     { kind: "user", id: "user-1", text: "read the hallway" },
-    { kind: "agent", view: { id: "turn-1", text: "Done.", thinking: "Read first.", tools: [{ id: "c1", name: "story_show", title: "Read a scene", state: "done" }], state: "done", pending: false, activity: "replying" } },
+    { kind: "agent", view: { id: "turn-1", text: "Done.", thinking: "Read first.", tools: [{ id: "c1", name: "story_show", title: "Read a scene", state: "done" }], state: "done", pending: false, activity: "replying", durationMs: 1250 } },
 ];
 
 /** The document as the store would hand it back: a copy with no classes left in it. */
@@ -82,6 +82,7 @@ describe("the conversation as it is kept", () => {
         });
         const entry = restored?.entries[1];
         expect(entry?.kind === "agent" && entry.view).toMatchObject({ thinking: "", pending: false, activity: "thinking", text: "Done." });
+        expect(entry?.kind === "agent" && entry.view.durationMs).toBeUndefined();
     });
 
     it("reads an activity a newer version wrote that this one does not know as thinking", () => {
@@ -104,6 +105,8 @@ describe("the conversation as it is kept", () => {
         expect(restoreConversation({ version: 1, entryCounter: 1, entries: "no", messages: [] })).toBeNull();
         expect(restoreConversation({ version: 1, entryCounter: 1, entries: [{ kind: "user" }], messages: [] })).toBeNull();
         expect(restoreConversation({ version: 1, entryCounter: 1, entries: [], messages: [{ role: "narrator" }] })).toBeNull();
+        const badDuration = [{ kind: "agent", view: { id: "turn-1", text: "Done.", thinking: "", tools: [], state: "done", pending: false, activity: "replying", durationMs: -1 } }];
+        expect(restoreConversation({ version: 1, entryCounter: 1, entries: badDuration, messages: [] })).toBeNull();
     });
 
     it("stores an attachment once and puts it back on both the entry and the model message", () => {

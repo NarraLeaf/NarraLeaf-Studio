@@ -2904,8 +2904,7 @@ function agentAccessPromptHeight(props: WindowProps[WindowAppType.AgentAccessPro
             // The tool's title, the project it would change, and one line saying what it does.
             return 300 + lines(props.title, 2) * 20 + lines(props.project, 3) * 16 + lines(props.summary, 4) * 20;
         case "pluginNetwork":
-            // The plain-http warning is a long sentence in the warning tone, over the detail's box.
-            return (props.plainHttp ? 316 : 284) + lines(props.origin, 3) * 16;
+            return 284 + lines(props.origin, 3) * 16;
         case "pluginFullAccess":
             return 300;
         case "pluginSecret":
