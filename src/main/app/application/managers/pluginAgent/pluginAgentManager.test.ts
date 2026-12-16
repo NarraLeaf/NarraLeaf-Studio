@@ -4,6 +4,8 @@ import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AGENT_TOOLS, AGENT_TOOLS_BY_NAME } from "@shared/agent/tools";
 import type { AgentAccessPromptProps } from "@shared/types/agentAccess";
+import { IPCEventType } from "@shared/types/ipcEvents";
+import type { PluginAgentApprovalRequest } from "@shared/types/pluginCapabilities";
 import { WindowAppType } from "@shared/types/window";
 import type { App } from "../../../app";
 import type { AppWindow } from "../window/appWindow";
@@ -38,6 +40,7 @@ const { PluginAgentManager } = await import("./pluginAgentManager");
 
 const PLUGIN = { kind: "plugin" as const, pluginId: "narraleaf.sidechat", version: "1.0.0" };
 const OTHER = { kind: "plugin" as const, pluginId: "narraleaf.other", version: "1.0.0" };
+const THIRD = { kind: "plugin" as const, pluginId: "narraleaf.third", version: "1.0.0" };
 const PROJECT = "/Users/author/game";
 const SECRET = "sk-author-typed-this";
 
@@ -78,7 +81,7 @@ function makeWindow(projectPath: string | null = PROJECT) {
     };
 }
 
-function makeManager(options: { language?: string; headless?: boolean } = {}) {
+function makeManager(options: { language?: string; headless?: boolean; sidechatBuiltIn?: boolean } = {}) {
     const agent = {
         listTools: () => AGENT_TOOLS,
         findTool: (name: string) => AGENT_TOOLS_BY_NAME.get(name) ?? null,
@@ -94,8 +97,9 @@ function makeManager(options: { language?: string; headless?: boolean } = {}) {
         globalState: { get: (key: string) => (key === "app.language" ? options.language : undefined) },
         pluginManager: {
             listPlugins: async () => [
-                { pluginId: PLUGIN.pluginId, manifest: { name: "Sidechat" } },
-                { pluginId: OTHER.pluginId, manifest: { name: "Other" } },
+                { pluginId: PLUGIN.pluginId, manifest: { name: "Sidechat" }, builtIn: options.sidechatBuiltIn !== false, enabled: true, status: "enabled" },
+                { pluginId: OTHER.pluginId, manifest: { name: "Other" }, builtIn: false, enabled: true, status: "enabled" },
+                { pluginId: THIRD.pluginId, manifest: { name: "Third" }, builtIn: false, enabled: true, status: "enabled" },
             ],
         },
         storageManager: { getNamespacePath: () => vaultRoot },
@@ -141,6 +145,14 @@ const request = (over: Record<string, unknown> = {}) => ({
     ...over,
 });
 
+const approvalIn = (frames: { event: string; data: unknown }[]): PluginAgentApprovalRequest => {
+    const frame = frames.find(entry => entry.event === IPCEventType.pluginAgentToolsApproval);
+    if (!frame) {
+        throw new Error("Expected an inline approval frame.");
+    }
+    return frame.data as PluginAgentApprovalRequest;
+};
+
 // ── Tools ─────────────────────────────────────────────────────────────────────────────────────
 
 describe("calling a tool", () => {
@@ -185,20 +197,31 @@ describe("calling a tool", () => {
     });
 });
 
-describe("a tool that changes the project", () => {
+describe("a third-party write", () => {
     it("is put to the author in Studio's own window, naming the plugin, the tool and what it names", async () => {
-        const { window } = makeWindow();
+        const { window, frames } = makeWindow();
         answers.pluginToolCall = { allowed: true, scope: "once" };
-        await makeManager().callTool(window, PLUGIN, { name: "scene_delete", args: { project: "/somewhere/else", scene: "hallway", story: "main" } });
+        await makeManager().callTool(window, OTHER, { name: "scene_delete", args: { project: "/somewhere/else", scene: "hallway", story: "main" } });
+        expect(frames).toEqual([]);
         expect(asked).toEqual([{
             kind: "pluginToolCall",
-            clientName: "Sidechat",
+            clientName: "Other",
             tool: "scene_delete",
             title: AGENT_TOOLS_BY_NAME.get("scene_delete")?.title,
             project: "game",
             summary: "scene: hallway · story: main",
-        }]);        expect(callTool.mock.calls[0][1]).toEqual({ project: PROJECT, scene: "hallway", story: "main" });
-        expect(callTool.mock.calls[0][2]).toEqual({ clientName: "Sidechat", writesConfirmed: true, writesAskPerCall: true });
+        }]);
+        expect(callTool.mock.calls[0][1]).toEqual({ project: PROJECT, scene: "hallway", story: "main" });
+        expect(callTool.mock.calls[0][2]).toEqual({ clientName: "Other", writesConfirmed: true, writesAskPerCall: true });
+    });
+
+    it("does not use an inline card for a plugin that only claims Sidechat's id", async () => {
+        const { window, frames } = makeWindow();
+        answers.pluginToolCall = { allowed: true, scope: "once" };
+        await makeManager({ sidechatBuiltIn: false }).callTool(window, PLUGIN, { name: "scene_delete", args: { scene: "hallway" } });
+        expect(frames).toEqual([]);
+        expect(asked).toHaveLength(1);
+        expect(asked[0]).toMatchObject({ kind: "pluginToolCall", clientName: "Sidechat" });
     });
 
     it("names the tool in the interface language in the panel and in the question", async () => {
@@ -207,7 +230,7 @@ describe("a tool that changes the project", () => {
         const manager = makeManager({ language: "zh" });
         const listed = manager.toolsList().tools.find(tool => tool.name === "scene_delete");
         expect(listed?.title).toBe("删除场景");
-        await manager.callTool(window, PLUGIN, { name: "scene_delete", args: { scene: "hallway" } });
+        await manager.callTool(window, OTHER, { name: "scene_delete", args: { scene: "hallway" } });
         expect(asked[0]).toMatchObject({ kind: "pluginToolCall", title: "删除场景", tool: "scene_delete" });
     });
 
@@ -215,14 +238,14 @@ describe("a tool that changes the project", () => {
         const { window } = makeWindow();
         answers.pluginToolCall = { allowed: true, scope: "once" };
         const manager = makeManager({ headless: true });
-        await manager.callTool(window, PLUGIN, { name: "scene_delete", args: { scene: "hallway" } });
+        await manager.callTool(window, OTHER, { name: "scene_delete", args: { scene: "hallway" } });
         expect(asked[0]).toMatchObject({ title: AGENT_TOOLS_BY_NAME.get("scene_delete")?.title });
     });
 
     it("runs nothing when the author declines, and says so without naming a new refusal code", async () => {
         const { window } = makeWindow();
         answers.pluginToolCall = { allowed: false };
-        const result = await makeManager().callTool(window, PLUGIN, { name: "story_apply", args: { source: "hallway" } });
+        const result = await makeManager().callTool(window, OTHER, { name: "story_apply", args: { source: "hallway" } });
         expect(callTool).not.toHaveBeenCalled();
         expect(result.ok).toBe(false);
         if (result.ok === false) {
@@ -234,7 +257,8 @@ describe("a tool that changes the project", () => {
     it("runs nothing when the window closes without an answer", async () => {
         const { window, close } = makeWindow();
         answers.pluginToolCall = "wait";
-        const pending = makeManager().callTool(window, PLUGIN, { name: "story_apply", args: { source: "hallway" } });
+        const pending = makeManager().callTool(window, OTHER, { name: "story_apply", args: { source: "hallway" } });
+        await vi.waitFor(() => expect(asked).toHaveLength(1));
         close();
         const result = await pending;
         expect(callTool).not.toHaveBeenCalled();
@@ -245,9 +269,9 @@ describe("a tool that changes the project", () => {
         const { window } = makeWindow();
         answers.pluginToolCall = "wait";
         const manager = makeManager();
-        const pending = manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "hallway" } });
+        const pending = manager.callTool(window, OTHER, { name: "story_apply", args: { source: "hallway" } });
         await vi.waitFor(() => expect(asked).toHaveLength(1));
-        expect(manager.toolsCancel(window, PLUGIN)).toEqual({ cancelled: 1 });
+        expect(manager.toolsCancel(window, OTHER)).toEqual({ cancelled: 1 });
         const result = await pending;
         expect(callTool).not.toHaveBeenCalled();
         expect(result.ok === false && result.error.message).toMatch(/stopped the conversation/);
@@ -257,7 +281,8 @@ describe("a tool that changes the project", () => {
         vi.useFakeTimers();
         const { window } = makeWindow();
         answers.pluginToolCall = "wait";
-        const pending = makeManager().callTool(window, PLUGIN, { name: "story_apply", args: { source: "hallway" } });
+        const pending = makeManager().callTool(window, OTHER, { name: "story_apply", args: { source: "hallway" } });
+        await vi.advanceTimersByTimeAsync(0);
         await vi.advanceTimersByTimeAsync(30 * 60 * 1000 + 1);
         const result = await pending;
         expect(callTool).not.toHaveBeenCalled();
@@ -268,59 +293,216 @@ describe("a tool that changes the project", () => {
         const { window } = makeWindow();
         answers.pluginToolCall = { allowed: true, scope: "session" };
         const manager = makeManager();
-        await manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "a" } });
-        await manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "b" } });
+        await manager.callTool(window, OTHER, { name: "story_apply", args: { source: "a" } });
+        await manager.callTool(window, OTHER, { name: "story_apply", args: { source: "b" } });
         expect(asked).toHaveLength(1);
-        await manager.callTool(window, PLUGIN, { name: "scene_delete", args: { scene: "a" } });
+        await manager.callTool(window, OTHER, { name: "scene_delete", args: { scene: "a" } });
         expect(asked).toHaveLength(2);
         expect(callTool).toHaveBeenCalledTimes(3);
-    });
-
-    it("does not ask at all once the author gave this plugin full access, and asks again when it is taken back", async () => {
-        const { window } = makeWindow();
-        answers.pluginFullAccess = { allowed: true };
-        const manager = makeManager();
-        expect(await manager.toolsFullAccess(window, PLUGIN, true)).toEqual({ fullAccess: true });
-        await manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "a" } });
-        expect(asked.map(prompt => prompt.kind)).toEqual(["pluginFullAccess"]);
-        expect(await manager.toolsFullAccess(window, PLUGIN, false)).toEqual({ fullAccess: false });
-        answers.pluginToolCall = { allowed: true, scope: "once" };
-        await manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "b" } });
-        expect(asked.map(prompt => prompt.kind)).toEqual(["pluginFullAccess", "pluginToolCall"]);
-    });
-
-    it("gives one plugin's allowances to nobody else", async () => {
-        const { window } = makeWindow();
-        answers.pluginToolCall = { allowed: true, scope: "session" };
-        answers.pluginFullAccess = { allowed: true };
-        const manager = makeManager();
-        await manager.toolsFullAccess(window, PLUGIN, true);
-        await manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "a" } });
-        asked = [];
-        answers.pluginToolCall = { allowed: false };
-        const result = await manager.callTool(window, OTHER, { name: "story_apply", args: { source: "a" } });
-        expect(asked.map(prompt => prompt.kind)).toEqual(["pluginToolCall"]);
-        expect(asked[0].kind === "pluginToolCall" && asked[0].clientName).toBe("Other");
-        expect(result.ok).toBe(false);
     });
 
     it("cancels only the calls of the plugin that asked, in the window that asked", async () => {
         const { window } = makeWindow();
         answers.pluginToolCall = "wait";
         const manager = makeManager();
-        const mine = manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "a" } });
-        const theirs = manager.callTool(window, OTHER, { name: "story_apply", args: { source: "b" } });
+        const mine = manager.callTool(window, OTHER, { name: "story_apply", args: { source: "a" } });
+        const theirs = manager.callTool(window, THIRD, { name: "story_apply", args: { source: "b" } });
         await vi.waitFor(() => expect(asked).toHaveLength(2));
-        expect(manager.toolsCancel(window, OTHER)).toEqual({ cancelled: 1 });
+        expect(manager.toolsCancel(window, THIRD)).toEqual({ cancelled: 1 });
         const theirResult = await theirs;
         expect(theirResult.ok === false && theirResult.error.message).toMatch(/stopped the conversation/);
-        answers.pluginToolCall = { allowed: true, scope: "once" };
         const other = makeWindow();
-        expect(manager.toolsCancel(other.window, PLUGIN)).toEqual({ cancelled: 0 });
-        // Still waiting: the first call's question was not taken back.
-        await manager.callTool(other.window, PLUGIN, { name: "story_apply", args: { source: "c" } });
+        expect(manager.toolsCancel(other.window, OTHER)).toEqual({ cancelled: 0 });
+        expect(callTool).not.toHaveBeenCalled();
+        expect(manager.toolsCancel(window, OTHER)).toEqual({ cancelled: 1 });
+        const myResult = await mine;
+        expect(myResult.ok === false && myResult.error.message).toMatch(/stopped the conversation/);
+    });
+});
+
+describe("a built-in Sidechat write", () => {
+    it("draws an approval card in the panel, waits for allow, then runs the write", async () => {
+        const { window, frames } = makeWindow();
+        const manager = makeManager();
+        const pending = manager.callTool(window, PLUGIN, {
+            name: "story_apply",
+            args: { project: "/somewhere/else", source: "line one\nline two", baseRevision: 7 },
+        });
+        await vi.waitFor(() => expect(frames).toHaveLength(1));
+        const approval = approvalIn(frames);
+        expect(approval).toMatchObject({
+            pluginId: PLUGIN.pluginId,
+            tool: "story_apply",
+            title: AGENT_TOOLS_BY_NAME.get("story_apply")?.title,
+            project: "game",
+            summary: "source: line one line two",
+        });
+        expect(approval.approvalId).toMatch(/^[0-9a-f-]{20,}$/i);
+        expect(approval.detail).toContain("source:\nline one\nline two");
+        expect(approval.detail).toContain("baseRevision:\n7");
+        expect(approval.detail).not.toContain("/somewhere/else");
+        expect(asked).toEqual([]);
+        expect(callTool).not.toHaveBeenCalled();
+
+        manager.respondApproval(window, PLUGIN, { approvalId: approval.approvalId, decision: "allow" });
+        const result = await pending;
+        expect(result).toEqual({ ok: true, content: [{ type: "text", text: "done" }] });
+        expect(callTool.mock.calls[0][1]).toEqual({ project: PROJECT, source: "line one\nline two", baseRevision: 7 });
+        expect(callTool.mock.calls[0][2]).toEqual({ clientName: "Sidechat", writesConfirmed: true, writesAskPerCall: true });
+    });
+
+    it("uses the interface language for the card's tool title", async () => {
+        const { window, frames } = makeWindow();
+        const manager = makeManager({ language: "zh" });
+        const pending = manager.callTool(window, PLUGIN, { name: "scene_delete", args: { scene: "hallway" } });
+        await vi.waitFor(() => expect(frames).toHaveLength(1));
+        const approval = approvalIn(frames);
+        expect(approval.title).toBe("删除场景");
+        manager.respondApproval(window, PLUGIN, { approvalId: approval.approvalId, decision: "deny" });
+        await pending;
+    });
+
+    it("runs nothing when the author denies the card", async () => {
+        const { window, frames } = makeWindow();
+        const manager = makeManager();
+        const pending = manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "hallway" } });
+        await vi.waitFor(() => expect(frames).toHaveLength(1));
+        const approval = approvalIn(frames);
+        manager.respondApproval(window, PLUGIN, { approvalId: approval.approvalId, decision: "deny" });
+        const result = await pending;
+        expect(callTool).not.toHaveBeenCalled();
+        expect(result.ok).toBe(false);
+        if (result.ok === false) {
+            expect(result.error.code).toBe("declined");
+            expect(result.error.message).toBe("The author declined to run story_apply. Nothing was changed.");
+        }
+    });
+
+    it("runs nothing when the author corrects the proposal, and hands the correction back to the model", async () => {
+        const { window, frames } = makeWindow();
+        const manager = makeManager();
+        const pending = manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "hallway" } });
+        await vi.waitFor(() => expect(frames).toHaveLength(1));
+        const approval = approvalIn(frames);
+        manager.respondApproval(window, PLUGIN, {
+            approvalId: approval.approvalId,
+            decision: "correct",
+            correction: "Keep the existing opening line and change only the ending.",
+        });
+        const result = await pending;
+        expect(callTool).not.toHaveBeenCalled();
+        expect(result.ok).toBe(false);
+        if (result.ok === false) {
+            expect(result.error.code).toBe("declined");
+            expect(result.error.message).toContain("asked for a correction. Nothing was changed.");
+            expect(result.error.message).toContain("Keep the existing opening line and change only the ending.");
+            expect(result.error.hint).toMatch(/revise the proposed tool call/);
+        }
+    });
+
+    it("accepts one answer only from the same plugin and window, and leaves the card live after a bad answer", async () => {
+        const { window, frames } = makeWindow();
+        const other = makeWindow();
+        const manager = makeManager();
+        const pending = manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "hallway" } });
+        await vi.waitFor(() => expect(frames).toHaveLength(1));
+        const approval = approvalIn(frames);
+        expect(() => manager.respondApproval(other.window, PLUGIN, { approvalId: approval.approvalId, decision: "allow" }))
+            .toThrow(/another plugin or window/);
+        expect(() => manager.respondApproval(window, OTHER, { approvalId: approval.approvalId, decision: "allow" }))
+            .toThrow(/another plugin or window/);
+        expect(() => manager.respondApproval(window, PLUGIN, { approvalId: "not-this-one", decision: "allow" }))
+            .toThrow(/no longer pending/);
+        expect(() => manager.respondApproval(window, PLUGIN, { approvalId: approval.approvalId, decision: "correct", correction: "  " }))
+            .toThrow(/needs some text/);
+        expect(callTool).not.toHaveBeenCalled();
+
+        manager.respondApproval(window, PLUGIN, { approvalId: approval.approvalId, decision: "allow" });
+        await pending;
+        expect(() => manager.respondApproval(window, PLUGIN, { approvalId: approval.approvalId, decision: "deny" }))
+            .toThrow(/no longer pending/);
         expect(callTool).toHaveBeenCalledTimes(1);
-        void mine;
+    });
+
+    it("caps a long correction before handing it to the model", async () => {
+        const { window, frames } = makeWindow();
+        const manager = makeManager();
+        const pending = manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "hallway" } });
+        await vi.waitFor(() => expect(frames).toHaveLength(1));
+        const approval = approvalIn(frames);
+        manager.respondApproval(window, PLUGIN, {
+            approvalId: approval.approvalId,
+            decision: "correct",
+            correction: "x".repeat(5_000),
+        });
+        const result = await pending;
+        expect(result.ok).toBe(false);
+        if (result.ok === false) {
+            expect(result.error.message.length).toBeLessThanOrEqual(4_000 + 200);
+        }
+    });
+
+    it("runs nothing when the window closes, the panel stops it, or time runs out", async () => {
+        const first = makeWindow();
+        const firstManager = makeManager();
+        const closing = firstManager.callTool(first.window, PLUGIN, { name: "story_apply", args: { source: "a" } });
+        await vi.waitFor(() => expect(first.frames).toHaveLength(1));
+        first.close();
+        const closedResult = await closing;
+        expect(closedResult.ok === false && closedResult.error.message).toMatch(/window closed before they answered/);
+
+        const second = makeWindow();
+        const secondManager = makeManager();
+        const stopping = secondManager.callTool(second.window, PLUGIN, { name: "story_apply", args: { source: "b" } });
+        await vi.waitFor(() => expect(second.frames).toHaveLength(1));
+        expect(secondManager.toolsCancel(second.window, OTHER)).toEqual({ cancelled: 0 });
+        expect(secondManager.toolsCancel(second.window, PLUGIN)).toEqual({ cancelled: 1 });
+        const stoppedResult = await stopping;
+        expect(stoppedResult.ok === false && stoppedResult.error.message).toMatch(/stopped the conversation/);
+
+        vi.useFakeTimers();
+        const third = makeWindow();
+        const thirdManager = makeManager();
+        const timingOut = thirdManager.callTool(third.window, PLUGIN, { name: "story_apply", args: { source: "c" } });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(third.frames).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(30 * 60 * 1000 + 1);
+        const timedOut = await timingOut;
+        expect(timedOut.ok === false && timedOut.error.message).toMatch(/did not answer in time/);
+        expect(callTool).not.toHaveBeenCalled();
+    });
+
+    it("skips the card under full access and asks for it again when full access is taken back", async () => {
+        const { window, frames } = makeWindow();
+        answers.pluginFullAccess = { allowed: true };
+        const manager = makeManager();
+        expect(await manager.toolsFullAccess(window, PLUGIN, true)).toEqual({ fullAccess: true });
+        await manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "a" } });
+        expect(frames).toEqual([]);
+        expect(asked.map(prompt => prompt.kind)).toEqual(["pluginFullAccess"]);
+        expect(await manager.toolsFullAccess(window, PLUGIN, false)).toEqual({ fullAccess: false });
+
+        const pending = manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "b" } });
+        await vi.waitFor(() => expect(frames).toHaveLength(1));
+        const approval = approvalIn(frames);
+        manager.respondApproval(window, PLUGIN, { approvalId: approval.approvalId, decision: "allow" });
+        await pending;
+        expect(asked.map(prompt => prompt.kind)).toEqual(["pluginFullAccess"]);
+        expect(callTool).toHaveBeenCalledTimes(2);
+    });
+
+    it("gives one plugin's full access to nobody else", async () => {
+        const { window } = makeWindow();
+        answers.pluginFullAccess = { allowed: true };
+        answers.pluginToolCall = { allowed: false };
+        const manager = makeManager();
+        await manager.toolsFullAccess(window, PLUGIN, true);
+        await manager.callTool(window, PLUGIN, { name: "story_apply", args: { source: "a" } });
+        asked = [];
+        const result = await manager.callTool(window, OTHER, { name: "story_apply", args: { source: "a" } });
+        expect(asked.map(prompt => prompt.kind)).toEqual(["pluginToolCall"]);
+        expect(asked[0].kind === "pluginToolCall" && asked[0].clientName).toBe("Other");
+        expect(result.ok).toBe(false);
     });
 });
 

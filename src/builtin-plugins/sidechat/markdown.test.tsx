@@ -24,6 +24,40 @@ describe("a reply", () => {
         expect(markup.match(/<p/g)).toHaveLength(2);
     });
 
+    it("draws ATX headings from level 1 to 6 with inline formatting", () => {
+        const markup = html([
+            "# Title",
+            "",
+            "## **Section**",
+            "",
+            "### Details",
+            "",
+            "#### Four",
+            "",
+            "##### Five",
+            "",
+            "###### Six",
+        ].join("\n"));
+        expect(markup).toContain("<h1");
+        expect(markup).toContain("<h2");
+        expect(markup).toContain("<h3");
+        expect(markup).toContain("<h4");
+        expect(markup).toContain("<h5");
+        expect(markup).toContain("<h6");
+        expect(markup).toContain("<strong");
+        expect(markup.match(/<h[1-6][\s>]/g)).toHaveLength(6);
+        expect(markup).not.toContain("######");
+    });
+
+    it("requires a space after the heading marker and strips optional closing hashes", () => {
+        const markup = html("## Title ##\n\n#tag");
+        expect(markup).toContain("<h2");
+        expect(markup).toContain("Title");
+        expect(markup).not.toContain("Title ##");
+        expect(markup).toContain("#tag");
+        expect(markup.match(/<h[1-6][\s>]/g)).toHaveLength(1);
+    });
+
     it("draws a list", () => {
         const markup = html("- one\n- two\n* three\n1. four");
         expect(markup).toContain("<ul");
@@ -72,6 +106,47 @@ describe("a reply", () => {
         const markup = html("```\n> quoted code\n```");
         expect(markup).not.toContain("<blockquote");
         expect(markup).toContain("&gt; quoted code");
+    });
+
+    it("draws a GFM pipe table with inline formatting in its cells", () => {
+        const markup = html([
+            "具体到 8 个蓝图，每个都只有一个事件、一个节点：",
+            "",
+            "| 蓝图（挂在故事行上的 `storyAction`） | 触发场景 | 解锁的成就 ID |",
+            "| --- | --- | --- |",
+            "| 成就：NEW_1_3 | 第一章 · 1 | `NEW_ACHIEVEMENT_1_3` |",
+            "| **成就：NEW_1_5** | 第一章 · 1 | `NEW_ACHIEVEMENT_1_5` |",
+        ].join("\n"));
+        expect(markup).toContain("<table");
+        expect(markup).toContain("<thead");
+        expect(markup.match(/<tr/g)).toHaveLength(3);
+        expect(markup.match(/<th[\s>]/g)).toHaveLength(3);
+        expect(markup.match(/<td[\s>]/g)).toHaveLength(6);
+        expect(markup).toContain("<code");
+        expect(markup).toContain("NEW_ACHIEVEMENT_1_3");
+        expect(markup).toContain("<strong");
+        expect(markup).not.toContain("| --- | --- | --- |");
+    });
+
+    it("honours table alignment and escaped or inline-code pipes", () => {
+        const markup = html([
+            "| Left | Center | Right |",
+            "| :--- | :---: | ---: |",
+            "| `x|y` | **mid** | a \\| b |",
+        ].join("\n"));
+        expect(markup).toContain("text-left");
+        expect(markup).toContain("text-center");
+        expect(markup).toContain("text-right");
+        expect(markup).toContain("x|y");
+        expect(markup).toContain("<strong");
+        expect(markup).toContain("a | b");
+        expect(markup.match(/<td[\s>]/g)).toHaveLength(3);
+    });
+
+    it("leaves a pipe paragraph alone when it is not followed by a separator row", () => {
+        const markup = html("a | b\nc | d");
+        expect(markup).not.toContain("<table");
+        expect(markup).toContain("a | b\nc | d");
     });
 
     it("does not turn markup a model wrote into elements", () => {

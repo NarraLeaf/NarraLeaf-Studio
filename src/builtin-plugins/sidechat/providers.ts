@@ -26,6 +26,85 @@ import type { PluginAgentToolSummary, PluginNetworkFrame, PluginNetworkRequest }
 
 export type SidechatProtocol = "anthropic" | "openai";
 
+/** The reasoning levels both protocols can be asked for, from least to most. */
+export const SIDECHAT_REASONING_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type SidechatReasoningLevel = typeof SIDECHAT_REASONING_LEVELS[number];
+
+export const DEFAULT_CONTEXT_LENGTH = 128_000;
+export const DEFAULT_MAX_OUTPUT_TOKENS = 8_192;
+export const DEFAULT_REASONING_LEVEL: SidechatReasoningLevel = "medium";
+
+/** One configured model under a provider. */
+export type SidechatModelConfig = {
+    /** The model name sent to the provider. */
+    id: string;
+    /** What the selector shows; falls back to `id` when empty. */
+    name: string;
+    /** Reasoning levels the model supports. Empty means extended thinking is off. */
+    reasoningLevels: SidechatReasoningLevel[];
+    /** Currently selected reasoning level, always one of `reasoningLevels` when that list is not empty. */
+    reasoningLevel: SidechatReasoningLevel;
+    supportsImage: boolean;
+    contextLength: number;
+    maxOutputTokens: number;
+};
+
+/** The per-request options a configured model gives the provider adapter. */
+export type SidechatModelOptions = Partial<Pick<
+    SidechatModelConfig,
+    "reasoningLevels" | "reasoningLevel" | "supportsImage" | "contextLength" | "maxOutputTokens"
+>>;
+
+/** One model returned by a provider's models endpoint, with metadata when the provider sends it. */
+export type SidechatModelListing = {
+    id: string;
+    displayName?: string;
+    contextLength?: number;
+    maxOutputTokens?: number;
+    supportsThinking?: boolean;
+    supportsImage?: boolean;
+};
+
+export function isSidechatReasoningLevel(value: unknown): value is SidechatReasoningLevel {
+    return typeof value === "string" && (SIDECHAT_REASONING_LEVELS as readonly string[]).includes(value);
+}
+
+function positiveInteger(value: unknown, fallback: number): number {
+    return typeof value === "number" && Number.isFinite(value) && value > 0
+        ? Math.min(100_000_000, Math.max(1, Math.round(value)))
+        : fallback;
+}
+
+/** Build a model config with the defaults a newly fetched or added model starts with. */
+export function createModelConfig(
+    id: string,
+    name?: string,
+    overrides: Partial<Omit<SidechatModelConfig, "id" | "name">> = {},
+): SidechatModelConfig {
+    const cleanId = id.trim();
+    const cleanName = (name ?? cleanId).trim() || cleanId;
+    const reasoningLevels = Array.isArray(overrides.reasoningLevels)
+        ? SIDECHAT_REASONING_LEVELS.filter(level => overrides.reasoningLevels?.includes(level))
+        : [];
+    const requestedLevel = isSidechatReasoningLevel(overrides.reasoningLevel)
+        ? overrides.reasoningLevel
+        : undefined;
+    const reasoningLevel = requestedLevel !== undefined && reasoningLevels.includes(requestedLevel)
+        ? requestedLevel
+        : reasoningLevels.includes(DEFAULT_REASONING_LEVEL)
+            ? DEFAULT_REASONING_LEVEL
+            : reasoningLevels[0] ?? DEFAULT_REASONING_LEVEL;
+    return {
+        id: cleanId,
+        name: cleanName,
+        reasoningLevels,
+        reasoningLevel,
+        supportsImage: overrides.supportsImage === true,
+        contextLength: positiveInteger(overrides.contextLength, DEFAULT_CONTEXT_LENGTH),
+        maxOutputTokens: positiveInteger(overrides.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS),
+    };
+}
+
 /** What one tool answered, in the shapes MCP uses. */
 export type SidechatToolContent =
     | { type: "text"; text: string }
@@ -45,8 +124,27 @@ export type SidechatToolResult = {
     isError: boolean;
 };
 
+/**
+ * One thing the author attached to a message: a raster image or a text file.
+ *
+ * The value is kept with the conversation on this machine. `content` is base64 for an image and
+ * UTF-8 text for a file; it is empty when older history kept only the attachment's name and size.
+ */
+export type SidechatUserAttachment = {
+    kind: "image" | "file";
+    name: string;
+    mimeType: string;
+    content: string;
+    /** The original file size in bytes, for the tile in the panel. */
+    size: number;
+    /** A long text file was cut at the attachment limit. */
+    truncated?: boolean;
+    /** Saved history kept only this attachment's metadata, not its content. */
+    omitted?: boolean;
+};
+
 export type SidechatMessage =
-    | { role: "user"; text: string }
+    | { role: "user"; text: string; attachments?: SidechatUserAttachment[] }
     | {
         role: "assistant";
         /** Which provider produced the turn; its raw content is only replayed to the same one. */
@@ -57,6 +155,14 @@ export type SidechatMessage =
     | { role: "tool"; results: SidechatToolResult[] };
 
 export type SidechatUsage = { input: number; output: number; cached: number };
+
+/** Cached input tokens as a percentage of all input tokens for one model request. */
+export function cacheHitPercent(usage: Pick<SidechatUsage, "input" | "cached">): number {
+    if (usage.input <= 0) {
+        return 0;
+    }
+    return Math.max(0, Math.min(100, Math.round((usage.cached / usage.input) * 100)));
+}
 
 export type SidechatStop = "end_turn" | "tool_use" | "max_tokens" | "refusal";
 
@@ -137,6 +243,9 @@ function messageOf(error: unknown): string {
 
 /** What a provider's failure is, in the kinds the panel has words for. */
 export function classifyProviderError(error: unknown): SidechatError {
+    if (error instanceof SidechatError) {
+        return error;
+    }
     const cause = (error as { cause?: unknown } | null)?.cause;
     if (cause instanceof HostRequestError || error instanceof HostRequestError) {
         return new SidechatError("host", (cause instanceof HostRequestError ? cause : error as HostRequestError).message);
@@ -187,6 +296,16 @@ export type NetworkBridge = {
 
 /** How the sealed credential is sent. The host strips every other authentication header first. */
 export type RelayAuth = { secret: string; header: string; prefix?: string };
+
+/** The header a protocol authenticates with; main replaces it with the sealed value. */
+export function relayAuthFor(protocol: SidechatProtocol, secret: string | null | undefined): RelayAuth | null {
+    if (typeof secret !== "string" || secret.trim() === "") {
+        return null;
+    }
+    return protocol === "anthropic"
+        ? { secret, header: "x-api-key" }
+        : { secret, header: "authorization", prefix: "Bearer " };
+}
 
 type PendingBody = {
     controller: ReadableStreamDefaultController<Uint8Array> | null;
@@ -262,13 +381,23 @@ const NULL_BODY_STATUSES = new Set([204, 205, 304]);
  * different channel - so frames for a request are queued until its status and headers arrive, and
  * then fed to the response body in order.
  */
-export function createRelay(network: NetworkBridge, auth: RelayAuth | null): typeof fetch {
+export function createRelay(
+    network: NetworkBridge,
+    auth: RelayAuth | null,
+    customHeaders?: Readonly<Record<string, string>>,
+): typeof fetch {
     let counter = 0;
     return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const requestId = `sidechat-${Date.now().toString(36)}-${(++counter).toString(36)}`;
         const url = addressOf(input);
         const method = methodOf(input, init);
         const headers = headersOf(input, init);
+        for (const [name, value] of Object.entries(customHeaders ?? {})) {
+            const normalized = name.trim().toLowerCase();
+            if (normalized !== "") {
+                headers[normalized] = value;
+            }
+        }
         const body = bodyOf(input, init);
         const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
         if (signal?.aborted) {
@@ -478,6 +607,246 @@ export function normalizeBaseUrl(protocol: SidechatProtocol, typed: string): str
     return url.href.replace(/\/+$/, "");
 }
 
+// ── Model listing ────────────────────────────────────────────────────────────────────────────
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+        ? value as Record<string, unknown>
+        : null;
+}
+
+function extractModelRows(value: unknown): unknown[] {
+    if (Array.isArray(value)) {
+        return value;
+    }
+    const record = asRecord(value);
+    if (!record) {
+        return [];
+    }
+    if (Array.isArray(record.data)) {
+        return record.data;
+    }
+    if (Array.isArray(record.models)) {
+        return record.models;
+    }
+    const nested = asRecord(record.data);
+    if (nested) {
+        if (Array.isArray(nested.models)) {
+            return nested.models;
+        }
+        if (Array.isArray(nested.data)) {
+            return nested.data;
+        }
+    }
+    return [];
+}
+
+function firstPositiveNumber(...values: unknown[]): number | undefined {
+    for (const value of values) {
+        const number = typeof value === "number"
+            ? value
+            : typeof value === "string" && /^\d+$/.test(value.trim())
+                ? Number(value.trim())
+                : NaN;
+        if (Number.isFinite(number) && number > 0) {
+            return Math.min(100_000_000, Math.round(number));
+        }
+    }
+    return undefined;
+}
+
+function firstBoolean(...values: unknown[]): boolean | undefined {
+    for (const value of values) {
+        if (typeof value === "boolean") {
+            return value;
+        }
+    }
+    return undefined;
+}
+
+function parseModelRecord(raw: unknown): SidechatModelListing | null {
+    const record = asRecord(raw);
+    if (!record) {
+        return null;
+    }
+    const idCandidate = typeof record.id === "string"
+        ? record.id
+        : typeof record.model === "string"
+            ? record.model
+            : typeof record.name === "string"
+                ? record.name
+                : "";
+    const id = idCandidate.trim();
+    if (id === "") {
+        return null;
+    }
+    const named = typeof record.display_name === "string"
+        ? record.display_name
+        : typeof record.displayName === "string"
+            ? record.displayName
+            : typeof record.name === "string" && record.name.trim() !== id
+                ? record.name
+                : undefined;
+    const displayName = named?.trim();
+    const capabilities = asRecord(record.capabilities);
+    const limits = asRecord(record.limits);
+    const topProvider = asRecord(record.top_provider);
+    const architecture = asRecord(record.architecture);
+    const contextLength = firstPositiveNumber(
+        record.context_length,
+        record.contextLength,
+        record.context_window,
+        record.max_context_length,
+        record.max_context_tokens,
+        record.input_token_limit,
+        capabilities?.context_length,
+        capabilities?.context_window,
+        limits?.context,
+        limits?.context_length,
+        topProvider?.context_length,
+    );
+    const maxOutputTokens = firstPositiveNumber(
+        record.max_output_tokens,
+        record.maxOutputTokens,
+        record.max_completion_tokens,
+        record.output_token_limit,
+        capabilities?.max_output_tokens,
+        limits?.output,
+        limits?.max_output_tokens,
+        topProvider?.max_completion_tokens,
+    );
+    const parameterLists = [
+        record.supported_parameters,
+        record.parameters,
+        capabilities?.supported_parameters,
+        capabilities?.parameters,
+    ].filter(Array.isArray) as unknown[][];
+    const hasParameter = (names: readonly string[]) => parameterLists.some(list => list.some(
+        item => typeof item === "string" && names.includes(item.toLowerCase()),
+    ));
+    const modalities = [
+        ...(Array.isArray(record.input_modalities) ? record.input_modalities : []),
+        ...(Array.isArray(record.modalities) ? record.modalities : []),
+        ...(Array.isArray(architecture?.input_modalities) ? architecture.input_modalities : []),
+        typeof record.modality === "string" ? record.modality : undefined,
+        typeof architecture?.modality === "string" ? architecture.modality : undefined,
+    ].filter((item): item is string => typeof item === "string");
+    const supportsThinking = firstBoolean(
+        record.supports_thinking,
+        record.supports_reasoning,
+        record.reasoning,
+        record.thinking,
+        capabilities?.thinking,
+        capabilities?.reasoning,
+        capabilities?.supports_thinking,
+        capabilities?.supports_reasoning,
+    ) ?? (hasParameter(["reasoning", "reasoning_effort", "thinking", "include_reasoning"]) ? true : undefined);
+    const supportsImage = firstBoolean(
+        record.supports_vision,
+        record.supports_image,
+        record.supports_image_input,
+        record.vision,
+        record.image_input,
+        capabilities?.vision,
+        capabilities?.image_input,
+        capabilities?.image,
+    ) ?? (modalities.length > 0 ? modalities.some(item => /image|vision/i.test(item)) : undefined);
+    return {
+        id,
+        ...(displayName && displayName !== id ? { displayName } : {}),
+        ...(contextLength !== undefined ? { contextLength } : {}),
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+        ...(supportsThinking !== undefined ? { supportsThinking } : {}),
+        ...(supportsImage !== undefined ? { supportsImage } : {}),
+    };
+}
+
+async function readModelJson(response: Response): Promise<unknown> {
+    const text = await response.text();
+    let parsed: unknown = null;
+    let parsedOk = false;
+    try {
+        parsed = text.trim() === "" ? {} : JSON.parse(text);
+        parsedOk = true;
+    } catch {
+        parsed = null;
+    }
+    if (!response.ok) {
+        const record = asRecord(parsed);
+        const errorRecord = asRecord(record?.error);
+        const message = typeof errorRecord?.message === "string"
+            ? errorRecord.message
+            : typeof record?.message === "string"
+                ? record.message
+                : typeof record?.error === "string"
+                    ? record.error
+                    : `The provider answered with status ${response.status}.`;
+        const error = new Error(message) as Error & { status?: number };
+        error.status = response.status;
+        throw error;
+    }
+    if (!parsedOk) {
+        throw new SidechatError("generic", "The provider returned a model list that is not JSON.");
+    }
+    return parsed;
+}
+
+const MODEL_LIST_MAX = 5_000;
+const ANTHROPIC_MODEL_PAGE_MAX = 20;
+
+/**
+ * Read the models a provider offers through the same relay and sealed credential every chat request
+ * uses. Anthropic's list is paginated; an OpenAI-compatible one is the usual `{ data: [...] }` list.
+ */
+export async function listProviderModels(
+    protocol: SidechatProtocol,
+    baseUrl: string,
+    relay: typeof fetch,
+): Promise<SidechatModelListing[]> {
+    try {
+        const models = new Map<string, SidechatModelListing>();
+        const remember = (value: unknown) => {
+            const model = parseModelRecord(value);
+            if (model && !models.has(model.id) && models.size < MODEL_LIST_MAX) {
+                models.set(model.id, model);
+            }
+        };
+        if (protocol === "anthropic") {
+            let afterId: string | undefined;
+            const seenCursors = new Set<string>();
+            for (let page = 0; page < ANTHROPIC_MODEL_PAGE_MAX && models.size < MODEL_LIST_MAX; page += 1) {
+                const url = new URL(`${baseUrl}/v1/models`);
+                url.searchParams.set("limit", "1000");
+                if (afterId) {
+                    url.searchParams.set("after_id", afterId);
+                }
+                const response = await relay(url.toString(), {
+                    method: "GET",
+                    headers: { "anthropic-version": "2023-06-01", accept: "application/json" },
+                });
+                const json = await readModelJson(response);
+                extractModelRows(json).forEach(remember);
+                const record = asRecord(json);
+                const lastId = typeof record?.last_id === "string" ? record.last_id : undefined;
+                if (record?.has_more !== true || !lastId || seenCursors.has(lastId)) {
+                    break;
+                }
+                seenCursors.add(lastId);
+                afterId = lastId;
+            }
+        } else {
+            const response = await relay(`${baseUrl}/models`, {
+                method: "GET",
+                headers: { accept: "application/json" },
+            });
+            extractModelRows(await readModelJson(response)).forEach(remember);
+        }
+        return [...models.values()];
+    } catch (error) {
+        throw classifyProviderError(error);
+    }
+}
+
 /** Tool names every provider accepts. The tool table already stays inside this; a plugin's might not. */
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -511,10 +880,31 @@ const ANTHROPIC_MAX_TOKENS = [32000, 8192, 4096];
  */
 const ANTHROPIC_THINKING_BUDGET = 2048;
 
+type AnthropicEffort = "low" | "medium" | "high" | "xhigh" | "max";
+
+const ANTHROPIC_THINKING_BUDGETS: Record<Exclude<SidechatReasoningLevel, "none">, number> = {
+    minimal: 1024,
+    low: 1024,
+    medium: 2048,
+    high: 4096,
+    xhigh: 8192,
+    max: 16_384,
+};
+
+const ANTHROPIC_EFFORTS: Record<Exclude<SidechatReasoningLevel, "none">, AnthropicEffort> = {
+    minimal: "low",
+    low: "low",
+    medium: "medium",
+    high: "high",
+    xhigh: "xhigh",
+    max: "max",
+};
+
 const ANTHROPIC_FEATURES: readonly OptionalFeature[] = [
     { id: "fallbacks", markers: ["fallbacks", "server-side-fallback", "anthropic-beta"] },
     { id: "cache", markers: ["cache_control"] },
     { id: "max_tokens", markers: ["max_tokens", "max output tokens"] },
+    { id: "effort", markers: ["output_config", "effort"] },
     { id: "thinking", markers: ["thinking", "budget_tokens"] },
 ];
 
@@ -533,17 +923,64 @@ const ANTHROPIC_FALLBACK_MODELS = new Set([
     "claude-sonnet-5-5",
 ]);
 
+type AnthropicImageMimeType = "image/jpeg" | "image/png" | "image/gif" | "image/webp";
+
+type SidechatUserMessage = Extract<SidechatMessage, { role: "user" }>;
+
+/** The text a user message sends: what the author wrote, followed by each text file. */
+function userMessageText(message: SidechatUserMessage): string {
+    let text = message.text;
+    for (const attachment of message.attachments ?? []) {
+        if (attachment.kind !== "file") {
+            continue;
+        }
+        const name = attachment.name.trim() || "file";
+        const heading = attachment.truncated
+            ? `[Attached file: ${name} (truncated)]`
+            : `[Attached file: ${name}]`;
+        const body = attachment.omitted ? "[Content was omitted from saved history.]" : attachment.content;
+        text += `${text === "" ? "" : "\n\n"}${heading}\n${body}\n[/Attached file]`;
+    }
+    return text;
+}
+
+function userMessageImages(message: SidechatUserMessage): { mimeType: string; data: string }[] {
+    return (message.attachments ?? [])
+        .filter(attachment => attachment.kind === "image" && !attachment.omitted && attachment.content !== "")
+        .map(attachment => ({ mimeType: attachment.mimeType, data: attachment.content }));
+}
+
 function anthropicContent(content: SidechatToolContent[]): Anthropic.ToolResultBlockParam["content"] {
     return content.map(piece => piece.type === "text"
         ? { type: "text" as const, text: piece.text }
-        : { type: "image" as const, source: { type: "base64" as const, media_type: piece.mimeType as "image/png" | "image/jpeg", data: piece.data } });
+        : { type: "image" as const, source: { type: "base64" as const, media_type: piece.mimeType as AnthropicImageMimeType, data: piece.data } });
 }
 
 function anthropicMessages(messages: readonly SidechatMessage[]): Anthropic.MessageParam[] {
     const out: Anthropic.MessageParam[] = [];
     for (const message of messages) {
         if (message.role === "user") {
-            out.push({ role: "user", content: message.text });
+            const text = userMessageText(message);
+            const images = userMessageImages(message);
+            if (images.length === 0) {
+                out.push({ role: "user", content: text || "(attachment content unavailable)" });
+                continue;
+            }
+            const content: Anthropic.ContentBlockParam[] = [];
+            if (text !== "") {
+                content.push({ type: "text", text });
+            }
+            for (const image of images) {
+                content.push({
+                    type: "image",
+                    source: {
+                        type: "base64",
+                        media_type: image.mimeType as AnthropicImageMimeType,
+                        data: image.data,
+                    },
+                });
+            }
+            out.push({ role: "user", content });
         } else if (message.role === "assistant") {
             if (message.protocol === "anthropic" && message.raw) {
                 out.push({ role: "assistant", content: message.raw as Anthropic.ContentBlockParam[] });
@@ -575,7 +1012,12 @@ function anthropicMessages(messages: readonly SidechatMessage[]): Anthropic.Mess
     return out;
 }
 
-function createAnthropicProvider(baseUrl: string, model: string, relay: typeof fetch): SidechatProvider {
+function createAnthropicProvider(
+    baseUrl: string,
+    model: string,
+    relay: typeof fetch,
+    options?: SidechatModelOptions,
+): SidechatProvider {
     const client = new Anthropic({
         apiKey: "placeholder",
         baseURL: baseUrl,
@@ -584,6 +1026,21 @@ function createAnthropicProvider(baseUrl: string, model: string, relay: typeof f
         dangerouslyAllowBrowser: true,
     });
     const scope = `anthropic ${baseUrl} ${model}`;
+    const configured = options !== undefined;
+    const configuredMaxOutput = positiveInteger(options?.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS);
+    const maxTokensLadder = configured
+        ? [...new Set([configuredMaxOutput, ...[8192, 4096, 1024].filter(value => value < configuredMaxOutput)])]
+        : ANTHROPIC_MAX_TOKENS;
+    const reasoningLevels = options?.reasoningLevels ?? [];
+    const supportsThinking = configured ? reasoningLevels.length > 0 : true;
+    const optionLevel = options?.reasoningLevel;
+    const reasoningLevel = configured && supportsThinking
+        ? isSidechatReasoningLevel(optionLevel) && reasoningLevels.includes(optionLevel)
+            ? optionLevel
+            : reasoningLevels.includes(DEFAULT_REASONING_LEVEL)
+                ? DEFAULT_REASONING_LEVEL
+                : reasoningLevels[0] ?? null
+        : null;
 
     return {
         async stream(request, onEvent, signal): Promise<SidechatTurn> {
@@ -602,13 +1059,30 @@ function createAnthropicProvider(baseUrl: string, model: string, relay: typeof f
                 if (tools.length > 0) {
                     Object.assign(tools[tools.length - 1], cache);
                 }
+                const maxTokens = maxTokensLadder[Math.min(counts.get("max_tokens") ?? 0, maxTokensLadder.length - 1)];
+                let thinking: { type: "enabled"; budget_tokens: number } | null = null;
+                let effort: AnthropicEffort | null = null;
+                if (!counts.has("thinking") && supportsThinking) {
+                    if (!configured) {
+                        thinking = { type: "enabled", budget_tokens: ANTHROPIC_THINKING_BUDGET };
+                    } else if (reasoningLevel && reasoningLevel !== "none") {
+                        const budget = Math.min(ANTHROPIC_THINKING_BUDGETS[reasoningLevel], maxTokens - 1024);
+                        if (budget >= 1024) {
+                            thinking = { type: "enabled", budget_tokens: budget };
+                            if (!counts.has("effort")) {
+                                effort = ANTHROPIC_EFFORTS[reasoningLevel];
+                            }
+                        }
+                    }
+                }
                 const params: Anthropic.MessageCreateParamsStreaming = {
                     model,
-                    max_tokens: ANTHROPIC_MAX_TOKENS[Math.min(counts.get("max_tokens") ?? 0, ANTHROPIC_MAX_TOKENS.length - 1)],
+                    max_tokens: maxTokens,
                     system: [{ type: "text", text: request.system, ...cache }],
                     messages: anthropicMessages(request.messages),
                     ...(tools.length > 0 ? { tools } : {}),
-                    ...(!counts.has("thinking") ? { thinking: { type: "enabled" as const, budget_tokens: ANTHROPIC_THINKING_BUDGET } } : {}),
+                    ...(thinking ? { thinking } : {}),
+                    ...(effort ? { output_config: { effort } } : {}),
                     stream: true,
                 };
                 const withFallbacks = !counts.has("fallbacks") && ANTHROPIC_FALLBACK_MODELS.has(model);
@@ -643,10 +1117,15 @@ function createAnthropicProvider(baseUrl: string, model: string, relay: typeof f
                     }
                 }
                 const message = await stream.finalMessage();
+                const cached = message.usage.cache_read_input_tokens ?? 0;
+                const cacheCreation = message.usage.cache_creation_input_tokens ?? 0;
                 const usage: SidechatUsage = {
-                    input: message.usage.input_tokens,
+                    // Anthropic reports cache reads and cache writes beside input_tokens. Count
+                    // them in input so the context meter measures the whole prompt, as OpenAI's
+                    // prompt_tokens already does.
+                    input: message.usage.input_tokens + cached + cacheCreation,
                     output: message.usage.output_tokens,
-                    cached: message.usage.cache_read_input_tokens ?? 0,
+                    cached,
                 };
                 report({ type: "usage", usage });
                 const parts: SidechatPart[] = [];
@@ -688,6 +1167,7 @@ const OPENAI_REASONING_EFFORT = "high";
 
 const OPENAI_FEATURES: readonly OptionalFeature[] = [
     { id: "reasoning", markers: ["reasoning_effort", "reasoning"] },
+    { id: "max_output", markers: ["max_completion_tokens", "max_tokens", "max output tokens"] },
     { id: "usage", markers: ["stream_options", "include_usage"] },
     { id: "parallel", markers: ["parallel_tool_calls"] },
 ];
@@ -719,7 +1199,23 @@ function openaiMessages(system: string, messages: readonly SidechatMessage[]): O
     const out: OpenAI.ChatCompletionMessageParam[] = [{ role: "system", content: system }];
     for (const message of messages) {
         if (message.role === "user") {
-            out.push({ role: "user", content: message.text });
+            const text = userMessageText(message);
+            const images = userMessageImages(message);
+            if (images.length === 0) {
+                out.push({ role: "user", content: text || "(attachment content unavailable)" });
+                continue;
+            }
+            const content: OpenAI.ChatCompletionContentPart[] = [];
+            if (text !== "") {
+                content.push({ type: "text", text });
+            }
+            for (const image of images) {
+                content.push({
+                    type: "image_url",
+                    image_url: { url: `data:${image.mimeType};base64,${image.data}` },
+                });
+            }
+            out.push({ role: "user", content });
         } else if (message.role === "assistant") {
             if (message.protocol === "openai" && message.raw) {
                 out.push(message.raw as OpenAI.ChatCompletionAssistantMessageParam);
@@ -744,7 +1240,12 @@ function openaiMessages(system: string, messages: readonly SidechatMessage[]): O
     return out;
 }
 
-function createOpenaiProvider(baseUrl: string, model: string, relay: typeof fetch): SidechatProvider {
+function createOpenaiProvider(
+    baseUrl: string,
+    model: string,
+    relay: typeof fetch,
+    options?: SidechatModelOptions,
+): SidechatProvider {
     const client = new OpenAI({
         apiKey: "placeholder",
         baseURL: baseUrl,
@@ -753,6 +1254,22 @@ function createOpenaiProvider(baseUrl: string, model: string, relay: typeof fetc
         dangerouslyAllowBrowser: true,
     });
     const scope = `openai ${baseUrl} ${model}`;
+    const configured = options !== undefined;
+    const configuredMaxOutput = configured
+        ? positiveInteger(options?.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS)
+        : null;
+    const optionLevel = options?.reasoningLevel;
+    const reasoningLevels = options?.reasoningLevels ?? [];
+    const reasoning = configured
+        ? reasoningLevels.length > 0
+            ? isSidechatReasoningLevel(optionLevel) && reasoningLevels.includes(optionLevel)
+                ? optionLevel
+                : reasoningLevels.includes(DEFAULT_REASONING_LEVEL)
+                    ? DEFAULT_REASONING_LEVEL
+                    : reasoningLevels[0] ?? null
+            : null
+        : OPENAI_REASONING_EFFORT;
+    const reasoningEffort = reasoning && reasoning !== "none" ? reasoning : null;
 
     return {
         async stream(request, onEvent, signal): Promise<SidechatTurn> {
@@ -766,12 +1283,18 @@ function createOpenaiProvider(baseUrl: string, model: string, relay: typeof fetc
                     type: "function",
                     function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
                 }));
+                const maxOutput = configuredMaxOutput !== null && !counts.has("max_output")
+                    ? { max_completion_tokens: configuredMaxOutput }
+                    : configuredMaxOutput !== null && counts.get("max_output") === 1
+                        ? { max_tokens: configuredMaxOutput }
+                        : {};
                 const stream = await client.chat.completions.create({
                     model,
                     messages: openaiMessages(request.system, request.messages),
                     ...(tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
                     ...(!counts.has("parallel") && tools.length > 0 ? { parallel_tool_calls: true } : {}),
-                    ...(!counts.has("reasoning") ? { reasoning_effort: OPENAI_REASONING_EFFORT } : {}),
+                    ...(reasoningEffort && !counts.has("reasoning") ? { reasoning_effort: reasoningEffort } : {}),
+                    ...maxOutput,
                     ...(!counts.has("usage") ? { stream_options: { include_usage: true } } : {}),
                     stream: true,
                 }, { signal });
@@ -869,8 +1392,14 @@ function createOpenaiProvider(baseUrl: string, model: string, relay: typeof fetc
 }
 
 /** The provider for one protocol, sending every request through `relay`. */
-export function createProvider(protocol: SidechatProtocol, baseUrl: string, model: string, relay: typeof fetch): SidechatProvider {
+export function createProvider(
+    protocol: SidechatProtocol,
+    baseUrl: string,
+    model: string,
+    relay: typeof fetch,
+    options?: SidechatModelOptions,
+): SidechatProvider {
     return protocol === "anthropic"
-        ? createAnthropicProvider(baseUrl, model, relay)
-        : createOpenaiProvider(baseUrl, model, relay);
+        ? createAnthropicProvider(baseUrl, model, relay, options)
+        : createOpenaiProvider(baseUrl, model, relay, options);
 }

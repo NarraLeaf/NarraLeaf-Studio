@@ -58,3 +58,58 @@ export function summarizeCallArgs(args: Record<string, unknown> | undefined): st
         .map(([key, value]) => `${key}: ${cut(readable(value))}`);
     return named.join(" · ");
 }
+
+/** How much of one call's arguments an approval card is handed. */
+export const CALL_DETAIL_MAX_CHARS = 12_000;
+
+function detailValue(value: unknown): string {
+    if (typeof value === "string") {
+        return value === "" ? '""' : value;
+    }
+    if (typeof value === "number" || typeof value === "boolean" || value === null) {
+        return String(value);
+    }
+    try {
+        return JSON.stringify(value, null, 2) ?? String(value);
+    } catch {
+        return String(value);
+    }
+}
+
+/**
+ * The proposed arguments as the approval card shows them: readable text for a string, pretty JSON
+ * for anything else, leaving out the project path already named above it. The whole preview is
+ * capped so a large document cannot make the card unusable.
+ *
+ * This is for display only. Nothing here is evaluated or parsed again.
+ */
+export function formatCallDetail(args: Record<string, unknown> | undefined): string {
+    if (!args || typeof args !== "object") {
+        return "";
+    }
+    const sections: string[] = [];
+    let remaining = CALL_DETAIL_MAX_CHARS;
+    for (const [key, value] of Object.entries(args)) {
+        if (key === "project" || value === undefined || remaining <= 0) {
+            continue;
+        }
+        const prefix = `${key}:\n`;
+        const separator = sections.length > 0 ? 2 : 0;
+        if (separator + prefix.length + 1 >= remaining) {
+            sections.push(`${(separator ? "\n\n" : "") + prefix}`.slice(0, Math.max(0, remaining - 1)) + "…");
+            remaining = 0;
+            break;
+        }
+        const room = remaining - separator - prefix.length;
+        const rendered = detailValue(value);
+        const shown = rendered.length > room
+            ? `${rendered.slice(0, Math.max(0, room - 1))}…`
+            : rendered;
+        sections.push(`${separator ? "\n\n" : ""}${prefix}${shown}`);
+        remaining -= separator + prefix.length + shown.length;
+        if (shown.endsWith("…") && shown.length !== rendered.length) {
+            break;
+        }
+    }
+    return sections.join("").trimEnd();
+}

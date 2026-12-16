@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { IPCEventType } from "@shared/types/ipcEvents";
 import { WindowAppType } from "@shared/types/window";
 import { UserDataNamespace } from "@shared/types/constants";
 import type { AgentAccessPromptResult } from "@shared/types/agentAccess";
 import type {
+    PluginAgentApprovalRequest,
+    PluginAgentApprovalResponse,
     PluginAgentToolCall,
     PluginAgentToolCallResult,
     PluginAgentToolsState,
@@ -24,7 +27,7 @@ import { windowProjectPath } from "../../utils/windowProject";
 import { lookupHostAddresses, refuseOwnLoopbackDestination } from "../../utils/ownLoopbackDestination";
 import { currentUseSystemProxy } from "../downloadProxy";
 import { machineVault } from "../security/machineVault";
-import { summarizeCallArgs } from "./callSummary";
+import { formatCallDetail, summarizeCallArgs } from "./callSummary";
 import { getMainTranslator } from "../../i18n";
 import {
     originOf,
@@ -71,6 +74,12 @@ export type PluginAgentActor = { kind: "plugin"; pluginId: string; version?: str
 /** How long a question waits for the author before the call is answered as not run. */
 const CONFIRM_TIMEOUT_MS = 30 * 60 * 1000;
 
+/** The one built-in plugin whose approval cards main may put in its own chat panel. */
+const INLINE_APPROVAL_PLUGIN_ID = "narraleaf.sidechat";
+
+/** How much of an author's correction a model is handed. */
+const MAX_CORRECTION_CHARS = 4_000;
+
 /** Why a call that was waiting for the author ended without an answer. */
 type PendingReason = "timed_out" | "stopped" | "window_closed";
 
@@ -79,6 +88,20 @@ type PendingCall = {
     window: AppWindow;
     controller: AbortController;
     reason: PendingReason | null;
+};
+
+type InlineDecision =
+    | { kind: "allow" }
+    | { kind: "deny" }
+    | { kind: "correct"; correction: string };
+
+type InlineApprovalOutcome = InlineDecision | PendingReason;
+
+type PendingInlineApproval = {
+    pluginId: string;
+    window: AppWindow;
+    approvalId: string;
+    settle: (outcome: InlineApprovalOutcome) => void;
 };
 
 type InFlightRequest = {
@@ -144,6 +167,8 @@ export class PluginAgentManager {
     private readonly requests = new ByPlugin<InFlightRequest>();
     /** Calls waiting for the author, by plugin and then by a number only this run uses. */
     private readonly pending = new ByPlugin<PendingCall>();
+    /** Inline write questions waiting for the built-in Sidechat panel, keyed by one-time id. */
+    private readonly inlineApprovals = new Map<string, PendingInlineApproval>();
     private nextCallNumber = 0;
     private readonly watched = new WeakSet<AppWindow>();
     private readonly names = new Map<string, string>();
@@ -453,7 +478,44 @@ export class PluginAgentManager {
                 cancelled += 1;
             }
         }
+        for (const approval of [...this.inlineApprovals.values()]) {
+            if (approval.pluginId === actor.pluginId && approval.window === window) {
+                approval.settle("stopped");
+                cancelled += 1;
+            }
+        }
         return { cancelled };
+    }
+
+    /** Answer one inline approval card. The id, plugin and window must all match a live request. */
+    public respondApproval(window: AppWindow, actor: PluginAgentActor, response: PluginAgentApprovalResponse): void {
+        const approvalId = typeof response?.approvalId === "string" ? response.approvalId : "";
+        const pending = approvalId ? this.inlineApprovals.get(approvalId) : undefined;
+        if (!pending) {
+            throw new Error("That approval request is no longer pending.");
+        }
+        if (pending.window !== window || pending.pluginId !== actor.pluginId) {
+            throw new Error("That approval request belongs to another plugin or window.");
+        }
+        if (response.decision === "allow") {
+            pending.settle({ kind: "allow" });
+            return;
+        }
+        if (response.decision === "deny") {
+            pending.settle({ kind: "deny" });
+            return;
+        }
+        if (response.decision === "correct") {
+            const correction = typeof response.correction === "string"
+                ? response.correction.trim().slice(0, MAX_CORRECTION_CHARS)
+                : "";
+            if (correction === "") {
+                throw new Error("A correction needs some text.");
+            }
+            pending.settle({ kind: "correct", correction });
+            return;
+        }
+        throw new Error("Unknown approval decision.");
     }
 
     /**
@@ -462,7 +524,9 @@ export class PluginAgentManager {
      * The call goes through `AgentManager.callTool`, so it is the same call an outside agent's is:
      * routed to this window's project, one undo step, in the Agent log, refused while the author
      * has paused agents, the workspace is frozen, the project is not trusted or the Team role is
-     * read-only. A tool that changes the project is put to the author first, one call at a time.
+     * read-only. A tool that changes the project is put to the author first, one call at a time:
+     * built-in Sidechat gets a card in its own panel, and every other plugin gets Studio's native
+     * access window.
      */
     public async callTool(
         window: AppWindow,
@@ -495,11 +559,31 @@ export class PluginAgentManager {
 
         let writesConfirmed = false;
         if (descriptor.write) {
-            const decision = await this.confirmWrite(window, actor.pluginId, clientName, descriptor.name, this.toolTitle(descriptor.name, descriptor.title), projectPath, args);
-            if (decision !== "allowed") {
-                return notRun(name, decision);
+            const alreadyAllowed = this.fullAccess.has(actor.pluginId)
+                || this.sessionTools.get(actor.pluginId)?.has(descriptor.name) === true;
+            if (alreadyAllowed) {
+                writesConfirmed = true;
+            } else if (await this.usesInlineApproval(actor.pluginId)) {
+                const title = this.toolTitle(descriptor.name, descriptor.title);
+                const outcome = await this.confirmWriteInline(window, actor.pluginId, clientName, descriptor.name, title, projectPath, args);
+                if (typeof outcome === "string") {
+                    return notRun(name, outcome);
+                }
+                if (outcome.kind === "correct") {
+                    return notRunWithCorrection(name, outcome.correction);
+                }
+                if (outcome.kind === "deny") {
+                    return notRun(name, "declined");
+                }
+                writesConfirmed = true;
+            } else {
+                const title = this.toolTitle(descriptor.name, descriptor.title);
+                const decision = await this.confirmWrite(window, actor.pluginId, clientName, descriptor.name, title, projectPath, args);
+                if (decision !== "allowed") {
+                    return notRun(name, decision);
+                }
+                writesConfirmed = true;
             }
-            writesConfirmed = true;
         }
 
         // This window's project, whatever the call said: a call is routed by `project`, and a write
@@ -508,6 +592,74 @@ export class PluginAgentManager {
             ? { ...args, project: projectPath }
             : args;
         return agent.callTool(descriptor, routed, { clientName, writesConfirmed, writesAskPerCall: true });
+    }
+
+    /** Whether this plugin is the built-in Sidechat whose own panel is trusted to draw approval cards. */
+    private async usesInlineApproval(pluginId: string): Promise<boolean> {
+        if (pluginId !== INLINE_APPROVAL_PLUGIN_ID) {
+            return false;
+        }
+        try {
+            const record = (await this.app.pluginManager.listPlugins()).find(entry => entry.pluginId === pluginId);
+            return record?.builtIn === true && record.enabled === true && record.status === "enabled";
+        } catch {
+            return false;
+        }
+    }
+
+    /** Put one write in Sidechat's own chat as a card, waiting for allow, deny or a correction. */
+    private async confirmWriteInline(
+        window: AppWindow,
+        pluginId: string,
+        clientName: string,
+        tool: string,
+        title: string,
+        projectPath: string,
+        args: Record<string, unknown>,
+    ): Promise<InlineApprovalOutcome> {
+        if (window.isClosed()) {
+            return "window_closed";
+        }
+        window.refuseUnattendedPrompt(`${clientName} asked to run ${tool}`);
+        const approvalId = randomUUID();
+        const detail = formatCallDetail(args);
+        const request: PluginAgentApprovalRequest = {
+            approvalId,
+            pluginId,
+            tool,
+            title,
+            project: basename(projectPath),
+            summary: summarizeCallArgs(args),
+            ...(detail ? { detail } : {}),
+        };
+        return await new Promise<InlineApprovalOutcome>(resolve => {
+            let settled = false;
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            const pending: PendingInlineApproval = {
+                pluginId,
+                window,
+                approvalId,
+                settle: outcome => {
+                    if (settled) {
+                        return;
+                    }
+                    settled = true;
+                    if (timer) {
+                        clearTimeout(timer);
+                    }
+                    this.inlineApprovals.delete(approvalId);
+                    resolve(outcome);
+                },
+            };
+            this.inlineApprovals.set(approvalId, pending);
+            this.watch(window);
+            timer = setTimeout(() => pending.settle("timed_out"), CONFIRM_TIMEOUT_MS);
+            try {
+                window.sendIpcEvent(IPCEventType.pluginAgentToolsApproval, request);
+            } catch {
+                pending.settle("window_closed");
+            }
+        });
     }
 
     /** Put one write to the author, unless this plugin is already allowed to make it. */
@@ -613,6 +765,11 @@ export class PluginAgentManager {
                     call.controller.abort();
                 }
             }
+            for (const approval of [...this.inlineApprovals.values()]) {
+                if (approval.window === window) {
+                    approval.settle("window_closed");
+                }
+            }
         });
     }
 }
@@ -673,5 +830,14 @@ function notRun(
         "declined",
         sentences[reason],
         "Ask what they would prefer, or continue with tools that do not change the project.",
+    );
+}
+
+/** What the model is told when the author corrected a proposed change instead of allowing it. */
+function notRunWithCorrection(tool: string, correction: string): AgentCallResult {
+    return agentRefusal(
+        "declined",
+        `The author did not approve ${tool} and asked for a correction. Nothing was changed.\nAuthor's correction: ${correction}`,
+        "Understand the author's correction, revise the proposed tool call to address it, and request approval again.",
     );
 }

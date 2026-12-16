@@ -12,15 +12,17 @@
  *   trimmed, so the system prompt stays short and the guide stays a tool call away.
  * - **Old tool results** are replaced by a stub that says how to read them again. A scene the agent
  *   read ten turns ago is still on disk, and re-reading it costs a tool call, not a turn of context.
- * - **Images** are kept for the most recent two only. A screenshot the model looked at long ago
- *   describes a page that has since changed.
+ * - **Tool images** are kept for the most recent two only. A screenshot the model looked at long
+ *   ago describes a page that has since changed. The author's attached images keep the four most
+ *   recent, while their files and words stay.
  * - **The author's own messages** are never dropped. They are the shortest part of a conversation
  *   and the only part that is not recoverable by calling a tool again.
  *
  * Comments in English per project convention.
  */
 
-import type { AgentCallResult, AgentContent, PluginAgentToolSummary } from "narraleaf-studio/plugin";
+import type { AgentCallResult, AgentContent, PluginAgentApprovalRequest, PluginAgentToolSummary } from "narraleaf-studio/plugin";
+import { MAX_MESSAGE_IMAGES } from "./attachments";
 import {
     SidechatError,
     type SidechatMessage,
@@ -31,6 +33,7 @@ import {
     type SidechatToolResult,
     type SidechatTurn,
     type SidechatUsage,
+    type SidechatUserAttachment,
 } from "./providers";
 
 /** How many tool results at the end of the conversation are sent as they are. */
@@ -39,14 +42,14 @@ const RECENT_RESULTS_KEPT = 8;
 /** A tool result longer than this is cut, whether it is recent or not. */
 const RESULT_TEXT_MAX = 60_000;
 
-/** How many images stay in the context. */
-const IMAGES_KEPT = 2;
+/** How many tool-result screenshots stay in the context. */
+const TOOL_IMAGES_KEPT = 2;
 
 /** How many assistant turns may be dropped before the loop stops. A runaway model ends here. */
 const MAX_TURNS = 60;
 
 /** What the conversation looks like to the panel while it runs. */
-export type SidechatToolState = "running" | "done" | "failed";
+export type SidechatToolState = "running" | "awaiting_approval" | "done" | "failed";
 
 export type SidechatToolCall = {
     id: string;
@@ -57,6 +60,10 @@ export type SidechatToolCall = {
     code?: string;
     /** The refusal's sentence, when the tool refused. */
     message?: string;
+    /** Present while main is waiting for an allow, deny or correction answer in the chat. */
+    approval?: PluginAgentApprovalRequest;
+    /** Human-readable resource names a successful write changed, for the turn's edited-items card. */
+    targets?: string[];
 };
 
 /**
@@ -106,6 +113,137 @@ export type SidechatTurnView = {
     usage?: SidechatUsage;
 };
 
+const TARGET_KEYS = [
+    "surface",
+    "page",
+    "component",
+    "character",
+    "asset",
+    "blueprint",
+    "language",
+    "test",
+    "group",
+    "folder",
+    "track",
+    "variable",
+    "widget",
+    "voice",
+] as const;
+
+const TARGET_COLLECTION_KEYS = [
+    "surfaces",
+    "pages",
+    "components",
+    "characters",
+    "assets",
+    "blueprints",
+    "languages",
+    "tests",
+    "groups",
+    "folders",
+    "tracks",
+    "variables",
+    "widgets",
+    "voices",
+    "scenes",
+] as const;
+
+function targetName(value: unknown): string {
+    if (typeof value === "string") {
+        return value.trim();
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        return "";
+    }
+    const record = value as Record<string, unknown>;
+    if (typeof record.name === "string") {
+        return record.name.trim();
+    }
+    if (typeof record.title === "string") {
+        return record.title.trim();
+    }
+    return "";
+}
+
+function targetNames(value: unknown): string[] {
+    if (Array.isArray(value)) {
+        return value.map(targetName).filter(name => name !== "");
+    }
+    const name = targetName(value);
+    return name === "" ? [] : [name];
+}
+
+/**
+ * The resource names the edited-items card shows for one successful write.
+ *
+ * Tools return their own structured answers, and most of the built-in writers name a story/scene,
+ * page, character or asset there. Anything without a recognizable name falls back to the tool's
+ * own title, so every successful write still leaves a readable row.
+ */
+export function modifiedTargets(
+    structured: Record<string, unknown> | undefined,
+    args: Record<string, unknown> | undefined,
+    fallback: string,
+): string[] {
+    if (structured?.dryRun === true || structured?.written === false || structured?.written === 0) {
+        return [];
+    }
+    const names: string[] = [];
+    const add = (name: string) => {
+        const clean = name.trim();
+        if (clean !== "" && !names.includes(clean) && names.length < 24) {
+            names.push(clean);
+        }
+    };
+    const story = targetName(structured?.story);
+    const scene = targetName(structured?.scene);
+    if (story !== "" && scene !== "") {
+        add(`${story} / ${scene}`);
+    } else if (story !== "") {
+        add(story);
+    } else if (scene !== "") {
+        add(scene);
+    }
+    if (structured) {
+        for (const key of TARGET_KEYS) {
+            for (const name of targetNames(structured[key])) {
+                add(name);
+            }
+        }
+        for (const key of TARGET_COLLECTION_KEYS) {
+            for (const name of targetNames(structured[key])) {
+                add(name);
+            }
+        }
+        if (names.length === 0) {
+            const top = targetName(structured);
+            if (top !== "") {
+                add(top);
+            }
+        }
+    }
+    if (names.length === 0 && args) {
+        const argStory = targetName(args.story);
+        const argScene = targetName(args.scene);
+        if (argStory !== "" && argScene !== "") {
+            add(`${argStory} / ${argScene}`);
+        } else if (argStory !== "") {
+            add(argStory);
+        } else if (argScene !== "") {
+            add(argScene);
+        }
+        for (const key of TARGET_KEYS) {
+            for (const name of targetNames(args[key])) {
+                add(name);
+            }
+        }
+    }
+    if (names.length === 0 && fallback.trim() !== "") {
+        add(fallback);
+    }
+    return names;
+}
+
 /** The activity a running tool calls for, from the tool table's own flags. */
 function activityForTool(tool: PluginAgentToolSummary | undefined): SidechatActivity {
     if (!tool) {
@@ -130,6 +268,7 @@ export type ToolsBridge = {
     list(): Promise<{ success: boolean; data?: { tools: PluginAgentToolSummary[] }; error?: string }>;
     call(call: { name: string; args?: Record<string, unknown> }): Promise<{ success: boolean; data?: AgentCallResult; error?: string }>;
     cancel(): Promise<unknown>;
+    onApproval?(handler: (request: PluginAgentApprovalRequest) => void): { cancel(): void };
 };
 
 const SYSTEM_PROMPT = [
@@ -137,7 +276,8 @@ const SYSTEM_PROMPT = [
     "Your edits land live in the editor the author is watching; each write is one undo step for them, except project settings, the palette, renaming a scene or choosing the entry scene, and importing or generating assets, which have no undo in Studio's own editors either.",
     "Start by calling agent_status, then read the `workflow` chapter with agent_guide before you change anything.",
     "Read before you write: the show tools return a revision that every write must carry back.",
-    "A tool that changes the project is shown to the author in a Studio window before it runs. If the author declines, nothing was changed: ask what they would prefer, or continue with tools that do not change the project.",
+    "A tool that changes the project is shown to the author in an approval card in this chat before it runs. If the author declines, nothing was changed: ask what they would prefer, or continue with tools that do not change the project.",
+    "If the author gives a correction instead, nothing was changed: understand what they said was wrong, revise the proposed tool call to address it, and request approval again.",
     "Say what you are about to do in a sentence before a change, and say what you did after it, in the author's language.",
 ].join(" ");
 
@@ -181,15 +321,41 @@ function elideOldResults(messages: readonly SidechatMessage[]): SidechatMessage[
 }
 
 function capImages(messages: readonly SidechatMessage[]): SidechatMessage[] {
-    let images = 0;
+    let toolImages = 0;
+    let userImages = 0;
     for (const message of messages) {
         if (message.role === "tool") {
-            images += message.results.reduce((count, result) => count + result.content.filter(piece => piece.type === "image").length, 0);
+            toolImages += message.results.reduce((count, result) => count + result.content.filter(piece => piece.type === "image").length, 0);
+        } else if (message.role === "user") {
+            userImages += (message.attachments ?? []).filter(attachment =>
+                attachment.kind === "image" && !attachment.omitted && attachment.content !== "").length;
         }
     }
-    let toDrop = Math.max(0, images - IMAGES_KEPT);
+    let toolToDrop = Math.max(0, toolImages - TOOL_IMAGES_KEPT);
+    let userToDrop = Math.max(0, userImages - MAX_MESSAGE_IMAGES);
     return messages.map(message => {
-        if (message.role !== "tool" || toDrop === 0) {
+        if (message.role === "user" && userToDrop > 0 && message.attachments) {
+            let dropped = 0;
+            const attachments: SidechatUserAttachment[] = [];
+            for (const attachment of message.attachments) {
+                if (attachment.kind === "image" && !attachment.omitted && attachment.content !== "" && userToDrop > 0) {
+                    userToDrop -= 1;
+                    dropped += 1;
+                } else {
+                    attachments.push(attachment);
+                }
+            }
+            if (dropped > 0) {
+                const { attachments: _attachments, ...rest } = message;
+                const note = `[${dropped} earlier image${dropped === 1 ? "" : "s"} left out to keep the conversation within the context window.]`;
+                return {
+                    ...rest,
+                    text: message.text === "" ? note : `${message.text}\n\n${note}`,
+                    ...(attachments.length > 0 ? { attachments } : {}),
+                };
+            }
+        }
+        if (message.role !== "tool" || toolToDrop === 0) {
             return message;
         }
         return {
@@ -197,8 +363,8 @@ function capImages(messages: readonly SidechatMessage[]): SidechatMessage[] {
             results: message.results.map(result => ({
                 ...result,
                 content: result.content.map(piece => {
-                    if (piece.type === "image" && toDrop > 0) {
-                        toDrop -= 1;
+                    if (piece.type === "image" && toolToDrop > 0) {
+                        toolToDrop -= 1;
                         return { type: "text" as const, text: "[A screenshot was left out to keep the conversation short. Take another if you need to see the page as it is now.]" };
                     }
                     return piece;
@@ -222,9 +388,56 @@ function capResultText(messages: readonly SidechatMessage[]): SidechatMessage[] 
         : message);
 }
 
-/** The conversation as it is sent: the author's messages whole, old results as stubs, images capped. */
-export function messagesForRequest(messages: readonly SidechatMessage[]): SidechatMessage[] {
-    return capImages(capResultText(elideOldResults(messages)));
+function omitUnsupportedImages(messages: readonly SidechatMessage[]): SidechatMessage[] {
+    return messages.map(message => {
+        if (message.role === "user") {
+            const attachments = message.attachments ?? [];
+            const omitted = attachments.filter(attachment =>
+                attachment.kind === "image" && !attachment.omitted && attachment.content !== "").length;
+            if (omitted === 0) {
+                return message;
+            }
+            const kept = attachments.filter(attachment =>
+                !(attachment.kind === "image" && !attachment.omitted && attachment.content !== ""));
+            const { attachments: _attachments, ...rest } = message;
+            const note = `[${omitted} image${omitted === 1 ? "" : "s"} omitted because the selected model does not support image input.]`;
+            return {
+                ...rest,
+                text: message.text === "" ? note : `${message.text}\n\n${note}`,
+                ...(kept.length > 0 ? { attachments: kept } : {}),
+            };
+        }
+        if (message.role !== "tool") {
+            return message;
+        }
+        return {
+            role: "tool",
+            results: message.results.map(result => {
+                let omitted = 0;
+                const content: SidechatToolContent[] = [];
+                for (const piece of result.content) {
+                    if (piece.type === "image") {
+                        omitted += 1;
+                    } else {
+                        content.push(piece);
+                    }
+                }
+                if (omitted > 0) {
+                    content.push({
+                        type: "text",
+                        text: `[${omitted} image${omitted === 1 ? "" : "s"} omitted because the selected model does not support image input.]`,
+                    });
+                }
+                return { ...result, content };
+            }),
+        };
+    });
+}
+
+/** The conversation as it is sent: the author's words and files, old results as stubs, images capped. */
+export function messagesForRequest(messages: readonly SidechatMessage[], supportsImage = true): SidechatMessage[] {
+    const prepared = supportsImage ? messages : omitUnsupportedImages(messages);
+    return capImages(capResultText(elideOldResults(prepared)));
 }
 
 function lastText(parts: readonly SidechatPart[]): string {
@@ -243,9 +456,13 @@ export async function runExchange(options: {
     tools: ToolsBridge;
     messages: SidechatMessage[];
     text: string;
+    /** Files the author attached to this message; kept with the user turn in the transcript. */
+    attachments?: readonly SidechatUserAttachment[];
     signal: AbortSignal;
     onView: (view: SidechatTurnView) => void;
     titleOf: (name: string) => string;
+    /** False omits tool-result images and tells the model they were left out. */
+    supportsImage?: boolean;
     /**
      * The id this turn's view is known by. The session passes one from its own counter, which
      * survives a restart with the conversation it saved; a caller that does not gets the next id
@@ -254,7 +471,14 @@ export async function runExchange(options: {
     id?: string;
 }): Promise<void> {
     const { protocol, provider, tools, messages, signal, onView, titleOf } = options;
-    messages.push({ role: "user", text: options.text });
+    const supportsImage = options.supportsImage !== false;
+    messages.push({
+        role: "user",
+        text: options.text,
+        ...(options.attachments && options.attachments.length > 0
+            ? { attachments: options.attachments.map(attachment => ({ ...attachment })) }
+            : {}),
+    });
     turnCounter += 1;
     const view: SidechatTurnView = {
         id: options.id ?? `turn-${turnCounter}`,
@@ -265,147 +489,174 @@ export async function runExchange(options: {
         pending: true,
         activity: "thinking",
     };
-    const publish = () => onView({ ...view, tools: view.tools.map(tool => ({ ...tool })) });
+    const publish = () => onView({
+        ...view,
+        tools: view.tools.map(tool => ({
+            ...tool,
+            ...(tool.targets ? { targets: [...tool.targets] } : {}),
+        })),
+    });
+    const approvalSubscription = tools.onApproval?.(request => {
+        const target = view.tools.find(tool => tool.name === request.tool && tool.state === "running");
+        if (!target) {
+            return;
+        }
+        target.state = "awaiting_approval";
+        target.approval = request;
+        publish();
+    });
     publish();
 
-    let listed = await tools.list();
-    if (!listed.success || !listed.data) {
-        view.state = "failed";
-        view.pending = false;
-        view.error = new SidechatError("host", listed.error ?? "Studio refused the request");
-        publish();
-        return;
-    }
-    const summaries = listed.data.tools;
-    const summariesByName = new Map(summaries.map(tool => [tool.name, tool]));
-
-    for (let turn = 0; turn < MAX_TURNS; turn += 1) {
-        if (signal.aborted) {
-            view.state = "stopped";
-            view.pending = false;
-            publish();
-            return;
-        }
-        if (turn > 0) {
-            view.pending = true;
-            view.activity = "thinking";
-            publish();
-        }
-        let stepThinkingStarted = false;
-        let answer: SidechatTurn;
-        try {
-            answer = await provider.stream(
-                { system: SYSTEM_PROMPT, messages: messagesForRequest(messages), tools: summaries },
-                event => {
-                    if (event.type === "text") {
-                        view.pending = false;
-                        view.activity = "replying";
-                        view.text += event.text;
-                    } else if (event.type === "thinking") {
-                        view.activity = "thinking";
-                        if (!stepThinkingStarted) {
-                            stepThinkingStarted = true;
-                            if (view.thinking !== "") {
-                                view.thinking = view.thinking.replace(/\n+$/, "") + "\n\n";
-                            }
-                        }
-                        view.thinking += event.text;
-                    } else if (event.type === "tool_call") {
-                        view.pending = false;
-                        view.activity = "calling";
-                        view.tools.push({ id: event.id, name: event.name, title: titleOf(event.name), state: "running" });
-                    } else {
-                        view.usage = event.usage;
-                    }
-                    publish();
-                },
-                signal,
-            );
-            view.pending = false;
-        } catch (error) {
-            view.pending = false;
-            if (signal.aborted) {
-                view.state = "stopped";
-            } else {
-                view.state = "failed";
-                view.error = error instanceof SidechatError ? error : new SidechatError("generic", error instanceof Error ? error.message : String(error));
-            }
-            publish();
-            return;
-        }
-
-        messages.push({ role: "assistant", protocol, parts: answer.parts, raw: answer.raw });
-        view.usage = answer.usage;
-        const calls = answer.parts.filter((part): part is { type: "tool_call"; id: string; name: string; args: Record<string, unknown> } => part.type === "tool_call");
-        if (answer.stop === "max_tokens" && calls.length > 0) {
-            // A call cut off by the output ceiling parses as a shorter call; it is not one.
-            for (const call of view.tools.filter(tool => tool.state === "running")) {
-                call.state = "failed";
-                call.message = "The model stopped before it finished writing this call, so it was not run.";
-            }
+    try {
+        const listed = await tools.list();
+        if (!listed.success || !listed.data) {
             view.state = "failed";
-            view.error = new SidechatError("generic", "The model stopped before it finished writing its answer. Send the message again.");
+            view.pending = false;
+            view.error = new SidechatError("host", listed.error ?? "Studio refused the request");
             publish();
             return;
         }
-        if (answer.stop === "refusal") {
-            view.state = "failed";
-            view.error = new SidechatError("generic", "The model declined to answer.");
-            publish();
-            return;
-        }
-        if (calls.length === 0) {
-            view.text = lastText(answer.parts) || view.text;
-            view.state = "done";
-            publish();
-            return;
-        }
+        const summaries = listed.data.tools;
+        const summariesByName = new Map(summaries.map(tool => [tool.name, tool]));
 
-        const results: SidechatToolResult[] = [];
-        for (const call of calls) {
-            const shown = view.tools.find(tool => tool.id === call.id && tool.state === "running");
+        for (let turn = 0; turn < MAX_TURNS; turn += 1) {
             if (signal.aborted) {
                 view.state = "stopped";
                 view.pending = false;
                 publish();
                 return;
             }
-            view.activity = activityForTool(summariesByName.get(call.name));
-            publish();
-            const answered = await tools.call({ name: call.name, args: call.args });
-            if (!answered.success || !answered.data) {
-                if (shown) {
-                    shown.state = "failed";
-                    shown.message = answered.error ?? "Studio refused the request";
+            if (turn > 0) {
+                view.pending = true;
+                view.activity = "thinking";
+                publish();
+            }
+            let stepThinkingStarted = false;
+            let answer: SidechatTurn;
+            try {
+                answer = await provider.stream(
+                    { system: SYSTEM_PROMPT, messages: messagesForRequest(messages, supportsImage), tools: summaries },
+                    event => {
+                        if (event.type === "text") {
+                            view.pending = false;
+                            view.activity = "replying";
+                            view.text += event.text;
+                        } else if (event.type === "thinking") {
+                            view.activity = "thinking";
+                            if (!stepThinkingStarted) {
+                                stepThinkingStarted = true;
+                                if (view.thinking !== "") {
+                                    view.thinking = view.thinking.replace(/\n+$/, "") + "\n\n";
+                                }
+                            }
+                            view.thinking += event.text;
+                        } else if (event.type === "tool_call") {
+                            view.pending = false;
+                            view.activity = "calling";
+                            view.tools.push({ id: event.id, name: event.name, title: titleOf(event.name), state: "running" });
+                        } else {
+                            view.usage = event.usage;
+                        }
+                        publish();
+                    },
+                    signal,
+                );
+                view.pending = false;
+            } catch (error) {
+                view.pending = false;
+                if (signal.aborted) {
+                    view.state = "stopped";
+                } else {
+                    view.state = "failed";
+                    view.error = error instanceof SidechatError ? error : new SidechatError("generic", error instanceof Error ? error.message : String(error));
                 }
-                view.state = "failed";
-                view.error = new SidechatError("host", answered.error ?? "Studio refused the request");
                 publish();
                 return;
             }
-            const result = answered.data;
-            if (shown) {
-                shown.state = result.ok ? "done" : "failed";
-                if (!result.ok) {
-                    shown.code = result.error.code;
-                    shown.message = result.error.message;
-                }
-            }
-            publish();
-            results.push({
-                callId: call.id,
-                name: call.name,
-                isError: !result.ok,
-                content: result.ok
-                    ? toolResultContent(result.content)
-                    : [{ type: "text", text: `${result.error.code}: ${result.error.message}${result.error.hint ? `\nHint: ${result.error.hint}` : ""}` }],
-            });
-        }
-        messages.push({ role: "tool", results });
-    }
 
-    view.state = "failed";
-    view.pending = false;
-    view.error = new SidechatError("generic", `The model called tools ${MAX_TURNS} times without finishing.`);
-    publish();
+            messages.push({ role: "assistant", protocol, parts: answer.parts, raw: answer.raw });
+            view.usage = answer.usage;
+            const calls = answer.parts.filter((part): part is { type: "tool_call"; id: string; name: string; args: Record<string, unknown> } => part.type === "tool_call");
+            if (answer.stop === "max_tokens" && calls.length > 0) {
+                // A call cut off by the output ceiling parses as a shorter call; it is not one.
+                for (const call of view.tools.filter(tool => tool.state === "running" || tool.state === "awaiting_approval")) {
+                    delete call.approval;
+                    call.state = "failed";
+                    call.message = "The model stopped before it finished writing this call, so it was not run.";
+                }
+                view.state = "failed";
+                view.error = new SidechatError("generic", "The model stopped before it finished writing its answer. Send the message again.");
+                publish();
+                return;
+            }
+            if (answer.stop === "refusal") {
+                view.state = "failed";
+                view.error = new SidechatError("generic", "The model declined to answer.");
+                publish();
+                return;
+            }
+            if (calls.length === 0) {
+                view.text = lastText(answer.parts) || view.text;
+                view.state = "done";
+                publish();
+                return;
+            }
+
+            const results: SidechatToolResult[] = [];
+            for (const call of calls) {
+                const shown = view.tools.find(tool => tool.id === call.id && tool.state === "running");
+                if (signal.aborted) {
+                    view.state = "stopped";
+                    view.pending = false;
+                    publish();
+                    return;
+                }
+                view.activity = activityForTool(summariesByName.get(call.name));
+                publish();
+                const answered = await tools.call({ name: call.name, args: call.args });
+                if (!answered.success || !answered.data) {
+                    if (shown) {
+                        delete shown.approval;
+                        shown.state = "failed";
+                        shown.message = answered.error ?? "Studio refused the request";
+                    }
+                    view.state = "failed";
+                    view.error = new SidechatError("host", answered.error ?? "Studio refused the request");
+                    publish();
+                    return;
+                }
+                const result = answered.data;
+                if (shown) {
+                    delete shown.approval;
+                    shown.state = result.ok ? "done" : "failed";
+                    if (!result.ok) {
+                        shown.code = result.error.code;
+                        shown.message = result.error.message;
+                    } else if (summariesByName.get(call.name)?.write) {
+                        const targets = modifiedTargets(result.structured, call.args, shown.title);
+                        if (targets.length > 0) {
+                            shown.targets = targets;
+                        }
+                    }
+                }
+                publish();
+                results.push({
+                    callId: call.id,
+                    name: call.name,
+                    isError: !result.ok,
+                    content: result.ok
+                        ? toolResultContent(result.content)
+                        : [{ type: "text", text: `${result.error.code}: ${result.error.message}${result.error.hint ? `\nHint: ${result.error.hint}` : ""}` }],
+                });
+            }
+            messages.push({ role: "tool", results });
+        }
+
+        view.state = "failed";
+        view.pending = false;
+        view.error = new SidechatError("generic", `The model called tools ${MAX_TURNS} times without finishing.`);
+        publish();
+    } finally {
+        approvalSubscription?.cancel();
+    }
 }

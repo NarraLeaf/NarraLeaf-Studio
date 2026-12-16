@@ -91,6 +91,8 @@ import type {
     PrivilegedPermissionRequestPayload,
 } from "./privileged";
 import type {
+    PluginAgentApprovalRequest,
+    PluginAgentApprovalResponsePayload,
     PluginAgentToolCallPayload,
     PluginAgentToolCallResult,
     PluginAgentToolsCancelPayload,
@@ -486,6 +488,8 @@ export enum IPCEventType {
     pluginAgentSecretForget = "pluginAgent.secret.forget",
     pluginAgentToolsList = "pluginAgent.tools.list",
     pluginAgentToolsCall = "pluginAgent.tools.call",
+    pluginAgentToolsApproval = "pluginAgent.tools.approval",
+    pluginAgentToolsApprovalResponse = "pluginAgent.tools.approvalResponse",
     pluginAgentToolsState = "pluginAgent.tools.state",
     pluginAgentToolsFullAccess = "pluginAgent.tools.fullAccess",
     pluginAgentToolsCancel = "pluginAgent.tools.cancel",
@@ -4873,15 +4877,30 @@ export type IPCPluginAgentEvents = {
         response: { tools: PluginAgentToolSummary[] };
     };
     /**
-     * Call one tool. A tool that changes the project is put to the author in Studio's own agent
-     * access window first, so this may wait for a person; a refusal is a result the caller reads,
-     * never a transport failure.
+     * Call one tool. A tool that changes the project is put to the author first, so this may wait
+     * for a person; a refusal is a result the caller reads, never a transport failure. Studio's
+     * built-in Sidechat is asked with {@link IPCEventType.pluginAgentToolsApproval} in its own panel;
+     * every other plugin gets Studio's native agent access window.
      */
     [IPCEventType.pluginAgentToolsCall]: {
         type: IPCMessageType.request,
         consumer: IPCType.Host,
         data: PluginAgentToolCallPayload,
         response: PluginAgentToolCallResult;
+    };
+    /** Main asks the trusted built-in Sidechat panel to draw one write approval card. */
+    [IPCEventType.pluginAgentToolsApproval]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Client,
+        data: PluginAgentApprovalRequest;
+        response: never;
+    };
+    /** The panel's answer to one approval card. Main checks the actor, window and one-time id. */
+    [IPCEventType.pluginAgentToolsApprovalResponse]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginAgentApprovalResponsePayload,
+        response: void;
     };
     [IPCEventType.pluginAgentToolsState]: {
         type: IPCMessageType.request,

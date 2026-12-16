@@ -1,6 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AgentCallResult, PluginAgentToolSummary, PluginApp, PluginNetworkFrame, PluginNetworkRequest } from "narraleaf-studio/plugin";
-import { secretNameFor, SidechatSession, type SidechatEntry } from "./session";
+import type {
+    AgentCallResult,
+    PluginAgentApprovalRequest,
+    PluginAgentApprovalResponse,
+    PluginApp,
+    PluginAgentToolSummary,
+    PluginNetworkFrame,
+    PluginNetworkRequest,
+} from "narraleaf-studio/plugin";
+import { SIDECHAT_REASONING_LEVELS, createModelConfig } from "./providers";
+import {
+    DEFAULT_SETTINGS,
+    providerSecretName,
+    secretNameFor,
+    SidechatSession,
+    type SidechatEntry,
+    type SidechatSettings,
+} from "./session";
 
 /**
  * What the panel holds: the provider settings, the credential's state as the host reports it, the
@@ -44,7 +60,10 @@ function makeApp(options: { frozen?: boolean; storageFails?: boolean; secrets?: 
     const toolCancels = { count: 0 };
     const secretSets: { name: string; label: string }[] = [];
     const frameHandlers: ((frame: PluginNetworkFrame) => void)[] = [];
-    const stored = options.secrets ?? [];
+    const approvalHandlers: ((request: PluginAgentApprovalRequest) => void)[] = [];
+    const approvalResponses: PluginAgentApprovalResponse[] = [];
+    const approvalSubscriptions: { cancel: ReturnType<typeof vi.fn> }[] = [];
+    const stored = options.secrets ? options.secrets.map(secret => ({ ...secret })) : [];
 
     const answer = <T>(data: T) => ({ success: true as const, data });
     const agent = {
@@ -53,7 +72,18 @@ function makeApp(options: { frozen?: boolean; storageFails?: boolean; secrets?: 
                 sent.push(request);
                 // Answer as a provider would: the body arrives as frames, then the stream ends.
                 // A fake that never answered would leave every turn hanging, as a silent server does.
-                for (const text of replyFrames(request.url)) {
+                const listing = request.url.includes("/models");
+                const frames = listing
+                    ? [JSON.stringify({
+                        data: [{
+                            id: "listed-model",
+                            context_length: 1_048_576,
+                            supported_parameters: ["reasoning"],
+                            architecture: { input_modalities: ["text", "image"] },
+                        }],
+                    })]
+                    : replyFrames(request.url);
+                for (const text of frames) {
                     for (const handler of frameHandlers) {
                         handler({ pluginId: "narraleaf.sidechat", requestId: request.requestId, kind: "chunk", data: text });
                     }
@@ -61,7 +91,7 @@ function makeApp(options: { frozen?: boolean; storageFails?: boolean; secrets?: 
                 for (const handler of frameHandlers) {
                     handler({ pluginId: "narraleaf.sidechat", requestId: request.requestId, kind: "end" });
                 }
-                return answer({ requestId: request.requestId, status: 200, headers: { "content-type": "text/event-stream" } });
+                return answer({ requestId: request.requestId, status: 200, headers: listing ? { "content-type": "application/json" } : { "content-type": "text/event-stream" } });
             }),
             cancel: vi.fn(async (requestId: string) => {
                 cancelled.push(requestId);
@@ -75,6 +105,9 @@ function makeApp(options: { frozen?: boolean; storageFails?: boolean; secrets?: 
             list: vi.fn(async () => answer({ secrets: stored })),
             set: vi.fn(async (request: { name: string; label: string }) => {
                 secretSets.push(request);
+                if (!stored.some(secret => secret.name === request.name)) {
+                    stored.push({ name: request.name, available: true });
+                }
                 return answer({ stored: true });
             }),
             forget: vi.fn(async (name: string) => {
@@ -91,6 +124,16 @@ function makeApp(options: { frozen?: boolean; storageFails?: boolean; secrets?: 
             call: vi.fn(async (call: { name: string; args?: Record<string, unknown> }) => {
                 toolCalls.push(call);
                 return answer({ ok: true, content: [{ type: "text", text: "ran" }] } as AgentCallResult);
+            }),
+            onApproval: vi.fn((handler: (request: PluginAgentApprovalRequest) => void) => {
+                approvalHandlers.push(handler);
+                const subscription = { cancel: vi.fn() };
+                approvalSubscriptions.push(subscription);
+                return subscription;
+            }),
+            respondApproval: vi.fn(async (response: PluginAgentApprovalResponse) => {
+                approvalResponses.push(response);
+                return answer(undefined);
             }),
             state: vi.fn(async () => answer({ fullAccess: options.fullAccess ?? false })),
             setFullAccess: vi.fn(async (on: boolean) => answer({ fullAccess: on })),
@@ -135,10 +178,71 @@ function makeApp(options: { frozen?: boolean; storageFails?: boolean; secrets?: 
         },
         privileged: { agent, storage },
     } as unknown as PluginApp;
-    return { app, written, sent, cancelled, toolCalls, toolCancels, secretSets, frameHandlers, agent, storage, storageDocuments };
+    return {
+        app,
+        written,
+        sent,
+        cancelled,
+        toolCalls,
+        toolCancels,
+        secretSets,
+        frameHandlers,
+        approvalHandlers,
+        approvalResponses,
+        approvalSubscriptions,
+        agent,
+        storage,
+        storageDocuments,
+    };
 }
 
-const SETTINGS = { protocol: "anthropic" as const, baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5" };
+const PROVIDER_ID = "p-anthropic";
+const MODEL_ID = "claude-opus-5-5";
+const SETTINGS: SidechatSettings = {
+    version: 2,
+    providers: [{
+        id: PROVIDER_ID,
+        name: "Anthropic",
+        protocol: "anthropic",
+        baseUrl: "https://api.anthropic.com",
+        secretName: "api.anthropic.com",
+        headers: [],
+        models: [createModelConfig(MODEL_ID, MODEL_ID, {
+            reasoningLevels: [...SIDECHAT_REASONING_LEVELS],
+            supportsImage: true,
+            contextLength: 200_000,
+            maxOutputTokens: 32_000,
+            reasoningLevel: "medium",
+        })],
+    }],
+    activeProviderId: PROVIDER_ID,
+    activeModelId: MODEL_ID,
+};
+
+const LEGACY_SETTINGS = { protocol: "anthropic" as const, baseUrl: "https://api.anthropic.com", model: MODEL_ID };
+
+function settingsWith(
+    provider: Partial<SidechatSettings["providers"][number]>,
+    model: Partial<SidechatSettings["providers"][number]["models"][number]> = {},
+): SidechatSettings {
+    const id = provider.id ?? "p-custom";
+    const modelId = model.id ?? "custom-model";
+    return {
+        version: 2,
+        providers: [{
+            id,
+            name: "Custom",
+            protocol: "openai",
+            baseUrl: "https://api.openai.com/v1",
+            secretName: providerSecretName(id),
+            headers: [],
+            models: [createModelConfig(modelId, model.name ?? modelId, model)],
+            ...provider,
+        }],
+        activeProviderId: id,
+        activeModelId: modelId,
+    };
+}
 
 describe("the name a credential is kept under", () => {
     it("is the address, so two projects on one provider share a key and two providers keep two", () => {
@@ -185,45 +289,222 @@ describe("reading what is stored", () => {
         written.settings = { protocol: "something-else", baseUrl: 7, model: null };
         const session = new SidechatSession(app);
         await session.load();
-        expect(session.getSnapshot().settings).toEqual({ protocol: "anthropic", baseUrl: "", model: "" });
+        expect(session.getSnapshot().settings).toEqual(DEFAULT_SETTINGS);
         expect(session.getSnapshot().configured).toBe(false);
     });
 
-    it("reads the display preferences from this machine, and writes them back", async () => {
-        const { app, written, storageDocuments } = makeApp();
-        storageDocuments.set("preferences/display", { showThinking: false, collapseThinking: true });
+    it("migrates the legacy single provider and keeps its hostname credential name", async () => {
+        const { app, written } = makeApp({ secrets: [{ name: "api.anthropic.com", available: true }] });
+        written.settings = LEGACY_SETTINGS;
         const session = new SidechatSession(app);
         await session.load();
-        expect(session.getSnapshot()).toMatchObject({ showThinking: false, collapseThinking: true });
-        expect(await session.savePreferences({ showThinking: true })).toBe(true);
-        expect(session.getSnapshot()).toMatchObject({ showThinking: true, collapseThinking: true });
-        expect(storageDocuments.get("preferences/display")).toEqual({ showThinking: true, collapseThinking: true });
+        const settings = session.getSnapshot().settings;
+        expect(settings.version).toBe(2);
+        expect(settings.providers).toHaveLength(1);
+        expect(settings.providers[0]).toMatchObject({
+            protocol: "anthropic",
+            baseUrl: "https://api.anthropic.com",
+            secretName: "api.anthropic.com",
+            headers: [],
+        });
+        expect(settings.providers[0].models[0]).toMatchObject({
+            id: MODEL_ID,
+            name: MODEL_ID,
+            reasoningLevels: [...SIDECHAT_REASONING_LEVELS],
+            supportsImage: true,
+            maxOutputTokens: 32_000,
+        });
+        expect(settings.activeProviderId).toBe(settings.providers[0].id);
+        expect(settings.activeModelId).toBe(MODEL_ID);
+        expect(session.getSnapshot()).toMatchObject({ configured: true, credential: "set" });
+        expect(written.settings).toEqual(settings);
+    });
+
+    it("migrates a saved model from the old extended-thinking flag to supported levels", async () => {
+        const { app, written } = makeApp();
+        const legacyThinking = {
+            id: "legacy-thinking",
+            name: "Legacy Thinking",
+            supportsThinking: true,
+            supportsImage: false,
+            contextLength: 100_000,
+            maxOutputTokens: 4096,
+            reasoningLevel: "high",
+        };
+        const legacyPlain = {
+            ...legacyThinking,
+            id: "legacy-plain",
+            name: "Legacy Plain",
+            supportsThinking: false,
+            reasoningLevel: "medium",
+        };
+        written.settings = {
+            version: 2,
+            providers: [{
+                ...SETTINGS.providers[0],
+                models: [legacyThinking, legacyPlain],
+            }],
+            activeProviderId: PROVIDER_ID,
+            activeModelId: "legacy-thinking",
+        };
+        const session = new SidechatSession(app);
+        await session.load();
+        const models = session.getSnapshot().settings.providers[0].models;
+        expect(models[0]).toMatchObject({
+            id: "legacy-thinking",
+            reasoningLevels: [...SIDECHAT_REASONING_LEVELS],
+            reasoningLevel: "high",
+        });
+        expect(models[0]).not.toHaveProperty("supportsThinking");
+        expect(models[1]).toMatchObject({
+            id: "legacy-plain",
+            reasoningLevels: [],
+        });
+    });
+
+    it("reads the display mode from this machine, and writes it back", async () => {
+        const { app, written, storageDocuments } = makeApp();
+        storageDocuments.set("preferences/display", { displayMode: "detailed" });
+        const session = new SidechatSession(app);
+        await session.load();
+        expect(session.getSnapshot()).toMatchObject({ displayMode: "detailed" });
+        expect(await session.savePreferences({ displayMode: "minimal" })).toBe(true);
+        expect(session.getSnapshot()).toMatchObject({ displayMode: "minimal" });
+        expect(storageDocuments.get("preferences/display")).toEqual({ displayMode: "minimal" });
         // The provider settings in the project are untouched: this is a preference of this machine.
         expect(written.settings).toBeUndefined();
 
         const reopened = new SidechatSession(app);
         await reopened.load();
-        expect(reopened.getSnapshot()).toMatchObject({ showThinking: true, collapseThinking: true });
+        expect(reopened.getSnapshot()).toMatchObject({ displayMode: "minimal" });
     });
 
-    it("shows thinking and leaves it open when nothing is stored or the stored value is unusable", async () => {
+    it("uses standard mode when nothing is stored or the stored preference is unusable", async () => {
         const { app, storageDocuments } = makeApp();
         storageDocuments.set("preferences/display", "not a document");
         const session = new SidechatSession(app);
         await session.load();
-        expect(session.getSnapshot()).toMatchObject({ showThinking: true, collapseThinking: false });
+        expect(session.getSnapshot()).toMatchObject({ displayMode: "standard" });
+
+        const legacy = makeApp();
+        legacy.storageDocuments.set("preferences/display", { showThinking: false, collapseThinking: true });
+        const legacySession = new SidechatSession(legacy.app);
+        await legacySession.load();
+        expect(legacySession.getSnapshot()).toMatchObject({ displayMode: "standard" });
     });
 });
 
 describe("saving the provider settings", () => {
-    it("stores the address and the model, and tells whether a credential for the address exists", async () => {
-        const { app, written, agent } = makeApp({ secrets: [{ name: "api.anthropic.com", available: true }] });
+    it("stores multiple providers, trims fields and keeps credentials separate", async () => {
+        const { app, written, agent } = makeApp({ secrets: [{ name: providerSecretName("p-openai"), available: true }] });
         const session = new SidechatSession(app);
         await session.load();
-        expect(await session.saveSettings({ protocol: "openai", baseUrl: "  https://api.openai.com/v1 ", model: " gpt-5 " })).toBe(true);
-        expect(written.settings).toEqual({ protocol: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-5" });
+        const draft = settingsWith({
+            id: "p-openai",
+            name: "  My OpenAI  ",
+            protocol: "openai",
+            baseUrl: "  https://api.openai.com/v1 ",
+            headers: [{ name: "  X-Custom  ", value: "yes" }],
+        }, { id: " gpt-5 ", name: " GPT-5 " });
+        expect(await session.saveSettings(draft)).toBe(true);
+        const saved = session.getSnapshot().settings;
+        expect(saved.providers[0]).toMatchObject({
+            id: "p-openai",
+            name: "My OpenAI",
+            baseUrl: "https://api.openai.com/v1",
+            secretName: providerSecretName("p-openai"),
+            headers: [{ name: "X-Custom", value: "yes" }],
+        });
+        expect(saved.providers[0].models[0]).toMatchObject({ id: "gpt-5", name: "GPT-5" });
+        expect(saved.activeProviderId).toBe("p-openai");
+        expect(saved.activeModelId).toBe("gpt-5");
         expect(session.getSnapshot().configured).toBe(true);
+        expect(session.getSnapshot().credentials).toEqual({ "p-openai": "set" });
         expect(agent.secrets.list).toHaveBeenCalled();
+    });
+
+    it("selects models across providers and persists a changed thinking level", async () => {
+        const { app, written } = makeApp({ tools: [] });
+        const first = SETTINGS.providers[0];
+        const second = {
+            ...first,
+            id: "p-openai",
+            name: "OpenAI",
+            protocol: "openai" as const,
+            baseUrl: "https://api.openai.com/v1",
+            secretName: providerSecretName("p-openai"),
+            models: [createModelConfig("gpt-5", "GPT-5", { reasoningLevels: [...SIDECHAT_REASONING_LEVELS], reasoningLevel: "low" })],
+        };
+        written.settings = { ...SETTINGS, providers: [first, second], activeProviderId: first.id, activeModelId: MODEL_ID };
+        const session = new SidechatSession(app);
+        await session.load();
+        expect(await session.setActiveModel(second.id, "gpt-5")).toBe(true);
+        expect(session.getSnapshot().settings).toMatchObject({ activeProviderId: second.id, activeModelId: "gpt-5" });
+        expect(await session.setReasoningLevel("max")).toBe(true);
+        const active = session.getSnapshot().settings.providers.find(provider => provider.id === second.id)?.models[0];
+        expect(active?.reasoningLevel).toBe("max");
+        expect((written.settings as SidechatSettings).providers.find(provider => provider.id === second.id)?.models[0].reasoningLevel).toBe("max");
+    });
+
+    it("only accepts reasoning levels the active model supports", async () => {
+        const { app, written } = makeApp({ tools: [] });
+        const restricted = settingsWith({
+            id: "p-openai",
+            protocol: "openai",
+            baseUrl: "https://api.openai.com/v1",
+        }, {
+            id: "gpt-5",
+            reasoningLevels: ["low", "high"],
+            reasoningLevel: "low",
+        });
+        written.settings = restricted;
+        const session = new SidechatSession(app);
+        await session.load();
+        expect(await session.setReasoningLevel("max")).toBe(false);
+        expect(await session.setModelSelection("p-openai", "gpt-5", "max")).toBe(false);
+        expect(session.getSnapshot().settings.providers[0].models[0].reasoningLevel).toBe("low");
+        expect(written.settings).toBe(restricted);
+        expect(await session.setModelSelection("p-openai", "gpt-5", "high")).toBe(true);
+        expect(session.getSnapshot().settings.providers[0].models[0].reasoningLevel).toBe("high");
+    });
+
+    it("keeps a quick thinking-level and model change together instead of losing one save", async () => {
+        const { app, written } = makeApp({ tools: [] });
+        const first = SETTINGS.providers[0];
+        const second = {
+            ...first,
+            id: "p-openai",
+            name: "OpenAI",
+            protocol: "openai" as const,
+            baseUrl: "https://api.openai.com/v1",
+            secretName: providerSecretName("p-openai"),
+            models: [createModelConfig("gpt-5", "GPT-5", { reasoningLevels: [...SIDECHAT_REASONING_LEVELS], reasoningLevel: "low" })],
+        };
+        written.settings = { ...SETTINGS, providers: [first, second], activeProviderId: first.id, activeModelId: MODEL_ID };
+        const session = new SidechatSession(app);
+        await session.load();
+        await Promise.all([
+            session.setReasoningLevel("max"),
+            session.setModelSelection(second.id, "gpt-5", "high"),
+        ]);
+        const settings = session.getSnapshot().settings;
+        expect(settings.providers[0].models[0].reasoningLevel).toBe("max");
+        expect(settings).toMatchObject({ activeProviderId: second.id, activeModelId: "gpt-5" });
+        expect(settings.providers.find(provider => provider.id === second.id)?.models[0].reasoningLevel).toBe("high");
+    });
+
+    it("forgets a removed provider's credential", async () => {
+        const { app, agent } = makeApp();
+        const managed = settingsWith({ id: "p-managed" });
+        const session = new SidechatSession(app);
+        await session.load();
+        await session.saveSettings(managed);
+        await session.saveSettings(DEFAULT_SETTINGS);
+        expect(agent.secrets.forget).toHaveBeenCalledWith(providerSecretName("p-managed"));
+        agent.secrets.forget.mockClear();
+        await session.saveSettings(SETTINGS);
+        await session.saveSettings(DEFAULT_SETTINGS);
+        expect(agent.secrets.forget).toHaveBeenCalledWith("api.anthropic.com");
     });
 
     it("writes nothing while the project is read-only, and says so", async () => {
@@ -243,17 +524,46 @@ describe("a credential", () => {
         const session = new SidechatSession(app);
         await session.load();
         await session.saveSettings(SETTINGS);
-        expect(await session.enterCredential("API key")).toBe(true);
+        expect(await session.enterCredential("api.anthropic.com", "API key")).toBe(true);
         expect(secretSets).toEqual([{ name: "api.anthropic.com", label: "API key" }]);
         expect(JSON.stringify(session.getSnapshot())).not.toMatch(/sk-|secret"|value"/);
+        expect(session.getSnapshot().storedSecrets).toEqual(["api.anthropic.com"]);
+        expect(session.getSnapshot().credentials).toEqual({ [PROVIDER_ID]: "set" });
         expect(agent.secrets.set).toHaveBeenCalledTimes(1);
     });
 
-    it("is not asked for before an address is stored", async () => {
+    it("can store a key before its provider draft has been saved", async () => {
+        const { app, secretSets, agent } = makeApp();
+        const session = new SidechatSession(app);
+        await session.load();
+        const secretName = providerSecretName("p-draft");
+        expect(await session.enterCredential(secretName, "Draft API key")).toBe(true);
+        expect(secretSets).toEqual([{ name: secretName, label: "Draft API key" }]);
+        expect(session.getSnapshot().storedSecrets).toEqual([secretName]);
+        expect(session.getSnapshot().credentials).toEqual({});
+        expect(session.getSnapshot().credential).toBe("unset");
+        expect(agent.secrets.set).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps a key typed before the provider was saved once the provider is saved", async () => {
+        const { app, agent } = makeApp();
+        const session = new SidechatSession(app);
+        await session.load();
+        const settings = settingsWith({ id: "p-draft", baseUrl: "https://draft.example/v1" });
+        const provider = settings.providers[0];
+        expect(await session.enterCredential(provider.secretName, "Draft API key")).toBe(true);
+        expect(session.getSnapshot().credentials).toEqual({});
+        expect(await session.saveSettings(settings)).toBe(true);
+        expect(session.getSnapshot().credentials).toEqual({ [provider.id]: "set" });
+        expect(session.getSnapshot().credential).toBe("set");
+        expect(agent.secrets.forget).not.toHaveBeenCalled();
+    });
+
+    it("is not asked for when the secret name is invalid", async () => {
         const { app, secretSets } = makeApp();
         const session = new SidechatSession(app);
         await session.load();
-        expect(await session.enterCredential("API key")).toBe(false);
+        expect(await session.enterCredential("not a secret name", "API key")).toBe(false);
         expect(secretSets).toEqual([]);
     });
 
@@ -263,9 +573,21 @@ describe("a credential", () => {
         await session.load();
         await session.saveSettings(SETTINGS);
         expect(session.getSnapshot().credential).toBe("set");
-        expect(await session.removeCredential()).toBe(true);
+        expect(await session.removeCredential("api.anthropic.com")).toBe(true);
         expect(agent.secrets.forget).toHaveBeenCalledWith("api.anthropic.com");
         expect(session.getSnapshot().credential).toBe("unset");
+        expect(session.getSnapshot().storedSecrets).toEqual([]);
+    });
+
+    it("uses a stable per-provider secret name instead of the hostname for new providers", async () => {
+        const { app, secretSets, agent } = makeApp();
+        const session = new SidechatSession(app);
+        await session.load();
+        const settings = settingsWith({ id: "p-stable", baseUrl: "https://api.example.com/v1" });
+        await session.saveSettings(settings);
+        expect(await session.enterCredential(settings.providers[0].secretName, "Example API key")).toBe(true);
+        expect(secretSets).toEqual([{ name: providerSecretName("p-stable"), label: "Example API key" }]);
+        expect(agent.secrets.set).toHaveBeenCalledTimes(1);
     });
 });
 
@@ -303,7 +625,10 @@ describe("sending a message", () => {
         const { app, sent } = makeApp();
         const session = new SidechatSession(app);
         await session.load();
-        await session.saveSettings({ protocol: "anthropic", baseUrl: "api.anthropic.com", model: "m" });
+        await session.saveSettings(settingsWith({
+            protocol: "anthropic",
+            baseUrl: "api.anthropic.com",
+        }, { id: "m" }));
         await session.send("hello");
         expect(sent).toEqual([]);
         expect(session.getSnapshot().error?.kind).toBe("not_found");
@@ -318,6 +643,40 @@ describe("sending a message", () => {
         session.subscribe(() => seen.push([...session.getSnapshot().entries]));
         await session.send("  read the hallway scene  ");
         expect(seen[0]).toEqual([{ kind: "user", id: "user-1", text: "read the hallway scene" }]);
+    });
+
+    it("sends and keeps an attachment-only message, including after reopening the conversation", async () => {
+        const { app, written, sent } = makeApp({ tools: [] });
+        written.settings = SETTINGS;
+        const session = new SidechatSession(app);
+        await session.load();
+        const attachment = {
+            kind: "image" as const,
+            name: "shot.png",
+            mimeType: "image/png",
+            content: "AAAA",
+            size: 4,
+        };
+        const seen: SidechatEntry[][] = [];
+        session.subscribe(() => seen.push([...session.getSnapshot().entries]));
+        await session.send("", [attachment]);
+        expect(seen[0]).toEqual([{ kind: "user", id: "user-1", text: "", attachments: [attachment] }]);
+        expect(sent.length).toBeGreaterThan(0);
+        const body = JSON.parse(sent[0].body ?? "{}") as { messages: unknown[] };
+        expect(body.messages[0]).toEqual({
+            role: "user",
+            content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }],
+        });
+
+        const reopened = new SidechatSession(app);
+        await reopened.load();
+        expect(reopened.getSnapshot().entries[0]).toEqual({
+            kind: "user",
+            id: "user-1",
+            text: "",
+            attachments: [attachment],
+        });
+        expect(reopened.getSnapshot().sessions[0].title).toBe("shot.png");
     });
 
     it("counts the elapsed time while an exchange runs and clears it when the exchange ends", async () => {
@@ -375,6 +734,87 @@ describe("sending a message", () => {
         await withoutSession.send("go");
         await vi.waitFor(() => expect(without.sent.length).toBeGreaterThan(0));
         expect(without.sent[0].auth).toBeUndefined();
+    });
+
+    it("uses Bearer auth and custom headers for an OpenAI-compatible provider", async () => {
+        const { app, written, sent, agent } = makeApp({
+            secrets: [{ name: providerSecretName("p-openai"), available: true }],
+            tools: [],
+        });
+        written.settings = settingsWith({
+            id: "p-openai",
+            protocol: "openai",
+            baseUrl: "https://api.openai.com/v1",
+            headers: [{ name: "X-Custom", value: "custom-value" }],
+        }, { id: "gpt-5", reasoningLevels: ["low"], reasoningLevel: "low", maxOutputTokens: 2048 });
+        const session = new SidechatSession(app);
+        await session.load();
+        await session.send("go");
+        await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
+        expect(sent[0].auth).toEqual({
+            secret: providerSecretName("p-openai"),
+            header: "authorization",
+            prefix: "Bearer ",
+        });
+        expect(sent[0].headers).toMatchObject({ "x-custom": "custom-value" });
+        const body = JSON.parse(sent[0].body ?? "{}") as Record<string, unknown>;
+        expect(body).toMatchObject({ reasoning_effort: "low", max_completion_tokens: 2048 });
+        expect(agent.tools.onApproval).toHaveBeenCalledTimes(1);
+    });
+
+    it("fetches models for a saved provider through its auth and custom headers", async () => {
+        const { app, written, sent, agent } = makeApp({
+            secrets: [{ name: "api.anthropic.com", available: true }],
+        });
+        written.settings = SETTINGS;
+        const session = new SidechatSession(app);
+        await session.load();
+        const models = await session.fetchModels(SETTINGS.providers[0]);
+        expect(models).toEqual([{
+            id: "listed-model",
+            contextLength: 1_048_576,
+            supportsThinking: true,
+            supportsImage: true,
+        }]);
+        expect(sent[0]).toMatchObject({
+            method: "GET",
+            url: "https://api.anthropic.com/v1/models?limit=1000",
+            auth: { secret: "api.anthropic.com", header: "x-api-key" },
+        });
+        expect(agent.secrets.list).toHaveBeenCalled();
+    });
+
+    it("fetches models for an unsaved draft provider with its own address, headers and key", async () => {
+        const secretName = providerSecretName("p-draft");
+        const { app, written, sent } = makeApp({ secrets: [{ name: secretName, available: true }] });
+        const session = new SidechatSession(app);
+        await session.load();
+        const models = await session.fetchModels({
+            protocol: "openai",
+            baseUrl: "https://draft.example/v1",
+            secretName,
+            headers: [{ name: "X-Draft", value: "yes" }],
+        });
+        expect(models.map(model => model.id)).toEqual(["listed-model"]);
+        expect(written.settings).toBeUndefined();
+        expect(sent[0]).toMatchObject({
+            method: "GET",
+            url: "https://draft.example/v1/models",
+            auth: { secret: secretName, header: "authorization", prefix: "Bearer " },
+        });
+        expect(sent[0].headers).toMatchObject({ "x-draft": "yes" });
+    });
+
+    it("sends an approval answer to the host and reports a host refusal", async () => {
+        const { app, agent, approvalResponses } = makeApp();
+        const session = new SidechatSession(app);
+        await session.load();
+        const response = { approvalId: "approval-1", decision: "correct" as const, correction: "Change the ending." };
+        expect(await session.respondApproval(response)).toBe(true);
+        expect(approvalResponses).toEqual([response]);
+        agent.tools.respondApproval = vi.fn(async () => ({ success: false as const, error: "That approval request is no longer pending." })) as unknown as typeof agent.tools.respondApproval;
+        expect(await session.respondApproval(response)).toBe(false);
+        expect(session.getSnapshot().error?.kind).toBe("host");
     });
 
     it("stops when the host refuses to list the tools", async () => {

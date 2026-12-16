@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AgentCallResult, PluginAgentToolSummary } from "narraleaf-studio/plugin";
-import { messagesForRequest, runExchange, type SidechatActivity, type ToolsBridge } from "./conversation";
-import { SidechatError, type SidechatEvent, type SidechatMessage, type SidechatPart, type SidechatProvider, type SidechatTurn } from "./providers";
+import type { AgentCallResult, PluginAgentApprovalRequest, PluginAgentToolSummary } from "narraleaf-studio/plugin";
+import { messagesForRequest, modifiedTargets, runExchange, type SidechatActivity, type SidechatTurnView, type ToolsBridge } from "./conversation";
+import { SidechatError, type SidechatEvent, type SidechatMessage, type SidechatPart, type SidechatProvider, type SidechatTurn, type SidechatUserAttachment } from "./providers";
 
 /**
  * The tool loop: what the model is sent, what a tool call does, and when a turn ends.
@@ -87,6 +87,38 @@ describe("what the model is sent", () => {
         expect(requests[0].tools).toEqual(TOOLS);
         expect(requests[0].messages).toEqual([{ role: "user", text: "Read the hallway scene" }]);
         expect(requests[0].system).toMatch(/NarraLeaf Studio/);
+    });
+
+    it("puts the author's attachments on the user message the model receives", async () => {
+        const { provider, requests } = scriptedProvider([turn([text("Done.")])]);
+        const { tools } = makeTools();
+        const messages: SidechatMessage[] = [];
+        const attachments: SidechatUserAttachment[] = [{
+            kind: "image",
+            name: "shot.png",
+            mimeType: "image/png",
+            content: "AAAA",
+            size: 4,
+        }, {
+            kind: "file",
+            name: "notes.txt",
+            mimeType: "text/plain",
+            content: "remember this",
+            size: 13,
+        }];
+        await runExchange({
+            protocol: "openai",
+            provider,
+            tools,
+            messages,
+            text: "look",
+            attachments,
+            signal: new AbortController().signal,
+            onView: () => undefined,
+            titleOf: name => name,
+        });
+        expect(requests[0].messages).toEqual([{ role: "user", text: "look", attachments }]);
+        expect(messages[0]).toEqual({ role: "user", text: "look", attachments });
     });
 
     it("replays the provider's own assistant content verbatim", async () => {
@@ -484,5 +516,212 @@ describe("nothing the loop does", () => {
         const tools: ToolsBridge = { list: async () => ({ success: true, data: { tools: TOOLS } }), call: async () => ({ success: true, data: { ok: true, content: [] } }), cancel: async () => { spy(); } };
         await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: new AbortController().signal, onView: () => undefined, titleOf: name => name });
         expect(spy).not.toHaveBeenCalled();
+    });
+});
+
+describe("a write approval card", () => {
+    it("publishes the pending approval, lets the tool wait, and hands a correction back to the model", async () => {
+        const { provider, requests } = scriptedProvider([
+            turn([call("c1", "story_apply", { source: "hallway" })], "tool_use"),
+            turn([text("Revised.")]),
+        ]);
+        const callControl: { resolve: ((value: { success: true; data: AgentCallResult }) => void) | null } = { resolve: null };
+        const approvalBridge: { handler: ((request: PluginAgentApprovalRequest) => void) | null } = { handler: null };
+        const cancel = vi.fn();
+        const request: PluginAgentApprovalRequest = {
+            approvalId: "approval-1",
+            pluginId: "narraleaf.sidechat",
+            tool: "story_apply",
+            title: "Write a scene",
+            project: "game",
+            summary: "source: hallway",
+            detail: "source:\nhallway",
+        };
+        const tools: ToolsBridge = {
+            list: async () => ({ success: true, data: { tools: TOOLS } }),
+            onApproval: handler => {
+                approvalBridge.handler = handler;
+                return { cancel };
+            },
+            call: async () => {
+                approvalBridge.handler?.(request);
+                return new Promise(resolve => {
+                    callControl.resolve = resolve;
+                });
+            },
+            cancel: async () => undefined,
+        };
+        const views: { state: string; tools: { state: string; approval?: unknown }[] }[] = [];
+        const messages: SidechatMessage[] = [];
+        const running = runExchange({
+            protocol: "openai",
+            provider,
+            tools,
+            messages,
+            text: "go",
+            signal: new AbortController().signal,
+            onView: view => views.push({ state: view.state, tools: view.tools.map(tool => ({ state: tool.state, approval: tool.approval })) }),
+            titleOf: name => name,
+        });
+        await vi.waitFor(() => expect(views.some(view => view.tools.some(tool => tool.state === "awaiting_approval"))).toBe(true));
+        const pending = views.find(view => view.tools.some(tool => tool.state === "awaiting_approval"))!;
+        expect(pending.tools[0].approval).toEqual(request);
+        callControl.resolve!({
+            success: true,
+            data: {
+                ok: false,
+                error: {
+                    code: "declined",
+                    message: "The author did not approve story_apply and asked for a correction. Nothing was changed.\nAuthor's correction: keep the ending.",
+                    hint: "Understand the author's correction, revise the proposed tool call to address it, and request approval again.",
+                },
+            },
+        });
+        await running;
+        expect(views.at(-1)?.tools[0]).toMatchObject({ state: "failed" });
+        const tool = requests[1].messages.find(message => message.role === "tool");
+        expect(tool && tool.role === "tool" && tool.results[0].content[0]).toEqual({
+            type: "text",
+            text: "declined: The author did not approve story_apply and asked for a correction. Nothing was changed.\nAuthor's correction: keep the ending.\nHint: Understand the author's correction, revise the proposed tool call to address it, and request approval again.",
+        });
+        expect(cancel).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("a model without image input", () => {
+    it("omits image parts from tool results and tells the model they were left out", async () => {
+        const { provider, requests } = scriptedProvider([
+            turn([call("c1", "story_show")], "tool_use"),
+            turn([text("Looked without the image.")]),
+        ]);
+        const { tools } = makeTools({
+            story_show: { ok: true, content: [{ type: "text", text: "shot" }, { type: "image", mimeType: "image/png", data: "AAAA" }] },
+        });
+        const messages: SidechatMessage[] = [];
+        await runExchange({
+            protocol: "openai",
+            provider,
+            tools,
+            messages,
+            text: "go",
+            signal: new AbortController().signal,
+            onView: () => undefined,
+            titleOf: name => name,
+            supportsImage: false,
+        });
+        const tool = requests[1].messages.find(message => message.role === "tool");
+        expect(tool && tool.role === "tool" && tool.results[0].content).toEqual([
+            { type: "text", text: "shot" },
+            { type: "text", text: "[1 image omitted because the selected model does not support image input.]" },
+        ]);
+    });
+
+    it("also omits images already in the conversation when sending", () => {
+        const sent = messagesForRequest([
+            {
+                role: "tool",
+                results: [{ callId: "c1", name: "ui_screenshot", isError: false, content: [{ type: "image", mimeType: "image/png", data: "AAAA" }] }],
+            },
+        ], false);
+        const first = sent[0];
+        expect(first && first.role === "tool" && first.results[0].content).toEqual([
+            { type: "text", text: "[1 image omitted because the selected model does not support image input.]" },
+        ]);
+    });
+
+    it("omits the author's images when the selected model cannot see images", () => {
+        const notes: SidechatUserAttachment = {
+            kind: "file",
+            name: "notes.txt",
+            mimeType: "text/plain",
+            content: "keep me",
+            size: 7,
+        };
+        const sent = messagesForRequest([{
+            role: "user",
+            text: "look",
+            attachments: [{
+                kind: "image",
+                name: "shot.png",
+                mimeType: "image/png",
+                content: "AAAA",
+                size: 4,
+            }, notes],
+        }], false);
+        expect(sent[0]).toEqual({
+            role: "user",
+            text: "look\n\n[1 image omitted because the selected model does not support image input.]",
+            attachments: [notes],
+        });
+    });
+
+    it("keeps the four most recent author images and still names the omitted ones", () => {
+        const messages: SidechatMessage[] = Array.from({ length: 6 }, (_, index) => ({
+            role: "user" as const,
+            text: `message ${index}`,
+            attachments: [{
+                kind: "image" as const,
+                name: `shot-${index}.png`,
+                mimeType: "image/png",
+                content: String(index),
+                size: 1,
+            }],
+        }));
+        const sent = messagesForRequest(messages);
+        const images = sent.flatMap(message => message.role === "user"
+            ? (message.attachments ?? []).filter(attachment => attachment.kind === "image").map(attachment => attachment.content)
+            : []);
+        expect(images).toEqual(["2", "3", "4", "5"]);
+        expect(sent[0]).toMatchObject({
+            role: "user",
+            text: expect.stringContaining("1 earlier image left out"),
+        });
+        expect(sent[1]).toMatchObject({
+            role: "user",
+            text: expect.stringContaining("1 earlier image left out"),
+        });
+        expect(sent[0].role === "user" && sent[0].attachments).toBeUndefined();
+    });
+});
+
+describe("completed turn edit data", () => {
+    it("keeps the changed story and scene names from a successful write", async () => {
+        const { provider } = scriptedProvider([
+            turn([call("c1", "story_apply", { source: "#scene hallway" })], "tool_use"),
+            turn([text("Updated the hallway.")]),
+        ]);
+        const { tools } = makeTools({
+            story_apply: {
+                ok: true,
+                content: [{ type: "text", text: "written" }],
+                structured: {
+                    story: { id: "st1", name: "Starfall" },
+                    scene: { id: "sc1", name: "Hallway" },
+                    written: true,
+                },
+            },
+        });
+        let last: SidechatTurnView | undefined;
+        await runExchange({
+            protocol: "openai",
+            provider,
+            tools,
+            messages: [],
+            text: "go",
+            signal: new AbortController().signal,
+            onView: view => { last = view; },
+            titleOf: name => name,
+        });
+        expect(last?.tools[0]?.targets).toEqual(["Starfall / Hallway"]);
+    });
+
+    it("extracts entity names and falls back to args, then the tool title", () => {
+        expect(modifiedTargets({
+            surface: { id: "p1", name: "Title page" },
+            character: { id: "c1", name: "Mei" },
+        }, undefined, "Edit")).toEqual(["Title page", "Mei"]);
+        expect(modifiedTargets(undefined, { scene: "Hallway" }, "Write a scene")).toEqual(["Hallway"]);
+        expect(modifiedTargets(undefined, undefined, "Write a scene")).toEqual(["Write a scene"]);
+        expect(modifiedTargets({ dryRun: true, story: { name: "Starfall" } }, undefined, "Write a scene")).toEqual([]);
     });
 });

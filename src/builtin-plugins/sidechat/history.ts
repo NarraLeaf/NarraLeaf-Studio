@@ -1,5 +1,6 @@
-import { SIDECHAT_ACTIVITIES, type SidechatActivity, type SidechatTurnView } from "./conversation";
-import { SidechatError, type SidechatErrorKind, type SidechatMessage } from "./providers";
+import { SIDECHAT_ACTIVITIES, type SidechatActivity, type SidechatToolCall, type SidechatTurnView } from "./conversation";
+import { MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT_CHARS } from "./attachments";
+import { SidechatError, type SidechatErrorKind, type SidechatMessage, type SidechatUserAttachment } from "./providers";
 import type { SidechatEntry } from "./session";
 
 /**
@@ -73,7 +74,7 @@ type StoredTurnView = Omit<SidechatTurnView, "error" | "thinking" | "pending" | 
 };
 
 type StoredEntry =
-    | { kind: "user"; id: string; text: string }
+    | { kind: "user"; id: string; text: string; attachments?: SidechatUserAttachment[] }
     | { kind: "agent"; view: StoredTurnView };
 
 type StoredConversation = {
@@ -90,20 +91,90 @@ export function storeConversation(
     messages: readonly SidechatMessage[],
     entryCounter: number,
 ): StoredConversation {
+    const storedEntries = entries.map(storeEntry);
+    budgetStoredAttachments(storedEntries);
+    const userEntries = storedEntries.filter((entry): entry is Extract<StoredEntry, { kind: "user" }> => entry.kind === "user");
+    let userIndex = 0;
     return {
         version: CONVERSATION_VERSION,
         entryCounter,
-        entries: entries.map(storeEntry),
-        messages: messages.map(message => ({ ...message })),
+        entries: storedEntries,
+        messages: messages.map(message => {
+            if (message.role !== "user") {
+                return { ...message };
+            }
+            const entry = userEntries[userIndex];
+            userIndex += 1;
+            if (entry?.attachments && entry.attachments.length > 0 && message.attachments !== undefined) {
+                // The entry is the one copy of an attachment in the saved document; restore
+                // attaches it back to the model message in the same order.
+                const { attachments: _attachments, ...rest } = message;
+                return rest;
+            }
+            return message.attachments !== undefined
+                ? { ...message, attachments: message.attachments.map(attachment => ({ ...attachment })) }
+                : { ...message };
+        }),
     };
 }
 
 function storeEntry(entry: SidechatEntry): StoredEntry {
     if (entry.kind === "user") {
-        return { kind: "user", id: entry.id, text: entry.text };
+        return {
+            kind: "user",
+            id: entry.id,
+            text: entry.text,
+            ...(entry.attachments && entry.attachments.length > 0
+                ? { attachments: entry.attachments.map(attachment => ({ ...attachment })) }
+                : {}),
+        };
     }
     const { error, ...view } = entry.view;
-    return { kind: "agent", view: error ? { ...view, error: { kind: error.kind, message: error.message } } : view };
+    const storedView = {
+        ...view,
+        tools: view.tools.map(({ approval: _approval, ...tool }) => tool),
+    };
+    return { kind: "agent", view: error ? { ...storedView, error: { kind: error.kind, message: error.message } } : storedView };
+}
+
+/**
+ * Keep only the newest attachment payloads in a saved document.
+ *
+ * The store allows 4 MB per value. Four normalized images and 120 000 characters of text leave
+ * room for the conversation and tool results that share the document; an older attachment keeps
+ * its name and size so the band in the transcript still says what was there.
+ */
+function budgetStoredAttachments(entries: StoredEntry[]): void {
+    let images = 0;
+    let text = 0;
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+        const entry = entries[index];
+        if (entry.kind !== "user" || !entry.attachments) {
+            continue;
+        }
+        entry.attachments = entry.attachments.map(attachment => {
+            if (attachment.omitted) {
+                return attachment;
+            }
+            if (attachment.kind === "image") {
+                if (images < MAX_MESSAGE_IMAGES) {
+                    images += 1;
+                    return attachment;
+                }
+                return { ...attachment, content: "", omitted: true };
+            }
+            const room = MAX_MESSAGE_TEXT_CHARS - text;
+            if (room <= 0) {
+                return { ...attachment, content: "", omitted: true };
+            }
+            if (attachment.content.length <= room) {
+                text += attachment.content.length;
+                return attachment;
+            }
+            text = MAX_MESSAGE_TEXT_CHARS;
+            return { ...attachment, content: attachment.content.slice(0, room), truncated: true };
+        });
+    }
 }
 
 /** What a stored conversation is read back into, or null for a document this version cannot use. */
@@ -127,20 +198,45 @@ export function restoreConversation(value: unknown): RestoredConversation | null
     if (!Array.isArray(messages) || !messages.every(isMessage)) {
         return null;
     }
+    const restoredEntries = entries.map(restoreEntry);
+    const userEntries = restoredEntries.filter((entry): entry is Extract<SidechatEntry, { kind: "user" }> => entry.kind === "user");
+    let userIndex = 0;
+    const restoredMessages = (messages as SidechatMessage[]).map(message => {
+        if (message.role !== "user") {
+            return message;
+        }
+        const entry = userEntries[userIndex];
+        userIndex += 1;
+        if (message.attachments?.length || !entry?.attachments?.length) {
+            return message;
+        }
+        return { ...message, attachments: entry.attachments.map(attachment => ({ ...attachment })) };
+    });
     return {
-        entries: entries.map(restoreEntry),
-        messages: messages as SidechatMessage[],
+        entries: restoredEntries,
+        messages: restoredMessages,
         entryCounter,
     };
 }
 
 function restoreEntry(entry: StoredEntry): SidechatEntry {
     if (entry.kind === "user") {
-        return { kind: "user", id: entry.id, text: entry.text };
+        return {
+            kind: "user",
+            id: entry.id,
+            text: entry.text,
+            ...(entry.attachments && entry.attachments.length > 0
+                ? { attachments: entry.attachments.map(attachment => ({ ...attachment })) }
+                : {}),
+        };
     }
     const { error, ...view } = entry.view;
+    const tools: SidechatToolCall[] = view.tools.map(({ approval: _approval, ...tool }) => tool.state === "awaiting_approval"
+        ? { ...tool, state: "failed" as const, code: "declined", message: "The conversation stopped before this change was approved." }
+        : tool);
     const restored: Omit<SidechatTurnView, "error"> = {
         ...view,
+        tools,
         thinking: typeof view.thinking === "string" ? view.thinking : "",
         pending: false,
         activity: isSidechatActivity(view.activity) ? view.activity : "thinking",
@@ -162,12 +258,40 @@ function isStoredError(value: unknown): value is StoredError {
     return isRecord(value) && typeof value.kind === "string" && typeof value.message === "string";
 }
 
+function isAttachment(value: unknown): value is SidechatUserAttachment {
+    return isRecord(value)
+        && (value.kind === "image" || value.kind === "file")
+        && typeof value.name === "string"
+        && typeof value.mimeType === "string"
+        && typeof value.content === "string"
+        && typeof value.size === "number" && Number.isFinite(value.size) && value.size >= 0
+        && (value.truncated === undefined || typeof value.truncated === "boolean")
+        && (value.omitted === undefined || typeof value.omitted === "boolean");
+}
+
+function isAttachments(value: unknown): value is SidechatUserAttachment[] {
+    return value === undefined || (Array.isArray(value) && value.every(isAttachment));
+}
+
+function isStoredTool(value: unknown): boolean {
+    if (!isRecord(value)) {
+        return false;
+    }
+    return typeof value.id === "string"
+        && typeof value.name === "string"
+        && typeof value.title === "string"
+        && typeof value.state === "string"
+        && ["running", "awaiting_approval", "done", "failed"].includes(value.state)
+        && (value.targets === undefined
+            || (Array.isArray(value.targets) && value.targets.every(target => typeof target === "string")));
+}
+
 function isStoredEntry(value: unknown): value is StoredEntry {
     if (!isRecord(value)) {
         return false;
     }
     if (value.kind === "user") {
-        return typeof value.id === "string" && typeof value.text === "string";
+        return typeof value.id === "string" && typeof value.text === "string" && isAttachments(value.attachments);
     }
     if (value.kind !== "agent" || !isRecord(value.view)) {
         return false;
@@ -178,7 +302,7 @@ function isStoredEntry(value: unknown): value is StoredEntry {
         && (view.thinking === undefined || typeof view.thinking === "string")
         && (view.pending === undefined || typeof view.pending === "boolean")
         && (view.activity === undefined || typeof view.activity === "string")
-        && Array.isArray(view.tools)
+        && Array.isArray(view.tools) && view.tools.every(isStoredTool)
         && typeof view.state === "string" && TURN_STATES.includes(view.state)
         && (view.error === undefined || isStoredError(view.error));
 }
@@ -188,7 +312,7 @@ function isMessage(value: unknown): value is SidechatMessage {
         return false;
     }
     if (value.role === "user") {
-        return typeof value.text === "string";
+        return typeof value.text === "string" && isAttachments(value.attachments);
     }
     if (value.role === "assistant") {
         return (value.protocol === "anthropic" || value.protocol === "openai") && Array.isArray(value.parts);
@@ -215,7 +339,10 @@ export function titleOf(entries: readonly SidechatEntry[]): string {
     if (!first || first.kind !== "user") {
         return "";
     }
-    const line = first.text.replace(/\s+/g, " ").trim();
+    const said = first.text.replace(/\s+/g, " ").trim();
+    const line = said !== ""
+        ? said
+        : (first.attachments ?? []).map(attachment => attachment.name.trim()).find(name => name !== "") ?? "";
     return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1)}…` : line;
 }
 

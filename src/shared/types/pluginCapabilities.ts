@@ -191,6 +191,37 @@ export type PluginAgentToolCall = {
 };
 
 /**
+ * One write a trusted built-in agent is asked to approve in its own panel.
+ *
+ * Main mints `approvalId` for one question and accepts exactly one answer for it from the same
+ * plugin and window. `detail` is a bounded text preview main made from the arguments; it is plain
+ * text to draw, never a value to evaluate or turn into markup.
+ */
+export type PluginAgentApprovalRequest = {
+    approvalId: string;
+    pluginId: string;
+    tool: string;
+    title: string;
+    project: string;
+    summary: string;
+    detail?: string;
+};
+
+export type PluginAgentApprovalDecision = "allow" | "deny" | "correct";
+
+/** What a plugin sends back for one approval card. The facade adds its own actor. */
+export type PluginAgentApprovalResponse = {
+    approvalId: string;
+    decision: PluginAgentApprovalDecision;
+    /** Only with `correct`: what the author says was wrong and should change. */
+    correction?: string;
+};
+
+export type PluginAgentApprovalResponsePayload = PluginAgentApprovalResponse & {
+    actor: PrivilegedActor;
+};
+
+/**
  * What the author has allowed a plugin's tool calls for this session.
  *
  * `fullAccess` is off until the author turns it on in a Studio window. Either way every call is

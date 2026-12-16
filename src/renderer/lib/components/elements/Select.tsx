@@ -32,7 +32,7 @@ export interface SelectProps {
     placeholder?: string;
     disabled?: boolean;
     size?: ControlSize;
-    variant?: "default" | "error" | "success";
+    variant?: "default" | "ghost" | "error" | "success";
     fullWidth?: boolean;
     className?: string;
     multiple?: boolean;
@@ -93,6 +93,7 @@ const sizeStyles = CONTROL_SIZE_CLASS;
 
 const variantStyles = {
     default: "border-edge-strong hover:border-edge-strong focus:border-primary",
+    ghost: "border-transparent hover:border-transparent focus:border-transparent",
     error: "border-danger/50 hover:border-danger/70 focus:border-danger",
     success: "border-success/50 hover:border-success/70 focus:border-success",
 };
@@ -513,10 +514,11 @@ export function Select({
         // *colour*, and preflight zeroes every border width, so the trigger drew no border at
         // all - leaving it a flat fill 2px shorter than the `Input` it sits beside, with no
         // outline to read as a field. Every `border-*` line below has been dead until now.
-        "min-w-0 justify-between border bg-fill-subtle hover:bg-fill",
+        "min-w-0 justify-between border",
+        variant === "ghost" ? "bg-transparent hover:bg-fill" : "bg-fill-subtle hover:bg-fill",
         variantStyles[variant],
         sizeStyles[size],
-        isOpen && "border-primary ring-2 ring-primary/20",
+        isOpen && (variant === "ghost" ? "bg-fill" : "border-primary ring-2 ring-primary/20"),
     );
     const triggerBody = (
         <>

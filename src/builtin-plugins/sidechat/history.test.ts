@@ -8,7 +8,7 @@ import {
     storeSessionIndex,
     titleOf,
 } from "./history";
-import { SidechatError, type SidechatMessage } from "./providers";
+import { SidechatError, type SidechatMessage, type SidechatUserAttachment } from "./providers";
 import type { SidechatEntry } from "./session";
 
 const MESSAGES: SidechatMessage[] = [
@@ -33,6 +33,29 @@ describe("the conversation as it is kept", () => {
         expect(restored?.entryCounter).toBe(3);
         expect(restored?.messages).toEqual(MESSAGES);
         expect(restored?.entries).toEqual(ENTRIES);
+    });
+
+    it("keeps each turn's changed resource names", () => {
+        const entries: SidechatEntry[] = [{
+            kind: "agent",
+            view: {
+                id: "turn-edited",
+                text: "Done.",
+                thinking: "",
+                tools: [{
+                    id: "c1",
+                    name: "story_apply",
+                    title: "Write a scene",
+                    state: "done",
+                    targets: ["Starfall / Hallway"],
+                }],
+                state: "done",
+                pending: false,
+                activity: "replying",
+            },
+        }];
+        const restored = restoreConversation(throughJson(storeConversation(entries, [], 1)));
+        expect(restored?.entries).toEqual(entries);
     });
 
     it("keeps a failed turn's kind and sentence, and makes them an error again", () => {
@@ -82,6 +105,58 @@ describe("the conversation as it is kept", () => {
         expect(restoreConversation({ version: 1, entryCounter: 1, entries: [{ kind: "user" }], messages: [] })).toBeNull();
         expect(restoreConversation({ version: 1, entryCounter: 1, entries: [], messages: [{ role: "narrator" }] })).toBeNull();
     });
+
+    it("stores an attachment once and puts it back on both the entry and the model message", () => {
+        const attachment: SidechatUserAttachment = {
+            kind: "image",
+            name: "shot.png",
+            mimeType: "image/png",
+            content: "AAAA",
+            size: 4,
+        };
+        const entries: SidechatEntry[] = [{ kind: "user", id: "user-1", text: "look", attachments: [attachment] }];
+        const messages: SidechatMessage[] = [{ role: "user", text: "look", attachments: [attachment] }];
+        const stored = throughJson(storeConversation(entries, messages, 1)) as {
+            entries: { attachments?: SidechatUserAttachment[] }[];
+            messages: SidechatMessage[];
+        };
+        expect(stored.messages[0]).toEqual({ role: "user", text: "look" });
+        expect(stored.entries[0]?.attachments).toEqual([attachment]);
+        const restored = restoreConversation(stored);
+        expect(restored?.entries).toEqual(entries);
+        expect(restored?.messages).toEqual(messages);
+    });
+
+    it("keeps only the newest four image payloads in a saved document", () => {
+        const entries: SidechatEntry[] = Array.from({ length: 6 }, (_, index) => ({
+            kind: "user" as const,
+            id: `user-${index}`,
+            text: `message ${index}`,
+            attachments: [{
+                kind: "image" as const,
+                name: `shot-${index}.png`,
+                mimeType: "image/png",
+                content: `data-${index}`,
+                size: 1,
+            }],
+        }));
+        const stored = storeConversation(entries, [], 6);
+        const users = stored.entries.filter((entry): entry is Extract<typeof entry, { kind: "user" }> => entry.kind === "user");
+        expect(users.slice(0, 2).map(entry => entry.attachments?.[0])).toEqual([
+            expect.objectContaining({ content: "", omitted: true }),
+            expect.objectContaining({ content: "", omitted: true }),
+        ]);
+        expect(users.slice(2).map(entry => entry.attachments?.[0]?.content)).toEqual(["data-2", "data-3", "data-4", "data-5"]);
+    });
+
+    it("rejects a stored attachment that lacks the fields the panel draws", () => {
+        expect(restoreConversation({
+            version: 1,
+            entryCounter: 1,
+            entries: [{ kind: "user", id: "user-1", text: "", attachments: [{ kind: "image" }] }],
+            messages: [],
+        })).toBeNull();
+    });
 });
 
 describe("the list of conversations", () => {
@@ -125,5 +200,11 @@ describe("a conversation's id and its title", () => {
         expect(titleOf([])).toBe("");
         expect(titleOf([{ kind: "user", id: "u", text: "  read\n\nthe   hallway  " }])).toBe("read the hallway");
         expect(titleOf([{ kind: "user", id: "u", text: "x".repeat(60) }])).toBe("x".repeat(47) + "…");
+        expect(titleOf([{
+            kind: "user",
+            id: "u",
+            text: "",
+            attachments: [{ kind: "image", name: "diagram.png", mimeType: "image/png", content: "AAAA", size: 4 }],
+        }])).toBe("diagram.png");
     });
 });

@@ -287,6 +287,9 @@ export type {
  * emitted without being exported and silently disappears from `narraleaf-studio/plugin`.
  */
 export type {
+    PluginAgentApprovalDecision,
+    PluginAgentApprovalRequest,
+    PluginAgentApprovalResponse,
     PluginAgentToolCall,
     PluginAgentToolCallResult,
     PluginAgentToolsState,

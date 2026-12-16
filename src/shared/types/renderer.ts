@@ -103,6 +103,8 @@ import type {
     PrivilegedWriteBatchEntry,
 } from "./privileged";
 import type {
+    PluginAgentApprovalRequest,
+    PluginAgentApprovalResponse,
     PluginAgentToolCall,
     PluginAgentToolCallResult,
     PluginAgentToolsState,
@@ -199,6 +201,8 @@ export interface RendererPrivilegedInterface {
         tools: {
             list(actor: PrivilegedActor): Promise<RequestStatus<{ tools: PluginAgentToolSummary[] }>>;
             call(actor: PrivilegedActor, call: PluginAgentToolCall): Promise<RequestStatus<PluginAgentToolCallResult>>;
+            onApproval(handler: (request: PluginAgentApprovalRequest) => void): AppEventToken;
+            respondApproval(actor: PrivilegedActor, response: PluginAgentApprovalResponse): Promise<RequestStatus<void>>;
             state(actor: PrivilegedActor): Promise<RequestStatus<PluginAgentToolsState>>;
             setFullAccess(actor: PrivilegedActor, on: boolean): Promise<RequestStatus<PluginAgentToolsState>>;
             cancel(actor: PrivilegedActor): Promise<RequestStatus<{ cancelled: number }>>;

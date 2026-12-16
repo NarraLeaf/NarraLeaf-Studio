@@ -3,13 +3,20 @@ import type { PluginNetworkFrame, PluginNetworkRequest } from "narraleaf-studio/
 import {
     HostRequestError,
     SidechatError,
+    SIDECHAT_REASONING_LEVELS,
+    cacheHitPercent,
     classifyProviderError,
+    createModelConfig,
     createProvider,
     createRelay,
+    listProviderModels,
     normalizeBaseUrl,
+    relayAuthFor,
     resetLearnedFeatures,
     type NetworkBridge,
     type SidechatEvent,
+    type SidechatMessage,
+    type SidechatUserAttachment,
 } from "./providers";
 
 /**
@@ -332,5 +339,421 @@ describe("the thinking a provider returns", () => {
         expect(bodies[0]).toMatchObject({ thinking: { type: "enabled", budget_tokens: 2048 } });
         expect(bodies[1]).not.toHaveProperty("thinking");
         expect(answer.parts).toEqual([{ type: "text", text: "Done." }]);
+    });
+});
+
+describe("model settings and provider options", () => {
+    it("builds a safe default model config and normalizes supported reasoning levels", () => {
+        expect(createModelConfig("  m1  ")).toEqual({
+            id: "m1",
+            name: "m1",
+            reasoningLevels: [],
+            reasoningLevel: "medium",
+            supportsImage: false,
+            contextLength: 128_000,
+            maxOutputTokens: 8_192,
+        });
+        expect(createModelConfig("m2", "Model Two", {
+            reasoningLevels: ["high", "low", "medium"],
+            supportsImage: true,
+            contextLength: 1_048_576,
+            maxOutputTokens: 131_072,
+            reasoningLevel: "high",
+        })).toEqual({
+            id: "m2",
+            name: "Model Two",
+            reasoningLevels: ["low", "medium", "high"],
+            reasoningLevel: "high",
+            supportsImage: true,
+            contextLength: 1_048_576,
+            maxOutputTokens: 131_072,
+        });
+        expect(createModelConfig("m3", "Model Three", {
+            reasoningLevels: ["max", "low"],
+            reasoningLevel: "high",
+        })).toMatchObject({
+            reasoningLevels: ["low", "max"],
+            reasoningLevel: "low",
+        });
+        expect(createModelConfig("m4", "Model Four", {
+            reasoningLevels: [...SIDECHAT_REASONING_LEVELS],
+            reasoningLevel: "high",
+        })).toMatchObject({
+            reasoningLevels: [...SIDECHAT_REASONING_LEVELS],
+            reasoningLevel: "high",
+        });
+    });
+
+    it("uses the authentication header each protocol expects", () => {
+        expect(relayAuthFor("anthropic", "key-name")).toEqual({ secret: "key-name", header: "x-api-key" });
+        expect(relayAuthFor("openai", "key-name")).toEqual({ secret: "key-name", header: "authorization", prefix: "Bearer " });
+        expect(relayAuthFor("openai", null)).toBeNull();
+    });
+
+    it("merges custom request headers into the relay and lets them override SDK defaults", async () => {
+        const { network, recorded } = makeNetwork(async request => ({
+            success: true,
+            data: { requestId: request.requestId, status: 200, headers: { "content-type": "application/json" } },
+        }));
+        const relay = createRelay(network, { secret: "api-key", header: "authorization", prefix: "Bearer " }, {
+            "X-Custom": "custom-value",
+            "Content-Type": "application/custom+json",
+        });
+        await relay("https://model.example/v1/chat/completions", {
+            method: "POST",
+            headers: { "content-type": "application/json", accept: "application/json" },
+            body: "{}",
+        });
+        expect(recorded.request?.headers).toMatchObject({
+            "x-custom": "custom-value",
+            "content-type": "application/custom+json",
+            accept: "application/json",
+        });
+        expect(recorded.request?.auth).toEqual({ secret: "api-key", header: "authorization", prefix: "Bearer " });
+    });
+});
+
+describe("listing models from a provider", () => {
+    it("reads OpenAI-compatible model metadata", async () => {
+        const seen: { url: string; headers: Headers }[] = [];
+        const relay = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            seen.push({ url: String(input), headers: new Headers(init?.headers) });
+            return new Response(JSON.stringify({
+                data: [
+                    {
+                        id: "m-large",
+                        display_name: "Large Model",
+                        context_length: 1_048_576,
+                        max_completion_tokens: 131_072,
+                        supported_parameters: ["tools", "reasoning"],
+                        architecture: { input_modalities: ["text", "image"] },
+                    },
+                    { id: "m-small" },
+                    { id: "m-large" },
+                ],
+            }), { status: 200, headers: { "content-type": "application/json" } });
+        }) as typeof fetch;
+        const models = await listProviderModels("openai", "https://model.example/v1", relay);
+        expect(seen[0].url).toBe("https://model.example/v1/models");
+        expect(models).toEqual([
+            {
+                id: "m-large",
+                displayName: "Large Model",
+                contextLength: 1_048_576,
+                maxOutputTokens: 131_072,
+                supportsThinking: true,
+                supportsImage: true,
+            },
+            { id: "m-small" },
+        ]);
+    });
+
+    it("follows Anthropic model pages and sends its API version header", async () => {
+        const urls: string[] = [];
+        let version: string | null = null;
+        const relay = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            urls.push(String(input));
+            version = new Headers(init?.headers).get("anthropic-version");
+            const page = urls.length === 1
+                ? { data: [{ id: "claude-a", display_name: "Claude A" }], has_more: true, last_id: "claude-a" }
+                : { data: [{ id: "claude-b", display_name: "Claude B" }], has_more: false, last_id: "claude-b" };
+            return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } });
+        }) as typeof fetch;
+        const models = await listProviderModels("anthropic", "https://api.anthropic.com", relay);
+        expect(urls).toHaveLength(2);
+        expect(urls[0]).toBe("https://api.anthropic.com/v1/models?limit=1000");
+        expect(urls[1]).toContain("after_id=claude-a");
+        expect(version).toBe("2023-06-01");
+        expect(models.map(model => [model.id, model.displayName])).toEqual([
+            ["claude-a", "Claude A"],
+            ["claude-b", "Claude B"],
+        ]);
+    });
+
+    it("classifies an authentication failure from the models endpoint", async () => {
+        const relay = (async () => new Response(
+            JSON.stringify({ error: { message: "Invalid API key" } }),
+            { status: 401, headers: { "content-type": "application/json" } },
+        )) as typeof fetch;
+        await expect(listProviderModels("openai", "https://model.example/v1", relay)).rejects.toMatchObject({ kind: "auth" });
+    });
+});
+
+describe("configured model request fields", () => {
+    const sse = (body: string) => new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    const openaiChunk = (delta: Record<string, unknown>, finish: string | null = null) =>
+        `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+    const anthropicFrame = (value: { type: string }) => `event: ${value.type}\ndata: ${JSON.stringify(value)}\n\n`;
+    const anthropicDone = [
+        { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "m", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Done." } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 2 } },
+        { type: "message_stop" },
+    ].map(frame => anthropicFrame(frame)).join("");
+
+    it("sends OpenAI's configured output ceiling and thinking level", async () => {
+        resetLearnedFeatures();
+        const bodies: Record<string, unknown>[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return sse(openaiChunk({ content: "Done." }) + openaiChunk({}, "stop") + "data: [DONE]\n\n");
+        }) as typeof fetch;
+        const provider = createProvider("openai", "https://configured.example/v1", "m", relay, {
+            reasoningLevels: ["low"],
+            reasoningLevel: "low",
+            maxOutputTokens: 2048,
+        });
+        await provider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
+        expect(bodies[0]).toMatchObject({ reasoning_effort: "low", max_completion_tokens: 2048 });
+    });
+
+    it("keeps a provider request within the configured reasoning levels", async () => {
+        resetLearnedFeatures();
+        const openaiBodies: Record<string, unknown>[] = [];
+        const openaiRelay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            openaiBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return sse(openaiChunk({ content: "Done." }) + openaiChunk({}, "stop") + "data: [DONE]\n\n");
+        }) as typeof fetch;
+        const openaiProvider = createProvider("openai", "https://subset.example/v1", "m", openaiRelay, {
+            reasoningLevels: ["high"],
+            reasoningLevel: "low",
+            maxOutputTokens: 2048,
+        });
+        await openaiProvider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
+        expect(openaiBodies[0]).toMatchObject({ reasoning_effort: "high" });
+
+        resetLearnedFeatures();
+        const anthropicBodies: Record<string, unknown>[] = [];
+        const anthropicRelay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            anthropicBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return sse(anthropicDone);
+        }) as typeof fetch;
+        const anthropicProvider = createProvider("anthropic", "https://subset-anthropic.example", "m", anthropicRelay, {
+            reasoningLevels: ["low"],
+            reasoningLevel: "max",
+            maxOutputTokens: 8192,
+        });
+        await anthropicProvider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
+        expect(anthropicBodies[0]).toMatchObject({
+            thinking: { type: "enabled", budget_tokens: 1024 },
+            output_config: { effort: "low" },
+        });
+    });
+
+    it("leaves OpenAI reasoning out when extended thinking is off", async () => {
+        resetLearnedFeatures();
+        const bodies: Record<string, unknown>[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return sse(openaiChunk({ content: "Done." }) + openaiChunk({}, "stop") + "data: [DONE]\n\n");
+        }) as typeof fetch;
+        const provider = createProvider("openai", "https://plain-configured.example/v1", "m", relay, {
+            reasoningLevels: [],
+            reasoningLevel: "high",
+            maxOutputTokens: 2048,
+        });
+        await provider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
+        expect(bodies[0]).not.toHaveProperty("reasoning_effort");
+        expect(bodies[0]).toMatchObject({ max_completion_tokens: 2048 });
+    });
+
+    it("falls back from max_completion_tokens to max_tokens on an older compatible endpoint", async () => {
+        resetLearnedFeatures();
+        const bodies: Record<string, unknown>[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            if (bodies.length === 1) {
+                return new Response(JSON.stringify({ error: { message: "Unknown parameter: max_completion_tokens" } }), {
+                    status: 400,
+                    headers: { "content-type": "application/json" },
+                });
+            }
+            return sse(openaiChunk({ content: "Done." }) + openaiChunk({}, "stop") + "data: [DONE]\n\n");
+        }) as typeof fetch;
+        const provider = createProvider("openai", "https://older.example/v1", "m", relay, {
+            reasoningLevels: [],
+            maxOutputTokens: 4096,
+        });
+        await provider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
+        expect(bodies[0]).toMatchObject({ max_completion_tokens: 4096 });
+        expect(bodies[1]).toMatchObject({ max_tokens: 4096 });
+        expect(bodies[1]).not.toHaveProperty("max_completion_tokens");
+    });
+
+    it("sends Anthropic's configured output ceiling, thinking budget and effort", async () => {
+        resetLearnedFeatures();
+        const bodies: Record<string, unknown>[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return sse(anthropicDone);
+        }) as typeof fetch;
+        const provider = createProvider("anthropic", "https://configured-anthropic.example", "m", relay, {
+            reasoningLevels: ["high"],
+            reasoningLevel: "high",
+            maxOutputTokens: 12_000,
+        });
+        await provider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
+        expect(bodies[0]).toMatchObject({
+            max_tokens: 12_000,
+            thinking: { type: "enabled", budget_tokens: 4096 },
+            output_config: { effort: "high" },
+        });
+    });
+
+    it("omits Anthropic thinking when extended thinking is off or the output ceiling cannot hold a budget", async () => {
+        resetLearnedFeatures();
+        const bodies: Record<string, unknown>[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return sse(anthropicDone);
+        }) as typeof fetch;
+        const provider = createProvider("anthropic", "https://no-thinking.example", "m", relay, {
+            reasoningLevels: [],
+            reasoningLevel: "high",
+            maxOutputTokens: 4096,
+        });
+        await provider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
+        expect(bodies[0]).not.toHaveProperty("thinking");
+        expect(bodies[0]).not.toHaveProperty("output_config");
+
+        resetLearnedFeatures();
+        const smallBodies: Record<string, unknown>[] = [];
+        const smallRelay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            smallBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return sse(anthropicDone);
+        }) as typeof fetch;
+        const small = createProvider("anthropic", "https://small-output.example", "m", smallRelay, {
+            reasoningLevels: ["high"],
+            reasoningLevel: "high",
+            maxOutputTokens: 1024,
+        });
+        await small.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
+        expect(smallBodies[0]).not.toHaveProperty("thinking");
+    });
+});
+
+describe("user attachments sent to providers", () => {
+    const sse = (body: string) => new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    const openaiChunk = (delta: Record<string, unknown>, finish: string | null = null) =>
+        `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+    const anthropicFrame = (value: { type: string }) => `event: ${value.type}\ndata: ${JSON.stringify(value)}\n\n`;
+    const anthropicDone = [
+        { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "m", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Done." } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 2 } },
+        { type: "message_stop" },
+    ].map(frame => anthropicFrame(frame)).join("");
+
+    const image: SidechatUserAttachment = {
+        kind: "image",
+        name: "shot.png",
+        mimeType: "image/png",
+        content: "AAAA",
+        size: 4,
+    };
+    const notes: SidechatUserAttachment = {
+        kind: "file",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        content: "line one",
+        size: 8,
+    };
+
+    it("sends user images and text files to an OpenAI-compatible endpoint", async () => {
+        resetLearnedFeatures();
+        const bodies: Record<string, unknown>[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return sse(openaiChunk({ content: "Done." }) + openaiChunk({}, "stop") + "data: [DONE]\n\n");
+        }) as typeof fetch;
+        const provider = createProvider("openai", "https://attachments.example/v1", "m", relay, {
+            reasoningLevels: [],
+            supportsImage: true,
+            maxOutputTokens: 2048,
+        });
+        const messages: SidechatMessage[] = [{
+            role: "user",
+            text: "Look at both.",
+            attachments: [image, notes],
+        }];
+        await provider.stream({ system: "s", messages, tools: [] }, () => undefined, new AbortController().signal);
+        expect((bodies[0].messages as unknown[])[1]).toEqual({
+            role: "user",
+            content: [
+                {
+                    type: "text",
+                    text: "Look at both.\n\n[Attached file: notes.txt]\nline one\n[/Attached file]",
+                },
+                {
+                    type: "image_url",
+                    image_url: { url: "data:image/png;base64,AAAA" },
+                },
+            ],
+        });
+    });
+
+    it("sends user images and text files to Anthropic as content blocks", async () => {
+        resetLearnedFeatures();
+        const bodies: Record<string, unknown>[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return sse(anthropicDone);
+        }) as typeof fetch;
+        const provider = createProvider("anthropic", "https://attachments.example", "m", relay, {
+            reasoningLevels: [],
+            supportsImage: true,
+            maxOutputTokens: 2048,
+        });
+        const messages: SidechatMessage[] = [{
+            role: "user",
+            text: "Look at both.",
+            attachments: [image, notes],
+        }];
+        await provider.stream({ system: "s", messages, tools: [] }, () => undefined, new AbortController().signal);
+        expect((bodies[0].messages as unknown[])[0]).toEqual({
+            role: "user",
+            content: [
+                {
+                    type: "text",
+                    text: "Look at both.\n\n[Attached file: notes.txt]\nline one\n[/Attached file]",
+                },
+                {
+                    type: "image",
+                    source: { type: "base64", media_type: "image/png", data: "AAAA" },
+                },
+            ],
+        });
+    });
+
+    it("counts Anthropic cache tokens in the context usage it reports", async () => {
+        resetLearnedFeatures();
+        const frames = [
+            { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "m", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, cache_read_input_tokens: 20, output_tokens: 0 } } },
+            { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+            { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Done." } },
+            { type: "content_block_stop", index: 0 },
+            { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 3 } },
+            { type: "message_stop" },
+        ].map(frame => anthropicFrame(frame)).join("");
+        const relay = (async () => sse(frames)) as typeof fetch;
+        const provider = createProvider("anthropic", "https://usage.example", "m", relay, {
+            reasoningLevels: [],
+            maxOutputTokens: 2048,
+        });
+        const answer = await provider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
+        expect(answer.usage).toEqual({ input: 30, output: 3, cached: 20 });
+    });
+});
+
+describe("cache hit percentage", () => {
+    it("uses input tokens as the denominator and rounds to a percentage", () => {
+        expect(cacheHitPercent({ input: 1000, cached: 990 })).toBe(99);
+        expect(cacheHitPercent({ input: 1000, cached: 995 })).toBe(100);
+        expect(cacheHitPercent({ input: 0, cached: 0 })).toBe(0);
+        expect(cacheHitPercent({ input: 100, cached: 120 })).toBe(100);
     });
 });

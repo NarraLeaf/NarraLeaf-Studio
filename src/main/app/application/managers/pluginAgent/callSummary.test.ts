@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { summarizeCallArgs } from "./callSummary";
+import { CALL_DETAIL_MAX_CHARS, formatCallDetail, summarizeCallArgs } from "./callSummary";
 
 /**
  * The one line the window shows under a tool's title. It is read by a person deciding whether a
@@ -57,5 +57,32 @@ describe("the line for one call", () => {
     it("drops the row and scene anchors a story source carries, which name nothing a person reads", () => {
         const source = "#nlstory 1 #story 骨架 #scene 走廊 ⟦f306e2d5-70c0-421b-ba8a-c7b2d3ce9d33⟧\nNarra: 你迟到了。 ⟦4f2a91c0⟧";
         expect(summarizeCallArgs({ source })).toBe("source: #nlstory 1 #story 骨架 #scene 走廊 Narra: 你迟到了。");
+    });
+});
+
+describe("the detail preview for one call", () => {
+    it("keeps strings readable and pretty-prints structured values, without the project path", () => {
+        const detail = formatCallDetail({
+            project: "/Users/author/game",
+            scene: "hallway",
+            source: "line one\nline two",
+            options: { replace: true },
+        });
+        expect(detail).toContain("scene:\nhallway");
+        expect(detail).toContain("source:\nline one\nline two");
+        expect(detail).toContain('options:\n{\n  "replace": true\n}');
+        expect(detail).not.toContain("/Users/author/game");
+    });
+
+    it("shows an empty string as a value and skips undefined", () => {
+        expect(formatCallDetail({ name: "", missing: undefined })).toBe('name:\n""');
+        expect(formatCallDetail({})).toBe("");
+        expect(formatCallDetail(undefined)).toBe("");
+    });
+
+    it("caps a very large preview", () => {
+        const detail = formatCallDetail({ source: "x".repeat(CALL_DETAIL_MAX_CHARS * 2) });
+        expect(detail.length).toBeLessThanOrEqual(CALL_DETAIL_MAX_CHARS);
+        expect(detail.endsWith("…")).toBe(true);
     });
 });

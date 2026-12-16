@@ -178,6 +178,30 @@ export class PluginAgentToolsCallHandler extends IPCHandler<IPCEventType.pluginA
     }
 }
 
+/** One answer to an approval card main put in the built-in Sidechat panel. */
+export class PluginAgentToolsApprovalResponseHandler extends IPCHandler<IPCEventType.pluginAgentToolsApprovalResponse> {
+    readonly name = IPCEventType.pluginAgentToolsApprovalResponse;
+    readonly type = IPCMessageType.request;
+
+    public handle(
+        window: AppWindow,
+        data: IPCEvents[IPCEventType.pluginAgentToolsApprovalResponse]["data"],
+    ): Promise<RequestStatus<void>> {
+        return this.tryUse(async () => {
+            const actor = await pluginActor(window, data?.actor, PluginCapability.AgentToolsCall);
+            const decision = data?.decision;
+            if (decision !== "allow" && decision !== "deny" && decision !== "correct") {
+                throw new Error("Unknown approval decision.");
+            }
+            managerOf(window).respondApproval(window, actor, {
+                approvalId: typeof data?.approvalId === "string" ? data.approvalId : "",
+                decision,
+                ...(typeof data?.correction === "string" ? { correction: data.correction } : {}),
+            });
+        });
+    }
+}
+
 export class PluginAgentToolsStateHandler extends IPCHandler<IPCEventType.pluginAgentToolsState> {
     readonly name = IPCEventType.pluginAgentToolsState;
     readonly type = IPCMessageType.request;
