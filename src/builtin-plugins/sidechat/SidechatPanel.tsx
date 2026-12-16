@@ -73,9 +73,38 @@ function ToolRow({ tool, tr }: { tool: SidechatToolCall; tr: SidechatTranslator 
     );
 }
 
+/** Whole seconds since an exchange started, ticking once a second; null when no start is known. */
+function useElapsedSeconds(startedAt: number | null): number | null {
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        if (startedAt === null) {
+            return;
+        }
+        setNow(Date.now());
+        const timer = window.setInterval(() => setNow(Date.now()), 1000);
+        return () => window.clearInterval(timer);
+    }, [startedAt]);
+    return startedAt === null ? null : Math.max(0, Math.floor((now - startedAt) / 1000));
+}
+
 /** The model's own reasoning, folded or open, only when the model returned some. */
-function ThinkingBlock({ text, tr, defaultOpen }: { text: string; tr: SidechatTranslator; defaultOpen: boolean }) {
+function ThinkingBlock({
+    text,
+    tr,
+    defaultOpen,
+    startedAt,
+    durationMs,
+}: {
+    text: string;
+    tr: SidechatTranslator;
+    defaultOpen: boolean;
+    /** When the exchange being drawn started, while it is still running. */
+    startedAt: number | null;
+    /** How long the exchange ran, once the turn has ended. */
+    durationMs?: number;
+}) {
     const [open, setOpen] = useState(defaultOpen);
+    const seconds = useElapsedSeconds(startedAt) ?? (durationMs !== undefined ? Math.max(0, Math.floor(durationMs / 1000)) : null);
     return (
         <div
             className="min-w-0 rounded-md border border-edge bg-fill-subtle"
@@ -92,6 +121,11 @@ function ThinkingBlock({ text, tr, defaultOpen }: { text: string; tr: SidechatTr
                     ? <ChevronDown className="h-3 w-3 shrink-0" aria-hidden />
                     : <ChevronRight className="h-3 w-3 shrink-0" aria-hidden />}
                 <span>{tr.t("thinking")}</span>
+                {seconds !== null ? (
+                    <span className="ml-auto shrink-0 tabular-nums" data-sidechat-thinking-elapsed="">
+                        {elapsedText(tr, seconds)}
+                    </span>
+                ) : null}
             </button>
             {open ? (
                 <div className="whitespace-pre-wrap break-words border-t border-edge px-2 py-1.5 text-2xs leading-4 text-fg-muted">
@@ -125,13 +159,7 @@ function elapsedText(tr: SidechatTranslator, seconds: number): string {
 
 /** What the model is doing now, and how long this exchange has been running. */
 function ActivityRow({ tr, activity, startedAt }: { tr: SidechatTranslator; activity: SidechatActivity; startedAt: number }) {
-    const [now, setNow] = useState(() => Date.now());
-    useEffect(() => {
-        setNow(Date.now());
-        const timer = window.setInterval(() => setNow(Date.now()), 1000);
-        return () => window.clearInterval(timer);
-    }, [startedAt]);
-    const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+    const seconds = useElapsedSeconds(startedAt) ?? 0;
     const Spinner = ACTIVITY_SPINNERS[Math.floor(seconds / SPINNER_HOLD_SECONDS) % ACTIVITY_SPINNERS.length] ?? LoaderCircle;
     return (
         <div
@@ -165,7 +193,15 @@ function AgentTurn({
     return (
         <div className="flex min-w-0 flex-col gap-2" aria-busy={view.state === "streaming"} data-sidechat-turn-state={view.state}>
             {showThinking && view.thinking.trim() !== ""
-                ? <ThinkingBlock text={view.thinking} tr={tr} defaultOpen={thinkingDefaultOpen} />
+                ? (
+                    <ThinkingBlock
+                        text={view.thinking}
+                        tr={tr}
+                        defaultOpen={thinkingDefaultOpen}
+                        startedAt={view.state === "streaming" ? startedAt : null}
+                        durationMs={view.durationMs}
+                    />
+                )
                 : null}
             {view.tools.map(tool => <ToolRow key={tool.id} tool={tool} tr={tr} />)}
             {view.text ? <Markdown text={view.text} /> : null}

@@ -340,6 +340,8 @@ describe("sending a message", () => {
         releaseToolList();
         await vi.waitFor(() => expect(session.getSnapshot().running).toBe(false));
         expect(session.getSnapshot().runStartedAt).toBeNull();
+        const turn = session.getSnapshot().entries.find(entry => entry.kind === "agent");
+        expect(turn?.kind === "agent" ? turn.view.durationMs : undefined).toEqual(expect.any(Number));
     });
 
     it("ignores an empty message, and a second message while one is running", async () => {

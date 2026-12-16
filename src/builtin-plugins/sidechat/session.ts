@@ -311,10 +311,11 @@ export class SidechatSession {
         this.controller = controller;
         this.ensureSession();
         this.entryCounter += 1;
+        const startedAt = Date.now();
         const userEntry: SidechatEntry = { kind: "user", id: `user-${this.entryCounter}`, text: message };
         this.patch({
             running: true,
-            runStartedAt: Date.now(),
+            runStartedAt: startedAt,
             error: null,
             entries: [...this.snapshot.entries, userEntry],
             sessions: [...this.sessions],
@@ -349,6 +350,7 @@ export class SidechatSession {
                 text: message,
                 id: `turn-${this.entryCounter}`,
                 signal: controller.signal,
+                startedAt,
                 titleOf: (toolName: string) => titles.get(toolName) ?? toolName,
                 onView: view => {
                     const entry: SidechatEntry = { kind: "agent", view };
