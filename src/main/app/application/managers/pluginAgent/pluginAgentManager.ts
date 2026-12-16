@@ -31,6 +31,7 @@ import {
     pluginRequestHeaders,
     requestShapeRefusal,
     requestTimeoutMs,
+    isPlainHttpOffMachine,
     requestUrlRefusal,
     RESPONSE_BODY_MAX_BYTES,
     SECRET_NAME_PATTERN,
@@ -165,7 +166,7 @@ export class PluginAgentManager {
             throw new Error(shape);
         }
         const url = new URL(request.url);
-        const addressRefusal = await requestUrlRefusal(url, lookupHostAddresses);
+        const addressRefusal = await requestUrlRefusal(url);
         if (addressRefusal) {
             throw new Error(addressRefusal);
         }
@@ -176,7 +177,8 @@ export class PluginAgentManager {
             throw new Error(own);
         }
         const origin = originOf(url);
-        if (!(await this.allowOrigin(window, actor.pluginId, origin))) {
+        const plainHttp = await isPlainHttpOffMachine(url, lookupHostAddresses);
+        if (!(await this.allowOrigin(window, actor.pluginId, origin, plainHttp))) {
             throw new Error(`${origin} is not allowed for this plugin.`);
         }
         if (this.requests.has(actor.pluginId, request.requestId)) {
@@ -230,7 +232,7 @@ export class PluginAgentManager {
      * The allowance is per plugin and per origin: one plugin's agent may reach an address another's
      * was refused. It lasts until Studio closes.
      */
-    private async allowOrigin(window: AppWindow, pluginId: string, origin: string): Promise<boolean> {
+    private async allowOrigin(window: AppWindow, pluginId: string, origin: string, plainHttp: boolean): Promise<boolean> {
         if (this.allowedOrigins.get(pluginId)?.has(origin)) {
             return true;
         }
@@ -238,7 +240,7 @@ export class PluginAgentManager {
         window.refuseUnattendedPrompt(`${clientName} asked to send requests to ${origin}`);
         const answer = await this.app.askAgentAccess(
             window,
-            { kind: "pluginNetwork", clientName, origin },
+            { kind: "pluginNetwork", clientName, origin, plainHttp },
             { activate: false },
         );
         if (answer?.allowed !== true) {

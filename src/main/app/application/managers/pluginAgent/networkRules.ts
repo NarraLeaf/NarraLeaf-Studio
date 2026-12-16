@@ -37,25 +37,33 @@ export async function isLoopbackHost(hostname: string, lookup: (hostname: string
 /**
  * What is wrong with a request's address, or null when it may be sent.
  *
- * - Only http and https. Plain HTTP is allowed to loopback only, so a local model server works and
- *   a key is never sent in the clear across a network.
+ * - Only http and https. Plain http is allowed: a model server on this machine and a forwarding
+ *   service on the local network both speak it. The author is warned in the confirmation window
+ *   when an address is plain http and not on this machine, because the key travels in the clear.
  * - No credentials in the address: they would be sent to whatever the URL names, unprompted.
  * - The address is checked against Studio's own ports by the caller, which knows them.
  */
-export async function requestUrlRefusal(
-    url: URL,
-    lookup: (hostname: string) => Promise<readonly string[]>,
-): Promise<string | null> {
+export async function requestUrlRefusal(url: URL): Promise<string | null> {
     if (url.protocol !== "https:" && url.protocol !== "http:") {
         return `A request may only be sent over http or https, not "${url.protocol}".`;
     }
     if (url.username || url.password) {
         return "An address may not carry a user name or password; use a sealed secret instead.";
     }
-    if (url.protocol === "http:" && !(await isLoopbackHost(url.hostname, lookup))) {
-        return "Plain http is only allowed to an address on this machine; use https for anything else.";
-    }
     return null;
+}
+
+/**
+ * Whether a request to this address travels unencrypted over a network.
+ *
+ * Plain http to this machine stays on it, so only an address reachable from elsewhere counts.
+ * The answer is for the confirmation window, not a rule: the author decides, knowing this.
+ */
+export async function isPlainHttpOffMachine(
+    url: URL,
+    lookup: (hostname: string) => Promise<readonly string[]>,
+): Promise<boolean> {
+    return url.protocol === "http:" && !(await isLoopbackHost(url.hostname, lookup));
 }
 
 /** Header names a request may never carry: the ones that decide where or as whom it is sent. */

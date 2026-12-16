@@ -595,6 +595,7 @@ export const workspace = {
                 title: "Allow requests to this address?",
                 message: "{client} wants to send requests to this address",
                 detail: "The conversation, the project content the agent reads and the results of its tools are sent to this address. A credential is sent with the request when the agent names one.",
+                detailPlainHttp: "The conversation, the project content the agent reads and the results of its tools are sent to this address. This address is plain http and is not on this machine, so all of that, and any credential sent with it, travels the network unencrypted.",
                 allow: "Allow",
                 deny: "Deny",
             },

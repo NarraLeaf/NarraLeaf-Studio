@@ -548,6 +548,7 @@ export const workspace = {
                 title: "允许向该地址发送请求？",
                 message: "{client} 请求向该地址发送请求",
                 detail: "对话内容、Agent 读到的工程内容与工具结果都会发送到该地址；Agent 指定凭据时，凭据会随请求发出",
+                detailPlainHttp: "对话内容、Agent 读到的工程内容与工具结果都会发送到该地址；这是本机之外的明文 http 地址，内容与随请求发出的凭据都会在网络上以明文传输",
                 allow: "允许",
                 deny: "拒绝",
             },

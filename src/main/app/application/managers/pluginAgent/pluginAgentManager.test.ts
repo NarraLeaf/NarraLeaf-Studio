@@ -331,7 +331,7 @@ describe("sending a request", () => {
         const { window } = makeWindow();
         answers.pluginNetwork = { allowed: false };
         await expect(makeManager().networkRequest(window, PLUGIN, request())).rejects.toThrow("https://model.example is not allowed for this plugin.");
-        expect(asked).toEqual([{ kind: "pluginNetwork", clientName: "Sidechat", origin: "https://model.example" }]);
+        expect(asked).toEqual([{ kind: "pluginNetwork", clientName: "Sidechat", origin: "https://model.example", plainHttp: false }]);
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
@@ -343,6 +343,21 @@ describe("sending a request", () => {
         await manager.networkRequest(window, PLUGIN, request({ requestId: "r2" }));
         expect(asked).toHaveLength(1);
         expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("allows a plain http address, and says the request leaves this machine unencrypted", async () => {
+        const { window } = makeWindow();
+        answers.pluginNetwork = { allowed: true };
+        await makeManager().networkRequest(window, PLUGIN, request({ url: "http://192.168.1.100:3425/v1/chat/completions" }));
+        expect(asked).toEqual([{ kind: "pluginNetwork", clientName: "Sidechat", origin: "http://192.168.1.100:3425", plainHttp: true }]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not warn about plain http to this machine", async () => {
+        const { window } = makeWindow();
+        answers.pluginNetwork = { allowed: true };
+        await makeManager().networkRequest(window, PLUGIN, request({ url: "http://127.0.0.1:11434/v1/chat/completions" }));
+        expect(asked).toEqual([{ kind: "pluginNetwork", clientName: "Sidechat", origin: "http://127.0.0.1:11434", plainHttp: false }]);
     });
 
     it("asks another plugin about the same address separately", async () => {

@@ -69,7 +69,7 @@ export const PLUGIN_CAPABILITIES = Object.values(PluginCapability);
 export type PluginNetworkRequest = {
     /** Unique per plugin while the request is in flight; at most 100 characters of `[A-Za-z0-9._-]`. */
     requestId: string;
-    /** Absolute http(s) URL. Plain HTTP is only allowed to a loopback address. */
+    /** Absolute http(s) URL. Plain http is allowed; the author is warned when it is not on this machine. */
     url: string;
     method: "GET" | "POST";
     headers?: Record<string, string>;

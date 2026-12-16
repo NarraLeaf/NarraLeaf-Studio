@@ -154,7 +154,8 @@ function describePrompt(prompt: AgentAccessPromptProps, t: Translate): PromptVie
         case "pluginNetwork":
             return {
                 title: t("workspace.agent.confirm.pluginNetwork.title"),
-                warning: false,
+                // Plain http to another machine puts the conversation and any key on the wire.
+                warning: prompt.plainHttp,
                 box: (
                     <>
                         <div className="text-sm font-medium text-fg" data-agent-access-client>
@@ -165,7 +166,9 @@ function describePrompt(prompt: AgentAccessPromptProps, t: Translate): PromptVie
                         </div>
                     </>
                 ),
-                consequence: t("workspace.agent.confirm.pluginNetwork.detail"),
+                consequence: prompt.plainHttp
+                    ? t("workspace.agent.confirm.pluginNetwork.detailPlainHttp")
+                    : t("workspace.agent.confirm.pluginNetwork.detail"),
                 confirm: t("workspace.agent.confirm.pluginNetwork.allow"),
                 cancel: t("workspace.agent.confirm.pluginNetwork.deny"),
             };

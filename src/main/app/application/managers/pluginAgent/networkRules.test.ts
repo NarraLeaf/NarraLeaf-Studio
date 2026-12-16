@@ -10,6 +10,7 @@ import {
     requestShapeRefusal,
     requestTimeoutMs,
     requestUrlRefusal,
+    isPlainHttpOffMachine,
 } from "./networkRules";
 
 /**
@@ -43,24 +44,33 @@ describe("an address", () => {
     });
 
     it("may only be http or https", async () => {
-        expect(await requestUrlRefusal(new URL("file:///etc/passwd"), lookup)).toMatch(/only be sent over http or https/);
-        expect(await requestUrlRefusal(new URL("ftp://model.example/x"), lookup)).toMatch(/only be sent over http or https/);
+        expect(await requestUrlRefusal(new URL("file:///etc/passwd"))).toMatch(/only be sent over http or https/);
+        expect(await requestUrlRefusal(new URL("ftp://model.example/x"))).toMatch(/only be sent over http or https/);
     });
 
     it("may not carry a user name or password", async () => {
-        expect(await requestUrlRefusal(new URL("https://user:secret@model.example/v1"), lookup)).toMatch(/may not carry a user name or password/);
+        expect(await requestUrlRefusal(new URL("https://user:secret@model.example/v1"))).toMatch(/may not carry a user name or password/);
     });
 
-    it("may be plain http to this machine, and nowhere else", async () => {
-        expect(await requestUrlRefusal(new URL("http://localhost:11434/v1/chat"), lookup)).toBeNull();
-        expect(await requestUrlRefusal(new URL("http://127.0.0.1:11434/v1/chat"), lookup)).toBeNull();
-        expect(await requestUrlRefusal(new URL("http://[::1]:11434/v1/chat"), lookup)).toBeNull();
-        expect(await requestUrlRefusal(new URL("http://model.example/v1"), lookup)).toMatch(/only allowed to an address on this machine/);
+    it("may be plain http, here or on another machine", async () => {
+        expect(await requestUrlRefusal(new URL("http://localhost:11434/v1/chat"))).toBeNull();
+        expect(await requestUrlRefusal(new URL("http://127.0.0.1:11434/v1/chat"))).toBeNull();
+        expect(await requestUrlRefusal(new URL("http://[::1]:11434/v1/chat"))).toBeNull();
+        expect(await requestUrlRefusal(new URL("http://model.example/v1"))).toBeNull();
+        expect(await requestUrlRefusal(new URL("http://192.168.1.100:3425/v1"))).toBeNull();
+    });
+
+    it("knows when plain http leaves this machine", async () => {
+        expect(await isPlainHttpOffMachine(new URL("http://localhost:11434/v1/chat"), lookup)).toBe(false);
+        expect(await isPlainHttpOffMachine(new URL("http://127.0.0.1:11434/v1/chat"), lookup)).toBe(false);
+        expect(await isPlainHttpOffMachine(new URL("http://[::1]:11434/v1/chat"), lookup)).toBe(false);
+        expect(await isPlainHttpOffMachine(new URL("http://model.example/v1"), lookup)).toBe(true);
+        expect(await isPlainHttpOffMachine(new URL("https://model.example/v1"), lookup)).toBe(false);
     });
 
     it("counts a name that resolves to this machine as this machine", async () => {
-        expect(await requestUrlRefusal(new URL("http://rebind.example/v1"), lookup)).toBeNull();
-        expect(await requestUrlRefusal(new URL("https://rebind.example/v1"), lookup)).toBeNull();
+        expect(await isPlainHttpOffMachine(new URL("http://rebind.example/v1"), lookup)).toBe(false);
+        expect(await isPlainHttpOffMachine(new URL("https://rebind.example/v1"), lookup)).toBe(false);
     });
 });
 
