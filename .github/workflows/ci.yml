@@ -157,6 +157,9 @@ jobs:
           - name: windows-x64
             os: windows-latest
             args: --win --x64
+          - name: linux-x64
+            os: ubuntu-latest
+            args: --linux --x64
           - name: macos-arm64
             os: macos-latest
             args: --mac --arm64
@@ -218,8 +221,8 @@ jobs:
         shell: bash
         run: bash project/build/verify-packaged-ffmpeg.sh
 
-      # Only the installers — the unpacked app directories in build/ are
-      # hundreds of megabytes of intermediate output.
+      # Only the installers and update metadata — the unpacked app directories in
+      # build/ are hundreds of megabytes of intermediate output.
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -227,5 +230,8 @@ jobs:
           path: |
             build/*.exe
             build/*.dmg
+            build/*.AppImage
             build/*.zip
+            build/latest*.yml
+            build/*.blockmap
           if-no-files-found: error

@@ -12,6 +12,7 @@ import {
     updateProgress,
     updateRetryTime,
     updateStatusKey,
+    updateUnsupportedKey,
 } from "@/lib/app/updatePresentation";
 import { Button } from "@/lib/components/elements";
 import { AnchoredPanel } from "@/lib/components/elements/HintPopover";
@@ -180,6 +181,10 @@ function UpdatePanelBody({ state, status, onDone }: { state: UpdateState; status
             </div>
 
             <UpdateStepProgress state={state} />
+
+            {state.status === "manual" && (
+                <p className="text-xs text-fg-subtle">{t(updateUnsupportedKey(state))}</p>
+            )}
 
             {state.status === "ready" && (
                 <p className="text-xs text-fg-subtle">{t("update.readyHint")}</p>

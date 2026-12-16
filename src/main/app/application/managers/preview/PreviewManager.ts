@@ -32,6 +32,7 @@ import { rememberWatchedFile, watchedFileChanged } from "../../utils/watchedFile
 import { watchSubtree, type SubtreeWatcher } from "../../utils/subtreeWatcher";
 import { selectProjectRuntimePlugins, type RuntimePluginPackSelection } from "./selectRuntimePlugins";
 import { currentDownloadRewrites } from "../downloadRewrites";
+import { previewRunnerEnv } from "../../utils/previewRunnerSandbox";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
 
 type PreviewSession = {
@@ -439,10 +440,10 @@ export class PreviewManager {
             session.process = spawn(electronBinary, [artifact.appDir], {
                 cwd: artifact.appDir,
                 stdio: ["ignore", "pipe", "pipe"],
-                env: {
+                env: previewRunnerEnv(electronBinary, {
                     ...process.env,
                     NARRALEAF_STUDIO_PREVIEW: "1",
-                },
+                }),
             });
             this.attachProcessLogging(session);
             const child = session.process;

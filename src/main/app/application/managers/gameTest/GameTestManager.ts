@@ -37,6 +37,7 @@ import {
 import { selectProjectRuntimePlugins, type RuntimePluginPackSelection } from "../preview/selectRuntimePlugins";
 import { resolveRunSealing, runSealingLogLine, type RunSealingChoice } from "../../utils/runSealing";
 import { currentDownloadRewrites } from "../downloadRewrites";
+import { previewRunnerEnv } from "../../utils/previewRunnerSandbox";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
 
 /**
@@ -579,14 +580,14 @@ export class GameTestManager {
             const child = spawn(binary, [artifact.appDir], {
                 cwd: artifact.appDir,
                 stdio: ["ignore", "pipe", "pipe"],
-                env: {
+                env: previewRunnerEnv(binary, {
                     ...process.env,
                     NARRALEAF_STUDIO_PREVIEW: "1",
                     [TEST_DRIVEN_ENV_VAR]: "1",
                     // Honoured by the game runtime, not here. Setting it is main's entire share of
                     // the no-network test: the game must fail the way a player's would.
                     ...(request.network === "blocked" ? { [NETWORK_BLOCKED_ENV_VAR]: "blocked" } : {}),
-                },
+                }),
             });
             session.process = child;
             this.attachProcessLogging(session, child);

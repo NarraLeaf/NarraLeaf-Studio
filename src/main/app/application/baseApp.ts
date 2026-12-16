@@ -63,6 +63,7 @@ import {
 } from "@shared/types/experimental";
 import { applyThemeMode, getWindowBackgroundColor } from "./theme";
 import { createCrashSequence, type CrashSaveOutcome, type CrashSequence } from "./crashSequence";
+import { studioRelaunchOptions } from "./relaunch";
 import { describeFatalErrorForCommandLine, endCommandLineRunOnFailure } from "./commandLineRunEnd";
 import { decideStartupExtras, type StartupExtras } from "./startupExtras";
 import { markSessionRunning } from "./sessionMarker";
@@ -748,7 +749,7 @@ export class BaseApp {
                 }
                 return this.askToRestartAfterCrash(message, outcome);
             },
-            relaunch: () => this.electronApp.relaunch(),
+            relaunch: () => this.electronApp.relaunch(studioRelaunchOptions()),
             exit: () => this.electronApp.exit(1),
             warn: (text, warnError) => {
                 if (warnError === undefined) {

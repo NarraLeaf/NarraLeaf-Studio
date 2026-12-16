@@ -71,7 +71,7 @@ import {
     QUIT_CHECKPOINT_TIMEOUT_MIN_SECONDS,
     QUIT_CHECKPOINT_TIMEOUT_STEP_SECONDS,
 } from "@shared/constants/quit";
-import { isMacPlatform, isWindowsPlatform } from "@/lib/app/platform";
+import { isLinuxPlatform, isMacPlatform, isWindowsPlatform } from "@/lib/app/platform";
 import { LOCALE_META, SUPPORTED_LOCALES } from "@shared/i18n";
 import { deviceDefaultLocale } from "@/lib/i18n/deviceLocale";
 import { clearAllProjectStats } from "@/lib/stats/clearAllProjectStats";
@@ -432,8 +432,8 @@ export const AppSettings: AppSettingDefinition[] = [
         description: "A new version is downloaded and prepared in the background. Restarting Studio applies it.",
         descriptionKey: "update.setting.autoDownload.description",
         defaultValue: true,
-        // Only Windows installs its own updates; elsewhere there is nothing for this to download.
-        visible: () => isWindowsPlatform(),
+        // Linux installs its own AppImage updates, so it needs the same switch Windows has.
+        visible: () => isWindowsPlatform() || isLinuxPlatform(),
     },
     {
         // Read by the main process's UpdateManager at every check (`updateSource.ts`). Automatic asks

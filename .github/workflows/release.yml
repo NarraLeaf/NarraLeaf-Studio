@@ -1,13 +1,13 @@
 name: Release
 
 # Cuts a downloadable, versioned GitHub Release from a version tag. Push a tag
-# like v0.1.1 and this builds the desktop installers — Windows x64 and macOS
-# Apple Silicon — and attaches them to a Release named for the tag. A version
+# like v0.1.1 and this builds the desktop installers — Windows x64, Linux x64 and
+# macOS Apple Silicon — and attaches them to a Release named for the tag. A version
 # without a suffix is marked as the latest stable; one with a pre-release
 # suffix (2.0.0-Beta) is marked as a pre-release.
 #
 # This release is also what installed copies of Studio update from: alongside the installers it
-# carries `latest.yml` and the `.blockmap` files electron-updater reads (see the Upload step).
+# carries `latest*.yml` and the `.blockmap` files electron-updater reads (see the Upload step).
 # Two consequences for whoever cuts a release: the tag must match `version` in package.json
 # exactly, and the release must not be left as a draft — an installed Studio cannot see either
 # one, and fails quietly rather than loudly.
@@ -71,6 +71,10 @@ jobs:
           - name: windows-x64
             os: windows-latest
             args: --win --x64
+            electron_arch: x64
+          - name: linux-x64
+            os: ubuntu-latest
+            args: --linux --x64
             electron_arch: x64
           - name: macos-arm64
             os: macos-latest
@@ -229,12 +233,12 @@ jobs:
       # hundreds of megabytes of intermediate output. if-no-files-found: error because a
       # packaging step that silently produces nothing must not read as a pass.
       #
-      # The latest*.yml and *.blockmap lines are the auto-updater's half of a release. `latest.yml`
-      # (`latest-mac.yml` on macOS) is the feed an installed Studio polls, and the blockmap is what
-      # turns a 270 MB update into a delta. Dropping them does not fail anything here or look wrong
-      # on the release page — it just means every installed copy checks for updates against a 404,
-      # forever, and says so only in its log. This is the one step in the chain with no visible
-      # failure.
+      # The latest*.yml and *.blockmap lines are the auto-updater's half of a release. `latest.yml`,
+      # `latest-linux.yml` and `latest-mac.yml` are the feeds installed copies poll, and the
+      # blockmap is what turns a 270 MB update into a delta. Dropping them does not fail anything
+      # here or look wrong on the release page — it just means every installed copy checks for
+      # updates against a 404, forever, and says so only in its log. This is the one step in the
+      # chain with no visible failure.
       #
       # `latest*.yml` and not `*.yml`: build/ also holds electron-builder's own `builder-debug.yml`,
       # which is a debug dump rather than update metadata, and every platform writes one under that
@@ -248,6 +252,7 @@ jobs:
           path: |
             build/*.exe
             build/*.dmg
+            build/*.AppImage
             build/*.zip
             build/latest*.yml
             build/*.blockmap
@@ -278,7 +283,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.zip' -o -name 'latest*.yml' -o -name '*.blockmap' \) | sort)
+          mapfile -t files < <(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.zip' -o -name 'latest*.yml' -o -name '*.blockmap' \) | sort)
           test "${#files[@]}" -gt 0 || { echo "::error::no installers found to attach"; exit 1; }
           printf 'attaching:\n'; printf '  %s\n' "${files[@]}"
           # A release asset is identified by its basename, so two platforms contributing the same
@@ -296,6 +301,9 @@ jobs:
           fi
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --repo "$REPO" --clobber
+            if [[ "$TAG" == *-* ]]; then
+              gh release edit "$TAG" --repo "$REPO" --prerelease
+            fi
           else
             gh release create "$TAG" "${files[@]}" \
               --repo "$REPO" \
@@ -305,12 +313,13 @@ jobs:
               --verify-tag
           fi
 
-  # Copy the release to GitCode. After `release` so the copy is of what GitHub actually serves, and
-  # beside `plugin-types` rather than before it: GitCode being slow or down must not hold anything
-  # else back. See mirror-gitcode.yml.
+  # Copy stable releases to GitCode. Pre-release tags stay on GitHub so GitCode's latest-release API
+  # cannot offer a beta to installed stable builds. After `release` so the copy is of what GitHub
+  # actually serves, and beside `plugin-types` rather than before it: GitCode being slow or down
+  # must not hold anything else back. See mirror-gitcode.yml.
   gitcode:
     needs: release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     uses: ./.github/workflows/mirror-gitcode.yml
     with:
       tag: ${{ github.ref_name }}

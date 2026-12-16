@@ -1,5 +1,5 @@
 import type { UpdateSourcePreference } from "@shared/constants/update";
-import { compareVersions } from "./updateVersions";
+import { compareVersions, isPrereleaseVersion } from "./updateVersions";
 
 /**
  * Where an update is downloaded from: GitHub, where every release is published, or GitCode, which
@@ -46,12 +46,22 @@ const GITCODE = `https://gitcode.com/${OWNER_REPO}`;
 const GITCODE_LATEST_RELEASE_API = `https://api.gitcode.com/api/v5/repos/${OWNER_REPO}/releases/latest`;
 
 /**
- * The feed electron-updater reads on this platform: `latest.yml` (the Windows installer) or
- * `latest-mac.yml` (the macOS zip). Its provider derives the same name (`getDefaultChannelName`),
- * so the version compared here is the version the updater then downloads.
+ * The feed electron-updater reads on this platform: `latest.yml` on Windows, `latest-mac.yml` on
+ * macOS, and `latest-linux.yml` on Linux x64 (`latest-linux-<arch>.yml` elsewhere). Its provider
+ * derives the same name (`getDefaultChannelName`), so the version compared here is the version the
+ * updater then downloads.
  */
-export function channelFile(platform: NodeJS.Platform = process.platform): string {
-    return platform === "darwin" ? "latest-mac.yml" : "latest.yml";
+export function channelFile(
+    platform: NodeJS.Platform = process.platform,
+    arch: NodeJS.Architecture = process.arch,
+): string {
+    if (platform === "darwin") {
+        return "latest-mac.yml";
+    }
+    if (platform === "linux") {
+        return `latest-linux${arch === "x64" ? "" : `-${arch}`}.yml`;
+    }
+    return "latest.yml";
 }
 
 /** Long enough for a slow network to answer a few hundred bytes, short enough not to stall a check. */
@@ -61,7 +71,7 @@ export const PROBE_WINDOW_MS = 4_000;
 export const PROBE_MAX_BYTES = 4 * 1024 * 1024;
 
 /**
- * `version` and `path` from a `latest.yml`. Read by hand rather than with a YAML parser: these two
+ * `version` and `path` from a `latest*.yml`. Read by hand rather than with a YAML parser: these two
  * are top-level scalars, and a proxy that answers with an HTML page instead must read as nothing.
  */
 export function readFeed(text: string): { version: string; path: string } | null {
@@ -193,7 +203,8 @@ export interface ChooseUpdateSourceOptions {
  *
  * The newest version wins: a release being copied to GitCode is briefly missing there, and an
  * update should not wait for the copy when GitHub can serve it. Only when both hold the newest
- * version, and it is newer than this one, are they timed.
+ * version, and it is newer than this one, are they timed. A stable Studio only considers stable
+ * offers; a prerelease build may also follow prereleases.
  */
 export async function chooseUpdateSource(options: ChooseUpdateSourceOptions): Promise<UpdateOffer | null> {
     const ask = (source: UpdateSourceId, run: () => Promise<UpdateOffer | null>) => run().catch(error => {
@@ -205,12 +216,15 @@ export async function chooseUpdateSource(options: ChooseUpdateSourceOptions): Pr
         preference !== "gitcode" ? ask("github", () => askGitHub(options.fetch, options.feedFile)) : null,
         preference !== "github" ? ask("gitcode", () => askGitCode(options.fetch, options.feedFile)) : null,
     ])).filter((offer): offer is UpdateOffer => offer !== null);
-    if (offers.length === 0) {
+    const candidates = isPrereleaseVersion(options.currentVersion)
+        ? offers
+        : offers.filter(offer => !isPrereleaseVersion(offer.version));
+    if (candidates.length === 0) {
         return null;
     }
 
-    const newest = offers.reduce((best, offer) => compareVersions(offer.version, best.version) > 0 ? offer : best).version;
-    const holders = offers.filter(offer => compareVersions(offer.version, newest) === 0);
+    const newest = candidates.reduce((best, offer) => compareVersions(offer.version, best.version) > 0 ? offer : best).version;
+    const holders = candidates.filter(offer => compareVersions(offer.version, newest) === 0);
     if (holders.length === 1 || compareVersions(newest, options.currentVersion) <= 0) {
         return holders[0];
     }

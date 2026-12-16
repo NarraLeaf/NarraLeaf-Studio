@@ -107,11 +107,12 @@ export type UpdateStatus =
     | "manual";
 
 /**
- * Why a packaged macOS Studio cannot replace itself (`updateMacSupport.ts`): it is not signed with a
- * certificate - every build before signing, and a local pack - or it runs from somewhere it cannot
- * write, such as the disk image or a translocated copy outside Applications.
+ * Why a packaged Studio cannot replace itself: on macOS it is not signed with a certificate - every
+ * build before signing, and a local pack - or it runs from somewhere it cannot write, such as the
+ * disk image or a translocated copy outside Applications; on Linux it is not running from a real
+ * AppImage in a writable folder (`updateLinuxSupport.ts`).
  */
-export type UpdateBlockedReason = "unsigned" | "location";
+export type UpdateBlockedReason = "unsigned" | "location" | "appimage";
 
 /**
  * The whole of what the renderer knows about updates. Pushed on every transition rather than
@@ -147,6 +148,6 @@ export interface UpdateState {
     releaseUrl?: string;
     /** False where this build cannot self-update - the panel links out instead. */
     canInstall: boolean;
-    /** On macOS, when `canInstall` is false: why, so the panel can say what would fix it. */
+    /** When `canInstall` is false: why, so the panel can say what would fix it. */
     blockedReason?: UpdateBlockedReason;
 }
