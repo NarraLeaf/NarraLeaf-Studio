@@ -62,8 +62,12 @@ export type SidechatToolCall = {
 export type SidechatTurnView = {
     id: string;
     text: string;
+    /** The model's own reasoning, when it returned any. Empty when it does not think out loud. */
+    thinking: string;
     tools: SidechatToolCall[];
     state: "streaming" | "done" | "stopped" | "failed";
+    /** Waiting for the model to show something: nothing of this step has arrived yet. */
+    pending: boolean;
     error?: SidechatError;
     usage?: SidechatUsage;
 };
@@ -201,13 +205,14 @@ export async function runExchange(options: {
     const { protocol, provider, tools, messages, signal, onView, titleOf } = options;
     messages.push({ role: "user", text: options.text });
     turnCounter += 1;
-    const view: SidechatTurnView = { id: options.id ?? `turn-${turnCounter}`, text: "", tools: [], state: "streaming" };
+    const view: SidechatTurnView = { id: options.id ?? `turn-${turnCounter}`, text: "", thinking: "", tools: [], state: "streaming", pending: true };
     const publish = () => onView({ ...view, tools: view.tools.map(tool => ({ ...tool })) });
     publish();
 
     let listed = await tools.list();
     if (!listed.success || !listed.data) {
         view.state = "failed";
+        view.pending = false;
         view.error = new SidechatError("host", listed.error ?? "Studio refused the request");
         publish();
         return;
@@ -217,17 +222,33 @@ export async function runExchange(options: {
     for (let turn = 0; turn < MAX_TURNS; turn += 1) {
         if (signal.aborted) {
             view.state = "stopped";
+            view.pending = false;
             publish();
             return;
         }
+        if (turn > 0) {
+            view.pending = true;
+            publish();
+        }
+        let stepThinkingStarted = false;
         let answer: SidechatTurn;
         try {
             answer = await provider.stream(
                 { system: SYSTEM_PROMPT, messages: messagesForRequest(messages), tools: summaries },
                 event => {
                     if (event.type === "text") {
+                        view.pending = false;
                         view.text += event.text;
+                    } else if (event.type === "thinking") {
+                        if (!stepThinkingStarted) {
+                            stepThinkingStarted = true;
+                            if (view.thinking !== "") {
+                                view.thinking = view.thinking.replace(/\n+$/, "") + "\n\n";
+                            }
+                        }
+                        view.thinking += event.text;
                     } else if (event.type === "tool_call") {
+                        view.pending = false;
                         view.tools.push({ id: event.id, name: event.name, title: titleOf(event.name), state: "running" });
                     } else {
                         view.usage = event.usage;
@@ -236,7 +257,9 @@ export async function runExchange(options: {
                 },
                 signal,
             );
+            view.pending = false;
         } catch (error) {
+            view.pending = false;
             if (signal.aborted) {
                 view.state = "stopped";
             } else {
@@ -279,6 +302,7 @@ export async function runExchange(options: {
             const shown = view.tools.find(tool => tool.id === call.id && tool.state === "running");
             if (signal.aborted) {
                 view.state = "stopped";
+                view.pending = false;
                 publish();
                 return;
             }
@@ -315,6 +339,7 @@ export async function runExchange(options: {
     }
 
     view.state = "failed";
+    view.pending = false;
     view.error = new SidechatError("generic", `The model called tools ${MAX_TURNS} times without finishing.`);
     publish();
 }

@@ -63,6 +63,8 @@ export type SidechatStop = "end_turn" | "tool_use" | "max_tokens" | "refusal";
 /** What an adapter reports while a turn is being produced. */
 export type SidechatEvent =
     | { type: "text"; text: string }
+    /** One piece of the model's own reasoning, when the provider sends it. */
+    | { type: "thinking"; text: string }
     | { type: "tool_call"; id: string; name: string; args: Record<string, unknown> }
     | { type: "usage"; usage: SidechatUsage };
 
@@ -500,10 +502,20 @@ function parseToolArgs(json: string, name: string): Record<string, unknown> {
 /** Output ceilings tried in turn when a model says the first is too large. */
 const ANTHROPIC_MAX_TOKENS = [32000, 8192, 4096];
 
+/**
+ * Tokens the model may spend thinking before it answers.
+ *
+ * Kept below the smallest output ceiling above, because the API requires the ceiling to leave
+ * room for the answer after the thinking budget. A model that refuses thinking loses it through
+ * the feature ladder and answers without.
+ */
+const ANTHROPIC_THINKING_BUDGET = 2048;
+
 const ANTHROPIC_FEATURES: readonly OptionalFeature[] = [
     { id: "fallbacks", markers: ["fallbacks", "server-side-fallback", "anthropic-beta"] },
     { id: "cache", markers: ["cache_control"] },
     { id: "max_tokens", markers: ["max_tokens", "max output tokens"] },
+    { id: "thinking", markers: ["thinking", "budget_tokens"] },
 ];
 
 /**
@@ -596,6 +608,7 @@ function createAnthropicProvider(baseUrl: string, model: string, relay: typeof f
                     system: [{ type: "text", text: request.system, ...cache }],
                     messages: anthropicMessages(request.messages),
                     ...(tools.length > 0 ? { tools } : {}),
+                    ...(!counts.has("thinking") ? { thinking: { type: "enabled" as const, budget_tokens: ANTHROPIC_THINKING_BUDGET } } : {}),
                     stream: true,
                 };
                 const withFallbacks = !counts.has("fallbacks") && ANTHROPIC_FALLBACK_MODELS.has(model);
@@ -613,6 +626,8 @@ function createAnthropicProvider(baseUrl: string, model: string, relay: typeof f
                     } else if (event.type === "content_block_delta") {
                         if (event.delta.type === "text_delta") {
                             report({ type: "text", text: event.delta.text });
+                        } else if (event.delta.type === "thinking_delta") {
+                            report({ type: "thinking", text: event.delta.thinking });
                         } else if (event.delta.type === "input_json_delta") {
                             const tool = open.get(event.index);
                             if (tool) {
@@ -662,7 +677,17 @@ function createAnthropicProvider(baseUrl: string, model: string, relay: typeof f
 
 // ── OpenAI-compatible ─────────────────────────────────────────────────────────────────────────
 
+/**
+ * How much reasoning an OpenAI-compatible model is asked to spend.
+ *
+ * The protocol has no separate "send thinking" switch: a reasoning model returns its reasoning
+ * only when asked, through this field. A model that does not know the field refuses it and the
+ * ladder drops it for that endpoint, so an ordinary model is asked without on the second try.
+ */
+const OPENAI_REASONING_EFFORT = "high";
+
 const OPENAI_FEATURES: readonly OptionalFeature[] = [
+    { id: "reasoning", markers: ["reasoning_effort", "reasoning"] },
     { id: "usage", markers: ["stream_options", "include_usage"] },
     { id: "parallel", markers: ["parallel_tool_calls"] },
 ];
@@ -746,11 +771,15 @@ function createOpenaiProvider(baseUrl: string, model: string, relay: typeof fetc
                     messages: openaiMessages(request.system, request.messages),
                     ...(tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
                     ...(!counts.has("parallel") && tools.length > 0 ? { parallel_tool_calls: true } : {}),
+                    ...(!counts.has("reasoning") ? { reasoning_effort: OPENAI_REASONING_EFFORT } : {}),
                     ...(!counts.has("usage") ? { stream_options: { include_usage: true } } : {}),
                     stream: true,
                 }, { signal });
 
                 let text = "";
+                let thinking = "";
+                // Which non-standard field the provider used for reasoning, so a replay can carry it back the same way.
+                let reasoningKey: "reasoning_content" | "reasoning" | null = null;
                 let refusal = "";
                 let finish: string | null = null;
                 let usage: SidechatUsage = { input: 0, output: 0, cached: 0 };
@@ -761,7 +790,16 @@ function createOpenaiProvider(baseUrl: string, model: string, relay: typeof fetc
                         text += choice.delta.content;
                         report({ type: "text", text: choice.delta.content });
                     }
-                    const deltaRefusal = (choice?.delta as { refusal?: string | null } | undefined)?.refusal;
+                    const delta = choice?.delta as { reasoning_content?: string | null; reasoning?: string | null; refusal?: string | null } | undefined;
+                    const reasoningContent = typeof delta?.reasoning_content === "string" ? delta.reasoning_content : "";
+                    const reasoningText = typeof delta?.reasoning === "string" ? delta.reasoning : "";
+                    if (reasoningContent !== "" || reasoningText !== "") {
+                        const piece = reasoningContent !== "" ? reasoningContent : reasoningText;
+                        reasoningKey ??= reasoningContent !== "" ? "reasoning_content" : "reasoning";
+                        thinking += piece;
+                        report({ type: "thinking", text: piece });
+                    }
+                    const deltaRefusal = delta?.refusal;
                     if (deltaRefusal) {
                         refusal += deltaRefusal;
                     }
@@ -808,7 +846,10 @@ function createOpenaiProvider(baseUrl: string, model: string, relay: typeof fetc
                         ? { tool_calls: rawCalls.map(call => ({ id: call.id, type: "function" as const, function: { name: call.name, arguments: call.json } })) }
                         : {}),
                     ...(refusal !== "" ? { refusal } : {}),
-                };
+                    // DeepSeek's thinking mode asks for the reasoning of a tool-calling turn back in
+                    // the same chain; a provider that does not read it ignores the field.
+                    ...(thinking !== "" && reasoningKey ? { [reasoningKey]: thinking } : {}),
+                } as OpenAI.ChatCompletionAssistantMessageParam;
                 const stop: SidechatStop = finish === "tool_calls"
                     ? "tool_use"
                     : finish === "length"

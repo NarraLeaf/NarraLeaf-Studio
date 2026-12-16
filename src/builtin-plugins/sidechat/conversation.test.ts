@@ -305,6 +305,73 @@ describe("a turn", () => {
         // The view is published many times as a turn progresses; the last one is what the panel shows.
         expect(last).toEqual([{ id: "c1", title: "Read a scene" }]);
     });
+
+    it("shows it is working until the model shows something, and keeps what it thinks", async () => {
+        const provider: SidechatProvider = {
+            async stream(_request, onEvent) {
+                onEvent({ type: "thinking", text: "Look first." });
+                onEvent({ type: "thinking", text: " Then answer." });
+                onEvent({ type: "text", text: "Done." });
+                return turn([text("Done.")]);
+            },
+        };
+        const { tools } = makeTools();
+        const views: { state: string; pending: boolean; thinking: string; text: string }[] = [];
+        await runExchange({
+            protocol: "openai",
+            provider,
+            tools,
+            messages: [],
+            text: "go",
+            signal: new AbortController().signal,
+            onView: view => views.push({ state: view.state, pending: view.pending, thinking: view.thinking, text: view.text }),
+            titleOf: name => name,
+        });
+        expect(views[0]).toMatchObject({ state: "streaming", pending: true, thinking: "", text: "" });
+        expect(views.find(view => view.thinking === "Look first.")).toMatchObject({ pending: true });
+        expect(views.find(view => view.thinking === "Look first. Then answer.")).toMatchObject({ pending: true, text: "" });
+        expect(views.find(view => view.text === "Done.")).toMatchObject({ pending: false });
+        expect(views.at(-1)).toMatchObject({ state: "done", pending: false, thinking: "Look first. Then answer.", text: "Done." });
+    });
+
+    it("keeps the thinking of each step apart and says it is working again for the next one", async () => {
+        let step = 0;
+        const provider: SidechatProvider = {
+            async stream(_request, onEvent) {
+                step += 1;
+                if (step === 1) {
+                    onEvent({ type: "thinking", text: "Need the scene." });
+                    onEvent({ type: "tool_call", id: "c1", name: "story_show", args: {} });
+                    return turn([call("c1", "story_show")], "tool_use");
+                }
+                onEvent({ type: "thinking", text: "Now answer." });
+                onEvent({ type: "text", text: "Done." });
+                return turn([text("Done.")]);
+            },
+        };
+        const { tools } = makeTools();
+        const views: { pending: boolean; thinking: string; tools: { state: string }[] }[] = [];
+        await runExchange({
+            protocol: "openai",
+            provider,
+            tools,
+            messages: [],
+            text: "go",
+            signal: new AbortController().signal,
+            onView: view => views.push({ pending: view.pending, thinking: view.thinking, tools: view.tools.map(tool => ({ state: tool.state })) }),
+            titleOf: name => name,
+        });
+        expect(views.some(view => view.pending && view.tools[0]?.state === "done" && view.thinking === "Need the scene.")).toBe(true);
+        expect(views.at(-1)?.thinking).toBe("Need the scene.\n\nNow answer.");
+    });
+
+    it("has no thinking when the model returned none", async () => {
+        const { provider } = scriptedProvider([turn([text("All done.")])]);
+        const { tools } = makeTools();
+        const views: string[] = [];
+        await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: new AbortController().signal, onView: view => views.push(view.thinking), titleOf: name => name });
+        expect(views.at(-1)).toBe("");
+    });
 });
 
 describe("the abort signal", () => {

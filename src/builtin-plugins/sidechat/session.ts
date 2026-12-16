@@ -58,6 +58,19 @@ export const DEFAULT_SETTINGS: SidechatSettings = { protocol: "anthropic", baseU
 /** The namespace the settings are stored under; the file is `plugin__<id>__settings.json`. */
 const STORAGE_NAMESPACE = "settings";
 
+/** How the panel shows what the model thinks, kept with the conversations on this machine. */
+export type SidechatPreferences = {
+    /** Draw the thinking a model returns. */
+    showThinking: boolean;
+    /** Start each thinking block folded; clicking its title opens it. */
+    collapseThinking: boolean;
+};
+
+export const DEFAULT_PREFERENCES: SidechatPreferences = { showThinking: true, collapseThinking: false };
+
+const PREFERENCES_NAMESPACE = "preferences";
+const PREFERENCES_KEY = "display";
+
 /** One thing on screen in the conversation: what the author sent, or one turn of the agent's. */
 export type SidechatEntry =
     | { kind: "user"; id: string; text: string }
@@ -74,6 +87,9 @@ export type SidechatSnapshot = {
     credential: "set" | "unset";
     fullAccess: boolean;
     running: boolean;
+    /** Whether the model's thinking is drawn, and whether its block starts folded. */
+    showThinking: boolean;
+    collapseThinking: boolean;
     entries: readonly SidechatEntry[];
     /** The conversations this project keeps, most recently used first. */
     sessions: readonly SidechatSessionSummary[];
@@ -111,6 +127,14 @@ function readSettings(value: unknown): SidechatSettings {
     };
 }
 
+function readPreferences(value: unknown): SidechatPreferences {
+    const record = value && typeof value === "object" ? value as Record<string, unknown> : {};
+    return {
+        showThinking: record.showThinking !== false,
+        collapseThinking: record.collapseThinking === true,
+    };
+}
+
 /** The host's answer to a call, as a result the conversation can read. */
 type HostAnswer<T> = { success: boolean; data?: T; error?: string };
 
@@ -122,6 +146,8 @@ export class SidechatSession {
         credential: "unset",
         fullAccess: false,
         running: false,
+        showThinking: DEFAULT_PREFERENCES.showThinking,
+        collapseThinking: DEFAULT_PREFERENCES.collapseThinking,
         entries: [],
         sessions: [],
         activeId: null,
@@ -151,16 +177,40 @@ export class SidechatSession {
         try {
             const settings = readSettings(await this.app.services.storage.readJson(STORAGE_NAMESPACE));
             const access = await this.host.tools.state();
+            const preferences = await this.readPreferences();
             this.patch({
                 ready: true,
                 settings,
                 configured: settings.baseUrl.trim() !== "" && settings.model.trim() !== "",
                 fullAccess: access.success && access.data?.fullAccess === true,
+                ...preferences,
             });
             await this.refreshCredential();
             await this.restore();
         } catch (error) {
             this.patch({ ready: true, error: toSidechatError(error) });
+        }
+    }
+
+    /** Store the display preferences. They stay on this machine, like the conversations. */
+    public async savePreferences(next: Partial<SidechatPreferences>): Promise<boolean> {
+        const preferences: SidechatPreferences = {
+            showThinking: next.showThinking ?? this.snapshot.showThinking,
+            collapseThinking: next.collapseThinking ?? this.snapshot.collapseThinking,
+        };
+        this.patch(preferences);
+        try {
+            const answer = await this.storage.write(
+                { namespace: PREFERENCES_NAMESPACE, key: PREFERENCES_KEY },
+                preferences,
+            );
+            if (!answer.success) {
+                throw new Error(answer.error ?? "Studio refused the request");
+            }
+            return true;
+        } catch (error) {
+            this.patch({ error: new SidechatError("storage", error instanceof Error ? error.message : String(error)) });
+            return false;
         }
     }
 
@@ -564,6 +614,18 @@ export class SidechatSession {
 
     private credentialName(): string | null {
         return secretNameFor(this.snapshot.settings.baseUrl);
+    }
+
+    private async readPreferences(): Promise<SidechatPreferences> {
+        try {
+            const answer = await this.storage.read({ namespace: PREFERENCES_NAMESPACE, key: PREFERENCES_KEY });
+            if (!answer.success) {
+                throw new Error(answer.error ?? "Studio refused the request");
+            }
+            return answer.data.found ? readPreferences(answer.data.value) : DEFAULT_PREFERENCES;
+        } catch {
+            return DEFAULT_PREFERENCES;
+        }
     }
 
     private async refreshCredential(): Promise<void> {

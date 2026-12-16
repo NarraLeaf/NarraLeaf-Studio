@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowUp, Check, History, Loader2, Plus, Settings, Square, Trash2, WandSparkles, X, Zap } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, History, Loader2, Plus, Settings, Square, Trash2, WandSparkles, X, Zap } from "lucide-react";
 import { ui, type PluginApp } from "narraleaf-studio/plugin";
 import { Markdown } from "./markdown";
 import { useSidechatTranslator, type SidechatMessageKey, type SidechatTranslator } from "./messages";
@@ -73,11 +73,64 @@ function ToolRow({ tool, tr }: { tool: SidechatToolCall; tr: SidechatTranslator 
     );
 }
 
-function AgentTurn({ view, tr }: { view: SidechatTurnView; tr: SidechatTranslator }) {
+/** The model's own reasoning, folded or open, only when the model returned some. */
+function ThinkingBlock({ text, tr, defaultOpen }: { text: string; tr: SidechatTranslator; defaultOpen: boolean }) {
+    const [open, setOpen] = useState(defaultOpen);
+    return (
+        <div
+            className="min-w-0 rounded-md border border-edge bg-fill-subtle"
+            data-sidechat-thinking=""
+            data-sidechat-thinking-open={open ? "true" : "false"}
+        >
+            <button
+                type="button"
+                aria-expanded={open}
+                onClick={() => setOpen(value => !value)}
+                className="flex w-full items-center gap-1 rounded-md px-2 py-1 text-left text-2xs leading-4 text-fg-subtle hover:text-fg-muted"
+            >
+                {open
+                    ? <ChevronDown className="h-3 w-3 shrink-0" aria-hidden />
+                    : <ChevronRight className="h-3 w-3 shrink-0" aria-hidden />}
+                <span>{tr.t("thinking")}</span>
+            </button>
+            {open ? (
+                <div className="whitespace-pre-wrap break-words border-t border-edge px-2 py-1.5 text-2xs leading-4 text-fg-muted">
+                    {text}
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
+/** The spinner that says the model is still making something. */
+function WorkingRow({ tr }: { tr: SidechatTranslator }) {
+    return (
+        <div className="flex items-center gap-2 text-xs leading-5 text-fg-muted" data-sidechat-working="">
+            <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden />
+            <span>{tr.t("working")}</span>
+        </div>
+    );
+}
+
+function AgentTurn({
+    view,
+    tr,
+    showThinking,
+    thinkingDefaultOpen,
+}: {
+    view: SidechatTurnView;
+    tr: SidechatTranslator;
+    showThinking: boolean;
+    thinkingDefaultOpen: boolean;
+}) {
     return (
         <div className="flex min-w-0 flex-col gap-2" aria-busy={view.state === "streaming"} data-sidechat-turn-state={view.state}>
+            {showThinking && view.thinking.trim() !== ""
+                ? <ThinkingBlock text={view.thinking} tr={tr} defaultOpen={thinkingDefaultOpen} />
+                : null}
             {view.tools.map(tool => <ToolRow key={tool.id} tool={tool} tr={tr} />)}
             {view.text ? <Markdown text={view.text} /> : null}
+            {view.state === "streaming" && view.pending ? <WorkingRow tr={tr} /> : null}
             {view.state === "stopped" ? <div className="text-2xs leading-4 text-fg-subtle">{tr.t("stopped")}</div> : null}
             {view.state === "failed" && view.error ? <div className="text-xs leading-5 text-danger">{tr.t(ERROR_KEYS[view.error.kind])}</div> : null}
             {view.usage && view.state !== "streaming" ? (
@@ -89,7 +142,17 @@ function AgentTurn({ view, tr }: { view: SidechatTurnView; tr: SidechatTranslato
     );
 }
 
-function Entry({ entry, tr }: { entry: SidechatEntry; tr: SidechatTranslator }) {
+function Entry({
+    entry,
+    tr,
+    showThinking,
+    thinkingDefaultOpen,
+}: {
+    entry: SidechatEntry;
+    tr: SidechatTranslator;
+    showThinking: boolean;
+    thinkingDefaultOpen: boolean;
+}) {
     if (entry.kind === "user") {
         return (
             <div className="min-w-0 rounded-md bg-fill-subtle px-2 py-1.5">
@@ -97,7 +160,14 @@ function Entry({ entry, tr }: { entry: SidechatEntry; tr: SidechatTranslator }) 
             </div>
         );
     }
-    return <AgentTurn view={entry.view} tr={tr} />;
+    return (
+        <AgentTurn
+            view={entry.view}
+            tr={tr}
+            showThinking={showThinking}
+            thinkingDefaultOpen={thinkingDefaultOpen}
+        />
+    );
 }
 
 /** A failure that is not part of a turn: one raised before the model was asked at all. */
@@ -128,6 +198,8 @@ function SettingsDialog({
     onClose: () => void;
 }) {
     const [draft, setDraft] = useState<SidechatSettings>(snapshot.settings);
+    const [showThinking, setShowThinking] = useState(snapshot.showThinking);
+    const [collapseThinking, setCollapseThinking] = useState(snapshot.collapseThinking);
     const [saving, setSaving] = useState(false);
     const [credentialBusy, setCredentialBusy] = useState(false);
     const freeze = ui.useFreezeGuard();
@@ -138,6 +210,9 @@ function SettingsDialog({
     const save = freeze.run(async () => {
         setSaving(true);
         const done = await session.saveSettings(draft);
+        if (showThinking !== snapshot.showThinking || collapseThinking !== snapshot.collapseThinking) {
+            await session.savePreferences({ showThinking, collapseThinking });
+        }
         setSaving(false);
         if (done) {
             onClose();
@@ -205,6 +280,31 @@ function SettingsDialog({
                             onChange={event => setDraft({ ...draft, model: event.target.value })}
                         />
                         <div className="mt-1 text-2xs leading-4 text-fg-subtle">{tr.t("modelHint")}</div>
+                    </div>
+                    <div className="flex min-w-0 flex-col gap-3 border-t border-edge pt-3">
+                        <div className="flex min-w-0 items-center justify-between gap-3">
+                            <div className="min-w-0">
+                                <div className="text-xs text-fg">{tr.t("showThinking")}</div>
+                                <div className="text-2xs leading-4 text-fg-subtle">{tr.t("showThinkingHint")}</div>
+                            </div>
+                            <ui.Switch
+                                checked={showThinking}
+                                onCheckedChange={setShowThinking}
+                                aria-label={tr.t("showThinking")}
+                            />
+                        </div>
+                        <div className="flex min-w-0 items-center justify-between gap-3">
+                            <div className="min-w-0">
+                                <div className="text-xs text-fg">{tr.t("collapseThinking")}</div>
+                                <div className="text-2xs leading-4 text-fg-subtle">{tr.t("collapseThinkingHint")}</div>
+                            </div>
+                            <ui.Switch
+                                checked={collapseThinking}
+                                disabled={!showThinking}
+                                onCheckedChange={setCollapseThinking}
+                                aria-label={tr.t("collapseThinking")}
+                            />
+                        </div>
                     </div>
                     <div className="flex min-w-0 items-center justify-between gap-3 border-t border-edge pt-3">
                         <div className="min-w-0">
@@ -417,11 +517,28 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                               * right after it, with its own announcements off.
                               */}
                             <div role="log" aria-live="polite" aria-relevant="additions" aria-label={tr.t("transcriptAria")} className="flex min-w-0 flex-col gap-2 empty:hidden">
-                                {settled.map(entry => <Entry key={entry.kind === "user" ? entry.id : entry.view.id} entry={entry} tr={tr} />)}
+                                {settled.map(entry => (
+                                    <Entry
+                                        key={entry.kind === "user" ? entry.id : entry.view.id}
+                                        entry={entry}
+                                        tr={tr}
+                                        showThinking={snapshot.showThinking}
+                                        thinkingDefaultOpen={!snapshot.collapseThinking}
+                                    />
+                                ))}
                             </div>
                             {streaming && streaming.kind === "agent" ? (
                                 <div aria-live="off" className="flex min-w-0 flex-col gap-2">
-                                    <AgentTurn view={streaming.view} tr={tr} />
+                                    <AgentTurn
+                                        view={streaming.view}
+                                        tr={tr}
+                                        showThinking={snapshot.showThinking}
+                                        thinkingDefaultOpen={!snapshot.collapseThinking}
+                                    />
+                                </div>
+                            ) : snapshot.running ? (
+                                <div aria-live="off">
+                                    <WorkingRow tr={tr} />
                                 </div>
                             ) : null}
                             {snapshot.error ? <Notice error={snapshot.error} tr={tr} /> : null}

@@ -188,6 +188,31 @@ describe("reading what is stored", () => {
         expect(session.getSnapshot().settings).toEqual({ protocol: "anthropic", baseUrl: "", model: "" });
         expect(session.getSnapshot().configured).toBe(false);
     });
+
+    it("reads the display preferences from this machine, and writes them back", async () => {
+        const { app, written, storageDocuments } = makeApp();
+        storageDocuments.set("preferences/display", { showThinking: false, collapseThinking: true });
+        const session = new SidechatSession(app);
+        await session.load();
+        expect(session.getSnapshot()).toMatchObject({ showThinking: false, collapseThinking: true });
+        expect(await session.savePreferences({ showThinking: true })).toBe(true);
+        expect(session.getSnapshot()).toMatchObject({ showThinking: true, collapseThinking: true });
+        expect(storageDocuments.get("preferences/display")).toEqual({ showThinking: true, collapseThinking: true });
+        // The provider settings in the project are untouched: this is a preference of this machine.
+        expect(written.settings).toBeUndefined();
+
+        const reopened = new SidechatSession(app);
+        await reopened.load();
+        expect(reopened.getSnapshot()).toMatchObject({ showThinking: true, collapseThinking: true });
+    });
+
+    it("shows thinking and leaves it open when nothing is stored or the stored value is unusable", async () => {
+        const { app, storageDocuments } = makeApp();
+        storageDocuments.set("preferences/display", "not a document");
+        const session = new SidechatSession(app);
+        await session.load();
+        expect(session.getSnapshot()).toMatchObject({ showThinking: true, collapseThinking: false });
+    });
 });
 
 describe("saving the provider settings", () => {
@@ -538,7 +563,10 @@ describe("several conversations", () => {
         });
         const session = new SidechatSession(app);
         await session.load();
-        expect(session.getSnapshot().entries).toEqual(legacyEntries);
+        expect(session.getSnapshot().entries).toEqual([
+            legacyEntries[0],
+            { kind: "agent", view: { ...legacyEntries[1].view, thinking: "", pending: false } },
+        ]);
         expect(session.getSnapshot().sessions).toHaveLength(1);
         expect(session.getSnapshot().sessions[0].title).toBe("hello");
         expect(storageDocuments.has("conversation/current")).toBe(false);

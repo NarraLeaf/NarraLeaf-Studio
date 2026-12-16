@@ -4,10 +4,12 @@ import {
     HostRequestError,
     SidechatError,
     classifyProviderError,
+    createProvider,
     createRelay,
     normalizeBaseUrl,
     resetLearnedFeatures,
     type NetworkBridge,
+    type SidechatEvent,
 } from "./providers";
 
 /**
@@ -215,5 +217,120 @@ describe("what an endpoint has already refused", () => {
     it("is forgotten on request, so a new conversation starts from nothing", () => {
         resetLearnedFeatures();
         expect(() => resetLearnedFeatures()).not.toThrow();
+    });
+});
+
+describe("the thinking a provider returns", () => {
+    const sse = (body: string) => new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    const openaiChunk = (delta: Record<string, unknown>, finish: string | null = null) =>
+        `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+    const anthropicFrame = (value: { type: string }) => `event: ${value.type}\ndata: ${JSON.stringify(value)}\n\n`;
+
+    it("asks an OpenAI-compatible endpoint for reasoning, streams it, and keeps it for the replay", async () => {
+        resetLearnedFeatures();
+        const bodies: Record<string, unknown>[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return sse(
+                openaiChunk({ role: "assistant", reasoning_content: "Think " })
+                + openaiChunk({ reasoning_content: "first." })
+                + openaiChunk({ content: "Done." })
+                + openaiChunk({}, "stop")
+                + "data: [DONE]\n\n",
+            );
+        }) as typeof fetch;
+        const provider = createProvider("openai", "https://model.example/v1", "m", relay);
+        const events: SidechatEvent[] = [];
+        const answer = await provider.stream({ system: "s", messages: [], tools: [] }, event => events.push(event), new AbortController().signal);
+        expect(bodies[0]).toMatchObject({ reasoning_effort: "high", model: "m", stream: true });
+        expect(events.filter(event => event.type === "thinking")).toEqual([
+            { type: "thinking", text: "Think " },
+            { type: "thinking", text: "first." },
+        ]);
+        expect(answer.raw).toMatchObject({ reasoning_content: "Think first.", content: "Done." });
+        expect(answer.parts).toEqual([{ type: "text", text: "Done." }]);
+    });
+
+    it("sends again without reasoning when an endpoint refuses the field", async () => {
+        resetLearnedFeatures();
+        const bodies: Record<string, unknown>[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+            bodies.push(body);
+            if (bodies.length === 1) {
+                return new Response(
+                    JSON.stringify({ error: { message: "Unsupported parameter: reasoning_effort is not supported with this model.", type: "invalid_request_error", param: "reasoning_effort", code: null } }),
+                    { status: 400, headers: { "content-type": "application/json" } },
+                );
+            }
+            return sse(openaiChunk({ content: "Done." }) + openaiChunk({}, "stop") + "data: [DONE]\n\n");
+        }) as typeof fetch;
+        const provider = createProvider("openai", "https://plain.example/v1", "m", relay);
+        const answer = await provider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
+        expect(bodies).toHaveLength(2);
+        expect(bodies[0]).toMatchObject({ reasoning_effort: "high" });
+        expect(bodies[1]).not.toHaveProperty("reasoning_effort");
+        expect(answer.parts).toEqual([{ type: "text", text: "Done." }]);
+    });
+
+    it("asks Anthropic for thinking, streams it, and keeps the thinking blocks in the raw content", async () => {
+        resetLearnedFeatures();
+        const bodies: Record<string, unknown>[] = [];
+        const frames = [
+            { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "m", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } },
+            { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
+            { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Hmm" } },
+            { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig" } },
+            { type: "content_block_stop", index: 0 },
+            { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+            { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Done." } },
+            { type: "content_block_stop", index: 1 },
+            { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 2 } },
+            { type: "message_stop" },
+        ];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+            return sse(frames.map(frame => anthropicFrame(frame)).join(""));
+        }) as typeof fetch;
+        const provider = createProvider("anthropic", "https://anthropic.example", "m", relay);
+        const events: SidechatEvent[] = [];
+        const answer = await provider.stream({ system: "s", messages: [], tools: [] }, event => events.push(event), new AbortController().signal);
+        expect(bodies[0]).toMatchObject({ thinking: { type: "enabled", budget_tokens: 2048 }, stream: true });
+        expect(events.filter(event => event.type === "thinking")).toEqual([{ type: "thinking", text: "Hmm" }]);
+        expect(answer.raw).toEqual([
+            { type: "thinking", thinking: "Hmm", signature: "sig" },
+            { type: "text", text: "Done." },
+        ]);
+        expect(answer.parts).toEqual([{ type: "text", text: "Done." }]);
+    });
+
+    it("sends again without thinking when an Anthropic model refuses it", async () => {
+        resetLearnedFeatures();
+        const bodies: Record<string, unknown>[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+            bodies.push(body);
+            if (bodies.length === 1) {
+                return new Response(
+                    JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "thinking is not supported for this model" } }),
+                    { status: 400, headers: { "content-type": "application/json" } },
+                );
+            }
+            const frames = [
+                { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "m", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } },
+                { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+                { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Done." } },
+                { type: "content_block_stop", index: 0 },
+                { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 2 } },
+                { type: "message_stop" },
+            ];
+            return sse(frames.map(frame => anthropicFrame(frame)).join(""));
+        }) as typeof fetch;
+        const provider = createProvider("anthropic", "https://plain-anthropic.example", "m", relay);
+        const answer = await provider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
+        expect(bodies).toHaveLength(2);
+        expect(bodies[0]).toMatchObject({ thinking: { type: "enabled", budget_tokens: 2048 } });
+        expect(bodies[1]).not.toHaveProperty("thinking");
+        expect(answer.parts).toEqual([{ type: "text", text: "Done." }]);
     });
 });

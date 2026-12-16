@@ -60,7 +60,15 @@ export type SessionIndex = {
 
 type StoredError = { kind: SidechatErrorKind; message: string };
 
-type StoredTurnView = Omit<SidechatTurnView, "error"> & { error?: StoredError };
+/**
+ * A turn as an older version stored it has neither thinking nor a pending flag, so both stay
+ * optional on the way in and are filled when the conversation is restored.
+ */
+type StoredTurnView = Omit<SidechatTurnView, "error" | "thinking" | "pending"> & {
+    error?: StoredError;
+    thinking?: string;
+    pending?: boolean;
+};
 
 type StoredEntry =
     | { kind: "user"; id: string; text: string }
@@ -129,7 +137,12 @@ function restoreEntry(entry: StoredEntry): SidechatEntry {
         return { kind: "user", id: entry.id, text: entry.text };
     }
     const { error, ...view } = entry.view;
-    return { kind: "agent", view: error ? { ...view, error: new SidechatError(error.kind, error.message) } : view };
+    const restored: Omit<SidechatTurnView, "error"> = {
+        ...view,
+        thinking: typeof view.thinking === "string" ? view.thinking : "",
+        pending: false,
+    };
+    return { kind: "agent", view: error ? { ...restored, error: new SidechatError(error.kind, error.message) } : restored };
 }
 
 const TURN_STATES = ["streaming", "done", "stopped", "failed"];
@@ -155,6 +168,8 @@ function isStoredEntry(value: unknown): value is StoredEntry {
     const view = value.view;
     return typeof view.id === "string"
         && typeof view.text === "string"
+        && (view.thinking === undefined || typeof view.thinking === "string")
+        && (view.pending === undefined || typeof view.pending === "boolean")
         && Array.isArray(view.tools)
         && typeof view.state === "string" && TURN_STATES.includes(view.state)
         && (view.error === undefined || isStoredError(view.error));

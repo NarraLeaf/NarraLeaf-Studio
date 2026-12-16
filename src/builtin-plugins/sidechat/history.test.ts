@@ -19,7 +19,7 @@ const MESSAGES: SidechatMessage[] = [
 
 const ENTRIES: SidechatEntry[] = [
     { kind: "user", id: "user-1", text: "read the hallway" },
-    { kind: "agent", view: { id: "turn-1", text: "Done.", tools: [{ id: "c1", name: "story_show", title: "Read a scene", state: "done" }], state: "done" } },
+    { kind: "agent", view: { id: "turn-1", text: "Done.", thinking: "Read first.", tools: [{ id: "c1", name: "story_show", title: "Read a scene", state: "done" }], state: "done", pending: false } },
 ];
 
 /** The document as the store would hand it back: a copy with no classes left in it. */
@@ -38,13 +38,27 @@ describe("the conversation as it is kept", () => {
     it("keeps a failed turn's kind and sentence, and makes them an error again", () => {
         const failed: SidechatEntry = {
             kind: "agent",
-            view: { id: "turn-2", text: "", tools: [], state: "failed", error: new SidechatError("rate_limit", "slow down") },
+            view: { id: "turn-2", text: "", thinking: "", tools: [], state: "failed", pending: false, error: new SidechatError("rate_limit", "slow down") },
         };
         const restored = restoreConversation(throughJson(storeConversation([failed], [], 2)));
         const entry = restored?.entries[0];
         expect(entry?.kind === "agent" && entry.view.error).toBeInstanceOf(SidechatError);
         expect(entry?.kind === "agent" && entry.view.error?.kind).toBe("rate_limit");
         expect(entry?.kind === "agent" && entry.view.error?.message).toBe("slow down");
+    });
+
+    it("draws a turn stored before thinking existed as one without it", () => {
+        const restored = restoreConversation({
+            version: 1,
+            entryCounter: 1,
+            entries: [
+                { kind: "user", id: "user-1", text: "hello" },
+                { kind: "agent", view: { id: "turn-1", text: "Done.", tools: [], state: "done" } },
+            ],
+            messages: [{ role: "user", text: "hello" }],
+        });
+        const entry = restored?.entries[1];
+        expect(entry?.kind === "agent" && entry.view).toMatchObject({ thinking: "", pending: false, text: "Done." });
     });
 
     it("answers null for a document this version cannot draw", () => {
