@@ -10,10 +10,34 @@ const { postcssPlugin } = require('./postCss-plugin');
 const { runtimeAliasPlugin } = require('./runtime-alias-plugin');
 // Records which npm packages each runtime bundle contains, for the notice every game ships.
 const { thirdPartyNoticesPlugin } = require('./third-party-notices');
+const { privateBindingsRoot } = require('../../src/bindings/locate');
 
 const runtimeSourceDir = path.join(rootDir, 'src', 'runtime');
 const defaultRuntimeOutDir = path.join(rootDir, 'dist', 'runtime');
 const runtimeTsconfig = path.join(runtimeSourceDir, 'tsconfig.json');
+
+/**
+ * Bundle the real private reader only when the private package is installed.
+ * Without it, esbuild resolves the open community shim instead and the runtime
+ * works for loose builds without copying the private sidecars.
+ */
+function privateBindingsRuntimePlugin(privateRoot) {
+    if (!privateRoot) {
+        return null;
+    }
+    const replacements = new Map([
+        ['@narraleaf/bindings', path.join(privateRoot, 'dist', 'index.js')],
+        ['@narraleaf/bindings/read', path.join(privateRoot, 'dist', 'read.js')],
+    ]);
+    return {
+        name: 'private-bindings-runtime',
+        setup(build) {
+            build.onResolve({ filter: /^@narraleaf\/bindings(?:\/read)?$/ }, args => (
+                replacements.has(args.path) ? { path: replacements.get(args.path) } : null
+            ));
+        },
+    };
+}
 
 function runtimeHtml() {
     // NOTE: the Content-Security-Policy is intentionally NOT baked in here. It is
@@ -81,6 +105,7 @@ async function buildRuntime(options = {}) {
     // their frame rate. `--dev` only keeps sourcemaps on for readable stacks.
     const dev = options.dev ?? isDev();
     const runtimeOutDir = options.outDir ?? defaultRuntimeOutDir;
+    const privateRoot = privateBindingsRoot();
     console.log(`[build-runtime] Building production runtime${dev ? ' (with sourcemaps)' : ''}...`);
 
     fs.rmSync(runtimeOutDir, { recursive: true, force: true });
@@ -114,7 +139,7 @@ async function buildRuntime(options = {}) {
         outfile: path.join(runtimeOutDir, 'main.js'),
         // koffi is not inlined, but its code still reaches every desktop game: the pack compiler
         // copies it beside main.js without its licence file, so the notice has to carry it.
-        plugins: [thirdPartyNoticesPlugin({ shipsWith: ['koffi'] })],
+        plugins: [privateBindingsRuntimePlugin(privateRoot), thirdPartyNoticesPlugin({ shipsWith: ['koffi'] })].filter(Boolean),
     });
 
     await esbuild.build({
@@ -190,7 +215,7 @@ async function buildRuntime(options = {}) {
 
     fs.writeFileSync(path.join(runtimeOutDir, 'index.html'), runtimeHtml(), 'utf-8');
 
-    copyRuntimeSupportSidecar(runtimeOutDir);
+    copyRuntimeSupportSidecar(runtimeOutDir, privateRoot);
 
     // Build marker consumed by the game pack compiler (gameRuntimeArtifactCompiler's
     // assertRuntimeDistReady): packs refuse to ship a dist/runtime that was not
@@ -248,22 +273,25 @@ function readEngineVersion() {
     }
 }
 
-// The bundled runtime main.js reaches for sibling support modules through
-// requires the bundler cannot inline (the specifiers are computed, not literals),
-// so those modules are neither embedded in main.js nor emitted. They must sit
-// next to main.js at runtime; copyRuntimeFiles() then carries them into every
-// packed app. Emitted for every pack because the requires run eagerly at
-// startup; the modules themselves are inert until the runtime asks them to work.
+// When the runtime is bundled against @narraleaf/bindings, its main.js reaches
+// for sibling support modules through requires the bundler cannot inline (the
+// specifiers are computed, not literals), so those modules are neither embedded
+// in main.js nor emitted. They must sit next to main.js at runtime; the pack
+// compiler copies them into a pack when they are present. A community runtime
+// bundles the open shim instead and emits none; the compiler accepts either
+// shape for loose builds and requires them for protected or patchable builds.
 //
 // These are opaque support files of @narraleaf/bindings; treat them as a black
 // box and ship them verbatim. The list must track the codec package's
 // computed-require sidecars (bindings.js loads the codec addon; vendor.js is the
-// codec's key-gating module) — keep it in sync with REQUIRED_RUNTIME_FILES in
-// gameRuntimeArtifactCompiler.ts.
+// codec's key-gating module).
 const RUNTIME_SUPPORT_SIDECARS = ['bindings.js', 'vendor.js'];
 
-function copyRuntimeSupportSidecar(runtimeOutDir) {
-    const packageRuntimeDir = path.dirname(require.resolve('@narraleaf/bindings/read'));
+function copyRuntimeSupportSidecar(runtimeOutDir, privateRoot) {
+    if (!privateRoot) {
+        return;
+    }
+    const packageRuntimeDir = path.dirname(path.join(privateRoot, 'dist', 'read.js'));
     for (const sidecar of RUNTIME_SUPPORT_SIDECARS) {
         const source = path.join(packageRuntimeDir, sidecar);
         if (!fs.existsSync(source)) {

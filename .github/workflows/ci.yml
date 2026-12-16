@@ -6,10 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
-# `packages: read` is what lets the run's own GITHUB_TOKEN pull the @narraleaf
-# scope from GitHub Packages. Declared explicitly because the repository default
-# is contents-only, and a workflow that names any permission gets exactly what it
-# names - so `contents: read` has to be spelled out beside it.
+# `packages: read` is what lets the run's own GITHUB_TOKEN pull the private
+# @narraleaf/bindings package from GitHub Packages after the public workspace
+# install. Declared explicitly because a workflow that names any permission gets
+# exactly what it names - so `contents: read` is spelled out beside it.
 permissions:
   contents: read
   packages: read
@@ -187,6 +187,9 @@ jobs:
       - name: Install dependencies
         run: yarn install --no-immutable
 
+      - name: Install private bindings
+        run: yarn install:private
+
       # --publish never: packaging is the test here, releasing is not.
       # CSC_IDENTITY_AUTO_DISCOVERY=false keeps electron-builder from hunting
       # for a signing identity the runner does not have.
@@ -203,6 +206,7 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
           NLS_REQUIRE_FFMPEG: "1"
+          NLS_REQUIRE_PRIVATE_BINDINGS: "1"
 
       # The other half of the gate above. Staging into resources/ and getting
       # into the installer are two different steps with two different owners, and

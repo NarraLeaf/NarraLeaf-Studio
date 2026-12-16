@@ -90,12 +90,11 @@ files:
     to: public
     filter:
       - '**/*'
-# The one thing the patterns above cannot say. node_modules is copied by a
-# separate walker that reads only the `!` patterns from `files` and applies an
-# extension blocklist of its own, so no pattern here can put back a file that
-# list drops - and it drops every `*.a`, which is how @narraleaf/bindings names
-# the precompiled archives a protected game build links against. This hook is
-# the only way to keep them; it explains itself.
+# The private @narraleaf/bindings package ships through extraResources below,
+# whose file matcher does not apply the node_modules extension blocklist. This
+# hook remains a guard for any copy electron-builder still collects from
+# node_modules, where it drops every `*.a` - the extension of the precompiled
+# archives a protected game build links against. It explains itself.
 onNodeModuleFile: ./project/build/keep-precompiled-archives.js
 extraMetadata:
   main: dist/main/index.js

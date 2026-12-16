@@ -122,7 +122,7 @@ corepack enable
 yarn install
 ```
 
-`@narraleaf/encryption` is published to GitHub Packages. The install needs a `read:packages` credential for the `@narraleaf` scope in `~/.yarnrc.yml`; the repository's `.yarnrc.yml` holds only the registry address.
+`yarn install` needs no private registry credentials. The closed-source asset-protection package (`@narraleaf/bindings`) is optional: community checkouts link an open development shim so `yarn dev`, previews and unprotected builds work without it. Maintainers with GitHub Packages access can run `yarn install:private` to enable asset protection, patch and DLC export, and Android/iOS packaging.
 
 ### Running
 

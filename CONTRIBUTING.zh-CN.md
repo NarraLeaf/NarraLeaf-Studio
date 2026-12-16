@@ -21,7 +21,7 @@ corepack enable
 yarn install
 ```
 
-`@narraleaf/encryption` 发布在 GitHub Packages。安装时需要在 `~/.yarnrc.yml` 中为 `@narraleaf` 作用域配置具有 `read:packages` 权限的凭据；仓库中的 `.yarnrc.yml` 只包含注册表地址
+普通 `yarn install` 不要求私有 registry 凭据。闭源的资产保护包 `@narraleaf/bindings` 属于可选组件，只有具备 GitHub Packages 权限的维护者需要通过 `yarn install:private` 单独安装。社区检出会链接 `src/bindings` 中的开源垫片，`yarn dev`、预览、无保护构建与核心测试均可直接运行；缺少私有包时，资产保护、补丁或 DLC 导出以及 Android 或 iOS 打包会给出明确错误
 
 仓库不提交 `yarn.lock`；CI 使用 `yarn install --no-immutable` 安装依赖。请勿将锁文件加入 Pull Request
 

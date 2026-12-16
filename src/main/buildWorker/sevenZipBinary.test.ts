@@ -66,7 +66,7 @@ describe("sevenZipPath", () => {
                 bundle: true,
                 // Exactly the main process's list, which does not name 7zip-bin: that is the whole
                 // point. Adding it here would test the workaround instead of the fix.
-                external: ["electron", "esbuild", "@narraleaf/bindings", "koffi", "electron-updater"],
+                external: ["electron", "esbuild", "koffi", "electron-updater"],
                 target: ["node18"],
                 tsconfig: path.join(MAIN_ROOT, "tsconfig.json"),
             });

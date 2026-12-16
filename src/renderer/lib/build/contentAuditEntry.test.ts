@@ -2,7 +2,7 @@ import crypto from "crypto";
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { createAssetArchive } from "@narraleaf/bindings";
+import { createAssetArchive, privateBindingsAvailable, privateBindingsPackageRoot } from "@narraleaf/bindings";
 import { ASSET_ARCHIVE_FILENAME, ARCHIVE_READER_FILENAME } from "@narraleaf/bindings/read";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GAME_RUNTIME_BUNDLE_PACK_ENTRY, gameRuntimeBundleAssetEntry, gameRuntimeBundleModelEntry } from "@shared/utils/gameRuntimeBundle";
@@ -20,6 +20,7 @@ import { runShippedContentAudit } from "./contentAuditEntry";
 const IMAGE_ID = "00000000-0000-4000-8000-0000000000a1";
 const MODEL_ID = "00000000-0000-4000-8000-0000000000a2";
 const MISSING_ID = "00000000-0000-4000-8000-0000000000a3";
+const privateBindings = privateBindingsAvailable();
 
 let tempDir: string;
 
@@ -85,9 +86,8 @@ function packNaming(assetIds: string[], modelBundles: string[]): GameRuntimePack
  * ships.
  */
 async function copyProtectionComponent(appDir: string): Promise<void> {
-    const packageRoot = path.dirname(path.dirname(require.resolve("@narraleaf/bindings")));
     const prebuild = path.join(
-        packageRoot,
+        privateBindingsPackageRoot(),
         "prebuilds",
         `${process.platform}-${process.arch}`,
         "bindings.node",
@@ -115,7 +115,7 @@ async function sealPackage(
     return appDir;
 }
 
-describe("the shipped content audit on a protected package", () => {
+describe.skipIf(!privateBindings)("the shipped content audit on a protected package", () => {
     it("resolves an ordinary asset by deriving its entry from the id", async () => {
         const appDir = await sealPackage(packNaming([IMAGE_ID], []), {
             [gameRuntimeBundleAssetEntry(IMAGE_ID)]: "image bytes",

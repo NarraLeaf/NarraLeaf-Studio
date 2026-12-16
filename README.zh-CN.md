@@ -109,7 +109,7 @@ corepack enable
 yarn install
 ```
 
-`@narraleaf/encryption` 发布在 GitHub Packages。安装时需要在 `~/.yarnrc.yml` 中为 `@narraleaf` 作用域配置具有 `read:packages` 权限的凭据；仓库中的 `.yarnrc.yml` 只包含注册表地址
+普通 `yarn install` 不要求私有 registry 凭据。闭源的资产保护包 `@narraleaf/bindings` 属于可选组件：社区检出通过开源开发垫片运行，`yarn dev`、预览与无保护构建都不需要它。具备 GitHub Packages 权限的维护者先运行 `yarn install:private`，即可启用资产保护、补丁与 DLC 导出，以及 Android/iOS 打包
 
 ### 运行
 

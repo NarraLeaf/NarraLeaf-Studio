@@ -17,9 +17,8 @@
  */
 
 import fs from "fs/promises";
-import { createRequire } from "module";
 import path from "path";
-import { archiveReaderPathFor } from "@narraleaf/bindings";
+import { archiveReaderPathFor, privateBindingsPackageRoot } from "@narraleaf/bindings";
 import { unpackAsarPath } from "../utils/asarPath";
 import { assertMachOSlice, buildFatMachO, type MachOArch } from "./fatMachO";
 
@@ -83,10 +82,9 @@ export function hostCodecTarget(): string {
  * changes nothing.
  */
 export function codecArchiveDir(): string {
-    // `<root>/dist/index.js` -> `<root>`, which is where the package keeps its
-    // prebuilds. Resolvable by construction: this module imports the package.
-    const packageRoot = path.dirname(path.dirname(createRequire(__filename).resolve("@narraleaf/bindings")));
-    return unpackAsarPath(path.join(packageRoot, "prebuilds"));
+    // The community shim resolves the optional private package from the maintainer install or
+    // Studio's staged resources, so this is the real package root rather than the shim's own.
+    return unpackAsarPath(path.join(privateBindingsPackageRoot(), "prebuilds"));
 }
 
 /**

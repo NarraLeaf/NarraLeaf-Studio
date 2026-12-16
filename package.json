@@ -19,6 +19,7 @@
   "author": "NarraLeaf Project",
   "main": "dist/main/index.js",
   "scripts": {
+    "install:private": "node scripts/install-private-bindings.mjs",
     "build": "yarn build:runtime && yarn build:main && yarn build:apps && yarn build:builtin-plugins",
     "build:dev": "yarn build:runtime:dev && yarn build:main:dev && yarn build:apps:dev && yarn build:builtin-plugins:dev",
     "build:apps": "node project/build/build-apps.js",

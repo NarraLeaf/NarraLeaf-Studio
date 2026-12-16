@@ -11,6 +11,7 @@ import {
     archiveReaderPath,
     ASSET_ARCHIVE_FILENAME,
     ARCHIVE_READER_FILENAME,
+    privateBindingsAvailable,
 } from "@narraleaf/bindings";
 import { GAME_RUNTIME_PACK_SCHEMA_VERSION, type GameRuntimePackV1 } from "@shared/types/gameRuntime";
 import { dlcArtifactFileName, dlcDirectoryName } from "@shared/utils/dlcDelivery";
@@ -18,6 +19,8 @@ import { PATCH_DIRECTORY_NAME } from "@shared/utils/patchDelivery";
 import { diffPack, PACK_DELTA_VERSION } from "@shared/utils/packDelta";
 import { openAssetArchive } from "@narraleaf/bindings/read";
 import { BoundedBufferCache, createRuntimeResources } from "./runtimeResources";
+
+const privateBindings = privateBindingsAvailable();
 
 describe("BoundedBufferCache", () => {
     it("evicts the least recently used entries once over budget", () => {
@@ -61,7 +64,7 @@ describe("BoundedBufferCache", () => {
  * key passed - because that is precisely what an attacker who has replaced the
  * main process also has.
  */
-describe("protected runtime resources", () => {
+describe.skipIf(!privateBindings)("protected runtime resources", () => {
     let root: string;
 
     beforeEach(async () => {
@@ -191,7 +194,7 @@ describe("protected runtime resources", () => {
  * not. So these open genuine patches produced by the real writer, including the
  * ones a hostile file would be.
  */
-describe("patched runtime resources", () => {
+describe.skipIf(!privateBindings)("patched runtime resources", () => {
     const TITLE = "com.example.patched";
     let root: string;
 
@@ -649,7 +652,7 @@ describe("patched runtime resources", () => {
  * with it on purpose. What is tested here is only what a DLC adds: where it is found, what it says
  * about itself, and the one thing it can be refused for.
  */
-describe("DLC layers", () => {
+describe.skipIf(!privateBindings)("DLC layers", () => {
     const TITLE = "com.example.dlc";
     let root: string;
 

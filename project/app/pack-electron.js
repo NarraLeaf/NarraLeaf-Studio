@@ -15,6 +15,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { assertStudioNoticesComplete } = require('../build/third-party-notices');
+const { privateBindingsRoot } = require('../../src/bindings/locate');
 
 function run(cmd, args = [], opts = {}) {
     return new Promise((resolve, reject) => {
@@ -72,7 +73,34 @@ function stageMlRuntime(rootDir) {
     }
 }
 
-(async () => {
+/**
+ * Stage the optional private bindings package as an extra resource. A community build omits it
+ * and disables protected features; official builds set NLS_REQUIRE_PRIVATE_BINDINGS=1 so a
+ * missing staging step fails instead of silently shipping without asset protection.
+ */
+function stagePrivateBindings(rootDir) {
+    const from = privateBindingsRoot();
+    const to = path.join(rootDir, 'resources', 'private-bindings');
+    if (from && path.resolve(from) === path.resolve(to)) {
+        console.log('[pack] Private @narraleaf/bindings is already staged.');
+        return;
+    }
+    fs.rmSync(to, { recursive: true, force: true });
+    if (!from) {
+        if (process.env.NLS_REQUIRE_PRIVATE_BINDINGS === '1') {
+            throw new Error(
+                'Private @narraleaf/bindings is required for this package but is not installed. '
+                + 'Run `yarn install:private` first.',
+            );
+        }
+        console.log('[pack] Private @narraleaf/bindings is not installed; packaging community Studio without protected features.');
+        return;
+    }
+    fs.cpSync(from, to, { recursive: true });
+    console.log('[pack] Staged private @narraleaf/bindings.');
+}
+
+async function main() {
     const rootDir = path.resolve(__dirname, '../..');
     process.chdir(rootDir);
 
@@ -107,6 +135,9 @@ function stageMlRuntime(rootDir) {
         console.log('[pack] Staging the head detector runtime...');
         stageMlRuntime(rootDir);
 
+        console.log('[pack] Staging optional private bindings...');
+        stagePrivateBindings(rootDir);
+
         // --arch goes to both staging steps below and to none of the ones above: these two write
         // native binaries that electron-builder then copies into the installer wholesale, and the
         // runner's architecture is not the installer's. See targetArch above. Getting it wrong
@@ -138,4 +169,10 @@ function stageMlRuntime(rootDir) {
         console.error('[pack] Failed:', err);
         process.exit(1);
     }
-})();
+}
+
+module.exports = { stagePrivateBindings };
+
+if (require.main === module) {
+    void main();
+}

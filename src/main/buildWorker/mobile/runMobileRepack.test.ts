@@ -5,7 +5,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { afterEach, describe, expect, it } from "vitest";
-import { isPackedPayload, packBuffer, wrapPackKey } from "@narraleaf/bindings";
+import { isPackedPayload, packBuffer, privateBindingsAvailable, wrapPackKey } from "@narraleaf/bindings";
 import { parseBinaryManifest } from "./axml";
 import { parseArscPackageNames } from "./arsc";
 import { verifyApkV2 } from "./apkSigningV2";
@@ -122,10 +122,11 @@ async function makeJob(overrides: Partial<GameBuildWorkerMobileJob> = {}): Promi
     };
 }
 
+const privateBindings = privateBindingsAvailable();
 const logs: string[] = [];
 const log = (level: string, message: string) => void logs.push(`${level}: ${message}`);
 
-describe("runMobileRepack against the real shell templates", () => {
+describe.skipIf(!privateBindings)("runMobileRepack against the real shell templates", () => {
     it("produces an installable APK carrying the game and the target identity", async () => {
         const job = await makeJob();
         const outputDir = await tempDir("nls-out-");
@@ -430,7 +431,7 @@ describe("runMobileRepack against the real shell templates", () => {
  * keytool's own SHA-256 of the certificate, recorded when the fixture keystore
  * was made, so a signature by anything else cannot pass.
  */
-describe("runMobileRepack with an author's release keystore", () => {
+describe.skipIf(!privateBindings)("runMobileRepack with an author's release keystore", () => {
     /** The SHA-256 of the certificate the APK's v2 signature actually carries. */
     function signerFingerprint(apk: Buffer): string {
         const result = verifyApkV2(apk);

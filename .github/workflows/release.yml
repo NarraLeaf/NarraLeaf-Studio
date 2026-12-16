@@ -50,8 +50,8 @@ on:
   workflow_dispatch:
 
 # The publish job creates the Release and uploads assets; the token needs write.
-# `packages: read` is for the install step instead: the @narraleaf scope comes
-# from GitHub Packages, which asks for a credential on every package it holds.
+# `packages: read` is for `yarn install:private`, which fetches the private
+# @narraleaf/bindings package from GitHub Packages.
 permissions:
   contents: write
   packages: read
@@ -113,6 +113,9 @@ jobs:
         run: yarn install --no-immutable
         env:
           npm_config_arch: ${{ matrix.electron_arch }}
+
+      - name: Install private bindings
+        run: yarn install:private
 
       # The certificate goes into a keychain of its own that exists for this job
       # only, unlocked and usable by codesign without a prompt. electron-builder is
@@ -195,6 +198,7 @@ jobs:
           yarn pack-electron ${{ matrix.args }} --publish never "${sign[@]}"
         env:
           NLS_REQUIRE_FFMPEG: "1"
+          NLS_REQUIRE_PRIVATE_BINDINGS: "1"
 
       # What makes the next update installable: Squirrel.Mac compares the new
       # bundle against this designated requirement, so it has to name the
@@ -333,7 +337,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: read
       id-token: write
     steps:
       - uses: actions/checkout@v4
@@ -347,12 +350,7 @@ jobs:
         run: corepack enable
 
       # The declarations are generated from Studio's source by the package's prepack script, which
-      # needs the repository's own dependencies - the same install the builds above do.
-      - name: Authenticate to GitHub Packages
-        run: node .github/scripts/write-packages-credential.mjs
-        env:
-          GITHUB_PACKAGES_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
+      # needs only the public root dependencies and the workspace shim.
       - name: Install dependencies
         run: yarn install --no-immutable
 

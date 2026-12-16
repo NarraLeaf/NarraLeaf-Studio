@@ -4,7 +4,7 @@ import { existsSync, readdirSync } from "fs";
 import os from "os";
 import path from "path";
 import { afterEach, describe, expect, it } from "vitest";
-import { wrapPackKey } from "@narraleaf/bindings";
+import { privateBindingsAvailable, wrapPackKey } from "@narraleaf/bindings";
 import { validateMobileShellManifest } from "./mobileShellManifest";
 import { runMobileRepack } from "./runMobileRepack";
 import { generateSigningIdentity } from "./signingIdentity";
@@ -126,6 +126,8 @@ async function releaseKeystore(): Promise<GameBuildWorkerAndroidSigning> {
     };
 }
 
+const privateBindings = privateBindingsAvailable();
+
 describe("the Android SDK oracle's availability", () => {
     it("is present when CI demands it", () => {
         // Without this, a runner whose SDK vanished would skip every oracle
@@ -139,7 +141,7 @@ describe("the Android SDK oracle's availability", () => {
 
 // Every case repacks the real template and starts a JVM tool cold, which takes
 // longer than vitest's default five seconds on a busy runner.
-describe.skipIf(!buildTools)("Google's tools on a Studio-built APK", { timeout: 60_000 }, () => {
+describe.skipIf(!buildTools || !privateBindings)("Google's tools on a Studio-built APK", { timeout: 60_000 }, () => {
     it("passes apksigner verification at the template's minSdk", async () => {
         const apk = await buildApk();
         // The authoritative answer to "will Android install this?": apksigner
