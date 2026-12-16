@@ -8,38 +8,17 @@
  * Comments in English per project convention.
  */
 
-import { isLoopbackAddress } from "@shared/utils/ownLoopbackGuard";
-
 /** How a request's name says where it goes: `scheme://host[:port]`, no path, no query. */
 export function originOf(url: URL): string {
     return url.origin;
 }
 
 /**
- * Whether an address is one this machine serves itself. A name counts when any address it resolves
- * to is loopback, because a name is not the destination.
- */
-export async function isLoopbackHost(hostname: string, lookup: (hostname: string) => Promise<readonly string[]>): Promise<boolean> {
-    const host = hostname.replace(/^\[|\]$/g, "");
-    const literal = host.includes(":") || /^\d+(\.\d+){3}$/.test(host);
-    if (literal) {
-        return isLoopbackAddress(host);
-    }
-    try {
-        const addresses = await lookup(host);
-        return addresses.some(isLoopbackAddress);
-    } catch {
-        // A name that will not resolve is not known to be local; the request will fail anyway.
-        return false;
-    }
-}
-
-/**
  * What is wrong with a request's address, or null when it may be sent.
  *
  * - Only http and https. Plain http is allowed: a model server on this machine and a forwarding
- *   service on the local network both speak it. The author is warned in the confirmation window
- *   when an address is plain http and not on this machine, because the key travels in the clear.
+ *   service on the local network both speak it. A plugin can warn about such an address in its own
+ *   settings, where the choice is made; this rule does not second-guess it per request.
  * - No credentials in the address: they would be sent to whatever the URL names, unprompted.
  * - The address is checked against Studio's own ports by the caller, which knows them.
  */
@@ -51,19 +30,6 @@ export async function requestUrlRefusal(url: URL): Promise<string | null> {
         return "An address may not carry a user name or password; use a sealed secret instead.";
     }
     return null;
-}
-
-/**
- * Whether a request to this address travels unencrypted over a network.
- *
- * Plain http to this machine stays on it, so only an address reachable from elsewhere counts.
- * The answer is for the confirmation window, not a rule: the author decides, knowing this.
- */
-export async function isPlainHttpOffMachine(
-    url: URL,
-    lookup: (hostname: string) => Promise<readonly string[]>,
-): Promise<boolean> {
-    return url.protocol === "http:" && !(await isLoopbackHost(url.hostname, lookup));
 }
 
 /** Header names a request may never carry: the ones that decide where or as whom it is sent. */

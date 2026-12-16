@@ -79,11 +79,6 @@ export type AgentAccessPromptProps =
         clientName: string;
         /** `scheme://host[:port]`, no path. */
         origin: string;
-        /**
-         * The request is plain http to an address off this machine, so it and any credential travel
-         * unencrypted. Main says so; the window warns in turn.
-         */
-        plainHttp: boolean;
     }
     | {
         /**

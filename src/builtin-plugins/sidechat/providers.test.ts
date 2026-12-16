@@ -6,6 +6,7 @@ import {
     classifyProviderError,
     createProvider,
     createRelay,
+    isPlainHttpOffMachineAddress,
     normalizeBaseUrl,
     resetLearnedFeatures,
     type NetworkBridge,
@@ -72,6 +73,39 @@ describe("the address an author types", () => {
 
     it("is refused when it carries a user name or password", () => {
         expect(() => normalizeBaseUrl("openai", "https://user:secret@api.example.com/v1")).toThrow(/user name or password/);
+    });
+});
+
+describe("whether an address is plain http off this machine", () => {
+    it("is true for plain http to another machine", () => {
+        expect(isPlainHttpOffMachineAddress("http://192.168.1.100:3425/v1")).toBe(true);
+        expect(isPlainHttpOffMachineAddress("http://model.example/v1")).toBe(true);
+        expect(isPlainHttpOffMachineAddress("http://8.8.8.8")).toBe(true);
+    });
+
+    it("is false for https", () => {
+        expect(isPlainHttpOffMachineAddress("https://model.example/v1")).toBe(false);
+        expect(isPlainHttpOffMachineAddress("https://192.168.1.100:3425/v1")).toBe(false);
+    });
+
+    it("is false for plain http to this machine", () => {
+        for (const typed of [
+            "http://localhost:11434/v1",
+            "http://LOCALHOST:11434/v1",
+            "http://localhost.:11434/v1",
+            "http://api.localhost:11434/v1",
+            "http://127.0.0.1:11434/v1",
+            "http://127.5.6.7:11434/v1",
+            "http://[::1]:11434/v1",
+            "http://2130706433:11434/v1",
+        ]) {
+            expect(isPlainHttpOffMachineAddress(typed), typed).toBe(false);
+        }
+    });
+
+    it("is false when the address is not a web address", () => {
+        expect(isPlainHttpOffMachineAddress("")).toBe(false);
+        expect(isPlainHttpOffMachineAddress("not a url")).toBe(false);
     });
 });
 

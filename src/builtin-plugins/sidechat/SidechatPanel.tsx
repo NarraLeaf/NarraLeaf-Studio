@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowUp, Check, ChevronDown, ChevronRight, CircleDashed, History, Loader, Loader2, LoaderCircle, LoaderPinwheel, Plus, Settings, Square, Trash2, WandSparkles, X, Zap } from "lucide-react";
+import { AlertTriangle, ArrowUp, Check, ChevronDown, ChevronRight, CircleDashed, History, Loader, Loader2, LoaderCircle, LoaderPinwheel, Plus, Settings, Square, Trash2, WandSparkles, X, Zap } from "lucide-react";
 import { ui, type PluginApp } from "narraleaf-studio/plugin";
 import { Markdown } from "./markdown";
 import { useSidechatTranslator, type SidechatMessageKey, type SidechatTranslator } from "./messages";
 import type { SidechatActivity, SidechatToolCall, SidechatTurnView } from "./conversation";
 import type { SidechatSessionSummary } from "./history";
-import type { SidechatError } from "./providers";
+import { isPlainHttpOffMachineAddress, type SidechatError } from "./providers";
 import type { SidechatEntry, SidechatSession, SidechatSettings, SidechatSnapshot } from "./session";
 
 /**
@@ -279,12 +279,13 @@ function SettingsDialog({
     const [collapseThinking, setCollapseThinking] = useState(snapshot.collapseThinking);
     const [saving, setSaving] = useState(false);
     const [credentialBusy, setCredentialBusy] = useState(false);
+    const [httpWarningOpen, setHttpWarningOpen] = useState(false);
     const freeze = ui.useFreezeGuard();
     const stored = snapshot.settings;
     const saved = stored.baseUrl !== "" && stored.baseUrl === draft.baseUrl.trim();
     const storedCredential = snapshot.credential === "set";
 
-    const save = freeze.run(async () => {
+    const persist = async () => {
         setSaving(true);
         const done = await session.saveSettings(draft);
         if (showThinking !== snapshot.showThinking || collapseThinking !== snapshot.collapseThinking) {
@@ -294,6 +295,19 @@ function SettingsDialog({
         if (done) {
             onClose();
         }
+    };
+    const save = freeze.run(async () => {
+        // Plain http to another machine sends the conversation and the credential in the clear.
+        // The warning belongs to the moment the author settles the provider, not to every request.
+        if (isPlainHttpOffMachineAddress(draft.baseUrl)) {
+            setHttpWarningOpen(true);
+            return;
+        }
+        await persist();
+    });
+    const confirmHttpWarning = freeze.run(async () => {
+        setHttpWarningOpen(false);
+        await persist();
     });
     const enterCredential = async () => {
         setCredentialBusy(true);
@@ -305,6 +319,34 @@ function SettingsDialog({
         await session.removeCredential();
         setCredentialBusy(false);
     };
+
+    if (httpWarningOpen) {
+        return (
+            <ui.Modal
+                isOpen
+                onClose={() => setHttpWarningOpen(false)}
+                title={tr.t("httpWarningTitle")}
+                size="sm"
+                footer={
+                    <>
+                        <ui.Button variant="secondary" size="md" onClick={() => setHttpWarningOpen(false)}>{tr.t("cancel")}</ui.Button>
+                        <ui.Button variant="primary" size="md" {...freeze.writes(saving)} onClick={confirmHttpWarning}>{tr.t("httpWarningConfirm")}</ui.Button>
+                    </>
+                }
+            >
+                <ui.ModalBody>
+                    <div
+                        className="flex items-start gap-2 rounded-md border border-warning/25 bg-warning/10 px-3 py-2 text-xs leading-5 text-fg"
+                        role="alert"
+                        data-sidechat-http-warning
+                    >
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden />
+                        <span className="min-w-0 break-words">{tr.t("httpWarningMessage")}</span>
+                    </div>
+                </ui.ModalBody>
+            </ui.Modal>
+        );
+    }
 
     return (
         <ui.Modal

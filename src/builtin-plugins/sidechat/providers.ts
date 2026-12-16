@@ -21,6 +21,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import type { PluginAgentToolSummary, PluginNetworkFrame, PluginNetworkRequest } from "narraleaf-studio/plugin";
+import { isLoopbackAddress } from "@shared/utils/ownLoopbackGuard";
 
 // ── The neutral conversation ──────────────────────────────────────────────────────────────────
 
@@ -476,6 +477,34 @@ export function normalizeBaseUrl(protocol: SidechatProtocol, typed: string): str
     }
     url.pathname = path;
     return url.href.replace(/\/+$/, "");
+}
+
+/**
+ * Whether an address typed for a provider is plain http and off this machine.
+ *
+ * Sidechat warns about such an address when settings are saved, because the conversation, what the
+ * agent reads and any credential sent with it travel the network unencrypted. Only addresses that
+ * are visibly local are exempt: `localhost`, a name under it, and loopback literals. Whether another
+ * name resolves to this machine cannot be known here, so it counts as off-machine and warns.
+ */
+export function isPlainHttpOffMachineAddress(typed: string): boolean {
+    let url: URL;
+    try {
+        url = new URL(typed.trim());
+    } catch {
+        return false;
+    }
+    if (url.protocol !== "http:") {
+        return false;
+    }
+    let host = url.hostname.toLowerCase();
+    if (host.endsWith(".")) {
+        host = host.slice(0, -1);
+    }
+    if (host === "localhost" || host.endsWith(".localhost")) {
+        return false;
+    }
+    return !isLoopbackAddress(host);
 }
 
 /** Tool names every provider accepts. The tool table already stays inside this; a plugin's might not. */
