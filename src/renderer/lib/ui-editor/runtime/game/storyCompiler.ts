@@ -1,4 +1,6 @@
 import { indexStoryVoiceUnits, type StoryVoiceIndex } from "./storyVoiceIndex";
+import { canPlaceBlockUnder } from "@shared/story/storyModel";
+import { restoreJumpChildren } from "@shared/story/normalizeStoryDocument";
 import { storyTextOutlineFilter } from "@shared/story/textOutline";
 import { foldInlineFades, inlineFadesAtBlockStart } from "@shared/story/inlineExpressionFade";
 import {
@@ -1388,7 +1390,9 @@ export async function compileStudioStoryToNlr(input: CompileInput): Promise<Comp
     pushPersistentNameCollisionDiagnostics(diagnostics, persistentView);
 
     // Document order, so the Problems panel reads down the story instead of down a UUID sort.
-    for (const scene of listScenesInDocumentOrder(input.document)) {
+    for (const sourceScene of listScenesInDocumentOrder(input.document)) {
+        const scene = restoreJumpChildren(sourceScene);
+        reportUnreachableRows(diagnostics, scene);
         const nlrScene = allScenes[scene.id];
         const sceneMusic = sceneBackgroundMusic.get(scene.id);
         const sceneFnCatalog = collectSceneStoryActionFns({
@@ -3376,6 +3380,7 @@ async function compileBlockCore(ctx: SceneCompileContext, blockId: string): Prom
     }
 
     if (block.kind === "jump") {
+        enabledPlacedChildren(ctx, block, say("story.badge.jump"));
         if (ctx.previewSingleScene) {
             // The preview holds one scene, so a jump is where playback ends rather than something to
             // follow. The walk already truncates a jump it can see, but one nested inside a container
@@ -5593,6 +5598,23 @@ async function resolveWeatherClip(
     return url;
 }
 
+/** Report enabled rows skipped by jumps and by the arm selection of menus and conditions. */
+function enabledPlacedChildren(ctx: SceneCompileContext, parent: StoryBlock, container: string): StoryBlock[] {
+    const children: StoryBlock[] = [];
+    for (const id of parent.childrenIds) {
+        const child = ctx.scene.blocks[id];
+        if (!child || child.disabled) {
+            continue;
+        }
+        if (!canPlaceBlockUnder(parent, child)) {
+            diagnostic(ctx, "error", id, `${container} · ${say("blueprint.runtimeError.cannotRunHere")}`);
+            continue;
+        }
+        children.push(child);
+    }
+    return children;
+}
+
 /**
  * `onOptionTaken` is the stage preview's: an option it is handed answers with that callback instead
  * of playing its branch. The preview is a still of one row, so a pick there is a request to look at
@@ -5606,10 +5628,7 @@ async function compileChoice(
     if (block.payload.action !== "choice") {
         return [];
     }
-    const choiceBlocks = block.childrenIds
-        .map(childId => ctx.scene.blocks[childId])
-        // A disabled option is compiled out like any other disabled row — the menu never offers it.
-        .filter((child): child is Extract<StoryBlock, { kind: "nodeAction" }> => child?.kind === "nodeAction" && child.payload.action === "choiceOption" && !child.disabled);
+    const choiceBlocks = enabledPlacedChildren(ctx, block, say("story.containerHeader.menu"));
 
     if (choiceBlocks.length === 0) {
         diagnostic(ctx, "warning", block.id, say("story.compile.flow.menuEmpty"));
@@ -5621,7 +5640,7 @@ async function compileChoice(
         promptSegment ? (buildLocalizedSentencePrompt(ctx, promptSegment, block.id) as any) : null,
     );
     for (const option of choiceBlocks) {
-        if (option.payload.action !== "choiceOption") {
+        if (option.kind !== "nodeAction" || option.payload.action !== "choiceOption") {
             continue;
         }
         const optionSegment = option.payload.text;
@@ -5652,11 +5671,7 @@ async function compileChoice(
 }
 
 async function compileCondition(ctx: SceneCompileContext, block: Extract<StoryBlock, { kind: "control" }>): Promise<NlrStatement[]> {
-    const branches = block.childrenIds
-        .map(childId => ctx.scene.blocks[childId])
-        // A disabled branch is compiled out — the condition behaves as if that branch were never written.
-        .filter((child): child is Extract<StoryBlock, { kind: "control" }> => child?.kind === "control" && child.payload.control === "conditionBranch" && !child.disabled);
-
+    const branches = enabledPlacedChildren(ctx, block, say("story.containerHeader.condition")).filter(branch => branch.kind === "control");
     const firstBranch = branches.find(branch => branch.payload.control === "conditionBranch" && branch.payload.branch !== "else");
     if (!firstBranch || firstBranch.payload.control !== "conditionBranch") {
         diagnostic(ctx, "warning", block.id, say("story.compile.flow.conditionEmpty"));
@@ -8896,6 +8911,36 @@ function poseOwner(ctx: SceneCompileContext, characterId: string, pose: { id: st
         character: characterNameById(ctx, characterId),
         pose: appearance?.kind === "preset" ? poseDisplayName(appearance, pose) : objectLabel(pose.name),
     });
+}
+
+/**
+ * Rows no list in this scene contains. The compile walks the tree from the roots, so such a row is
+ * never reached and never compiled: a parent that no longer lists its child drops the child's whole
+ * subtree without a word. Say so and leave the tree alone - putting rows back is the author's call.
+ */
+function reportUnreachableRows(diagnostics: NlrStoryCompileDiagnostic[], scene: StoryScene): void {
+    const reached = new Set<StoryBlockId>();
+    const visit = (blockId: StoryBlockId): void => {
+        if (reached.has(blockId)) {
+            return;
+        }
+        const block = scene.blocks[blockId];
+        if (!block) {
+            return;
+        }
+        reached.add(blockId);
+        for (const childId of block.childrenIds) {
+            visit(childId);
+        }
+    };
+    for (const blockId of scene.rootBlockIds) {
+        visit(blockId);
+    }
+    for (const blockId of Object.keys(scene.blocks)) {
+        if (!reached.has(blockId)) {
+            pushDiagnostic(diagnostics, "warning", blockId, say("story.compile.flow.unreachableRow"));
+        }
+    }
 }
 
 function pushDiagnostic(

@@ -34,7 +34,7 @@ import { DictionaryService } from "../dictionary/DictionaryService";
 import { DlcService } from "../dlc/DlcService";
 import { LocalizationService } from "../localization/LocalizationService";
 import { StoryService } from "../story/StoryService";
-import { UIDocumentService } from "../ui-editor/UIDocumentService";
+import { UIDocumentService, type UITransactionSent } from "../ui-editor/UIDocumentService";
 import { UIGraphService } from "../ui-editor/UIGraphService";
 import { VariableRegistryService } from "../variables/VariableRegistryService";
 import { VoiceService } from "../voice/VoiceService";
@@ -45,7 +45,13 @@ import { VoiceService } from "../voice/VoiceService";
  * edit went out under - when it did go out; an edit refused on the spot (an area this editor may not
  * touch) is taken without being sent.
  */
-export type TeamDocHandler = (document: LiveDocument, op: ProjectOp, derived?: LiveDerived, sent?: (clientId: string) => void) => boolean;
+export type TeamDocHandler = (
+    document: LiveDocument,
+    op: ProjectOp,
+    derived?: LiveDerived,
+    sent?: (clientId: string) => void,
+    uiTransaction?: UITransactionSent,
+) => boolean;
 
 /**
  * The address of the document an operation is about. Read off the operation where it names its
@@ -126,7 +132,14 @@ export class TeamDocWiring {
         this.get<AppTagService>(Services.AppTags).setOperationSink(plain);
         this.get<DlcService>(Services.Dlc).setOperationSink(plain);
         this.get<BrandService>(Services.Brand).setOperationSink(plain);
-        this.get<UIDocumentService>(Services.UIDocument).setOperationSink(plain);
+        this.get<UIDocumentService>(Services.UIDocument).setOperationSink({
+            handle: (op, transaction) => {
+                // A local refusal consumes the edit before the session assigns a request id.
+                let sent = false;
+                const handled = handler({ doc: "ui" }, op, undefined, () => { sent = true; }, transaction);
+                return handled && !sent ? "refused" : handled;
+            },
+        });
         this.get<UIGraphService>(Services.UIGraph).setOperationSink(plain);
         this.get<DictionaryService>(Services.Dictionary).setOperationSink(plain);
         this.get<AudioTrackService>(Services.AudioTracks).setOperationSink(plain);

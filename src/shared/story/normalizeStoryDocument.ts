@@ -84,8 +84,9 @@ export function assertSupportedStoryDocument(document: StoryDocument): void {
  * pass that stamped the wall clock there would make two parses of the same bytes differ, and with
  * them the bytes a merge writes back.
  *
- * What it fixes, all of it references that name nothing: chapters listing scenes that are gone,
- * scenes listing rows that are gone, rows whose parent is gone (re-rooted rather than dropped, so
+ * It restores missing jump child links for placement diagnostics and repairs dangling references:
+ * chapters listing scenes that are gone, scenes listing rows that are gone,
+ * rows whose parent is gone (re-rooted rather than dropped, so
  * the row stays reachable in the editor), an entry scene that no longer exists, and a scene's
  * opening track with no asset behind it.
  *
@@ -187,6 +188,7 @@ function normalizeScene(scene: StoryScene): StoryScene {
         blocks[id] = {
             ...block,
             id,
+            // Keep misplaced rows reachable for placement diagnostics and editing.
             childrenIds: (block.childrenIds ?? []).filter(childId => source[childId]),
         } as StoryBlock;
     }
@@ -197,9 +199,6 @@ function normalizeScene(scene: StoryScene): StoryScene {
             if (!rootBlockIds.includes(block.id)) {
                 rootBlockIds.push(block.id);
             }
-        }
-        if (block.kind === "jump") {
-            block.childrenIds = [];
         }
     }
     const normalized: StoryScene = {
@@ -232,7 +231,56 @@ function normalizeScene(scene: StoryScene): StoryScene {
     } else {
         normalized.layers = layers;
     }
-    return normalized;
+    return restoreJumpChildren(normalized);
+}
+
+/**
+ * Some saves kept a jump child's parentId but cleared the jump's child list. Recover those
+ * rows for editing and placement errors. An explicit location always wins over a stale parentId.
+ * Builds can compile a migrated scene directly, so keep the input intact.
+ */
+export function restoreJumpChildren(scene: StoryScene): StoryScene {
+    const rows = Object.values(scene.blocks);
+    const candidates = rows.filter(row => row.parentId && scene.blocks[row.parentId]?.kind === "jump");
+    if (!candidates.length) {
+        return scene;
+    }
+    const listed = new Set(scene.rootBlockIds);
+    for (const row of rows) {
+        for (const id of row.childrenIds) {
+            listed.add(id);
+        }
+    }
+    const missing = new Map<StoryBlockId, StoryBlockId[]>();
+    for (const { id, parentId } of candidates) {
+        if (parentId && !listed.has(id)) {
+            const children = missing.get(parentId) ?? [];
+            children.push(id);
+            missing.set(parentId, children);
+        }
+    }
+    if (!missing.size) {
+        return scene;
+    }
+
+    // Only attach to reachable jumps. Following recovered children also handles nested jumps
+    // without turning disconnected parentId cycles into child lists.
+    const blocks = { ...scene.blocks };
+    const reachable = new Set(scene.rootBlockIds);
+    for (const id of reachable) {
+        const block = blocks[id];
+        if (!block) {
+            continue;
+        }
+        const children = missing.get(id);
+        if (children) {
+            blocks[id] = { ...block, childrenIds: [...block.childrenIds, ...children] };
+        }
+        for (const childId of blocks[id].childrenIds) {
+            reachable.add(childId);
+        }
+    }
+    return { ...scene, blocks };
 }
 
 /**

@@ -134,11 +134,10 @@ export class AutoSaveScheduler {
                     return;
                 }
             } catch (error) {
-                this.storyAdvanced ||= capturedAdvance;
+                // The slot may have landed before the reply was lost. Recheck the ring on new progress.
+                this.cursor = null;
                 throw error;
             }
-            // Only on success: a failed write must not consume the slot it never
-            // reached, and must leave the flag up so the next tick retries.
             this.cursor = slot + 1;
         })();
         this.inFlight = task.then(() => undefined, () => undefined);

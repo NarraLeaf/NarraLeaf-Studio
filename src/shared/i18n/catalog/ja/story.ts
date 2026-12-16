@@ -1180,6 +1180,7 @@ export const story = {
         },
         flow: {
             missingRow: "このシーンが参照している行がストーリーにない",
+            unreachableRow: "この行はシーンのルートリストにも、どの行の子リストにも含まれていないため、コンパイルされません。シーンに戻すか削除してください",
             pluginInjectionOutsideScene: "プラグインのコンパイル処理が、このシーンにない行を指している",
             customCommandNotExpanded: "このカスタムコマンドの呼び出しは何も再生しない（コマンドが削除された、引数が足りない、または自分自身を呼んでいる）",
             optionOutsideMenu: "この選択肢はメニューの中にない",

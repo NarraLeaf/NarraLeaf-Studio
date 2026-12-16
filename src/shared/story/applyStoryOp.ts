@@ -13,6 +13,7 @@ import { RendererError } from "@shared/utils/error";
 import {
     deleteBlockFromScene,
     insertBlockInScene,
+    insertBlocksInScene,
     moveBlockInScene,
     moveBlocksInScene,
     updateBlockPayload,
@@ -49,13 +50,9 @@ export function applyStoryOpToDocument(
         case "insert-block":
             insertBlockInScene(sceneOrThrow(document, op.sceneId), op.block, op.target);
             return CHANGED;
-        case "insert-blocks": {
-            const scene = sceneOrThrow(document, op.sceneId);
-            for (const insert of op.inserts) {
-                insertBlockInScene(scene, insert.block, insert.target);
-            }
+        case "insert-blocks":
+            insertBlocksInScene(sceneOrThrow(document, op.sceneId), op.inserts);
             return CHANGED;
-        }
         case "update-block":
             updateBlockPayload(sceneOrThrow(document, op.sceneId), op.blockId, op.payload);
             return CHANGED;

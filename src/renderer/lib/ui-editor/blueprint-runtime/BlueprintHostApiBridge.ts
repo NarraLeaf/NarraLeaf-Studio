@@ -4262,15 +4262,16 @@ export function createDevModeBlueprintHostApi(options: CreateBlueprintHostApiRun
                     emitHostCall(emit, "persistence.get", "return");
                 }
             },
-            set: async (key: string, value: unknown) => {
-                emitHostCall(emit, "persistence.set", "call");
-                try {
-                    await scope.persistenceSet(key, toBlueprintVisibleValue(value));
-                    emit({ type: "state.write", scope: "persistence", key });
-                } finally {
-                    emitHostCall(emit, "persistence.set", "return");
-                }
-            },
+            set: (key: string, value: unknown) =>
+                scope.observeMutation("set", key, async () => {
+                    emitHostCall(emit, "persistence.set", "call");
+                    try {
+                        await scope.persistenceSet(key, toBlueprintVisibleValue(value));
+                        emit({ type: "state.write", scope: "persistence", key });
+                    } finally {
+                        emitHostCall(emit, "persistence.set", "return");
+                    }
+                }),
         },
         localization: {
             getConfig: () => options.localizationConfig ?? null,
@@ -4483,19 +4484,20 @@ export function createDevModeBlueprintHostApi(options: CreateBlueprintHostApiRun
                     emitHostCall(emit, cap, "return");
                 }
             },
-            writeSave: async (id: string, metadata?: unknown, screenshot?: boolean) => {
-                const cap = "game.writeSave";
-                emitHostCall(emit, cap, "call");
-                try {
-                    const saveId = normalizeGameSaveId(id);
-                    if (!onWriteSave) {
-                        throw new Error(translate("blueprint.runtimeError.needsSaves"));
+            writeSave: (id: string, metadata?: unknown, screenshot?: boolean) =>
+                scope.observeMutation("save", id, async () => {
+                    const cap = "game.writeSave";
+                    emitHostCall(emit, cap, "call");
+                    try {
+                        const saveId = normalizeGameSaveId(id);
+                        if (!onWriteSave) {
+                            throw new Error(translate("blueprint.runtimeError.needsSaves"));
+                        }
+                        await onWriteSave(saveId, normalizeJsonValue(metadata), screenshot === true);
+                    } finally {
+                        emitHostCall(emit, cap, "return");
                     }
-                    await onWriteSave(saveId, normalizeJsonValue(metadata), screenshot === true);
-                } finally {
-                    emitHostCall(emit, cap, "return");
-                }
-            },
+                }),
             loadSave: async (id: string) => {
                 const cap = "game.loadSave";
                 emitHostCall(emit, cap, "call");
@@ -4511,19 +4513,20 @@ export function createDevModeBlueprintHostApi(options: CreateBlueprintHostApiRun
                     emitHostCall(emit, cap, "return");
                 }
             },
-            deleteSave: async (id: string) => {
-                const cap = "game.deleteSave";
-                emitHostCall(emit, cap, "call");
-                try {
-                    const saveId = normalizeGameSaveId(id);
-                    if (!onDeleteSave) {
-                        throw new Error(translate("blueprint.runtimeError.needsSaves"));
+            deleteSave: (id: string) =>
+                scope.observeMutation("delete", id, async () => {
+                    const cap = "game.deleteSave";
+                    emitHostCall(emit, cap, "call");
+                    try {
+                        const saveId = normalizeGameSaveId(id);
+                        if (!onDeleteSave) {
+                            throw new Error(translate("blueprint.runtimeError.needsSaves"));
+                        }
+                        await onDeleteSave(saveId);
+                    } finally {
+                        emitHostCall(emit, cap, "return");
                     }
-                    await onDeleteSave(saveId);
-                } finally {
-                    emitHostCall(emit, cap, "return");
-                }
-            },
+                }),
             listSaveIds: async () => {
                 const cap = "game.listSaveIds";
                 emitHostCall(emit, cap, "call");
@@ -4638,18 +4641,19 @@ export function createDevModeBlueprintHostApi(options: CreateBlueprintHostApiRun
                     emitHostCall(emit, cap, "return");
                 }
             },
-            writeAutoSave: async () => {
-                const cap = "game.writeAutoSave";
-                emitHostCall(emit, cap, "call");
-                try {
-                    if (!onWriteAutoSave) {
-                        throw new Error(translate("blueprint.runtimeError.needsSaves"));
+            writeAutoSave: () =>
+                scope.observeMutation("save", translate("blueprint.node.autoSave"), async () => {
+                    const cap = "game.writeAutoSave";
+                    emitHostCall(emit, cap, "call");
+                    try {
+                        if (!onWriteAutoSave) {
+                            throw new Error(translate("blueprint.runtimeError.needsSaves"));
+                        }
+                        await onWriteAutoSave();
+                    } finally {
+                        emitHostCall(emit, cap, "return");
                     }
-                    await onWriteAutoSave();
-                } finally {
-                    emitHostCall(emit, cap, "return");
-                }
-            },
+                }),
             listAutoSaves: async () => {
                 const cap = "game.listAutoSaves";
                 emitHostCall(emit, cap, "call");
