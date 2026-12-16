@@ -232,6 +232,25 @@ import {
     AgentRequestFolderAccessHandler,
     AgentRevealExportedSkillHandler,
 } from "./handlers/agentQuickAction";
+import {
+    PluginStorageListHandler,
+    PluginStorageReadHandler,
+    PluginStorageRemoveHandler,
+    PluginStorageWriteHandler,
+} from "./handlers/pluginStorageAction";
+import {
+    PluginAgentNetworkCancelHandler,
+    PluginAgentNetworkRequestHandler,
+    PluginAgentSecretForgetHandler,
+    PluginAgentSecretListHandler,
+    PluginAgentSecretSetHandler,
+    PluginAgentToolsCallHandler,
+    PluginAgentToolsCancelHandler,
+    PluginAgentToolsApprovalResponseHandler,
+    PluginAgentToolsFullAccessHandler,
+    PluginAgentToolsListHandler,
+    PluginAgentToolsStateHandler,
+} from "./handlers/pluginAgentAction";
 
 /**
  * All default IPC handlers. Handlers are stateless - they receive the target
@@ -501,6 +520,23 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new PrivilegedPermissionRequestHandler(),
         new PrivilegedPermissionRevokePluginHandler(),
         new PrivilegedBashExecuteHandler(),
+
+        // What a plugin may ask main to do for an agent it runs itself
+        new PluginAgentNetworkRequestHandler(),
+        new PluginAgentNetworkCancelHandler(),
+        new PluginAgentSecretListHandler(),
+        new PluginAgentSecretSetHandler(),
+        new PluginAgentSecretForgetHandler(),
+        new PluginAgentToolsListHandler(),
+        new PluginAgentToolsCallHandler(),
+        new PluginAgentToolsApprovalResponseHandler(),
+        new PluginAgentToolsStateHandler(),
+        new PluginAgentToolsFullAccessHandler(),
+        new PluginAgentToolsCancelHandler(),
+        new PluginStorageReadHandler(),
+        new PluginStorageWriteHandler(),
+        new PluginStorageRemoveHandler(),
+        new PluginStorageListHandler(),
 
         // File system handlers
         new FsStatHandler(),

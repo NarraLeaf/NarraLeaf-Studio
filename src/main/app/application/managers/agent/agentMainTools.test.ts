@@ -63,6 +63,15 @@ describe("agent_status", () => {
         expect((result.content[0] as { text: string }).text).toContain("Write access: OFF");
     });
 
+    it("tells a plugin's own agent that its writes are asked about per call, not governed by the Settings switch", async () => {
+        const host = fakeHost({}, [{ projectPath: "/games/a", name: "A" }]);
+        const result = await AGENT_MAIN_TOOL_HANDLERS.agent_status(host, {}, { ...ctx, writesAskPerCall: true });
+        if (!result.ok) throw new Error("refused");
+        const text = (result.content[0] as { text: string }).text;
+        expect(text).toContain("each change is put to the author in a Studio window");
+        expect(text).not.toContain("Write access: OFF");
+    });
+
     it("says a project is a Team project, how it stands with its server, and a personal one says nothing", async () => {
         const host = fakeHost({
             workspaceState: async handle => handle.projectPath === "/games/team"
@@ -80,8 +89,7 @@ describe("agent_status", () => {
         expect(text.match(/TEAM PROJECT/g)).toHaveLength(1);
     });
 
-    it("tolerates a workspace that does not answer", async () => {
-        const host = fakeHost({ workspaceState: async () => null }, [{ projectPath: "/games/a", name: null }]);
+    it("tolerates a workspace that does not answer", async () => {        const host = fakeHost({ workspaceState: async () => null }, [{ projectPath: "/games/a", name: null }]);
         const result = await AGENT_MAIN_TOOL_HANDLERS.agent_status(host, {}, ctx);
         expect(result.ok && result.structured).toMatchObject({ projects: [{ responding: false, paused: null }] });
     });

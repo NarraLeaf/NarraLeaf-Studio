@@ -511,6 +511,17 @@ Bash：
 app.privileged.bash.execute(command, cwd); // 权限检查已接入；handler 当前返回未实现
 ```
 
+机器本地存储（`storage.use`）：
+
+```ts
+app.privileged.storage.read(ref);      // { found: false } | { found: true, value }
+app.privileged.storage.write(ref, value);
+app.privileged.storage.remove(ref);
+app.privileged.storage.list(namespace);
+```
+
+`ref` 是 `{ namespace, key }`。存储按「插件 × 当前工程」隔离，保存在用户数据目录而不是工程里，所以不会跟着提交走；细节见 [create-plugin.md](./create-plugin.md#机器本地存储appprivilegedstorage)。
+
 ## Studio UI kit（`ui`）
 
 插件边栏、编辑器 tab 和弹窗内容应使用 `ui` 组件，不要 import `@/lib/components/...` 或 workspace 内部路径。

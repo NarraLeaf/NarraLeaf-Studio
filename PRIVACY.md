@@ -77,6 +77,16 @@ Agent integration is off by default. When it is on, Studio runs an MCP server on
 
 A connected AI tool can read and change the open project, create new projects, and read files in folders you approve one by one; Studio does not open the user data folder, your home folder or the file system root to it. Whatever the AI tool sends to its own provider is governed by that provider's terms, which NarraLeaf does not control.
 
+## Sidekick (the built-in agent)
+
+Sidekick is the built-in plugin that runs an AI agent from a side panel inside Studio. It ships switched off and sends nothing until you turn it on, connect a model provider and send a message.
+
+- **What is sent, and where.** Each message you send goes to the address you typed for the model provider, together with the conversation so far, the project content the agent reads through its tools and the results of those tools. NarraLeaf does not run that provider and does not see what is sent; the provider's own terms govern it.
+- **When a request is made.** Studio asks you, in a Studio window, before it sends anything to an address it has not been allowed to reach in this session. An allowed address stays allowed until Studio is closed.
+- **Your credential.** You type it in a Studio window. It is encrypted with the operating system's encryption facility and kept in the `signing` folder of the user data folder with the code signing credentials; it is sent as a request header to the provider and is never shown to the plugin. On a machine where that encryption is unavailable, it is not stored.
+- **Changes to the project.** Every tool call that changes the project is shown to you in a Studio window before it runs, unless you turn on "Change projects without asking" for the plugin. You can pause the agent from the status bar, and each change is one undo step.
+- **The settings and the conversations.** The provider address and model name are stored in the project and travel with it. Conversations are stored on this machine, in Studio's user data folder, under the project they belong to; they are not written into the project and do not travel with it.
+
 ## Plugins
 
 Plugins, including those from the plugin store, are written by third parties. When you install or update a plugin, Studio lists the permissions it declares, such as folders it accesses, network hosts it requests in games, helper programs it ships and features it offers to AI tools, so you can decide whether to install it.

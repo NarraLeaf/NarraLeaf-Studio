@@ -8,6 +8,7 @@ import { UIService } from "@/lib/workspace/services/core/UIService";
 import { FocusArea } from "@/lib/workspace/services/ui/types";
 import type { UIInspectorData } from "../ui-editor/inspector/registry";
 import { createComponentEditorTab } from "../ui-editor/UISurfacesPanel";
+import { showUiSurfaceEditorTab } from "../ui-editor/openUiSurfaceEditorTab";
 import { requestComponentLibraryReveal } from "../ui-editor/panel/componentLibraryReveal";
 import { UI_SURFACES_PANEL_ID } from "../ui-editor/input/inputActionPanelFocus";
 import { useReadOnlyInspection } from "../../components/ui/readOnlyInspection";
@@ -59,8 +60,10 @@ export function LinkedComponentInfoField({ data }: { data: UIInspectorData }) {
             return;
         }
         const tab = createComponentEditorTab(component);
-        uiService.getStore().openEditorTabInGroup(tab);
-        uiService.focus.setFocus(FocusArea.Editor, tab.id);
+        showUiSurfaceEditorTab(tab, definition => {
+            uiService.getStore().openEditorTabInGroup(definition);
+            uiService.focus.setFocus(FocusArea.Editor, definition.id);
+        });
     };
 
     return (

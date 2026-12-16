@@ -428,7 +428,7 @@ export const build = {
         patchDone: "Patch exported.",
         patchFailed: "Patch export failed.",
         // Buttons on the notification. The message above each one stands without it: the
-        // notifications panel keeps the message and drops the button.
+        // workspace notifications panel keeps the message and drops the button.
         openReport: "Open report",
     },
     /**

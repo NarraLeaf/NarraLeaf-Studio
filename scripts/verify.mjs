@@ -67,8 +67,8 @@ const TOOLS = {
 for (const tool of Object.values(TOOLS)) {
     if (!fs.existsSync(path.join(ROOT, tool))) {
         console.error(
-            `verify: ${tool} is missing. Install dependencies - or, in a git worktree, link the main ` +
-            "checkout's node_modules in (see CLAUDE.md).",
+            `verify: ${tool} is missing. Run \`yarn install\` at the repository root, ` +
+            "then run verification again.",
         );
         process.exit(2);
     }

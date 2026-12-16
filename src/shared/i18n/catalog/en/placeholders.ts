@@ -20,7 +20,7 @@ export const placeholders = {
         search: "Search",
         keybindings: "Keyboard Shortcuts",
         history: "History",
-        notifications: "Notifications",
+        notifications: "Workspace Notifications",
         plugins: "Plugins",
         variables: "Variables",
         dictionary: "Dictionary",

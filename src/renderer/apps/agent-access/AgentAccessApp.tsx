@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { AppLayout } from "@/lib/components/layout";
-import { Button } from "@/lib/components/elements";
+import { Button, Input } from "@/lib/components/elements";
 import { getInterface } from "@/lib/app/bridge";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils/cn";
@@ -32,6 +32,8 @@ type PromptView = {
     /** Where this can be changed later. */
     footnote?: string;
     confirm: string;
+    /** A third answer beside the two, for a question with a wider and a narrower yes. */
+    sessionConfirm?: string;
     cancel: string;
 };
 
@@ -124,6 +126,65 @@ function describePrompt(prompt: AgentAccessPromptProps, t: Translate): PromptVie
                 confirm: t("workspace.agent.confirm.installSkill.replace"),
                 cancel: t("common.cancel"),
             };
+        case "pluginToolCall":
+            return {
+                title: t("workspace.agent.confirm.pluginToolCall.title"),
+                warning: false,
+                box: (
+                    <>
+                        <div className="text-sm font-medium text-fg" data-agent-access-client>
+                            {t("workspace.agent.confirm.pluginToolCall.message", { client: prompt.clientName })}
+                        </div>
+                        <div className="mt-1 break-words text-2xs leading-4 text-fg-muted" data-agent-access-tool>
+                            {prompt.title}
+                        </div>
+                        <div className="mt-1 break-all text-2xs leading-4 text-fg-muted" data-agent-access-project>
+                            {prompt.project}
+                        </div>
+                        <div className="mt-1 break-words text-2xs leading-4 text-fg-muted" data-agent-access-summary>
+                            {prompt.summary}
+                        </div>
+                    </>
+                ),
+                consequence: t("workspace.agent.confirm.pluginToolCall.detail", { tool: prompt.title }),
+                confirm: t("workspace.agent.confirm.pluginToolCall.allowOnce"),
+                sessionConfirm: t("workspace.agent.confirm.pluginToolCall.allowSession"),
+                cancel: t("workspace.agent.confirm.pluginToolCall.deny"),
+            };
+        case "pluginNetwork":
+            return {
+                title: t("workspace.agent.confirm.pluginNetwork.title"),
+                warning: false,
+                box: (
+                    <>
+                        <div className="text-sm font-medium text-fg" data-agent-access-client>
+                            {t("workspace.agent.confirm.pluginNetwork.message", { client: prompt.clientName })}
+                        </div>
+                        <div className="mt-1 break-all text-2xs leading-4 text-fg-muted" data-agent-access-origin>
+                            {prompt.origin}
+                        </div>
+                    </>
+                ),
+                consequence: t("workspace.agent.confirm.pluginNetwork.detail"),
+                confirm: t("workspace.agent.confirm.pluginNetwork.allow"),
+                cancel: t("workspace.agent.confirm.pluginNetwork.deny"),
+            };
+        case "pluginFullAccess":
+            return {
+                title: t("workspace.agent.confirm.pluginFullAccess.title", { client: prompt.clientName }),
+                warning: true,
+                consequence: t("workspace.agent.confirm.pluginFullAccess.detail", { client: prompt.clientName }),
+                confirm: t("workspace.agent.confirm.pluginFullAccess.allow"),
+                cancel: t("workspace.agent.confirm.pluginFullAccess.deny"),
+            };
+        case "pluginSecret":
+            return {
+                title: t("workspace.agent.confirm.pluginSecret.title", { client: prompt.clientName }),
+                warning: false,
+                consequence: t("workspace.agent.confirm.pluginSecret.detail"),
+                confirm: t("workspace.agent.confirm.pluginSecret.save"),
+                cancel: t("common.cancel"),
+            };
     }
 }
 
@@ -179,8 +240,10 @@ export function AgentAccessApp() {
         };
     }, []);
 
-    const answer = useCallback((allowed: boolean) => {
-        getInterface().window.closeWith<WindowAppType.AgentAccessPrompt>({ allowed });
+    const answer = useCallback((allowed: boolean, extra?: { scope?: "once" | "session"; secret?: string }) => {
+        getInterface().window.closeWith<WindowAppType.AgentAccessPrompt>(
+            allowed ? { allowed: true, ...extra } : { allowed: false },
+        );
     }, []);
 
     useEffect(() => {
@@ -194,6 +257,9 @@ export function AgentAccessApp() {
     }, [answer]);
 
     const view = prompt ? describePrompt(prompt, t) : null;
+    const needsSecret = prompt?.kind === "pluginSecret";
+    const [secret, setSecret] = useState("");
+    const confirmDisabled = !view || (needsSecret && secret.trim().length === 0);
 
     return (
         <AppLayout
@@ -262,6 +328,25 @@ export function AgentAccessApp() {
                             {view.footnote ? (
                                 <p className="mt-3 text-2xs leading-4 text-fg-subtle">{view.footnote}</p>
                             ) : null}
+                            {needsSecret ? (
+                                <div className="mt-3">
+                                    <label className="block text-2xs leading-4 text-fg-muted" htmlFor="agent-access-secret">
+                                        {prompt.label}
+                                    </label>
+                                    <Input
+                                        id="agent-access-secret"
+                                        type="password"
+                                        size="md"
+                                        fullWidth
+                                        className="mt-1"
+                                        value={secret}
+                                        onChange={event => setSecret(event.target.value)}
+                                        autoComplete="new-password"
+                                        spellCheck={false}
+                                        data-agent-access-secret
+                                    />
+                                </div>
+                            ) : null}
                         </div>
                     </>
                 ) : error ? (
@@ -278,7 +363,7 @@ export function AgentAccessApp() {
                   * cannot be dismissed.
                   */}
                 {view || error ? (
-                    <div className="grid grid-cols-2 gap-2 border-t border-edge bg-surface-sunken p-3">
+                    <div className={cn("grid gap-2 border-t border-edge bg-surface-sunken p-3", view?.sessionConfirm ? "grid-cols-3" : "grid-cols-2")}>
                         <Button
                             variant="secondary"
                             size="md"
@@ -288,14 +373,24 @@ export function AgentAccessApp() {
                         >
                             {view?.cancel ?? t("common.cancel")}
                         </Button>
+                        {view?.sessionConfirm ? (
+                            <Button
+                                variant="secondary"
+                                size="md"
+                                data-agent-access-answer="once"
+                                onClick={() => answer(true, { scope: "once" })}
+                            >
+                                {view.confirm}
+                            </Button>
+                        ) : null}
                         <Button
-                            variant="primary"
+                            variant={view?.sessionConfirm ? "secondary" : "primary"}
                             size="md"
-                            disabled={!view}
-                            data-agent-access-answer="yes"
-                            onClick={() => answer(true)}
+                            disabled={confirmDisabled}
+                            data-agent-access-answer={view?.sessionConfirm ? "session" : "yes"}
+                            onClick={() => answer(true, view?.sessionConfirm ? { scope: "session" } : needsSecret ? { secret } : undefined)}
                         >
-                            {view?.confirm ?? t("common.confirm")}
+                            {view?.sessionConfirm ? view.sessionConfirm : view?.confirm ?? t("common.confirm")}
                         </Button>
                     </div>
                 ) : null}

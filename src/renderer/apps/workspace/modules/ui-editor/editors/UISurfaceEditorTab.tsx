@@ -15,7 +15,7 @@ import type { UIEditorZoomActions } from "@/lib/ui-editor/interaction/useUIEdito
 import { SURFACE_ZOOM_MAX_SCALE, SURFACE_ZOOM_MIN_SCALE } from "@/lib/ui-editor/geometry/fitViewport";
 import { useUiClipboardSync } from "@/lib/ui-editor/commands/useUiClipboardSync";
 import { UIEditorDockerBar } from "@/lib/ui-editor/docker";
-import { MousePointer2, Move, Play, Magnet, PanelsTopLeft, MonitorPlay } from "lucide-react";
+import { MousePointer2, Move, Play, Magnet, PanelsTopLeft, MonitorPlay, SquareArrowOutUpRight } from "lucide-react";
 import type { UITool } from "@/lib/ui-editor/editor/types";
 import { useContextMenu } from "@/lib/components/elements/ContextMenu";
 import { createInputDialog } from "@/lib/components/dialogs";
@@ -124,6 +124,9 @@ import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { useBrandPaletteRevision } from "@/lib/ui-editor/runtime/useBrandPaletteRevision";
 import { CANVAS_SCALE_PROPERTY } from "@/styles/transparencyBackdrop";
 import type { UIEditorReadOnly } from "@/lib/ui-editor/interaction/readOnlyInteraction";
+import { DetachedTitleBarControls, useDetachedTitleBar, useIsDetachedHost } from "@/lib/components/layout";
+import { useDetachUiSurfaceEditor } from "@/apps/workspace/detached/detachUiSurfaceEditor";
+import { showUiSurfaceEditorTab } from "../openUiSurfaceEditorTab";
 import { interfaceDocumentFreezeScope } from "../uiFreezeScope";
 
 const SURFACE_TAB_PREFIX = "ui-editor:surface:";
@@ -138,8 +141,39 @@ function findEditorGroupIdByTabId(layout: EditorLayout, tabId: string): string |
     return findEditorGroupIdByTabId(layout.first, tabId) ?? findEditorGroupIdByTabId(layout.second, tabId);
 }
 
+/**
+ * The title bar of a detached interface editor.
+ *
+ * Docked, the tab strip is this editor's title and this renders nothing. Detached, the window is
+ * frameless like every Studio window, so this row does the OS frame's work: it is the drag region,
+ * it leaves the macOS traffic lights their space, and off macOS it carries the window buttons.
+ * Rendered before either body so a surface that cannot be found still has a window that can be
+ * moved and closed.
+ */
+function SurfaceEditorWindowHeader({ title }: { title: string }) {
+    const detachedTitleBar = useDetachedTitleBar();
+    if (!detachedTitleBar.isDetached) {
+        return null;
+    }
+    return (
+        <header
+            className={`flex h-10 min-h-10 shrink-0 items-center gap-2 border-b border-edge bg-surface px-3 ${
+                detachedTitleBar.rowProps.className ?? ""
+            }`}
+            style={detachedTitleBar.rowProps.style}
+        >
+            <PanelsTopLeft className="h-4 w-4 shrink-0 text-fg-muted" />
+            <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">{title}</span>
+            <DetachedTitleBarControls />
+        </header>
+    );
+}
+
 export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentProps<{ surfaceId?: string; componentId?: string }>) {
     const { t } = useTranslation();
+    // A detached window has nowhere further out to go, so its toolbar draws no pop-out control.
+    const isDetachedHost = useIsDetachedHost();
+    const detachSurfaceEditor = useDetachUiSurfaceEditor();
     const componentId = payload?.componentId;
     const isComponentEdit = Boolean(componentId);
     const baseSurfaceId = payload?.surfaceId;
@@ -367,6 +401,25 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
     const focusSurfaceEditor = useCallback(() => {
         uiService?.focus.setFocus(FocusArea.Editor, tabId);
     }, [tabId, uiService]);
+
+    /**
+     * Move this editor out of the tab strip and into a window of its own.
+     *
+     * The same route the interface panel and every other entry into a surface take, so the window
+     * is keyed, named and restored exactly like one opened from outside. A component editor is
+     * keyed by its definition, the surface editor by its surface; the payload carries whichever one
+     * this tab is editing.
+     */
+    const detachToOwnWindow = useCallback(() => {
+        if (isDetachedHost || !surfaceId) {
+            return;
+        }
+        detachSurfaceEditor({
+            surfaceId: isComponentEdit ? undefined : surfaceId,
+            componentId,
+            title: surface?.name,
+        });
+    }, [componentId, detachSurfaceEditor, isComponentEdit, isDetachedHost, surface?.name, surfaceId]);
 
     // The interface editor's canvas is the case the frozen workspace was described by: *"select an
     // element and read its properties, but not modify or move it"*. This is the only place the freeze
@@ -659,7 +712,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
             if (!targetSurface) {
                 return;
             }
-            openEditorTab({
+            showUiSurfaceEditorTab({
                 id: getSurfaceTabId(targetSurface.id),
                 title: targetSurface.name,
                 icon: <PanelsTopLeft className="w-4 h-4" />,
@@ -667,7 +720,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
                 payload: { surfaceId: targetSurface.id },
                 closable: true,
                 modified: false,
-            });
+            }, openEditorTab);
         },
         [baseDocumentService, openEditorTab],
     );
@@ -678,7 +731,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
             if (!component) {
                 return;
             }
-            openEditorTab({
+            showUiSurfaceEditorTab({
                 id: getComponentTabId(component.id),
                 title: component.name,
                 icon: <PanelsTopLeft className="w-4 h-4" />,
@@ -686,7 +739,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
                 payload: { componentId: component.id },
                 closable: true,
                 modified: false,
-            });
+            }, openEditorTab);
         },
         [baseDocumentService, openEditorTab],
     );
@@ -718,6 +771,10 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
      * Keyed on `active` rather than on focus: an edit made in the property inspector belongs to the
      * surface being shown, and by then focus is on the panel rather than on the canvas. A component
      * tab claims its definition's stack, which is the one its edits land in (`uiEditorHistoryScope`).
+     *
+     * The focus claim on top covers the detached window: there the tab stays `active` while the
+     * author works in the workspace, so clicking back into this canvas has to put the scope back on
+     * the stack this editor undoes - being shown is no longer the same as being the one in use.
      */
     useEffect(() => {
         if (!historyService || !surfaceId || !active || !context) {
@@ -726,12 +783,18 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
         const history = context.services.get<HistoryService>(Services.History);
         const scopeId = uiEditorHistoryScope(surfaceId);
         history.setActiveScope(scopeId);
+        const stopFocusClaim = uiService?.focus.onFocusChange(focus => {
+            if (focus.area === FocusArea.Editor && focus.targetId === tabId) {
+                history.setActiveScope(scopeId);
+            }
+        });
         return () => {
+            stopFocusClaim?.();
             if (history.getActiveScopeId() === scopeId) {
                 history.setActiveScope(null);
             }
         };
-    }, [active, context, historyService, surfaceId]);
+    }, [active, context, historyService, surfaceId, tabId, uiService]);
 
     // The insert tool is the workspace's rather than this tab's, so one armed on a page is still armed
     // when the author switches here. A component's editor places no component, and one whose root holds
@@ -821,11 +884,15 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
             handleSurfaceDoubleClick(event);
         };
 
-        document.addEventListener("mousedown", handleMouseDown, true);
-        document.addEventListener("dblclick", handleNativeDoubleClick, true);
+        // The document this canvas is actually drawn in. In a detached window that is the popup's
+        // document, not the workspace's: a listener on the workspace's never hears the double click
+        // the author makes over there.
+        const ownerDocument = root.ownerDocument;
+        ownerDocument.addEventListener("mousedown", handleMouseDown, true);
+        ownerDocument.addEventListener("dblclick", handleNativeDoubleClick, true);
         return () => {
-            document.removeEventListener("mousedown", handleMouseDown, true);
-            document.removeEventListener("dblclick", handleNativeDoubleClick, true);
+            ownerDocument.removeEventListener("mousedown", handleMouseDown, true);
+            ownerDocument.removeEventListener("dblclick", handleNativeDoubleClick, true);
         };
     }, [handleSurfaceDoubleClick, active]);
 
@@ -835,8 +902,13 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
     // can never render but still has to be written, styled and translated.
     if (!surface || !stateService) {
         return (
-            <div className="h-full flex items-center justify-center text-sm text-fg-subtle">
-                {isComponentEdit ? t("uiEditor.editor.componentNotFound") : t("uiEditor.editor.interfaceNotFound")}
+            <div className="flex h-full flex-col overflow-hidden">
+                <SurfaceEditorWindowHeader
+                    title={isComponentEdit ? t("uiEditor.editor.componentNotFound") : t("uiEditor.editor.interfaceNotFound")}
+                />
+                <div className="flex flex-1 items-center justify-center text-sm text-fg-subtle">
+                    {isComponentEdit ? t("uiEditor.editor.componentNotFound") : t("uiEditor.editor.interfaceNotFound")}
+                </div>
             </div>
         );
     }
@@ -867,10 +939,13 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
         // A component being edited is the same canvas answering a different question, so the two
         // read as different topics even though the editor is one component.
         <div
-            className="h-full flex overflow-hidden border border-edge"
+            className="flex h-full flex-col overflow-hidden border border-edge"
             data-help-topic={isComponentEdit ? "uiComponents" : "uiSurfaces"}
         >
-            <WidgetRuntimeStateProvider key={surface.id}>
+            {/* Only in a detached window; the tab strip is this editor's title when docked. */}
+            <SurfaceEditorWindowHeader title={surface.name} />
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+                <WidgetRuntimeStateProvider key={surface.id}>
                 {/* `nl-canvas-surface`: under a wallpaper the canvas around the page is the wallpaper,
                     as the blueprint canvas is; the page keeps the stage colour (`SurfaceStageBacking`). */}
                 <div
@@ -965,6 +1040,15 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
                                 enabledSlotIds={referenceSlotIds}
                             />
                         ) : null}
+                        {isDetachedHost ? null : (
+                            <SurfaceEditorToolbarButton
+                                onClick={detachToOwnWindow}
+                                data-tip={t("uiEditor.editor.detach")}
+                                aria-label={t("uiEditor.editor.detach")}
+                            >
+                                <SquareArrowOutUpRight className="w-4 h-4" />
+                            </SurfaceEditorToolbarButton>
+                        )}
                         <div className="mx-1 h-6 w-px bg-fill" />
                         {livePreviewSlotId ? (
                             <SurfaceEditorToolbarButton
@@ -1125,7 +1209,8 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
                     {/* In the part of the canvas the outline leaves, above the docked bar. */}
                     <AgentEditorLockCapsule area="interface" position={{ left: CANVAS_SIDEBAR_INSET_PADDING, offset: "80px" }} />
                 </div>
-            </WidgetRuntimeStateProvider>
+                </WidgetRuntimeStateProvider>
+            </div>
         </div>
     );
 }

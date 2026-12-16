@@ -91,6 +91,35 @@ import type {
     PrivilegedPermissionRequestPayload,
 } from "./privileged";
 import type {
+    PluginAgentApprovalRequest,
+    PluginAgentApprovalResponsePayload,
+    PluginAgentToolCallPayload,
+    PluginAgentToolCallResult,
+    PluginAgentToolsCancelPayload,
+    PluginAgentToolsFullAccessPayload,
+    PluginAgentToolsListPayload,
+    PluginAgentToolsState,
+    PluginAgentToolsStatePayload,
+    PluginAgentToolSummary,
+    PluginNetworkCancelPayload,
+    PluginNetworkFrame,
+    PluginNetworkRequestPayload,
+    PluginNetworkResponse,
+    PluginSecretForgetPayload,
+    PluginSecretListPayload,
+    PluginSecretSetPayload,
+    PluginSecretSetResult,
+    PluginSecretSummary,
+    PluginStorageListPayload,
+    PluginStorageListResult,
+    PluginStorageReadPayload,
+    PluginStorageReadResult,
+    PluginStorageRemovePayload,
+    PluginStorageRemoveResult,
+    PluginStorageWritePayload,
+    PluginStorageWriteResult,
+} from "./pluginCapabilities";
+import type {
     EditMenuRole,
     MenuActionId,
     NativeMenuModel,
@@ -450,6 +479,24 @@ export enum IPCEventType {
     pluginRegistryFetch = "plugin.registryFetch",
     pluginRegistryIcon = "plugin.registryIcon",
     pluginInstallFromRegistry = "plugin.installFromRegistry",
+
+    pluginAgentNetworkRequest = "pluginAgent.network.request",
+    pluginAgentNetworkCancel = "pluginAgent.network.cancel",
+    pluginAgentNetworkFrame = "pluginAgent.network.frame",
+    pluginAgentSecretList = "pluginAgent.secret.list",
+    pluginAgentSecretSet = "pluginAgent.secret.set",
+    pluginAgentSecretForget = "pluginAgent.secret.forget",
+    pluginAgentToolsList = "pluginAgent.tools.list",
+    pluginAgentToolsCall = "pluginAgent.tools.call",
+    pluginAgentToolsApproval = "pluginAgent.tools.approval",
+    pluginAgentToolsApprovalResponse = "pluginAgent.tools.approvalResponse",
+    pluginAgentToolsState = "pluginAgent.tools.state",
+    pluginAgentToolsFullAccess = "pluginAgent.tools.fullAccess",
+    pluginAgentToolsCancel = "pluginAgent.tools.cancel",
+    pluginStorageRead = "pluginStorage.read",
+    pluginStorageWrite = "pluginStorage.write",
+    pluginStorageRemove = "pluginStorage.remove",
+    pluginStorageList = "pluginStorage.list",
 
     uiTemplateRegistryFetch = "uiTemplate.registryFetch",
     uiTemplateFetchBundle = "uiTemplate.fetchBundle",
@@ -1431,7 +1478,7 @@ export type IPCEvents = {
         data: { kind: LibraryExchangeKind };
         response: { canceled: boolean; filePath?: string; content?: string };
     };
-} & IPCMenuEvents & IPCFsEvents & IPCEditorEvents & IPCProjectWizardEvents & IPCWorkspaceEvents & IPCDevModeEvents & IPCPreviewEvents & IPCGameTestEvents & IPCGameBuildEvents & IPCSigningEvents & IPCPluginBuildSecretEvents & IPCBlueprintPersistenceEvents & IPCPluginPermissionEvents & IPCPluginManagerEvents & IPCUITemplateEvents & IPCAssetEvents & IPCPrivilegedEvents & IPCVcsEvents & IPCTeamEvents & IPCServerTrustEvents;
+} & IPCMenuEvents & IPCFsEvents & IPCEditorEvents & IPCProjectWizardEvents & IPCWorkspaceEvents & IPCDevModeEvents & IPCPreviewEvents & IPCGameTestEvents & IPCGameBuildEvents & IPCSigningEvents & IPCPluginBuildSecretEvents & IPCBlueprintPersistenceEvents & IPCPluginPermissionEvents & IPCPluginManagerEvents & IPCPluginAgentEvents & IPCUITemplateEvents & IPCAssetEvents & IPCPrivilegedEvents & IPCVcsEvents & IPCTeamEvents & IPCServerTrustEvents;
 
 /**
  * Version control. Nearly every event carries `projectPath`, because the VCS runtime is keyed per
@@ -4770,6 +4817,136 @@ export type IPCPrivilegedEvents = {
         consumer: IPCType.Host,
         data: PrivilegedBashExecutePayload,
         response: PrivilegedBashExecuteResult;
+    };
+};
+
+/**
+ * What a plugin may ask main to do beyond reading and writing files: send a request to an address
+ * the author allowed, keep a secret the plugin never sees, call Studio's agent tools, and keep JSON
+ * documents of its own outside the project.
+ *
+ * Every one carries the plugin's own actor and is checked against that plugin's grants, so a
+ * window running several plugins tells them apart. See `@shared/types/pluginCapabilities`.
+ */
+export type IPCPluginAgentEvents = {
+    /**
+     * Send one request. Answers once the server has answered the head of it; the body follows as
+     * {@link IPCEventType.pluginAgentNetworkFrame} messages to the same window.
+     */
+    [IPCEventType.pluginAgentNetworkRequest]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginNetworkRequestPayload,
+        response: PluginNetworkResponse;
+    };
+    [IPCEventType.pluginAgentNetworkCancel]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginNetworkCancelPayload,
+        response: void;
+    };
+    [IPCEventType.pluginAgentNetworkFrame]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Client,
+        data: PluginNetworkFrame;
+        response: never;
+    };
+    [IPCEventType.pluginAgentSecretList]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginSecretListPayload,
+        response: { secrets: PluginSecretSummary[] };
+    };
+    /** The author types the value in Studio's own window; it never crosses to the plugin. */
+    [IPCEventType.pluginAgentSecretSet]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginSecretSetPayload,
+        response: PluginSecretSetResult;
+    };
+    [IPCEventType.pluginAgentSecretForget]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginSecretForgetPayload,
+        response: { forgotten: boolean };
+    };
+    [IPCEventType.pluginAgentToolsList]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginAgentToolsListPayload,
+        response: { tools: PluginAgentToolSummary[] };
+    };
+    /**
+     * Call one tool. A tool that changes the project is put to the author first, so this may wait
+     * for a person; a refusal is a result the caller reads, never a transport failure. Studio's
+     * built-in Sidechat is asked with {@link IPCEventType.pluginAgentToolsApproval} in its own panel;
+     * every other plugin gets Studio's native agent access window.
+     */
+    [IPCEventType.pluginAgentToolsCall]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginAgentToolCallPayload,
+        response: PluginAgentToolCallResult;
+    };
+    /** Main asks the trusted built-in Sidechat panel to draw one write approval card. */
+    [IPCEventType.pluginAgentToolsApproval]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Client,
+        data: PluginAgentApprovalRequest;
+        response: never;
+    };
+    /** The panel's answer to one approval card. Main checks the actor, window and one-time id. */
+    [IPCEventType.pluginAgentToolsApprovalResponse]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginAgentApprovalResponsePayload,
+        response: void;
+    };
+    [IPCEventType.pluginAgentToolsState]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginAgentToolsStatePayload,
+        response: PluginAgentToolsState;
+    };
+    [IPCEventType.pluginAgentToolsFullAccess]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginAgentToolsFullAccessPayload,
+        response: PluginAgentToolsState;
+    };
+    [IPCEventType.pluginAgentToolsCancel]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginAgentToolsCancelPayload,
+        response: { cancelled: number };
+    };
+    /**
+     * The plugin's own documents on this machine, under the project the window has open. Never
+     * inside the project tree: that is version controlled. See `PluginStorageRef`.
+     */
+    [IPCEventType.pluginStorageRead]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginStorageReadPayload,
+        response: PluginStorageReadResult;
+    };
+    [IPCEventType.pluginStorageWrite]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginStorageWritePayload,
+        response: PluginStorageWriteResult;
+    };
+    [IPCEventType.pluginStorageRemove]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginStorageRemovePayload,
+        response: PluginStorageRemoveResult;
+    };
+    [IPCEventType.pluginStorageList]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginStorageListPayload,
+        response: PluginStorageListResult;
     };
 };
 

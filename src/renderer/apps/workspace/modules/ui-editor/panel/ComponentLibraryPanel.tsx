@@ -16,6 +16,12 @@ import { StackSection } from "../../../components/ui/SectionStack";
 import { LivePreviewFrame } from "./LivePreviewFrame";
 import { interfaceDocumentFreezeScope } from "../uiFreezeScope";
 import { onComponentLibraryReveal } from "./componentLibraryReveal";
+import { getComponentTabId } from "../editors/componentEditorAdapter";
+import {
+    isEditorDetached,
+    releaseDetachedEditor,
+    updateDetachedEditorTitle,
+} from "@/apps/workspace/detached/detachedEditors";
 import { linkedComponentIdsForSelection, scrollRowIntoListView } from "./selectionHighlights";
 import { useSelectionHighlight } from "./useSelectionHighlight";
 
@@ -253,6 +259,9 @@ export function ComponentLibraryPanel({
         const name = await inputDialog.showRenameDialog(component.name, "component");
         if (name) {
             documentService.renameComponent(component.id, name);
+            // A detached editor has no tab to rewrite; the window and the tab it returns to take
+            // the new name from the detached store instead.
+            updateDetachedEditorTitle(getComponentTabId(component.id), name);
         }
     }, [documentService, inputDialog]);
 
@@ -280,6 +289,14 @@ export function ComponentLibraryPanel({
             }
         }
         documentService.deleteComponents(componentIds);
+        // Windows holding a deleted definition go with it. Released rather than restored: closing
+        // that window must not put back a tab for something that no longer exists.
+        for (const componentId of componentIds) {
+            const tabId = getComponentTabId(componentId);
+            if (isEditorDetached(tabId)) {
+                releaseDetachedEditor(tabId);
+            }
+        }
         setSelectedIds(prev => {
             const next = new Set(prev);
             componentIds.forEach(id => next.delete(id));

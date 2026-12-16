@@ -57,6 +57,15 @@ import type { PreviewStudioBlueprintOpenPayload } from "@shared/types/previewStu
 import type { PluginPermissionDecision, PluginPermissionRequest } from "@shared/types/pluginPermissions";
 import type { ServerTrustPromptProps } from "@shared/types/serverTrust";
 import type { PrivilegedActor, PrivilegedWriteBatchEntry } from "@shared/types/privileged";
+import type {
+    PluginAgentApprovalRequest,
+    PluginAgentApprovalResponse,
+    PluginAgentToolCall,
+    PluginNetworkFrame,
+    PluginNetworkRequest,
+    PluginSecretSetRequest,
+    PluginStorageRef,
+} from "@shared/types/pluginCapabilities";
 import type { RemoteAssetValidators } from "@shared/types/remoteAsset";
 import type { AssetExportEntry, AssetExportFileEntry } from "@shared/types/assetExport";
 import type { AssetTransferEntry } from "@shared/types/assetTransfer";
@@ -179,6 +188,51 @@ function createPrivilegedBridge(guarded: boolean): RendererPrivilegedInterface {
         bash: {
             execute: (actor: PrivilegedActor, command: string, cwd?: string) =>
                 invoke(IPCEventType.privilegedBashExecute, { actor, command, cwd }),
+        },
+        agent: {
+            network: {
+                request: (actor: PrivilegedActor, request: PluginNetworkRequest) =>
+                    invoke(IPCEventType.pluginAgentNetworkRequest, { actor, request }),
+                cancel: (actor: PrivilegedActor, requestId: string) =>
+                    invoke(IPCEventType.pluginAgentNetworkCancel, { actor, requestId }),
+                /**
+                 * Every frame of every plugin's requests reaches this listener; the plugin's own
+                 * binding of the facade keeps the ones that are its own. A plugin has no way to
+                 * subscribe to the raw channel itself: the preload world is isolated from the page.
+                 */
+                onFrame: (handler: (frame: PluginNetworkFrame) => void) =>
+                    ipcClient.onMessage(IPCEventType.pluginAgentNetworkFrame, handler),
+            },
+            secrets: {
+                list: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentSecretList, { actor }),
+                set: (actor: PrivilegedActor, request: PluginSecretSetRequest) =>
+                    invoke(IPCEventType.pluginAgentSecretSet, { actor, request }),
+                forget: (actor: PrivilegedActor, name: string) =>
+                    invoke(IPCEventType.pluginAgentSecretForget, { actor, name }),
+            },
+            tools: {
+                list: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentToolsList, { actor }),
+                call: (actor: PrivilegedActor, call: PluginAgentToolCall) =>
+                    invoke(IPCEventType.pluginAgentToolsCall, { actor, call }),
+                onApproval: (handler: (request: PluginAgentApprovalRequest) => void) =>
+                    ipcClient.onMessage(IPCEventType.pluginAgentToolsApproval, handler),
+                respondApproval: (actor: PrivilegedActor, response: PluginAgentApprovalResponse) =>
+                    invoke(IPCEventType.pluginAgentToolsApprovalResponse, { ...response, actor }),
+                state: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentToolsState, { actor }),
+                setFullAccess: (actor: PrivilegedActor, on: boolean) =>
+                    invoke(IPCEventType.pluginAgentToolsFullAccess, { actor, on }),
+                cancel: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentToolsCancel, { actor }),
+            },
+        },
+        storage: {
+            read: (actor: PrivilegedActor, ref: PluginStorageRef) =>
+                invoke(IPCEventType.pluginStorageRead, { actor, ref }),
+            write: (actor: PrivilegedActor, ref: PluginStorageRef, value: unknown) =>
+                invoke(IPCEventType.pluginStorageWrite, { actor, ref, value }),
+            remove: (actor: PrivilegedActor, ref: PluginStorageRef) =>
+                invoke(IPCEventType.pluginStorageRemove, { actor, ref }),
+            list: (actor: PrivilegedActor, namespace: string) =>
+                invoke(IPCEventType.pluginStorageList, { actor, namespace }),
         },
     };
 }

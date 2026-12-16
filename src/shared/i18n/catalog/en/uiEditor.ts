@@ -236,6 +236,8 @@ export const uiEditor = {
         expandOutline: "Expand outline panel",
         collapseOutline: "Collapse outline panel",
         loadingServices: "Loading editor services…",
+        /** The pop-out control in the canvas toolbar. */
+        detach: "Open in a separate window",
         selectTool: "Select tool",
         panTool: "Pan the canvas",
         openInDevMode: "Open this interface in Dev Mode",

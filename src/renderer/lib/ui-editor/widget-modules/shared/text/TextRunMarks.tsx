@@ -78,13 +78,18 @@ export function TextRunMarksEditor(props: {
     useEffect(() => {
         const read = () => {
             const area = areaRef.current;
-            if (!area || document.activeElement !== area) {
+            // The document this field is drawn in: a detached editor's is not the workspace's, and
+            // its selection changes never reach a listener on the workspace document.
+            const doc = area?.ownerDocument;
+            if (!area || !doc || doc.activeElement !== area) {
                 return;
             }
             setSelection({ start: area.selectionStart ?? 0, end: area.selectionEnd ?? 0 });
         };
-        document.addEventListener("selectionchange", read);
-        return () => document.removeEventListener("selectionchange", read);
+        const area = areaRef.current;
+        const doc = area?.ownerDocument ?? document;
+        doc.addEventListener("selectionchange", read);
+        return () => doc.removeEventListener("selectionchange", read);
     }, []);
 
     // A panel is opened over the characters that were selected when it opened, and it takes the

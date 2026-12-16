@@ -471,9 +471,9 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
                 {/* Team projects are still being read: say so, rather than a blank page that might
                     as well be an empty account. */}
                 {listedSession !== null && serverList.problem && (
-                    <div className="mb-3 flex items-center gap-2 text-xs text-fg-muted" data-team-list-problem>
+                    <div className="mb-3 flex items-center gap-2 px-3 text-xs text-fg-muted" data-team-list-problem>
                         <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-                        <span className="nl-selectable-text">{t("launcher.projects.team.listFailed", { reason: t(serverList.problem) })}</span>
+                        <span>{t("launcher.projects.team.listFailed", { reason: t(serverList.problem) })}</span>
                     </div>
                 )}
                 {listedSession !== null && serverList.reading && (
@@ -557,9 +557,9 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
             {operationError && <OperationError message={operationError} onDismiss={() => setOperationError(null)} />}
             {/* A conversion asked for from a row's menu has no dialog left open to answer in. */}
             {listedSession !== null && serverList.problem && (
-                <div className="mb-3 flex items-center gap-2 text-xs text-fg-muted" data-team-list-problem>
+                <div className="mb-3 flex items-center gap-2 px-3 text-xs text-fg-muted" data-team-list-problem>
                     <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-                    <span className="nl-selectable-text">{t("launcher.projects.team.listFailed", { reason: t(serverList.problem) })}</span>
+                    <span>{t("launcher.projects.team.listFailed", { reason: t(serverList.problem) })}</span>
                 </div>
             )}
             {teamError && !teamGate && <OperationError message={teamError} onDismiss={() => setTeamError(null)} />}

@@ -869,7 +869,7 @@ export class AgentManager implements AgentMainToolHost {
         context: AgentCallContext,
     ): Promise<{ result: AgentCallResult; answeredInMain: boolean }> {
         const inMain = (result: AgentCallResult) => ({ result, answeredInMain: true });
-        if (tool.write && !this.policy().writesEnabled) {
+        if (tool.write && !this.policy().writesEnabled && context.writesConfirmed !== true) {
             return inMain(agentRefusal(
                 "writes_disabled",
                 `${tool.name} changes the project, and the author has not allowed agents to change projects.`,
@@ -1051,12 +1051,19 @@ export class AgentManager implements AgentMainToolHost {
         // start the call once it has passed - a call still queued behind a long one by then is one
         // the agent has been told timed out, and may already be retrying.
         const deadline = Date.now() + timeoutMs;
+        const policy = { ...this.policy(), projectTrusted };
+        // The workspace checks the same switch again (`gateAgentCall`), so a write the author
+        // confirmed one call at a time has to reach it as allowed, or main would let a call
+        // through that the workspace then refuses.
+        if (context.writesConfirmed === true) {
+            policy.writesEnabled = true;
+        }
         const request: AgentCallRequest = {
             callId: crypto.randomUUID(),
             tool,
             args,
             clientName: context.clientName,
-            policy: { ...this.policy(), projectTrusted },
+            policy,
             deadline,
         };
         this.inFlight.set(request.callId, { window, clientName: context.clientName, deadline, timeoutMs });

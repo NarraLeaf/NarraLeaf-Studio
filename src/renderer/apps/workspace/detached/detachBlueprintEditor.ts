@@ -6,9 +6,15 @@ import { Services } from "@/lib/workspace/services/services";
 import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { LocalBlueprintService } from "@/lib/workspace/services/ui-editor/LocalBlueprintService";
 import type { BlueprintEditorOpenTarget } from "@/lib/workspace/services/ui-editor/blueprint/navigationTargets";
-import type { EditorLayout } from "@/apps/workspace/registry/types";
 import { createBlueprintEntryEditorTab } from "../modules/blueprint-lite/openBlueprintEditorTab";
-import { detachEditor, isEditorDetached, updateDetachedEditorPayload } from "./detachedEditors";
+import {
+    detachEditor,
+    findEditorGroupIdForTab,
+    isEditorDetached,
+    updateDetachedEditorPayload,
+} from "./detachedEditors";
+
+export { findEditorGroupIdForTab, findEditorTabTitle } from "./detachedEditors";
 
 /**
  * Open a blueprint straight into a window of its own, skipping the tab.
@@ -69,20 +75,4 @@ export function useDetachBlueprintEditor(): (target: BlueprintEditorOpenTarget) 
         },
         [context, isInitialized, t],
     );
-}
-
-/** The group a tab lives in, or null when no group holds it. */
-export function findEditorGroupIdForTab(layout: Readonly<EditorLayout>, tabId: string): string | null {
-    if ("tabs" in layout) {
-        return layout.tabs.some(tab => tab.id === tabId) ? layout.id : null;
-    }
-    return findEditorGroupIdForTab(layout.first, tabId) ?? findEditorGroupIdForTab(layout.second, tabId);
-}
-
-/** The tab strip's own name for a tab, so a detached editor can be restored under it. */
-export function findEditorTabTitle(layout: Readonly<EditorLayout>, tabId: string): string | null {
-    if ("tabs" in layout) {
-        return layout.tabs.find(tab => tab.id === tabId)?.title ?? null;
-    }
-    return findEditorTabTitle(layout.first, tabId) ?? findEditorTabTitle(layout.second, tabId);
 }

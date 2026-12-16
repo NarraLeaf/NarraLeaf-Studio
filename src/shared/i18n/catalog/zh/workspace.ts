@@ -535,6 +535,33 @@ export const workspace = {
                 detail: "已连接的 Agent 将可以修改项目，并可不经询问读取任意文件夹中的文件（Studio 自身的文件夹、整个主文件夹和磁盘根目录除外），可在 Agent 菜单或「设置 ▸ Agent 接入」中关闭",
                 allow: "允许完全访问",
             },
+            // 自带 Agent 的插件同样在此窗口中询问：插件所在的工作区不能代为绘制该问题
+            pluginToolCall: {
+                title: "允许这项修改？",
+                message: "{client} 请求执行这项修改",
+                detail: "{tool} 会修改项目，大部分修改可以撤销",
+                allowOnce: "允许一次",
+                allowSession: "本会话始终允许",
+                deny: "拒绝",
+            },
+            pluginNetwork: {
+                title: "允许向该地址发送请求？",
+                message: "{client} 请求向该地址发送请求",
+                detail: "对话内容、Agent 读到的工程内容与工具结果都会发送到该地址；Agent 指定凭据时，凭据会随请求发出",
+                allow: "允许",
+                deny: "拒绝",
+            },
+            pluginFullAccess: {
+                title: "允许 {client} 不经询问修改项目？",
+                detail: "{client} 将可以新建、修改和删除已打开项目中的内容，不再逐项确认，大部分修改可以撤销；可在状态栏暂停",
+                allow: "允许不再询问",
+                deny: "拒绝",
+            },
+            pluginSecret: {
+                title: "{client} 需要一项凭据",
+                detail: "该值只保存在本机，不会显示给插件",
+                save: "保存",
+            },
         },
         log: {
             pluginTool: "插件 {plugin} 提供的工具",
@@ -578,6 +605,7 @@ export const workspace = {
                 path_not_allowed: "文件夹未授权",
                 untrusted: "项目未受信任",
                 unavailable: "无法执行",
+                declined: "未执行",
                 internal: "内部错误",
             },
         },
@@ -982,9 +1010,9 @@ export const workspace = {
                 closeOtherGroups: "关闭其他编辑器组",
             },
         },
-        // 通知中心（控制栏铃铛；所有 toast 的环形历史）。
+        // 工作区通知（右栏面板与状态栏入口；所有 toast 的环形历史）。
         notifications: {
-            title: "通知",
+            title: "工作区通知",
             clearAll: "清空",
             empty: "还没有消息",
             queued: {
@@ -1101,7 +1129,7 @@ export const workspace = {
                 unsavedChanges: "未保存的更改",
                 wordCount: "故事统计",
                 shortcuts: "快捷键与鼠标操作",
-                notifications: "通知",
+                notifications: "工作区通知",
                 theme: "主题切换",
                 zoom: "缩放比例",
                 version: "版本",

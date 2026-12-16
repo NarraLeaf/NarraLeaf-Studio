@@ -43,6 +43,8 @@ import { ConfirmQuitManager } from "./application/managers/confirmQuit";
 import { TrayManager } from "./application/managers/trayManager";
 import { UpdateManager } from "./application/managers/updateManager";
 import { AgentManager } from "./application/managers/agent/agentManager";
+import { PluginAgentManager } from "./application/managers/pluginAgent/pluginAgentManager";
+import { PluginStorage } from "./application/managers/pluginAgent/pluginStorage";
 import { SpellcheckManager } from "./application/managers/spellcheck/spellcheckManager";
 import { ProjectSessionLockManager } from "./application/managers/projectSessionLockManager";
 import { emptyUndoTrash } from "./application/utils/undoTrash";
@@ -254,6 +256,12 @@ export class App extends BaseApp {
         // Agent access (the MCP endpoint). Built here so the Settings handlers can always reach it;
         // it reads its file and starts listening only once Electron is ready, below.
         this.agentManager = new AgentManager(this);
+        // What a plugin may ask main to do for an agent it runs itself. Stateless until something
+        // asks, so it needs no start-up step.
+        this.pluginAgentManager = new PluginAgentManager(this);
+        // The JSON documents plugins keep on this machine, outside any project. Stateless until a
+        // call arrives, like the manager above.
+        this.pluginStorage = new PluginStorage(this);
 
         this.updateManager = new UpdateManager(this);
         this.confirmQuitManager = new ConfirmQuitManager(this);
@@ -346,6 +354,8 @@ export class App extends BaseApp {
     private readonly updateManager: UpdateManager;
     private readonly confirmQuitManager: ConfirmQuitManager;
     private readonly agentManager: AgentManager;
+    private readonly pluginAgentManager: PluginAgentManager;
+    private readonly pluginStorage: PluginStorage;
     private readonly spellcheckManager: SpellcheckManager;
     private readonly projectSessionLockManager: ProjectSessionLockManager;
 
@@ -423,6 +433,16 @@ export class App extends BaseApp {
     /** Agent access: the author's switches, the MCP endpoint and the hop to a workspace. See {@link AgentManager}. */
     public getAgentManager(): AgentManager {
         return this.agentManager;
+    }
+
+    /** What a plugin may ask main to do beyond the file system. See {@link PluginAgentManager}. */
+    public getPluginAgentManager(): PluginAgentManager {
+        return this.pluginAgentManager;
+    }
+
+    /** The JSON documents plugins keep on this machine, outside any project. See {@link PluginStorage}. */
+    public getPluginStorage(): PluginStorage {
+        return this.pluginStorage;
     }
 
     /** The base app's ports, and the agent MCP endpoint's while it is listening. */
@@ -2708,11 +2728,15 @@ export class App extends BaseApp {
      *
      * Only asks. The caller keeps the request it raised and acts on the answer; `null` (closed
      * without one) is left for it to read, and every caller so far reads it as "no".
+     *
+     * `signal` lets the caller take the question back: the window is closed at once and the answer
+     * is `null`. A question that waits for a person holds work up, so a caller that can be stopped
+     * (an agent's tool call, cancelled by the author) needs a way to stop waiting.
      */
     public async askAgentAccess(
         asker: AppWindow,
         props: WindowProps[WindowAppType.AgentAccessPrompt],
-        options: { activate: boolean },
+        options: { activate: boolean; signal?: AbortSignal },
     ): Promise<WindowCloseResults[WindowAppType.AgentAccessPrompt]> {
         const parent = !asker.isClosed() && asker.win.isVisible() ? asker : null;
         const activate = options.activate || (parent !== null && parent.win.isFocused());
@@ -2720,13 +2744,26 @@ export class App extends BaseApp {
         const answer = new Promise<WindowCloseResults[WindowAppType.AgentAccessPrompt]>(resolve => {
             promptWindow.setCloseResultResolver(result => resolve(result ?? null));
         });
-        if (asker.isClosed()) {
-            // Gone while the page loaded: there is nobody left for the answer to reach.
+        const takeBack = () => {
             promptWindow.forceClose();
+        };
+        const signal = options.signal;
+        if (signal?.aborted) {
+            takeBack();
         } else {
-            asker.addChild(promptWindow);
+            signal?.addEventListener("abort", takeBack, { once: true });
         }
-        return answer;
+        try {
+            if (asker.isClosed()) {
+                // Gone while the page loaded: there is nobody left for the answer to reach.
+                promptWindow.forceClose();
+            } else {
+                asker.addChild(promptWindow);
+            }
+            return await answer;
+        } finally {
+            signal?.removeEventListener("abort", takeBack);
+        }
     }
 
     /**
@@ -2863,5 +2900,14 @@ function agentAccessPromptHeight(props: WindowProps[WindowAppType.AgentAccessPro
             return 284 + lines(props.path, 4) * 16;
         case "skillOverwrite":
             return 284 + Math.max(1, props.folders.slice(0, 5).reduce((sum, folder) => sum + lines(folder, 3), 0)) * 16;
+        case "pluginToolCall":
+            // The tool's title, the project it would change, and one line saying what it does.
+            return 300 + lines(props.title, 2) * 20 + lines(props.project, 3) * 16 + lines(props.summary, 4) * 20;
+        case "pluginNetwork":
+            return 284 + lines(props.origin, 3) * 16;
+        case "pluginFullAccess":
+            return 300;
+        case "pluginSecret":
+            return 320 + lines(props.label, 2) * 20;
     }
 }

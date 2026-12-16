@@ -102,6 +102,25 @@ import type {
     PrivilegedBashExecuteResult,
     PrivilegedWriteBatchEntry,
 } from "./privileged";
+import type {
+    PluginAgentApprovalRequest,
+    PluginAgentApprovalResponse,
+    PluginAgentToolCall,
+    PluginAgentToolCallResult,
+    PluginAgentToolsState,
+    PluginAgentToolSummary,
+    PluginNetworkFrame,
+    PluginNetworkRequest,
+    PluginNetworkResponse,
+    PluginSecretSetRequest,
+    PluginSecretSetResult,
+    PluginSecretSummary,
+    PluginStorageListResult,
+    PluginStorageReadResult,
+    PluginStorageRef,
+    PluginStorageRemoveResult,
+    PluginStorageWriteResult,
+} from "./pluginCapabilities";
 import { AppEventToken } from "./app";
 import type { LocaleContribution } from "@shared/i18n";
 import type { VcsServerProbe } from "./vcs";
@@ -160,6 +179,45 @@ export interface RendererPrivilegedInterface {
     };
     bash: {
         execute(actor: PrivilegedActor, command: string, cwd?: string): Promise<RequestStatus<PrivilegedBashExecuteResult>>;
+    };
+    /**
+     * What a plugin may ask main to do for an agent it runs itself. Studio's own code does not use
+     * this: the plugin's binding of the facade reaches it, and each call carries the plugin's actor.
+     *
+     * `network.onFrame` is the one subscription here. Main pushes a response body to the window as
+     * it arrives, and Studio's bootstrap hands each frame to the plugin it is for.
+     */
+    agent: {
+        network: {
+            request(actor: PrivilegedActor, request: PluginNetworkRequest): Promise<RequestStatus<PluginNetworkResponse>>;
+            cancel(actor: PrivilegedActor, requestId: string): Promise<RequestStatus<void>>;
+            onFrame(handler: (frame: PluginNetworkFrame) => void): AppEventToken;
+        };
+        secrets: {
+            list(actor: PrivilegedActor): Promise<RequestStatus<{ secrets: PluginSecretSummary[] }>>;
+            set(actor: PrivilegedActor, request: PluginSecretSetRequest): Promise<RequestStatus<PluginSecretSetResult>>;
+            forget(actor: PrivilegedActor, name: string): Promise<RequestStatus<{ forgotten: boolean }>>;
+        };
+        tools: {
+            list(actor: PrivilegedActor): Promise<RequestStatus<{ tools: PluginAgentToolSummary[] }>>;
+            call(actor: PrivilegedActor, call: PluginAgentToolCall): Promise<RequestStatus<PluginAgentToolCallResult>>;
+            onApproval(handler: (request: PluginAgentApprovalRequest) => void): AppEventToken;
+            respondApproval(actor: PrivilegedActor, response: PluginAgentApprovalResponse): Promise<RequestStatus<void>>;
+            state(actor: PrivilegedActor): Promise<RequestStatus<PluginAgentToolsState>>;
+            setFullAccess(actor: PrivilegedActor, on: boolean): Promise<RequestStatus<PluginAgentToolsState>>;
+            cancel(actor: PrivilegedActor): Promise<RequestStatus<{ cancelled: number }>>;
+        };
+    };
+    /**
+     * The plugin's own documents on this machine, under the project the window has open. Not
+     * project content: the store is outside the project tree. Every call carries the plugin's
+     * actor, and main keeps each plugin's documents apart by it.
+     */
+    storage: {
+        read(actor: PrivilegedActor, ref: PluginStorageRef): Promise<RequestStatus<PluginStorageReadResult>>;
+        write(actor: PrivilegedActor, ref: PluginStorageRef, value: unknown): Promise<RequestStatus<PluginStorageWriteResult>>;
+        remove(actor: PrivilegedActor, ref: PluginStorageRef): Promise<RequestStatus<PluginStorageRemoveResult>>;
+        list(actor: PrivilegedActor, namespace: string): Promise<RequestStatus<PluginStorageListResult>>;
     };
 }
 

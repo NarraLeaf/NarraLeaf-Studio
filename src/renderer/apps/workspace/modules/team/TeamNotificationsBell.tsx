@@ -123,7 +123,7 @@ export function TeamNotificationsBell() {
                 <span className="relative flex">
                     <Bell className="h-4 w-4" />
                     {state.unread > 0 && (
-                        <span className="absolute -right-1.5 -top-1.5 min-w-[14px] rounded-full bg-danger px-1 text-center text-2xs leading-[14px] text-white ring-2 ring-surface-sunken">
+                        <span className="absolute -right-1.5 -top-1.5 min-w-[14px] rounded-full bg-primary px-1 text-center text-2xs leading-[14px] text-on-primary ring-2 ring-surface-sunken">
                             {state.unread > 99 ? "99+" : state.unread}
                         </span>
                     )}

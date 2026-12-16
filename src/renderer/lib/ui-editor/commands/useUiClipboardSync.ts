@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useHostWindow } from "@/lib/components/layout";
 import { refreshUiClipboardFromSystem } from "./uiEditorClipboardBridge";
 
 /**
@@ -13,15 +14,18 @@ import { refreshUiClipboardFromSystem } from "./uiEditorClipboardBridge";
  * Cheap enough to run on every focus: one round trip to the main process, answered from memory.
  */
 export function useUiClipboardSync(enabled: boolean): void {
+    // The window this editor is drawn in. A detached editor's focus is its own window's, so a
+    // listener on the opener's would never hear the author coming back to it.
+    const hostWindow = useHostWindow();
     useEffect(() => {
-        if (!enabled) {
+        if (!enabled || !hostWindow) {
             return undefined;
         }
         const refresh = () => {
             void refreshUiClipboardFromSystem();
         };
         refresh();
-        window.addEventListener("focus", refresh);
-        return () => window.removeEventListener("focus", refresh);
-    }, [enabled]);
+        hostWindow.addEventListener("focus", refresh);
+        return () => hostWindow.removeEventListener("focus", refresh);
+    }, [enabled, hostWindow]);
 }

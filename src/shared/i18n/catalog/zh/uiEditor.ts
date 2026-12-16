@@ -212,6 +212,7 @@ export const uiEditor = {
         expandOutline: "展开大纲面板",
         collapseOutline: "折叠大纲面板",
         loadingServices: "正在加载编辑器服务…",
+        detach: "在独立窗口中打开",
         selectTool: "选择工具",
         panTool: "平移画布",
         openInDevMode: "在开发模式中打开此界面",
