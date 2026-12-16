@@ -320,6 +320,28 @@ describe("sending a message", () => {
         expect(seen[0]).toEqual([{ kind: "user", id: "user-1", text: "read the hallway scene" }]);
     });
 
+    it("counts the elapsed time while an exchange runs and clears it when the exchange ends", async () => {
+        const { app, written, agent } = makeApp({ tools: [] });
+        written.settings = SETTINGS;
+        let releaseToolList: () => void = () => undefined;
+        agent.tools.list = vi.fn(() => new Promise(resolve => {
+            releaseToolList = () => resolve({ success: true as const, data: { tools: [] } });
+        })) as unknown as typeof agent.tools.list;
+        const session = new SidechatSession(app);
+        await session.load();
+        expect(session.getSnapshot().runStartedAt).toBeNull();
+        const before = Date.now();
+        void session.send("go");
+        await Promise.resolve();
+        expect(session.getSnapshot().running).toBe(true);
+        const startedAt = session.getSnapshot().runStartedAt;
+        expect(typeof startedAt).toBe("number");
+        expect(startedAt ?? 0).toBeGreaterThanOrEqual(before);
+        releaseToolList();
+        await vi.waitFor(() => expect(session.getSnapshot().running).toBe(false));
+        expect(session.getSnapshot().runStartedAt).toBeNull();
+    });
+
     it("ignores an empty message, and a second message while one is running", async () => {
         const { app, written, agent } = makeApp();
         written.settings = SETTINGS;
@@ -565,7 +587,7 @@ describe("several conversations", () => {
         await session.load();
         expect(session.getSnapshot().entries).toEqual([
             legacyEntries[0],
-            { kind: "agent", view: { ...legacyEntries[1].view, thinking: "", pending: false } },
+            { kind: "agent", view: { ...legacyEntries[1].view, thinking: "", pending: false, activity: "thinking" } },
         ]);
         expect(session.getSnapshot().sessions).toHaveLength(1);
         expect(session.getSnapshot().sessions[0].title).toBe("hello");

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentCallResult, PluginAgentToolSummary } from "narraleaf-studio/plugin";
-import { messagesForRequest, runExchange, type ToolsBridge } from "./conversation";
+import { messagesForRequest, runExchange, type SidechatActivity, type ToolsBridge } from "./conversation";
 import { SidechatError, type SidechatEvent, type SidechatMessage, type SidechatPart, type SidechatProvider, type SidechatTurn } from "./providers";
 
 /**
@@ -62,11 +62,11 @@ function scriptedProvider(turns: SidechatTurn[]): { provider: SidechatProvider; 
     return { provider, requests, signals };
 }
 
-function makeTools(answers: Record<string, AgentCallResult> = {}): { tools: ToolsBridge; calls: { name: string; args?: Record<string, unknown> }[]; cancelled: number } {
+function makeTools(answers: Record<string, AgentCallResult> = {}, listed: PluginAgentToolSummary[] = TOOLS): { tools: ToolsBridge; calls: { name: string; args?: Record<string, unknown> }[]; cancelled: number } {
     const calls: { name: string; args?: Record<string, unknown> }[] = [];
     const state = { cancelled: 0 };
     const tools: ToolsBridge = {
-        list: async () => ({ success: true, data: { tools: TOOLS } }),
+        list: async () => ({ success: true, data: { tools: listed } }),
         call: async request => {
             calls.push(request);
             return { success: true, data: answers[request.name] ?? { ok: true, content: [{ type: "text", text: `ran ${request.name}` }] } };
@@ -371,6 +371,84 @@ describe("a turn", () => {
         const views: string[] = [];
         await runExchange({ protocol: "openai", provider, tools, messages: [], text: "go", signal: new AbortController().signal, onView: view => views.push(view.thinking), titleOf: name => name });
         expect(views.at(-1)).toBe("");
+    });
+
+    it("says what it is doing as the turn moves from thinking to a tool and back to answering", async () => {
+        let step = 0;
+        const provider: SidechatProvider = {
+            async stream(_request, onEvent) {
+                step += 1;
+                if (step === 1) {
+                    onEvent({ type: "thinking", text: "Need the scene." });
+                    onEvent({ type: "tool_call", id: "c1", name: "story_show", args: {} });
+                    return turn([call("c1", "story_show")], "tool_use");
+                }
+                onEvent({ type: "thinking", text: "Now answer." });
+                onEvent({ type: "text", text: "Done." });
+                return turn([text("Done.")]);
+            },
+        };
+        const { tools } = makeTools();
+        const activities: SidechatActivity[] = [];
+        await runExchange({
+            protocol: "openai",
+            provider,
+            tools,
+            messages: [],
+            text: "go",
+            signal: new AbortController().signal,
+            onView: view => {
+                if (activities.at(-1) !== view.activity) {
+                    activities.push(view.activity);
+                }
+            },
+            titleOf: name => name,
+        });
+        expect(activities).toEqual(["thinking", "calling", "reading", "thinking", "replying"]);
+    });
+
+    it("calls a running tool reading, writing, playing or calling by what it does", async () => {
+        const listed: PluginAgentToolSummary[] = [
+            { ...TOOLS[0], name: "story_show", title: "Read a scene" },
+            { ...TOOLS[1], name: "story_apply", title: "Write a scene" },
+            { ...TOOLS[0], name: "playtest_click", title: "Click in the game", drivesGame: true },
+            { ...TOOLS[0], name: "agent_status", title: "Studio status" },
+        ];
+        const activityWhileRunning = async (name: string): Promise<SidechatActivity | undefined> => {
+            let step = 0;
+            const provider: SidechatProvider = {
+                async stream(_request, onEvent) {
+                    step += 1;
+                    if (step === 1) {
+                        onEvent({ type: "tool_call", id: "c1", name, args: {} });
+                        return turn([call("c1", name)], "tool_use");
+                    }
+                    return turn([text("Done.")]);
+                },
+            };
+            const { tools } = makeTools({}, listed);
+            let seen: SidechatActivity | undefined;
+            await runExchange({
+                protocol: "openai",
+                provider,
+                tools,
+                messages: [],
+                text: "go",
+                signal: new AbortController().signal,
+                onView: view => {
+                    if (view.tools.some(tool => tool.state === "running")) {
+                        seen = view.activity;
+                    }
+                },
+                titleOf: name => name,
+            });
+            return seen;
+        };
+        expect(await activityWhileRunning("story_show")).toBe("reading");
+        expect(await activityWhileRunning("story_apply")).toBe("writing");
+        expect(await activityWhileRunning("playtest_click")).toBe("playing");
+        expect(await activityWhileRunning("agent_status")).toBe("calling");
+        expect(await activityWhileRunning("mystery_tool")).toBe("calling");
     });
 });
 

@@ -59,6 +59,38 @@ export type SidechatToolCall = {
     message?: string;
 };
 
+/**
+ * What the model is doing right now, which the panel shows in words beside the elapsed time.
+ * Reading and writing come from the tool's own flags, playing from the game tools; calling is an
+ * auxiliary tool (status, guide, checks), a tool the table does not classify, or a tool call whose
+ * arguments are still streaming.
+ */
+export type SidechatActivity = "thinking" | "reading" | "writing" | "playing" | "calling" | "replying";
+
+export const SIDECHAT_ACTIVITIES: readonly SidechatActivity[] = [
+    "thinking",
+    "reading",
+    "writing",
+    "playing",
+    "calling",
+    "replying",
+];
+
+/** Tools that neither read project content nor change it, so the author is told a tool is running. */
+const GENERIC_TOOLS = new Set([
+    "agent_status",
+    "agent_guide",
+    "request_folder_access",
+    "project_info",
+    "project_open",
+    "project_create",
+    "editor_lock",
+    "editor_unlock",
+    "lint",
+    "test",
+    "build",
+]);
+
 export type SidechatTurnView = {
     id: string;
     text: string;
@@ -68,9 +100,28 @@ export type SidechatTurnView = {
     state: "streaming" | "done" | "stopped" | "failed";
     /** Waiting for the model to show something: nothing of this step has arrived yet. */
     pending: boolean;
+    /** What the model is doing now. */
+    activity: SidechatActivity;
     error?: SidechatError;
     usage?: SidechatUsage;
 };
+
+/** The activity a running tool calls for, from the tool table's own flags. */
+function activityForTool(tool: PluginAgentToolSummary | undefined): SidechatActivity {
+    if (!tool) {
+        return "calling";
+    }
+    if (GENERIC_TOOLS.has(tool.name)) {
+        return "calling";
+    }
+    if (tool.drivesGame) {
+        return "playing";
+    }
+    if (tool.write) {
+        return "writing";
+    }
+    return "reading";
+}
 
 export type ConversationListener = (view: SidechatTurnView) => void;
 
@@ -205,7 +256,15 @@ export async function runExchange(options: {
     const { protocol, provider, tools, messages, signal, onView, titleOf } = options;
     messages.push({ role: "user", text: options.text });
     turnCounter += 1;
-    const view: SidechatTurnView = { id: options.id ?? `turn-${turnCounter}`, text: "", thinking: "", tools: [], state: "streaming", pending: true };
+    const view: SidechatTurnView = {
+        id: options.id ?? `turn-${turnCounter}`,
+        text: "",
+        thinking: "",
+        tools: [],
+        state: "streaming",
+        pending: true,
+        activity: "thinking",
+    };
     const publish = () => onView({ ...view, tools: view.tools.map(tool => ({ ...tool })) });
     publish();
 
@@ -218,6 +277,7 @@ export async function runExchange(options: {
         return;
     }
     const summaries = listed.data.tools;
+    const summariesByName = new Map(summaries.map(tool => [tool.name, tool]));
 
     for (let turn = 0; turn < MAX_TURNS; turn += 1) {
         if (signal.aborted) {
@@ -228,6 +288,7 @@ export async function runExchange(options: {
         }
         if (turn > 0) {
             view.pending = true;
+            view.activity = "thinking";
             publish();
         }
         let stepThinkingStarted = false;
@@ -238,8 +299,10 @@ export async function runExchange(options: {
                 event => {
                     if (event.type === "text") {
                         view.pending = false;
+                        view.activity = "replying";
                         view.text += event.text;
                     } else if (event.type === "thinking") {
+                        view.activity = "thinking";
                         if (!stepThinkingStarted) {
                             stepThinkingStarted = true;
                             if (view.thinking !== "") {
@@ -249,6 +312,7 @@ export async function runExchange(options: {
                         view.thinking += event.text;
                     } else if (event.type === "tool_call") {
                         view.pending = false;
+                        view.activity = "calling";
                         view.tools.push({ id: event.id, name: event.name, title: titleOf(event.name), state: "running" });
                     } else {
                         view.usage = event.usage;
@@ -306,6 +370,8 @@ export async function runExchange(options: {
                 publish();
                 return;
             }
+            view.activity = activityForTool(summariesByName.get(call.name));
+            publish();
             const answered = await tools.call({ name: call.name, args: call.args });
             if (!answered.success || !answered.data) {
                 if (shown) {

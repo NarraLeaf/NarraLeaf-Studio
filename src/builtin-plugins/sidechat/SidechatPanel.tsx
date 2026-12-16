@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowUp, Check, ChevronDown, ChevronRight, History, Loader2, Plus, Settings, Square, Trash2, WandSparkles, X, Zap } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, ChevronRight, CircleDashed, History, Loader, Loader2, LoaderCircle, LoaderPinwheel, Plus, Settings, Square, Trash2, WandSparkles, X, Zap } from "lucide-react";
 import { ui, type PluginApp } from "narraleaf-studio/plugin";
 import { Markdown } from "./markdown";
 import { useSidechatTranslator, type SidechatMessageKey, type SidechatTranslator } from "./messages";
-import type { SidechatToolCall, SidechatTurnView } from "./conversation";
+import type { SidechatActivity, SidechatToolCall, SidechatTurnView } from "./conversation";
 import type { SidechatSessionSummary } from "./history";
 import type { SidechatError } from "./providers";
 import type { SidechatEntry, SidechatSession, SidechatSettings, SidechatSnapshot } from "./session";
@@ -102,12 +102,48 @@ function ThinkingBlock({ text, tr, defaultOpen }: { text: string; tr: SidechatTr
     );
 }
 
-/** The spinner that says the model is still making something. */
-function WorkingRow({ tr }: { tr: SidechatTranslator }) {
+/** What each activity is called in the panel's words. */
+const ACTIVITY_KEYS: Record<SidechatActivity, SidechatMessageKey> = {
+    thinking: "activityThinking",
+    reading: "activityReading",
+    writing: "activityWriting",
+    playing: "activityPlaying",
+    calling: "activityCalling",
+    replying: "activityReplying",
+};
+
+/** The spinner shapes, taken in turn every few seconds so a long wait does not rest on one ring. */
+const ACTIVITY_SPINNERS = [LoaderPinwheel, LoaderCircle, Loader, CircleDashed] as const;
+const SPINNER_HOLD_SECONDS = 3;
+
+function elapsedText(tr: SidechatTranslator, seconds: number): string {
+    if (seconds < 60) {
+        return tr.t("elapsedSeconds", { seconds });
+    }
+    return tr.t("elapsedMinutes", { minutes: Math.floor(seconds / 60), seconds: seconds % 60 });
+}
+
+/** What the model is doing now, and how long this exchange has been running. */
+function ActivityRow({ tr, activity, startedAt }: { tr: SidechatTranslator; activity: SidechatActivity; startedAt: number }) {
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        setNow(Date.now());
+        const timer = window.setInterval(() => setNow(Date.now()), 1000);
+        return () => window.clearInterval(timer);
+    }, [startedAt]);
+    const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+    const Spinner = ACTIVITY_SPINNERS[Math.floor(seconds / SPINNER_HOLD_SECONDS) % ACTIVITY_SPINNERS.length] ?? LoaderCircle;
     return (
-        <div className="flex items-center gap-2 text-xs leading-5 text-fg-muted" data-sidechat-working="">
-            <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden />
-            <span>{tr.t("working")}</span>
+        <div
+            className="flex min-w-0 items-center gap-2 text-xs leading-5 text-fg-muted"
+            data-sidechat-working=""
+            data-sidechat-activity={activity}
+        >
+            <Spinner className="h-3 w-3 shrink-0 animate-spin" aria-hidden />
+            <span className="min-w-0 truncate">{tr.t(ACTIVITY_KEYS[activity])}</span>
+            <span className="shrink-0 tabular-nums text-2xs text-fg-subtle" data-sidechat-elapsed="">
+                {elapsedText(tr, seconds)}
+            </span>
         </div>
     );
 }
@@ -117,11 +153,14 @@ function AgentTurn({
     tr,
     showThinking,
     thinkingDefaultOpen,
+    startedAt = null,
 }: {
     view: SidechatTurnView;
     tr: SidechatTranslator;
     showThinking: boolean;
     thinkingDefaultOpen: boolean;
+    /** When the exchange being drawn started; null for a turn that is not running. */
+    startedAt?: number | null;
 }) {
     return (
         <div className="flex min-w-0 flex-col gap-2" aria-busy={view.state === "streaming"} data-sidechat-turn-state={view.state}>
@@ -130,7 +169,9 @@ function AgentTurn({
                 : null}
             {view.tools.map(tool => <ToolRow key={tool.id} tool={tool} tr={tr} />)}
             {view.text ? <Markdown text={view.text} /> : null}
-            {view.state === "streaming" && view.pending ? <WorkingRow tr={tr} /> : null}
+            {view.state === "streaming" && startedAt !== null
+                ? <ActivityRow tr={tr} activity={view.activity} startedAt={startedAt} />
+                : null}
             {view.state === "stopped" ? <div className="text-2xs leading-4 text-fg-subtle">{tr.t("stopped")}</div> : null}
             {view.state === "failed" && view.error ? <div className="text-xs leading-5 text-danger">{tr.t(ERROR_KEYS[view.error.kind])}</div> : null}
             {view.usage && view.state !== "streaming" ? (
@@ -534,11 +575,12 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                                         tr={tr}
                                         showThinking={snapshot.showThinking}
                                         thinkingDefaultOpen={!snapshot.collapseThinking}
+                                        startedAt={snapshot.runStartedAt}
                                     />
                                 </div>
-                            ) : snapshot.running ? (
+                            ) : snapshot.running && snapshot.runStartedAt !== null ? (
                                 <div aria-live="off">
-                                    <WorkingRow tr={tr} />
+                                    <ActivityRow tr={tr} activity="thinking" startedAt={snapshot.runStartedAt} />
                                 </div>
                             ) : null}
                             {snapshot.error ? <Notice error={snapshot.error} tr={tr} /> : null}

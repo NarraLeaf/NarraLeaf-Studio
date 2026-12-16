@@ -87,6 +87,8 @@ export type SidechatSnapshot = {
     credential: "set" | "unset";
     fullAccess: boolean;
     running: boolean;
+    /** When the exchange that is running was sent, or null while the panel is idle. */
+    runStartedAt: number | null;
     /** Whether the model's thinking is drawn, and whether its block starts folded. */
     showThinking: boolean;
     collapseThinking: boolean;
@@ -146,6 +148,7 @@ export class SidechatSession {
         credential: "unset",
         fullAccess: false,
         running: false,
+        runStartedAt: null,
         showThinking: DEFAULT_PREFERENCES.showThinking,
         collapseThinking: DEFAULT_PREFERENCES.collapseThinking,
         entries: [],
@@ -311,6 +314,7 @@ export class SidechatSession {
         const userEntry: SidechatEntry = { kind: "user", id: `user-${this.entryCounter}`, text: message };
         this.patch({
             running: true,
+            runStartedAt: Date.now(),
             error: null,
             entries: [...this.snapshot.entries, userEntry],
             sessions: [...this.sessions],
@@ -356,7 +360,7 @@ export class SidechatSession {
             this.patch({ error: controller.signal.aborted ? null : toSidechatError(error) });
         } finally {
             this.controller = null;
-            this.patch({ running: false });
+            this.patch({ running: false, runStartedAt: null });
             await this.save();
         }
     }

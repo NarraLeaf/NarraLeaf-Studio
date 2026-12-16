@@ -1,4 +1,4 @@
-import type { SidechatTurnView } from "./conversation";
+import { SIDECHAT_ACTIVITIES, type SidechatActivity, type SidechatTurnView } from "./conversation";
 import { SidechatError, type SidechatErrorKind, type SidechatMessage } from "./providers";
 import type { SidechatEntry } from "./session";
 
@@ -61,13 +61,15 @@ export type SessionIndex = {
 type StoredError = { kind: SidechatErrorKind; message: string };
 
 /**
- * A turn as an older version stored it has neither thinking nor a pending flag, so both stay
- * optional on the way in and are filled when the conversation is restored.
+ * A turn as an older version stored it has none of thinking, pending or activity, so they stay
+ * optional on the way in and are filled when the conversation is restored. An activity name a
+ * newer version wrote that this one does not know reads as "thinking".
  */
-type StoredTurnView = Omit<SidechatTurnView, "error" | "thinking" | "pending"> & {
+type StoredTurnView = Omit<SidechatTurnView, "error" | "thinking" | "pending" | "activity"> & {
     error?: StoredError;
     thinking?: string;
     pending?: boolean;
+    activity?: string;
 };
 
 type StoredEntry =
@@ -141,8 +143,13 @@ function restoreEntry(entry: StoredEntry): SidechatEntry {
         ...view,
         thinking: typeof view.thinking === "string" ? view.thinking : "",
         pending: false,
+        activity: isSidechatActivity(view.activity) ? view.activity : "thinking",
     };
     return { kind: "agent", view: error ? { ...restored, error: new SidechatError(error.kind, error.message) } : restored };
+}
+
+function isSidechatActivity(value: unknown): value is SidechatActivity {
+    return typeof value === "string" && (SIDECHAT_ACTIVITIES as readonly string[]).includes(value);
 }
 
 const TURN_STATES = ["streaming", "done", "stopped", "failed"];
@@ -170,6 +177,7 @@ function isStoredEntry(value: unknown): value is StoredEntry {
         && typeof view.text === "string"
         && (view.thinking === undefined || typeof view.thinking === "string")
         && (view.pending === undefined || typeof view.pending === "boolean")
+        && (view.activity === undefined || typeof view.activity === "string")
         && Array.isArray(view.tools)
         && typeof view.state === "string" && TURN_STATES.includes(view.state)
         && (view.error === undefined || isStoredError(view.error));
