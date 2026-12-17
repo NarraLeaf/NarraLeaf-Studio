@@ -198,7 +198,11 @@ export function sidecarEntryForThisMachine(
     if (typeof entry === "string") {
         return entry;
     }
-    return entry[key] ?? null;
+    return entry[key] ?? (
+        (key === "macos-arm64" || key === "macos-x64")
+            ? entry["macos-universal"] ?? null
+            : null
+    );
 }
 
 export type GameRuntimePackSidecarEntry = {

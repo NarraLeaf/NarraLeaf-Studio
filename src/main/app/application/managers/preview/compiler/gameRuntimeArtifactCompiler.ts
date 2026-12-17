@@ -39,7 +39,7 @@ import {
 import { withoutLibraryTables } from "@shared/build/imageResizeEligibility";
 import type { DevModeBundle } from "@shared/types/devMode";
 import { resolveLaunchEntrySurface } from "@shared/types/ui-editor/entrySurface";
-import type { NormalizedPluginManifestV2 } from "@shared/types/plugins";
+import { sidecarTargetForPlatform, type NormalizedPluginManifestV2 } from "@shared/types/plugins";
 import { readProjectIconSet, resolveIconFile, resolveIconSource } from "@shared/types/projectIcons";
 import type { ProjectConfigData } from "@shared/utils/nlproj";
 import {
@@ -2539,7 +2539,7 @@ async function copyPluginSidecars(input: {
     const { plugin, platformKey } = input;
     const entries: GameRuntimePackSidecarEntry[] = [];
     for (const sidecar of plugin.manifest.contributes.sidecars) {
-        const target = sidecar.targets[platformKey];
+        const target = sidecarTargetForPlatform(sidecar.targets, platformKey);
         if (!target) {
             console.info(
                 "[gameRuntimeArtifactCompiler]",
