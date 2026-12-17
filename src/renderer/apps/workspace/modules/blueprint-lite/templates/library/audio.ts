@@ -23,6 +23,7 @@ export const AUDIO_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             },
             zh: { title: "环境音", description: "页面显示时循环播放音效，页面关闭时淡出" },
             ja: { title: "環境音", description: "ページの表示中に効果音をループ再生し、ページを閉じるときにフェードアウトする" },
+            "zh-Hant": { title: "環境音", description: "頁面顯示時迴圈播放音效，頁面關閉時淡出" },
         },
         // The handle is kept in a Memo so that closing the page stops this sound and nothing else:
         // Stop Sound with no handle stops every sound any blueprint started, which would silence the
@@ -53,6 +54,7 @@ export const AUDIO_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Opening sound", description: "Plays a sound effect as this page opens." },
             zh: { title: "页面打开音效", description: "页面打开时播放音效" },
             ja: { title: "ページを開く音", description: "ページを開くときに効果音を鳴らす" },
+            "zh-Hant": { title: "頁面開啟音效", description: "頁面開啟時播放音效" },
         },
         // Surface Init runs as the page is about to appear, so the sound starts with the page rather
         // than once its enter animation has finished.

@@ -30,7 +30,7 @@ import {
  * can find.
  */
 
-const LOCALES = ["en", "zh", "ja"] as const;
+const LOCALES = ["en", "zh", "zh-Hant", "ja"] as const;
 type Locale = typeof LOCALES[number];
 
 const SURFACE = "2f6c1d8e-5a4b-4c3d-9e8f-7a6b5c4d3e2f";
@@ -216,7 +216,7 @@ describe("the runtime issue catalog", () => {
      * the guard is a table rather than one substring.
      */
     it.each(LOCALES)("says the tally and the empty list are about this run, in %s", locale => {
-        const runWord: Record<Locale, string> = { en: "in this run", zh: "本次运行", ja: "今回の実行" };
+        const runWord: Record<Locale, string> = { en: "in this run", zh: "本次运行", "zh-Hant": "本次執行", ja: "今回の実行" };
         const { t, tn } = createTranslator(locale);
         const counts = { errors: tn("common.count.errors", 0), warnings: tn("common.count.warnings", 20) };
         for (const key of ["devMode.issues.empty", "devMode.issues.counts"] as TranslationKey[]) {
@@ -224,12 +224,12 @@ describe("the runtime issue catalog", () => {
         }
     });
 
-    it("gives every family key a translation in zh and ja", () => {
+    it("gives every family key a translation in zh, zh-Hant and ja", () => {
         const en: [string, string][] = [];
         leaves(CATALOGS.en, "", en);
-        const t = { zh: createTranslator("zh"), ja: createTranslator("ja") };
+        const t = { zh: createTranslator("zh"), "zh-Hant": createTranslator("zh-Hant"), ja: createTranslator("ja") };
         for (const [key] of en.filter(([key]) => FAMILIES.some(root => key.startsWith(`${root}.`)))) {
-            for (const locale of ["zh", "ja"] as const) {
+            for (const locale of ["zh", "zh-Hant", "ja"] as const) {
                 expect(t[locale].has(key as TranslationKey), `${locale} ${key}`).toBe(true);
             }
         }

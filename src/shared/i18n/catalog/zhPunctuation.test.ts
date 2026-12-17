@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { zh } from "./zh";
+import { zhHant } from "./zh-Hant";
 
 /**
  * Studio's Chinese interface copy ends without a full stop: labels, hints, empty states,
@@ -27,10 +28,10 @@ function collectTrailingFullStops(value: unknown, path: string, out: string[]): 
     }
 }
 
-describe("zh catalog punctuation", () => {
+describe.each([["zh", zh], ["zh-Hant", zhHant]] as const)("%s catalog punctuation", (_locale, catalog) => {
     it("ends no interface string with a full stop", () => {
         const offenders: string[] = [];
-        for (const [namespace, messages] of Object.entries(zh)) {
+        for (const [namespace, messages] of Object.entries(catalog)) {
             if (!EXEMPT_NAMESPACES.has(namespace)) {
                 collectTrailingFullStops(messages, namespace, offenders);
             }

@@ -56,8 +56,8 @@ This document defines the code, testing, localisation and documentation requirem
 - Studio-owned user-visible strings belong in `src/shared/i18n/catalog/<locale>/<namespace>.ts` and must be read through `t()` or `tn()`. Do not hardcode them in components or main-process code.
 - The English catalogue is the type source. Add a key to `catalog/en/...` first, then translate it in every other built-in locale. `parity.test.ts` requires identical key sets, so a merged change cannot leave a built-in locale incomplete.
 - Use `tn()` for plurals and the provided `Intl` formatters for numbers, dates and lists. Do not construct a sentence by concatenating translated fragments.
-- Write each locale independently: preserve the fact, not the English clause order. Reuse established terms from the catalogues, including `asset` / 资产 / アセット, repository version / 版本 / バージョン, and build variant / 构建变体 / バリアント.
-- Do not use `—` or `―` in any built-in catalogue string. [`noDashes.test.ts`](../src/shared/i18n/catalog/noDashes.test.ts) enforces this for `en`, `zh` and `ja`.
+- Write each locale independently: preserve the fact, not the English clause order. Reuse established terms from the catalogues, including `asset` / 资产 / 資產 / アセット, repository version / 版本 / 版本 / バージョン, and build variant / 构建变体 / 建置變體 / バリアント.
+- Do not use `—` or `―` in any built-in catalogue string. [`noDashes.test.ts`](../src/shared/i18n/catalog/noDashes.test.ts) enforces this for `en`, `zh`, `zh-Hant` and `ja`.
 - Chinese interface strings must not end with a Chinese full stop. [`zhPunctuation.test.ts`](../src/shared/i18n/catalog/zhPunctuation.test.ts) enforces this.
 - Run `yarn test src/shared/i18n` after changing a catalogue.
 - The English skeleton template is the source for the Chinese and Japanese starter projects. After changing it, run `yarn gen:skeleton-locale` and commit the regenerated `content.zh` and `content.ja` trees. `yarn verify --checks` fails if they are stale.
