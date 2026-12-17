@@ -165,6 +165,14 @@ const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 async function findPullRequest(run) {
   if (run.pull_requests?.length) return gh('GET', `/repos/${REPO}/pulls/${run.pull_requests[0].number}`);
+  // A pull request from a fork arrives with an empty pull_requests list, and the commit lookup
+  // below does not find commits that live only in the fork, so ask by head branch instead.
+  if (run.event === 'pull_request' && run.head_branch && run.head_repository?.owner?.login) {
+    const head = `${run.head_repository.owner.login}:${run.head_branch}`;
+    const byHead = await gh('GET', `/repos/${REPO}/pulls?state=all&head=${encodeURIComponent(head)}&per_page=100`).catch(() => []);
+    const hit = byHead.find((p) => p.state === 'open' && p.head.sha === run.head_sha) ?? byHead.find((p) => p.state === 'open') ?? byHead[0];
+    if (hit) return hit;
+  }
   const pulls = await gh('GET', `/repos/${REPO}/commits/${run.head_sha}/pulls`).catch(() => []);
   // The pull request may have moved on since this run's commit, so fall back to any that holds it.
   if (run.event === 'pull_request') return pulls.find((p) => p.head.sha === run.head_sha) ?? pulls.find((p) => p.state === 'open') ?? pulls[0] ?? null;
@@ -343,8 +351,8 @@ try {
 const report = render(run, jobs, diagnosis);
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`);
 if (pull) await upsertComment(pull.number, kind, report);
-// A pull request run whose pull request cannot be found (a fork's commit lives outside this
-// repository) keeps the report in the job summary only.
+// A pull request run whose pull request still cannot be found keeps the report in the job
+// summary only.
 else if (run.event === 'push') await gh('POST', `/repos/${REPO}/commits/${run.head_sha}/comments`, { body: `${MARK(kind)}\n${report}` });
 else console.log('No pull request found; the report is in the job summary only.');
 if (DRY_RUN) console.log(`\n(target: ${pull ? `pull request #${pull.number}` : `commit ${run.head_sha}`})`);
