@@ -1,0 +1,4 @@
+# Maintainers review every pull request. GitHub requests a review from all three when a pull
+# request opens (a draft when it is marked ready for review), and the branch rulesets require
+# one approval from a code owner, so any one of them approving is enough to merge.
+* @Wangs-official @helloyork @Hawaiipotato

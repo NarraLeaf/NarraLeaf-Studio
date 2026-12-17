@@ -3,6 +3,8 @@
   仅填写与本次变更相关的内容，并删除其余小节
 -->
 
+> Opening this pull request requests a review from the maintainers automatically; any one maintainer's approval is enough to merge. / 打开 Pull Request 后会自动请求维护者审查，任意一位维护者批准即可合并
+
 ## Summary / 变更说明
 
 <!-- What changes, and why? Link the related issue. / 说明改动内容与原因，并关联相关 Issue -->
