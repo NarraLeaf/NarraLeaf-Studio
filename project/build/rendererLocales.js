@@ -3,7 +3,7 @@ const path = require('path');
 /**
  * Renderer windows that only ever speak their interface language, and so are built without the
  * other UI catalogs. Each loads the language it is shown in on start-up (and another on a language
- * switch) instead of carrying all three: about 2.6 MB of script, most of a dialog's bundle.
+ * switch) instead of carrying all four: several MB of script, most of a dialog's bundle.
  *
  * A window belongs here only if nothing in it translates into a language other than the interface
  * language. The workspace (a widget's default words are written in the game's language), Dev Mode

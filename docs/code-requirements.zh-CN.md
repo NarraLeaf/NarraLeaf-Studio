@@ -56,8 +56,8 @@
 - Studio 自有且用户可见的字符串须存放于 `src/shared/i18n/catalog/<locale>/<namespace>.ts`，并通过 `t()` 或 `tn()` 读取。不得在组件或主进程代码中硬编码
 - 英文文案目录是类型定义的来源。新增键时须先写入 `catalog/en/...`，再同步至全部其他内置语言。`parity.test.ts` 要求各语言键集合一致，合入时不得存在缺少键的内置语言
 - 复数形式使用 `tn()`；数字、日期与列表使用提供的 `Intl` 格式化方法。不得通过拼接已翻译片段构造句子
-- 各语言文案须按目标语言独立撰写，保留事实而非英文语序。优先沿用文案目录中的既定术语：`asset` 对应资产 / アセット，repository version 对应版本 / バージョン，build variant 对应构建变体 / バリアント
-- 内置文案中不得使用 `—` 或 `―`；[`noDashes.test.ts`](../src/shared/i18n/catalog/noDashes.test.ts) 会检查 `en`、`zh` 与 `ja`
+- 各语言文案须按目标语言独立撰写，保留事实而非英文语序。优先沿用文案目录中的既定术语：`asset` 对应资产 / 資產 / アセット，repository version 对应版本 / 版本 / バージョン，build variant 对应构建变体 / 建置變體 / バリアント
+- 内置文案中不得使用 `—` 或 `―`；[`noDashes.test.ts`](../src/shared/i18n/catalog/noDashes.test.ts) 会检查 `en`、`zh`、`zh-Hant` 与 `ja`
 - 中文界面文案不得以中文句号结尾；[`zhPunctuation.test.ts`](../src/shared/i18n/catalog/zhPunctuation.test.ts) 会执行该检查
 - 修改文案目录后，须运行 `yarn test src/shared/i18n`
 - 英文初始模板是中文与日文模板的来源。修改英文模板后，须运行 `yarn gen:skeleton-locale`，并提交重新生成的 `content.zh` 与 `content.ja` 目录。`yarn verify --checks` 会检查上述目录是否过期

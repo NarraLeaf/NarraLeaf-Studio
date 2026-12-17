@@ -62,7 +62,7 @@ function walk(dir: string, out: string[] = []): string[] {
             // `__fixtures__` is skipped for the reason tests are, one step further out: a fixture is
             // a document format that does not ship (`documents/__fixtures__/syntheticDocumentSet.ts`
             // is a document SET, proving that layer without registering one), so requiring its
-            // vocabulary here would put a phantom format's count keys into all three catalogues,
+            // vocabulary here would put a phantom format's count keys into all four catalogues,
             // where every later reader would have to work out which document they describe.
             if (entry.name !== "__fixtures__") {
                 walk(rel, out);

@@ -15,7 +15,7 @@
 import { matchPreferredLocale, type OfferedLocale } from "./preferredLocale";
 import { getOverlayMeta, listOverlayLocales } from "./registry";
 
-export const SUPPORTED_LOCALES = ["en", "zh", "ja"] as const;
+export const SUPPORTED_LOCALES = ["zh", "zh-Hant", "en", "ja"] as const;
 
 /** The built-in locale union. Used for typed catalog authoring and the baseline maps. */
 export type Locale = (typeof SUPPORTED_LOCALES)[number];
@@ -49,8 +49,9 @@ export interface LocaleMeta {
 }
 
 export const LOCALE_META: Record<Locale, LocaleMeta> = {
+    zh: { nativeName: "简体中文", englishName: "Chinese (Simplified)", intl: "zh-CN", dir: "ltr" },
+    "zh-Hant": { nativeName: "繁體中文", englishName: "Chinese (Traditional)", intl: "zh-TW", dir: "ltr" },
     en: { nativeName: "English", englishName: "English", intl: "en-US", dir: "ltr" },
-    zh: { nativeName: "中文", englishName: "Chinese (Simplified)", intl: "zh-CN", dir: "ltr" },
     ja: { nativeName: "日本語", englishName: "Japanese", intl: "ja-JP", dir: "ltr" },
 };
 
@@ -99,18 +100,22 @@ export function getLocaleMeta(code: LocaleCode): LocaleMeta {
 }
 
 /**
- * Coerce an arbitrary stored/env value to an available locale. A currently
- * registered locale (built-in or plugin-provided) passes through unchanged, so a
- * persisted plugin locale like "ja" survives once its plugin is loaded.
- * Region-tagged inputs ("zh-CN", "en_GB") match on their primary subtag.
- * Falls back to {@link DEFAULT_LOCALE} for unknown/garbage input — including a
- * plugin locale whose plugin is no longer installed.
+ * Coerce an arbitrary stored/env value to an available locale. A built-in code passes through
+ * unchanged. Other tags are matched against the built-in catalogs first and plugin overlays second,
+ * so a region or script tag reaches the built-in language that serves it ("zh-TW", "zh-HK" and
+ * "zh-Hant" reach "zh-Hant"; "zh-CN", "zh-Hans" and bare "zh" reach "zh"). A plugin locale survives
+ * only when no built-in catalog serves the tag. Unknown/garbage input falls back to
+ * {@link DEFAULT_LOCALE}.
  */
 export function normalizeLocale(value: unknown): LocaleCode {
-    if (isRegisteredLocale(value)) {
+    if (isLocale(value)) {
         return value;
     }
     if (typeof value === "string") {
+        const matched = matchCatalogLocale([value]);
+        if (matched) {
+            return matched;
+        }
         const primary = value.toLowerCase().split(/[-_]/)[0];
         if (isRegisteredLocale(primary)) {
             return primary;
@@ -137,12 +142,13 @@ export function normalizeLocale(value: unknown): LocaleCode {
  * `zh-Hant` machine one registered as `zh-TW`, and an `fr-CA` one a pack registered as `fr-FR`. The
  * built-in catalogs are offered first and win whenever they can answer, because they are complete
  * and a pack may not be - a pack is picked only for a reader none of them serves in their own
- * script. The built-in `zh` is matched as what it is, Simplified Chinese (`zh-CN`), so a `zh-TW`
- * machine reaches a Traditional pack before it settles for it. See {@link matchPreferredLocale}.
+ * script. The built-in `zh` is Simplified Chinese (`zh-CN`) and `zh-Hant` is Traditional
+ * Chinese (`zh-TW`), so a `zh-TW` machine reaches the built-in Traditional catalog before any
+ * plugin pack. See {@link matchPreferredLocale}.
  *
  * A shipped game's main process calls {@link pickPreferredLocale} directly against its own
- * three-language table: it needs the same answer for those three and must not pull the catalog in
- * to get it.
+ * four-language table: it needs the same answer for those four and must not pull the catalog
+ * in to get it.
  */
 export function resolvePreferredLocale(tags: readonly string[]): LocaleCode {
     return matchCatalogLocale(tags) ?? DEFAULT_LOCALE;

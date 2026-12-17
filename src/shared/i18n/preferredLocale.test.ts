@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { matchPreferredLocale, normalizeLanguageTags, pickPreferredLocale } from "./preferredLocale";
 
-const THREE = ["en", "zh", "ja"] as const;
+const FOUR = ["en", "zh", "zh-Hant", "ja"] as const;
 
 describe("normalizeLanguageTags", () => {
     it("folds case and the underscore spelling some Linux setups produce", () => {
@@ -16,11 +16,15 @@ describe("normalizeLanguageTags", () => {
 describe("pickPreferredLocale", () => {
     it("takes the first entry the offer can satisfy, not the first entry", () => {
         // A machine that asked for French and then Japanese has said something about Japanese.
-        expect(pickPreferredLocale(["fr-FR", "ja-JP"], THREE, "en")).toBe("ja");
+        expect(pickPreferredLocale(["fr-FR", "ja-JP"], FOUR, "en")).toBe("ja");
     });
 
-    it("matches a region-tagged preference on its primary subtag", () => {
-        expect(pickPreferredLocale(["zh-Hans-CN"], THREE, "en")).toBe("zh");
+    it("matches a region-tagged preference to the script it names", () => {
+        expect(pickPreferredLocale(["zh-Hans-CN"], FOUR, "en")).toBe("zh");
+        expect(pickPreferredLocale(["zh-TW"], FOUR, "en")).toBe("zh-Hant");
+        expect(pickPreferredLocale(["zh-HK"], FOUR, "en")).toBe("zh-Hant");
+        expect(pickPreferredLocale(["zh-Hant-TW"], FOUR, "en")).toBe("zh-Hant");
+        expect(pickPreferredLocale(["zh-Hans"], FOUR, "en")).toBe("zh");
     });
 
     it("prefers a whole-tag match over the primary subtag", () => {
@@ -28,8 +32,8 @@ describe("pickPreferredLocale", () => {
     });
 
     it("falls back when nothing on the list is on offer", () => {
-        expect(pickPreferredLocale(["fr", "de"], THREE, "en")).toBe("en");
-        expect(pickPreferredLocale([], THREE, "en")).toBe("en");
+        expect(pickPreferredLocale(["fr", "de"], FOUR, "en")).toBe("en");
+        expect(pickPreferredLocale([], FOUR, "en")).toBe("en");
     });
 });
 
@@ -37,6 +41,7 @@ describe("matchPreferredLocale", () => {
     const BUILT_IN = [
         { code: "en", tags: ["en", "en-US"] },
         { code: "zh", tags: ["zh", "zh-CN"] },
+        { code: "zh-Hant", tags: ["zh-Hant", "zh-TW"] },
         { code: "ja", tags: ["ja", "ja-JP"] },
     ];
     const pack = (code: string, intl?: string) => ({ code, tags: intl ? [code, intl] : [code] });
@@ -47,10 +52,10 @@ describe("matchPreferredLocale", () => {
         // A region names the script it is written in, and a script names every region that writes it.
         [["zh-TW"], [pack("zh-Hant")], "zh-Hant"],
         [["zh-HK"], [pack("zh-Hant")], "zh-Hant"],
-        [["zh-Hant"], [pack("zh-TW")], "zh-TW"],
+        [["zh-Hant"], [pack("zh-TW")], "zh-Hant"],
         [["zh-Hant-TW"], [pack("zh-Hant")], "zh-Hant"],
-        [["zh-Hant-HK"], [pack("zh-TW")], "zh-TW"],
-        [["zh_TW"], [pack("zh-hant")], "zh-hant"],
+        [["zh-Hant-HK"], [pack("zh-TW")], "zh-Hant"],
+        [["zh_TW"], [pack("zh-hant")], "zh-Hant"],
         // A pack registered under its region, reached from the bare language and from another region.
         [["fr"], [pack("fr-FR")], "fr-FR"],
         [["fr-CA"], [pack("fr-FR")], "fr-FR"],
@@ -69,13 +74,15 @@ describe("matchPreferredLocale", () => {
         expect(pick(["ja-JP"], [pack("ja-JP")])).toBe("ja");
     });
 
-    it("settles for the built-in language in another script only when no pack is in the reader's", () => {
-        expect(pick(["zh-TW"], [])).toBe("zh");
-        expect(pick(["zh-TW"], [pack("zh-x-neko", "zh-CN")])).toBe("zh");
+    it("uses the built-in Traditional catalog before any pack", () => {
+        expect(pick(["zh-TW"], [])).toBe("zh-Hant");
+        expect(pick(["zh-TW"], [pack("zh-x-neko", "zh-CN")])).toBe("zh-Hant");
+        expect(pick(["zh-HK"], [])).toBe("zh-Hant");
+        expect(pick(["zh-Hant"], [])).toBe("zh-Hant");
     });
 
-    it("prefers a closer pack to a looser one", () => {
-        expect(pick(["zh-TW"], [pack("zh-HK"), pack("zh-TW")])).toBe("zh-TW");
+    it("keeps the built-in Traditional catalog ahead of closer packs", () => {
+        expect(pick(["zh-TW"], [pack("zh-HK"), pack("zh-TW")])).toBe("zh-Hant");
         expect(pick(["zh-Hant-TW"], [pack("zh-HK"), pack("zh-Hant")])).toBe("zh-Hant");
     });
 
@@ -87,7 +94,7 @@ describe("matchPreferredLocale", () => {
     });
 
     it("does not read a different language that shares a prefix as a match", () => {
-        expect(pick(["zh-TW"], [pack("zha")])).toBe("zh");
+        expect(pick(["zh-TW"], [pack("zha")])).toBe("zh-Hant");
         expect(pick(["fil"], [pack("fi")])).toBe("en");
     });
 });
