@@ -1937,6 +1937,7 @@ export const workspace = {
                     selectAll: "Select All",
                     delete: "Delete Selection",
                     rename: "Rename",
+                    autoLayout: "Add auto layout",
                     escape: "Close Menu / Exit Edit / Select Parent",
                     alignLeft: "Align left",
                     alignHorizontalCenter: "Center horizontally",

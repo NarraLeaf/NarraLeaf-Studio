@@ -15,6 +15,7 @@ export const UI_EDITOR_MENU_SHORTCUTS: Readonly<Record<string, string>> = {
     delete: "ui-editor.delete",
     rename: "ui-editor.f2",
     group: "ui-editor.group",
+    "auto-layout": "ui-editor.auto-layout",
     ungroup: "ui-editor.ungroup",
     "align-left": "ui-editor.align-left",
     "align-horizontal-center": "ui-editor.align-horizontal-center",

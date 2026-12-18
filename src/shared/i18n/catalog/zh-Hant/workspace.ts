@@ -1453,6 +1453,7 @@ export const workspace = {
                     selectAll: "全選",
                     delete: "刪除所選",
                     rename: "重新命名",
+                    autoLayout: "新增自動佈局",
                     escape: "關閉選單 / 結束編輯 / 選取父級",
                     alignLeft: "靠左對齊",
                     alignHorizontalCenter: "水平置中",

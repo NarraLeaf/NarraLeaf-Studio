@@ -13,6 +13,8 @@ import { resolveSurfaceRootElementId } from "@/lib/ui-editor/runtime/resolveSurf
 import { isComponentEditorRootElement } from "@/lib/ui-editor/componentEditorRoot";
 import { getContainerProps } from "@/lib/ui-editor/widget-modules/builtin/container/helpers";
 import type { GroupFlowLayout } from "@/lib/ui-editor/widget-modules/builtin/container/groupProps";
+import { getEffectiveElementSizing } from "@/lib/ui-editor/layout/autoLayout";
+import { measureAutoLayoutElementSize, measureAutoLayoutSurfaceBox } from "@/lib/ui-editor/layout/autoLayoutDom";
 
 export type MoveRejectReason = "invalid_surface" | "invalid_target" | "invalid_movers" | "cycle" | "root_locked";
 
@@ -134,6 +136,7 @@ export function layoutPatchForReparent(
     element: UIElement,
     newParentId: UIElementId,
     resolve?: (id: string) => UIElement | undefined,
+    surfaceId?: string,
 ): Partial<UILayout> {
     const lookup = resolve ?? ((id: string) => document.elements[id]);
     const prevParentId = element.parentId;
@@ -148,7 +151,28 @@ export function layoutPatchForReparent(
     if (willBeFlow) {
         return { x: 0, y: 0 };
     }
-    if (wasFlow && !willBeFlow) {
+
+    // The canvas is the source of truth when both elements are mounted: flow children are serialized
+    // at (0,0), and a flow parent can itself have moved under a flex layout. Measuring each against
+    // the surface keeps cross-parent moves and ungrouping visually still.
+    const measuredChild = measureAutoLayoutSurfaceBox(element.id, surfaceId);
+    const measuredTarget = measureAutoLayoutSurfaceBox(newParentId, surfaceId);
+    if (measuredChild && measuredTarget) {
+        const patch: Partial<UILayout> = {
+            x: measuredChild.x - measuredTarget.x,
+            y: measuredChild.y - measuredTarget.y,
+        };
+        if (wasFlow && element.layout.widthSizing === "fill") {
+            patch.widthSizing = "fixed";
+            patch.width = Math.max(1, Math.round(measuredChild.width));
+        }
+        if (wasFlow && element.layout.heightSizing === "fill") {
+            patch.heightSizing = "fixed";
+            patch.height = Math.max(1, Math.round(measuredChild.height));
+        }
+        return patch;
+    }
+    if (wasFlow) {
         return { x: 0, y: 0 };
     }
 
@@ -237,7 +261,7 @@ export function planMoveElementsInSurface(
     };
 }
 
-export function applyPlannedMove(document: UIDocument, plan: PlannedMove): void {
+export function applyPlannedMove(document: UIDocument, plan: PlannedMove, surfaceId?: string): void {
     const { movers, targetParentId, beforeChildId } = plan;
     const moverSet = new Set(movers);
 
@@ -270,7 +294,7 @@ export function applyPlannedMove(document: UIDocument, plan: PlannedMove): void 
     for (const id of movers) {
         const el = document.elements[id];
         if (el) {
-            const patch = layoutPatchForReparent(document, el, targetParentId);
+            const patch = layoutPatchForReparent(document, el, targetParentId, undefined, surfaceId);
             el.parentId = targetParentId;
             if (Object.keys(patch).length > 0) {
                 el.layout = roundUILayoutGeometryFields({ ...el.layout, ...patch });
@@ -363,7 +387,7 @@ export function applyUngroupContainer(
         if (!planned.ok) {
             return null;
         }
-        applyPlannedMove(document, planned.plan);
+        applyPlannedMove(document, planned.plan, surfaceId);
         normalizeListSlotsForMovedChildren(document, parentId, planned.plan.movers);
     }
 
@@ -383,8 +407,11 @@ export type PlannedGroup = {
     movers: UIElementId[];
     /** Where the group goes among the parent's children once the movers have left. */
     insertAt: number;
-    /** The group's box in the parent. */
-    groupLayout: Pick<UILayout, "x" | "y" | "width" | "height">;
+    /** The group's box in the parent, plus sizing/positioning carried from the flow parent. */
+    groupLayout: Pick<
+        UILayout,
+        "x" | "y" | "width" | "height" | "positioning" | "widthSizing" | "heightSizing"
+    >;
     /** Each wrapped element's new position, now inside the group. */
     moverLayouts: Record<UIElementId, Pick<UILayout, "x" | "y">>;
     /** The stack layout the group takes over from a stack parent, or null in a free parent. */
@@ -404,6 +431,10 @@ export type PlannedGroup = {
  *   is moved by the group's corner so it lands where it was.
  * - In a stack the group is itself a stack with the parent's direction, gap and alignment, sized to
  *   hold the elements on one line, so they keep laying out as they did.
+ * - Selecting only absolutely positioned children of a stack makes an absolute free group over
+ *   their boxes, so the stack keeps its flow and the children keep their coordinates. A mixed
+ *   selection is refused: making it flow would silently teleport the absolute children, while an
+ *   absolute group cannot keep replacing the flow items it removed.
  *
  * The group takes the place of the wrapped element the outline lists first: the front-most one in a
  * free parent, the first one in a stack.
@@ -448,24 +479,56 @@ export function planGroupElements(
     const moverSet = new Set(tops);
     const movers = parent.childrenIds.filter(id => moverSet.has(id));
     const flowParent = isUIFlowLayoutParentElement(parent);
-    const anchorId = flowParent ? movers[0] : movers[movers.length - 1];
+    const flowMovers = flowParent
+        ? movers.filter(id => isUIElementFlowLayoutChild(document, document.elements[id]))
+        : [];
+    const allAbsoluteInFlowParent = flowParent && flowMovers.length === 0;
+    if (flowParent && flowMovers.length > 0 && flowMovers.length < movers.length) {
+        return null;
+    }
+    const groupLaysOutFlow = flowParent && flowMovers.length > 0;
+    const anchorId = groupLaysOutFlow ? movers[0] : movers[movers.length - 1];
     const insertAt = parent.childrenIds
         .slice(0, parent.childrenIds.indexOf(anchorId))
         .filter(id => !moverSet.has(id)).length;
     const layouts = movers.map(id => document.elements[id].layout);
 
-    if (flowParent) {
+    if (groupLaysOutFlow) {
         const stack = getContainerProps(parent);
         const horizontal = stack.stackDirection === "horizontal";
-        const mainSizes = layouts.map(layout => Math.abs(horizontal ? layout.width : layout.height));
-        const crossSizes = layouts.map(layout => Math.abs(horizontal ? layout.height : layout.width));
+        const renderedSizes = movers.map((id, index) => {
+            const measured = measureAutoLayoutElementSize(id, surfaceId);
+            return {
+                width: Math.max(0, measured?.width ?? Math.abs(layouts[index].width)),
+                height: Math.max(0, measured?.height ?? Math.abs(layouts[index].height)),
+            };
+        });
+        const mainSizes = renderedSizes.map(size => (horizontal ? size.width : size.height));
+        const crossSizes = renderedSizes.map(size => (horizontal ? size.height : size.width));
         const main = Math.max(0, mainSizes.reduce((sum, size) => sum + size, 0) + stack.stackGap * (movers.length - 1));
         const cross = Math.max(0, ...crossSizes);
+        const groupSizing = (axis: "width" | "height"): "fixed" | "hug" | "fill" => {
+            const modes = movers.map(id => getEffectiveElementSizing(document, document.elements[id], axis));
+            if (modes.includes("fill")) {
+                return "fill";
+            }
+            if (modes.includes("hug")) {
+                return "hug";
+            }
+            return "fixed";
+        };
         return {
             parentId,
             movers,
             insertAt,
-            groupLayout: { x: 0, y: 0, width: horizontal ? main : cross, height: horizontal ? cross : main },
+            groupLayout: {
+                x: 0,
+                y: 0,
+                width: horizontal ? main : cross,
+                height: horizontal ? cross : main,
+                widthSizing: groupSizing("width"),
+                heightSizing: groupSizing("height"),
+            },
             moverLayouts: Object.fromEntries(movers.map(id => [id, { x: 0, y: 0 }])),
             flow: {
                 stackDirection: stack.stackDirection,
@@ -484,7 +547,13 @@ export function planGroupElements(
         parentId,
         movers,
         insertAt,
-        groupLayout: { x: left, y: top, width: right - left, height: bottom - top },
+        groupLayout: {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+            ...(allAbsoluteInFlowParent ? { positioning: "absolute" as const } : {}),
+        },
         moverLayouts: Object.fromEntries(
             movers.map((id, index) => [id, { x: layouts[index].x - left, y: layouts[index].y - top }]),
         ),
@@ -517,7 +586,10 @@ export function applyGroupElements(document: UIDocument, plan: PlannedGroup, gro
             continue;
         }
         element.parentId = group.id;
-        element.layout = roundUILayoutGeometryFields({ ...element.layout, ...plan.moverLayouts[id] });
+        element.layout = roundUILayoutGeometryFields({
+            ...element.layout,
+            ...plan.moverLayouts[id],
+        });
         normalizeFlowChildLayout(document, element);
     }
     normalizeFlowChildLayout(document, document.elements[group.id]);

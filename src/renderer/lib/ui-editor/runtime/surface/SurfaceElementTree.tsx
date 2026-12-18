@@ -35,6 +35,7 @@ import { UI_TEXT_RUNTIME_ORIGIN_PROP, uiTextSiteOf } from "@shared/types/ui-edit
 import { isTrustedElementRenderer, type ElementRendererRegistry } from "@/lib/ui-editor/runtime/ElementRendererRegistry";
 import type { UIHostAdapter, UIHostAdapterDrawings } from "@/lib/ui-editor/runtime/types";
 import { bindWidgetEventDispatch, type UIWidgetEventDispatch } from "@/lib/ui-editor/runtime/widgetEventDispatch";
+import { getAutoLayoutParentContext, getEffectiveElementSizing } from "@/lib/ui-editor/layout/autoLayout";
 import { EditorNodeWrapper } from "@/lib/ui-editor/runtime/EditorNodeWrapper";
 import { mergeElementWithBlueprintBindings } from "@/lib/ui-editor/blueprint-runtime/BindingEvaluator";
 import {
@@ -1269,7 +1270,7 @@ function ComponentInstancePlaceholder({ messageKey }: { messageKey: TranslationK
     );
 }
 
-function renderLinkedComponentInstanceContent(input: {
+type LinkedComponentInstanceContentProps = {
     instanceElement: UIElement;
     document: UIDocument;
     /** Where a page drawn by a frame inside the definition comes from; see `renderElementTree`. */
@@ -1296,8 +1297,53 @@ function renderLinkedComponentInstanceContent(input: {
     valueRuntime: BlueprintValueRuntimeStore | null;
     blueprintLifecycleReady?: boolean;
     animationPlan: SurfaceAnimationPlan | null;
-}): ReactNode | null {
+};
+
+function renderLinkedComponentInstanceContent(input: LinkedComponentInstanceContentProps): ReactNode | null {
+    if (!getUIComponentLink(input.instanceElement)) {
+        return null;
+    }
+    return <LinkedComponentInstanceContent {...input} />;
+}
+
+function LinkedComponentInstanceContent(input: LinkedComponentInstanceContentProps): ReactNode | null {
     const link = getUIComponentLink(input.instanceElement);
+    const dynamicSizing =
+        getEffectiveElementSizing(input.document, input.instanceElement, "width") !== "fixed"
+        || getEffectiveElementSizing(input.document, input.instanceElement, "height") !== "fixed";
+    const viewportRef = useRef<HTMLDivElement | null>(null);
+    const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number } | null>(null);
+
+    useLayoutEffect(() => {
+        if (!link || !dynamicSizing) {
+            setMeasuredSize(null);
+            return undefined;
+        }
+        const read = () => {
+            const node = viewportRef.current;
+            if (!node) {
+                return;
+            }
+            const width = node.clientWidth;
+            const height = node.clientHeight;
+            if (width <= 0 || height <= 0) {
+                return;
+            }
+            setMeasuredSize(current =>
+                current && current.width === width && current.height === height ? current : { width, height },
+            );
+        };
+        read();
+        if (typeof ResizeObserver === "undefined") {
+            return undefined;
+        }
+        const observer = new ResizeObserver(read);
+        if (viewportRef.current) {
+            observer.observe(viewportRef.current);
+        }
+        return () => observer.disconnect();
+    }, [dynamicSizing, link?.componentId]);
+
     if (!link) {
         return null;
     }
@@ -1319,8 +1365,14 @@ function renderLinkedComponentInstanceContent(input: {
 
     const rootWidth = virtualSurface.designSize.width;
     const rootHeight = virtualSurface.designSize.height;
-    const instanceWidth = Math.max(1, Math.abs(input.instanceElement.layout.width));
-    const instanceHeight = Math.max(1, Math.abs(input.instanceElement.layout.height));
+    const instanceWidth = Math.max(
+        1,
+        dynamicSizing && measuredSize ? measuredSize.width : Math.abs(input.instanceElement.layout.width),
+    );
+    const instanceHeight = Math.max(
+        1,
+        dynamicSizing && measuredSize ? measuredSize.height : Math.abs(input.instanceElement.layout.height),
+    );
     const componentInstanceKey = buildUIComponentInstanceKey(input.instanceKey, input.instanceElement.id);
     // The one point that holds both the instance element and the document, so the one point that can
     // answer "what does THIS placement supply". Everything below runs the shared definition and can
@@ -1377,7 +1429,7 @@ function renderLinkedComponentInstanceContent(input: {
         // siblings. The write side has been addressing the placement since widget addresses existed;
         // this is the other half of the same pairing.
         <WidgetRuntimeInstanceProvider instance={{ key: componentInstanceKey, selected: false }}>
-        <div style={viewportStyle}>
+        <div ref={viewportRef} style={viewportStyle}>
             <div style={contentStyle}>
                 {renderElementTree(
                     rootSnapshot,
@@ -1713,6 +1765,8 @@ function renderElementTree(
             : isUIElementFlowLayoutChild(document, resolved)
               ? "flow"
               : "absolute";
+    const autoLayoutParent =
+        layoutMode === "flow" ? getAutoLayoutParentContext(document, resolved) : null;
     const animatedContent =
         animationTiming && animated && animationTiming.selfAnimated ? (
             <ElementAnimationLayer timing={animationTiming} reducedMotion={animationPlan?.reducedMotion === true}>
@@ -1726,6 +1780,8 @@ function renderElementTree(
             key={nodeKey}
             element={resolved}
             layout={resolved.layout}
+            document={document}
+            autoLayoutParent={autoLayoutParent}
             isRoot={resolved.parentId === null}
             isComponentRoot={resolved.parentId === null && Boolean(componentId)}
             layoutMode={layoutMode}

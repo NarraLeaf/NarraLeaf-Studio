@@ -63,6 +63,7 @@ function noopActions() {
         renamePrimary: vi.fn(),
         setSelectedVisible: vi.fn(),
         groupSelection: vi.fn(),
+        autoLayoutSelection: vi.fn(),
         ungroupSelection: vi.fn(),
         addSelectionToComponentLibrary: vi.fn(),
     };
@@ -85,6 +86,7 @@ describe("UI editor context menus", () => {
             documentService: {} as any,
             actions: noopActions(),
             canGroup: false,
+            canAutoLayout: false,
             canUngroup: false,
             allowAddToComponentLibrary: true,
             insertBlockedReason: null,
@@ -101,6 +103,7 @@ describe("UI editor context menus", () => {
             "add-to-component-library",
             "hide-selected",
             "group",
+            "auto-layout",
             "ungroup",
         ]) {
             expect(findItem(items, id).disabled).toBe(true);
@@ -134,6 +137,7 @@ describe("UI editor context menus", () => {
             documentService: { updateElementLayout: vi.fn() } as any,
             actions,
             canGroup: false,
+            canAutoLayout: false,
             canUngroup: false,
             allowAddToComponentLibrary: true,
             insertBlockedReason: null,
@@ -152,6 +156,7 @@ describe("UI editor context menus", () => {
             "delete",
             "add-to-component-library",
             "group",
+            "auto-layout",
             "ungroup",
         ]) {
             expect(findItem(items, id).disabled).toBe(true);
@@ -188,6 +193,7 @@ describe("UI editor context menus", () => {
             documentService: { updateElementLayout: vi.fn() } as any,
             actions,
             canGroup: false,
+            canAutoLayout: false,
             canUngroup: false,
             allowAddToComponentLibrary: true,
             insertBlockedReason: null,
@@ -211,6 +217,7 @@ describe("UI editor context menus", () => {
             documentService: {} as any,
             actions: { ...noopActions(), hideMenu },
             canGroup: false,
+            canAutoLayout: false,
             canUngroup: false,
             insertBlockedReason: null,
             layersAtPoint: [
@@ -237,11 +244,45 @@ describe("UI editor context menus", () => {
             documentService: {} as any,
             actions: noopActions(),
             canGroup: false,
+            canAutoLayout: false,
             canUngroup: false,
             insertBlockedReason: null,
             layersAtPoint: [{ elementId: "child", label: "Child", depth: 1, selected: false }],
             selectLayer: vi.fn(),
         });
         expect(items.some(item => !("separator" in item) && item.id === "select-layer")).toBe(false);
+    });
+
+    it("offers Add auto layout beside Group and Ungroup, and runs it", () => {
+        const doc = createDocument();
+        const actions = { ...noopActions(), hideMenu: vi.fn() };
+        const items = buildCanvasContextMenu({
+            document: doc,
+            surfaceId: "surface",
+            menuSelection: {
+                editor: "ui",
+                surfaceId: "surface",
+                elementIds: ["child"],
+                primaryId: "child",
+            },
+            hasClipboard: false,
+            widgetModules: [],
+            documentService: {} as any,
+            actions,
+            canGroup: true,
+            canAutoLayout: true,
+            canUngroup: true,
+            insertBlockedReason: null,
+        });
+        const ids = items.flatMap(item => ("separator" in item ? [] : [item.id]));
+        const at = ids.indexOf("auto-layout");
+        expect(at).toBeGreaterThan(-1);
+        expect(ids[at - 1]).toBe("group");
+        expect(ids[at + 1]).toBe("ungroup");
+        const row = findItem(items, "auto-layout");
+        expect(enabled(row)).toBe(true);
+        row.onClick?.();
+        expect(actions.hideMenu).toHaveBeenCalled();
+        expect(actions.autoLayoutSelection).toHaveBeenCalled();
     });
 });

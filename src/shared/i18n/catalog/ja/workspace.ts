@@ -1702,6 +1702,7 @@ export const workspace = {
                     selectAll: "すべて選択",
                     delete: "選択を削除",
                     rename: "名前を変更",
+                    autoLayout: "オートレイアウトを追加",
                     escape: "メニューを閉じる／編集を抜ける／親を選択",
                     alignLeft: "左揃え",
                     alignHorizontalCenter: "左右中央",

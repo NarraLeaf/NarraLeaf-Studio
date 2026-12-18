@@ -45,6 +45,7 @@ import {
     IndentIncrease,
     IterationCw,
     Keyboard,
+    LayoutPanelTop,
     Locate,
     Maximize2,
     MonitorPlay,
@@ -277,6 +278,7 @@ export const KEYBINDING_CATALOG: readonly KeybindingCatalogEntry[] = [
     entry("ui-editor.delete", "delete", "workspace.shell.keybindings.catalog.uiEditor.delete", CATEGORY.uiEditor, Trash2),
     entry("ui-editor.backspace", "backspace", "workspace.shell.keybindings.catalog.uiEditor.delete", CATEGORY.uiEditor, Trash2),
     entry("ui-editor.f2", "f2", "workspace.shell.keybindings.catalog.uiEditor.rename", CATEGORY.uiEditor, PenLine),
+    entry("ui-editor.auto-layout", "shift+a", "workspace.shell.keybindings.catalog.uiEditor.autoLayout", CATEGORY.uiEditor, LayoutPanelTop),
     entry("ui-editor.escape", "escape", "workspace.shell.keybindings.catalog.uiEditor.escape", CATEGORY.uiEditor, X),
     // Alignment follows Figma's Alt row, with WASD standing in for the four edges so the two
     // centring chords keep their mnemonic letters (H and V). The glyphs are the same eight the

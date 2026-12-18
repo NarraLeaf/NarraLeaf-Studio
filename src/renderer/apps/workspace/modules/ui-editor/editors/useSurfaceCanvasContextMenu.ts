@@ -15,6 +15,7 @@ import {
 import { hasUiEditorClipboard } from "@/lib/ui-editor/commands/uiEditorClipboard";
 import { uiEditorArrange } from "@/lib/ui-editor/commands/uiEditorArrange";
 import { uiEditorAlign } from "@/lib/ui-editor/commands/uiEditorAlign";
+import { canAutoLayoutSelection, uiEditorAutoLayoutSelection } from "@/lib/ui-editor/commands/uiEditorAutoLayout";
 import {
     uiEditorCopySelection,
     uiEditorCutSelection,
@@ -173,6 +174,7 @@ export function useSurfaceCanvasContextMenu(params: {
                 selectedIds: menuSel?.elementIds ?? [],
             });
             const canGroup = canGroupSelection(doc, surface.id, menuSel);
+            const canAutoLayout = canAutoLayoutSelection(doc, surface.id, menuSel);
             const canUngroup = getContainersToUngroup(doc, surface.id, menuSel).length > 0;
 
             const items = buildCanvasContextMenu({
@@ -183,6 +185,7 @@ export function useSurfaceCanvasContextMenu(params: {
                 widgetModules,
                 documentService,
                 canGroup,
+                canAutoLayout,
                 canUngroup,
                 allowAddToComponentLibrary: allowAddSelectionToComponentLibrary,
                 insertBlockedReason: describeSurfaceInsertRefusal(doc, surface.id),
@@ -265,6 +268,9 @@ export function useSurfaceCanvasContextMenu(params: {
                     },
                     groupSelection: () => {
                         uiEditorGroupSelection(documentService, stateService, surface.id, menuSel);
+                    },
+                    autoLayoutSelection: () => {
+                        uiEditorAutoLayoutSelection(documentService, stateService, surface.id, menuSel);
                     },
                     ungroupSelection: () => {
                         uiEditorUngroupSelection(documentService, stateService, surface.id, menuSel, uiService);

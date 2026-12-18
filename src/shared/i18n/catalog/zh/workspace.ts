@@ -1666,6 +1666,7 @@ export const workspace = {
                     selectAll: "全选",
                     delete: "删除所选",
                     rename: "重命名",
+                    autoLayout: "添加自动布局",
                     escape: "关闭菜单 / 退出编辑 / 选中父级",
                     alignLeft: "左对齐",
                     alignHorizontalCenter: "水平居中",

@@ -29,6 +29,7 @@ import {
     selectSurfaceForProperties,
 } from "@/lib/ui-editor/commands/uiEditorSelection";
 import { uiEditorArrange, type UiEditorArrangeOp } from "@/lib/ui-editor/commands/uiEditorArrange";
+import { uiEditorAutoLayoutSelection } from "@/lib/ui-editor/commands/uiEditorAutoLayout";
 import { resolveSurfaceRootElementId } from "@/lib/ui-editor/runtime/resolveSurfaceRoot";
 import { getOutlineVisualChildren } from "./outline/outlineDropGeometry";
 import { beginOrExplainInlineTextEdit, isInlineTextEditableElement } from "./inlineTextEdit";
@@ -190,6 +191,13 @@ export function useUIEditorKeybindings(params: UseUIEditorKeybindingsParams): vo
             const s = getUiSelection(stateService, surfaceId);
             uiEditorUngroupSelection(documentService, stateService, surfaceId, s, uiService);
         };
+        const autoLayout = () => {
+            if (!documentService || !stateService || isTyping()) {
+                return;
+            }
+            const s = getUiSelection(stateService, surfaceId);
+            uiEditorAutoLayoutSelection(documentService, stateService, surfaceId, s);
+        };
         const selectAll = () => {
             if (!documentService || !stateService || isTyping()) {
                 return;
@@ -276,6 +284,11 @@ export function useUIEditorKeybindings(params: UseUIEditorKeybindingsParams): vo
                 handler: whenWritable(() => {
                     requestRenamePrimary();
                 }),
+            },
+            {
+                id: "auto-layout",
+                key: "shift+a",
+                handler: whenWritable(autoLayout),
             },
             // Spelled out rather than generated from the op list: `keybindingCatalog.test.ts` reads
             // these from source, and a computed `id` is invisible to it - which is how six story

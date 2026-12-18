@@ -187,6 +187,11 @@ describe("UI document flow layout", () => {
         expect(isUIElementFlowLayoutChild(doc, doc.elements.item!)).toBe(true);
         expect(isUIElementFlowLayoutChild(doc, doc.elements.track!)).toBe(false);
         expect(isUIElementFlowLayoutChild(doc, doc.elements.thumb!)).toBe(false);
+
+        // Absolute positioning is an auto layout container concept; a stale value must not pull a
+        // list template out of the list's slot layout.
+        doc.elements.item!.layout.positioning = "absolute";
+        expect(isUIElementFlowLayoutChild(doc, doc.elements.item!)).toBe(true);
     });
 
     it("treats slider track and handle as authored internal parts", () => {

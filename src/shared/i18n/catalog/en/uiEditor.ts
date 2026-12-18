@@ -300,6 +300,7 @@ export const uiEditor = {
         addedToComponentLibrary: "Added “{name}” to the Component Library.",
         cannotHoldChildren: "{name} cannot contain child elements",
         linkedInstanceContents: "The contents of a linked instance are edited in its component",
+        addAutoLayout: "Add auto layout",
         group: "Group",
         ungroup: "Ungroup",
         addState: "Add state",

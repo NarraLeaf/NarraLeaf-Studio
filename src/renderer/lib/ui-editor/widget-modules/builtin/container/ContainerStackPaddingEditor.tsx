@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, ChevronUp } from "lucide-react";
+import { ArrowLeftRight, ArrowUpDown, ChevronDown, ChevronUp } from "lucide-react";
 import { NumericDraftEnhancedInput } from "@/lib/components/inputs/NumericDraftEnhancedInput";
 import { InspectOnlyButton } from "@/lib/components/elements/InspectOnlyButton";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
@@ -19,33 +19,24 @@ export type ContainerStackPaddingEditorProps = {
     draftResetKey: string;
     onSaving: (saving: boolean) => void;
     onPatch: (partial: Partial<ContainerWidgetProps>) => void;
+    readOnly?: boolean;
 };
 
-function areStackPaddingsUniform(p: ContainerWidgetProps): boolean {
-    const { stackPaddingTop, stackPaddingRight, stackPaddingBottom, stackPaddingLeft } = p;
-    return (
-        stackPaddingTop === stackPaddingRight &&
-        stackPaddingTop === stackPaddingBottom &&
-        stackPaddingTop === stackPaddingLeft
-    );
-}
-
 /**
- * Stack/scroll inner padding: one inline "all sides" field plus a popover for per-edge values.
- * Popover keeps the inspector inline row height stable (avoids flex `items-stretch` / `items-center` issues).
+ * Auto layout padding: horizontal and vertical fields on one row, plus a popover for all four
+ * edges. The compact pair matches Figma's layout panel while keeping the per-side values one click
+ * away for the uneven cases.
  */
 export function ContainerStackPaddingEditor({
     current,
     draftResetKey,
     onSaving,
     onPatch,
+    readOnly = false,
 }: ContainerStackPaddingEditorProps) {
     const { t } = useTranslation();
-    /**
-     * Read here rather than taken as a prop: this editor is mounted from an `inlineRow` render
-     * callback, whose context carries no `readOnly` for the caller to pass on.
-     */
     const freeze = useFreezeGuard(INTERFACE_DOCUMENT_PATHS);
+    const locked = freeze.frozen || readOnly;
     const [sidesOpen, setSidesOpen] = useState(false);
     const [popoverPos, setPopoverPos] = useState({ left: 0, top: 0, width: 280 });
     const anchorRef = useRef<HTMLDivElement | null>(null);
@@ -66,7 +57,7 @@ export function ContainerStackPaddingEditor({
                 onSaving(false);
             }
         },
-        [onSaving]
+        [onSaving],
     );
 
     const patchPadding = useCallback(
@@ -75,39 +66,46 @@ export function ContainerStackPaddingEditor({
                 onPatch(partial);
             });
         },
-        [onPatch, withSaving]
+        [onPatch, withSaving],
     );
 
-    const uniform = areStackPaddingsUniform(current);
-    const uniformDisplay = uniform ? String(current.stackPaddingTop) : "";
-    const uniformPlaceholder = uniform ? undefined : "-";
+    const horizontalUniform = current.stackPaddingLeft === current.stackPaddingRight;
+    const verticalUniform = current.stackPaddingTop === current.stackPaddingBottom;
+    const horizontalDisplay = horizontalUniform ? String(current.stackPaddingLeft) : "";
+    const verticalDisplay = verticalUniform ? String(current.stackPaddingTop) : "";
 
-    const handleUniformNumber = useCallback(
-        (v: number) => {
-            const next = clampContainerStackSpacingPx(v);
+    const handleHorizontalNumber = useCallback(
+        (value: number) => {
+            const next = clampContainerStackSpacingPx(value);
             patchPadding({
-                stackPaddingTop: next,
-                stackPaddingRight: next,
-                stackPaddingBottom: next,
                 stackPaddingLeft: next,
+                stackPaddingRight: next,
             });
         },
-        [patchPadding]
+        [patchPadding],
+    );
+
+    const handleVerticalNumber = useCallback(
+        (value: number) => {
+            const next = clampContainerStackSpacingPx(value);
+            patchPadding({
+                stackPaddingTop: next,
+                stackPaddingBottom: next,
+            });
+        },
+        [patchPadding],
     );
 
     const handleSideNumber = useCallback(
-        (key: "stackPaddingTop" | "stackPaddingRight" | "stackPaddingBottom" | "stackPaddingLeft", v: number) => {
-            const next = clampContainerStackSpacingPx(v);
+        (key: "stackPaddingTop" | "stackPaddingRight" | "stackPaddingBottom" | "stackPaddingLeft", value: number) => {
+            const next = clampContainerStackSpacingPx(value);
             patchPadding({ [key]: next });
         },
-        [patchPadding]
+        [patchPadding],
     );
 
     const closeSides = useCallback(() => setSidesOpen(false), []);
 
-    // Focus goes into the popover, Escape closes it without reaching the inspector it was opened
-    // from (portal events bubble through the React tree), Tab out of it closes it, and closing hands
-    // focus back to the chevron.
     useFloatingLayer({
         open: sidesOpen,
         onClose: closeSides,
@@ -116,7 +114,7 @@ export function ContainerStackPaddingEditor({
     });
 
     const toggleSides = useCallback(() => {
-        setSidesOpen(o => !o);
+        setSidesOpen(open => !open);
     }, []);
 
     useLayoutEffect(() => {
@@ -177,12 +175,12 @@ export function ContainerStackPaddingEditor({
             closeSides();
         };
 
-        const t = hostWindow.setTimeout(() => {
+        const timer = hostWindow.setTimeout(() => {
             hostDocument.addEventListener("mousedown", handlePointerDown, true);
         }, 0);
 
         return () => {
-            hostWindow.clearTimeout(t);
+            hostWindow.clearTimeout(timer);
             hostDocument.removeEventListener("mousedown", handlePointerDown, true);
         };
     }, [closeSides, hostDocument, hostWindow, sidesOpen]);
@@ -208,16 +206,13 @@ export function ContainerStackPaddingEditor({
                           width: popoverPos.width,
                           maxWidth: "calc(100vw - 16px)",
                       }}
-                      onMouseDown={e => e.stopPropagation()}
+                      onMouseDown={event => event.stopPropagation()}
                   >
                       <p className="mb-2 text-2xs text-fg-muted">{t("widgets.perSidePx")}</p>
-                      {/* The popover's own clamp, because it is a portal into `document.body` and so
-                          escapes the `<fieldset disabled>` the inspector wraps this field in. The
-                          four boxes all write, and there is nothing in here to exempt. */}
                       <fieldset
-                          disabled={freeze.frozen}
-                          aria-readonly={freeze.frozen || undefined}
-                          data-tip={freeze.frozen ? freeze.reason : undefined}
+                          disabled={locked}
+                          aria-readonly={locked || undefined}
+                          data-tip={locked ? freeze.reason : undefined}
                           style={{ display: "contents" }}
                       >
                           <div className="grid grid-cols-2 gap-2 min-w-0">
@@ -227,7 +222,7 @@ export function ContainerStackPaddingEditor({
                                       <NumericDraftEnhancedInput
                                           committedDisplay={String(current[key])}
                                           draftResetKey={`${draftResetKey}-pad-${key}`}
-                                          onFiniteNumber={n => handleSideNumber(key, n)}
+                                          onFiniteNumber={value => handleSideNumber(key, value)}
                                           inputMode="numeric"
                                           type="number"
                                           min={-CONTAINER_STACK_SPACING_ABS_MAX_PX}
@@ -243,7 +238,7 @@ export function ContainerStackPaddingEditor({
                           </div>
                       </fieldset>
                   </div>,
-                  hostDocument.body
+                  document.body,
               )
             : null;
 
@@ -251,29 +246,45 @@ export function ContainerStackPaddingEditor({
         <>
             <div ref={anchorRef} className="flex min-w-0 w-full flex-col gap-1 self-start">
                 <span className="text-2xs text-fg-muted">{t("widgets.container.padding")}</span>
-                <div className="flex min-w-0 flex-nowrap items-stretch gap-2">
+                <div className="flex min-w-0 items-stretch gap-2">
                     <div className="min-w-0 flex-1">
                         <NumericDraftEnhancedInput
-                            committedDisplay={uniformDisplay}
-                            draftResetKey={`${draftResetKey}-pad-u`}
-                            onFiniteNumber={handleUniformNumber}
+                            committedDisplay={horizontalDisplay}
+                            draftResetKey={`${draftResetKey}-pad-h`}
+                            onFiniteNumber={handleHorizontalNumber}
                             inputMode="numeric"
                             type="number"
                             min={-CONTAINER_STACK_SPACING_ABS_MAX_PX}
                             max={CONTAINER_STACK_SPACING_ABS_MAX_PX}
-                            unit="px"
-                            placeholder={uniformPlaceholder}
-                            aria-label={t("widgets.container.paddingAllSides")}
-                            data-tip={t("widgets.container.paddingAllTitle")}
+                            placeholder={horizontalUniform ? undefined : "-"}
+                            precision={0}
+                            leftIcon={<ArrowLeftRight className="w-4 h-4 text-fg-muted" />}
+                            aria-label={t("widgets.container.horizontalPadding")}
+                            data-tip={t("widgets.container.horizontalPadding")}
                             className="w-full min-w-0"
                             selectAllOnFocus
+                            popoverWhenNarrow={false}
                         />
                     </div>
-                    {/* Opening the popover only shows what the four edges are set to - the writing
-                        happens in the boxes inside it, which have their own clamp above. As a
-                        `<button>` the inspector's `<fieldset disabled>` caught this chevron, so on a
-                        frozen project a container with uneven padding showed "-" in the all-sides
-                        box and there was no way to find out the four numbers behind it. */}
+                    <div className="min-w-0 flex-1">
+                        <NumericDraftEnhancedInput
+                            committedDisplay={verticalDisplay}
+                            draftResetKey={`${draftResetKey}-pad-v`}
+                            onFiniteNumber={handleVerticalNumber}
+                            inputMode="numeric"
+                            type="number"
+                            min={-CONTAINER_STACK_SPACING_ABS_MAX_PX}
+                            max={CONTAINER_STACK_SPACING_ABS_MAX_PX}
+                            placeholder={verticalUniform ? undefined : "-"}
+                            precision={0}
+                            leftIcon={<ArrowUpDown className="w-4 h-4 text-fg-muted" />}
+                            aria-label={t("widgets.container.verticalPadding")}
+                            data-tip={t("widgets.container.verticalPadding")}
+                            className="w-full min-w-0"
+                            selectAllOnFocus
+                            popoverWhenNarrow={false}
+                        />
+                    </div>
                     <InspectOnlyButton
                         onClick={toggleSides}
                         aria-expanded={sidesOpen}
