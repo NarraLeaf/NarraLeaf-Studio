@@ -219,6 +219,8 @@ export const workspace = {
             auditionFilterApproved: "承認済み",
             auditionFilterPending: "未処理",
             filterSpeakerAll: "すべての話者",
+            selectAllSpeakers: "すべて選択",
+            deselectAllSpeakers: "すべて解除",
             speakerFilterLabel: "話者",
             searchPlaceholder: "セリフを検索",
             narrationSpeaker: "地の文",

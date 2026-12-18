@@ -241,6 +241,8 @@ export const workspace = {
             auditionFilterApproved: "Approved",
             auditionFilterPending: "Pending",
             filterSpeakerAll: "All speakers",
+            selectAllSpeakers: "Select all",
+            deselectAllSpeakers: "Deselect all",
             speakerFilterLabel: "Speaker",
             searchPlaceholder: "Search lines",
             narrationSpeaker: "Narration",
