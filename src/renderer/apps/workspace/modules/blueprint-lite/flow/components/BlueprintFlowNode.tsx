@@ -2337,6 +2337,7 @@ function BlueprintCommentNodeCard({
 
     return (
         <div
+            data-blueprint-comment-color={colorKey}
             // A note frosts what it covers; a frame does not. A frame is stretched over a whole
             // region of the graph, and the canvas scales that blur with the zoom - at close range a
             // frame drawn over another one put it visibly out of focus.

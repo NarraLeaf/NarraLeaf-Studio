@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { clipboard } from "electron";
+import { clipboard, nativeImage } from "electron";
 import { IPCMessageType } from "@shared/types/ipc";
 import { IPCEventType, IPCEvents, RequestStatus } from "@shared/types/ipcEvents";
 import {
@@ -195,6 +195,55 @@ export class ClipboardWritePlainTextHandler extends IPCHandler<IPCEventType.clip
             return this.success({ stored: true });
         } catch (error) {
             window.app.logger.warn(`[Clipboard] could not write plain text: ${String(error)}`);
+            return this.success({ stored: false });
+        }
+    }
+}
+
+/** The PNG header every valid image main accepts has to begin with. */
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/**
+ * A PNG image onto the clipboard, for the blueprint canvas's Copy as Image.
+ *
+ * The renderer rasterises the selected cards and sends PNG base64. Main owns the write for the same
+ * reason Copy as Text does - a detached editor shares its opener's realm - and validates both the
+ * encoding and the size before letting a renderer replace the system clipboard.
+ */
+export class ClipboardWriteImageHandler extends IPCHandler<IPCEventType.clipboardWriteImage> {
+    readonly name = IPCEventType.clipboardWriteImage;
+    readonly type = IPCMessageType.request;
+
+    public handle(
+        window: AppWindow,
+        { pngBase64 }: IPCEvents[IPCEventType.clipboardWriteImage]["data"],
+    ): RequestStatus<{ stored: boolean }> {
+        if (!isClipboardWindow(window) || typeof pngBase64 !== "string" || pngBase64.length === 0) {
+            return this.success({ stored: false });
+        }
+        const maxBase64Length = Math.ceil(STUDIO_CLIPBOARD_MAX_BYTES / 3) * 4;
+        if (pngBase64.length > maxBase64Length || pngBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(pngBase64)) {
+            return this.success({ stored: false });
+        }
+        const buffer = Buffer.from(pngBase64, "base64");
+        if (
+            buffer.byteLength === 0 ||
+            buffer.byteLength > STUDIO_CLIPBOARD_MAX_BYTES ||
+            buffer.byteLength < PNG_SIGNATURE.length ||
+            !buffer.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
+        ) {
+            return this.success({ stored: false });
+        }
+        try {
+            const image = nativeImage.createFromBuffer(buffer);
+            if (image.isEmpty()) {
+                return this.success({ stored: false });
+            }
+            clipboard.writeImage(image);
+            uiPublication = null;
+            return this.success({ stored: true });
+        } catch (error) {
+            window.app.logger.warn(`[Clipboard] could not write image: ${String(error)}`);
             return this.success({ stored: false });
         }
     }

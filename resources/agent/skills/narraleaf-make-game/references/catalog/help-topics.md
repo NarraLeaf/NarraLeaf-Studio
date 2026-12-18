@@ -1433,6 +1433,7 @@ Install the Figma plugin from the Figma Community: search for NarraLeaf Studio E
 - 问题列在画布下方，选中一条即选中它指向的对象
 - 粘贴蓝图文本格式的内容（例如 AI 工具写出的图层），其中的节点和连线添加到当前图中，可一次撤销；文本有错误时不添加任何内容，通知中注明出错的行
 - 节点右键菜单中的「复制为文本」将所选节点以同一格式复制到剪贴板，可粘贴到其他图中或 AI 工具里
+- 同一菜单中的「复制为图片」将所选节点及它们之间的连线以 PNG 图片复制到剪贴板
 - 每个节点及其引脚列在官网的节点参考中，点击下方「打开完整页面」前往
 
 A blueprint defines what a screen does: what runs when a button is pressed, what runs when the screen opens. Every graph starts from an event.
@@ -1449,6 +1450,7 @@ Execution follows the wires between the nodes. One kind of wire sets the order o
 - Problems are listed under the canvas, and selecting one selects what it refers to.
 - Pasting blueprint text, such as a layer written in the blueprint text format by an AI tool, adds its nodes and wires to the open graph as one undo step. Text with an error adds nothing, and a notification names the line.
 - Copy as Text, on a node's right-click menu, puts the selected nodes on the clipboard in the same format, ready to paste into another graph or an AI tool.
+- Copy as Image, on the same menu, puts the selected nodes and the wires between them on the clipboard as a PNG picture.
 - The node reference on the website lists every node and its pins. Open the full page, below, goes there.
 
 相关快捷键 · Shortcuts：
