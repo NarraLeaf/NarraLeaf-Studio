@@ -6,6 +6,8 @@ describe("sidecarEntryForThisMachine", () => {
         const entry = { "macos-universal": "sidecars/steam/bridge" };
         expect(sidecarEntryForThisMachine(entry, "macos-arm64")).toBe("sidecars/steam/bridge");
         expect(sidecarEntryForThisMachine(entry, "macos-x64")).toBe("sidecars/steam/bridge");
+        expect(sidecarEntryForThisMachine(entry, "darwin-arm64")).toBe("sidecars/steam/bridge");
+        expect(sidecarEntryForThisMachine(entry, "darwin-x64")).toBe("sidecars/steam/bridge");
     });
 
     it("does not use a universal entry for another platform", () => {

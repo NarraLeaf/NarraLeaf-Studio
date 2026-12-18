@@ -833,6 +833,12 @@ function buildCapabilityDomains(
         } else {
             domains.sidecar = {
                 available: sidecarId => sidecarIds.includes(sidecarId) && backend.available(pluginId, sidecarId),
+                status: sidecarId => {
+                    if (!sidecarIds.includes(sidecarId)) {
+                        return { available: false, reason: "sidecar is not declared in the plugin manifest" };
+                    }
+                    return backend.status(pluginId, sidecarId);
+                },
                 start: async (sidecarId: string): Promise<RuntimePluginSidecarHandle> => {
                     if (!sidecarIds.includes(sidecarId)) {
                         throw new Error(

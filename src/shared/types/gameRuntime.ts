@@ -199,7 +199,7 @@ export function sidecarEntryForThisMachine(
         return entry;
     }
     return entry[key] ?? (
-        (key === "macos-arm64" || key === "macos-x64")
+        (key === "darwin-arm64" || key === "darwin-x64" || key === "macos-arm64" || key === "macos-x64")
             ? entry["macos-universal"] ?? null
             : null
     );

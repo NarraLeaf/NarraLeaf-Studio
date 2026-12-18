@@ -461,6 +461,34 @@ describe("game runtime artifact compiler", () => {
         }]);
     });
 
+    it("uses a universal Mac sidecar when compiling a thin Mac target", async () => {
+        const projectPath = path.join(tempDir, "project");
+        const runtimeDistDir = path.join(tempDir, "runtime-dist");
+        const pluginInstallDir = path.join(tempDir, "plugins", SIDECAR_PLUGIN_ID);
+        await createRuntimeDist(runtimeDistDir);
+        await createMinimalProject(projectPath);
+        await writeAsset(projectPath, ASSET_ID, "local image bytes");
+        await writeProjectIcon(projectPath, "configured icon bytes");
+        const manifest = await writeSidecarPlugin({
+            installDir: pluginInstallDir,
+            files: { "bin/tool": "universal bridge" },
+            entry: "bin/tool",
+            include: ["bin/tool"],
+            targets: { "macos-universal": { entry: "bin/tool", include: ["bin/tool"] } },
+        });
+
+        const result = await compileGameRuntimeArtifact({
+            ...previewCompileInput(projectPath, runtimeDistDir, 47345),
+            platformKeys: ["macos-arm64"],
+            runtimePlugins: [pluginSource(manifest, pluginInstallDir)],
+        });
+
+        await expect(fs.readFile(
+            path.join(result.appDir, "sidecars", SIDECAR_PLUGIN_ID, SIDECAR_ID, "bin", "tool"),
+            "utf-8",
+        )).resolves.toBe("universal bridge");
+    });
+
     /*
      * The case this replaced: a build with more than one desktop target shipped
      * NO sidecars at all, with a warning telling the author to build one platform

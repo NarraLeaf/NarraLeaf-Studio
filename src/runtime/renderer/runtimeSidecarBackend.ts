@@ -26,14 +26,14 @@ function key(pluginId: string, sidecarId: string): string {
 
 export class RuntimeSidecarBackend implements RuntimePluginSidecarBackend {
     private declared = new Set<string>();
-    private readonly unavailable = new Set<string>();
+    private readonly unavailable = new Map<string, string>();
 
     public constructor(
         private readonly bridge: GameRuntimeSidecarBridge,
         private readonly log: (level: "info" | "warning" | "error", message: string) => void,
     ) {
         bridge.onUnavailable(({ pluginId, sidecarId, reason }) => {
-            this.unavailable.add(key(pluginId, sidecarId));
+            this.unavailable.set(key(pluginId, sidecarId), reason);
             this.log("warning", `sidecar ${pluginId}/${sidecarId} is no longer available: ${reason}`);
         });
     }
@@ -52,6 +52,15 @@ export class RuntimeSidecarBackend implements RuntimePluginSidecarBackend {
     public available(ownerPluginId: string, sidecarId: string): boolean {
         const id = key(ownerPluginId, sidecarId);
         return this.declared.has(id) && !this.unavailable.has(id);
+    }
+
+    public status(ownerPluginId: string, sidecarId: string): { available: boolean; reason?: string } {
+        const id = key(ownerPluginId, sidecarId);
+        if (!this.declared.has(id)) {
+            return { available: false, reason: "sidecar is not shipped for this build" };
+        }
+        const reason = this.unavailable.get(id);
+        return reason ? { available: false, reason } : { available: true };
     }
 
     public start(ownerPluginId: string, sidecarId: string): Promise<void> {

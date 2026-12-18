@@ -290,6 +290,24 @@ for (const type of ["mark", "measure"]) {
 
 写入宿主日志，自动带 `[plugin:{id}]` 前缀。Dev Mode 输出到窗口 console；Preview/Production 经 runtime bridge 输出到游戏进程日志。
 
+### game.sidecar 状态诊断
+
+声明了 `contributes.sidecars` 的插件可以用 `app.game.sidecar.status(id)` 区分 sidecar 不可用的原因：
+
+```ts
+const state = app.game.sidecar?.status("acme.bridge");
+if (!state?.available) {
+    app.game.log("info", state?.reason ?? "sidecar unavailable");
+}
+```
+
+当前宿主会报告两类状态：
+
+- `sidecar is not shipped for this build` 表示当前平台的 pack 没有携带该 sidecar
+- sidecar 进程耗尽重试后，返回 sidecar 自己或宿主记录的失败原因
+
+网页、移动端和没有该 sidecar 的构建仍然通过 `app.game.sidecar` 缺失或 `available: false` 降级。插件不应把 sidecar 不可用视为游戏启动失败。
+
 ## 故事级逻辑的运行时模式
 
 故事级插件逻辑有两条运行时路径，两条都让故事等它跑完：
