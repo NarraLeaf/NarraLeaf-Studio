@@ -120,6 +120,14 @@ export const blueprint = {
         },
         failed: "Could not put the blueprint text on the clipboard",
     },
+    imageCopy: {
+        menu: "Copy as Image",
+        copied: {
+            one: "{count} node copied as an image",
+            other: "{count} nodes copied as an image",
+        },
+        failed: "Could not copy the blueprint image",
+    },
     addNode: {
         close: "Close add node menu",
         searchPlaceholder: "Search nodes",

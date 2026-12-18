@@ -1735,6 +1735,8 @@ export interface RendererPreloadedInterface {
         readPlainText(): Promise<RequestStatus<{ text: string | null }>>;
         /** Put plain text on the clipboard, replacing what is there. Written by the blueprint canvas's Copy as Text. */
         writePlainText(text: string): Promise<RequestStatus<{ stored: boolean }>>;
+        /** Put a base64 PNG image on the clipboard, replacing what is there. Written by the blueprint canvas's Copy as Image. */
+        writeImage(pngBase64: string): Promise<RequestStatus<{ stored: boolean }>>;
     };
 
     /**

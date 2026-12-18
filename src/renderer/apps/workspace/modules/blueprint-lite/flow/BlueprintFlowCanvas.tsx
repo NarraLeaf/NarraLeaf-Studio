@@ -84,6 +84,7 @@ import {
 import { freezeContextMenuRows, useFreezeGuard } from "../../../components/ui/freezeGuard";
 import { editableTextTarget } from "../../../components/EditableTextContextMenu";
 import { blueprintFlowNodeTypes } from "./nodeTypes";
+import { copyBlueprintNodesAsImage, measureBlueprintImageBounds, type BlueprintImageRect } from "./blueprintImageCopy";
 import {
     applyBlueprintFlowNodeSelection,
     applyFlowPositionsToIr,
@@ -193,8 +194,14 @@ const BLUEPRINT_NODE_MENU_SHORTCUTS: Readonly<Record<string, string>> = {
 };
 
 const NODE_MENU_COPY_AS_TEXT = "blueprint.node.copyAsText";
+const NODE_MENU_COPY_AS_IMAGE = "blueprint.node.copyAsImage";
 /** Rows a frozen project leaves live: the debugger's, and copying, which writes only the clipboard. */
-const NODE_MENU_READ_ONLY_ROW_IDS: ReadonlySet<string> = new Set([...BREAKPOINT_MENU_ROW_IDS, NODE_MENU_COPY_AS_TEXT, "blueprint.node.copy"]);
+const NODE_MENU_READ_ONLY_ROW_IDS: ReadonlySet<string> = new Set([
+    ...BREAKPOINT_MENU_ROW_IDS,
+    NODE_MENU_COPY_AS_TEXT,
+    NODE_MENU_COPY_AS_IMAGE,
+    "blueprint.node.copy",
+]);
 
 /** Ephemeral React Flow node while choosing drop position — not in BlueprintGraphIr until commit. */
 const BP_PLACEMENT_PREVIEW_ID = "__bp_placement_preview__";
@@ -2406,6 +2413,8 @@ function BlueprintFlowCanvasInner({
     );
 
     const breakpointScope = useBlueprintBreakpointScope();
+    const canvasRootRef = useRef<HTMLDivElement | null>(null);
+    const copyImageInFlightRef = useRef(false);
     /**
      * The open node menu, plus the nodes it will act on.
      *
@@ -2555,6 +2564,53 @@ function BlueprintFlowCanvasInner({
         },
         [readBreakpointNodeId, readFrameIds, screenToFlowPosition],
     );
+    /**
+     * Copy the nodes the menu was opened on as a PNG: the cards themselves plus the wires whose two
+     * ends are both selected. The canvas owns the gesture because only it has the live measured
+     * boxes and the rendered DOM the picture is taken from.
+     */
+    const copyNodesAsImage = useCallback(
+        async (requestedIds: readonly string[]) => {
+            if (copyImageInFlightRef.current) {
+                return;
+            }
+            const requested = Array.from(new Set(requestedIds.filter(id => id !== BP_PLACEMENT_PREVIEW_ID)));
+            const boxes: BlueprintImageRect[] = [];
+            const nodeIds: string[] = [];
+            for (const id of requested) {
+                const node = getInternalNode(id);
+                if (!node) {
+                    continue;
+                }
+                const width = node.measured.width ?? node.width ?? 0;
+                const height = node.measured.height ?? node.height ?? 0;
+                if (width <= 0 || height <= 0) {
+                    continue;
+                }
+                boxes.push({
+                    x: node.internals.positionAbsolute.x,
+                    y: node.internals.positionAbsolute.y,
+                    width,
+                    height,
+                });
+                nodeIds.push(id);
+            }
+            const bounds = measureBlueprintImageBounds(boxes);
+            const included = new Set(nodeIds);
+            const edgeIds = getEdges()
+                .filter(edge => included.has(edge.source) && included.has(edge.target))
+                .map(edge => edge.id);
+            const canvasRoot = canvasRootRef.current?.querySelector<HTMLElement>(".react-flow") ?? null;
+            copyImageInFlightRef.current = true;
+            try {
+                await copyBlueprintNodesAsImage({ canvasRoot, bounds, nodeIds, edgeIds, uiService });
+            } finally {
+                copyImageInFlightRef.current = false;
+            }
+        },
+        [getEdges, getInternalNode, uiService],
+    );
+
     const nodeMenuItems = useMemo<ContextMenuDef>(() => {
         if (!nodeMenu) {
             return [];
@@ -2575,18 +2631,26 @@ function BlueprintFlowCanvasInner({
             );
         }
         if (onCopyNodesAsText) {
-            items.push(
-                {
-                    id: NODE_MENU_COPY_AS_TEXT,
-                    label: t("blueprint.textCopy.menu"),
-                    onClick: () => {
-                        setNodeMenu(null);
-                        onCopyNodesAsText(targetIds);
-                    },
+            items.push({
+                id: NODE_MENU_COPY_AS_TEXT,
+                label: t("blueprint.textCopy.menu"),
+                onClick: () => {
+                    setNodeMenu(null);
+                    onCopyNodesAsText(targetIds);
                 },
-                { separator: true, id: "blueprint.node.sep-copy" },
-            );
+            });
         }
+        items.push(
+            {
+                id: NODE_MENU_COPY_AS_IMAGE,
+                label: t("blueprint.imageCopy.menu"),
+                onClick: () => {
+                    setNodeMenu(null);
+                    void copyNodesAsImage(targetIds);
+                },
+            },
+            { separator: true, id: "blueprint.node.sep-copy" },
+        );
         items.push({
             id: "blueprint.node.delete",
             label: t("common.delete"),
@@ -2715,6 +2779,7 @@ function BlueprintFlowCanvasInner({
         breakpointScope,
         buildPinConnectionRows,
         canFormat,
+        copyNodesAsImage,
         createGroupFromIds,
         deleteNodeIds,
         fitGroupFrames,
@@ -2796,6 +2861,7 @@ function BlueprintFlowCanvasInner({
 
     return (
         <div
+            ref={canvasRootRef}
             className="relative h-full w-full min-h-0"
             style={pendingPlacementEntry ? { cursor: "crosshair" } : undefined}
             onPointerDownCapture={onControlPanPointerDownCapture}
