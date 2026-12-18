@@ -1595,9 +1595,9 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
         }
     };
     // A conversation gets its title from its first message, which is saved when the turn ends: until
-    // then it has an id and no name. A blank one shows nothing here rather than repeating what the
-    // empty state below it already says.
-    const heading = snapshot.activeId ? activeTitle || tr.t("historyUntitled") : "";
+    // then it has an id and no name. A new conversation shows its label rather than leaving the
+    // heading blank.
+    const heading = snapshot.activeId ? activeTitle || tr.t("historyUntitled") : tr.t("historyNew");
 
     return (
         <ui.Panel.Root padded={false}>
@@ -1683,7 +1683,7 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                         </div>
                     ) : snapshot.entries.length === 0 && !snapshot.error ? (
                         <ui.Panel.EmptyState
-                            className="border-0"
+                            className="h-full border-0"
                             icon={<WandSparkles className="h-5 w-5" />}
                             title={snapshot.configured ? tr.t("emptyTitle") : tr.t("notConfiguredTitle")}
                             description={snapshot.configured ? tr.t("emptyDescription") : tr.t("notConfiguredDescription")}

@@ -86,10 +86,6 @@ const LEGACY_STAGING_DIR = /\.(?:builtin-tmp|builtin-dev-tmp|tmp)-\d{13}(?:-[a-z
 const BUILT_IN_DISABLED_BY_DEFAULT: ReadonlySet<string> = new Set([
     "narraleaf.menu-bar",
     "narraleaf.gallery",
-    // Runs an agent that changes the open project, with a model provider the author connects and a
-    // credential they enter. Nothing is sent and no credential is asked for until the author turns
-    // it on and opens its panel, so it ships switched off like the two authoring surfaces above.
-    "narraleaf.sidechat",
 ]);
 
 export class PluginManager {
