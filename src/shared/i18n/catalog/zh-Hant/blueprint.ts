@@ -99,6 +99,14 @@ export const blueprint = {
         },
         failed: "無法將藍圖文字寫入剪貼簿"
     },
+    imageCopy: {
+        menu: "複製為圖片",
+        copied: {
+            one: "已將 {count} 個節點複製為圖片",
+            other: "已將 {count} 個節點複製為圖片"
+        },
+        failed: "無法複製藍圖圖片"
+    },
     addNode: {
         close: "關閉新增節點選單",
         searchPlaceholder: "搜尋節點",
