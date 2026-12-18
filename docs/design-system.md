@@ -280,11 +280,11 @@ ratchet 失败时会把升高那一项的**每一处**位置按文件列出来�
 
 **像素看这份文件,字看 [help-system.md](help-system.md)。** 那份是界面文案的**唯一事实来源**,地位与本文件对等;
 写任何标签、提示、确认或帮助条目前先读它。尤其是 §3(什么话一律不得出现)、§3a(语域)、§3b(形状)、
-§3c(三种语言)。
+§3c(四种语言)。
 
 一句话的规矩：**界面只说当前状态、作者该做什么、做完会得到什么。不说机制,不说路线图,不跟人聊天。**
 
-破折号已经进了测试：[noDashes.test.ts](../src/shared/i18n/catalog/noDashes.test.ts) 拦三种语言 catalog 里的 `—`（区间用的 en dash `–` 不拦）,唯一放行的是粘贴向导分隔符的格式示例;中文句尾句号由 [zhPunctuation.test.ts](../src/shared/i18n/catalog/zhPunctuation.test.ts) 拦。
+破折号已经进了测试：[noDashes.test.ts](../src/shared/i18n/catalog/noDashes.test.ts) 拦四种语言 catalog 里的 `—`（区间用的 en dash `–` 不拦）,唯一放行的是粘贴向导分隔符的格式示例;中文句尾句号由 [zhPunctuation.test.ts](../src/shared/i18n/catalog/zhPunctuation.test.ts) 拦。
 
 描述实现的说法**没有进门禁**：真实 catalog 里有不少合理的 `because`（说明某项为什么没生效）,机械拦截只会制造豁免清单。写完文案手动跑一次,命中要逐条看：
 

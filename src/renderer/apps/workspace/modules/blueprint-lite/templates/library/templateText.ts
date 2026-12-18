@@ -25,6 +25,7 @@ const QUIT_TEXT: Readonly<Record<Locale, { question: string; confirm: string; ca
     en: { question: "Quit the game?", confirm: "Quit", cancel: "Cancel" },
     zh: { question: "确定要退出游戏吗？", confirm: "退出", cancel: "取消" },
     ja: { question: "ゲームを終了しますか？", confirm: "終了", cancel: "キャンセル" },
+    "zh-Hant": { question: "確定要結束遊戲嗎？", confirm: "結束", cancel: "取消" },
 };
 
 /** `Show Confirm` asking whether to quit, with Quit as the first button and Cancel as the second. */

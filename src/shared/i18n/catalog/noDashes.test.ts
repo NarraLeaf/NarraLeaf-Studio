@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { en } from "./en";
 import { ja } from "./ja";
+import { zhHant } from "./zh-Hant";
 import { zh } from "./zh";
 
 /**
@@ -26,7 +27,7 @@ function collectDashes(value: unknown, path: string, out: string[]): void {
     }
 }
 
-describe.each([["en", en], ["zh", zh], ["ja", ja]] as const)("%s catalog", (_language, catalog) => {
+describe.each([["en", en], ["zh", zh], ["zh-Hant", zhHant], ["ja", ja]] as const)("%s catalog", (_language, catalog) => {
     it("uses no em dash outside a format example", () => {
         const offenders: string[] = [];
         collectDashes(catalog, "", offenders);

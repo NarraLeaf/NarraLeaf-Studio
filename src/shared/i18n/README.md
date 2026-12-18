@@ -13,7 +13,7 @@ src/shared/i18n/
   translator.ts       createTranslator(locale) -> { t, tn, has, formatNumber/Date/List }
   catalog/
     en/               Source of truth. Every key lives here, one file per namespace (`as const`).
-    zh/ , ja/         Other locales. Same file names; each `satisfies LocaleNamespace<"…">`,
+    zh/ , zh-Hant/ , ja/  Other locales. Same file names; each `satisfies LocaleNamespace<"…">`,
                       so a key may be missing (it falls back to en) but a stray one is an error.
                       `parity.test.ts` then requires a built-in locale to translate every en key.
     types.ts          Messages / TranslationKey / PluralKey / LocaleMessages / LocaleNamespace
@@ -72,7 +72,7 @@ The system is in place; converting a surface is mechanical:
 1. `const { t } = useTranslation();`
 2. Move each visible literal into `catalog/en/<namespace>.ts`, under the surface's namespace.
 3. Replace the literal with `t("namespace.key")`.
-4. Translate the new keys in every other locale (`catalog/zh/…`, `catalog/ja/…`);
+4. Translate the new keys in every other locale (`catalog/zh/…`, `catalog/zh-Hant/…`, `catalog/ja/…`);
    `catalog/parity.test.ts` fails until they are all there.
 
 Reference conversions already done: the Settings window
@@ -105,7 +105,7 @@ The Settings language picker, formatters, and fallback all read the registry, so
 nothing else changes. `catalog/parity.test.ts` covers every locale in `CATALOGS`
 automatically, so step 3 is not optional once the code is in the registry: a
 built-in locale has to translate every English key (only the `.one` plural forms
-are exempt, for locales with a single plural form such as zh and ja).
+are exempt, for locales with a single plural form such as zh, zh-Hant and ja).
 
 ## Notes / trade-offs
 
@@ -117,7 +117,7 @@ are exempt, for locales with a single plural form such as zh and ja).
   small windows listed in `project/build/rendererLocales.js` are built with
   `builtinCatalogs.lean.ts` instead and fetch only the interface language
   (`loadBuiltinCatalog`), before the first paint and again on a language switch -
-  three catalogs are ~2.6 MB, most of a dialog's script. A window that starts
+  four catalogs are several MB, most of a dialog's script. A window that starts
   translating into another language has to leave that list, or its lookups
   quietly come back in English.
 - **Precedence:** a built-in catalog always wins over a plugin pack for the keys

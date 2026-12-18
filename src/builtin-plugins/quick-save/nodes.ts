@@ -65,8 +65,16 @@ const jaNodeWords: Record<keyof typeof zhNodeWords, string> = {
     "Has Save": "セーブあり",
 };
 
+const zhHantNodeWords = {
+    "Quick Save": "快速存檔",
+    "Quick Read": "快速讀檔",
+    "Has Quick Save": "是否有快速存檔",
+    "Has Save": "有存檔",
+};
+
 export const QUICK_SAVE_NODE_TRANSLATIONS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
     zh: zhNodeWords,
+    "zh-Hant": zhHantNodeWords,
     ja: jaNodeWords,
 };
 

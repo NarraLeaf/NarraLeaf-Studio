@@ -309,8 +309,48 @@ const jaNodeWords: Record<keyof typeof zhNodeWords, string> = {
     "Voice": "ボイス",
 };
 
+const zhHantNodeWords = {
+    Gallery: "畫廊",
+    "Get Gallery": "取得畫廊項目",
+    "Get Gallery Variants": "取得畫廊變體",
+    "Get Gallery Groups": "取得畫廊群組",
+    "Get Gallery Progress": "取得畫廊進度",
+    "Unlock Gallery": "解鎖畫廊項目",
+    "Lock Gallery": "鎖定畫廊項目",
+    "Unlock Whole Gallery": "解鎖整個畫廊",
+    "Lock Whole Gallery": "鎖定整個畫廊",
+    "Is Gallery Unlocked": "畫廊項目是否已解鎖",
+    "Get Gallery Variant At": "按索引取得畫廊變體",
+    "Get Gallery Variant Count": "取得畫廊變體數量",
+    "Get Gallery Cover": "取得畫廊封面",
+    "Get Gallery Artwork Count": "取得畫廊項目數量",
+    "Get Gallery Artwork At": "按索引取得畫廊項目",
+    Artwork: "項目",
+    "Artwork Id": "項目 Id",
+    "Variant Id": "變體 Id",
+    "Variant Count": "變體數量",
+    "Group Id": "群組 Id",
+    Groups: "群組清單",
+    "Only Unlocked": "僅已解鎖",
+    Unlocked: "已解鎖",
+    "Unlocked Count": "已解鎖數量",
+    Total: "總數",
+    Percent: "百分比",
+    "Variant Total": "變體總數",
+    "Variant Unlocked": "已解鎖變體數",
+    "All groups": "全部群組",
+    "All variants": "全部變體",
+    "Any variant": "任一變體",
+    Kind: "類型",
+    "All kinds": "全部類型",
+    Recollection: "回想",
+    Music: "音樂",
+    Voice: "配音",
+};
+
 export const GALLERY_NODE_TRANSLATIONS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
     zh: zhNodeWords,
+    "zh-Hant": zhHantNodeWords,
     ja: jaNodeWords,
 };
 

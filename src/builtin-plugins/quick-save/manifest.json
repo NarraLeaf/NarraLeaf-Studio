@@ -12,6 +12,10 @@
     "ja": {
       "name": "クイックセーブ",
       "description": "専用のセーブ枠 1 つを使うクイックセーブとクイックロードのブループリントノード"
+    },
+    "zh-Hant": {
+      "name": "快速存檔",
+      "description": "基於一個保留存檔槽的快速存檔與快速讀檔藍圖節點"
     }
   },
   "publisher": "NarraLeaf Studio",

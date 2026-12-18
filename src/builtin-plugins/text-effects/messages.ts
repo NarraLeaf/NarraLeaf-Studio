@@ -44,5 +44,10 @@ export const TEXT_EFFECTS_MESSAGES = {
             title: "タイトル",
             body: "本文",
         },
+        "zh-Hant": {
+            shake: "抖動",
+            intensity: "強度",
+            speed: "速度",
+        },
     },
 } as const;

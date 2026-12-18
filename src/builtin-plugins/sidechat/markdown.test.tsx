@@ -177,23 +177,24 @@ describe("a reply", () => {
 });
 
 describe("the panel's words", () => {
-    const { en, zh, ja } = SIDECHAT_MESSAGES.messages;
+    const { en, zh, "zh-Hant": zhHant, ja } = SIDECHAT_MESSAGES.messages;
     type WordKey = keyof typeof en;
     const keys = Object.keys(en) as WordKey[];
 
     it("say the same things in every language Studio ships", () => {
         expect(Object.keys(zh).sort()).toEqual(Object.keys(en).sort());
+        expect(Object.keys(zhHant).sort()).toEqual(Object.keys(en).sort());
         expect(Object.keys(ja).sort()).toEqual(Object.keys(en).sort());
     });
 
     it("are written in their own language, not copied between tables", () => {
-        const sameAsEnglish = keys.filter(key => zh[key] === en[key] || ja[key] === en[key]);
+        const sameAsEnglish = keys.filter(key => zh[key] === en[key] || zhHant[key] === en[key] || ja[key] === en[key]);
         // Only a name that is the same word everywhere may be identical.
         expect(sameAsEnglish.filter(key => !["protocolAnthropic", "protocolOpenai", "credentialLabel"].includes(key))).toEqual([]);
     });
 
     it("use no em dash in any language", () => {
-        for (const table of [en, zh, ja]) {
+        for (const table of [en, zh, zhHant, ja]) {
             for (const value of Object.values(table)) {
                 expect(value).not.toMatch(/[—―]/);
             }
@@ -201,7 +202,7 @@ describe("the panel's words", () => {
     });
 
     it("end no Chinese or Japanese string with a full stop", () => {
-        for (const table of [zh, ja]) {
+        for (const table of [zh, zhHant, ja]) {
             for (const value of Object.values(table)) {
                 expect(value.trimEnd()).not.toMatch(/[。.]$/);
             }
@@ -211,8 +212,8 @@ describe("the panel's words", () => {
     it("put every placeholder the English table uses into each translation", () => {
         const placeholders = (value: string) => [...value.matchAll(/\{(\w+)\}/g)].map(match => match[1]).sort();
         for (const key of keys) {
-            for (const table of [zh, ja]) {
-                expect(placeholders(table[key]), `${key} in ${table === zh ? "zh" : "ja"}`).toEqual(placeholders(en[key]));
+            for (const table of [zh, zhHant, ja]) {
+                expect(placeholders(table[key]), `${key} in ${table === zh ? "zh" : table === zhHant ? "zh-Hant" : "ja"}`).toEqual(placeholders(en[key]));
             }
         }
     });

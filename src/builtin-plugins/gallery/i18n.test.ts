@@ -32,7 +32,7 @@ for (const def of defs) {
 }
 
 /** Every language Studio ships besides English, the language the declarations are written in. */
-const TRANSLATED = ["zh", "ja"] as const;
+const TRANSLATED = ["zh", "zh-Hant", "ja"] as const;
 const ALL = ["en", ...TRANSLATED] as const;
 
 const { en } = GALLERY_MESSAGES.messages;

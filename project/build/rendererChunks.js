@@ -7,7 +7,7 @@ const path = require('path');
  *
  * Every window used to be one IIFE file. An `import()` in the source changed nothing under that
  * format - esbuild has nowhere to put the imported module but the same file - so the code editor,
- * the blueprint canvas and all three UI languages were parsed by every window on every open, the
+ * the blueprint canvas and all four UI languages were parsed by every window on every open, the
  * Dev Mode window included. ESM with splitting gives each `import()` a file of its own.
  *
  * Chunks sit beside `index.js`, not in a subdirectory: a chunk's stylesheet is folded into
