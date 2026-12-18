@@ -126,6 +126,18 @@
     "extra.emptyVoice": {
       "sourceText": "No voice lines unlocked yet."
     },
+    "extra.musicAnnotation": {
+      "sourceText": "Track notes"
+    },
+    "extra.musicBack": {
+      "sourceText": "Back to tracks"
+    },
+    "extra.musicLyrics": {
+      "sourceText": "Lyrics"
+    },
+    "extra.musicNowPlaying": {
+      "sourceText": "Now playing"
+    },
     "extra.progress": {
       "sourceText": "{unlocked} / {total}"
     },

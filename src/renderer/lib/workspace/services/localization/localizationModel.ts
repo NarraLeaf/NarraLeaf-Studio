@@ -38,6 +38,7 @@ import { listUIPlacementTextValues, uiComponentTextValueUnitBinding } from "@sha
 import { listUIPageTextValues } from "@shared/types/ui-editor/pageTextParams";
 import {
     countSegmentInterpolations,
+    segmentHasInlineImage,
     segmentHasMarkup,
     serializeSegmentMarkupText,
     isSourceHashStale,
@@ -165,7 +166,7 @@ export function extractStoryTranslationRows(document: StoryDocument): StoryTrans
             const translatable = getTranslatableSegment(block);
             if (translatable) {
                 const sourceText = serializeSegmentSourceText(translatable.segment);
-                if (sourceText.trim() || countSegmentInterpolations(translatable.segment) > 0) {
+                if (sourceText.trim() || countSegmentInterpolations(translatable.segment) > 0 || segmentHasInlineImage(translatable.segment)) {
                     rows.push({
                         unitId: translatable.segment.textId,
                         storyId: document.id,

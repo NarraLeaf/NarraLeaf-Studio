@@ -1,6 +1,6 @@
 import type { StoryBlock, StoryDocument, StoryScene, StoryTextSegment } from "@shared/types/story";
 import { listSceneBlocksInDocumentOrder, listScenesInDocumentOrder } from "@shared/types/story";
-import { countSegmentInterpolations, serializeSegmentSourceText } from "@shared/utils/localizationText";
+import { countSegmentInterpolations, segmentHasInlineImage, serializeSegmentSourceText } from "@shared/utils/localizationText";
 import type { SearchJumpTarget } from "../../../workspace/services/search/searchIndexModel";
 import type { LintContext, LintStoryEntry } from "../../context";
 import type { LintLocation } from "../../types";
@@ -192,16 +192,19 @@ export function segmentSourceText(segment: StoryTextSegment): string {
  * True when a segment renders nothing at all.
  *
  * Mirrors the compiler's own emptiness test (`storyCompiler` skips a dialogue whose text is blank
- * *and* carries no interpolation and no inline event): a line that is only `{gold}` is a real line,
- * and a line that is only a reveal-time event still fires. Blank lines are excluded from the
- * translation and voice rules because there is nothing to translate or record - `text/empty` is the
- * rule that reports them, once.
+ * *and* carries no interpolation, inline event or inline image): a line that is only `{gold}` is a
+ * real line, and a line that is only a reveal-time event or an image still renders. Blank lines are
+ * excluded from the translation and voice rules because there is nothing to translate or record -
+ * `text/empty` is the rule that reports them, once.
  */
 export function isBlankSegment(segment: StoryTextSegment): boolean {
     if (segmentSourceText(segment).trim()) {
         return false;
     }
     if (countSegmentInterpolations(segment) > 0) {
+        return false;
+    }
+    if (segmentHasInlineImage(segment)) {
         return false;
     }
     return !(segment.rich ?? []).some(run => "event" in run);

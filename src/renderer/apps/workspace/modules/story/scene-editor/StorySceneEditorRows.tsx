@@ -5,7 +5,7 @@ import type { ClipboardEvent, CSSProperties, ReactNode, RefObject, MouseEvent } 
 import { AlignCenter, AlignLeft, AlignRight, ChevronDown, ChevronRight, GanttChart, GripVertical, Image, LayoutGrid, List, Play, Plus, Star, Trash2, UserRoundPlus, Users } from "lucide-react";
 import type { TempSpeakerRef } from "@/lib/workspace/services/story/storyModel";
 import { useSortable } from "@dnd-kit/sortable";
-import type { StoryActionPayload, StoryBlock, StoryBlockId, StoryDocument, StoryRichRun, StoryScene, StorySceneId } from "@shared/types/story";
+import type { StoryActionPayload, StoryBlock, StoryBlockId, StoryDocument, StoryInlineImage, StoryRichRun, StoryScene, StorySceneId } from "@shared/types/story";
 import { isBuiltinAppTagId } from "@shared/types/appTag";
 import { HeadThumbnail } from "@/apps/workspace/modules/characters/editors/components/HeadThumbnail";
 import { useWorkspace } from "@/apps/workspace/context";
@@ -63,7 +63,7 @@ import { StoryCommandCandidateMenu, useStoryCandidateMenuState, type StoryCandid
 import { StoryCandidateSpeakerMark } from "./storyCandidateMark";
 import { groupSpeakerCandidates, type SpeakerPickerEntry } from "./speakerCandidateGroups";
 import { NO_CHARACTER_GROUPS } from "./useCharacterGroupNames";
-import { RichTextInput, type ActiveMarks, type DictionaryClickInfo, type EventClickInfo, type InterpolationClickInfo, type PauseClickInfo, type RichTextInputHandle, type SpellingClickInfo } from "./RichTextInput";
+import { RichTextInput, type ActiveMarks, type DictionaryClickInfo, type EventClickInfo, type ImageClickInfo, type InterpolationClickInfo, type PauseClickInfo, type RichTextInputHandle, type SpellingClickInfo } from "./RichTextInput";
 import { SpellSuggestionPopover } from "./SpellSuggestionPopover";
 import { useStorySpellcheck } from "./useStorySpellcheck";
 import { DictionaryMarkPopover } from "./DictionaryMarkPopover";
@@ -83,6 +83,10 @@ import {
 } from "./storyInterpolation";
 import { LocalBlueprintService } from "@/lib/workspace/services/ui-editor/LocalBlueprintService";
 import { RichTextView } from "./RichTextView";
+import { ImagePopover } from "./ImagePopover";
+import { useStoryInlineImageLabel } from "./useStoryInlineImageLabel";
+import { AssetSelector } from "@/apps/workspace/modules/assets/components/AssetSelector";
+import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import { StoryVoiceIndicator } from "./StoryVoiceIndicator";
 import { keepStoryKeysInPopover, PausePopover } from "./PausePopover";
 import { segmentToRuns } from "./richText";
@@ -948,6 +952,13 @@ function TextEditBox(props: {
     );
     const [interpEdit, setInterpEdit] = useState<InterpolationClickInfo | null>(null);
     const [eventEdit, setEventEdit] = useState<EventClickInfo | null>(null);
+    const [imageEdit, setImageEdit] = useState<ImageClickInfo | null>(null);
+    const imageEditRef = useRef<ImageClickInfo | null>(null);
+    const [imagePicker, setImagePicker] = useState<
+        | { mode: "insert" }
+        | { mode: "replace"; unit: number; value: StoryInlineImage; anchor: ImageClickInfo["anchor"] }
+        | null
+    >(null);
     /**
      * The fade the line's `eventIndex`-th event chip takes when it sets none: the fade in effect as the
      * row begins, carried through the line's events before it. The line is read from the editor, not
@@ -1041,6 +1052,74 @@ function TextEditBox(props: {
         setEventEdit(null);
         props.editorRef.current?.focus();
     };
+    const resolveImageLabel = useStoryInlineImageLabel();
+    const openImage = (info: ImageClickInfo) => {
+        commitGuardRef.current = true;
+        imageEditRef.current = info;
+        setImageEdit(info);
+    };
+    const updateImage = (unit: number, value: StoryInlineImage) => {
+        props.editorRef.current?.updateImageAt(unit, value);
+        const current = imageEditRef.current;
+        if (current && current.unit === unit) {
+            const next = { ...current, value };
+            imageEditRef.current = next;
+            setImageEdit(next);
+        }
+    };
+    const closeImage = () => {
+        commitGuardRef.current = false;
+        imageEditRef.current = null;
+        setImageEdit(null);
+        props.editorRef.current?.focus();
+    };
+    const insertImage = () => {
+        commitGuardRef.current = true;
+        imageEditRef.current = null;
+        setImageEdit(null);
+        setImagePicker({ mode: "insert" });
+    };
+    const replaceImage = () => {
+        const current = imageEditRef.current;
+        if (!current) {
+            return;
+        }
+        imageEditRef.current = null;
+        setImageEdit(null);
+        setImagePicker({ mode: "replace", unit: current.unit, value: current.value, anchor: current.anchor });
+    };
+    const cancelImagePicker = () => {
+        setImagePicker(null);
+        commitGuardRef.current = false;
+        props.editorRef.current?.focus();
+    };
+    const confirmImagePicker = (assets: { id: string }[]) => {
+        const target = imagePicker;
+        const first = assets[0];
+        setImagePicker(null);
+        if (!target || !first) {
+            commitGuardRef.current = false;
+            props.editorRef.current?.focus();
+            return;
+        }
+        if (target.mode === "insert") {
+            const info = props.editorRef.current?.insertImage({ assetId: first.id });
+            if (info) {
+                imageEditRef.current = info;
+                setImageEdit(info);
+                commitGuardRef.current = true;
+            } else {
+                commitGuardRef.current = false;
+            }
+            return;
+        }
+        const next: StoryInlineImage = { ...target.value, assetId: first.id };
+        props.editorRef.current?.updateImageAt(target.unit, next);
+        const info: ImageClickInfo = { unit: target.unit, value: next, anchor: target.anchor };
+        imageEditRef.current = info;
+        setImageEdit(info);
+        commitGuardRef.current = true;
+    };
     // Toolbar "value" button: the chip goes in at the caret with the kind used last, and its picker
     // opens on it so the author names the variable straight away.
     const insertValue = () => {
@@ -1116,7 +1195,7 @@ function TextEditBox(props: {
             // the sentence because the pointer missed by two pixels.
             style={ROW_TEXT_HIT_BLEED}
         >
-            <RichTextToolbar ref={toolbarRef} editor={props.editorRef} anchorRef={containerRef} commitGuard={commitGuardRef} active={activeMarks} hasVariables={variableOptions.scene.length + variableOptions.saved.length + variableOptions.persistent.length > 0} canInsertEvent={Boolean(dialoguePayload?.characterId)} onInsertEvent={insertEvent} onInsertValue={insertValue} onReturnToText={() => props.editorRef.current?.focus()} />
+            <RichTextToolbar ref={toolbarRef} editor={props.editorRef} anchorRef={containerRef} commitGuard={commitGuardRef} active={activeMarks} hasVariables={variableOptions.scene.length + variableOptions.saved.length + variableOptions.persistent.length > 0} canInsertEvent={Boolean(dialoguePayload?.characterId)} onInsertEvent={insertEvent} onInsertValue={insertValue} onInsertImage={insertImage} onReturnToText={() => props.editorRef.current?.focus()} />
             <RichTextInput
                 ref={props.editorRef}
                 initialRuns={initialRuns}
@@ -1147,6 +1226,8 @@ function TextEditBox(props: {
                 onPauseClick={openPause}
                 onInterpolationClick={openInterp}
                 onEventClick={openEvent}
+                onImageClick={openImage}
+                resolveImageLabel={resolveImageLabel}
                 spellcheck={spellcheck}
                 onSpellingClick={openSpelling}
                 dictionary={dictionary}
@@ -1236,6 +1317,29 @@ function TextEditBox(props: {
                     onClose={closeEvent}
                 />
             ) : null}
+            {imageEdit ? (
+                <ImagePopover
+                    key={`${imageEdit.unit}:${imageEdit.value.assetId}`}
+                    anchor={imageEdit.anchor}
+                    value={imageEdit.value}
+                    onChange={value => updateImage(imageEdit.unit, value)}
+                    onPickImage={replaceImage}
+                    onRemove={() => {
+                        props.editorRef.current?.removeImageAt(imageEdit.unit);
+                        closeImage();
+                    }}
+                    onClose={closeImage}
+                />
+            ) : null}
+            <AssetSelector
+                visible={imagePicker !== null}
+                assetType={AssetType.Image}
+                multiple={false}
+                selectedIds={imagePicker?.mode === "replace" ? [imagePicker.value.assetId] : []}
+                title={imagePicker?.mode === "replace" ? t("story.richText.imageReplace") : t("story.richText.selectImage")}
+                onClose={cancelImagePicker}
+                onConfirm={confirmImagePicker}
+            />
         </div>
     );
 }

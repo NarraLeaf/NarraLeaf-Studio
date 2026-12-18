@@ -171,6 +171,63 @@ describe("extractStoryAssetReferences", () => {
         });
     });
 
+    it("counts inline images and event sounds in text rows, keeping the dialogue voice", () => {
+        const document = storyDoc({
+            say: {
+                id: "say",
+                kind: "nodeAction",
+                parentId: null,
+                childrenIds: [],
+                payload: {
+                    action: "dialogue",
+                    voiceAssetId: "voice-1",
+                    text: {
+                        textId: "t",
+                        value: "Hi",
+                        role: "dialogue",
+                        rich: [
+                            { text: "Hi " },
+                            { image: { assetId: "img-inline", alt: "star" } },
+                            { event: { sound: { assetId: "se-inline" } } },
+                        ],
+                    },
+                },
+            } as unknown as StoryBlock,
+            option: {
+                id: "option",
+                kind: "nodeAction",
+                parentId: null,
+                childrenIds: [],
+                payload: {
+                    action: "choiceOption",
+                    text: {
+                        textId: "t2",
+                        value: "",
+                        role: "choiceText",
+                        rich: [{ image: { assetId: "img-option" } }],
+                    },
+                },
+            } as unknown as StoryBlock,
+            note: {
+                id: "note",
+                kind: "note",
+                parentId: null,
+                childrenIds: [],
+                payload: {
+                    text: { textId: "t3", value: "", role: "note", rich: [{ image: { assetId: "img-note" } }] },
+                },
+            } as unknown as StoryBlock,
+        });
+
+        const byAsset = buildReferenceIndex(extractStoryAssetReferences(document, "Main Story"));
+        expect([...byAsset.keys()].sort()).toEqual([
+            "img-inline", "img-note", "img-option", "se-inline", "voice-1",
+        ]);
+        expect(byAsset.get("img-inline")?.[0].field).toBe("dialogue.text.rich[1].image");
+        expect(byAsset.get("voice-1")?.[0].field).toBe("dialogue.voiceAssetId");
+        expect(byAsset.get("se-inline")?.[0].field).toBe("dialogue.text.rich[2].event.sound");
+    });
+
     it("points a scene default background at the scene, not a block", () => {
         const document = storyDoc({}, "scene-bg");
 

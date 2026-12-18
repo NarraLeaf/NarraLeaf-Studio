@@ -190,6 +190,21 @@ describe("storyRowSentence — the sentence the editor shows", () => {
         expect(storyTextSegmentPlain(segment, { ...bare, appearanceName: () => null })).toBe("ab");
     });
 
+    it("shows an inline image by its alternative text, then its asset name, then a placeholder", () => {
+        const segment = {
+            textId: "t", role: "narration" as const, value: "ab",
+            rich: [{ text: "a" }, { image: { assetId: "img-star", alt: "star" } }, { text: "b" }],
+        };
+        expect(storyTextSegmentPlain(segment, bare)).toBe("astarb");
+        const unnamed = {
+            textId: "t", role: "narration" as const, value: "ab",
+            rich: [{ text: "a" }, { image: { assetId: "img-star" } }, { text: "b" }],
+        };
+        expect(storyTextSegmentPlain(unnamed, { ...bare, assetName: id => (id === "img-star" ? "Star icon" : null) }))
+            .toBe("aStar iconb");
+        expect(storyTextSegmentPlain(unnamed, bare)).toBe("aimageb");
+    });
+
     it("leads a container with its plain-language pill, not the raw control enum", () => {
         expect(storyRowSentence(control({ control: "repeat", times: 3 }), bare)).toBe("Repeat 3 times");
         expect(storyRowSentence(control({ control: "parallel", mode: "all" }), bare)).toBe("Parallel");

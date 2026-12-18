@@ -21,6 +21,7 @@ import {
     Clapperboard,
     Eye,
     EyeOff,
+    FileText,
     Images,
     Layers,
     MessageSquareQuote,
@@ -196,6 +197,8 @@ export function GalleryEditorTab({ app, store }: { app: PluginApp; store: Galler
                 || item.variants.some(variant =>
                     variant.name.toLowerCase().includes(needle)
                     || variant.lineText?.toLowerCase().includes(needle)
+                    || variant.lyrics?.toLowerCase().includes(needle)
+                    || variant.annotation?.toLowerCase().includes(needle)
                     || variant.imageAssetName?.toLowerCase().includes(needle)
                     || variant.audioAssetName?.toLowerCase().includes(needle));
         });
@@ -1322,6 +1325,7 @@ function MemberList({
                             isCover={variant.id === cover?.id}
                             isExplicitCover={variant.id === entry.coverVariantId}
                             onRename={name => void onRun(() => store.patchVariant(entry.id, variant.id, { name }))}
+                            onUpdateNotes={patch => void onRun(() => store.patchVariant(entry.id, variant.id, patch))}
                             onPickImage={() => onPick({
                                 kind: "variantImage",
                                 artworkId: entry.id,
@@ -1348,6 +1352,7 @@ function MemberRow({
     isCover,
     isExplicitCover,
     onRename,
+    onUpdateNotes,
     onPickImage,
     onSetCover,
     onRemove,
@@ -1362,6 +1367,7 @@ function MemberRow({
     isCover: boolean;
     isExplicitCover: boolean;
     onRename: (name: string) => void;
+    onUpdateNotes: (patch: Partial<Pick<GalleryVariant, "lyrics" | "annotation">>) => void;
     onPickImage: () => void;
     onSetCover: () => void;
     onRemove: () => void;
@@ -1370,73 +1376,126 @@ function MemberRow({
     const key = `${entry.id}:${variant.id}`;
     const playing = audition.playingKey === key;
     const freeze = ui.useFreezeGuard();
+    const [notesOpen, setNotesOpen] = useState(false);
+    const isMusic = entry.kind === "music";
+    const hasNotes = Boolean(variant.lyrics || variant.annotation);
 
     return (
-        <div className="flex items-start gap-1.5 rounded border border-edge bg-fill-subtle p-1">
-            {/* Auditioning is reading, so the play button is untouched by a freeze. */}
-            {audio ? (
-                <button
-                    type="button"
-                    aria-label={tr.t(playing ? "stop" : "play")}
-                    data-tip={variant.audioAssetName ?? tr.t(playing ? "stop" : "play")}
-                    disabled={!variant.audioAssetId}
-                    className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full border border-edge text-fg-muted hover:border-primary hover:text-fg disabled:opacity-40"
-                    onClick={() => void audition.toggle(key, variant.audioAssetId)}
-                >
-                    {playing ? <Pause size={11} /> : <Play size={11} />}
-                </button>
-            ) : (
-                <button
-                    type="button"
-                    aria-label={tr.t("changeImage")}
-                    className="shrink-0"
-                    onClick={onPickImage}
-                    {...freeze.writes(busy, variant.imageAssetName ?? tr.t("pickImage"))}
-                >
-                    <GalleryThumb app={app} assetId={variant.imageAssetId} className="h-8 w-12 rounded" />
-                </button>
-            )}
-            <div className="min-w-0 flex-1 space-y-0.5">
-                <InlineNameInput value={variant.name} readOnly={freeze.frozen} onCommit={onRename} />
-                {/* The label starts out as the line text, so echoing it below
-                    would just print it twice; show it only once the author has
-                    renamed the row to something else. */}
-                {entry.kind === "voice" && variant.lineText && variant.lineText !== variant.name && (
-                    <div className="px-1 text-2xs text-fg-subtle" data-tip={variant.lineText}>
-                        {variant.lineText}
-                    </div>
+        <div className="rounded border border-edge bg-fill-subtle">
+            <div className="flex items-start gap-1.5 p-1">
+                {/* Auditioning is reading, so the play button is untouched by a freeze. */}
+                {audio ? (
+                    <button
+                        type="button"
+                        aria-label={tr.t(playing ? "stop" : "play")}
+                        data-tip={variant.audioAssetName ?? tr.t(playing ? "stop" : "play")}
+                        disabled={!variant.audioAssetId}
+                        className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full border border-edge text-fg-muted hover:border-primary hover:text-fg disabled:opacity-40"
+                        onClick={() => void audition.toggle(key, variant.audioAssetId)}
+                    >
+                        {playing ? <Pause size={11} /> : <Play size={11} />}
+                    </button>
+                ) : (
+                    <button
+                        type="button"
+                        aria-label={tr.t("changeImage")}
+                        className="shrink-0"
+                        onClick={onPickImage}
+                        {...freeze.writes(busy, variant.imageAssetName ?? tr.t("pickImage"))}
+                    >
+                        <GalleryThumb app={app} assetId={variant.imageAssetId} className="h-8 w-12 rounded" />
+                    </button>
                 )}
-                {audio && variant.durationSec ? (
-                    <div className="px-1 text-2xs tabular-nums text-fg-subtle">
-                        {formatDuration(variant.durationSec)}
-                    </div>
-                ) : null}
-            </div>
-            {showCover && !audio && (
+                <div className="min-w-0 flex-1 space-y-0.5">
+                    <InlineNameInput value={variant.name} readOnly={freeze.frozen} onCommit={onRename} />
+                    {/* The label starts out as the line text, so echoing it below
+                        would just print it twice; show it only once the author has
+                        renamed the row to something else. */}
+                    {entry.kind === "voice" && variant.lineText && variant.lineText !== variant.name && (
+                        <div className="px-1 text-2xs text-fg-subtle" data-tip={variant.lineText}>
+                            {variant.lineText}
+                        </div>
+                    )}
+                    {audio && variant.durationSec ? (
+                        <div className="px-1 text-2xs tabular-nums text-fg-subtle">
+                            {formatDuration(variant.durationSec)}
+                        </div>
+                    ) : null}
+                </div>
+                {showCover && !audio && (
+                    <ui.IconButton
+                        size="sm"
+                        variant="ghost"
+                        aria-label={tr.t(isExplicitCover ? "clearCover" : "useAsCover")}
+                        className={isCover ? "text-primary" : ""}
+                        onClick={onSetCover}
+                        {...freeze.writes(
+                            busy,
+                            tr.t(isExplicitCover ? "clearCover" : isCover ? "defaultCover" : "useAsCover"),
+                        )}
+                    >
+                        <Star size={12} fill={isExplicitCover ? "currentColor" : "none"} />
+                    </ui.IconButton>
+                )}
+                {isMusic && (
+                    <ui.IconButton
+                        size="sm"
+                        variant="ghost"
+                        aria-label={tr.t("trackNotes")}
+                        aria-expanded={notesOpen}
+                        className={hasNotes ? "text-primary" : "text-fg-subtle"}
+                        onClick={() => setNotesOpen(open => !open)}
+                    >
+                        <FileText size={12} />
+                    </ui.IconButton>
+                )}
                 <ui.IconButton
                     size="sm"
                     variant="ghost"
-                    aria-label={tr.t(isExplicitCover ? "clearCover" : "useAsCover")}
-                    className={isCover ? "text-primary" : ""}
-                    onClick={onSetCover}
-                    {...freeze.writes(
-                        busy,
-                        tr.t(isExplicitCover ? "clearCover" : isCover ? "defaultCover" : "useAsCover"),
-                    )}
+                    aria-label={tr.t("delete")}
+                    className="text-fg-subtle hover:text-danger"
+                    onClick={onRemove}
+                    {...freeze.writes(busy, tr.t("delete"))}
                 >
-                    <Star size={12} fill={isExplicitCover ? "currentColor" : "none"} />
+                    <Trash2 size={12} />
                 </ui.IconButton>
+            </div>
+            {isMusic && notesOpen && (
+                <div className="space-y-2 border-t border-edge p-2">
+                    <Field label={tr.t("fieldLyrics")}>
+                        <ui.TextArea
+                            size="sm"
+                            fullWidth
+                            rows={4}
+                            readOnly={freeze.frozen}
+                            placeholder={tr.t("lyricsPlaceholder")}
+                            key={`${variant.id}:lyrics`}
+                            defaultValue={variant.lyrics ?? ""}
+                            onBlur={event => {
+                                if (!freeze.frozen && event.target.value !== (variant.lyrics ?? "")) {
+                                    onUpdateNotes({ lyrics: event.target.value.trim() ? event.target.value : null });
+                                }
+                            }}
+                        />
+                    </Field>
+                    <Field label={tr.t("fieldAnnotation")}>
+                        <ui.TextArea
+                            size="sm"
+                            fullWidth
+                            rows={2}
+                            readOnly={freeze.frozen}
+                            placeholder={tr.t("annotationPlaceholder")}
+                            key={`${variant.id}:annotation`}
+                            defaultValue={variant.annotation ?? ""}
+                            onBlur={event => {
+                                if (!freeze.frozen && event.target.value !== (variant.annotation ?? "")) {
+                                    onUpdateNotes({ annotation: event.target.value.trim() ? event.target.value : null });
+                                }
+                            }}
+                        />
+                    </Field>
+                </div>
             )}
-            <ui.IconButton
-                size="sm"
-                variant="ghost"
-                aria-label={tr.t("delete")}
-                className="text-fg-subtle hover:text-danger"
-                onClick={onRemove}
-                {...freeze.writes(busy, tr.t("delete"))}
-            >
-                <Trash2 size={12} />
-            </ui.IconButton>
         </div>
     );
 }

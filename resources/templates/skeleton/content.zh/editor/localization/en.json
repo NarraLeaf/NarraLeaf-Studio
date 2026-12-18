@@ -357,6 +357,26 @@
       "status": "translated",
       "target": "No voice lines unlocked yet."
     },
+    "key:extra.musicAnnotation": {
+      "sourceHash": "fnv1a:1e0cf598",
+      "status": "translated",
+      "target": "Track notes"
+    },
+    "key:extra.musicBack": {
+      "sourceHash": "fnv1a:15f3a8cc",
+      "status": "translated",
+      "target": "Back to tracks"
+    },
+    "key:extra.musicLyrics": {
+      "sourceHash": "fnv1a:c12e7692",
+      "status": "translated",
+      "target": "Lyrics"
+    },
+    "key:extra.musicNowPlaying": {
+      "sourceHash": "fnv1a:8485e1e5",
+      "status": "translated",
+      "target": "Now playing"
+    },
     "key:extra.progress": {
       "sourceHash": "fnv1a:ca6c0303",
       "status": "translated",

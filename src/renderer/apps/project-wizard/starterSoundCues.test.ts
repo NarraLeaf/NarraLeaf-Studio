@@ -277,6 +277,8 @@ const CLICKS: readonly { page: string; button: string; clip: string }[] = [
         button,
         clip: "ui-confirm",
     })),
+    // Returning from a track's detail to the Music rows is an undo, not a choice.
+    { page: "Extra", button: "Back to tracks", clip: "ui-back" },
     ...[
         "Save", "Load", "Text", "Sound", "All text", "Read only", "On", "Off",
         // The sound page's own pair, named apart from the fullscreen pair above because two
@@ -301,6 +303,8 @@ const HOVERS: readonly { page: string; button: string }[] = [
     ...["Config", "Log", "Save", "Load"].flatMap(page => pressableRailEntries(page).map(button => ({ page, button }))),
     // The segment rail is a menu, so it answers the pointer the way the nav rails do.
     ...["CG", "Recollection", "Music", "Voice"].map(button => ({ page: "Extra", button })),
+    // Inside a track's detail, the way back to the rows answers the pointer as the rail does.
+    { page: "Extra", button: "Back to tracks" },
     // A control on a row, among rows that only answer a press: the pointer arriving says it is there.
     { page: "Log", button: "Replay voice" },
 ];

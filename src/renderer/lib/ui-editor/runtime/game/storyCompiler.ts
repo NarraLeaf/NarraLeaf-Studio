@@ -1,4 +1,5 @@
 import { indexStoryVoiceUnits, type StoryVoiceIndex } from "./storyVoiceIndex";
+import { INLINE_IMAGE_RENDERER_ID, type InlineImageRenderData } from "./inlineImageWord";
 import { canPlaceBlockUnder } from "@shared/story/storyModel";
 import { restoreJumpChildren } from "@shared/story/normalizeStoryDocument";
 import { storyTextOutlineFilter } from "@shared/story/textOutline";
@@ -48,6 +49,12 @@ import { resolvePoseEntry, resolveTagSelection } from "@shared/utils/characterVa
 import { parseStoryEasing } from "@shared/utils/storyEasing";
 import { storyMarksToWordConfig } from "@shared/utils/storyTextMarks";
 import {
+    clampInlineImageHeight,
+    cleanStoryInlineImage,
+    STORY_INLINE_IMAGE_DEFAULT_HEIGHT_EM,
+    STORY_INLINE_IMAGE_WORD_TEXT,
+} from "@shared/utils/storyInlineImage";
+import {
     characterAvatarKeyFromTags,
     resolveCharacterAvatarReference,
     resolveDefaultCharacterAvatarReference,
@@ -74,6 +81,7 @@ import type {
     StoryExpr,
     StoryExpression,
     StoryInlineEvent,
+    StoryInlineImage,
     StoryInterpolationRef,
     StoryLayerRef,
     StoryRichRun,
@@ -3519,8 +3527,11 @@ async function compileNodeAction(ctx: SceneCompileContext, block: Extract<StoryB
             return [];
         }
         const voiceConfig = voiceConfigForLine(ctx, segment.textId);
-        const eventMap = await resolveSegmentEvents(ctx, segment, block.id);
-        return [recordStatement(ctx, Narrator.say(buildLocalizedSentencePrompt(ctx, segment, block.id, eventMap) as any, voiceConfig as any), block, segment.textId)];
+        const [eventMap, imageMap] = await Promise.all([
+            resolveSegmentEvents(ctx, segment, block.id),
+            resolveSegmentImages(ctx, segment, block.id),
+        ]);
+        return [recordStatement(ctx, Narrator.say(buildLocalizedSentencePrompt(ctx, segment, block.id, eventMap, imageMap) as any, voiceConfig as any), block, segment.textId)];
     }
 
     if (block.payload.action === "dialogue") {
@@ -3552,16 +3563,27 @@ async function compileNodeAction(ctx: SceneCompileContext, block: Extract<StoryB
             );
         }
         const sayConfig = Object.keys(config).length > 0 ? (config as any) : undefined;
-        const eventMap = await resolveSegmentEvents(ctx, block.payload.text, block.id);
-        return [recordStatement(ctx, character.say(buildLocalizedSentencePrompt(ctx, block.payload.text, block.id, eventMap) as any, sayConfig), block, block.payload.text.textId)];
+        const [eventMap, imageMap] = await Promise.all([
+            resolveSegmentEvents(ctx, block.payload.text, block.id),
+            resolveSegmentImages(ctx, block.payload.text, block.id),
+        ]);
+        return [recordStatement(ctx, character.say(buildLocalizedSentencePrompt(ctx, block.payload.text, block.id, eventMap, imageMap) as any, sayConfig), block, block.payload.text.textId)];
     }
 
     return [];
 }
 
+type ResolvedInlineImageMap = Map<StoryRichRun, InlineImageRenderData | null>;
+
 /** Build an NLR sentence prompt from a text segment: a plain string, or Word/Pause tokens. */
-function buildSentencePrompt(segment: StoryTextSegment, ctx: SceneCompileContext, blockId: string, eventMap?: Map<StoryRichRun, TextEvent>): string | unknown[] {
-    return buildSentenceParts(segment, ctx, blockId, eventMap).prompt;
+function buildSentencePrompt(
+    segment: StoryTextSegment,
+    ctx: SceneCompileContext,
+    blockId: string,
+    eventMap?: Map<StoryRichRun, TextEvent>,
+    imageMap?: ResolvedInlineImageMap,
+): string | unknown[] {
+    return buildSentenceParts(segment, ctx, blockId, eventMap, imageMap).prompt;
 }
 
 /**
@@ -3573,6 +3595,7 @@ function buildSentenceParts(
     ctx: SceneCompileContext,
     blockId: string,
     eventMap?: Map<StoryRichRun, TextEvent>,
+    imageMap?: ResolvedInlineImageMap,
 ): { prompt: string | unknown[]; interpolationWords: unknown[] } {
     if (!segment.rich || segment.rich.length === 0) {
         return { prompt: segment.value, interpolationWords: [] };
@@ -3607,12 +3630,32 @@ function buildSentenceParts(
             }
             continue;
         }
+        if ("image" in run) {
+            const token = buildInlineImageToken(run, imageMap);
+            if (token !== null) {
+                prompt.push(token);
+            }
+            continue;
+        }
         if (!run.text) {
             continue;
         }
         prompt.push(buildWord(run.text, run.marks));
     }
-    return { prompt: prompt.length > 0 ? prompt : segment.value, interpolationWords };
+    const carriesImage = segment.rich.some(run => "image" in run);
+    return { prompt: prompt.length > 0 ? prompt : carriesImage ? "" : segment.value, interpolationWords };
+}
+
+function buildInlineImageToken(
+    run: { image: StoryInlineImage },
+    imageMap?: ResolvedInlineImageMap,
+): string | Word | null {
+    const resolved = imageMap?.get(run);
+    if (resolved) {
+        return Word.custom(STORY_INLINE_IMAGE_WORD_TEXT, INLINE_IMAGE_RENDERER_ID, { data: resolved });
+    }
+    const alt = cleanStoryInlineImage(run.image)?.alt;
+    return alt ?? null;
 }
 
 /**
@@ -3634,8 +3677,14 @@ function buildSentenceParts(
  * A translation that names none of them renders exactly as it did before run tags existed: plain
  * text with its values in it.
  */
-function buildLocalizedSentencePrompt(ctx: SceneCompileContext, segment: StoryTextSegment, blockId: string, eventMap?: Map<StoryRichRun, TextEvent>): string | unknown[] {
-    const { prompt, interpolationWords } = buildSentenceParts(segment, ctx, blockId, eventMap);
+function buildLocalizedSentencePrompt(
+    ctx: SceneCompileContext,
+    segment: StoryTextSegment,
+    blockId: string,
+    eventMap?: Map<StoryRichRun, TextEvent>,
+    imageMap?: ResolvedInlineImageMap,
+): string | unknown[] {
+    const { prompt, interpolationWords } = buildSentenceParts(segment, ctx, blockId, eventMap, imageMap);
     const localization = ctx.localization;
     if (!localization || !localization.hasTranslation(segment.textId)) {
         return prompt;
@@ -3661,6 +3710,11 @@ function buildLocalizedSentencePrompt(ctx: SceneCompileContext, segment: StoryTe
             const event = eventMap?.get(run);
             if (event) {
                 tokensByRun.set(index, event);
+            }
+        } else if ("image" in run) {
+            const token = buildInlineImageToken(run, imageMap);
+            if (token !== null) {
+                tokensByRun.set(index, token);
             }
         }
     }
@@ -3697,7 +3751,7 @@ function buildLocalizedSentencePrompt(ctx: SceneCompileContext, segment: StoryTe
  * reveal-time event. Play never stops on such a row, so anything asking where play stops asks here.
  */
 export function isSilentStoryLine(segment: StoryTextSegment): boolean {
-    return !segment.value.trim() && !segmentHasInterpolation(segment) && !segmentHasEvent(segment);
+    return !segment.value.trim() && !segmentHasInterpolation(segment) && !segmentHasEvent(segment) && !segmentHasImage(segment);
 }
 
 /** True when a segment carries an inline interpolation run (so an empty plain value is intentional). */
@@ -3708,6 +3762,47 @@ function segmentHasInterpolation(segment: StoryTextSegment): boolean {
 /** True when a segment carries an inline reveal-time event run (so an empty plain value is intentional). */
 function segmentHasEvent(segment: StoryTextSegment): boolean {
     return Boolean(segment.rich?.some(run => "event" in run));
+}
+
+/** True when a segment carries an inline image run (so an empty plain value is intentional). */
+function segmentHasImage(segment: StoryTextSegment): boolean {
+    return Boolean(segment.rich?.some(run => "image" in run && cleanStoryInlineImage(run.image) !== undefined));
+}
+
+/**
+ * Resolve the asset URLs of every inline image in a segment. Like reveal-time events, image URLs
+ * resolve asynchronously before the synchronous sentence builder runs. A missing asset is diagnosed
+ * by the resolver and mapped to null so the builder can fall back to the image's alt text.
+ */
+async function resolveSegmentImages(
+    ctx: SceneCompileContext,
+    segment: StoryTextSegment,
+    blockId: string,
+): Promise<ResolvedInlineImageMap> {
+    const map: ResolvedInlineImageMap = new Map();
+    if (!segment.rich) {
+        return map;
+    }
+    for (const run of segment.rich) {
+        if (!("image" in run)) {
+            continue;
+        }
+        const image = cleanStoryInlineImage(run.image);
+        if (!image) {
+            map.set(run, null);
+            continue;
+        }
+        const src = await resolveAsset(ctx, image.assetId, "image", blockId, {
+            owner: say("story.compile.owner.inlineImage"),
+        });
+        map.set(run, src ? {
+            src,
+            assetId: image.assetId,
+            ...(image.alt ? { alt: image.alt } : {}),
+            heightEm: clampInlineImageHeight(image.heightEm) ?? STORY_INLINE_IMAGE_DEFAULT_HEIGHT_EM,
+        } : null);
+    }
+    return map;
 }
 
 /**
@@ -5559,11 +5654,16 @@ async function getVfx(
  * An unvoiced option stays a bare prompt, exactly as every option was before this existed, so the
  * `Sentence` wrapper only appears where it carries something.
  */
-function choiceOptionPrompt(ctx: SceneCompileContext, segment: StoryTextSegment, blockId: string): unknown {
-    if (!segment.value && !segmentHasInterpolation(segment)) {
+function choiceOptionPrompt(
+    ctx: SceneCompileContext,
+    segment: StoryTextSegment,
+    blockId: string,
+    imageMap?: ResolvedInlineImageMap,
+): unknown {
+    if (!segment.value && !segmentHasInterpolation(segment) && !segmentHasImage(segment)) {
         return playerWordsPrompt(ctx, "game.words.option");
     }
-    const prompt = buildLocalizedSentencePrompt(ctx, segment, blockId);
+    const prompt = buildLocalizedSentencePrompt(ctx, segment, blockId, undefined, imageMap);
     const voiceConfig = voiceConfigForLine(ctx, segment.textId);
     return voiceConfig
         ? new Sentence(prompt as any, { metadata: { voiceId: voiceConfig.voiceId } })
@@ -5636,16 +5736,18 @@ async function compileChoice(
     }
 
     const promptSegment = block.payload.prompt;
+    const promptImages = promptSegment ? await resolveSegmentImages(ctx, promptSegment, block.id) : undefined;
     let chain: any = Menu.prompt(
-        promptSegment ? (buildLocalizedSentencePrompt(ctx, promptSegment, block.id) as any) : null,
+        promptSegment ? (buildLocalizedSentencePrompt(ctx, promptSegment, block.id, undefined, promptImages) as any) : null,
     );
     for (const option of choiceBlocks) {
         if (option.kind !== "nodeAction" || option.payload.action !== "choiceOption") {
             continue;
         }
         const optionSegment = option.payload.text;
+        const optionImages = await resolveSegmentImages(ctx, optionSegment, option.id);
         chain = chain.choose({
-            prompt: choiceOptionPrompt(ctx, optionSegment, option.id),
+            prompt: choiceOptionPrompt(ctx, optionSegment, option.id, optionImages),
             // The pick is recorded at the head of the option's OWN branch, which is the one place
             // that runs if and only if the player chose this option. Recording anywhere else (with
             // the menu, or via the engine's text-read record) would count an option the player only

@@ -126,6 +126,18 @@
     "extra.emptyVoice": {
       "sourceText": "解放されたボイスはまだありません。"
     },
+    "extra.musicAnnotation": {
+      "sourceText": "楽曲メモ"
+    },
+    "extra.musicBack": {
+      "sourceText": "楽曲一覧へ戻る"
+    },
+    "extra.musicLyrics": {
+      "sourceText": "歌詞"
+    },
+    "extra.musicNowPlaying": {
+      "sourceText": "再生中"
+    },
     "extra.progress": {
       "sourceText": "{unlocked} / {total}"
     },

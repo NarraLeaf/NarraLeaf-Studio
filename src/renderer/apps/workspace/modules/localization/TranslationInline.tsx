@@ -23,6 +23,7 @@ import { TooltipGroup } from "@/lib/tooltip";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { compositionHandlers, isComposingText, isImeKeyEvent } from "@/lib/utils/imeComposition";
 import { renderRunsToElement, type RichRenderOptions } from "@/apps/workspace/modules/story/scene-editor/richText";
+import { useStoryInlineImageLabel } from "@/apps/workspace/modules/story/scene-editor/useStoryInlineImageLabel";
 import {
     caretOffsetIn,
     printTranslationTokens,
@@ -40,6 +41,7 @@ import {
  */
 function useRenderOptions(): RichRenderOptions {
     const { t } = useTranslation();
+    const resolveImageLabel = useStoryInlineImageLabel();
     return useMemo(() => ({
         // Never interactive. A chip in a translation is a thing to place, not a setting to change:
         // the pause belongs to the line, and a translator who could open it could edit the script.
@@ -51,8 +53,10 @@ function useRenderOptions(): RichRenderOptions {
             valueFallback: t("story.richText.valueFallback"),
             expressionEvent: t("story.richText.expressionEvent"),
             soundEvent: t("story.richText.soundEvent"),
+            inlineImage: label => `${t("story.richText.inlineImage")}: ${label}`,
         },
-    }), [t]);
+        resolveImageLabel,
+    }), [resolveImageLabel, t]);
 }
 
 /** Runs drawn read-only, exactly as the story editor draws a row it is not editing. */
@@ -372,7 +376,7 @@ function TagPalette(props: {
             });
             return;
         }
-        if ("pause" in run || "event" in run) {
+        if ("pause" in run || "event" in run || "image" in run) {
             entries.push({
                 key: `r${index}`,
                 label: <InlineRuns runs={[run]} />,

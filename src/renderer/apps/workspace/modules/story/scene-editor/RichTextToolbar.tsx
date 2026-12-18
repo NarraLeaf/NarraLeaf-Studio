@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { createPortal } from "react-dom";
-import { ALargeSmall, Bold, Braces, ChevronDown, ChevronRight, Italic, Palette, Pause as PauseIcon, Smile, Sparkles, Superscript, Type } from "lucide-react";
+import { ALargeSmall, Bold, Braces, ChevronDown, ChevronRight, Image as ImageIcon, Italic, Palette, Pause as PauseIcon, Smile, Sparkles, Superscript, Type } from "lucide-react";
 import { ProjectPalette } from "@/apps/workspace/modules/properties/framework/fields/ProjectPalette";
 import { addRecentColor, useRecentColors } from "@/apps/workspace/modules/properties/framework/fields/recentColors";
 import { parseColorValue } from "@/apps/workspace/modules/properties/framework/utils/colorUtils";
@@ -241,6 +241,8 @@ export const RichTextToolbar = forwardRef<RichTextToolbarHandle, {
     canInsertEvent?: boolean;
     /** Insert a reveal-time expression event for the row's character. */
     onInsertEvent?: () => void;
+    /** Open the image picker and insert the chosen image at the caret. */
+    onInsertImage?: () => void;
     /** Insert a value chip and open its picker; without it the button only inserts. */
     onInsertValue?: () => void;
     /** `Escape` inside the strip, or collapsing it: put the caret back in the line being edited. */
@@ -837,6 +839,19 @@ export const RichTextToolbar = forwardRef<RichTextToolbarHandle, {
             >
                 <Braces className="h-3.5 w-3.5" />
             </button>
+            {props.onInsertImage ? (
+                // NOT wrapped in `keepKeyboard`: the asset picker takes focus and is the whole point of
+                // this button; restoring the caret a frame later would close or obscure the picker.
+                <button
+                    type="button"
+                    className={BTN}
+                    onClick={() => props.onInsertImage?.()}
+                    data-tip={t("story.richText.insertImage")}
+                    aria-label={t("story.richText.insertImage")}
+                >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                </button>
+            ) : null}
             {props.canInsertEvent ? (
                 // NOT wrapped in `keepKeyboard`: this one opens the expression popover on the chip it
                 // just inserted, and that popover wants the focus. Dragging it back to the strip a

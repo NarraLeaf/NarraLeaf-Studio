@@ -1,13 +1,16 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import type { StoryRichRun } from "@shared/types/story";
 import {
     applyMarkToRange,
     cleanMarks,
+    domToRuns,
     markedRunAt,
     normalizeRuns,
     rangeHasMark,
     rangeMarkRuby,
     rangeTextMark,
+    renderRunsToElement,
     richIfMeaningful,
     richRunsToPlain,
     rubyRunAt,
@@ -181,6 +184,64 @@ describe("richText", () => {
         it("keeps an annotated run out of the plain-text collapse", () => {
             expect(richIfMeaningful([{ text: "漢字", marks: { ruby: "かんじ" } }]))
                 .toEqual([{ text: "漢字", marks: { ruby: "かんじ" } }]);
+        });
+    });
+
+    describe("inline image runs", () => {
+        const imageRun = {
+            image: { assetId: "img-star", alt: "星光", heightEm: 1.5 },
+        } satisfies StoryRichRun;
+
+        it("projects to nothing in plain text and survives normalization intact", () => {
+            expect(richRunsToPlain([{ text: "a" }, imageRun, { text: "b" }])).toBe("ab");
+            expect(normalizeRuns([{ text: "a" }, imageRun, { text: "b" }]))
+                .toEqual([{ text: "a" }, imageRun, { text: "b" }]);
+            expect(richIfMeaningful([imageRun])).toEqual([imageRun]);
+            expect(richIfMeaningful([{ text: "x" }, imageRun])).toEqual([{ text: "x" }, imageRun]);
+        });
+
+        it("counts as one atomic unit, keeps its place through marks, and removes cleanly", () => {
+            expect(totalUnits([{ text: "ab" }, imageRun, { text: "c" }])).toBe(4);
+            expect(spliceRuns([{ text: "abcd" }], 2, 2, [imageRun]))
+                .toEqual([{ text: "ab" }, imageRun, { text: "cd" }]);
+            expect(spliceRuns([{ text: "a" }, imageRun, { text: "b" }], 1, 2, []))
+                .toEqual([{ text: "ab" }]);
+            expect(applyMarkToRange([{ text: "a" }, imageRun, { text: "b" }], 0, 3, marks => ({ ...marks, bold: true }))).toEqual([
+                { text: "a", marks: { bold: true } },
+                imageRun,
+                { text: "b", marks: { bold: true } },
+            ]);
+        });
+
+        it("renders an interactive chip and round-trips its payload through the editor DOM", () => {
+            const root = document.createElement("div");
+            renderRunsToElement(root, [{ text: "A" }, imageRun, { text: "B" }], {
+                interactive: true,
+                resolveImageLabel: image => `label:${image.assetId}`,
+                titles: {
+                    pauseClick: "Pause",
+                    pauseSeconds: seconds => `${seconds}s`,
+                    insertedValue: value => value,
+                    valueFallback: "value",
+                    expressionEvent: "Expression",
+                    soundEvent: "Sound",
+                    inlineImage: label => `tip:${label}`,
+                },
+            });
+            const chip = root.querySelector<HTMLElement>("[data-image]");
+            expect(chip?.getAttribute("role")).toBe("button");
+            expect(chip?.dataset.tip).toBe("tip:label:img-star");
+            expect(chip?.textContent).toContain("label:img-star");
+            expect(domToRuns(root)).toEqual([{ text: "A" }, imageRun, { text: "B" }]);
+        });
+
+        it("cleans an empty asset id away and clamps a height outside the slider range", () => {
+            expect(normalizeRuns([{ image: { assetId: "   ", alt: "x" } }])).toEqual([]);
+            expect(normalizeRuns([{ image: { assetId: "img", heightEm: 99 } }]))
+                .toEqual([{ image: { assetId: "img", heightEm: 4 } }]);
+            // The default height is omitted so a freshly inserted image compares as one shape.
+            expect(normalizeRuns([{ image: { assetId: "img", heightEm: 1.25 } }]))
+                .toEqual([{ image: { assetId: "img" } }]);
         });
     });
 

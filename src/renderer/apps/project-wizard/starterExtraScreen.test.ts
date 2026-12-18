@@ -58,6 +58,7 @@ import {
     BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_SET_VARIANT,
     BLUEPRINT_NODE_TYPE_ELEMENT_IMAGE_SET_ASSET,
     BLUEPRINT_NODE_TYPE_ELEMENT_REF,
+    BLUEPRINT_NODE_TYPE_ELEMENT_TEXT_SET_TEXT,
     BLUEPRINT_NODE_TYPE_EVENT_HEAD_ACTION,
     BLUEPRINT_NODE_TYPE_EVENT_HEAD_INIT,
     BLUEPRINT_NODE_TYPE_EVENT_HEAD_ITEM_CLICK,
@@ -73,6 +74,7 @@ import {
     BLUEPRINT_NODE_TYPE_MATH_INCREMENT,
     BLUEPRINT_NODE_TYPE_MATH_MODULO,
     BLUEPRINT_NODE_TYPE_PAGE_BACK,
+    BLUEPRINT_NODE_TYPE_PAGE_CLEAR,
     BLUEPRINT_NODE_TYPE_PAGE_GO,
     BLUEPRINT_NODE_TYPE_SOUND_PLAY,
     BLUEPRINT_NODE_TYPE_SOUND_PLAY_PAGE_MUSIC,
@@ -232,6 +234,11 @@ function ranAfter(graph: Graph, nodeId: string, port: string, type: string): Gra
     return Object.values(graph.nodes).filter(node => node.type === type && reached.has(node.id));
 }
 
+/** What each element write in a graph does, as `[element, property, value]`. */
+function elementWrites(graph: Graph, nodes: GraphNode[]): unknown[][] {
+    return nodes.map(node => [elementAt(graph, node.id), node.params?.property, node.params?.value]);
+}
+
 /** The four segments, the kind each reads, and whether its pane is a grid or a list of rows. */
 const SEGMENTS = [
     { button: "CG", list: "CG grid", kind: "cg", wraps: true },
@@ -270,17 +277,75 @@ describe("the starter template's EXTRA screen", () => {
         const graph = opening[0]!;
         const head = only(graph, BLUEPRINT_NODE_TYPE_EVENT_HEAD_SURFACE_INIT);
 
-        const shown = ranAfter(graph, head.id, "then", BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_SET_PROPERTY)
-            .map(node => [elementAt(graph, node.id), node.params?.property, node.params?.value]);
-        expect(shown).toEqual(expect.arrayContaining(SEGMENTS.map(({ list }) =>
-            [on(list, "nl.list").id, "visible", list === "CG grid"])));
-        expect(shown).toHaveLength(SEGMENTS.length);
+        const shown = elementWrites(graph, ranAfter(graph, head.id, "then", BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_SET_PROPERTY));
+        expect(shown).toEqual(expect.arrayContaining([
+            ...SEGMENTS.map(({ list }) => [on(list, "nl.list").id, "visible", list === "CG grid"]),
+            [on("Music detail", "nl.container").id, "visible", false],
+        ]));
+        expect(shown).toHaveLength(SEGMENTS.length + 1);
 
         const lit = ranAfter(graph, head.id, "then", BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_SET_VARIANT)
             .map(node => [elementAt(graph, node.id), node.params?.variantId]);
         expect(lit).toEqual(expect.arrayContaining(SEGMENTS.map(({ button }) =>
             [on(button, "nl.button").id, button === "CG" ? "selected" : "default"])));
         expect(lit).toHaveLength(SEGMENTS.length);
+    });
+
+    it("shows an unlocked track's lyrics and notes in a detail over the rows", () => {
+        const detail = on("Music detail", "nl.container");
+        const rows = on("Music rows", "nl.list");
+        const viewer = on("Viewer", "nl.container");
+        const screen = on("Extra", "nl.container");
+        expect(detail.layout).toMatchObject({ x: 660, y: 190, width: 1140, height: 700, visible: false });
+        expect(screen.childrenIds).toContain(detail.id);
+        expect(screen.childrenIds!.indexOf(detail.id)).toBeLessThan(screen.childrenIds!.indexOf(viewer.id));
+        // The full-screen viewer still paints above every other layer on the page.
+        expect(screen.childrenIds?.at(-1)).toBe(viewer.id);
+
+        const back = on("Back to tracks", "nl.button");
+        expect(detail.childrenIds).toContain(back.id);
+        expect(back.props?.localizationKey).toBe("extra.musicBack");
+        expect(on("Now playing", "nl.text").props?.localizationKey).toBe("extra.musicNowPlaying");
+        expect(on("Lyrics label", "nl.text").props?.localizationKey).toBe("extra.musicLyrics");
+        expect(on("Track notes label", "nl.text").props?.localizationKey).toBe("extra.musicAnnotation");
+
+        const title = on("Music title", "nl.text");
+        const lyrics = on("Lyrics", "nl.text");
+        const notes = on("Track notes", "nl.text");
+        expect(title.props?.textAutoFit).toBe(true);
+        expect(title.props?.textWrapMode).toBe("word");
+        for (const body of [lyrics, notes]) {
+            expect(body.props?.text).toBe("");
+            expect(body.props?.textWrapMode).toBe("word");
+            expect(body.props?.textAutoFit).toBe(true);
+        }
+        const lyricsCard = on("Lyrics card", "nl.container");
+        const notesCard = on("Notes card", "nl.container");
+        expect(lyricsCard.childrenIds).toEqual(expect.arrayContaining([on("Lyrics label", "nl.text").id, lyrics.id]));
+        expect(notesCard.childrenIds).toEqual(expect.arrayContaining([on("Track notes label", "nl.text").id, notes.id]));
+        expect(detail.childrenIds).toEqual(expect.arrayContaining([lyricsCard.id, notesCard.id]));
+
+        // Back shows the list behind the panel first, then hides the panel, so the change is seamless.
+        const backGraph = graphWith(back.id, BLUEPRINT_NODE_TYPE_EVENT_HEAD_MOUSE_CLICK);
+        const click = only(backGraph, BLUEPRINT_NODE_TYPE_EVENT_HEAD_MOUSE_CLICK);
+        const backWrites = ranAfter(backGraph, click.id, "then", BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_SET_PROPERTY);
+        expect(elementWrites(backGraph, backWrites)).toEqual(expect.arrayContaining([
+            [rows.id, "visible", true],
+            [detail.id, "visible", false],
+        ]));
+        const showRows = backWrites.find(node => elementAt(backGraph, node.id) === rows.id)!;
+        const hideDetail = backWrites.find(node => elementAt(backGraph, node.id) === detail.id)!;
+        expect(runsAfter(backGraph, showRows.id, "next").has(hideDetail.id)).toBe(true);
+
+        // Every category button hides an open detail along with the lists it switches.
+        for (const { button } of SEGMENTS) {
+            const categoryGraph = graphWith(on(button, "nl.button").id, BLUEPRINT_NODE_TYPE_EVENT_HEAD_MOUSE_CLICK);
+            const pressed = only(categoryGraph, BLUEPRINT_NODE_TYPE_EVENT_HEAD_MOUSE_CLICK);
+            expect(elementWrites(
+                categoryGraph,
+                ranAfter(categoryGraph, pressed.id, "then", BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_SET_PROPERTY),
+            )).toContainEqual([detail.id, "visible", false]);
+        }
     });
 
     it.each(SEGMENTS)("$button lays its rows out as the content deserves", ({ list, wraps }) => {
@@ -757,8 +822,10 @@ describe("the starter template's EXTRA screen", () => {
             expect(writes(step, [after(step, walk.id, "completed")])).toEqual([[viewer.id, "visible", false]]);
         });
 
-        it("closes on a right click and on the page's dismiss action, and only leaves the screen when it is shut", () => {
+        it("closes on a right click and on the page's dismiss action, layer by layer", () => {
             const { viewer, page } = parts();
+            const detail = on("Music detail", "nl.container");
+            const rows = on("Music rows", "nl.list");
             // A right click on the picture closes it at once. There is nothing to reset: a press on
             // a tile sets every page variable the viewer reads before it opens.
             const cancel = graphWith(viewer.id, BLUEPRINT_NODE_TYPE_EVENT_HEAD_RIGHT_CLICK);
@@ -766,29 +833,48 @@ describe("the starter template's EXTRA screen", () => {
             expect(writes(cancel, ranAfter(cancel, right.id, "then", BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_SET_PROPERTY)))
                 .toEqual([[viewer.id, "visible", false]]);
 
-            // Escape is the page's dismiss action. With the viewer open it closes the viewer and the
-            // page stays; with nothing open it leaves the screen, as it always did.
-            //
-            // The page asks the viewer itself whether it is showing. A key press runs on the same
-            // host the page's own graphs write through (`hostAdapterBundleFor` in the game runtime),
-            // so it reads the visibility the tile's press wrote.
+            // Escape is the page's dismiss action. With the viewer open it closes the viewer; with
+            // the track detail open it returns to Music rows; with neither open it leaves the page.
             const dismiss = Object.values(page.graphs.events).map(entry => entry.graph).find(graph =>
                 Object.values(graph.nodes).some(node =>
                     node.type === BLUEPRINT_NODE_TYPE_EVENT_HEAD_ACTION && node.params?.actionId === "dismiss"));
             expect(dismiss, "the Extra page does not answer dismiss").toBeDefined();
             const head = only(dismiss!, BLUEPRINT_NODE_TYPE_EVENT_HEAD_ACTION);
-            const branch = only(dismiss!, BLUEPRINT_NODE_TYPE_FLOW_IF);
-            expect(wired(dismiss!, head.id, "then", branch.id, "in")).toBe(true);
-            const showing = feeding(dismiss!, branch.id, "condition");
-            expect(showing.type).toBe(BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_GET_PROPERTY);
-            expect(showing.params?.property).toBe("visible");
-            expect(elementAt(dismiss!, showing.id)).toBe(viewer.id);
+            const branches = Object.values(dismiss!.nodes).filter(node => node.type === BLUEPRINT_NODE_TYPE_FLOW_IF);
+            expect(branches).toHaveLength(2);
 
-            expect(writes(dismiss!, ranAfter(dismiss!, branch.id, "true", BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_SET_PROPERTY)))
+            const viewerBranch = branches.find(branch => {
+                const showing = feeding(dismiss!, branch.id, "condition");
+                return showing.type === BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_GET_PROPERTY
+                    && elementAt(dismiss!, showing.id) === viewer.id;
+            });
+            const detailBranch = branches.find(branch => {
+                const showing = feeding(dismiss!, branch.id, "condition");
+                return showing.type === BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_GET_PROPERTY
+                    && elementAt(dismiss!, showing.id) === detail.id;
+            });
+            expect(viewerBranch, "dismiss does not check the viewer").toBeDefined();
+            expect(detailBranch, "dismiss does not check the track detail").toBeDefined();
+            expect(wired(dismiss!, head.id, "then", viewerBranch!.id, "in")).toBe(true);
+
+            expect(writes(dismiss!, ranAfter(dismiss!, viewerBranch!.id, "true", BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_SET_PROPERTY)))
                 .toEqual([[viewer.id, "visible", false]]);
-            expect(ranAfter(dismiss!, branch.id, "true", BLUEPRINT_NODE_TYPE_PAGE_BACK)).toEqual([]);
-            expect(ranAfter(dismiss!, branch.id, "false", BLUEPRINT_NODE_TYPE_PAGE_BACK)).toHaveLength(1);
-            expect(ranAfter(dismiss!, branch.id, "false", BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_SET_PROPERTY)).toEqual([]);
+            expect(ranAfter(dismiss!, viewerBranch!.id, "true", BLUEPRINT_NODE_TYPE_PAGE_BACK)).toEqual([]);
+            expect(after(dismiss!, viewerBranch!.id, "false").id).toBe(detailBranch!.id);
+
+            const detailWrites = elementWrites(
+                dismiss!,
+                ranAfter(dismiss!, detailBranch!.id, "true", BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_SET_PROPERTY),
+            );
+            expect(detailWrites).toEqual(expect.arrayContaining([
+                [rows.id, "visible", true],
+                [detail.id, "visible", false],
+            ]));
+            expect(ranAfter(dismiss!, detailBranch!.id, "true", BLUEPRINT_NODE_TYPE_PAGE_BACK)).toEqual([]);
+
+            const clear = after(dismiss!, detailBranch!.id, "false");
+            expect(clear.type).toBe(BLUEPRINT_NODE_TYPE_PAGE_CLEAR);
+            expect(after(dismiss!, clear.id, "next").type).toBe(BLUEPRINT_NODE_TYPE_PAGE_BACK);
         });
     });
 
@@ -808,15 +894,41 @@ describe("the starter template's EXTRA screen", () => {
         expect(graph.edges.some(edge => edge.from.nodeId === gate.id && edge.from.port === "false")).toBe(false);
     });
 
-    it("makes a pressed track the page's music, so the next one takes over instead of playing over it", () => {
-        const graph = graphWith(on("Music rows", "nl.list").id, BLUEPRINT_NODE_TYPE_EVENT_HEAD_ITEM_CLICK);
+    it("opens an unlocked track's detail and makes it the page's music", () => {
+        const rows = on("Music rows", "nl.list");
+        const detail = on("Music detail", "nl.container");
+        const graph = graphWith(rows.id, BLUEPRINT_NODE_TYPE_EVENT_HEAD_ITEM_CLICK);
         const gate = only(graph, BLUEPRINT_NODE_TYPE_FLOW_IF);
         const play = only(graph, BLUEPRINT_NODE_TYPE_SOUND_PLAY_PAGE_MUSIC);
         expect(Object.values(graph.nodes).some(node => node.type === BLUEPRINT_NODE_TYPE_SOUND_PLAY)).toBe(false);
         expect(runsAfter(graph, gate.id, "true").has(play.id)).toBe(true);
         expect(feeding(graph, play.id, "assetId").type).toBe(BLUEPRINT_NODE_TYPE_LIST_GET_ITEM_FIELD);
+        // A locked row reaches neither the detail nor the play node.
+        expect(graph.edges.some(edge => edge.from.nodeId === gate.id && edge.from.port === "false")).toBe(false);
         // No track named: page music plays on the Music track, as the page inspector's does.
         expect(play.params?.audioTrackId ?? "").toBe("");
+
+        // The row's own name, lyrics and annotation fill the three text elements in the detail.
+        const fields = Object.fromEntries(
+            ranAfter(graph, gate.id, "true", BLUEPRINT_NODE_TYPE_ELEMENT_TEXT_SET_TEXT).map(node => [
+                elementAt(graph, node.id),
+                feeding(graph, node.id, "text").params?.field,
+            ]),
+        );
+        expect(fields).toEqual({
+            [on("Music title", "nl.text").id]: "name",
+            [on("Lyrics", "nl.text").id]: "lyrics",
+            [on("Track notes", "nl.text").id]: "annotation",
+        });
+
+        // The detail is shown over the list, and the list is hidden behind it.
+        expect(elementWrites(
+            graph,
+            ranAfter(graph, gate.id, "true", BLUEPRINT_NODE_TYPE_ELEMENT_DISPLAYABLE_SET_PROPERTY),
+        )).toEqual(expect.arrayContaining([
+            [detail.id, "visible", true],
+            [rows.id, "visible", false],
+        ]));
 
         // A voice is a sound, not the page's music: it plays over whatever the page is playing.
         const voice = graphWith(on("Voice rows", "nl.list").id, BLUEPRINT_NODE_TYPE_EVENT_HEAD_ITEM_CLICK);

@@ -126,6 +126,18 @@
     "extra.emptyVoice": {
       "sourceText": "还没有解锁任何语音。"
     },
+    "extra.musicAnnotation": {
+      "sourceText": "曲目注解"
+    },
+    "extra.musicBack": {
+      "sourceText": "返回曲目列表"
+    },
+    "extra.musicLyrics": {
+      "sourceText": "歌词"
+    },
+    "extra.musicNowPlaying": {
+      "sourceText": "正在播放"
+    },
     "extra.progress": {
       "sourceText": "{unlocked} / {total}"
     },
