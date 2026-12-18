@@ -422,6 +422,13 @@ where the CG appears, and unlock from the title page's open event - the recipe i
 - unlock each one where it is earned: a story row on the beat (`story-format`, "An achievement
   row"), or the Unlock Achievement node in a graph that already worked it out. Declaring is not
   unlocking: an achievement with no row or node is never awarded.
+- For Steam surfaces beyond achievements, use the plugin's nodes: `Steam Overlay Status` gives
+  live `available`, `enabled` and `active` values, `Open Steam Overlay` requests Friends,
+  Community, Players, Settings, Stats or Achievements, and `Open Store Page` / `Owns DLC` cover
+  their named actions. The status node reflects Steam's `GameOverlayActivated_t` callback, and
+  opening fails when Steam or the Overlay is unavailable.
+- Real Overlay rendering still requires the built game to be launched by Steam with the player's
+  Overlay enabled. The editor, ordinary Preview and a standalone sidecar probe cannot verify it.
 - `rename_achievements` / `remove_achievements` leave rows and nodes naming the old name: fix those
   too.
 - On the hand-over, list every API Name and say the author must enter the same names, with the text,
