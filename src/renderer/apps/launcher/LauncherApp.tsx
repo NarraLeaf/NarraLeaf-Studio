@@ -9,6 +9,7 @@ import { PluginsTab } from "./tabs/PluginsTab";
 import { LearningTab } from "./tabs/LearningTab";
 import { OnboardingFlow, useOnboardingMode } from "./onboarding";
 import { useLauncherMenuActions } from "./useLauncherMenuActions";
+import type { ProjectFolderTeamGate } from "./projectActions";
 
 export function LauncherApp() {
     const [active, setActive] = useState<LauncherTabKey>("projects");
@@ -18,10 +19,19 @@ export function LauncherApp() {
 
     // A File-menu action that failed: shown on the Projects tab, which is where it was headed.
     const [menuError, setMenuError] = useState<{ message: string; at: number } | null>(null);
-    useLauncherMenuActions(useCallback((message: string) => {
-        setMenuError({ message, at: Date.now() });
-        setActive("projects");
-    }, []));
+    // File > Open on a disconnected Team project: the tab owns the gate dialog, so carry the
+    // target down to it instead of opening a workspace.
+    const [menuTeamGate, setMenuTeamGate] = useState<(ProjectFolderTeamGate & { at: number }) | null>(null);
+    useLauncherMenuActions(
+        useCallback((message: string) => {
+            setMenuError({ message, at: Date.now() });
+            setActive("projects");
+        }, []),
+        useCallback((gate: ProjectFolderTeamGate) => {
+            setMenuTeamGate({ ...gate, at: Date.now() });
+            setActive("projects");
+        }, []),
+    );
 
     // A `narraleaf://` link: the one that opened this window, then any that arrive while it is
     // up. Each lands on the Servers tab, which decides what it may do with it.
@@ -65,7 +75,7 @@ export function LauncherApp() {
         const render = (key: LauncherTabKey) => {
             switch (key) {
                 case "projects":
-                    return <ProjectsTab incomingError={menuError} />;
+                    return <ProjectsTab incomingError={menuError} incomingTeamGate={menuTeamGate} />;
                 case "servers":
                     return <ServersTab onForget={forgetServerProject} deepLink={deepLink} addRequest={addRequest} />;
                 case "plugins":
@@ -84,7 +94,7 @@ export function LauncherApp() {
                     {render(key)}
                 </div>
             ));
-    }, [active, visited, deepLink, addRequest, menuError]);
+    }, [active, visited, deepLink, addRequest, menuError, menuTeamGate]);
 
     // Nothing until the window has said which it is. One frame of blank beats one frame of the
     // home screen being replaced, which is the flash first-run setup exists to not have.

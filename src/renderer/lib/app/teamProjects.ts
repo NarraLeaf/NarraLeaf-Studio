@@ -58,6 +58,22 @@ export async function readTeamProjects(): Promise<TeamProjectMap> {
 }
 
 /**
+ * One project's server facts, against the sign-ins this machine holds now.
+ *
+ * Used for a folder picked by hand, which is not in the remembered list yet: the caller has
+ * already read the folder's repository files and hands them in, so the same rule as the list -
+ * present sign-in means connected, absent means disconnected - decides what happens next.
+ */
+export async function readTeamProject(repository: VcsLocalRepository): Promise<TeamProjectFacts | undefined> {
+    if (!repository.remoteOrigin) return undefined;
+    const servers = await getInterface().vcs.listServers().catch(() => null);
+    return teamProjectsFrom(
+        [repository],
+        servers?.success ? servers.data.servers : [],
+    ).get(normalizeProjectPath(repository.path));
+}
+
+/**
  * The launcher's view of which remembered projects are team projects, kept current.
  *
  * Read on mount, whenever the recent list changes, and whenever the window comes back to the

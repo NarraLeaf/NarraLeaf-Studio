@@ -2723,6 +2723,12 @@ export type IPCWorkspaceEvents = {
         data: {},
         response: {
             path: string | null;
+            /**
+             * The chosen folder's repository facts, read without opening anything, when the
+             * folder is a project. A caller can use this to tell whether a picked folder is a
+             * team project whose server this machine has signed out of before opening it.
+             */
+            repository?: VcsLocalRepository;
         };
     };
     [IPCEventType.workspaceClose]: {

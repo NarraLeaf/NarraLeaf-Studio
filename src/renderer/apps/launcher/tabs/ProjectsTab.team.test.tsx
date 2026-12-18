@@ -29,6 +29,8 @@ const bridge = vi.hoisted(() => ({
     launch: vi.fn(() => Promise.resolve()),
     detach: vi.fn(() => Promise.resolve({ success: true, data: undefined })),
     trash: vi.fn(() => Promise.resolve({ success: true, data: undefined })),
+    selectFolder: vi.fn(),
+    addRecent: vi.fn(() => Promise.resolve({ success: true, data: undefined })),
     serverProjects: [] as VcsServerProject[],
     listServerProjects: vi.fn((_remoteOrigin: string) => Promise.resolve()),
     launchProjectWizard: vi.fn<(props: unknown) => Promise<unknown>>(() => Promise.resolve({ success: true, data: null })),
@@ -49,7 +51,12 @@ vi.mock("@/lib/app/bridge", () => ({
             listLocalRepositories: () => Promise.resolve({ success: true, data: { repositories: bridge.repositories } }),
             detachRecentProject: bridge.detach,
         },
-        app: { trashRecentProject: bridge.trash, launchProjectWizard: bridge.launchProjectWizard },
+        app: {
+            trashRecentProject: bridge.trash,
+            launchProjectWizard: bridge.launchProjectWizard,
+            addRecentProject: bridge.addRecent,
+        },
+        selectFolder: bridge.selectFolder,
         workspace: { launch: bridge.launch },
         team: {
             open: (remoteOrigin: string) => Promise.resolve({
@@ -98,6 +105,9 @@ beforeEach(() => {
     bridge.serverProjects = [];
     bridge.listServerProjects.mockClear();
     bridge.launchProjectWizard.mockClear();
+    bridge.selectFolder.mockReset();
+    bridge.selectFolder.mockResolvedValue({ success: true, data: { path: null } });
+    bridge.addRecent.mockClear();
     bridge.settings = {};
     bridge.listFailures = 0;
     bridge.connectionListeners = [];
@@ -150,6 +160,44 @@ describe("a team project in the launcher", () => {
 
         fireEvent.click(await screen.findByText("launcher.projects.team.deleteConfirm.confirm"));
         await waitFor(() => expect(bridge.trash).toHaveBeenCalledWith(PROJECT.path));
+    });
+
+    it("gates a team project picked with Open Folder once disconnected, instead of opening it", async () => {
+        const picked = { path: "/projects/picked", name: "Picked Game", remoteOrigin: ORIGIN };
+        bridge.selectFolder.mockResolvedValue({ success: true, data: { path: picked.path, repository: picked } });
+        render(<ProjectsTab />);
+        await waitFor(() => expect(document.querySelector("[data-recent-team='disconnected']")).not.toBeNull());
+
+        fireEvent.click(screen.getByLabelText("launcher.projects.openFolder"));
+        await screen.findByText("launcher.projects.team.gate.title");
+        expect(bridge.addRecent).toHaveBeenCalledWith(picked.name, picked.path);
+        expect(bridge.launch).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByText("launcher.projects.team.gate.detach"));
+        await waitFor(() => expect(bridge.detach).toHaveBeenCalledWith(picked.path));
+    });
+
+    it("opens a team project picked with Open Folder while this machine is connected", async () => {
+        bridge.servers = [signedIn()];
+        const picked = { path: "/projects/picked", name: "Picked Game", remoteOrigin: ORIGIN };
+        bridge.selectFolder.mockResolvedValue({ success: true, data: { path: picked.path, repository: picked } });
+        render(<ProjectsTab />);
+        await waitFor(() => expect(document.querySelector("[data-recent-team='connected']")).not.toBeNull());
+
+        fireEvent.click(screen.getByLabelText("launcher.projects.openFolder"));
+        await waitFor(() => expect(bridge.launch).toHaveBeenCalledWith({ projectPath: picked.path }, true));
+        expect(screen.queryByText("launcher.projects.team.gate.title")).toBeNull();
+    });
+
+    it("shows the gate raised by the File menu", async () => {
+        render(<ProjectsTab incomingTeamGate={{
+            project: { name: "Picked Game", path: "/projects/picked" },
+            team: { remoteOrigin: ORIGIN, server: "team.example.lan:41337", connected: false },
+            at: 1,
+        }} />);
+
+        await screen.findByText("launcher.projects.team.gate.title");
+        expect(bridge.launch).not.toHaveBeenCalled();
     });
 });
 

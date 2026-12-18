@@ -1,4 +1,5 @@
 import { getInterface } from "@/lib/app/bridge";
+import { readTeamProject, type TeamProjectFacts } from "@/lib/app/teamProjects";
 import { translate } from "@/lib/i18n";
 import { findProjectConfigFileName } from "@shared/utils/nlproj";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
@@ -56,17 +57,58 @@ export async function launchProject(props: WindowProps[WindowAppType.Workspace])
     }
 }
 
-export async function openProjectFromFolder(): Promise<string | null> {
+/** What the Team gate names about a project and its server. */
+export type ProjectFolderTarget = Pick<RecentlyOpenedProject, "name" | "path">;
+
+export type ProjectFolderTeamGate = {
+    project: ProjectFolderTarget;
+    team: TeamProjectFacts;
+};
+
+export type OpenProjectFromFolderResult =
+    | { status: "opened" }
+    | { status: "cancelled" }
+    | ({ status: "team-gate" } & ProjectFolderTeamGate)
+    | { status: "error"; message: string };
+
+/**
+ * Pick a folder and open it, unless it is a team project this machine has signed out of.
+ *
+ * The recent list gate lives in the tab because the row is already remembered; a folder picked
+ * by hand is not, so it is read and checked here before anything opens. When it is a disconnected
+ * team project it is remembered first - the launcher's convert and delete actions, and the same
+ * list row afterwards, work on remembered projects - and the caller shows the gate instead of
+ * launching a workspace that cannot work.
+ */
+export async function openProjectFromFolder(): Promise<OpenProjectFromFolderResult> {
     const result = await getInterface().selectFolder();
     if (!result.success) {
-        return result.error ?? "";
+        return { status: "error", message: result.error ?? "" };
     }
-    if (!result.data.path) {
+    const selectedPath = result.data.path;
+    if (!selectedPath) {
         // User cancelled the folder picker.
-        return null;
+        return { status: "cancelled" };
     }
 
-    return launchProject({ projectPath: result.data.path });
+    const repository = result.data.repository;
+    if (repository?.remoteOrigin) {
+        const team = await readTeamProject(repository);
+        if (team && !team.connected) {
+            const remembered = await getInterface().app.addRecentProject(repository.name, repository.path).catch(() => null);
+            if (!remembered?.success) {
+                return { status: "error", message: remembered?.error ?? "" };
+            }
+            return {
+                status: "team-gate",
+                project: { name: repository.name, path: repository.path },
+                team,
+            };
+        }
+    }
+
+    const error = await launchProject({ projectPath: selectedPath });
+    return error === null ? { status: "opened" } : { status: "error", message: error };
 }
 
 export type RelocateProjectResult =

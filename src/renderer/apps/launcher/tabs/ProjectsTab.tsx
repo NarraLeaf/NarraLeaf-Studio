@@ -11,7 +11,14 @@ import { collapseHomePath, normalizeProjectPath } from "@shared/utils/recentProj
 import { isMacPlatform, revealInFileManagerKey } from "@/lib/app/platform";
 import { useHomeDir } from "@/lib/app/hooks/useHomeDir";
 import { useMissingRecentProjects, useRecentProjectIcons, useRecentProjects, useRemoveRecentProject, useRevealRecentProject } from "@/lib/app/hooks/useRecentProjects";
-import { createProjectFromWizard, launchProject, openProjectFromFolder, relocateRecentProject } from "../projectActions";
+import {
+    createProjectFromWizard,
+    launchProject,
+    openProjectFromFolder,
+    relocateRecentProject,
+    type ProjectFolderTarget,
+    type ProjectFolderTeamGate,
+} from "../projectActions";
 import { nameMonogramColor, nameInitials } from "@/lib/components/monogram";
 import { useTeamProjects, type TeamProjectFacts } from "@/lib/app/teamProjects";
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
@@ -32,7 +39,13 @@ import {
     useServerProjectList,
 } from "./teamProjectShared";
 
-export function ProjectsTab({ incomingError = null }: { incomingError?: { message: string; at: number } | null } = {}) {
+export function ProjectsTab({
+    incomingError = null,
+    incomingTeamGate = null,
+}: {
+    incomingError?: { message: string; at: number } | null;
+    incomingTeamGate?: (ProjectFolderTeamGate & { at: number }) | null;
+} = {}) {
     const { t } = useTranslation();
     const [isOpening, setIsOpening] = useState(false);
     // The row being opened, so it alone shows that something is happening: the whole list used to
@@ -68,12 +81,19 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
         useMemo(() => recentProjects.map(project => project.path).join("\n"), [recentProjects]),
     );
     // The team project whose "cannot open this" dialog is up: its server was signed out of.
-    const [teamGate, setTeamGate] = useState<{ project: RecentlyOpenedProject; team: TeamProjectFacts } | null>(null);
+    const [teamGate, setTeamGate] = useState<ProjectFolderTeamGate | null>(null);
     // A team project waiting on "yes, make it personal", or on "yes, delete it".
-    const [detachTarget, setDetachTarget] = useState<{ project: RecentlyOpenedProject; team: TeamProjectFacts } | null>(null);
-    const [deleteTarget, setDeleteTarget] = useState<RecentlyOpenedProject | null>(null);
+    const [detachTarget, setDetachTarget] = useState<ProjectFolderTeamGate | null>(null);
+    const [deleteTarget, setDeleteTarget] = useState<ProjectFolderTarget | null>(null);
     const [teamError, setTeamError] = useState<string | null>(null);
     const [teamBusy, setTeamBusy] = useState(false);
+    // A gate raised from the macOS File menu, which lives above this tab: adopt it as the same
+    // gate a list row or the folder button would open.
+    useEffect(() => {
+        if (!incomingTeamGate) return;
+        setTeamError(null);
+        setTeamGate({ project: incomingTeamGate.project, team: incomingTeamGate.team });
+    }, [incomingTeamGate]);
 
     // The Team server the account menu shows, and - under `team.projectsPlacement = "projects"`,
     // the default - the projects on it that this disk has no copy of yet, listed after the ones
@@ -263,7 +283,7 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
      * workspace offers to reconnect later. Done here, with the project closed, because a project's
      * server settings do not change while it is open.
      */
-    const handleDetach = async (project: RecentlyOpenedProject) => {
+    const handleDetach = async (project: ProjectFolderTarget) => {
         setTeamBusy(true);
         setTeamError(null);
         try {
@@ -282,7 +302,7 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
     };
 
     /** Move a project's folder to the trash and take it off the list. */
-    const handleDelete = async (project: RecentlyOpenedProject) => {
+    const handleDelete = async (project: ProjectFolderTarget) => {
         setTeamBusy(true);
         setTeamError(null);
         try {
@@ -387,9 +407,16 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
         setIsOpening(true);
         setOperationError(null);
         try {
-            const error = await openProjectFromFolder();
-            if (error !== null) {
-                setOperationError(error || t("launcher.projects.errorOpenFolder"));
+            const result = await openProjectFromFolder();
+            if (result.status === "team-gate") {
+                // Same gate as a recent row: a team project whose server this machine has
+                // signed out of offers converting or deleting, and never opens a workspace.
+                setTeamError(null);
+                setTeamGate({ project: result.project, team: result.team });
+                return;
+            }
+            if (result.status === "error") {
+                setOperationError(result.message || t("launcher.projects.errorOpenFolder"));
             }
         } catch (error) {
             console.error("Error opening folder:", error);
@@ -1145,7 +1172,7 @@ function TeamProjectGateDialog({
     onDelete,
     onClose,
 }: {
-    project: RecentlyOpenedProject;
+    project: ProjectFolderTarget;
     server: string;
     trashName: string;
     error: string | null;
