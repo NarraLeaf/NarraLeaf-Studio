@@ -28,13 +28,17 @@ const bridge = vi.hoisted(() => ({
     repositories: [] as VcsLocalRepository[],
     launch: vi.fn(() => Promise.resolve()),
     detach: vi.fn(() => Promise.resolve({ success: true, data: undefined })),
-    trash: vi.fn(() => Promise.resolve({ success: true, data: undefined })),
+    trash: vi.fn<(path: string) => Promise<
+        | { success: true; data: undefined }
+        | { success: false; code?: string; error?: string }
+    >>(() => Promise.resolve({ success: true, data: undefined })),
     selectFolder: vi.fn(),
     addRecent: vi.fn(() => Promise.resolve({ success: true, data: undefined })),
     serverProjects: [] as VcsServerProject[],
     listServerProjects: vi.fn((_remoteOrigin: string) => Promise.resolve()),
     launchProjectWizard: vi.fn<(props: unknown) => Promise<unknown>>(() => Promise.resolve({ success: true, data: null })),
     settings: {} as Record<string, unknown>,
+    missing: new Map<string, { name: string; path: string; reason: "folder-missing" }>(),
     /** How many of the next project-list reads find the server not answering. */
     listFailures: 0,
     connectionListeners: [] as Array<(message: { connection: Record<string, unknown> }) => void>,
@@ -89,7 +93,7 @@ vi.mock("@/lib/app/hooks/useRecentProjects", () => ({
     useRemoveRecentProject: () => vi.fn(),
     useRevealRecentProject: () => vi.fn(),
     useRecentProjectIcons: () => new Map(),
-    useMissingRecentProjects: () => new Map(),
+    useMissingRecentProjects: () => bridge.missing,
 }));
 
 vi.mock("@/lib/app/hooks/useHomeDir", () => ({ useHomeDir: () => undefined }));
@@ -109,6 +113,7 @@ beforeEach(() => {
     bridge.selectFolder.mockResolvedValue({ success: true, data: { path: null } });
     bridge.addRecent.mockClear();
     bridge.settings = {};
+    bridge.missing = new Map();
     bridge.listFailures = 0;
     bridge.connectionListeners = [];
 });
@@ -158,7 +163,7 @@ describe("a team project in the launcher", () => {
         fireEvent.click(await screen.findByText("launcher.projects.team.gate.delete"));
         expect(bridge.trash).not.toHaveBeenCalled();
 
-        fireEvent.click(await screen.findByText("launcher.projects.team.deleteConfirm.confirm"));
+        fireEvent.click(await screen.findByText("launcher.projects.removeProjectConfirm.confirm"));
         await waitFor(() => expect(bridge.trash).toHaveBeenCalledWith(PROJECT.path));
     });
 
@@ -198,6 +203,43 @@ describe("a team project in the launcher", () => {
 
         await screen.findByText("launcher.projects.team.gate.title");
         expect(bridge.launch).not.toHaveBeenCalled();
+    });
+});
+
+describe("the project row menu", () => {
+    it("moves a local project folder to the trash only after confirmation", async () => {
+        bridge.repositories = [];
+        render(<ProjectsTab />);
+
+        fireEvent.click(screen.getByLabelText(`launcher.projects.moreActionsNamed(${PROJECT.name})`));
+        fireEvent.click(await screen.findByText("launcher.projects.removeProject"));
+        expect(bridge.trash).not.toHaveBeenCalled();
+        await screen.findByText("launcher.projects.removeProjectConfirm.title");
+
+        fireEvent.click(screen.getByText("launcher.projects.removeProjectConfirm.confirm"));
+        await waitFor(() => expect(bridge.trash).toHaveBeenCalledWith(PROJECT.path));
+    });
+
+    it("does not offer to trash a project whose folder is already gone", async () => {
+        bridge.repositories = [];
+        bridge.missing = new Map([[PROJECT.path, { ...PROJECT, reason: "folder-missing" }]]);
+        render(<ProjectsTab />);
+
+        fireEvent.click(screen.getByLabelText(`launcher.projects.moreActionsNamed(${PROJECT.name})`));
+        await screen.findByText("launcher.projects.removeFromRecent");
+        expect(screen.queryByText("launcher.projects.removeProject")).toBeNull();
+    });
+
+    it("asks to close the window when the project is still open", async () => {
+        bridge.repositories = [];
+        bridge.trash.mockResolvedValueOnce({ success: false, code: "recent-project-open" });
+        render(<ProjectsTab />);
+
+        fireEvent.click(screen.getByLabelText(`launcher.projects.moreActionsNamed(${PROJECT.name})`));
+        fireEvent.click(await screen.findByText("launcher.projects.removeProject"));
+        fireEvent.click(await screen.findByText("launcher.projects.removeProjectConfirm.confirm"));
+
+        expect(await screen.findByText("launcher.projects.errorProjectOpen")).toBeTruthy();
     });
 });
 

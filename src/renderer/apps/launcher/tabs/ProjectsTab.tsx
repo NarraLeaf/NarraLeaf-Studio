@@ -290,7 +290,7 @@ export function ProjectsTab({
             const result = await getInterface().vcs.detachRecentProject(project.path).catch(() => null);
             if (!result?.success) {
                 setTeamError(t(result?.code === "recent-project-open"
-                    ? "launcher.projects.team.errorOpen"
+                    ? "launcher.projects.errorProjectOpen"
                     : "launcher.projects.team.errorDetach"));
                 return false;
             }
@@ -309,8 +309,8 @@ export function ProjectsTab({
             const result = await getInterface().app.trashRecentProject(project.path).catch(() => null);
             if (!result?.success) {
                 setTeamError(t(result?.code === "recent-project-open"
-                    ? "launcher.projects.team.errorOpen"
-                    : "launcher.projects.team.errorDelete"));
+                    ? "launcher.projects.errorProjectOpen"
+                    : "launcher.projects.errorRemoveProject"));
                 return false;
             }
             return true;
@@ -319,7 +319,7 @@ export function ProjectsTab({
         }
     };
 
-    const trashName = t(isMacPlatform() ? "launcher.projects.team.trashMac" : "launcher.projects.team.trashOther");
+    const trashName = t(isMacPlatform() ? "launcher.projects.trashMac" : "launcher.projects.trashOther");
 
     const handleRevealProject = async (project: RecentlyOpenedProject) => {
         setOperationError(null);
@@ -378,6 +378,12 @@ export function ProjectsTab({
                 label: t("launcher.projects.removeFromRecent"),
                 onClick: () => setRemoveTarget(project),
             },
+            // A missing folder has nothing left to trash; the list-only item above is its way out.
+            ...(isMissing ? [] : [{
+                id: "remove-project",
+                label: t("launcher.projects.removeProject"),
+                onClick: () => setDeleteTarget(project),
+            }]),
         ];
     };
 
@@ -797,17 +803,18 @@ export function ProjectsTab({
                 <ConfirmModal
                     isOpen
                     variant="danger"
+                    isLoading={teamBusy}
                     onClose={() => setDeleteTarget(null)}
                     onConfirm={() => {
                         const target = deleteTarget;
-                        setDeleteTarget(null);
                         void handleDelete(target).then(done => {
+                            setDeleteTarget(null);
                             if (done) setTeamGate(null);
                         });
                     }}
-                    title={t("launcher.projects.team.deleteConfirm.title")}
-                    message={t("launcher.projects.team.deleteConfirm.message", { name: deleteTarget.name, trash: trashName })}
-                    confirmText={t("launcher.projects.team.deleteConfirm.confirm")}
+                    title={t("launcher.projects.removeProjectConfirm.title")}
+                    message={t("launcher.projects.removeProjectConfirm.message", { name: deleteTarget.name, trash: trashName })}
+                    confirmText={t("launcher.projects.removeProjectConfirm.confirm")}
                 />
             )}
 
