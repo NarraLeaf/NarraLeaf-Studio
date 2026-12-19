@@ -4,6 +4,7 @@ import { translate } from "@/lib/i18n";
 import { findProjectConfigFileName } from "@shared/utils/nlproj";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
 import type { RecentlyOpenedProject } from "@shared/types/state/appStateTypes";
+import { clearTutorialSession, readTutorialSession, setTutorialSession } from "@/lib/tutorial/session";
 import type { WindowAppType, WindowProps } from "@shared/types/window";
 
 /**
@@ -33,18 +34,40 @@ import type { WindowAppType, WindowProps } from "@shared/types/window";
 export async function createProjectFromWizard(
     props: WindowProps[WindowAppType.ProjectWizard] = {},
 ): Promise<string | null> {
+    const tutorialRunId = props.tutorialRunId;
     const result = await getInterface().app.launchProjectWizard(props);
     if (!result.success) {
+        if (tutorialRunId) await clearTutorialSession(tutorialRunId);
         return result.error ?? "";
     }
     if (!result.data?.created) {
-        // User cancelled the wizard.
+        // User cancelled the wizard; a tutorial started from the launcher does not leave a stale
+        // wizard session behind for the next ordinary project.
+        if (tutorialRunId) await clearTutorialSession(tutorialRunId);
         return null;
     }
 
-    return launchProject(
-        { projectPath: result.data.projectPath },
-    );
+    const projectPath = result.data.projectPath;
+    if (tutorialRunId) {
+        // Read again after the wizard closes: the author may have exited the tour there while still
+        // choosing to finish creating the project, in which case the workspace must open normally.
+        const tutorial = await readTutorialSession();
+        if (tutorial?.id === tutorialRunId && (tutorial.phase === "launcher" || tutorial.phase === "wizard")) {
+            // The workspace reads this session as soon as it mounts, so move it on before launching.
+            await setTutorialSession({
+                ...tutorial,
+                phase: "workspace",
+                projectPath,
+                startedAt: tutorial.startedAt ?? Date.now(),
+            });
+        }
+    }
+
+    const error = await launchProject({ projectPath });
+    if (error !== null && tutorialRunId) {
+        await clearTutorialSession(tutorialRunId);
+    }
+    return error;
 }
 
 /** Open a workspace and return the host's failure, if it could not be opened. */

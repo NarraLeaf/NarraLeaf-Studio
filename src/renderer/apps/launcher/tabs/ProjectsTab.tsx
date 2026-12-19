@@ -42,9 +42,12 @@ import {
 export function ProjectsTab({
     incomingError = null,
     incomingTeamGate = null,
+    onTutorialAdd,
 }: {
     incomingError?: { message: string; at: number } | null;
     incomingTeamGate?: (ProjectFolderTeamGate & { at: number }) | null;
+    /** When the guided tour is active, the real add controls go straight into its wizard flow. */
+    onTutorialAdd?: () => void;
 } = {}) {
     const { t } = useTranslation();
     const [isOpening, setIsOpening] = useState(false);
@@ -196,6 +199,10 @@ export function ProjectsTab({
      */
     const handleAddClick = (event: MouseEvent<HTMLElement>) => {
         if (isBusy) return;
+        if (onTutorialAdd) {
+            onTutorialAdd();
+            return;
+        }
         if (teamSession === null) {
             void handleAddProject();
             return;
@@ -581,6 +588,7 @@ export function ProjectsTab({
                     onClick={handleAddClick}
                     disabled={isBusy}
                     data-projects-action="add"
+                    data-tour="launcher-add-project"
                 >
                     <Plus className="h-3.5 w-3.5" />
                     {t("launcher.projects.addProject")}
@@ -1027,6 +1035,7 @@ function WelcomePane({
                     label={t("launcher.projects.addProject")}
                     onClick={onAddProject}
                     disabled={isBusy}
+                    tourTarget="launcher-add-project"
                 />
                 <WelcomeAction
                     icon={<FolderOpen className="h-6 w-6" />}
@@ -1051,17 +1060,20 @@ function WelcomeAction({
     label,
     onClick,
     disabled,
+    tourTarget,
 }: {
     icon: ReactNode;
     label: string;
     onClick: (event: MouseEvent<HTMLElement>) => void;
     disabled: boolean;
+    tourTarget?: string;
 }) {
     return (
         <button
             type="button"
             onClick={onClick}
             disabled={disabled}
+            data-tour={tourTarget}
             className={cn(
                 "group flex w-24 flex-col items-center gap-2 cursor-default",
                 "text-fg-muted hover:text-fg disabled:opacity-50 disabled:cursor-not-allowed",

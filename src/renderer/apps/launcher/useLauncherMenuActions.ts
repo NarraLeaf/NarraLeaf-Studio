@@ -3,12 +3,13 @@ import { getInterface } from "@/lib/app/bridge";
 import { isMacPlatform } from "@/lib/app/platform";
 import { WorkspaceMenuAction } from "@shared/types/menu";
 import { createProjectFromWizard, openProjectFromFolder, type ProjectFolderTeamGate } from "./projectActions";
+import { startTutorialFromLauncher } from "@/lib/tutorial/session";
 
 /**
- * Handles the macOS File menu on the home screen.
+ * Handles the macOS File and Help menus on the home screen.
  *
  * The launcher has no action registry, so unlike the workspace there is nothing to look the menu
- * action up in - the two entries it supports are dispatched directly. A failure goes to `onError`,
+ * action up in - the entries it supports are dispatched directly. A failure goes to `onError`,
  * which shows it on the Projects tab: the menu has no place of its own to say it. A folder that
  * turns out to be a team project whose server this machine has signed out of goes to `onTeamGate`
  * instead, so the tab puts the same gate in front of the author as it does for a recent row.
@@ -19,9 +20,10 @@ import { createProjectFromWizard, openProjectFromFolder, type ProjectFolderTeamG
 export function useLauncherMenuActions(
     onError: (message: string) => void,
     onTeamGate: (gate: ProjectFolderTeamGate) => void,
+    tutorialEnabled: boolean = true,
 ): void {
-    const handlersRef = useRef({ onError, onTeamGate });
-    handlersRef.current = { onError, onTeamGate };
+    const handlersRef = useRef({ onError, onTeamGate, tutorialEnabled });
+    handlersRef.current = { onError, onTeamGate, tutorialEnabled };
     useEffect(() => {
         if (!isMacPlatform()) return;
 
@@ -46,6 +48,26 @@ export function useLauncherMenuActions(
                         // launcher passes this on and brings that tab into view.
                         handlersRef.current.onTeamGate({ project: result.project, team: result.team });
                     }
+                    return;
+                }
+
+                if (action === WorkspaceMenuAction.OpenTutorial) {
+                    // First-run setup must finish before the tour can start; otherwise answering
+                    // Help would consume the one-time offer and bypass the setup flow.
+                    if (!handlersRef.current.tutorialEnabled) {
+                        return;
+                    }
+                    // Replay the whole tour from the launcher's Add Project spotlight. The session
+                    // carries the run into the wizard and, after creation, into the workspace.
+                    try {
+                        await startTutorialFromLauncher();
+                    } catch (error) {
+                        // The tour reports its own failures; this is the backstop for the menu.
+                        const message = error instanceof Error ? error.message : String(error);
+                        console.error(`[MenuAction] ${action} failed: ${message}`);
+                        handlersRef.current.onError(message);
+                    }
+                    return;
                 }
             })();
         });
