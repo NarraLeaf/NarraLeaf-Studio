@@ -32,6 +32,7 @@ import { console } from "./console";
 import { project } from "./project";
 import { welcome } from "./welcome";
 import { onboarding } from "./onboarding";
+import { tutorial } from "./tutorial";
 import { about } from "./about";
 import { actions } from "./actions";
 import { placeholders } from "./placeholders";
@@ -90,6 +91,7 @@ export const zh = {
     project,
     welcome,
     onboarding,
+    tutorial,
     about,
     actions,
     placeholders,

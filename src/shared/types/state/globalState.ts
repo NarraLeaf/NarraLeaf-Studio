@@ -18,6 +18,7 @@ import { AGENT_FOLLOW_DEFAULT, AGENT_FOLLOW_KEY } from "@shared/agent/follow";
 import { SPELLCHECK_LANGUAGE_DEFAULT } from "@shared/types/spellcheck";
 import { PersistentState } from "@shared/utils/persistentState";
 import type { VcsServerSession, VcsSessionUse } from "@shared/types/vcs";
+import type { TutorialSession } from "@shared/constants/tutorial";
 import { RecentlyOpenedProject } from "./appStateTypes";
 
 export interface GlobalStateType extends Record<string, any> {
@@ -40,6 +41,17 @@ export interface GlobalStateType extends Record<string, any> {
      * those absences buy.
      */
     "app.onboardingVersion": number;
+    /**
+     * Which revision of the optional newcomer tour this installation has answered; absent until
+     * the one-time offer is skipped or started. Installation state like `app.onboardingVersion`,
+     * so it deliberately has no settings row or entries in `GLOBAL_STATE_DEFAULTS`.
+     */
+    "app.tutorialVersion": number;
+    /**
+     * The live newcomer tour session, shared by the launcher, project wizard and workspace.
+     * Absent when no tour is running. Cleared on exit, completion and app start-up.
+     */
+    "app.tutorialSession": TutorialSession;
     /**
      * Developer options: context menus grow a section that copies the identifier of whatever was
      * right-clicked (a page, an element, an asset, a character, a scene, a row).

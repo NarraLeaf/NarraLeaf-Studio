@@ -21,6 +21,7 @@ import { MenuManager } from "./managers/menuManager";
 import { TrayManager } from "./managers/trayManager";
 import { WINDOW_ICON_KEY, WindowIconEntry, resolveWindowIcon } from "@shared/constants/windowIcon";
 import { ONBOARDING_STATE_KEY, needsOnboarding } from "@shared/constants/onboarding";
+import { TUTORIAL_SESSION_KEY } from "@shared/constants/tutorial";
 import { LAUNCHER_HOME_SIZE, applyLauncherWindowSize } from "./launcherWindow";
 import { FirstRunSetupGate } from "./firstRunSetupGate";
 import type { AppWindow } from "./managers/window/appWindow";
@@ -202,6 +203,9 @@ export class BaseApp {
         if (sweptKeys.length > 0) {
             this.logger.info(`[App] Removed ${sweptKeys.length} retired setting(s): ${sweptKeys.join(", ")}`);
         }
+        // A live tutorial belongs to the run that started it. Clearing it before any window opens
+        // means a crash mid-tour never resumes uninvited on the next launch; Help can start it again.
+        this.globalState.delete(TUTORIAL_SESSION_KEY);
         // A profile from before the store source choice: the retired "China mirror" address goes,
         // and a typed registry address becomes the `custom` choice. A no-op once the choice exists.
         const storeMigration = storeSourceMigration(this.globalState.raw());
@@ -380,6 +384,9 @@ export class BaseApp {
         if (key === ONBOARDING_STATE_KEY) {
             // The agent handlers that let setup through stop doing so here, with the same signal.
             this.firstRunSetupGate.noteMarker(value);
+            // The home menu's New/Open/Tutorial items are disabled while a setup window is open;
+            // once setup is answered the launcher is home and they become available.
+            this.menuManager.updateMenu();
         }
         if (key === ONBOARDING_STATE_KEY && !needsOnboarding(value)) {
             for (const window of this.windowManager.getWindows()) {

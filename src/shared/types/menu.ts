@@ -23,6 +23,7 @@ export const WorkspaceMenuAction = {
     CloseWorkspace: "narraleaf-studio:file-close-workspace",
     ReturnToLauncher: "narraleaf-studio:file-return-to-launcher",
     OpenWelcome: "narraleaf-studio:open-welcome",
+    OpenTutorial: "narraleaf-studio:open-tutorial",
     ExportLogs: "narraleaf-studio:export-logs",
     About: "narraleaf-studio:about",
     Build: "narraleaf-studio:build",

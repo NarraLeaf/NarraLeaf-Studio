@@ -98,6 +98,7 @@ export const menu = {
     help: {
         title: "Help",
         welcome: "Open Welcome",
+        tutorial: "Tutorial",
         docs: "Documentation",
         feedback: "Send Feedback",
         exportLogs: "Export Logs…",
