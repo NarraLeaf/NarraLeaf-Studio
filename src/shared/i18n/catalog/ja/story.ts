@@ -995,6 +995,7 @@ export const story = {
         delete: "この行を削除",
         playFromRow: "この行から再生",
         playBranch: "この枝を再生",
+        quoteInSidekick: "サイドキックで引用",
         insertPlaceholder: "地の文を書く。{trigger} でアクション、# でキャラクター…",
         insertPlaceholderNewOption: "地の文を書く。{trigger} でアクション、{enter} で次の選択肢",
         insertPlaceholderExit: "地の文を書く。{trigger} でアクション、{enter} で{container}を抜ける",

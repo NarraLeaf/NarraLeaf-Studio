@@ -1,14 +1,14 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { useDismissWhenHidden, useFloatingLayer } from "@/lib/components/layout";
 import type { ClipboardEvent, CSSProperties, ReactNode, RefObject, MouseEvent } from "react";
-import { AlignCenter, AlignLeft, AlignRight, ChevronDown, ChevronRight, GanttChart, GripVertical, Image, LayoutGrid, List, Play, Plus, Star, Trash2, UserRoundPlus, Users } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, ChevronDown, ChevronRight, GanttChart, GripVertical, Image, LayoutGrid, List, MessageSquareQuote, Play, Plus, Star, Trash2, UserRoundPlus, Users } from "lucide-react";
 import type { TempSpeakerRef } from "@/lib/workspace/services/story/storyModel";
 import { useSortable } from "@dnd-kit/sortable";
 import type { StoryActionPayload, StoryBlock, StoryBlockId, StoryDocument, StoryInlineImage, StoryRichRun, StoryScene, StorySceneId } from "@shared/types/story";
 import { isBuiltinAppTagId } from "@shared/types/appTag";
 import { HeadThumbnail } from "@/apps/workspace/modules/characters/editors/components/HeadThumbnail";
-import { useWorkspace } from "@/apps/workspace/context";
+import { useOptionalWorkspace, useWorkspace } from "@/apps/workspace/context";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { cn } from "@/lib/utils/cn";
 import { isRowTextEditable, useCreateCharacterFreeze, useStoryDocumentScope } from "./storySceneReadOnly";
@@ -127,6 +127,9 @@ import { useRowProblems } from "../../lint/rowProblems";
 import { useReduceMotion } from "@/lib/appearance/useReduceMotion";
 import { isImeKeyEvent } from "@/lib/utils/imeComposition";
 import { usePointerHighlight, type MenuPointer } from "./storyMenuPointer";
+import type { PluginReference } from "@/plugin";
+import { workspacePluginSession } from "@/lib/plugins/workspacePluginSession";
+import { requestWorkspaceReferenceQuote } from "@/lib/plugins/workspaceReferenceBridge";
 
 /**
  * One story row's data.
@@ -771,6 +774,7 @@ const StoryBlockRowBody = memo(function StoryBlockRowBody(props: StoryBlockRowPr
                             </>
                         )}
                         <RowPlayAction block={block} active={active} onPlay={() => on.onPlayFromRow(block.id)} />
+                        <RowQuoteAction row={row} scene={scene} document={document} active={active} />
                     </div>
                     {/* The comment mark has a column of its own at the very edge, after the hover
                         cluster: that cluster is a different width on every kind of row (a dialogue
@@ -1614,6 +1618,68 @@ function RowPlayAction(props: { block: StoryBlock; active: boolean; onPlay: () =
             }}
         >
             <Play className="h-3.5 w-3.5" />
+        </button>
+    );
+}
+
+/**
+ * "Quote in Sidekick": hands this row to the Sidekick panel as a one-line reference.
+ *
+ * The button exists only while the Sidekick plugin is running in this workspace. Note and invalid
+ * rows get it too: unlike "play from here", quoting is about the row itself, not runtime behaviour.
+ */
+function RowQuoteAction(props: { row: VisibleStoryRow; scene: StoryScene; document: StoryDocument; active: boolean }) {
+    const { t } = useTranslation();
+    const workspace = useOptionalWorkspace();
+    const context = workspace?.context ?? null;
+    const session = context ? workspacePluginSession(context) : null;
+    const subscribe = useCallback((listener: () => void) => {
+        if (!session) {
+            return () => undefined;
+        }
+        return session.subscribe(listener);
+    }, [session]);
+    const getSnapshot = useCallback(
+        () => session?.isRunning("narraleaf.sidechat") ?? false,
+        [session],
+    );
+    const running = useSyncExternalStore(subscribe, getSnapshot);
+    if (!context || !running) {
+        return null;
+    }
+    const label = t("story.rows.quoteInSidekick");
+    const { row, scene, document } = props;
+    const lineText = getTextSegment(row.block)?.value.trim();
+    const reference: PluginReference = {
+        kind: "line",
+        name: `${row.lineNumber} ${scene.name}:${row.lineNumber}`,
+        subtitle: document.name,
+        path: `story:${document.id}/scene:${scene.id}/line:${row.lineNumber}`,
+        storyId: document.id,
+        storyName: document.name,
+        sceneId: scene.id,
+        sceneName: scene.name,
+        blockId: row.block.id,
+        lineNumber: row.lineNumber,
+        ...(lineText ? { text: lineText } : {}),
+    };
+    return (
+        <button
+            type="button"
+            tabIndex={-1}
+            data-tip={label}
+            aria-label={label}
+            data-story-row-quote=""
+            className={[
+                "grid h-6 w-6 shrink-0 cursor-default place-items-center rounded-md text-fg-muted transition-opacity hover:bg-fill hover:text-primary group-hover:pointer-events-auto group-hover:opacity-100",
+                props.active ? "opacity-100" : "pointer-events-none opacity-0",
+            ].join(" ")}
+            onClick={event => {
+                event.stopPropagation();
+                requestWorkspaceReferenceQuote(context, reference);
+            }}
+        >
+            <MessageSquareQuote className="h-3.5 w-3.5" />
         </button>
     );
 }

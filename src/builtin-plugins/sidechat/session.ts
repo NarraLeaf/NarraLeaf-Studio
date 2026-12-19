@@ -62,6 +62,7 @@ import {
     type SidechatProtocol,
     type SidechatReasoningLevel,
     type SidechatUserAttachment,
+    type SidechatUserReference,
 } from "./providers";
 
 export type SidechatHeaderConfig = { name: string; value: string };
@@ -111,7 +112,7 @@ const PREFERENCES_KEY = "display";
 
 /** One thing on screen in the conversation: what the author sent, or one turn of the agent's. */
 export type SidechatEntry =
-    | { kind: "user"; id: string; text: string; attachments?: SidechatUserAttachment[] }
+    | { kind: "user"; id: string; text: string; attachments?: SidechatUserAttachment[]; references?: SidechatUserReference[] }
     | { kind: "agent"; view: SidechatTurnView };
 
 /** What the panel draws. A new object is made only when something changed. */
@@ -693,10 +694,15 @@ export class SidechatSession {
     }
 
     /** Send one message and let the agent work until it is done, stopped or failed. */
-    public async send(text: string, attachments: readonly SidechatUserAttachment[] = []): Promise<void> {
+    public async send(
+        text: string,
+        attachments: readonly SidechatUserAttachment[] = [],
+        references: readonly SidechatUserReference[] = [],
+    ): Promise<void> {
         const message = text.trim();
         const files = attachments.map(attachment => ({ ...attachment }));
-        if ((message === "" && files.length === 0) || this.snapshot.running) {
+        const quoted = references.map(reference => ({ ...reference }));
+        if ((message === "" && files.length === 0 && quoted.length === 0) || this.snapshot.running) {
             return;
         }
         const { settings } = this.snapshot;
@@ -722,6 +728,7 @@ export class SidechatSession {
             id: `user-${this.entryCounter}`,
             text: message,
             ...(files.length > 0 ? { attachments: files } : {}),
+            ...(quoted.length > 0 ? { references: quoted } : {}),
         };
         this.patch({
             running: true,
@@ -762,6 +769,7 @@ export class SidechatSession {
                 messages: this.messages,
                 text: message,
                 attachments: files,
+                references: quoted,
                 id: `turn-${this.entryCounter}`,
                 signal: controller.signal,
                 supportsImage: modelConfig.supportsImage,

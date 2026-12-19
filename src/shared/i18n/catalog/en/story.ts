@@ -1078,6 +1078,7 @@ export const story = {
         delete: "Delete this row",
         playFromRow: "Play from this row",
         playBranch: "Play this branch",
+        quoteInSidekick: "Quote in Sidekick",
         insertPlaceholder: "Type narration, {trigger} for commands, # for characters…",
         insertPlaceholderNewOption: "Type narration, {trigger} for commands, {enter} for the next option",
         insertPlaceholderExit: "Type narration, {trigger} for commands, {enter} to step out of {container}",

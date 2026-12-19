@@ -8,7 +8,7 @@ import type {
     PluginNetworkFrame,
     PluginNetworkRequest,
 } from "narraleaf-studio/plugin";
-import { SIDECHAT_REASONING_LEVELS, createModelConfig } from "./providers";
+import { SIDECHAT_REASONING_LEVELS, createModelConfig, type SidechatUserReference } from "./providers";
 import {
     DEFAULT_SETTINGS,
     providerSecretName,
@@ -677,6 +677,38 @@ describe("sending a message", () => {
             attachments: [attachment],
         });
         expect(reopened.getSnapshot().sessions[0].title).toBe("shot.png");
+    });
+
+    it("sends and keeps a reference-only message, including after reopening the conversation", async () => {
+        const { app, written, sent } = makeApp({ tools: [] });
+        written.settings = SETTINGS;
+        const session = new SidechatSession(app);
+        await session.load();
+        const reference: SidechatUserReference = {
+            kind: "scene",
+            name: "Corridor",
+            path: "story:story-1/scene:corridor",
+            storyId: "story-1",
+            storyName: "Starfall",
+            sceneId: "corridor",
+            sceneName: "Corridor",
+        };
+        const seen: SidechatEntry[][] = [];
+        session.subscribe(() => seen.push([...session.getSnapshot().entries]));
+        await session.send("", [], [reference]);
+        expect(seen[0]).toEqual([{ kind: "user", id: "user-1", text: "", references: [reference] }]);
+        expect(sent.length).toBeGreaterThan(0);
+        expect(JSON.stringify(sent[0].body)).toContain("[Referenced scene: Corridor]");
+
+        const reopened = new SidechatSession(app);
+        await reopened.load();
+        expect(reopened.getSnapshot().entries[0]).toEqual({
+            kind: "user",
+            id: "user-1",
+            text: "",
+            references: [reference],
+        });
+        expect(reopened.getSnapshot().sessions[0].title).toBe("Corridor");
     });
 
     it("counts the elapsed time while an exchange runs and clears it when the exchange ends", async () => {

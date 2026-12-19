@@ -34,6 +34,7 @@ import {
     type SidechatTurn,
     type SidechatUsage,
     type SidechatUserAttachment,
+    type SidechatUserReference,
 } from "./providers";
 
 /** How many tool results at the end of the conversation are sent as they are. */
@@ -278,6 +279,7 @@ const SYSTEM_PROMPT = [
     "Your edits land live in the editor the author is watching. Each write inside the project is one undo step, except project settings, the palette, renaming a scene or choosing the entry scene, and importing or generating assets. In a team project, only project settings lack undo.",
     "At the start of a conversation, call `agent_status`. Before you change anything, read the `workflow` chapter with `agent_guide`.",
     "Questions, brainstorming, and inspection are read-only unless the author clearly asks for a change. Use read tools when the answer depends on the project's current state, and always read the relevant current state before proposing an edit.",
+    "The author may quote project locations. A [Referenced ...] block is a locator, not the current contents; use the matching read tool to inspect it when needed.",
     "For scene, page, and blueprint writes, read with `story_show`, `ui_show`, or `blueprint_show` first and pass the returned `revision` as `baseRevision`. If a write fails with `stale_revision`, re-read with the matching show tool, redo the edit on the new text while preserving the author's changes, and submit a new write for approval. Never resend the stale text.",
     "When a write requires approval, a project-changing tool is shown in an approval card in this chat before it runs. If the author declines, nothing was changed: ask what they would prefer, or continue with tools that do not change the project. If the author gives a correction instead, nothing was changed: understand the correction, revise the proposed tool call to address it, and request approval again.",
     "In the author's language, say in one sentence what you are about to do before a change, explicitly noting when it has no undo, and say what you did after it.",
@@ -460,6 +462,8 @@ export async function runExchange(options: {
     text: string;
     /** Files the author attached to this message; kept with the user turn in the transcript. */
     attachments?: readonly SidechatUserAttachment[];
+    /** Locations quoted into this message; kept with the user turn in the transcript. */
+    references?: readonly SidechatUserReference[];
     signal: AbortSignal;
     onView: (view: SidechatTurnView) => void;
     titleOf: (name: string) => string;
@@ -485,6 +489,9 @@ export async function runExchange(options: {
         text: options.text,
         ...(options.attachments && options.attachments.length > 0
             ? { attachments: options.attachments.map(attachment => ({ ...attachment })) }
+            : {}),
+        ...(options.references && options.references.length > 0
+            ? { references: options.references.map(reference => ({ ...reference })) }
             : {}),
     });
     turnCounter += 1;

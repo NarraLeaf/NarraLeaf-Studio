@@ -959,6 +959,7 @@ export const story = {
         delete: "删除此行",
         playFromRow: "从此行播放",
         playBranch: "试玩该分支",
+        quoteInSidekick: "在侧栏助手中引用",
         insertPlaceholder: "输入旁白，{trigger} 插入指令，# 选择角色…",
         insertPlaceholderNewOption: "输入旁白，{trigger} 插入指令，{enter} 新建选项",
         insertPlaceholderExit: "输入旁白，{trigger} 插入指令，{enter} 跳出{container}",
