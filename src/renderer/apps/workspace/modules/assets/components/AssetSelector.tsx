@@ -602,6 +602,7 @@ export function AssetSelector({
                         <div key={group.id} className="mb-1">
                             <button
                                 {...ROW_ATTRIBUTE}
+                                data-asset-group-id={group.id}
                                 onClick={() => toggleGroup(group.id)}
                                 className="w-full flex items-center gap-2 px-3 py-2 rounded-md hover:bg-fill-subtle transition-colors text-left"
                                 style={{ paddingLeft: `${paddingLeft + 8}px` }}
@@ -887,6 +888,8 @@ export function AssetSelector({
         >
             <div
                 ref={panelRef}
+                data-tour="asset-selector"
+                role="dialog"
                 style={anchorRef?.current
                     ? {
                         position: "fixed",

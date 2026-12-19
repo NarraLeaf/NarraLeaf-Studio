@@ -2648,6 +2648,10 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
     return (
         <div
             className="h-full min-h-0"
+            data-tour="blueprint-editor"
+            data-blueprint-id={payload.blueprintId}
+            data-blueprint-event-id={editor.graphView?.kind === "event" ? editor.graphView.graphId : ""}
+            data-blueprint-owner-kind={payload.ownerKind}
             onMouseDownCapture={focusBlueprintEditor}
             onFocusCapture={focusBlueprintEditor}
         >

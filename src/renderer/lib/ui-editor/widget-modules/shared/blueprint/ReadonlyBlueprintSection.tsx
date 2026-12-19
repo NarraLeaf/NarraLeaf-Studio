@@ -64,6 +64,9 @@ export const ReadonlyBlueprintSection = selfReadOnly(function ReadonlyBlueprintS
         <div className="rounded-lg border border-edge bg-surface px-3 py-3 space-y-2">
             <button
                 type="button"
+                data-tour="blueprint-entry"
+                data-blueprint-surface-id={surfaceId}
+                data-blueprint-element-id={element.id}
                 className="block w-full rounded-md text-left outline-none disabled:cursor-default"
                 disabled={!canOpenEntry}
                 onClick={() => openEntry()}

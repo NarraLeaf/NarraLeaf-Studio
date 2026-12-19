@@ -1116,7 +1116,11 @@ export function VoiceEditorTab({ tabId, payload, active }: EditorComponentProps<
     );
 
     return (
-        <div className="flex h-full min-h-0 flex-col bg-surface" data-help-topic="voice">
+        <div
+            className="flex h-full min-h-0 flex-col bg-surface"
+            data-help-topic="voice"
+            data-tour="workspace-voice-table"
+        >
             <TableEditorToolbar table="voice">
                 <TableEditorToolbarIdentity icon={<Mic className="h-4 w-4" />} name={localeDisplayName} code={locale} />
                 <TableEditorToolbarControls>

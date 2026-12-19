@@ -372,6 +372,7 @@ export function BlueprintAddNodeMenu({
             <div
                 ref={menuRef}
                 role="presentation"
+                data-tour="blueprint-add-node-menu"
                 className={[
                     "fixed z-[101] flex max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-md border bg-surface-raised shadow-xl",
                     connectMode ? "border-primary/50 ring-1 ring-primary/20" : "border-edge",
@@ -399,6 +400,7 @@ export function BlueprintAddNodeMenu({
                         inputRef={inputRef}
                         inputProps={{
                             autoComplete: "off",
+                            "data-tour": "blueprint-add-node-search",
                             "aria-controls": "bp-add-node-list",
                             "aria-activedescendant": activeFlatIndex >= 0
                                 ? `bp-add-node-option-${activeFlatIndex}`
@@ -573,6 +575,7 @@ const BlueprintAddNodeRow = memo(function BlueprintAddNodeRow(props: {
                 aria-posinset={props.flatIndex + 1}
                 aria-setsize={props.itemCount}
                 data-bp-add-node-idx={props.flatIndex}
+                data-blueprint-add-node-type={props.entry.type}
                 className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 py-2 text-left focus-visible:outline-none"
                 data-tip={title}
                 onClick={() => props.onPick(props.entry)}

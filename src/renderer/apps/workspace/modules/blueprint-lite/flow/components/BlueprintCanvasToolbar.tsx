@@ -144,6 +144,7 @@ export function BlueprintCanvasToolbar({
             {onAddNode ? (
                 <SurfaceEditorToolbarButton
                     aria-label={t("blueprint.tool.addNode")}
+                    data-tour="blueprint-add-node"
                     {...freeze.writes(false, t("blueprint.tool.addNode"))}
                     onClick={onAddNode}
                 >
