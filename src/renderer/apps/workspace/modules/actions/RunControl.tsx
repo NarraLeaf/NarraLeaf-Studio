@@ -1158,7 +1158,7 @@ export function RunControl() {
         ].join(" · ");
 
     return (
-        <div className="relative flex items-center" ref={menuRef}>
+        <div className="relative flex items-center" ref={menuRef} data-tour="workspace-run">
             <div className={cn("flex h-8 items-stretch overflow-hidden rounded-md", running && "bg-danger text-white")}>
                 <button
                     type="button"
