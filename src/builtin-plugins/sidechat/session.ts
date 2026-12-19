@@ -420,6 +420,8 @@ export class SidechatSession {
     private controller: AbortController | null = null;
     private entryCounter = 0;
     private disposed = false;
+    private loaded = false;
+    private loadPromise: Promise<void> | null = null;
     private settingsQueue: Promise<unknown> = Promise.resolve();
 
     constructor(private readonly app: PluginApp) {}
@@ -433,8 +435,33 @@ export class SidechatSession {
 
     public readonly getSnapshot = (): SidechatSnapshot => this.snapshot;
 
-    /** Read what is stored, and what the host knows about this plugin's access. */
-    public async load(): Promise<void> {
+    /**
+     * Read what is stored, and what the host knows about this plugin's access.
+     *
+     * The panel can be remounted by the keep-alive stack, so the first call owns the work and every
+     * later call shares its result instead of reading and restoring the conversation again.
+     */
+    public load(): Promise<void> {
+        if (!this.loadPromise) {
+            const attempt = this.loadOnce();
+            this.loadPromise = attempt;
+            void attempt.then(
+                () => {
+                    if (!this.loaded && this.loadPromise === attempt) {
+                        this.loadPromise = null;
+                    }
+                },
+                () => {
+                    if (this.loadPromise === attempt) {
+                        this.loadPromise = null;
+                    }
+                },
+            );
+        }
+        return this.loadPromise;
+    }
+
+    private async loadOnce(): Promise<void> {
         try {
             const raw = await this.app.services.storage.readJson(STORAGE_NAMESPACE);
             const { settings, migrated } = readSettings(raw);
@@ -449,6 +476,7 @@ export class SidechatSession {
             }
             this.patch({
                 ready: true,
+                error: null,
                 settings,
                 configured: configuredOf(settings),
                 fullAccess: access.success && access.data?.fullAccess === true,
@@ -456,6 +484,7 @@ export class SidechatSession {
             });
             await this.refreshCredentials();
             await this.restore();
+            this.loaded = true;
         } catch (error) {
             this.patch({ ready: true, error: toSidechatError(error) });
         }

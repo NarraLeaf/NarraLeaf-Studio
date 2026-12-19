@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { UI_DOCUMENT_SCHEMA_VERSION, type UIDocument } from "@shared/types/ui-editor/document";
 import {
     heldWarmupImageUrlsForTest,
+    releaseHeldWarmupImages,
     resetHeldWarmupImagesForTest,
     warmInterfaceAssets,
     warmSurfaceAssets,
@@ -260,5 +261,23 @@ describe("the warm-up's hold on decoded pictures", () => {
 
         expect(heldWarmupImageUrlsForTest()).toEqual(["app://fs/title-picture", "app://fs/gallery-picture"]);
         expect(log.decoded).toContain("app://fs/gallery-picture");
+    });
+
+    it("lets every held picture go on release and leaves the whole budget for the next pass", async () => {
+        // 30 + 24 megapixels exceed the hold together, so the gallery only fits if releasing cleared
+        // both the held pictures and the pixel count.
+        stubSizedImages({
+            "app://fs/title-picture": [6000, 5000],
+            "app://fs/gallery-picture": [6000, 4000],
+        });
+
+        await warmSurfaceAssets({ ...access(), surfaceId: "title" });
+        expect(heldWarmupImageUrlsForTest()).toEqual(["app://fs/title-picture"]);
+
+        releaseHeldWarmupImages();
+        expect(heldWarmupImageUrlsForTest()).toEqual([]);
+
+        await warmSurfaceAssets({ ...access(), surfaceId: "gallery" });
+        expect(heldWarmupImageUrlsForTest()).toEqual(["app://fs/gallery-picture"]);
     });
 });

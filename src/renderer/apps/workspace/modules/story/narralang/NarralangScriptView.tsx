@@ -29,6 +29,9 @@ const EDITOR_PADDING = { top: 12, bottom: 12 } as const;
 /** Who owns the squiggles on this model, so setting ours never clears anyone else's. */
 const MARKER_OWNER = "narralang";
 
+/** Keep a hidden script editor alive briefly, then release its Monaco resources. */
+const HIDDEN_RELEASE_GRACE_MS = 45_000;
+
 /**
  * Monaco plus the NarraLang language, loaded on the first script view and shared by every one after.
  *
@@ -83,17 +86,33 @@ export type NarralangScriptViewProps = {
     commit: (text: string, base: StoryScene | null) => NarralangCommitOutcome;
     watchRejection: WatchScriptRejection;
     breakMerge: () => void;
+    /** Whether the tab owning this view is currently visible. */
+    active?: boolean;
 };
 
 type ScriptPrint = Pick<NarralangScriptViewProps, "base" | "text">;
 type SaveFailure = "conflict" | "unavailable" | null;
+type NarralangViewState = ReturnType<NarralangMonaco.monaco.editor.IStandaloneCodeEditor["saveViewState"]>;
+type NarralangModel = NonNullable<ReturnType<NarralangMonaco.monaco.editor.IStandaloneCodeEditor["getModel"]>>;
+type RetainedEditor = {
+    text: string;
+    viewState: NarralangViewState;
+    settled: ScriptPrint;
+    pendingPrint: ScriptPrint | null;
+    retry: boolean;
+};
 
 export function NarralangScriptView(props: NarralangScriptViewProps) {
     const { t, tn } = useTranslation();
+    const active = props.active ?? true;
     const hostRef = useRef<HTMLDivElement>(null);
     const editorRef = useRef<NarralangMonaco.monaco.editor.IStandaloneCodeEditor | null>(null);
     const monacoRef = useRef<typeof NarralangMonaco | null>(null);
     const [mounted, setMounted] = useState(false);
+    const [released, setReleased] = useState(false);
+    const retainedRef = useRef<RetainedEditor | null>(null);
+    const retainedModelRef = useRef<NarralangModel | null>(null);
+    const releaseInProgressRef = useRef(false);
     const [recoveries, setRecoveries] = useState<ScriptRecovery[]>([]);
     const [failure, setFailure] = useState<SaveFailure>(null);
     const [diagnostics, setDiagnostics] = useState<readonly NarralangParseDiagnostic[]>([]);
@@ -102,8 +121,8 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
 
     /**
      * The script, the gutter preference and the read-only sentence, mirrored out of the create
-     * effect's dependency list. The editor is created once for the life of the view; listing any of
-     * them would dispose and rebuild it on the next print, which is every few seconds while writing.
+     * effect's dependency list. Listing any of them would dispose and rebuild the editor on the next
+     * print, which is every few seconds while writing.
      */
     const printRef = useRef<ScriptPrint>(props);
     printRef.current = props;
@@ -132,6 +151,35 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
     const adoptRef = useRef<((print: ScriptPrint) => void) | null>(null);
 
     useEffect(() => {
+        if (active) {
+            setReleased(false);
+            return;
+        }
+        const timer = window.setTimeout(() => {
+            const editor = editorRef.current;
+            const model = editor?.getModel();
+            if (editor && model) {
+                retainedRef.current = {
+                    text: model.getValue(),
+                    viewState: editor.saveViewState(),
+                    settled: settledRef.current,
+                    pendingPrint: pendingPrintRef.current,
+                    retry: retryRef.current,
+                };
+            }
+            focusedRef.current = false;
+            releaseInProgressRef.current = true;
+            setMounted(false);
+            setReleased(true);
+        }, HIDDEN_RELEASE_GRACE_MS);
+        return () => window.clearTimeout(timer);
+    }, [active]);
+
+    useEffect(() => {
+        if (released) {
+            return;
+        }
+        releaseInProgressRef.current = false;
         const host = hostRef.current;
         if (!host) {
             return;
@@ -200,10 +248,17 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
                 return;
             }
             studio.defineStudioMonacoTheme();
+            const retained = retainedRef.current;
+            const keptModel = retained ? retainedModelRef.current : null;
+            retainedModelRef.current = null;
+            const model = keptModel
+                ?? studio.monaco.editor.createModel(
+                    retained?.text ?? printRef.current.text,
+                    studio.installNarralangLanguage(),
+                );
             const editor = studio.monaco.editor.create(host, {
                 ...studio.WORKER_FREE_EDITOR_OPTIONS,
-                value: printRef.current.text,
-                language: studio.installNarralangLanguage(),
+                model,
                 theme: studio.STUDIO_MONACO_THEME,
                 automaticLayout: true,
                 scrollBeyondLastLine: false,
@@ -228,7 +283,17 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
             // The model was seeded with whatever the latest print was at this moment, which is not
             // necessarily the one the first render saw. Without this the buffer would look dirty
             // before a key had been pressed, and no print would ever be allowed to replace it.
-            settledRef.current = printRef.current;
+            if (retained) {
+                settledRef.current = retained.settled;
+                pendingPrintRef.current = retained.pendingPrint;
+                retryRef.current = retained.retry;
+                if (retained.viewState) {
+                    editor.restoreViewState(retained.viewState);
+                }
+                retainedRef.current = null;
+            } else {
+                settledRef.current = printRef.current;
+            }
 
             const adopt = (print: ScriptPrint): void => {
                 const { text } = print;
@@ -309,14 +374,21 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
                 // The last thing the author typed, on the way out. `runCommit` is a no-op when the
                 // buffer already matches the document, so closing a view nobody edited writes nothing.
                 stopWatching();
-                runCommit();
+                if (!releaseInProgressRef.current) {
+                    runCommit();
+                }
                 breakMergeRef.current();
                 clearTimer();
                 onChange.dispose();
                 onFocus.dispose();
                 onBlur.dispose();
                 unwatchTheme();
-                editor.getModel()?.dispose();
+                const model = editor.getModel();
+                if (releaseInProgressRef.current && retainedRef.current && model) {
+                    retainedModelRef.current = model;
+                } else {
+                    model?.dispose();
+                }
                 editor.dispose();
                 editorRef.current = null;
                 monacoRef.current = null;
@@ -330,6 +402,22 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
             clearTimer();
             dispose?.();
         };
+    }, [released]);
+
+    // Releasing a hidden editor deliberately keeps an uncommitted draft in memory. If the tab is
+    // closed while still hidden, make the same best-effort commit a live editor unmount would make.
+    useEffect(() => () => {
+        const retained = retainedRef.current;
+        const retainedModel = retainedModelRef.current;
+        retainedModelRef.current = null;
+        if (retained && editableRef.current && retained.text !== retained.settled.text) {
+            try {
+                commitRef.current(retained.text, retained.settled.base);
+            } catch {
+                // Closing a live editor already discards a refused commit; keep the same boundary here.
+            }
+        }
+        retainedModel?.dispose();
     }, []);
 
     // A fresh print replaces the text in place rather than swapping the model: the author is reading,
@@ -359,7 +447,7 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
         } else {
             pendingPrintRef.current = props;
         }
-    }, [props.ready, props.text, props.base]);
+    }, [props.ready, props.text, props.base, mounted]);
 
     useEffect(() => {
         editorRef.current?.updateOptions({

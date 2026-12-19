@@ -39,6 +39,7 @@ import { resolveRunSealing, runSealingLogLine, type RunSealingChoice } from "../
 import { currentDownloadRewrites } from "../downloadRewrites";
 import { previewRunnerEnv } from "../../utils/previewRunnerSandbox";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
+import { watchRuntimeIdle, type SystemIdleSeconds } from "../../utils/runtimeIdleWatch";
 
 /**
  * Game processes owned by a *test run*, not by the author's Run button.
@@ -121,6 +122,8 @@ const TEST_DRIVEN_ENV_VAR = "NARRALEAF_TEST_DRIVEN";
  * point the author never chose.
  */
 const TEST_LAUNCH_ENTRY: GameRuntimeLaunchEntry = { kind: "surface" };
+/** Headless test runs also own full Electron runtimes; cap how many can accumulate at once. */
+export const MAX_CONCURRENT_GAME_TESTS = 2;
 
 type GameTestSession = {
     id: string;
@@ -331,7 +334,22 @@ export class GameTestManager {
     private readonly sessions = new Map<string, GameTestSession>();
     private readonly operations = new Map<string, Promise<void>>();
 
-    constructor(private readonly app: App) {}
+    constructor(
+        private readonly app: App,
+        options: { getSystemIdleSeconds?: SystemIdleSeconds } = {},
+    ) {
+        watchRuntimeIdle({
+            // An automated command-line run is not someone leaving a game window open; keep it.
+            isActive: () => [...this.sessions.values()].some(session =>
+                !session.stopRequested && session.commandLineRun === null),
+            onIdle: () => {
+                const interactive = [...this.sessions.values()].filter(session =>
+                    !session.stopRequested && session.commandLineRun === null);
+                void Promise.allSettled(interactive.map(session => this.stop(session.projectPath, session.id)));
+            },
+            getSystemIdleSeconds: options.getSystemIdleSeconds,
+        });
+    }
 
     /**
      * Start a game process on behalf of a test run.
@@ -368,6 +386,12 @@ export class GameTestManager {
             return Promise.resolve({
                 ok: false,
                 reason: "A test is already running a game for this project. Stop it before starting another.",
+            });
+        }
+        if (this.sessions.size >= MAX_CONCURRENT_GAME_TESTS) {
+            return Promise.resolve({
+                ok: false,
+                reason: `At most ${MAX_CONCURRENT_GAME_TESTS} game tests can run at once. Stop another test before starting this one.`,
             });
         }
 

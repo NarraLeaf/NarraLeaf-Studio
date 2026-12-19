@@ -34,6 +34,7 @@ import { selectProjectRuntimePlugins, type RuntimePluginPackSelection } from "./
 import { currentDownloadRewrites } from "../downloadRewrites";
 import { previewRunnerEnv } from "../../utils/previewRunnerSandbox";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
+import { watchRuntimeIdle, type SystemIdleSeconds } from "../../utils/runtimeIdleWatch";
 
 type PreviewSession = {
     id: string;
@@ -79,6 +80,8 @@ type PreviewLaunchAttempt = {
 const SHUTDOWN_TIMEOUT_MS = 5000;
 /** How long to wait before re-dialling a control socket that is not listening yet. */
 const SHUTDOWN_RETRY_DELAY_MS = 150;
+/** Interactive previews each own a full Electron runtime; keep only a small pool alive. */
+export const MAX_CONCURRENT_PREVIEWS = 2;
 
 /** Outcome of a single dial to a preview runtime's control socket. Never rejects. */
 type ShutdownAttempt =
@@ -139,7 +142,19 @@ export class PreviewManager {
      */
     private readonly launchAttempts = new Map<string, Set<PreviewLaunchAttempt>>();
 
-    constructor(private readonly app: App) {}
+    constructor(
+        private readonly app: App,
+        options: { getSystemIdleSeconds?: SystemIdleSeconds } = {},
+    ) {
+        watchRuntimeIdle({
+            isActive: () => [...this.sessions.values()].some(session =>
+                session.status !== "idle" && session.status !== "error" && session.status !== "stopping"),
+            onIdle: () => {
+                void this.stopAll();
+            },
+            getSystemIdleSeconds: options.getSystemIdleSeconds,
+        });
+    }
 
     public getStatus(projectPath?: string): PreviewStatus {
         if (projectPath) {
@@ -184,6 +199,11 @@ export class PreviewManager {
             return Promise.reject(new Error(message));
         }
         const key = this.projectKey(projectPath);
+        if (this.activePreviewProjects(key) >= MAX_CONCURRENT_PREVIEWS) {
+            const message = `At most ${MAX_CONCURRENT_PREVIEWS} preview runtimes can run at once. Stop another preview first.`;
+            emitWorkspaceConsoleLog(this.app, projectPath, { level: "error", source: "Preview", message });
+            return Promise.reject(new Error(message));
+        }
         const attempt: PreviewLaunchAttempt = { cancelled: false, compileWorker: null, abandonWeatherBake: null, session: null };
         const attempts = this.launchAttempts.get(key) ?? new Set<PreviewLaunchAttempt>();
         attempts.add(attempt);
@@ -296,6 +316,25 @@ export class PreviewManager {
         if (attempt.cancelled) {
             throw new Error("Preview launch cancelled");
         }
+    }
+
+    /**
+     * Count other projects occupying a runtime slot. Pending attempts count synchronously, before
+     * their session exists, so three launches in one tick cannot all pass the limit.
+     */
+    private activePreviewProjects(excludeKey: string): number {
+        const active = new Set<string>();
+        for (const [key, session] of this.sessions) {
+            if (key !== excludeKey && session.status !== "idle" && session.status !== "error") {
+                active.add(key);
+            }
+        }
+        for (const [key, attempts] of this.launchAttempts) {
+            if (key !== excludeKey && attempts.size > 0) {
+                active.add(key);
+            }
+        }
+        return active.size;
     }
 
     private async launchNow(

@@ -17,6 +17,9 @@ import type { ScriptPreviewTabPayload } from "./scriptPreviewTabId";
 /** Matches the text editor, so two reading surfaces in one window are not laid out differently. */
 const EDITOR_PADDING = { top: 12, bottom: 12 } as const;
 
+/** Keep a hidden script preview's editor alive briefly, then release its Monaco resources. */
+const HIDDEN_RELEASE_GRACE_MS = 45_000;
+
 let studioMonacoPromise: Promise<typeof StudioMonaco> | null = null;
 function loadStudioMonaco(): Promise<typeof StudioMonaco> {
     studioMonacoPromise ??= import("@/apps/workspace/modules/assets/editors/text/studioMonaco");
@@ -29,8 +32,8 @@ function loadStudioMonaco(): Promise<typeof StudioMonaco> {
  * A tab restored from a session that no longer carries a payload has nothing to show; the empty ref
  * reads as a missing file, which is what it is.
  */
-export function ScriptPreviewEditor({ payload }: EditorComponentProps<ScriptPreviewTabPayload>) {
-    return <ScriptSourceView scriptRef={payload?.scriptRef ?? ""} />;
+export function ScriptPreviewEditor({ payload, active }: EditorComponentProps<ScriptPreviewTabPayload>) {
+    return <ScriptSourceView scriptRef={payload?.scriptRef ?? ""} active={active} />;
 }
 
 /**
@@ -56,14 +59,18 @@ export function ScriptPreviewEditor({ payload }: EditorComponentProps<ScriptPrev
  * script layer inside the blueprint editor. One file had two different faces before - a filename
  * and a button in the editor, this view in the panel - and neither said what the other did.
  */
-export function ScriptSourceView({ scriptRef }: { scriptRef: string }) {
+export function ScriptSourceView({ scriptRef, active = true }: { scriptRef: string; active?: boolean }) {
     const { t } = useTranslation();
     const { context, isInitialized } = useWorkspace();
+    const tRef = useRef(t);
+    tRef.current = t;
     const hostRef = useRef<HTMLDivElement | null>(null);
     const editorRef = useRef<StudioMonaco.monaco.editor.IStandaloneCodeEditor | null>(null);
+    const viewStateRef = useRef<ReturnType<StudioMonaco.monaco.editor.IStandaloneCodeEditor["saveViewState"]> | null>(null);
     const [source, setSource] = useState<string | null>(null);
     const [missing, setMissing] = useState(false);
     const [loading, setLoading] = useState(true);
+    const [released, setReleased] = useState(false);
     const readRevision = useRef(0);
     const sourceRef = useRef(source);
     sourceRef.current = source;
@@ -119,8 +126,23 @@ export function ScriptSourceView({ scriptRef }: { scriptRef: string }) {
     }, [read]);
 
     useEffect(() => {
+        if (active) {
+            setReleased(false);
+            return;
+        }
+        const timer = window.setTimeout(() => {
+            const editor = editorRef.current;
+            if (editor) {
+                viewStateRef.current = editor.saveViewState() ?? viewStateRef.current;
+            }
+            setReleased(true);
+        }, HIDDEN_RELEASE_GRACE_MS);
+        return () => window.clearTimeout(timer);
+    }, [active]);
+
+    useEffect(() => {
         const host = hostRef.current;
-        if (!host || source === null) {
+        if (!host || source === null || released) {
             return;
         }
         let cancelled = false;
@@ -143,7 +165,7 @@ export function ScriptSourceView({ scriptRef }: { scriptRef: string }) {
                 readOnly: true,
                 // Monaco's default for a read-only editor is a tooltip saying the editor is read
                 // only, which is true and useless. This says where writing happens instead.
-                readOnlyMessage: { value: t("blueprint.script.readOnly") },
+                readOnlyMessage: { value: tRef.current("blueprint.script.readOnly") },
                 domReadOnly: true,
                 renderLineHighlight: "none",
                 padding: EDITOR_PADDING,
@@ -151,8 +173,13 @@ export function ScriptSourceView({ scriptRef }: { scriptRef: string }) {
                 scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
             });
             editorRef.current = editor;
+            const retainedViewState = viewStateRef.current;
+            if (retainedViewState) {
+                editor.restoreViewState(retainedViewState);
+            }
             const unwatchTheme = studio.watchStudioMonacoTheme();
             dispose = () => {
+                viewStateRef.current = editor.saveViewState() ?? viewStateRef.current;
                 unwatchTheme();
                 editor.getModel()?.dispose();
                 editor.dispose();
@@ -166,7 +193,15 @@ export function ScriptSourceView({ scriptRef }: { scriptRef: string }) {
         // `source` is deliberately absent: re-creating the editor on every read would lose the
         // author's scroll position. The effect below writes new text into the model instead.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [language, t, source === null]);
+    }, [language, source === null, released]);
+
+    // Keep the read-only tooltip translated without rebuilding the editor when the locale changes.
+    useEffect(() => {
+        const editor = editorRef.current;
+        if (editor && "updateOptions" in editor) {
+            editor.updateOptions({ readOnlyMessage: { value: t("blueprint.script.readOnly") } });
+        }
+    }, [t]);
 
     useEffect(() => {
         const editor = editorRef.current;

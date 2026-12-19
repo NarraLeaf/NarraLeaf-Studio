@@ -22,9 +22,13 @@ const env = vi.hoisted(() => {
         change?: () => void;
         model: { getValue(): string; setValue(value: string): void } | null;
         readonly commands?: TextDocumentCommands;
+        viewState: object | null;
+        createCount: number;
     } = {
         model: null,
         get commands() { return textStatus.get("text")?.commands; },
+        viewState: null,
+        createCount: 0,
     };
     const disposable = () => ({ dispose: () => undefined });
     const editor = {
@@ -37,7 +41,9 @@ const env = vi.hoisted(() => {
         getSelections: () => [],
         updateOptions: () => undefined,
         layout: () => undefined,
-        dispose: () => undefined,
+        saveViewState: vi.fn(() => state.viewState),
+        restoreViewState: vi.fn(),
+        dispose: vi.fn(),
     };
     const createModel = vi.fn((text: string) => {
         let version = 1;
@@ -89,7 +95,12 @@ const env = vi.hoisted(() => {
 
 vi.mock("./studioMonaco", () => ({
     monaco: { editor: {
-        create: () => env.editor,
+        create: () => {
+            env.state.createCount += 1;
+            // A freshly created Monaco editor starts with its own blank model, not the previous one.
+            env.state.model = null;
+            return env.editor;
+        },
         createModel: env.createModel,
         EndOfLineSequence: { LF: 0, CRLF: 1 },
     } },
@@ -129,6 +140,8 @@ afterEach(() => {
     env.state.change = undefined;
     vi.useRealTimers();
     env.state.model = null;
+    env.state.viewState = null;
+    env.state.createCount = 0;
 });
 
 describe("text editor autosave", () => {
@@ -185,6 +198,49 @@ describe("text editor autosave", () => {
 
         expect(env.write).toHaveBeenCalledWith(asset, "latest edit", "utf8");
         expect(env.read).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe("text editor hidden release", () => {
+    it("keeps a dirty buffer and view state through the hidden grace period, releases Monaco, and rebuilds on return", async () => {
+        const view = render(<TextEditor tabId="text" payload={{ asset } as never} active />);
+        await waitFor(() => expect(env.createModel).toHaveBeenCalledWith("before", "plaintext"));
+        const firstModel = env.editor.getModel()!;
+        env.write.mockResolvedValue({ success: false });
+        env.state.viewState = { scrollTop: 48, cursorState: [{ position: { lineNumber: 3, column: 2 } }] };
+        act(() => firstModel.setValue("draft"));
+
+        vi.useFakeTimers();
+        view.rerender(<TextEditor tabId="text" payload={{ asset } as never} active={false} />);
+        act(() => vi.advanceTimersByTime(30_000));
+        view.rerender(<TextEditor tabId="text" payload={{ asset } as never} active />);
+        expect(env.state.createCount).toBe(1);
+        expect(env.editor.dispose).not.toHaveBeenCalled();
+
+        view.rerender(<TextEditor tabId="text" payload={{ asset } as never} active={false} />);
+        act(() => vi.advanceTimersByTime(44_999));
+        expect(env.editor.dispose).not.toHaveBeenCalled();
+        act(() => vi.advanceTimersByTime(1));
+        expect(env.editor.dispose).toHaveBeenCalledTimes(1);
+        expect(env.showNotification).not.toHaveBeenCalledWith(
+            "assets.textEditor.unsavedHeld",
+            "warning",
+            expect.anything(),
+        );
+
+        vi.useRealTimers();
+        view.rerender(<TextEditor tabId="text" payload={{ asset } as never} active />);
+        await waitFor(() => expect(env.state.createCount).toBe(2));
+        await waitFor(() => expect(env.editor.getModel()!.getValue()).toBe("draft"));
+        // The retained model comes back as-is, keeping Monaco's undo stack.
+        expect(env.createModel).toHaveBeenCalledTimes(1);
+        expect(env.editor.restoreViewState).toHaveBeenCalledWith(env.state.viewState);
+        expect(env.setModified).toHaveBeenLastCalledWith("text", true);
+
+        // Do not leave a failed close flush in flight for the next test's shared unsaved buffer.
+        env.write.mockResolvedValue({ success: true });
+        view.unmount();
+        await act(async () => { await Promise.resolve(); });
     });
 });
 

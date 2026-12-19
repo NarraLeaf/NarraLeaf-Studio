@@ -46,6 +46,26 @@ export function resolveBuildLanes(
 }
 
 /**
+ * Cap a lane ceiling by the machine's installed memory, keeping half of it
+ * available for Studio, the OS and the rest of the build. Asset lanes hold a
+ * Chromium renderer or an encoder process, so on an 8 GB machine eight of them
+ * are a memory spike even when the CPU has cores to spare.
+ *
+ * `bytesPerLane` is the caller's honest estimate, not a promise: a caller that
+ * also has a shared `MemoryBudget` still enforces the per-image peak there.
+ * An explicit environment override stays an operator escape hatch.
+ */
+export function memoryBoundLaneCeiling(
+    ceiling: number,
+    bytesPerLane: number,
+    totalBytes: number = os.totalmem(),
+): number {
+    const halfMachine = Math.max(1, Math.floor(totalBytes / 2));
+    const byMemory = Math.floor(halfMachine / Math.max(1, bytesPerLane));
+    return Math.max(1, Math.min(ceiling, byMemory));
+}
+
+/**
  * The most pieces a zip compresses at once (see parallelZip). Higher than the asset passes' ceilings
  * because a lane here is a zlib call on a thread, not a renderer or a process: it costs a megabyte of
  * input and the output it makes.

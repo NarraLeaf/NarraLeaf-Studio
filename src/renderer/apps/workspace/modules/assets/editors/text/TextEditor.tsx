@@ -20,6 +20,7 @@ import {
 import {
     textEditorContributionMatches,
     type PluginTextEditorActionDef,
+    type PluginTextEditorLanguageDef,
     type PluginTextEditorPreviewDef,
 } from "@/lib/workspace/services/ui/textEditorContributions";
 import { detectTextEncodingFromBom, textEncodingLabel, type TextEncodingId } from "@shared/types/textEncoding";
@@ -61,6 +62,34 @@ const EDITOR_PADDING = { top: 12, bottom: 12 } as const;
 
 /** House style: commit on a timer, never on the keystroke. Matches `TypeScriptBlueprintEditorPane`. */
 const AUTOSAVE_DEBOUNCE_MS = 400;
+
+/** Keep a hidden text tab's editor alive briefly, then release its Monaco resources. */
+const HIDDEN_RELEASE_GRACE_MS = 45_000;
+
+type TextEditorViewState = ReturnType<StudioMonaco.monaco.editor.IStandaloneCodeEditor["saveViewState"]>;
+type TextEditorModel = NonNullable<ReturnType<StudioMonaco.monaco.editor.IStandaloneCodeEditor["getModel"]>>;
+type RetainedTextEditor = {
+    text: string;
+    viewState: TextEditorViewState;
+    encoding: TextEncodingId;
+    lineEnding: LineEnding;
+    lossy: boolean;
+    selection: TextDocumentSelection;
+    modified: boolean;
+    version: number;
+};
+
+function resolveTextEditorLanguage(
+    studio: typeof StudioMonaco,
+    languages: readonly PluginTextEditorLanguageDef[],
+    fileName: string,
+): string {
+    const contributed = languages.find(def =>
+        textEditorContributionMatches(def.extensions, textFileExtension(fileName)),
+    );
+    return (contributed ? studio.installPluginTextEditorLanguage(contributed) : null)
+        ?? monacoLanguageForFileName(fileName);
+}
 
 /**
  * Monaco, loaded on the first text tab and shared by every one after it.
@@ -118,6 +147,8 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
 
     /** Set once Monaco has loaded and the editor exists; the load effect waits on it. */
     const [editorReady, setEditorReady] = useState(false);
+    /** True while this hidden tab has released its Monaco instance after the grace period. */
+    const [released, setReleased] = useState(false);
     /**
      * Whether the bytes on disk did not survive the decode - the document contains replacement
      * characters that no round-trip can turn back into the original bytes.
@@ -171,6 +202,11 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
     const hostRef = useRef<HTMLDivElement>(null);
     const monacoRef = useRef<typeof StudioMonaco | null>(null);
     const editorRef = useRef<StudioMonaco.monaco.editor.IStandaloneCodeEditor | null>(null);
+    const retainedRef = useRef<RetainedTextEditor | null>(null);
+    /** The live model is kept across a hidden editor release so Monaco's undo stack survives. */
+    const retainedModelRef = useRef<TextEditorModel | null>(null);
+    const loadedRef = useRef(false);
+    const releasingRef = useRef(false);
     const saveTimerRef = useRef<number | null>(null);
     const saveNeedsRetryRef = useRef(false);
     const pendingSaveRef = useRef<Promise<boolean> | null>(null);
@@ -187,6 +223,10 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
     /** The encoding a save should use, readable from callbacks that must not re-subscribe. */
     const encodingRef = useRef<TextEncodingId>(encoding);
     encodingRef.current = encoding;
+    const lineEndingRef = useRef<LineEnding>(lineEnding);
+    lineEndingRef.current = lineEnding;
+    const selectionRef = useRef<TextDocumentSelection>(selection);
+    selectionRef.current = selection;
     const lossyRef = useRef(lossyDecode);
     lossyRef.current = lossyDecode;
     /**
@@ -281,8 +321,14 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
         if (pendingSaveRef.current === pending) {
             pendingSaveRef.current = null;
             saveNeedsRetryRef.current = !saved;
-            if (saved && editorRef.current?.getModel() === model && model.getVersionId() === version) {
-                setModified(false);
+            if (saved) {
+                const retained = retainedRef.current;
+                const liveMatches = editorRef.current?.getModel() === model && model.getVersionId() === version;
+                const retainedMatches = retained?.version === version && retained.text === text;
+                if (liveMatches || retainedMatches) {
+                    if (retainedMatches) retained!.modified = false;
+                    setModified(false);
+                }
             }
         }
         return saved;
@@ -373,9 +419,47 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
         });
     }, []);
 
+    const releaseHiddenEditor = useEffectEvent(() => {
+        // A quick switch back should be free, but a tab left hidden should not keep a Monaco instance
+        // alive for the rest of the session. Flush what can be written first; a failed or lossy
+        // buffer remains in the snapshot below and is restored when the tab becomes active again.
+        void flush();
+        const editor = editorRef.current;
+        const model = editor?.getModel();
+        retainedRef.current = editor && model && loadedRef.current
+            ? {
+                text: model.getValue(),
+                viewState: editor.saveViewState(),
+                encoding: encodingRef.current,
+                lineEnding: lineEndingRef.current,
+                lossy: lossyRef.current,
+                selection: selectionRef.current,
+                modified: modifiedRef.current,
+                version: model.getVersionId(),
+            }
+            : null;
+        releasingRef.current = true;
+        setEditorReady(false);
+        setLoading(true);
+        setReleased(true);
+    });
+
+    useEffect(() => {
+        if (active) {
+            setReleased(false);
+            return;
+        }
+        const timer = window.setTimeout(() => releaseHiddenEditor(), HIDDEN_RELEASE_GRACE_MS);
+        return () => window.clearTimeout(timer);
+    }, [active]);
+
     // ---- the editor instance ------------------------------------------------
 
     useEffect(() => {
+        if (released) {
+            return;
+        }
+        releasingRef.current = false;
         const host = hostRef.current;
         if (!host) {
             return;
@@ -435,7 +519,16 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
                 moved.dispose();
                 selected.dispose();
                 unwatchTheme();
-                editor.getModel()?.dispose();
+                const model = editor.getModel();
+                if (releasingRef.current && loadedRef.current && model) {
+                    // Keep the model (and its undo stack) while only the expensive editor view goes.
+                    retainedModelRef.current = model;
+                    if (retainedRef.current) {
+                        retainedRef.current.viewState = editor.saveViewState() ?? retainedRef.current.viewState;
+                    }
+                } else {
+                    model?.dispose();
+                }
                 editor.dispose();
                 editorRef.current = null;
                 monacoRef.current = null;
@@ -444,9 +537,15 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
 
         return () => {
             cancelled = true;
+            if (releasingRef.current) {
+                dispose?.();
+                return;
+            }
             // Read before the editor goes: whatever happens to the write below, these are the
             // characters the author typed.
-            const unsaved = modifiedRef.current ? editorRef.current?.getModel()?.getValue() : undefined;
+            const unsaved = modifiedRef.current
+                ? editorRef.current?.getModel()?.getValue() ?? retainedRef.current?.text
+                : undefined;
             const hold = () => {
                 const current = assetRef.current;
                 if (unsaved === undefined || !current) return;
@@ -470,7 +569,43 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
         };
         // Created once for the life of the tab: a re-create would drop the undo stack and the
         // caret. `handleContentChanged` is stable for the same reason.
-    }, [handleContentChanged, flush]);
+    }, [handleContentChanged, flush, released]);
+
+    // Releasing the editor while hidden disposes its instance before the tab itself closes. Keep a
+    // dirty retained buffer available if the tab is then closed, just as the live-editor cleanup
+    // does when the component goes away normally.
+    useEffect(() => () => {
+        const retainedModel = retainedModelRef.current;
+        retainedModelRef.current = null;
+        if (!releasingRef.current) {
+            return;
+        }
+        const retained = retainedRef.current;
+        const current = assetRef.current;
+        const hold = () => {
+            if (!retained?.modified || !current) {
+                return;
+            }
+            holdUnsavedText(current.id, retained.text);
+            context?.services.get<UIService>(Services.UI).showNotification(
+                tRef.current("assets.textEditor.unsavedHeld", { name: current.name }),
+                "warning",
+                { sticky: true },
+            );
+        };
+        if (retained && current) {
+            if (pendingSaveRef.current) {
+                void pendingSaveRef.current.then(saved => {
+                    if (!saved || retained.modified) {
+                        hold();
+                    }
+                });
+            } else {
+                hold();
+            }
+        }
+        retainedModel?.dispose();
+    }, []);
 
     // Settings changes reach a live editor through updateOptions, never through a re-create.
     useEffect(() => {
@@ -504,6 +639,52 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
         if (!context || !asset || !assetPath || !editorReady) {
             return;
         }
+        if (reload !== null) {
+            // A deliberate reopen reads the file again rather than restoring an old hidden snapshot.
+            retainedRef.current = null;
+        }
+        const retained = retainedRef.current;
+        if (retained) {
+            const editor = editorRef.current;
+            const studio = monacoRef.current;
+            if (!editor || !studio) {
+                return;
+            }
+            retainedRef.current = null;
+            const keptModel = retainedModelRef.current;
+            retainedModelRef.current = null;
+            const next = keptModel ?? (() => {
+                const language = resolveTextEditorLanguage(studio, languagesRef.current, asset.name);
+                const created = studio.monaco.editor.createModel(retained.text, language);
+                created.setEOL(
+                    retained.lineEnding === "CRLF"
+                        ? studio.monaco.editor.EndOfLineSequence.CRLF
+                        : studio.monaco.editor.EndOfLineSequence.LF,
+                );
+                return created;
+            })();
+            const previous = editor.getModel();
+            editor.setModel(next);
+            previous?.dispose();
+            if (retained.viewState) {
+                editor.restoreViewState(retained.viewState);
+            }
+            encodingRef.current = retained.encoding;
+            lineEndingRef.current = retained.lineEnding;
+            lossyRef.current = retained.lossy;
+            selectionRef.current = retained.selection;
+            setEncoding(retained.encoding);
+            setLineEnding(retained.lineEnding);
+            setLossyDecode(retained.lossy);
+            setSelection(retained.selection);
+            setPreviewText(retained.text);
+            loadedRef.current = true;
+            setModified(retained.modified);
+            setLoading(false);
+            return;
+        }
+
+        loadedRef.current = false;
         let mounted = true;
         setLoading(true);
         setError(null);
@@ -562,12 +743,7 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
             // Monaco, and installing at registration time would drag the whole editor into
             // workspace startup for every project. Falls back to the built-in mapping when the
             // grammar is malformed - a broken plugin must not stop a file opening.
-            const contributed = languagesRef.current.find(def =>
-                textEditorContributionMatches(def.extensions, textFileExtension(asset.name)),
-            );
-            const language =
-                (contributed ? studio.installPluginTextEditorLanguage(contributed) : null)
-                ?? monacoLanguageForFileName(asset.name);
+            const language = resolveTextEditorLanguage(studio, languagesRef.current, asset.name);
             // A fresh model rather than `setValue`: swapping the model resets the undo stack, which
             // is what a reopen means, and it does not fire `onDidChangeModelContent` - so loading a
             // document never schedules a save of what was just read.
@@ -584,6 +760,7 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
             editor.setModel(next);
             previous?.dispose();
             if (reload) recordReopen(chosen);
+            loadedRef.current = true;
 
             setEncoding(chosen);
             // U+FFFD in the decoded text means the file is not in this encoding. Nothing here

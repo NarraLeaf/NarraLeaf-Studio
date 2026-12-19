@@ -307,6 +307,15 @@ export const DEV_MODE_AGENT_ANSWER_GRACE_MS = 5_000;
 export const DEV_MODE_AGENT_IDLE_MS = 5 * 60_000;
 
 /**
+ * How long an agent-held session stays alive after the author closes its window while the agent
+ * still holds it. The window is only hidden, not ended, so the agent can keep working; once the
+ * author has dismissed it, though, keep the hidden renderer and GPU surface around for seconds
+ * rather than minutes. A play-test call within this grace period puts the normal five-minute idle
+ * limit back in place.
+ */
+export const DEV_MODE_AGENT_HIDDEN_IDLE_MS = 30_000;
+
+/**
  * The `code` a refused play-test action carries (`RequestStatus.code`), so the agent tool can say
  * what to do about it without matching on prose.
  */

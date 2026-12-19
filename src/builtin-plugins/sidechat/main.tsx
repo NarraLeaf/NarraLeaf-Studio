@@ -26,8 +26,6 @@ export default definePlugin({
         const tr = createSidechatTranslator(app);
         const session = new SidechatSession(app);
         const references = new SidechatReferenceStore();
-        // Read when the panel first draws; a failure there is shown in the panel, not thrown.
-        void session.load();
 
         const unregisterPanel = app.services.ui.panels.register({
             id: PANEL_ID,

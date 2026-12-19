@@ -1593,6 +1593,13 @@ export function SidechatPanel({
     const tr = useSidechatTranslator(app);
     const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
     const referenceSnapshot = useSyncExternalStore(references.subscribe, references.getSnapshot);
+
+    // Read stored state only after the panel is first opened. Repeated mounts are harmless because
+    // the session keeps its first load promise.
+    useEffect(() => {
+        void session.load();
+    }, [session]);
+
     const [draft, setDraft] = useState("");
     const [attachments, setAttachments] = useState<SidechatUserAttachment[]>([]);
     const [attachmentBusy, setAttachmentBusy] = useState(false);

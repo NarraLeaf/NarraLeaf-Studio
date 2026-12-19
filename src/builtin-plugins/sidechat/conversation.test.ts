@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentCallResult, PluginAgentApprovalRequest, PluginAgentToolSummary } from "narraleaf-studio/plugin";
-import { messagesForRequest, modifiedTargets, runExchange, type SidechatActivity, type SidechatTurnView, type ToolsBridge } from "./conversation";
-import { SidechatError, type SidechatEvent, type SidechatMessage, type SidechatPart, type SidechatProvider, type SidechatTurn, type SidechatUserAttachment } from "./providers";
+import { MAX_MESSAGE_IMAGES } from "./attachments";
+import { compactMessagesInMemory, messagesForRequest, modifiedTargets, runExchange, type SidechatActivity, type SidechatTurnView, type ToolsBridge } from "./conversation";
+import { SidechatError, type SidechatEvent, type SidechatMessage, type SidechatPart, type SidechatProvider, type SidechatToolContent, type SidechatTurn, type SidechatUserAttachment } from "./providers";
 
 /**
  * The tool loop: what the model is sent, what a tool call does, and when a turn ends.
@@ -174,6 +175,249 @@ describe("what the model is sent", () => {
         expect(images.map(piece => (piece.type === "image" ? piece.data : ""))).toEqual(["b", "c"]);
         const first = sent[0];
         expect(first && first.role === "tool" && first.results[0].content.some(piece => piece.type === "text" && /screenshot was left out/.test(piece.text))).toBe(true);
+    });
+});
+
+describe("in-memory compaction", () => {
+    const userImage = (index: number, content = `user-image-${index}`): SidechatUserAttachment => ({
+        kind: "image",
+        name: `user-${index}.png`,
+        mimeType: "image/png",
+        content,
+        size: content.length,
+    });
+
+    it("replaces a long multimodal history in place without changing the message order", () => {
+        const fileAttachment: SidechatUserAttachment = {
+            kind: "file",
+            name: "notes.txt",
+            mimeType: "text/plain",
+            content: "keep this file",
+            size: 14,
+        };
+        const messages: SidechatMessage[] = [{
+            role: "user",
+            text: "Earlier context",
+            attachments: [
+                ...Array.from({ length: MAX_MESSAGE_IMAGES + 2 }, (_, index) => userImage(index)),
+                fileAttachment,
+            ],
+        }];
+        for (let index = 0; index < 12; index += 1) {
+            messages.push({
+                role: "assistant",
+                protocol: "openai",
+                parts: [call(`c${index}`, "story_show", { scene: `s${index}` })],
+            });
+            const content: SidechatToolContent[] = index === 11
+                ? [
+                    { type: "text", text: "before" },
+                    { type: "image" as const, mimeType: "image/png", data: `tool-image-${index}` },
+                    { type: "text", text: "long ".repeat(14_000) },
+                ]
+                : index >= 9
+                    ? [
+                        { type: "text", text: `recent ${index}` },
+                        { type: "image" as const, mimeType: "image/png", data: `tool-image-${index}` },
+                    ]
+                    : [
+                        { type: "text", text: index === 3 ? "x".repeat(70_000) : `old result ${index}` },
+                        ...(index % 3 === 0
+                            ? [{ type: "image" as const, mimeType: "image/png", data: `tool-image-${index}` }]
+                            : []),
+                    ];
+            messages.push({
+                role: "tool",
+                results: [{ callId: `c${index}`, name: "story_show", isError: index === 5, content }],
+            });
+        }
+
+        const uncompressed = structuredClone(messages);
+        const messagesRef = messages;
+        const originalFirstTool = messages[2];
+        const expected = messagesForRequest(uncompressed);
+        const returned = compactMessagesInMemory(messages);
+
+        expect(returned).toBe(messagesRef);
+        expect(messages).toBe(messagesRef);
+        expect(messages).toEqual(expected);
+        expect(messages).toEqual(messagesForRequest(messages));
+        expect(messages.map(message => message.role)).toEqual(uncompressed.map(message => message.role));
+        expect(messages[2]).not.toBe(originalFirstTool);
+
+        const user = messages[0];
+        expect(user.role).toBe("user");
+        if (user.role === "user") {
+            expect(user.text).toContain("Earlier context");
+            expect(user.text).toContain("2 earlier images left out");
+            expect((user.attachments ?? []).filter(attachment => attachment.kind === "file")).toEqual([fileAttachment]);
+            expect((user.attachments ?? []).filter(attachment => attachment.kind === "image").map(attachment => attachment.content)).toEqual([
+                "user-image-2",
+                "user-image-3",
+                "user-image-4",
+                "user-image-5",
+            ]);
+        }
+
+        const toolMessages = messages.filter(message => message.role === "tool");
+        expect(toolMessages).toHaveLength(12);
+        const firstTool = toolMessages[0];
+        expect(firstTool.role === "tool" && firstTool.results[0].content).toEqual([{
+            type: "text",
+            text: "[The result of story_show was left out to keep the conversation short. It was 2 part(s). Call story_show again if you still need it.]",
+        }]);
+        const latestImages = toolMessages.flatMap(message => message.role === "tool"
+            ? message.results.flatMap(result => result.content.filter(piece => piece.type === "image"))
+            : []);
+        expect(latestImages.map(piece => piece.type === "image" ? piece.data : "")).toEqual(["tool-image-10", "tool-image-11"]);
+        const finalTool = toolMessages[11];
+        const longText = finalTool.role === "tool" && finalTool.results[0].content.find(piece =>
+            piece.type === "text" && piece.text.includes("long")) || null;
+        expect(longText && longText.type === "text" ? longText.text.length : 0).toBeLessThan(70_000);
+        expect(longText && longText.type === "text" ? longText.text : "").toMatch(/narrower request/);
+        expect(JSON.stringify(messages).length).toBeLessThan(JSON.stringify(uncompressed).length);
+        expect(JSON.stringify(messages)).not.toContain("x".repeat(70_000));
+        expect(JSON.stringify(messages)).not.toContain("tool-image-0\"");
+        expect(JSON.stringify(messages)).not.toContain("tool-image-3\"");
+        expect(JSON.stringify(messages)).not.toContain("user-image-0");
+    });
+
+    it("keeps later model requests equivalent to the uncompressed history", () => {
+        const uncompressed: SidechatMessage[] = [{
+            role: "user",
+            text: "look",
+            attachments: Array.from({ length: MAX_MESSAGE_IMAGES + 1 }, (_, index) => userImage(index)),
+        }];
+        for (let index = 0; index < 10; index += 1) {
+            uncompressed.push({
+                role: "assistant",
+                protocol: "openai",
+                parts: [call(`c${index}`, "story_show")],
+            });
+            uncompressed.push({
+                role: "tool",
+                results: [{
+                    callId: `c${index}`,
+                    name: "story_show",
+                    isError: false,
+                    content: index === 9
+                        ? [
+                            { type: "text", text: "y".repeat(65_000) },
+                            { type: "image", mimeType: "image/png", data: "recent-image" },
+                        ]
+                        : [
+                            { type: "text", text: `result ${index}` },
+                            ...(index % 2 === 0
+                                ? [{ type: "image" as const, mimeType: "image/png", data: `image-${index}` }]
+                                : []),
+                        ],
+                }],
+            });
+        }
+        const compacted = structuredClone(uncompressed);
+        compactMessagesInMemory(compacted);
+
+        expect(messagesForRequest(compacted)).toEqual(messagesForRequest(uncompressed));
+        expect(messagesForRequest(compacted, false)).toEqual(messagesForRequest(uncompressed, false));
+
+        for (const history of [uncompressed, compacted]) {
+            history.push({ role: "user", text: "next", attachments: [userImage(99, "user-new")] });
+            history.push({ role: "assistant", protocol: "openai", parts: [call("c10", "story_show")] });
+            history.push({
+                role: "tool",
+                results: [{
+                    callId: "c10",
+                    name: "story_show",
+                    isError: false,
+                    content: [
+                        { type: "text", text: "z".repeat(61_000) },
+                        { type: "image", mimeType: "image/png", data: "image-10" },
+                    ],
+                }],
+            });
+        }
+        compactMessagesInMemory(compacted);
+
+        expect(messagesForRequest(compacted)).toEqual(messagesForRequest(uncompressed));
+        expect(messagesForRequest(compacted, false)).toEqual(messagesForRequest(uncompressed, false));
+    });
+
+    it("compacts during a turn without changing the request or the panel view", async () => {
+        const seeded: SidechatMessage[] = [{ role: "user", text: "earlier history" }];
+        for (let index = 0; index < 10; index += 1) {
+            seeded.push({
+                role: "assistant",
+                protocol: "openai",
+                parts: [call(`old-${index}`, "story_show")],
+            });
+            seeded.push({
+                role: "tool",
+                results: [{
+                    callId: `old-${index}`,
+                    name: "story_show",
+                    isError: false,
+                    content: [
+                        { type: "text", text: index === 9 ? "y".repeat(70_000) : `old ${index}` },
+                        { type: "image", mimeType: "image/png", data: `old-image-${index}` },
+                    ],
+                }],
+            });
+        }
+        const uncompressed = structuredClone(seeded);
+        const messages = seeded;
+        const messagesRef = messages;
+        const originalFirstTool = messages.find(message => message.role === "tool");
+        const toolTurn = turn([call("c-new", "story_show", { scene: "now" })], "tool_use");
+        const finalTurn = turn([text("Done.")]);
+        const { provider, requests } = scriptedProvider([toolTurn, finalTurn]);
+        const toolAnswer: AgentCallResult = {
+            ok: true,
+            content: [
+                { type: "text", text: "x".repeat(70_000) },
+                { type: "image", mimeType: "image/png", data: "new-image-a" },
+                { type: "image", mimeType: "image/png", data: "new-image-b" },
+            ],
+        };
+        const { tools } = makeTools({ story_show: toolAnswer });
+        const views: SidechatTurnView[] = [];
+        await runExchange({
+            protocol: "openai",
+            provider,
+            tools,
+            messages,
+            text: "go",
+            signal: new AbortController().signal,
+            onView: view => views.push(view),
+            titleOf: name => name,
+        });
+
+        const userMessage: SidechatMessage = { role: "user", text: "go" };
+        const assistantOne: SidechatMessage = { role: "assistant", protocol: "openai", parts: toolTurn.parts, raw: toolTurn.raw };
+        const toolMessage: SidechatMessage = {
+            role: "tool",
+            results: [{
+                callId: "c-new",
+                name: "story_show",
+                isError: false,
+                content: [
+                    { type: "text", text: "x".repeat(70_000) },
+                    { type: "image", mimeType: "image/png", data: "new-image-a" },
+                    { type: "image", mimeType: "image/png", data: "new-image-b" },
+                ],
+            }],
+        };
+        const assistantTwo: SidechatMessage = { role: "assistant", protocol: "openai", parts: finalTurn.parts, raw: finalTurn.raw };
+
+        expect(requests).toHaveLength(2);
+        expect(requests[0].messages).toEqual(messagesForRequest([...uncompressed, userMessage]));
+        expect(requests[1].messages).toEqual(messagesForRequest([...uncompressed, userMessage, assistantOne, toolMessage]));
+        expect(messages).toBe(messagesRef);
+        expect(messages).not.toContain(originalFirstTool);
+        expect(messages).toEqual(messagesForRequest([...uncompressed, userMessage, assistantOne, toolMessage, assistantTwo]));
+        expect(messages).toEqual(messagesForRequest(messages));
+        expect(JSON.stringify(messages)).not.toContain("old-image-");
+        expect(views.at(-1)).toMatchObject({ state: "done", text: "Done." });
+        expect(views.at(-1)?.tools).toEqual([{ id: "c-new", name: "story_show", title: "story_show", state: "done" }]);
     });
 });
 

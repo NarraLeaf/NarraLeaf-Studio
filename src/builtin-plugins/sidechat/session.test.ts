@@ -276,6 +276,44 @@ describe("reading what is stored", () => {
         });
     });
 
+    it("loads stored state once across concurrent and repeated panel calls", async () => {
+        const { app, agent, storage } = makeApp();
+        const readSettings = vi.spyOn(app.services.storage, "readJson");
+        const session = new SidechatSession(app);
+
+        const first = session.load();
+        const second = session.load();
+        expect(second).toBe(first);
+        await Promise.all([first, second]);
+
+        expect(session.getSnapshot().ready).toBe(true);
+        expect(readSettings).toHaveBeenCalledTimes(1);
+        expect(agent.tools.state).toHaveBeenCalledTimes(1);
+        expect(agent.secrets.list).toHaveBeenCalledTimes(1);
+        const storedReads = storage.read.mock.calls.length;
+
+        await session.load();
+        expect(readSettings).toHaveBeenCalledTimes(1);
+        expect(agent.tools.state).toHaveBeenCalledTimes(1);
+        expect(agent.secrets.list).toHaveBeenCalledTimes(1);
+        expect(storage.read).toHaveBeenCalledTimes(storedReads);
+    });
+
+    it("retries a failed first load when the panel is opened again", async () => {
+        const { app } = makeApp();
+        const readJson = vi.spyOn(app.services.storage, "readJson");
+        readJson.mockRejectedValueOnce(new Error("storage temporarily unavailable"));
+        const session = new SidechatSession(app);
+
+        await session.load();
+        expect(session.getSnapshot().error).not.toBeNull();
+
+        await session.load();
+        expect(readJson).toHaveBeenCalledTimes(2);
+        expect(session.getSnapshot().ready).toBe(true);
+        expect(session.getSnapshot().error).toBeNull();
+    });
+
     it("reads a credential this machine cannot unseal as not stored", async () => {
         const { app, written } = makeApp({ secrets: [{ name: "api.anthropic.com", available: false }] });
         written.settings = SETTINGS;

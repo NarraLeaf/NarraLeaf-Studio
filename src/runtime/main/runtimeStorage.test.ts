@@ -516,3 +516,78 @@ describe("sweepAbandonedTempFiles", () => {
         expect(await sweepAbandonedTempFiles(path.join(tempDir, "saves"))).toEqual([]);
     });
 });
+
+describe("RuntimeSaveStore cache bounds", () => {
+    let dir = "";
+
+    beforeEach(async () => {
+        dir = await fs.mkdtemp(path.join(os.tmpdir(), "nls-runtime-cache-"));
+    });
+
+    afterEach(async () => {
+        vi.restoreAllMocks();
+        await fs.rm(dir, { recursive: true, force: true });
+    });
+
+    it("evicts the least recently used save and re-reads it from disk", async () => {
+        const store = new RuntimeSaveStore(dir, { maxEntries: 2 });
+        await store.write("slot 1", { step: 1 });
+        await store.write("slot 2", { step: 2 });
+        // Touch slot 1 so slot 2 becomes the oldest entry.
+        expect((await store.read("slot 1"))?.savedGame).toEqual({ step: 1 });
+        await store.write("slot 3", { step: 3 });
+
+        const read = vi.spyOn(fs, "readFile");
+        expect((await store.read("slot 1"))?.savedGame).toEqual({ step: 1 });
+        expect(read).not.toHaveBeenCalled();
+        expect((await store.read("slot 2"))?.savedGame).toEqual({ step: 2 });
+        expect(read).toHaveBeenCalledTimes(1);
+        expect((await store.read("slot 3"))?.savedGame).toEqual({ step: 3 });
+    });
+
+    it("keeps a save under its byte budget, then re-reads it once the budget evicts it", async () => {
+        const store = new RuntimeSaveStore(dir, { maxEntries: 100, maxBytes: 512 });
+        await store.write("slot", { step: 1 }, `data:image/png;base64,${"x".repeat(2000)}`);
+
+        const read = vi.spyOn(fs, "readFile");
+        expect((await store.read("slot"))?.savedGame).toEqual({ step: 1 });
+        expect(read).toHaveBeenCalledTimes(1);
+    });
+
+    it("lists headers without promoting every save into the long-lived record cache", async () => {
+        const writer = new RuntimeSaveStore(dir);
+        await writer.write("slot 1", { step: 1 });
+        await writer.write("slot 2", { step: 2 });
+        await writer.write("slot 3", { step: 3 });
+
+        const store = new RuntimeSaveStore(dir);
+        const headers = await store.listHeaders();
+        expect(headers.map(header => header.id).sort()).toEqual(["slot 1", "slot 2", "slot 3"]);
+        expect((store as unknown as { records: Map<string, unknown> }).records.size).toBe(0);
+    });
+
+    it("does not evict a save whose write is still in flight", async () => {
+        const store = new RuntimeSaveStore(dir, { maxEntries: 1 });
+        const originalRename = fs.rename;
+        let release!: () => void;
+        let started!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const renameStarted = new Promise<void>(resolve => { started = resolve; });
+        vi.spyOn(fs, "rename").mockImplementationOnce(async (from, to) => {
+            started();
+            await gate;
+            await originalRename(from, to);
+        });
+
+        const first = store.write("slot 1", { step: 1 });
+        await renameStarted;
+        const second = store.write("slot 2", { step: 2 });
+        await Promise.resolve();
+        expect((store as unknown as { records: Map<string, unknown> }).records.has("slot 1")).toBe(true);
+
+        release();
+        await Promise.all([first, second]);
+        expect((await new RuntimeSaveStore(dir).read("slot 1"))?.savedGame).toEqual({ step: 1 });
+        expect((await new RuntimeSaveStore(dir).read("slot 2"))?.savedGame).toEqual({ step: 2 });
+    });
+});

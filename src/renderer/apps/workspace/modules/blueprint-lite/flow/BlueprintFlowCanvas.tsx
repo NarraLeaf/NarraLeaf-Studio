@@ -2879,6 +2879,8 @@ function BlueprintFlowCanvasInner({
                 nodes={nodes}
                 edges={edges}
                 nodeTypes={blueprintFlowNodeTypes}
+                // Skip off-screen nodes and edges so large graphs keep their DOM bounded.
+                onlyRenderVisibleElements
                 onNodesChange={handleNodesChange}
                 onEdgesChange={onEdgesChange}
                 isValidConnection={isValidConnection}

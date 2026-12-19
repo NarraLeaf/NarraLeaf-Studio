@@ -107,6 +107,22 @@ export function weatherRenderThreadFootprint(width: number, height: number): num
  */
 export const WEATHER_RENDER_MEMORY_BUDGET = 1024 * 1024 * 1024;
 
+/** The smallest transient budget a bake may use; one 4K thread still fits alone. */
+const WEATHER_RENDER_MIN_MEMORY_BUDGET = 256 * 1024 * 1024;
+
+/**
+ * What this machine can lend a background bake: one sixteenth of installed
+ * memory, floored at 256 MiB and capped at the existing 1 GiB budget. On an
+ * 8 GB machine that halves the old budget instead of letting a background clip
+ * compete with Studio's editor and GPU processes.
+ */
+export function weatherRenderMemoryBudget(totalBytes: number = os.totalmem()): number {
+    return Math.min(
+        WEATHER_RENDER_MEMORY_BUDGET,
+        Math.max(WEATHER_RENDER_MIN_MEMORY_BUDGET, Math.floor(totalBytes / 16)),
+    );
+}
+
 /**
  * The most threads the automatic answer will ask for. See the tables above for why it is this.
  *
@@ -118,7 +134,7 @@ export const WEATHER_RENDER_THREADS = 4;
 export function weatherRenderThreadCount(
     spec: Pick<WeatherBakeSpec, "width" | "height" | "frames">,
     cpus: number,
-    budget: number = WEATHER_RENDER_MEMORY_BUDGET,
+    budget: number = weatherRenderMemoryBudget(),
 ): number {
     return clampWeatherRenderThreads(WEATHER_RENDER_THREADS, spec, cpus, budget);
 }
@@ -178,7 +194,7 @@ export function resolveWeatherRenderThreads(
         return Math.min(override, spec.frames);
     }
     if (requested !== null) {
-        return clampWeatherRenderThreads(requested, spec, os.cpus().length, WEATHER_RENDER_MEMORY_BUDGET);
+        return clampWeatherRenderThreads(requested, spec, os.cpus().length, weatherRenderMemoryBudget());
     }
     return weatherRenderThreadCount(spec, os.cpus().length);
 }

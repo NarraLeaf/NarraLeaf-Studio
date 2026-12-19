@@ -1,7 +1,8 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, DragEvent, KeyboardEvent, MouseEvent, ReactNode } from "react";
+import type { DragEvent, KeyboardEvent, MouseEvent, ReactNode } from "react";
 import type { UISurface } from "@shared/types/ui-editor/document";
 import { LayoutTemplate, MoreVertical } from "lucide-react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "@/lib/i18n";
 import type { UseTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils/cn";
@@ -461,130 +462,188 @@ export function SurfaceList({
         onReorder?.(draggedId, gap);
     }, [halfOf, handleDragEnd, onReorder, visibleIds]);
 
+    /**
+     * The list is windowed in visual rows, not in surfaces. A tile grid has several surfaces in
+     * one row, while a narrow list has one; making the virtualiser count rows keeps both layouts
+     * using the same window and stops a large project from mounting a preview frame, caption and
+     * observer for every page at once. `measureElement` below corrects the estimate once a row is
+     * in the DOM, so the rough constants only affect the first paint.
+     */
+    const columns = layout.mode === "tiles" ? layout.columns : 1;
+    const leadingCardCount = (pageOverviewCard ? 1 : 0) + (globalBlueprintCard ? 1 : 0);
+    const itemCount = leadingCardCount + surfaces.length;
+    const rowCount = Math.ceil(itemCount / columns);
+    const scrollRef = useRef<HTMLDivElement | null>(null);
+    const attachScroller = useCallback((node: HTMLDivElement | null) => {
+        scrollRef.current = node;
+        attachList(node);
+    }, [attachList]);
+    const estimateRowSize = useCallback(
+        () => (shape === "tile" ? previewHeight + 52 : previewHeight + 14) + SURFACE_LIST_GAP,
+        [previewHeight, shape],
+    );
+    const virtualizer = useVirtualizer({
+        count: rowCount,
+        getScrollElement: () => scrollRef.current,
+        estimateSize: estimateRowSize,
+        overscan: 4,
+    });
+
+    useLayoutEffect(() => {
+        virtualizer.measure();
+    }, [columns, previewHeight, shape, virtualizer]);
+
+    const renderItem = (itemIndex: number): ReactNode => {
+        if (pageOverviewCard && itemIndex === 0) {
+            return (
+                <button
+                    key="page-overview"
+                    type="button"
+                    className={cardClass(shape)}
+                    onClick={pageOverviewCard.onClick}
+                    aria-label={pageOverviewCard.title}
+                    data-page-overview-open=""
+                >
+                    <div
+                        className={shape === "tile" ? "w-full" : "w-24 shrink-0"}
+                        style={{ height: previewHeight }}
+                    >
+                        {pageOverviewCard.preview}
+                    </div>
+                    <div className={shape === "tile" ? "mt-1.5 flex w-full items-start gap-1" : "min-w-0 flex-1"}>
+                        <CardCaption name={pageOverviewCard.title} meta={pageOverviewCard.meta} />
+                    </div>
+                </button>
+            );
+        }
+        const globalBlueprintIndex = pageOverviewCard ? 1 : 0;
+        if (globalBlueprintCard && itemIndex === globalBlueprintIndex) {
+            return (
+                <button
+                    key="global-blueprint"
+                    type="button"
+                    className={cn(
+                        cardClass(shape),
+                        "disabled:cursor-default disabled:hover:bg-surface-raised",
+                    )}
+                    disabled={!globalBlueprintCard.canOpen}
+                    onClick={globalBlueprintCard.onClick}
+                    onContextMenu={event => {
+                        event.preventDefault();
+                        if (globalBlueprintCard.canOpen) {
+                            globalBlueprintCard.onOpenInWindow();
+                        }
+                    }}
+                    data-tip={globalBlueprintCard.canOpen ? t("blueprint.entry.openInWindow") : undefined}
+                    aria-label={
+                        globalBlueprintCard.canOpen
+                            ? t("uiEditor.panel.openGlobalBlueprint")
+                            : t("uiEditor.panel.globalBlueprintUnavailable")
+                    }
+                >
+                    <div
+                        className={shape === "tile" ? "w-full" : "w-24 shrink-0"}
+                        style={{ height: previewHeight }}
+                    >
+                        {globalBlueprintCard.preview}
+                    </div>
+                    <div className={shape === "tile" ? "mt-1.5 flex w-full items-start gap-1" : "min-w-0 flex-1"}>
+                        <CardCaption
+                            name={globalBlueprintCard.title}
+                            meta={`${globalBlueprintCard.subtitle} · ${globalBlueprintCard.typeLabel}`}
+                        />
+                    </div>
+                </button>
+            );
+        }
+        const surface = surfaces[itemIndex - leadingCardCount];
+        if (!surface) {
+            return null;
+        }
+        const cardIndex = itemIndex - leadingCardCount;
+        const isEntry = surface.id === entrySurfaceId;
+        const typeLabel = getSurfaceTypeLabel(surface, isEntry, t);
+        return (
+            <SurfaceRow
+                key={surface.id}
+                surface={surface}
+                shape={shape}
+                previewHeight={previewHeight}
+                metaLabel={getSurfaceMetaLabel(surface, isEntry, t)}
+                actionsLabel={t("uiEditor.panel.surfaceActions", { label: typeLabel })}
+                contentRevision={getSurfaceContentRevision?.(surface) ?? 0}
+                renderPreview={() => renderSurfacePreview?.(surface) ?? null}
+                onSurfaceClick={onSurfaceClick}
+                onOpenMenu={onOpenMenu}
+                onSurfaceKeyDown={onSurfaceKeyDown}
+                draggable={Boolean(onReorder)}
+                dragging={draggingId === surface.id}
+                dropEdge={dropAnchor?.cardIndex === cardIndex ? dropAnchor.edge : null}
+                onDragStart={onReorder ? handleDragStart : undefined}
+                onDragEnd={onReorder ? handleDragEnd : undefined}
+                onDragOver={onReorder ? handleDragOver : undefined}
+                onDrop={onReorder ? handleDrop : undefined}
+                cardIndex={cardIndex}
+            />
+        );
+    };
 
     // Nothing to list yet: the list is empty and stays empty. The Create Page / Create Game UI
     // button is the row directly above this pane (SurfaceActions), so two lines saying there are no
     // pages and to press that button are the button described rather than offered.
     if (surfaces.length === 0 && !globalBlueprintCard) {
-        return <div ref={attachList} data-surface-list="" className={LIST_SCROLLER_CLASS} />;
+        return <div ref={attachScroller} data-surface-list="" className={LIST_SCROLLER_CLASS} />;
     }
 
-    const gridStyle: CSSProperties | undefined =
-        layout.mode === "tiles"
-            ? { gridTemplateColumns: `repeat(${layout.columns}, minmax(0, 1fr))`, gap: SURFACE_LIST_GAP }
-            : { gap: SURFACE_LIST_GAP };
-
-    // The grid is a box inside the scroller rather than the scroller itself, so the rows it adds grow
-    // the scroll height instead of being squeezed into the height the section gives the list.
+    // The windowed grid is a box inside the scroller rather than the scroller itself, so the rows
+    // it adds grow the scroll height instead of being squeezed into the height the section gives
+    // the list.
     return (
-        <div ref={attachList} data-surface-list={layout.mode} className={LIST_SCROLLER_CLASS}>
-            <div className={layout.mode === "tiles" ? "grid content-start" : "flex flex-col"} style={gridStyle}>
-                {pageOverviewCard ? (
-                    <button
-                        type="button"
-                        className={cardClass(shape)}
-                        onClick={pageOverviewCard.onClick}
-                        aria-label={pageOverviewCard.title}
-                        data-page-overview-open=""
-                    >
-                        <div
-                            className={shape === "tile" ? "w-full" : "w-24 shrink-0"}
-                            style={{ height: previewHeight }}
-                        >
-                            {pageOverviewCard.preview}
-                        </div>
-                        <div className={shape === "tile" ? "mt-1.5 flex w-full items-start gap-1" : "min-w-0 flex-1"}>
-                            <CardCaption name={pageOverviewCard.title} meta={pageOverviewCard.meta} />
-                        </div>
-                    </button>
-                ) : null}
-                {globalBlueprintCard ? (
-                    <button
-                        type="button"
-                        className={cn(
-                            cardClass(shape),
-                            "disabled:cursor-default disabled:hover:bg-surface-raised",
-                        )}
-                        disabled={!globalBlueprintCard.canOpen}
-                        onClick={globalBlueprintCard.onClick}
-                        onContextMenu={event => {
-                            event.preventDefault();
-                            if (globalBlueprintCard.canOpen) {
-                                globalBlueprintCard.onOpenInWindow();
-                            }
-                        }}
-                        data-tip={globalBlueprintCard.canOpen ? t("blueprint.entry.openInWindow") : undefined}
-                        aria-label={
-                            globalBlueprintCard.canOpen
-                                ? t("uiEditor.panel.openGlobalBlueprint")
-                                : t("uiEditor.panel.globalBlueprintUnavailable")
-                        }
-                    >
-                        <div
-                            className={shape === "tile" ? "w-full" : "w-24 shrink-0"}
-                            style={{ height: previewHeight }}
-                        >
-                            {globalBlueprintCard.preview}
-                        </div>
-                        <div className={shape === "tile" ? "mt-1.5 flex w-full items-start gap-1" : "min-w-0 flex-1"}>
-                            <CardCaption
-                                name={globalBlueprintCard.title}
-                                meta={`${globalBlueprintCard.subtitle} · ${globalBlueprintCard.typeLabel}`}
-                            />
-                        </div>
-                    </button>
-                ) : null}
-                {surfaces.map((surface, cardIndex) => {
-                    const isEntry = surface.id === entrySurfaceId;
-                    const typeLabel = getSurfaceTypeLabel(surface, isEntry, t);
+        <div ref={attachScroller} data-surface-list={layout.mode} className={LIST_SCROLLER_CLASS}>
+            <div className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+                {virtualizer.getVirtualItems().map(virtualRow => {
+                    const firstItemIndex = virtualRow.index * columns;
+                    const columnCount = Math.min(columns, itemCount - firstItemIndex);
                     return (
-                        <SurfaceRow
-                            key={surface.id}
-                            surface={surface}
-                            shape={shape}
-                            previewHeight={previewHeight}
-                            metaLabel={getSurfaceMetaLabel(surface, isEntry, t)}
-                            actionsLabel={t("uiEditor.panel.surfaceActions", { label: typeLabel })}
-                            contentRevision={getSurfaceContentRevision?.(surface) ?? 0}
-                            renderPreview={() => renderSurfacePreview?.(surface) ?? null}
-                            onSurfaceClick={onSurfaceClick}
-                            onOpenMenu={onOpenMenu}
-                            onSurfaceKeyDown={onSurfaceKeyDown}
-                            draggable={Boolean(onReorder)}
-                            dragging={draggingId === surface.id}
-                            dropEdge={dropAnchor?.cardIndex === cardIndex ? dropAnchor.edge : null}
-                            onDragStart={onReorder ? handleDragStart : undefined}
-                            onDragEnd={onReorder ? handleDragEnd : undefined}
-                            onDragOver={onReorder ? handleDragOver : undefined}
-                            onDrop={onReorder ? handleDrop : undefined}
-                            cardIndex={cardIndex}
-                        />
+                        <div
+                            key={virtualRow.key}
+                            ref={virtualizer.measureElement}
+                            data-index={virtualRow.index}
+                            className={cn(
+                                "absolute left-0 top-0 grid w-full",
+                                virtualRow.index < rowCount - 1 && "pb-2",
+                            )}
+                            style={{
+                                gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                                columnGap: SURFACE_LIST_GAP,
+                                transform: `translateY(${virtualRow.start}px)`,
+                            }}
+                        >
+                            {Array.from({ length: columnCount }, (_, column) => renderItem(firstItemIndex + column))}
+                        </div>
                     );
                 })}
-                {starterTile ? (
-                    <button
-                        type="button"
-                        onClick={starterTile.onClick}
-                        data-surface-starter-title-page=""
-                        // A row of its own in the grid: it is not one of the pages, and at a tile's
-                        // width its description would wrap to a column of single words.
-                        style={layout.mode === "tiles" ? { gridColumn: "1 / -1" } : undefined}
-                        className={cn(
-                            "group flex w-full flex-col items-start gap-1.5 rounded-md border border-dashed border-edge-strong p-3 text-left",
-                            "transition-colors duration-150 hover:border-primary hover:bg-fill-subtle focus-visible:border-primary focus-visible:bg-fill-subtle",
-                            "disabled:cursor-not-allowed disabled:opacity-50",
-                        )}
-                        {...starterTile.writeProps}
-                    >
-                        <LayoutTemplate
-                            className="h-4 w-4 text-fg-muted transition-colors duration-150 group-hover:text-primary group-disabled:text-fg-muted"
-                            aria-hidden
-                        />
-                        <span className="text-xs font-medium text-fg">{starterTile.title}</span>
-                        <span className="text-2xs text-fg-subtle">{starterTile.description}</span>
-                    </button>
-                ) : null}
             </div>
+            {starterTile ? (
+                <button
+                    type="button"
+                    onClick={starterTile.onClick}
+                    data-surface-starter-title-page=""
+                    className={cn(
+                        "group mt-2 flex w-full flex-col items-start gap-1.5 rounded-md border border-dashed border-edge-strong p-3 text-left",
+                        "transition-colors duration-150 hover:border-primary hover:bg-fill-subtle focus-visible:border-primary focus-visible:bg-fill-subtle",
+                        "disabled:cursor-not-allowed disabled:opacity-50",
+                    )}
+                    {...starterTile.writeProps}
+                >
+                    <LayoutTemplate
+                        className="h-4 w-4 text-fg-muted transition-colors duration-150 group-hover:text-primary group-disabled:text-fg-muted"
+                        aria-hidden
+                    />
+                    <span className="text-xs font-medium text-fg">{starterTile.title}</span>
+                    <span className="text-2xs text-fg-subtle">{starterTile.description}</span>
+                </button>
+            ) : null}
         </div>
     );
 }

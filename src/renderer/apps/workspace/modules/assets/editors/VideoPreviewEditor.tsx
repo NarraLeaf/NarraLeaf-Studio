@@ -58,6 +58,16 @@ const FALLBACK_FRAME_MS = 1000 / 30;
 /** How much of each end the loop-seam preview plays. */
 const SEAM_LEAD_MS = 2000;
 
+/**
+ * How long a hidden preview tab keeps its bytes, decoded media and filmstrip bitmaps before letting
+ * them go.
+ *
+ * Kept-alive tabs stay mounted for the session; without a bound every video clip opened would keep
+ * its file bytes, sound track, filmstrip and decoder in renderer memory. The grace period leaves a
+ * quick switch back instant while reclaiming tabs the author has moved on from.
+ */
+const HIDDEN_RELEASE_GRACE_MS = 45_000;
+
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2] as const;
 
 /**
@@ -115,8 +125,15 @@ function VideoPreviewBody({ tabId, payload, active }: EditorComponentProps<Video
     // an asset to the library.
     const freeze = useFreezeGuard(assetLibraryFreezeScope());
     const asset = useFollowedAsset(payload?.asset);
+    const assetKey = asset ? `${asset.id}:${asset.hash}` : null;
 
-    const { url, bytes, loading, failure } = useAssetBlobUrl(asset, videoMimeType(asset?.ext));
+    /**
+     * True once a hidden tab has stayed hidden past the grace period. While released the bytes,
+     * blob URL, decoded audio track, filmstrip and video decoder are let go; showing the tab again
+     * reads and decodes the clip again.
+     */
+    const [released, setReleased] = useState(false);
+    const { url, bytes, loading, failure } = useAssetBlobUrl(asset, videoMimeType(asset?.ext), !released);
     const [undecodable, setUndecodable] = useState(false);
     const readFailure = useMemo<AssetReadFailure | null>(
         () => failure ?? (undecodable ? { code: ASSET_UNDECODABLE } : null),
@@ -133,9 +150,15 @@ function VideoPreviewBody({ tabId, payload, active }: EditorComponentProps<Video
     const [muted, setMuted] = useState(false);
     const [transparent, setTransparent] = useState(false);
     const [audio, setAudio] = useState<AudioClip | null>(null);
+    /** Playhead to restore when a released clip is rebuilt and its new element has loaded metadata. */
+    const restorePositionRef = useRef<number | null>(null);
+    /** The asset whose timeline view was already fitted; a rebuild after release keeps the author's zoom. */
+    const fittedAssetKeyRef = useRef<string | null>(null);
 
     // A different asset, or new bytes under the same one, starts over.
     useEffect(() => {
+        restorePositionRef.current = null;
+        fittedAssetKeyRef.current = null;
         setUndecodable(false);
         setFrameSize(null);
         setDurationMs(0);
@@ -182,11 +205,24 @@ function VideoPreviewBody({ tabId, payload, active }: EditorComponentProps<Video
     // ---- loading -------------------------------------------------------------
 
     const handleLoadedMetadata = useCallback((element: HTMLVideoElement) => {
+        const restoredPosition = restorePositionRef.current;
+        restorePositionRef.current = null;
+        const keepView = fittedAssetKeyRef.current === assetKey;
+        const applyDuration = (ms: number) => {
+            setDurationMs(ms);
+            fittedAssetKeyRef.current = assetKey;
+            // A released tab rebuilding the same clip keeps the timeline zoom the author left; a
+            // freshly opened clip or new bytes still fit the whole clip in view.
+            if (!keepView) {
+                setView(fitAll(ms));
+            }
+            if (restoredPosition !== null && restoredPosition > 0) {
+                element.currentTime = Math.max(0, Math.min(restoredPosition / 1000, Math.max(0, element.duration - 0.001)));
+            }
+        };
         setFrameSize(element.videoWidth && element.videoHeight ? { width: element.videoWidth, height: element.videoHeight } : null);
         if (Number.isFinite(element.duration) && element.duration > 0) {
-            const ms = Math.round(element.duration * 1000);
-            setDurationMs(ms);
-            setView(fitAll(ms));
+            applyDuration(Math.round(element.duration * 1000));
             return;
         }
         // A clip written by a live recorder states no duration until the element has read to the end;
@@ -194,15 +230,15 @@ function VideoPreviewBody({ tabId, payload, active }: EditorComponentProps<Video
         const onDuration = () => {
             if (Number.isFinite(element.duration) && element.duration > 0) {
                 element.removeEventListener("durationchange", onDuration);
-                const ms = Math.round(element.duration * 1000);
-                setDurationMs(ms);
-                setView(fitAll(ms));
-                element.currentTime = 0;
+                applyDuration(Math.round(element.duration * 1000));
+                if (!(restoredPosition !== null && restoredPosition > 0)) {
+                    element.currentTime = 0;
+                }
             }
         };
         element.addEventListener("durationchange", onDuration);
         element.currentTime = Number.MAX_SAFE_INTEGER;
-    }, []);
+    }, [assetKey]);
 
     // The clip's sound, for the timeline's lane. Chromium's audio decoder reads the sound track out of
     // a video container just as it reads a sound file; a clip with no sound track simply refuses, and
@@ -329,6 +365,33 @@ function VideoPreviewBody({ tabId, payload, active }: EditorComponentProps<Video
             stop();
         }
     }, [active, stop]);
+
+    // A hidden tab keeps its decoded media only for the grace period, so a quick switch back is
+    // free. Showing it again clears the release state and rebuilds what was let go.
+    useEffect(() => {
+        if (active) {
+            setReleased(false);
+            return;
+        }
+        const timer = window.setTimeout(() => setReleased(true), HIDDEN_RELEASE_GRACE_MS);
+        return () => window.clearTimeout(timer);
+    }, [active]);
+
+    // Release the heavy media while a hidden tab is past its grace period: `useAssetBlobUrl` revokes
+    // the blob URL and drops the bytes, the audio track and filmstrip bitmaps are let go, and the
+    // video element clears its source and decoder. View, selection, zoom and playhead are kept.
+    useEffect(() => {
+        if (!released) {
+            return;
+        }
+        restorePositionRef.current = currentPosition();
+        setAudio(null);
+        if (video) {
+            video.pause();
+            video.removeAttribute("src");
+            video.load();
+        }
+    }, [released, video, currentPosition]);
 
     // ---- timeline view -------------------------------------------------------
 
@@ -471,7 +534,7 @@ function VideoPreviewBody({ tabId, payload, active }: EditorComponentProps<Video
     if (!asset) {
         return null;
     }
-    if (loading) {
+    if (loading || released) {
         return (
             <div className="flex h-full items-center justify-center bg-surface">
                 <div className="flex items-center gap-2 text-fg-muted">

@@ -187,7 +187,11 @@ function captureEvents() {
  * `settings` are any other global settings the profile holds, by key.
  */
 const makeManager = (
-    options: { previewAsShippedFor?: string; settings?: Record<string, unknown> } = {},
+    options: {
+        previewAsShippedFor?: string;
+        settings?: Record<string, unknown>;
+        getSystemIdleSeconds?: () => number | null;
+    } = {},
 ) => new GameTestManager({
     logger: { error: () => undefined },
     // A trusting ledger: these cases are about what the manager does once it is allowed to
@@ -209,7 +213,7 @@ const makeManager = (
             : options.settings?.[key],
     }),
     getAppInfo: () => ({ version: "0.0.0-test" }),
-} as unknown as ConstructorParameters<typeof GameTestManager>[0]);
+} as unknown as ConstructorParameters<typeof GameTestManager>[0], options);
 
 describe("GameTestManager.launch refusals", () => {
     const projectPath = path.join(os.tmpdir(), "nls-game-test-refusal");
@@ -221,6 +225,7 @@ describe("GameTestManager.launch refusals", () => {
     });
 
     afterEach(() => {
+        vi.useRealTimers();
         forgetWorkspaceFreeze(projectPath);
     });
 
@@ -272,6 +277,64 @@ describe("GameTestManager.launch refusals", () => {
         // the *next* test has mocked and pushes its exit into that test's captured events.
         rejectCompile(new Error("abandoned"));
         await first;
+    });
+
+    it("refuses a third concurrent game test across projects", async () => {
+        const rejects: Array<(error: Error) => void> = [];
+        let markSecondStarted: () => void = () => undefined;
+        const secondStarted = new Promise<void>(resolve => {
+            markSecondStarted = resolve;
+        });
+        vi.mocked(compileGameRuntimeArtifactInWorker).mockImplementation(() => {
+            return new Promise((_resolve, reject) => {
+                rejects.push(reject);
+                if (rejects.length === 2) {
+                    markSecondStarted();
+                }
+            });
+        });
+
+        const manager = makeManager();
+        const first = manager.launch({ projectPath: `${projectPath}-1`, runId: "run-1" });
+        const second = manager.launch({ projectPath: `${projectPath}-2`, runId: "run-2" });
+        await secondStarted;
+
+        const third = await manager.launch({ projectPath: `${projectPath}-3`, runId: "run-3" });
+
+        expect(third).toEqual({ ok: false, reason: expect.stringMatching(/At most 2 game tests/) });
+        expect(compileGameRuntimeArtifactInWorker).toHaveBeenCalledTimes(2);
+        for (const reject of rejects) {
+            reject(new Error("abandoned"));
+        }
+        await Promise.all([first, second]);
+    });
+
+    it("stops an active test when the machine is idle", async () => {
+        vi.useFakeTimers();
+        const worker = { kill: vi.fn() };
+        let rejectCompile: (error: Error) => void = () => undefined;
+        const started = new Promise<void>(resolve => {
+            vi.mocked(compileGameRuntimeArtifactInWorker).mockImplementation((_app, _input, hooks) => {
+                hooks?.onStart?.(worker as never);
+                resolve();
+                return new Promise((_resolve, reject) => {
+                    rejectCompile = reject;
+                    worker.kill.mockImplementation(() => reject(new Error("Build cancelled")));
+                });
+            });
+        });
+        const manager = makeManager({ getSystemIdleSeconds: () => 30 * 60 });
+        const launch = manager.launch({ projectPath, runId: "run-1" });
+        await started;
+
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(worker.kill).toHaveBeenCalled();
+        await expect(launch).resolves.toEqual({
+            ok: false,
+            reason: "The test's game launch was cancelled.",
+        });
+        vi.useRealTimers();
     });
 });
 

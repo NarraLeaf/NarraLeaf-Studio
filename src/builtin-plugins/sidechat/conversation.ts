@@ -292,22 +292,78 @@ function toolResultContent(content: AgentContent[]): SidechatToolContent[] {
         : { type: "image" as const, mimeType: piece.mimeType, data: piece.data });
 }
 
+const RESULT_CUT_TAIL = " more characters, which were left out. Call the tool again with a narrower request to read the rest.]";
+const SCREENSHOT_PLACEHOLDER = "[A screenshot was left out to keep the conversation short. Take another if you need to see the page as it is now.]";
+
 function cut(text: string, limit: number, what: string): string {
-    return text.length <= limit ? text : `${text.slice(0, limit)}\n\n[${what} continues for ${text.length - limit} more characters, which were left out. Call the tool again with a narrower request to read the rest.]`;
+    if (text.length <= limit) {
+        return text;
+    }
+    const marker = `\n\n[${what} continues for `;
+    const markerIndex = text.lastIndexOf(marker);
+    if (markerIndex >= 0 && text.endsWith(RESULT_CUT_TAIL)) {
+        const remaining = text.slice(markerIndex + marker.length, -RESULT_CUT_TAIL.length);
+        if (/^\d+$/.test(remaining)) {
+            return text;
+        }
+    }
+    return `${text.slice(0, limit)}${marker}${text.length - limit}${RESULT_CUT_TAIL}`;
+}
+
+function resultStubText(result: SidechatToolResult): string {
+    return result.isError
+        ? `[The answer to this call was left out to keep the conversation short. Call ${result.name} again if you still need it.]`
+        : `[The result of ${result.name} was left out to keep the conversation short. It was ${result.content.length} part(s). Call ${result.name} again if you still need it.]`;
+}
+
+function isElidedResult(result: SidechatToolResult): boolean {
+    if (result.content.length !== 1 || result.content[0]?.type !== "text") {
+        return false;
+    }
+    const text = result.content[0].text;
+    if (result.isError) {
+        return text === resultStubText(result);
+    }
+    const prefix = `[The result of ${result.name} was left out to keep the conversation short. It was `;
+    const suffix = ` part(s). Call ${result.name} again if you still need it.]`;
+    return text.startsWith(prefix)
+        && text.endsWith(suffix)
+        && /^\d+$/.test(text.slice(prefix.length, -suffix.length));
 }
 
 function stubFor(result: SidechatToolResult): SidechatToolResult {
+    if (isElidedResult(result)) {
+        return result;
+    }
     return {
         callId: result.callId,
         name: result.name,
         isError: result.isError,
         content: [{
             type: "text",
-            text: result.isError
-                ? `[The answer to this call was left out to keep the conversation short. Call ${result.name} again if you still need it.]`
-                : `[The result of ${result.name} was left out to keep the conversation short. It was ${result.content.length} part(s). Call ${result.name} again if you still need it.]`,
+            text: resultStubText(result),
         }],
     };
+}
+
+function earlierImageNote(count: number): string {
+    return `[${count} earlier image${count === 1 ? "" : "s"} left out to keep the conversation within the context window.]`;
+}
+
+function splitEarlierImageNote(text: string): { text: string; count: number } | null {
+    const match = /(?:^|\n\n)\[(\d+) earlier image(?:s)? left out to keep the conversation within the context window\.\]$/.exec(text);
+    if (!match) {
+        return null;
+    }
+    return { text: text.slice(0, match.index), count: Number(match[1]) };
+}
+
+function withEarlierImageNote(text: string, dropped: number): string {
+    const previous = splitEarlierImageNote(text);
+    const count = (previous?.count ?? 0) + dropped;
+    const base = previous?.text ?? text;
+    const note = earlierImageNote(count);
+    return base === "" ? note : `${base}\n\n${note}`;
 }
 
 function elideOldResults(messages: readonly SidechatMessage[]): SidechatMessage[] {
@@ -351,10 +407,9 @@ function capImages(messages: readonly SidechatMessage[]): SidechatMessage[] {
             }
             if (dropped > 0) {
                 const { attachments: _attachments, ...rest } = message;
-                const note = `[${dropped} earlier image${dropped === 1 ? "" : "s"} left out to keep the conversation within the context window.]`;
                 return {
                     ...rest,
-                    text: message.text === "" ? note : `${message.text}\n\n${note}`,
+                    text: withEarlierImageNote(message.text, dropped),
                     ...(attachments.length > 0 ? { attachments } : {}),
                 };
             }
@@ -369,7 +424,7 @@ function capImages(messages: readonly SidechatMessage[]): SidechatMessage[] {
                 content: result.content.map(piece => {
                     if (piece.type === "image" && toolToDrop > 0) {
                         toolToDrop -= 1;
-                        return { type: "text" as const, text: "[A screenshot was left out to keep the conversation short. Take another if you need to see the page as it is now.]" };
+                        return { type: "text" as const, text: SCREENSHOT_PLACEHOLDER };
                     }
                     return piece;
                 }),
@@ -396,18 +451,21 @@ function omitUnsupportedImages(messages: readonly SidechatMessage[]): SidechatMe
     return messages.map(message => {
         if (message.role === "user") {
             const attachments = message.attachments ?? [];
-            const omitted = attachments.filter(attachment =>
+            const activeImages = attachments.filter(attachment =>
                 attachment.kind === "image" && !attachment.omitted && attachment.content !== "").length;
-            if (omitted === 0) {
+            const previous = splitEarlierImageNote(message.text);
+            if (activeImages === 0 && !previous) {
                 return message;
             }
+            const omitted = activeImages + (previous?.count ?? 0);
             const kept = attachments.filter(attachment =>
                 !(attachment.kind === "image" && !attachment.omitted && attachment.content !== ""));
             const { attachments: _attachments, ...rest } = message;
+            const base = previous?.text ?? message.text;
             const note = `[${omitted} image${omitted === 1 ? "" : "s"} omitted because the selected model does not support image input.]`;
             return {
                 ...rest,
-                text: message.text === "" ? note : `${message.text}\n\n${note}`,
+                text: base === "" ? note : `${base}\n\n${note}`,
                 ...(kept.length > 0 ? { attachments: kept } : {}),
             };
         }
@@ -420,7 +478,7 @@ function omitUnsupportedImages(messages: readonly SidechatMessage[]): SidechatMe
                 let omitted = 0;
                 const content: SidechatToolContent[] = [];
                 for (const piece of result.content) {
-                    if (piece.type === "image") {
+                    if (piece.type === "image" || piece.text === SCREENSHOT_PLACEHOLDER) {
                         omitted += 1;
                     } else {
                         content.push(piece);
@@ -431,8 +489,9 @@ function omitUnsupportedImages(messages: readonly SidechatMessage[]): SidechatMe
                         type: "text",
                         text: `[${omitted} image${omitted === 1 ? "" : "s"} omitted because the selected model does not support image input.]`,
                     });
+                    return { ...result, content };
                 }
-                return { ...result, content };
+                return result;
             }),
         };
     });
@@ -440,8 +499,22 @@ function omitUnsupportedImages(messages: readonly SidechatMessage[]): SidechatMe
 
 /** The conversation as it is sent: the author's words and files, old results as stubs, images capped. */
 export function messagesForRequest(messages: readonly SidechatMessage[], supportsImage = true): SidechatMessage[] {
-    const prepared = supportsImage ? messages : omitUnsupportedImages(messages);
-    return capImages(capResultText(elideOldResults(prepared)));
+    const elided = elideOldResults(messages);
+    const prepared = supportsImage ? elided : omitUnsupportedImages(elided);
+    return capImages(capResultText(prepared));
+}
+
+/**
+ * Replace a conversation's history in place with the compacted version kept in memory. The UI
+ * transcript lives in separate entries, so this does not change what the author sees.
+ */
+export function compactMessagesInMemory(messages: SidechatMessage[]): SidechatMessage[] {
+    const compacted = messagesForRequest(messages);
+    messages.length = 0;
+    for (const message of compacted) {
+        messages.push(message);
+    }
+    return messages;
 }
 
 function lastText(parts: readonly SidechatPart[]): string {
@@ -494,6 +567,7 @@ export async function runExchange(options: {
             ? { references: options.references.map(reference => ({ ...reference })) }
             : {}),
     });
+    compactMessagesInMemory(messages);
     turnCounter += 1;
     const view: SidechatTurnView = {
         id: options.id ?? `turn-${turnCounter}`,
@@ -670,6 +744,7 @@ export async function runExchange(options: {
                 });
             }
             messages.push({ role: "tool", results });
+            compactMessagesInMemory(messages);
         }
 
         view.state = "failed";
@@ -678,5 +753,6 @@ export async function runExchange(options: {
         publish();
     } finally {
         approvalSubscription?.cancel();
+        compactMessagesInMemory(messages);
     }
 }
