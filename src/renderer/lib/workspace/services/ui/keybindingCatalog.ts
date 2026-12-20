@@ -457,6 +457,28 @@ export const KEYBINDING_CATALOG: readonly KeybindingCatalogEntry[] = [
     entry("blueprint.overview.find", "mod+f", "workspace.shell.keybindings.catalog.blueprintOverviewFind", CATEGORY.blueprint, Search),
 ];
 
+/**
+ * The parts of a group that listen on their own, by the id prefix their bindings share. Each is an
+ * editor or a panel whose keys are live only while focus is in it, filed under the group of the thing
+ * it belongs to: Assets holds the panel and three previews.
+ */
+const OWN_SURFACE_PREFIXES = [
+    "assets.audio.",
+    "assets.video.",
+    "assets.image.",
+    "blueprint.overview.",
+    "story-motion.library.",
+] as const;
+
+/**
+ * Where a binding's key is heard. Two bindings of one surface are live together, so one chord cannot
+ * serve both; two of different surfaces can share it. The group (`categoryKey`) says only where a row
+ * is listed, and a group can hold several surfaces.
+ */
+export function keybindingSurface(item: KeybindingCatalogEntry): string {
+    return OWN_SURFACE_PREFIXES.find(prefix => item.id.startsWith(prefix)) ?? item.categoryKey;
+}
+
 const CATALOG_BY_ID = new Map(KEYBINDING_CATALOG.map(item => [item.id, item]));
 
 export function getKeybindingCatalogEntry(id: string): KeybindingCatalogEntry | undefined {
