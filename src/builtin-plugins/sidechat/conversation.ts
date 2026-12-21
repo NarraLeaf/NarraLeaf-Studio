@@ -21,7 +21,7 @@
  * Comments in English per project convention.
  */
 
-import type { AgentCallResult, AgentContent, PluginAgentApprovalRequest, PluginAgentToolSummary } from "narraleaf-studio/plugin";
+import type { AgentCallResult, AgentContent, PluginAgentApprovalNotice, PluginAgentToolSummary } from "narraleaf-studio/plugin";
 import { MAX_MESSAGE_IMAGES } from "./attachments";
 import {
     SidechatError,
@@ -60,8 +60,6 @@ export type SidechatToolCall = {
     code?: string;
     /** The refusal's sentence, when the tool refused. */
     message?: string;
-    /** Present while main is waiting for an allow, deny or correction answer in the chat. */
-    approval?: PluginAgentApprovalRequest;
     /** Human-readable resource names a successful write changed, for the turn's edited-items card. */
     targets?: string[];
 };
@@ -270,7 +268,8 @@ export type ToolsBridge = {
     list(): Promise<{ success: boolean; data?: { tools: PluginAgentToolSummary[] }; error?: string }>;
     call(call: { name: string; args?: Record<string, unknown> }): Promise<{ success: boolean; data?: AgentCallResult; error?: string }>;
     cancel(): Promise<unknown>;
-    onApproval?(handler: (request: PluginAgentApprovalRequest) => void): { cancel(): void };
+    /** Main is asking the author about a call in its own window. Nothing here answers it. */
+    onAwaitingApproval?(handler: (notice: PluginAgentApprovalNotice) => void): { cancel(): void };
 };
 
 const SYSTEM_PROMPT = [
@@ -278,7 +277,7 @@ const SYSTEM_PROMPT = [
     "Your edits land live in the editor the author is watching; each write is one undo step for them, except project settings, the palette, renaming a scene or choosing the entry scene, and importing or generating assets, which have no undo in Studio's own editors either.",
     "Start by calling agent_status, then read the `workflow` chapter with agent_guide before you change anything.",
     "Read before you write: the show tools return a revision that every write must carry back.",
-    "A tool that changes the project is shown to the author in an approval card in this chat before it runs. If the author declines, nothing was changed: ask what they would prefer, or continue with tools that do not change the project.",
+    "A tool that changes the project is put to the author in a Studio window before it runs. If the author declines, nothing was changed: ask what they would prefer, or continue with tools that do not change the project.",
     "If the author gives a correction instead, nothing was changed: understand what they said was wrong, revise the proposed tool call to address it, and request approval again.",
     "Say what you are about to do in a sentence before a change, and say what you did after it, in the author's language.",
 ].join(" ");
@@ -509,13 +508,14 @@ export async function runExchange(options: {
             })),
         });
     };
-    const approvalSubscription = tools.onApproval?.(request => {
-        const target = view.tools.find(tool => tool.name === request.tool && tool.state === "running");
+    // Main asks the author in its own window and says here only that it is asking, so the row can
+    // read "waiting" instead of "running". The call's answer is still the only thing that ends it.
+    const approvalSubscription = tools.onAwaitingApproval?.(notice => {
+        const target = view.tools.find(tool => tool.name === notice.tool && tool.state === "running");
         if (!target) {
             return;
         }
         target.state = "awaiting_approval";
-        target.approval = request;
         publish();
     });
     publish();
@@ -593,7 +593,6 @@ export async function runExchange(options: {
             if (answer.stop === "max_tokens" && calls.length > 0) {
                 // A call cut off by the output ceiling parses as a shorter call; it is not one.
                 for (const call of view.tools.filter(tool => tool.state === "running" || tool.state === "awaiting_approval")) {
-                    delete call.approval;
                     call.state = "failed";
                     call.message = "The model stopped before it finished writing this call, so it was not run.";
                 }
@@ -629,7 +628,6 @@ export async function runExchange(options: {
                 const answered = await tools.call({ name: call.name, args: call.args });
                 if (!answered.success || !answered.data) {
                     if (shown) {
-                        delete shown.approval;
                         shown.state = "failed";
                         shown.message = answered.error ?? "Studio refused the request";
                     }
@@ -640,7 +638,6 @@ export async function runExchange(options: {
                 }
                 const result = answered.data;
                 if (shown) {
-                    delete shown.approval;
                     shown.state = result.ok ? "done" : "failed";
                     if (!result.ok) {
                         shown.code = result.error.code;
