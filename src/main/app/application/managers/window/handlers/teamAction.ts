@@ -229,10 +229,15 @@ export function fileNamedBy(request: TeamTransferRequest): string | null {
  * would otherwise happily read or write on its behalf.
  *
  * ⚠ **And compared again through the links on disk.** A project is a folder somebody else may
- * have made, and a link inside it - the store itself, a shard directory, or the file - would take
- * the read or the write wherever it points while the path still spells the store. So the part of
- * each path that exists is resolved to where it really is before the second comparison; the part
- * that does not exist yet is created fresh by the transfer and cannot be a link.
+ * have made, and a link inside it - `assets`, the store itself, a shard directory, or the file -
+ * would take the read or the write wherever it points while the path still spells the store. So the
+ * part of each path that exists is resolved to where it really is before the second comparison; the
+ * part that does not exist yet is created fresh by the transfer and cannot be a link.
+ *
+ * ⚠ **The second comparison starts at the project folder, not at the store.** Resolving the store
+ * and comparing against that follows a link at `assets` or `assets/content` on both sides at once,
+ * and every file below it then reads as inside. An author may keep a project behind a link of their
+ * own; below the project, the store has to be where it is spelled.
  *
  * The store itself is not a file in it. Undefined for a window with no project: a launcher has no
  * store to be inside, so nothing is.
@@ -245,8 +250,8 @@ export async function fileIsInAssetContent(projectPath: string | undefined, file
     if (!isStrictlyBelow(store, path.resolve(file))) {
         return false;
     }
-    const [realStore, realFile] = await Promise.all([realpathOfExisting(store), realpathOfExisting(file)]);
-    return isStrictlyBelow(realStore, realFile);
+    const [realProject, realFile] = await Promise.all([realpathOfExisting(projectPath), realpathOfExisting(file)]);
+    return isStrictlyBelow(path.join(realProject, "assets", "content"), realFile);
 }
 
 /** What a transfer's own copy may be called: its id, a UUID as `crypto.randomUUID()` spells one. */
