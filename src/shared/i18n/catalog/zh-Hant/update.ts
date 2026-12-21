@@ -15,7 +15,10 @@ export const update = {
         manual: "有新版本 {version} 可供下載"
     },
     errors: {
-        connection: "無法連線到下載伺服器（{reason}）"
+        connection: "無法連線到下載伺服器（{reason}）",
+        unsigned: "來自 {host} 的更新沒有簽章，未下載",
+        badSignature: "來自 {host} 的更新簽章無效，未下載",
+        noVerificationKey: "此版本不含驗證更新所需的金鑰，未下載任何內容"
     },
     versions: "目前版本 {current}",
     readyHint: "結束 Studio 時也會自動安裝",

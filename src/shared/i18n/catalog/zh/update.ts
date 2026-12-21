@@ -17,6 +17,9 @@ export const update = {
     },
     errors: {
         connection: "无法连接到下载服务器（{reason}）",
+        unsigned: "来自 {host} 的更新没有签名，未下载",
+        badSignature: "来自 {host} 的更新签名无效，未下载",
+        noVerificationKey: "此版本不含校验更新所需的密钥，未下载任何内容",
     },
     versions: "当前版本 {current}",
     readyHint: "退出 Studio 时也会自动安装",

@@ -10,10 +10,11 @@
  * release files from a CDN inside China. Studio's updater and the download page both read the copy
  * this puts there.
  *
- * Only the release's files go to GitCode - the installers, their blockmaps and the `latest*.yml`
- * feeds, exactly what the GitHub release already publishes. The GitCode repository holds a README
- * and nothing else; this never pushes code to it. The release is created against that README's
- * branch, so the source archives GitCode attaches to every release contain the README too.
+ * Only the release's files go to GitCode - the installers, their blockmaps, the `latest*.yml`
+ * feeds and the feeds' signatures, exactly what the GitHub release already publishes. The GitCode
+ * repository holds a README and nothing else; this never pushes code to it. The release is created
+ * against that README's branch, so the source archives GitCode attaches to every release contain
+ * the README too.
  *
  * The URL layout is GitHub's (`/<owner>/<repo>/releases/download/<tag>/<file>`), which is what lets
  * the download page switch hosts by origin alone and lets the updater's blockmap lookup work
@@ -24,6 +25,12 @@
  * The feeds are uploaded last. GitCode lists a release as soon as it is created, so between that
  * and the last file the newest release is a partial one; an updater that finds no `latest.yml`
  * there treats GitCode as not having the version yet, which is true.
+ *
+ * A feed goes up only with its signature (`latest.yml.sig`, made offline with
+ * scripts/sign-update-manifest.mjs and attached to the GitHub release by hand). Studio refuses a
+ * feed that has none, so a feed copied without it would turn "GitCode does not have the version
+ * yet" into an error on every installed copy that reads GitCode. One whose signature is not on the
+ * GitHub release yet is left out with a warning; the next run, once it is, uploads both.
  *
  * The upload crosses from wherever this runs into GitCode's storage in China. In the small hours
  * there a connection from GitHub's runners carries 15 MB/s; the rest of the day it carries tens of
@@ -60,8 +67,10 @@ const STALL_BYTES_PER_SECOND = 10 * 1024;
 const STALL_WINDOW_MS = 5 * 60_000;
 const PROGRESS_EVERY_MS = 60_000;
 
-/** The same set release.yml attaches to the GitHub release. */
-const RELEASE_FILE = /\.(exe|dmg|zip|blockmap)$|^latest.*\.yml$/;
+/** The set release.yml attaches to the GitHub release, and the feed signatures attached after it. */
+const RELEASE_FILE = /\.(exe|dmg|zip|blockmap)$|^latest.*\.yml(\.sig)?$/;
+/** What a feed's signature is called beside it. */
+const SIGNATURE_SUFFIX = ".sig";
 /** Files this small are compared byte for byte; an installer is left to its size. */
 const SMALL_CONTENT_COMPARE = 1 << 20;
 
@@ -291,9 +300,15 @@ async function main() {
         throw new Error(`No latest*.yml in ${from}: without it the copy is a release no updater can read.`);
     }
     // Feeds last, so a feed never points at a file that is not there yet; the rest smallest first, so
-    // a refusal shows up before the installers have spent minutes uploading.
+    // a refusal shows up before the installers have spent minutes uploading. A signature is not a
+    // feed: it goes up with the rest, and so is there before the feed it signs.
     const isFeed = file => path.basename(file).endsWith(".yml");
     files.sort((a, b) => Number(isFeed(a)) - Number(isFeed(b)) || fs.statSync(a).size - fs.statSync(b).size);
+    const unsigned = files.filter(file => isFeed(file) && !names.includes(`${path.basename(file)}${SIGNATURE_SUFFIX}`));
+    for (const feed of unsigned) {
+        const name = path.basename(feed);
+        console.log(`::warning::${name} has no ${name}${SIGNATURE_SUFFIX} on the release yet, so it is not copied. Sign it, attach the signature to the GitHub release, and run this again.`);
+    }
 
     // A version with a suffix (v2.0.0-Beta) is a pre-release, as release.yml marks it on GitHub.
     // Unmarked, it becomes GitCode's latest release, which is the one Studio updates to; whether it did
@@ -381,8 +396,12 @@ async function main() {
     if (prerelease) {
         await assertNotLatest(call, tag);
     }
-    for (const feed of files.filter(isFeed)) {
+    for (const feed of files.filter(file => isFeed(file) && !unsigned.includes(file))) {
         await upload(feed);
+    }
+    if (unsigned.length > 0) {
+        console.log(`${tag} is on GitCode without ${unsigned.map(file => path.basename(file)).join(", ")}: ${SITE}/${OWNER}/${REPO}/releases/${tag}`);
+        return;
     }
     console.log(`${tag} is on GitCode: ${SITE}/${OWNER}/${REPO}/releases/${tag}`);
 }

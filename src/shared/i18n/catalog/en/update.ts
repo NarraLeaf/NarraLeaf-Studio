@@ -24,9 +24,18 @@ export const update = {
         failed: "Version {version} could not be downloaded.",
         manual: "Version {version} is available to download.",
     },
-    /** The line under a failed status. `{reason}` is short and technical: `HTTP 502`, `net::ERR_…`. */
+    /**
+     * The line under a failed status. `{reason}` is short and technical: `HTTP 502`, `net::ERR_…`.
+     * `{host}` is the server a refused update came from: `github.com`, `gitcode.com`.
+     */
     errors: {
         connection: "Could not reach the download server ({reason}).",
+        /** The release has no signature file beside its update manifest. */
+        unsigned: "The update from {host} is not signed. It was not downloaded.",
+        /** The signature is unreadable, or does not match the manifest under any key this build trusts. */
+        badSignature: "The update from {host} has an invalid signature. It was not downloaded.",
+        /** A build made without an update key, which no release is. */
+        noVerificationKey: "This build has no key for verifying updates. Nothing was downloaded.",
     },
     /** Sits under the status line: what the running build is, and what it would become. */
     versions: "Installed {current}",
