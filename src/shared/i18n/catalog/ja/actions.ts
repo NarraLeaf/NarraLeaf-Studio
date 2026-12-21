@@ -75,6 +75,7 @@ export const actions = {
         },
         nothing: "対象なし",
         cacheBusy: "ビルドまたはプレビューで使用中",
+        storyUnreadable: "ストーリー「{story}」を読み込めない",
         noUndo: "元に戻せない",
         run: "整理",
         failed: "整理を完了できなかった：{message}",

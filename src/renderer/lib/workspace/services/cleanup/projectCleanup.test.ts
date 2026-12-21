@@ -5,7 +5,7 @@
  * Comments in English per project convention.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { registerCoreBlueprintNodes } from "@/lib/ui-editor/blueprint-nodes";
 import type { Blueprint, BlueprintGraphIr } from "@shared/types/blueprint/document";
 import type { StoryCommentThread } from "@shared/types/storyComments";
@@ -13,9 +13,13 @@ import {
     danglingBlueprintNodeIds,
     missingLineTranslationUnitIds,
     orphanCommentThreadIds,
+    runProjectCleanup,
+    scanProjectCleanup,
     withFormattedLayout,
     withoutDanglingNodes,
 } from "./projectCleanup";
+
+import { Services, type WorkspaceContext } from "../services";
 
 registerCoreBlueprintNodes();
 
@@ -98,5 +102,75 @@ describe("orphaned comments and translations", () => {
     it("finds story-line units whose line is gone, and never a namespaced unit", () => {
         const units = { "line-1": {}, "line-2": {}, "key:save": {}, "char:narra": {} };
         expect(missingLineTranslationUnitIds(units, new Set(["line-1"]))).toEqual(["line-2"]);
+    });
+});
+
+describe("a project with a story that will not open", () => {
+    /** One language with a translation of a line in the story that opens, and one in the other. */
+    function mount(broken: boolean) {
+        const document = (textId: string) => ({
+            id: `story-${textId}`,
+            scenes: {
+                scene: {
+                    id: "scene",
+                    name: "Scene",
+                    rootBlockIds: [`row-${textId}`],
+                    blocks: {
+                        [`row-${textId}`]: {
+                            id: `row-${textId}`,
+                            kind: "nodeAction",
+                            parentId: null,
+                            childrenIds: [],
+                            payload: { action: "narration", text: { textId, text: "Hello" } },
+                        },
+                    },
+                },
+            },
+            sceneOrder: ["scene"],
+        });
+        const units = { kept: {}, elsewhere: {}, gone: {} };
+        const applyUnitEdits = vi.fn();
+        const deleteThreads = vi.fn((ids: string[]) => ids.length);
+        const services: Partial<Record<Services, unknown>> = {
+            [Services.Story]: {
+                loadAllStories: async () => undefined,
+                listStories: () => [{ id: "one", name: "Main" }, { id: "two", name: "Side" }],
+                getLoadedStoryDocument: (id: string) => (id === "one" ? document("kept") : broken ? undefined : document("elsewhere")),
+            },
+            [Services.Localization]: { loadAllDocuments: async () => ["ja"], unitsOf: () => units, applyUnitEdits },
+            [Services.StoryComments]: {
+                listThreads: () => [{ id: "t1", blockId: "row-elsewhere" }, { id: "t2", blockId: "row-gone" }],
+                deleteThreads,
+            },
+            [Services.UIGraph]: { getDocument: () => ({ blueprintDocument: { blueprints: {} } }) },
+            [Services.Character]: { listCharacter: () => [] },
+            [Services.Build]: { isBuilding: () => false },
+            [Services.Preview]: { getStatus: () => "idle" },
+            [Services.FileSystem]: { isDirExists: async () => ({ ok: true, data: false }) },
+        };
+        const ctx = {
+            project: { resolve: (path: unknown) => String(path) },
+            services: { get: (id: Services) => services[id] },
+        } as unknown as WorkspaceContext;
+        return { ctx, applyUnitEdits, deleteThreads };
+    }
+
+    const selection = { tasks: new Set(["orphanComments", "orphanTranslations"] as const), overwriteAvatars: false };
+    const detect = async () => null;
+
+    it("says which story it is, and deletes neither translations nor comments", async () => {
+        const { ctx, applyUnitEdits, deleteThreads } = mount(true);
+        expect((await scanProjectCleanup(ctx)).unreadableStories).toEqual(["Side"]);
+        await expect(runProjectCleanup(ctx, selection, detect as never)).rejects.toThrow("Side");
+        expect(applyUnitEdits).not.toHaveBeenCalled();
+        expect(deleteThreads).not.toHaveBeenCalled();
+    });
+
+    it("deletes only what no story has once every story opens", async () => {
+        const { ctx, applyUnitEdits, deleteThreads } = mount(false);
+        expect((await scanProjectCleanup(ctx)).unreadableStories).toEqual([]);
+        await runProjectCleanup(ctx, selection, detect as never);
+        expect(applyUnitEdits).toHaveBeenCalledWith("ja", { set: {}, remove: ["gone"] });
+        expect(deleteThreads).toHaveBeenCalledWith(["t2"]);
     });
 });
