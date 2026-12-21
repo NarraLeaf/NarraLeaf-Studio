@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ATOMIC_WRITE_TEMP_PATTERN, ATOMIC_WRITE_TEMP_SUFFIX } from "@shared/utils/atomicWriteTemp";
 import {
+    foldWorkingPath,
+    isPortableWorkingPath,
     isVersioned,
     renderWorkingSetIgnoreFile,
     workingSetIgnorePatterns,
@@ -138,5 +140,119 @@ describe("working set policy", () => {
             expect(workingSetIgnorePatterns()).toContain(line);
         }
         expect(rendered.endsWith("\n")).toBe(true);
+    });
+});
+
+/**
+ * The stricter question, for a path that arrived from another machine and will be written on
+ * machines that read it differently. Each refusal below is a spelling that is ordinary on the
+ * machine that sent it and something else on Windows or macOS.
+ */
+describe("a path that means the same file on every machine", () => {
+    it("is an ordinary path of the working set, in its one spelling", () => {
+        for (const path of [
+            "project.json",
+            "scripts/main.ts",
+            "runtimes/puppet/live2d/index.js",
+            "editor/localization/zh-CN.json",
+            "assets/content/ab/cd/sprite.png",
+            "docs/Design Notes (v2).md",
+            "scripts/.eslintrc.json",
+            "resources/icons/derived/icon@2x.png",
+            "notes/~draft.md",
+            "notes/a~b.md",
+            "scripts/console.ts",
+            "scripts/nullable.ts",
+            "scripts/com10.ts",
+            "assets/content/dist/tile.png",
+            "世界/立绘 一.png",
+        ]) {
+            expect(isPortableWorkingPath(path), path).toBe(true);
+            expect(isVersioned(path), path).toBe(true);
+        }
+    });
+
+    it("is never a second spelling of one", () => {
+        for (const path of ["", "/project.json", "./project.json", "scripts//main.ts", "scripts/./main.ts", "scripts/", "scripts\\main.ts", "scripts/../project.json", "C:/project.json"]) {
+            expect(isPortableWorkingPath(path), path).toBe(false);
+        }
+    });
+
+    it("is not what the working set excludes, whatever case it is written in", () => {
+        for (const path of [
+            ".NLStudio/team/inbox/x",
+            ".Lore/config.toml",
+            ".GIT/hooks/pre-commit",
+            "assets/.Git/config",
+            "scripts/Node_Modules/x/index.js",
+            "NODE_MODULES/x",
+            ".ds_store",
+            "assets/THUMBS.DB",
+            "Dist/game.exe",
+            "Editor/Cache/thumb.png",
+            "editor/assets/Remote/x",
+            "Scripts/.NarraLeaf/api.d.ts",
+            "editor/ui/uidoc.json.NLTMP",
+            // The Kelvin sign and the long s are `K` and `S` to a filesystem that folds case.
+            ".nl\u017ftudio/x",
+            "node_modules".replace("d", "D") + "/x",
+            // Characters macOS leaves out of a comparison altogether.
+            ".g\u200cit/config",
+            ".nlstudio\ufeff/x",
+        ]) {
+            expect(isPortableWorkingPath(path), JSON.stringify(path)).toBe(false);
+        }
+    });
+
+    it("is not a path Windows reads as something else", () => {
+        for (const path of [
+            // A stream of another file, or a drive.
+            "scripts/main.ts:hidden",
+            ".nlstudio::$INDEX_ALLOCATION/x",
+            "C:project.json",
+            // Trailing dots and spaces are dropped.
+            ".lore./config.toml",
+            ".nlstudio /x",
+            "scripts/main.ts.",
+            "scripts/main.ts ",
+            "scripts/.../x",
+            // The short name a volume gives a long one.
+            "NLSTUD~1/team/x",
+            "LORE~1/config.toml",
+            "scripts/NODE_M~1/x",
+            "GIT~1/config",
+            // Devices, with any extension and in any case.
+            "con",
+            "scripts/NUL",
+            "scripts/nul.ts",
+            "assets/aux.tar.gz",
+            "PRN.txt",
+            "Com1",
+            "lpt9.log",
+            "scripts/con .ts",
+            "CONIN$",
+            // Control characters.
+            "scripts/a\u0000b.ts",
+            "scripts/a\nb.ts",
+            "scripts/a\u007fb.ts",
+        ]) {
+            expect(isPortableWorkingPath(path), JSON.stringify(path)).toBe(false);
+        }
+    });
+
+    it("leaves the local working set exactly as it was", () => {
+        // Each of these is in some project's history already. A repository goes on committing them;
+        // they only stop short of travelling.
+        for (const path of ["Notes~1.txt", "Dist/readme.md", "scripts/aux.ts", "docs/a:b.md", "docs/trailing.", "scripts/Node_Modules/x.js", ".Git/config"]) {
+            expect(isVersioned(path), path).toBe(true);
+            expect(isPortableWorkingPath(path), path).toBe(false);
+        }
+    });
+
+    it("folds a path the way a filesystem that ignores case compares it", () => {
+        expect(foldWorkingPath("Editor/UI/UIDoc.JSON")).toBe("editor/ui/uidoc.json");
+        expect(foldWorkingPath(".LoreIgnore")).toBe(".loreignore");
+        expect(foldWorkingPath("a\u00df/\u212aelvin/\u017f")).toBe("a\u00df/kelvin/s");
+        expect(foldWorkingPath("x./y /z")).toBe("x/y/z");
     });
 });

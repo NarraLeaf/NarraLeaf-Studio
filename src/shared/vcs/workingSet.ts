@@ -161,3 +161,89 @@ function splitRelative(repositoryRelativePath: string): string[] {
         .split(/[\\/]+/)
         .filter((segment) => segment.length > 0 && segment !== ".");
 }
+
+/**
+ * Whether a path names one file of the working set, and the same one, on every machine.
+ *
+ * {@link isVersioned} answers for a path this machine found on its own disk, where the filesystem
+ * has already decided what the path means. This answers for a path that **arrived** - from a Team
+ * server, or from a teammate through one - and will be written on machines whose filesystems read
+ * it differently from the one that sent it. Windows and macOS fold case, so `.NLStudio/x` is
+ * Studio's own state and `.GIT/hooks/x` is the repository's hooks; Windows drops trailing dots and
+ * spaces (`.lore./x`), answers to a folder's short name (`NLSTUD~1`), reads `a:b` as a stream of
+ * the file `a`, and keeps `CON`, `NUL` and their kin for devices whatever extension follows. A path
+ * that is ordinary where it was written and one of those where it lands is how a file the working
+ * set excludes gets written from outside.
+ *
+ * So this is stricter in two ways. It takes **one spelling only** - forward slashes, no empty, `.`
+ * or `..` segment, nothing absolute - so that two strings cannot name one file. And it refuses any
+ * path one of those machines would read as something else: a segment with a colon or a control
+ * character, ending in a dot or a space, holding `~` before a digit, or named for a device; and
+ * any path that {@link isVersioned} excludes once its case is folded.
+ *
+ * ⚠ **Not a replacement for {@link isVersioned}, and deliberately not folded into it.** That
+ * predicate decides what a local repository commits and must agree with the ignore file line for
+ * line. A project that already holds `Notes~1.txt`, a folder called `Dist`, or on macOS a file
+ * called `aux.ts` has them in its history; tightening the predicate would take them out of every
+ * later commit without a word. Such a file stays versioned here and simply does not travel.
+ */
+export function isPortableWorkingPath(relativePath: string): boolean {
+    if (typeof relativePath !== "string" || relativePath.length === 0) return false;
+    if (!relativePath.split("/").every(isPortableSegment)) return false;
+    return isVersioned(relativePath) && !isExcludedOnceFolded(foldWorkingPath(relativePath));
+}
+
+/** {@link isVersioned}'s three tests, asked of a folded path against the same tables, folded. */
+function isExcludedOnceFolded(folded: string): boolean {
+    const excluded = new Set([...EXCLUDED_NAMES].map(foldSegment));
+    if (folded.split("/").some((segment) => excluded.has(segment))) return true;
+    if (ATOMIC_WRITE_TEMP_PATTERN.test(folded)) return true;
+    return ROOT_EXCLUDED_DIRECTORIES.map(foldWorkingPath).some(
+        (directory) => folded === directory || folded.startsWith(`${directory}/`),
+    );
+}
+
+/**
+ * A path in the form two spellings of one file share on a filesystem that folds case: what a path
+ * that arrived is compared in, against the names the working set excludes and against any path
+ * that is reserved for something.
+ *
+ * Folded the way those filesystems fold - one character to one character, so `ß` stays `ß` - and
+ * without the characters macOS leaves out of a comparison altogether, which is how `.g\u200cit` was
+ * once `.git`. Trailing dots and spaces go as Windows drops them.
+ */
+export function foldWorkingPath(relativePath: string): string {
+    return relativePath.split("/").map(foldSegment).join("/");
+}
+
+/** Left out of a file name comparison by HFS+ and its successors. The list git guards `.git` with. */
+const IGNORED_IN_COMPARISON = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+
+function foldSegment(segment: string): string {
+    let folded = "";
+    for (const character of segment.normalize("NFC").replace(IGNORED_IN_COMPARISON, "")) {
+        // Up and back down, because that is the direction the tables go: `ſ` and the Kelvin sign
+        // are `S` and `K` to them. A character whose other case is several characters has no
+        // entry there and stays itself.
+        const upper = character.toUpperCase();
+        const one = [...upper].length === 1 ? upper : character;
+        const lower = one.toLowerCase();
+        folded += [...lower].length === 1 ? lower : one;
+    }
+    return folded.replace(/[. ]+$/, "");
+}
+
+/** Reserved on Windows whatever follows the first dot: `nul`, `NUL.txt`, `aux.tar.gz`. */
+const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9\u00b9\u00b2\u00b3])$/i;
+
+function isPortableSegment(segment: string): boolean {
+    if (segment === "" || segment === "." || segment === "..") return false;
+    // A backslash is a separator on one of the machines; a colon opens a stream or a drive there.
+    if (/[\\:]/.test(segment)) return false;
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(segment)) return false;
+    if (/[. ]$/.test(segment)) return false;
+    // A short name: `NLSTUD~1` is `.nlstudio` to a volume that generates them.
+    if (/~\d/.test(segment)) return false;
+    const stem = segment.split(".")[0].replace(/ +$/, "");
+    return !WINDOWS_DEVICE_NAME.test(stem);
+}

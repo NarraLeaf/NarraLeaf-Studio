@@ -59,7 +59,7 @@ import type { StoryDocument, StoryId, StoryLibraryEntry, StoryLibraryIndex } fro
 import { applyStoryOpToDocument, storyOpSceneReach } from "@shared/story/applyStoryOp";
 import { createEmptyStoryLibraryIndex } from "@shared/story/storyModel";
 import { applyStoryOpToLibrary } from "./storyFiles";
-import { isVersioned } from "@shared/vcs/workingSet";
+import { foldWorkingPath, isPortableWorkingPath } from "@shared/vcs/workingSet";
 import { defineEntry, isForbiddenRecordKey, ownEntry } from "@shared/utils/recordKeys";
 import { isValidLocalizationKeyName } from "@shared/types/localization";
 import { STORY_COMMENTS_DOCUMENT_PATH } from "@shared/documents/specs/storyComments";
@@ -173,13 +173,57 @@ const PATTERNS: ReadonlyArray<{ pattern: DocumentPathPattern; spec: ProjectSpec 
     spec.paths.map(path => ({ pattern: compileDocumentPathPattern(path), spec })),
 );
 
-function specFor(path: string): ProjectSpec | undefined {
-    return PATTERNS.find(entry => matchDocumentPath(entry.pattern, path) !== null)?.spec;
+/**
+ * The same patterns, for a path in the form two spellings of one file share: see
+ * {@link reservedKinds}. A parameter keeps its place and loses only the case of its name.
+ */
+const FOLDED_PATTERNS: ReadonlyArray<{ pattern: DocumentPathPattern; spec: ProjectSpec }> = PROJECT_SPECS.flatMap(spec =>
+    spec.paths.map(path => ({ pattern: compileDocumentPathPattern(foldWorkingPath(path)), spec })),
+);
+
+/** Every spec whose pattern a path matches. None for a string that is not a path at all. */
+function specsMatching(patterns: typeof PATTERNS, path: string): ProjectSpec[] {
+    try {
+        return patterns.filter(entry => matchDocumentPath(entry.pattern, path) !== null).map(entry => entry.spec);
+    } catch {
+        // The matcher throws for an absolute path, a `..` segment or an empty one. A path that
+        // arrived from another machine is asked about before anything is known of it, so the
+        // answer for those is that they are no document, not an exception in whoever asked.
+        return [];
+    }
 }
 
-/** Whether a project-relative path is a document the authority holds. */
+function specFor(path: string): ProjectSpec | undefined {
+    // Matched in the path's own spelling only. The matcher reads a backslash as a separator, and a
+    // second spelling of a document is a second name for one file.
+    return path.includes("\\") ? undefined : specsMatching(PATTERNS, path)[0];
+}
+
+/**
+ * The documents a path is on a filesystem that folds case, beyond the one it is as spelled.
+ *
+ * A path is matched exactly everywhere else, for the reason `matchDocumentPath` gives: the
+ * repository records the case a file was committed with. But a path that arrived from another
+ * machine is written on Windows and macOS too, where `Editor/UI/uidoc.json` IS the interface
+ * document. Nothing matched it, so it was an ordinary file of the configuration - and whoever may
+ * edit the configuration could put the interface, a story or the cast in place whole, past the
+ * area that guards it and past the operations it is meant to travel as. Empty for a path that is
+ * no such alias, which includes every document in its own spelling.
+ */
+function reservedKinds(path: string): string[] {
+    const exact = new Set(specsMatching(PATTERNS, path));
+    return specsMatching(FOLDED_PATTERNS, foldWorkingPath(path)).filter(spec => !exact.has(spec)).map(spec => spec.kind);
+}
+
+/**
+ * Whether a project-relative path is a document the authority holds: in its own spelling, and no
+ * other. A path that differs from one only by case, or by the separator it is written with, is
+ * neither a document nor a file that may travel ({@link isTeamFilePath}) - and that includes one
+ * which is a document as spelled and a different one once case is folded, as
+ * `editor/localization/KEYS.json` is a language's translations here and the key registry there.
+ */
 export function isProjectDocumentPath(path: string): boolean {
-    return specFor(path) !== undefined;
+    return specFor(path) !== undefined && reservedKinds(path).length === 0;
 }
 
 /**
@@ -214,21 +258,26 @@ const AREA_BY_KIND: Readonly<Record<string, ProjectArea>> = {
  * closely as the most guarded area rather than left open.
  */
 export function projectAreaOf(path: string): ProjectArea {
-    const kind = specFor(path)?.kind;
-    const byKind = kind === undefined ? undefined : AREA_BY_KIND[kind];
-    if (byKind !== undefined) {
-        return byKind;
+    // As spelled first, then as a filesystem that folds case would read it: a path that lands in
+    // the interface's folder on a teammate's machine is the interface's to guard, whatever case it
+    // was sent in. See `reservedKinds`.
+    for (const kind of [specFor(path)?.kind, ...reservedKinds(path)]) {
+        const byKind = kind === undefined ? undefined : ownEntry(AREA_BY_KIND, kind);
+        if (byKind !== undefined) {
+            return byKind;
+        }
     }
-    if (path.startsWith("editor/story/") || path === "editor/transform-presets.json") {
+    const folded = foldWorkingPath(path);
+    if (folded.startsWith("editor/story/") || folded === "editor/transform-presets.json") {
         return "story";
     }
-    if (path.startsWith("assets/") || path.startsWith("editor/assets/")) {
+    if (folded.startsWith("assets/") || folded.startsWith("editor/assets/")) {
         return "assets";
     }
-    if (path.startsWith("editor/ui/")) {
+    if (folded.startsWith("editor/ui/")) {
         return "ui";
     }
-    if (path.startsWith("editor/localization/") || path.startsWith("editor/voice/")) {
+    if (folded.startsWith("editor/localization/") || folded.startsWith("editor/voice/")) {
         return "localization";
     }
     return "config";
@@ -241,16 +290,29 @@ export const ASSET_CONTENT_ROOT = "assets/content";
  * Whether a whole-file put may address a path. Everything the project's repository keeps, except:
  * the story library and story documents, which always travel as row operations (offline too); the
  * comments' offline copy, whose truth is the server's threads; and the repository's own ignore file.
+ *
+ * ⚠ **Asked of a path that arrived, and answered for every machine it will be written on.** The
+ * path is a member's or a server's to choose and a Studio writes the file it names, so this is the
+ * stricter of the working set's two questions (`isPortableWorkingPath`): one spelling, and nothing
+ * Windows or macOS would read as a different file. The exceptions above are compared the way those
+ * filesystems compare, for the same reason - `.LoreIgnore` is the ignore file there - and a path
+ * that is a document to them and not as spelled is refused with them (see `reservedKinds`).
  */
 export function isTeamFilePath(path: string): boolean {
-    if (!isVersioned(path) || path.includes("\\") || path.startsWith("/") || path === ".loreignore") {
+    if (!isPortableWorkingPath(path)) {
         return false;
     }
-    if (path === STORY_COMMENTS_DOCUMENT_PATH || path === STORY_LIBRARY_FILE) {
+    const folded = foldWorkingPath(path);
+    if (NEVER_PUT_WHOLE.has(folded) || reservedKinds(path).length > 0) {
         return false;
     }
     return specFor(path)?.kind !== "story";
 }
+
+/** The three files no whole-file put may address, in the form {@link foldWorkingPath} gives. */
+const NEVER_PUT_WHOLE: ReadonlySet<string> = new Set(
+    [".loreignore", STORY_COMMENTS_DOCUMENT_PATH, STORY_LIBRARY_FILE].map(foldWorkingPath),
+);
 
 /**
  * Whether a path is a file that only ever travels whole: one the editor writes with no finer

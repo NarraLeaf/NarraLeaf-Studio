@@ -691,3 +691,93 @@ describe("an id that is a name every object answers to", () => {
         expect(Object.getPrototypeOf((view.get("editor/localization/keys.json") as { keys: object }).keys)).toBe(Object.prototype);
     });
 });
+
+describe("a path another machine names", () => {
+    const UI = "editor/ui/uidoc.json";
+
+    it("is a team file only in the one spelling every machine reads alike", () => {
+        for (const path of ["scripts/main.ts", "runtimes/puppet/live2d/index.js", "editor/save-schema.json", "editor/localization/zh-CN.json", UI]) {
+            expect(isTeamFilePath(path), path).toBe(true);
+        }
+        for (const path of [
+            ".NLStudio/team/inbox/x",
+            ".Lore/config.toml",
+            ".GIT/hooks/pre-commit",
+            "scripts/Node_Modules/x/index.js",
+            "scripts/main.ts:hidden",
+            "C:project.json",
+            ".lore./config.toml",
+            "scripts/main.ts ",
+            "LORE~1/config.toml",
+            "NLSTUD~1/team/x",
+            "scripts/nul.ts",
+            "AUX",
+            "scripts/a\u0000b.ts",
+            // Spellings that used to be answered with an exception rather than a no.
+            "./scripts/main.ts",
+            "scripts//main.ts",
+            "scripts/",
+            "",
+        ]) {
+            expect(isTeamFilePath(path), JSON.stringify(path)).toBe(false);
+            expect(isWholeFilePath(path), JSON.stringify(path)).toBe(false);
+        }
+    });
+
+    it("is not an ordinary file when only its case tells it from a document or a reserved file", () => {
+        // On Windows and macOS each of these IS the file it is spelled after. Classed as an ordinary
+        // file of the configuration, one of them let a member who may edit the configuration put a
+        // whole interface document, a story or the repository's ignore file in place.
+        for (const [alias, area] of [
+            ["Editor/UI/uidoc.json", "ui"],
+            ["editor/ui/UIDOC.JSON", "ui"],
+            ["editor/ui/UIGraphs.json", "ui"],
+            [`Editor/Story/Stories/${STORY}/storydoc.json`, "story"],
+            [`editor/story/stories/${STORY}/StoryDoc.json`, "story"],
+            ["editor/story/Index.json", "story"],
+            ["Editor/variables.json", "story"],
+            ["editor/Services/character.json", "characters"],
+            ["Assets/assets.metadata.image.json", "assets"],
+            ["assets/Assets.Groups.image.json", "assets"],
+            ["editor/Localization/ja.json", "localization"],
+            ["editor/localization/KEYS.json", "localization"],
+            ["Editor/voice/ja.json", "localization"],
+            ["editor/Dictionary.json", "localization"],
+        ] as const) {
+            expect(isTeamFilePath(alias), alias).toBe(false);
+            expect(isWholeFilePath(alias), alias).toBe(false);
+            expect(isProjectDocumentPath(alias), alias).toBe(false);
+            expect(projectAreaOf(alias), alias).toBe(area);
+        }
+        for (const reserved of [".LoreIgnore", ".LOREIGNORE", "Editor/story-comments.json", "editor/Story-Comments.json"]) {
+            expect(isTeamFilePath(reserved), reserved).toBe(false);
+            expect(isWholeFilePath(reserved), reserved).toBe(false);
+        }
+    });
+
+    it("is filed under the area of the folder it lands in, whatever case names that folder", () => {
+        expect(projectAreaOf("Assets/content/ab/cd/sprite.png")).toBe("assets");
+        expect(projectAreaOf("Editor/Story/animations/a.json")).toBe("story");
+        expect(projectAreaOf("EDITOR/UI/notes.txt")).toBe("ui");
+        expect(projectAreaOf("Editor/Transform-Presets.json")).toBe("story");
+        expect(projectAreaOf("editor/Voice/takes.csv")).toBe("localization");
+        expect(projectAreaOf("Scripts/main.ts")).toBe("config");
+    });
+
+    it("answers for any string at all without throwing", () => {
+        for (const path of ["", "/", "//", ".", "..", "a//b", "a/./b", "a/", "C:/x", "\\server\share", " ", "\u0000"]) {
+            expect(() => isTeamFilePath(path)).not.toThrow();
+            expect(() => isWholeFilePath(path)).not.toThrow();
+            expect(() => isProjectDocumentPath(path)).not.toThrow();
+            expect(() => projectAreaOf(path)).not.toThrow();
+            expect(isProjectDocumentPath(path), JSON.stringify(path)).toBe(false);
+        }
+        // A document is a document in its own spelling only.
+        expect(isProjectDocumentPath(UI)).toBe(true);
+        expect(isProjectDocumentPath("editor\\ui\\uidoc.json")).toBe(false);
+        // A language whose code Windows keeps for a device is still that language's document: the
+        // rule for whole files is not asked of an address the kernel builds itself.
+        expect(isProjectDocumentPath("editor/localization/con.json")).toBe(true);
+        expect(isTeamFilePath("editor/localization/con.json")).toBe(false);
+    });
+});
