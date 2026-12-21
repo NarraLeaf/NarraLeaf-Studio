@@ -9,7 +9,10 @@
  *
  * So this streams in both directions and is bounded by **silence rather than by duration**: a
  * transfer may take an hour as long as it is moving, and is given up on when nothing has moved for
- * {@link IDLE_MS}. What it shares with its neighbour is the part that matters - the same
+ * {@link IDLE_MS}. A download has two bounds more, because what it writes is whatever a server
+ * chooses to send: the length the file was announced at, enforced as the bytes arrive, and a
+ * duration that grows with that length (see {@link receiveBlob}). What it shares with its
+ * neighbour is the part that matters - the same
  * certificate authorities the author accepted, the same refusal to fall back to the system's, and
  * the same ALPN, so a file goes over exactly the connection the fingerprint was compared on.
  */
@@ -140,22 +143,79 @@ export function counting(from: number, onProgress: BlobProgress): Transform {
 }
 
 /**
+ * A server sent more of a file than the file was announced to be.
+ *
+ * Its own class because it is the one failure of a download that is not "try again": what has
+ * been written is not part of the file that was asked for, so the caller takes it out rather than
+ * going on from it.
+ */
+export class BlobOverrun extends Error {
+    constructor(limit: number) {
+        super(`that server sent more than the ${limit} bytes this file was announced at`);
+        this.name = "BlobOverrun";
+    }
+}
+
+/**
+ * The slowest a file may arrive, averaged over one attempt at receiving it.
+ *
+ * Far below any link a file is actually sent over, the slowed one used for watching a transfer
+ * included. It is not a speed anybody is held to in passing - {@link IDLE_MS} is what notices a
+ * stall - but the figure that turns a length into the longest an attempt can possibly need.
+ */
+export const SLOWEST_BYTES_PER_SECOND = 4 * 1024;
+
+/** What every attempt is allowed on top of that, so a small file is not cut off for a slow start. */
+export const RECEIVE_GRACE_MS = 5 * 60_000;
+
+/** The longest wait a timer holds. `setTimeout` treats anything past it as no wait at all. */
+const LONGEST_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * How long one attempt at receiving `remaining` bytes may take, start to finish.
+ *
+ * ⚠ **In proportion to the length, and that is what keeps it from being the limit this file's
+ * header warns against.** A flat deadline fails a large file on a slow link; this one grows with
+ * the file, at a pace no real transfer is slower than, so the only thing it ends is a response
+ * that keeps a byte arriving often enough to never look idle and would otherwise never end.
+ */
+export function receivePatienceMs(remaining: number): number {
+    const bytes = Number.isFinite(remaining) && remaining > 0 ? remaining : 0;
+    return Math.min(RECEIVE_GRACE_MS + Math.ceil((bytes / SLOWEST_BYTES_PER_SECOND) * 1000), LONGEST_TIMER_MS);
+}
+
+/**
  * Read an object into a file, from the byte this machine has already written.
  *
  * The response does not end when the server has run out of bytes: it is held while the sender is
  * still writing, so what arrives here arrives as it is sent. What ends it is the object being
  * whole, being dropped, or nothing having been written to it for a while - and the caller tells
  * those apart by asking again, which is the same thing it does after a lost connection.
+ *
+ * ⚠ **Held to the length the file was announced at, as the bytes arrive.** `limit` is the whole
+ * file's length, `from` included. The byte that would take the file past it is not written and
+ * ends the request with a {@link BlobOverrun}: the length was only ever compared once the
+ * response had ended, which left how much reached the disk before then up to the server. A length
+ * that is not one - absent, negative, not finite - admits nothing at all.
+ *
+ * And bounded in time by {@link receivePatienceMs}, for the response that never goes quiet and
+ * never ends. That one fails like a dropped connection: what arrived is kept and the next attempt
+ * goes on from it.
  */
 export async function receiveBlob(
     target: BlobTarget,
     input: {
         sink: Writable;
         from: number;
+        /** The length of the whole file, as it was announced. Nothing past it is written. */
+        limit: number;
         onProgress: BlobProgress;
         signal: AbortSignal;
+        /** How long this attempt may take, for a test that cannot wait out the real answer. */
+        patienceMs?: (remaining: number) => number;
     },
 ): Promise<{ status: number; wrote: number }> {
+    const limit = Number.isSafeInteger(input.limit) && input.limit >= 0 ? input.limit : 0;
     const request = open(target, {
         method: "GET",
         headers: input.from > 0 ? { range: `bytes=${input.from}-` } : {},
@@ -167,9 +227,17 @@ export async function receiveBlob(
             request.destroy(new BlobRequestFailed("this transfer was stopped"));
         };
         input.signal.addEventListener("abort", stop, { once: true });
+        const deadline = setTimeout(() => {
+            request.destroy(new BlobRequestFailed("that file is arriving too slowly to finish"));
+        }, (input.patienceMs ?? receivePatienceMs)(limit - input.from));
+        deadline.unref?.();
+        const finish = (): void => {
+            clearTimeout(deadline);
+            input.signal.removeEventListener("abort", stop);
+        };
 
         request.on("error", (cause: Error) => {
-            input.signal.removeEventListener("abort", stop);
+            finish();
             fail(cause);
         });
         request.setTimeout(IDLE_MS, () => {
@@ -178,24 +246,50 @@ export async function receiveBlob(
         request.on("response", (response: IncomingMessage) => {
             if (response.statusCode !== 200 && response.statusCode !== 206) {
                 response.resume();
-                input.signal.removeEventListener("abort", stop);
+                finish();
                 settle({ status: response.statusCode ?? 0, wrote });
                 return;
             }
-            response.on("data", (chunk: Buffer) => {
-                wrote += chunk.length;
-                input.onProgress(wrote);
+            // Hanging up on a response partway through makes it report that it was cut short, and
+            // a report nobody listens for is thrown. Every way this ends is already accounted for
+            // below, so this one is heard and dropped.
+            response.on("error", () => undefined);
+            // Said up front by a server that knows how much it is about to send, and then there is
+            // no reason to read any of it first.
+            const declared = count(response.headers["content-length"]);
+            if (declared !== undefined && input.from + declared > limit) {
+                finish();
+                request.destroy();
+                fail(new BlobOverrun(limit));
+                return;
+            }
+            // ⚠ Counted by a stream in the middle, for the reason `sendBlob` gives, and for one
+            // more: this is the only place a piece can be turned away before it is written.
+            const held = new Transform({
+                transform(chunk: Buffer, _encoding, done): void {
+                    if (wrote + chunk.length > limit) {
+                        done(new BlobOverrun(limit));
+                        return;
+                    }
+                    wrote += chunk.length;
+                    input.onProgress(wrote);
+                    done(null, chunk);
+                },
             });
             // ⚠ The sink is deliberately left open. This ends whenever the server runs out of
             // patience with a file that is still being written, and the next attempt appends to
             // the same handle rather than truncating what is already there.
-            pipeline(response, input.sink, { end: false })
+            pipeline(response, held, input.sink, { end: false })
                 .then(() => {
-                    input.signal.removeEventListener("abort", stop);
+                    finish();
                     settle({ status: response.statusCode ?? 0, wrote });
                 })
                 .catch((cause: unknown) => {
-                    input.signal.removeEventListener("abort", stop);
+                    finish();
+                    // The pipeline has let go of the response, and the connection behind it is
+                    // still one a server may be pouring into. Closed here, so that turning a file
+                    // away is also the end of listening to it.
+                    request.destroy();
                     fail(cause instanceof Error ? cause : new BlobRequestFailed(String(cause)));
                 });
         });

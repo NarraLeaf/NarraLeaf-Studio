@@ -46,6 +46,7 @@ import type {
 } from "@shared/types/teamTransfer";
 
 import {
+    BlobOverrun,
     describeBlob,
     dropBlob,
     figureIn,
@@ -237,10 +238,20 @@ export class TeamTransfers {
         return { ok: true, kind: "offered", size: measured.size, digest: measured.digest };
     }
 
-    /** Start collecting a file the room has and this machine does not. */
+    /**
+     * Start collecting a file the room has and this machine does not.
+     *
+     * ⚠ **Only one whose length is a length.** The length is what a download is held to as it
+     * arrives - see `receiveBlob` - and it reaches here from an operation another machine stated,
+     * so it is checked rather than assumed: a file announced at no usable length has nothing to
+     * be held to, and is refused rather than collected without a bound.
+     */
     private collect(
         request: Extract<TeamTransferRequest, { action: "collect" }>,
     ): TeamTransferOutcome {
+        if (!Number.isSafeInteger(request.size) || request.size < 0) {
+            return { ok: false, problem: { kind: "refused", detail: "that file was announced with no usable length" } };
+        }
         this.begin({
             remoteOrigin: request.remoteOrigin,
             project: request.project,
@@ -472,18 +483,35 @@ export class TeamTransfers {
 
         if (already < entry.size) {
             const sink = unpatchedFs.createWriteStream(staging, { flags: "a" });
-            let outcome: { status: number; wrote: number };
+            let outcome: { status: number; wrote: number } | "overrun";
             try {
                 outcome = await receiveBlob(target.target, {
                     sink,
                     from: already,
+                    // The length the operation naming this file gave it. Nothing past it is
+                    // written, so what a server can put on this disk is what was asked for.
+                    limit: entry.size,
                     onProgress: (bytes) => {
                         entry.bytes = bytes;
                     },
                     signal: entry.abort.signal,
                 });
+            } catch (cause) {
+                if (!(cause instanceof BlobOverrun)) {
+                    throw cause;
+                }
+                outcome = "overrun";
             } finally {
                 await new Promise<void>((settle) => sink.end(() => settle()));
+            }
+            if (outcome === "overrun") {
+                // Not a transfer that was interrupted: the server is sending something that is not
+                // this file. What landed is no part of it, so it goes, and asking again would be
+                // asking for the same thing - the same ending as a file that hashes wrongly.
+                this.deps.log(`[Team] ${entry.transferId} ran past the ${entry.size} bytes it was announced at`);
+                await fs.rm(staging, { force: true });
+                this.stop(entry, { kind: "corrupt" });
+                return;
             }
             if (outcome.status === 404) {
                 await fs.rm(staging, { force: true });
