@@ -10,6 +10,7 @@ import { TeamEarlyEdits } from "./teamEarly";
 import {
     bytesOf,
     changesSince,
+    ChunkedFile,
     contentFor,
     decodeBase64,
     encodeBase64,
@@ -822,7 +823,8 @@ export class TeamDocSync {
             return (await this.ports.files?.collect(note.path, { transferId: note.transferId, digest: note.digest, size: note.size })) ?? null;
         }
         if (revision === null) return null;
-        return this.readOne("doc.files", { revision }, note.path);
+        // The note said how large the file is; no more than that is read for it.
+        return this.readOne("doc.files", { revision }, note.path, note.size > 0 ? note.size : undefined);
     }
 
     /** The project documents of one saved version, for previewing or comparing it. Null when unreadable. */
@@ -873,42 +875,46 @@ export class TeamDocSync {
         }
         const files = new Map<string, Uint8Array>();
         for (const path of paths) {
-            const chunks: Uint8Array[] = [];
-            let offset = 0;
+            const file = new ChunkedFile();
             for (;;) {
-                const part = await this.ports.call(method, { ...extra, path, offset });
+                const part = await this.ports.call(method, { ...extra, path, offset: file.offset });
                 if (!part.ok) {
                     return null;
                 }
                 if (consistent && (readNumber(part.value, "seq") !== seq || (readText(part.value, "revision") ?? null) !== revision)) {
                     return "moved";
                 }
-                const bytes = decodeBase64(readText(part.value, "chunk") ?? "");
-                chunks.push(bytes);
-                offset += bytes.length;
-                const size = readNumber(part.value, "size") ?? 0;
-                if (offset >= size || bytes.length === 0) {
+                const took = file.take(readNumber(part.value, "size"), decodeBase64(readText(part.value, "chunk") ?? ""));
+                if (took === "refused") {
+                    console.warn("[TeamDocSync] a file came from the server larger than it was announced", JSON.stringify(path));
+                    return null;
+                }
+                if (took === "whole") {
                     break;
                 }
             }
-            files.set(path, concat(chunks));
+            files.set(path, file.bytes());
         }
         return { seq, revision, files, notes };
     }
 
-    /** One file of a listing method, a chunk at a time. Null when it cannot be read. */
-    private async readOne(method: "doc.files" | "doc.file", extra: Record<string, unknown>, path: string): Promise<Uint8Array | null> {
-        const chunks: Uint8Array[] = [];
-        let offset = 0;
+    /**
+     * One file of a listing method, a chunk at a time. Null when it cannot be read, or when more of
+     * it arrives than `limit` (what a note said its size is) or than the server first announced.
+     */
+    private async readOne(method: "doc.files" | "doc.file", extra: Record<string, unknown>, path: string, limit?: number): Promise<Uint8Array | null> {
+        const file = new ChunkedFile(limit);
         for (;;) {
-            const part = await this.ports.call(method, { ...extra, path, offset });
+            const part = await this.ports.call(method, { ...extra, path, offset: file.offset });
             if (!part.ok) return null;
-            const bytes = decodeBase64(readText(part.value, "chunk") ?? "");
-            chunks.push(bytes);
-            offset += bytes.length;
-            if (offset >= (readNumber(part.value, "size") ?? 0) || bytes.length === 0) break;
+            const took = file.take(readNumber(part.value, "size"), decodeBase64(readText(part.value, "chunk") ?? ""));
+            if (took === "refused") {
+                console.warn("[TeamDocSync] a file came from the server larger than it was announced", JSON.stringify(path));
+                return null;
+            }
+            if (took === "whole") break;
         }
-        return concat(chunks);
+        return file.bytes();
     }
 
     /**
@@ -1241,23 +1247,23 @@ export class TeamDocSync {
                 const bytes = await this.noteBytes(note, readText(first.value, "revision") ?? null);
                 return bytes === null ? null : { seq, bytes };
             }
-            const chunks: Uint8Array[] = [decodeBase64(readText(first.value, "chunk") ?? "")];
-            let offset = chunks[0]!.length;
-            const size = readNumber(first.value, "size") ?? 0;
+            const file = new ChunkedFile();
+            let took = file.take(readNumber(first.value, "size"), decodeBase64(readText(first.value, "chunk") ?? ""));
             let moved = false;
-            while (offset < size) {
-                const part = await this.ports.call("doc.file", { path, offset });
+            while (took === "more") {
+                const part = await this.ports.call("doc.file", { path, offset: file.offset });
                 if (!part.ok) return null;
                 if (readNumber(part.value, "seq") !== seq) {
                     moved = true;
                     break;
                 }
-                const bytes = decodeBase64(readText(part.value, "chunk") ?? "");
-                if (bytes.length === 0) break;
-                chunks.push(bytes);
-                offset += bytes.length;
+                took = file.take(readNumber(part.value, "size"), decodeBase64(readText(part.value, "chunk") ?? ""));
             }
-            if (!moved) return { seq, bytes: concat(chunks) };
+            if (took === "refused") {
+                console.warn("[TeamDocSync] a file came from the server larger than it was announced", JSON.stringify(path));
+                return null;
+            }
+            if (!moved) return { seq, bytes: file.bytes() };
         }
         return null;
     }
@@ -2105,14 +2111,3 @@ function readEffects(value: unknown): TeamDocEffect[] {
     return list.map(readEffect).filter((effect): effect is TeamDocEffect => effect !== null);
 }
 
-
-function concat(chunks: readonly Uint8Array[]): Uint8Array {
-    const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-    const out = new Uint8Array(total);
-    let at = 0;
-    for (const chunk of chunks) {
-        out.set(chunk, at);
-        at += chunk.length;
-    }
-    return out;
-}

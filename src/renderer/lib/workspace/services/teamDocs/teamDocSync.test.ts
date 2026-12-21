@@ -1452,6 +1452,92 @@ describe("following a team project", () => {
             expect(ada.disk.get("scripts/ok.ts")).toBe("good");
         });
 
+        describe("a file the server sends more of than it announced", () => {
+            /**
+             * A server whose listing names one more file, answered a chunk at a time by `answer`.
+             * Each answer is counted, and the server gives up by itself after a few: a window that
+             * goes on asking is the failure, and the test has to end to say so.
+             */
+            class Sending extends FakeServer {
+                asks = 0;
+                constructor(
+                    private readonly entry: Record<string, unknown>,
+                    private readonly answer: (ask: number, offset: number) => { size?: number; chunk: string },
+                ) {
+                    super();
+                }
+                override call(by: string, method: string, params: Record<string, unknown>, link?: string) {
+                    const path = this.entry.path as string;
+                    if (params.path !== path || (method !== "doc.base" && method !== "doc.files" && method !== "doc.file")) {
+                        const answered = super.call(by, method, params, link);
+                        if (!answered.ok || method !== "doc.base" || params.path !== undefined) return answered;
+                        const value = answered.value as { files: unknown[] };
+                        return { ok: true as const, value: { ...value, files: [...value.files, this.entry] } };
+                    }
+                    if (method === "doc.file" && this.entry.digest !== undefined) {
+                        return { ok: true as const, value: { seq: this.log.length, path, revision: "r0", ...this.entry } };
+                    }
+                    this.asks += 1;
+                    const offset = (params.offset as number | undefined) ?? 0;
+                    const part = this.asks > 8 ? { size: offset, chunk: "" } : this.answer(this.asks, offset);
+                    return { ok: true as const, value: { seq: method === "doc.file" ? this.log.length : 0, revision: "r0", path, offset, ...part, chunk: btoa(part.chunk) } };
+                }
+            }
+            const FILE = "scripts/big.ts";
+            const started = async (server: FakeServer) => {
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                for (let i = 0; i < 6; i += 1) await settle();
+                return ada;
+            };
+
+            it("takes a file that arrives in several chunks of the size announced", async () => {
+                const server = new Sending({ path: FILE, size: 10 }, (ask, offset) => ({ size: 10, chunk: "abcdefghij".slice(offset, offset + 4) }));
+                const ada = await started(server);
+                expect(ada.disk.get(FILE)).toBe("abcdefghij");
+                expect(server.asks).toBe(3);
+                expect(ada.sync.getView().state).toBe("online");
+            });
+
+            it("stops reading a file whose size the server keeps raising", async () => {
+                const server = new Sending({ path: FILE, size: 4 }, (ask, offset) => ({ size: offset + 8, chunk: "abcd" }));
+                const ada = await started(server);
+                expect(server.asks).toBe(2);
+                expect(ada.disk.has(FILE)).toBe(false);
+                expect(ada.sync.getView().state).not.toBe("online");
+            });
+
+            it("keeps nothing of a file whose one chunk is longer than the file", async () => {
+                const server = new Sending({ path: FILE, size: 4 }, () => ({ size: 4, chunk: "abcdefghijklmnop" }));
+                const ada = await started(server);
+                expect(server.asks).toBe(1);
+                expect(ada.disk.has(FILE)).toBe(false);
+                expect(ada.sync.getView().state).not.toBe("online");
+            });
+
+            it("reads no more for a note than the note said its file is", async () => {
+                const server = new Sending({ path: FILE, digest: "d", size: 4 }, (ask, offset) => ({ size: 12, chunk: "abcdefghijkl".slice(offset, offset + 6) }));
+                const ada = await started(server);
+                expect(server.asks).toBe(1);
+                expect(ada.disk.has(FILE)).toBe(false);
+                expect(ada.sync.getView().state).not.toBe("online");
+            });
+
+            it("puts nothing back from a file that arrives longer than announced", async () => {
+                const server = new Sending({ path: FILE }, (ask, offset) => (ask === 1 ? { size: 8, chunk: "abcd" } : { size: 8, chunk: "efghijklmnop".slice(0, 12) }));
+                const ada = new Window(server, "ada", true);
+                ada.state = { seq: 0 };
+                await ada.sync.start();
+                for (let i = 0; i < 6; i += 1) await settle();
+                ada.disk.set(FILE, "mine");
+                await (ada.sync as unknown as { putBack(path: string): Promise<void> }).putBack(FILE);
+                for (let i = 0; i < 6; i += 1) await settle();
+                expect(server.asks).toBe(2);
+                expect(ada.disk.get(FILE)).toBe("mine");
+                expect(ada.notices.at(-1)).toMatchObject({ kind: "diverged" });
+            });
+        });
+
         it("puts nothing back at a path no team project shares", async () => {
             const server = new FakeServer();
             const ada = new Window(server, "ada", true);
