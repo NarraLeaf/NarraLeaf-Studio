@@ -36,7 +36,8 @@ import { useLocalizedWidgetText } from "@/lib/ui-editor/runtime/localization/Gam
 import { BLUEPRINT_EVENTS_DISABLED_ATTR } from "@/lib/ui-editor/runtime/blueprintEventTargeting";
 import type { UIListElementExtra } from "@shared/types/ui-editor/list";
 import { useWidgetEventDispatch } from "@/lib/ui-editor/widget-modules/shared/useWidgetEventDispatch";
-import { getTextInputProps, TEXT_INPUT_SITE } from "./helpers";
+import { isUsableAppearanceModel } from "@/lib/ui-editor/widget-modules/shared/appearance/initialAppearanceModel";
+import { getTextInputProps, TEXT_INPUT_SITE, withPropsTypography } from "./helpers";
 import { isImeKeyEvent } from "@/lib/utils/imeComposition";
 
 /**
@@ -67,6 +68,7 @@ export function TextInputRenderer(props: WidgetRendererProps) {
     const runtimeStore = useWidgetRuntimeStateStore();
     const runtimeElementKey = useWidgetRuntimeElementKey(element.id);
     const p = getTextInputProps(element);
+    const appearance = p.appearance && isUsableAppearanceModel(p.appearance) ? withPropsTypography(p.appearance, p) : undefined;
     // The player's text lives in the runtime store for the session; `props.value` is only the value
     // the author set as a starting point and is never written back to the document.
     const runtimeValue = useWidgetRuntimeStoreValue(store => store.getTextInputProperties(runtimeElementKey));
@@ -97,8 +99,8 @@ export function TextInputRenderer(props: WidgetRendererProps) {
             color: p.color,
             lineHeight: p.lineHeight,
         },
-    }, p.appearance ?? undefined, resolveCtx);
-    const appearanceTransitions = resolveButtonAppearanceTransitions(p.appearance ?? undefined, resolveCtx);
+    }, appearance, resolveCtx);
+    const appearanceTransitions = resolveButtonAppearanceTransitions(appearance, resolveCtx);
     const rl = buttonResolvedVisualToRectangleLike(v);
 
     const blueprintRuntime = hostAdapter.blueprintRuntime;
