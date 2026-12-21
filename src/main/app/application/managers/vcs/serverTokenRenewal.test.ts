@@ -128,3 +128,62 @@ describe("renewing a browser sign-in", () => {
         expect(told).toEqual([]);
     });
 });
+
+/** A token that says when it ends and nothing else; only `exp` is read, and nothing verifies it. */
+function tokenEnding(inSeconds: number): string {
+    const claims = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + inSeconds })).toString("base64url");
+    return `header.${claims}.signature`;
+}
+
+type Wrapped = { withServerSession: <T>(signedIn: VcsServerSession | null, run: () => Promise<T>) => Promise<T> };
+
+/**
+ * A server that ends a version-control session when the sign-in behind it ends leaves one moment
+ * the renewal pass does not cover: Studio started after the token ran out, and something asked the
+ * server before the pass had its first turn. The call is what notices, so the call renews.
+ */
+describe("asking a server after the sign-in has ended", () => {
+    const ask = (run: () => Promise<string>): Promise<string> =>
+        (manager as unknown as Wrapped).withServerSession(ADA, run);
+
+    it("renews first, so the call goes out with a token the server still takes", async () => {
+        tokens.stored.set(ORIGIN, tokenEnding(-3600));
+        const seen: Array<string | undefined> = [];
+        const answer = await ask(async () => {
+            seen.push(tokens.stored.get(ORIGIN));
+            return "pushed";
+        });
+
+        expect(answer).toBe("pushed");
+        expect(oauth.asked).toHaveLength(1);
+        expect(seen).toEqual(["the-new-token"]);
+        expect(told).toEqual([ORIGIN]);
+    });
+
+    it("asks for nothing while the sign-in still has time on it", async () => {
+        tokens.stored.set(ORIGIN, tokenEnding(24 * 3600));
+        await ask(async () => "pushed");
+        expect(oauth.asked).toHaveLength(0);
+    });
+
+    it("spends the refresh token once when two calls notice together", async () => {
+        tokens.stored.set(ORIGIN, tokenEnding(-3600));
+        await Promise.all([ask(async () => "one"), ask(async () => "two")]);
+        expect(oauth.asked).toHaveLength(1);
+    });
+
+    it("makes the call as it stands for a sign-in that cannot be renewed", async () => {
+        // Signed in with a password: there is no refresh token, and the answer is the server's own.
+        tokens.stored.set(ORIGIN, tokenEnding(-3600));
+        tokens.refresh.clear();
+        await expect(ask(async () => "refused by the server, as before")).resolves.toBe("refused by the server, as before");
+        expect(oauth.asked).toHaveLength(0);
+    });
+
+    it("makes the call all the same when the renewal could not reach the server", async () => {
+        tokens.stored.set(ORIGIN, tokenEnding(-3600));
+        oauth.answer.value = { ok: false, reason: "unreachable" };
+        await expect(ask(async () => "the call's own answer")).resolves.toBe("the call's own answer");
+        expect(tokens.refresh.get(ORIGIN)).toBe("a-refresh-token");
+    });
+});

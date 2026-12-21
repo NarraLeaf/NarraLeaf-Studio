@@ -548,6 +548,11 @@ const RENEW_FIRST_DELAY_MS = 15_000;
 const RENEW_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** A browser sign-in is renewed once its token has less than this left. */
 const RENEW_BEFORE_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * How close to its end a sign-in is taken as ended by a call about to use it. A call takes time
+ * to arrive, and a token with seconds left is refused by the time it does.
+ */
+const LAPSED_WITHIN_MS = 60 * 1000;
 /** How long a refresh token waits for `addServer` before it is dropped. */
 const PENDING_REFRESH_MS = 10 * 60 * 1000;
 
@@ -1095,6 +1100,7 @@ export class VcsManager extends Manager {
         run: () => Promise<T>,
         remoteOrigin: string | null = null,
     ): Promise<T> {
+        await this.renewLapsedSignIn(signedIn);
         try {
             return await run();
         } catch (error) {
@@ -2804,39 +2810,94 @@ export class VcsManager extends Manager {
     public async renewServerTokens(now: number = Date.now()): Promise<void> {
         const state = this.app.getGlobalState();
         for (const session of this.storedServerSessions()) {
-            const refreshToken = recallServerRefreshToken(state, session.remoteOrigin);
-            if (refreshToken === null) continue;
+            if (recallServerRefreshToken(state, session.remoteOrigin) === null) continue;
             const token = recallServerToken(state, session.remoteOrigin);
             const expires = token === null ? null : tokenExpiry(token);
             if (expires !== null && expires - now > RENEW_BEFORE_MS) continue;
-
-            const renewed = await refreshWithServer({
-                authUrl: session.authUrl,
-                refreshToken,
-                userDataDir: this.app.getUserDataDir(),
-            });
-            if (!renewed.ok) {
-                if (renewed.reason === "refused") {
-                    forgetServerRefreshToken(state, session.remoteOrigin);
-                    this.app.logger.warn("[Vcs] The sign-in to", session.remoteOrigin, "was ended by the server");
-                } else {
-                    // Kept, and tried again on the next round. Said all the same: a renewal that
-                    // fails without a word is a sign-in that lapses with nothing in the log to
-                    // say it was ever attempted.
-                    this.app.logger.warn(
-                        "[Vcs] Could not renew the sign-in to", session.remoteOrigin,
-                        `(${renewed.reason}); trying again later`,
-                    );
-                }
-                continue;
-            }
-            rememberServerRefreshToken(state, session.remoteOrigin, renewed.refreshToken);
-            rememberServerToken(state, session.remoteOrigin, renewed.token);
-            this.app.logger.info("[Vcs] Renewed the sign-in to", session.remoteOrigin);
-            this.onServerToken?.(session.remoteOrigin);
-            // The version-control backend holds a copy of its own; hand it the new one.
-            await this.presentStoredToken(session).catch(() => false);
+            await this.renewServerSession(session);
         }
+    }
+
+    /**
+     * Renew the sign-in a call is about to use, when its token has already ended.
+     *
+     * {@link renewServerTokens} runs a little after start and then every few hours, which leaves
+     * one moment uncovered: Studio opened after the token ran out, and something asked the server
+     * before the first pass had its turn. A server that ends a version-control session when the
+     * sign-in behind it ends answers that call with a refusal, to somebody whose sign-in was a
+     * renewal away from working. The call is what notices, so the call renews.
+     *
+     * Only what can be told for certain: a token whose end cannot be read is left to the pass, and
+     * a sign-in with no refresh token (one made with a password) has nothing to renew with. Nothing
+     * here fails the call - whatever the renewal could not do, the call goes on and gives its own
+     * answer, which is the one there was before this existed.
+     */
+    private async renewLapsedSignIn(signedIn: VcsServerSession | null, now: number = Date.now()): Promise<void> {
+        if (signedIn === null) return;
+        const state = this.app.getGlobalState();
+        const token = recallServerToken(state, signedIn.remoteOrigin);
+        const expires = token === null ? null : tokenExpiry(token);
+        if (expires === null || expires - now > LAPSED_WITHIN_MS) return;
+        if (recallServerRefreshToken(state, signedIn.remoteOrigin) === null) return;
+        // Read again for the reason presentStoredToken reads it again: a sign-in replaced by
+        // another account since the caller looked is not the one the caller meant.
+        const session = this.storedServerSession(signedIn.remoteOrigin);
+        if (session === null || session.account.userId !== signedIn.account.userId) return;
+        await this.renewServerSession(session).catch(() => false);
+    }
+
+    /** Renewals under way, by server. */
+    private readonly renewing = new Map<string, Promise<boolean>>();
+
+    /**
+     * Renew one sign-in, once however many ask.
+     *
+     * A refresh token is spent by its first use. Two renewals started together would present the
+     * same one, and a server takes the second as a refresh token that has leaked: it refuses, and
+     * may end the sign-in it belongs to. Whoever asks while one is under way waits for that one.
+     */
+    private renewServerSession(session: VcsServerSession): Promise<boolean> {
+        const underWay = this.renewing.get(session.remoteOrigin);
+        if (underWay !== undefined) return underWay;
+        const started = this.renewServerSessionOnce(session).finally(() => {
+            this.renewing.delete(session.remoteOrigin);
+        });
+        this.renewing.set(session.remoteOrigin, started);
+        return started;
+    }
+
+    /** True when the sign-in has a new token. */
+    private async renewServerSessionOnce(session: VcsServerSession): Promise<boolean> {
+        const state = this.app.getGlobalState();
+        const refreshToken = recallServerRefreshToken(state, session.remoteOrigin);
+        if (refreshToken === null) return false;
+        const renewed = await refreshWithServer({
+            authUrl: session.authUrl,
+            refreshToken,
+            userDataDir: this.app.getUserDataDir(),
+        });
+        if (!renewed.ok) {
+            if (renewed.reason === "refused") {
+                forgetServerRefreshToken(state, session.remoteOrigin);
+                this.app.logger.warn("[Vcs] The sign-in to", session.remoteOrigin, "was ended by the server");
+            } else {
+                // Kept, and tried again on the next round. Said all the same: a renewal that
+                // fails without a word is a sign-in that lapses with nothing in the log to
+                // say it was ever attempted.
+                this.app.logger.warn(
+                    "[Vcs] Could not renew the sign-in to", session.remoteOrigin,
+                    `(${renewed.reason}); trying again later`,
+                );
+            }
+            return false;
+        }
+        rememberServerRefreshToken(state, session.remoteOrigin, renewed.refreshToken);
+        rememberServerToken(state, session.remoteOrigin, renewed.token);
+        this.app.logger.info("[Vcs] Renewed the sign-in to", session.remoteOrigin);
+        this.onServerToken?.(session.remoteOrigin);
+        // The version-control backend holds a copy of its own; hand it the new one.
+        await this.presentStoredToken(session).catch(() => false);
+        return true;
     }
 
     /**
