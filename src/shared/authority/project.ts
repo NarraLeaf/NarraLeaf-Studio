@@ -21,6 +21,7 @@ import type {
 } from "@shared/live/ops";
 import { insertLiveRecordBefore } from "@shared/live/config";
 import { opClaimKeys } from "@shared/live/ops";
+import { bundlePathIsInside, isLiveAssetBytes } from "@shared/live/blobs";
 import { liveDocumentPath } from "@shared/live/sharedDocuments";
 import { applyUIParts } from "@shared/live/uiParts";
 import { applyUIGraphParts } from "@shared/live/uiGraphParts";
@@ -950,6 +951,8 @@ function applyAssets(view: KernelProjectView, path: string, op: LiveAssetOp): Pr
     switch (op.op) {
         case "update-asset":
         case "replace-asset-content":
+            // Bytes that are not said are a replacement nobody can carry out: see `isLiveAssetBytes`.
+            if (op.op === "replace-asset-content" && !isLiveAssetBytes(op.bytes)) return { changed: false, touched: [] };
             if (!records[op.assetId]) return { changed: false, touched: [] };
             records[op.assetId] = { ...(op.record as Record<string, unknown>) };
             break;
@@ -969,7 +972,9 @@ function applyAssets(view: KernelProjectView, path: string, op: LiveAssetOp): Pr
             let created = false;
             for (const create of op.creates) {
                 const record = create.record as Record<string, unknown>;
-                if (typeof record.id !== "string" || records[record.id]) continue;
+                // Skipped like a record with no id, and for its reason: one creation that cannot be
+                // carried out does not take the assets filed beside it.
+                if (typeof record.id !== "string" || records[record.id] || !isLiveAssetBytes(create.bytes)) continue;
                 records[record.id] = { ...record };
                 created = true;
             }
@@ -1075,18 +1080,28 @@ function applyAssetFolders(view: KernelProjectView, category: string, path: stri
  * The file transfers an asset operation brings with it: what the server has to collect before a
  * snapshot can hold the bytes, and what every Studio fetches to have the file. Empty for an
  * operation whose bytes are already somewhere in the project (a duplicate, an undo from the trash).
+ *
+ * Total: an operation is another machine's, and whatever shape it has, this names transfers or
+ * names none. It names none for an asset the applier does not file (`isLiveAssetBytes`), and none
+ * for an asset with a part whose path leaves it - a Studio refuses every byte of such an asset
+ * (`payloadWorkForBytes`), and whoever reads this writes at the path it answers.
  */
 export function assetBytesOf(op: ProjectOp): Array<{ assetType: string; assetId: string; transferId: string; path: string | null; size: number; digest: string }> {
     const found: Array<{ assetType: string; assetId: string; transferId: string; path: string | null; size: number; digest: string }> = [];
+    const name = (assetType: string, assetId: unknown, bytes: unknown): void => {
+        if (typeof assetId !== "string" || !isLiveAssetBytes(bytes) || bytes.from !== "transfer") return;
+        if (!bytes.parts.every(part => part.path === null || bundlePathIsInside(part.path))) return;
+        for (const part of bytes.parts) found.push(assetPartOf(assetType, assetId, part));
+    };
     if (op.op === "create-assets") {
-        for (const create of op.creates) {
-            const id = (create.record as { id?: unknown }).id;
-            if (create.bytes.from === "transfer" && typeof id === "string") {
-                for (const part of create.bytes.parts) found.push(assetPartOf(op.assetType, id, part));
-            }
+        const creates: readonly unknown[] = Array.isArray(op.creates) ? op.creates : [];
+        for (const create of creates) {
+            if (create === null || typeof create !== "object") continue;
+            const { record, bytes } = create as { record?: unknown; bytes?: unknown };
+            name(op.assetType, record === null || typeof record !== "object" ? undefined : (record as { id?: unknown }).id, bytes);
         }
-    } else if (op.op === "replace-asset-content" && op.bytes.from === "transfer") {
-        for (const part of op.bytes.parts) found.push(assetPartOf(op.assetType, op.assetId, part));
+    } else if (op.op === "replace-asset-content") {
+        name(op.assetType, op.assetId, op.bytes);
     }
     return found;
 }

@@ -246,6 +246,62 @@ describe("a team project's documents", () => {
         })).toEqual([{ assetType: "image", assetId: "a1", transferId: "t1", path: null, size: 3, digest: "d" }]);
     });
 
+    it("files no asset that does not say where its bytes come from, and names no transfer for one", () => {
+        // A creation without `bytes` used to be filed, and naming its transfers then threw - which on the
+        // server is every later load of the project.
+        const doc = { doc: "assets", assetType: "image" } as const;
+        const record = (id: string) => ({ id, type: "image", name: id });
+        const part = { path: null, transferId: "t1", size: 3, digest: "d" };
+        const unsaid: unknown[] = [
+            undefined, null, "transfer", 7, [], {}, { from: "nowhere" }, { from: "asset" }, { from: "asset", assetId: 5 },
+            { from: "transfer" }, { from: "transfer", parts: part }, { from: "transfer", parts: [null] },
+            { from: "transfer", parts: [{ ...part, path: 5 }] }, { from: "transfer", parts: [{ ...part, transferId: undefined }] },
+            { from: "transfer", parts: [{ ...part, size: "3" }] }, { from: "transfer", parts: [{ ...part, size: -1 }] },
+            { from: "transfer", parts: [{ ...part, digest: null }] },
+        ];
+        for (const bytes of unsaid) {
+            const view = memory({});
+            const op = { op: "create-assets", assetType: "image", creates: [{ record: record("a1"), ...(bytes === undefined ? {} : { bytes }) }] } as never;
+            expect(assetBytesOf(op), JSON.stringify(bytes)).toEqual([]);
+            expect(applyProjectOp(view, doc, structuredClone(op), { now: NOW }), JSON.stringify(bytes)).toEqual({ changed: false, touched: [] });
+
+            const held = memory({ "assets/assets.metadata.image.json": { a1: record("a1") } });
+            const replace = { op: "replace-asset-content", assetType: "image", assetId: "a1", record: { ...record("a1"), name: "replaced" }, ...(bytes === undefined ? {} : { bytes }) } as never;
+            expect(assetBytesOf(replace), JSON.stringify(bytes)).toEqual([]);
+            expect(applyProjectOp(held, doc, structuredClone(replace), { now: NOW }), JSON.stringify(bytes)).toEqual({ changed: false, touched: [] });
+            expect(held.get("assets/assets.metadata.image.json")).toEqual({ a1: record("a1") });
+        }
+
+        // The asset beside it that does say is filed, and its transfers are the only ones named.
+        const view = memory({});
+        const mixed = {
+            op: "create-assets",
+            assetType: "image",
+            creates: [{ record: record("bare") }, { record: record("whole"), bytes: { from: "transfer", parts: [part] } }, { record: record("copy"), bytes: { from: "asset", assetId: "whole" } }, { record: record("back"), bytes: { from: "trash" } }],
+        } as never;
+        expect(assetBytesOf(mixed)).toEqual([{ assetType: "image", assetId: "whole", ...part }]);
+        expect(applyProjectOp(view, doc, structuredClone(mixed), { now: NOW })).toEqual({ changed: true, touched: ["assets/assets.metadata.image.json"] });
+        expect(Object.keys(view.get("assets/assets.metadata.image.json") as object)).toEqual(["whole", "copy", "back"]);
+
+        // An operation that is not shaped like one names nothing either, rather than throwing.
+        expect(assetBytesOf({ op: "create-assets", assetType: "image" } as never)).toEqual([]);
+        expect(assetBytesOf({ op: "create-assets", assetType: "image", creates: [null, 7, {}] } as never)).toEqual([]);
+    });
+
+    it("names no transfer for an asset one of whose files would land outside it", () => {
+        // A part's path is another machine's word for where bytes go. The record is filed as before -
+        // every Studio files it and refuses the bytes - and the server is not told to fetch them.
+        const inside = { path: "textures/a.png", transferId: "t1", size: 3, digest: "d" };
+        for (const path of ["../../../scripts/boot.js", "/etc/passwd", "C:/Windows/x", "a//b", "a/./b", ""]) {
+            const op = { op: "create-assets", assetType: "model", creates: [{ record: { id: "m1", type: "model", name: "m" }, bytes: { from: "transfer", parts: [inside, { ...inside, transferId: "t2", path }] } }] } as never;
+            expect(assetBytesOf(op), path).toEqual([]);
+            const view = memory({});
+            expect(applyProjectOp(view, { doc: "assets", assetType: "model" }, structuredClone(op), { now: NOW }).changed, path).toBe(true);
+        }
+        expect(assetBytesOf({ op: "create-assets", assetType: "model", creates: [{ record: { id: "m1", type: "model", name: "m" }, bytes: { from: "transfer", parts: [inside] } }] }))
+            .toEqual([{ assetType: "model", assetId: "m1", ...inside }]);
+    });
+
     it("refuses a verb it does not know rather than doing nothing", () => {
         const view = memory({ "editor/variables.json": { entries: {} } });
         expect(() => applyProjectOp(view, { doc: "variables" }, { op: "nonsense" } as never, { now: NOW })).toThrow(/does not know/);

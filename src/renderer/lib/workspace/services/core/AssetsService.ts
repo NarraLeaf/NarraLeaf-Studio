@@ -7,7 +7,7 @@ import type {
     LiveAssetRecord,
     LiveDigestScope,
 } from "@shared/live/ops";
-import { bundlePathIsInside } from "@shared/live/blobs";
+import { bundlePathIsInside, isLiveAssetBytes } from "@shared/live/blobs";
 import type { TeamTransferProblem, TeamTransferState } from "@shared/types/teamTransfer";
 import { RequestStatus } from "@shared/types/ipcEvents";
 import { FsRejectErrorCode, FsRequestResult } from "@shared/types/os";
@@ -1017,6 +1017,12 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                         // whatever produced it, overwriting a record would take a file with it.
                         continue;
                     }
+                    if (!isLiveAssetBytes(create.bytes)) {
+                        // Not filed, exactly as the Team server's applier does not file it: the two
+                        // have to agree about which records exist. See `isLiveAssetBytes`.
+                        console.warn(`[AssetsService] ${record.id} does not say where its bytes come from; not filed`);
+                        continue;
+                    }
                     // Verbatim, ⚠ including the name. The library resolves a colliding display name
                     // by appending a number, and a machine that re-resolved would pick a different
                     // one - two libraries holding one asset under two names, from one message.
@@ -1031,6 +1037,11 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                 const record = this.liveRecord(op.assetType, op.assetId);
                 if (!record) {
                     console.warn(`[AssetsService] no record ${op.assetId} in ${op.assetType}; effect not applied`);
+                    return [];
+                }
+                if (!isLiveAssetBytes(op.bytes)) {
+                    // Before the record is touched, and with the server's applier: see `create-assets`.
+                    console.warn(`[AssetsService] the replacement for ${op.assetId} does not say where its bytes come from; effect not applied`);
                     return [];
                 }
                 restoreAssetRecord(

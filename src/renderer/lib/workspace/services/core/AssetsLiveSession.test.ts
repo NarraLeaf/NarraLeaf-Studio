@@ -331,6 +331,45 @@ describe("an effect arriving for the asset library", () => {
     });
 });
 
+describe("an asset that does not say where its bytes come from", () => {
+    it("is not filed, as the server files none, and the assets beside it are", async () => {
+        // The server's applier and this one have to agree about which records exist. This one used to
+        // file the record and then throw reading `bytes.from`, halfway through the batch.
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        try {
+            const { service, metadata } = createHarness([asset("held", AssetType.Image)]);
+            expect(() => service.applyLiveOp({
+                op: "create-assets",
+                assetType: AssetType.Image,
+                creates: [
+                    { record: asset("bare", AssetType.Image) },
+                    { record: asset("nowhere", AssetType.Image), bytes: { from: "nowhere" } },
+                    { record: asset("half", AssetType.Image), bytes: { from: "transfer", parts: [{ path: null, transferId: "t" }] } },
+                    { record: asset("whole", AssetType.Image), bytes: { from: "transfer", parts: [] } },
+                ],
+            } as never)).not.toThrow();
+            expect(Object.keys(metadata[AssetType.Image])).toEqual(["held", "whole"]);
+            // Let the queued file work for the one that was filed run out before the harness goes.
+            await new Promise(resolve => setTimeout(resolve, 0));
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it("is not replaced either", () => {
+        const held = asset("held", AssetType.Image);
+        const { service, metadata, updated } = createHarness([held]);
+        expect(() => service.applyLiveOp({
+            op: "replace-asset-content",
+            assetType: AssetType.Image,
+            assetId: "held",
+            record: { ...held, name: "replaced.bin", hash: "other" },
+        } as never)).not.toThrow();
+        expect(metadata[AssetType.Image].held.name).toBe("held.bin");
+        expect(updated).toEqual([]);
+    });
+});
+
 describe("the bytes another Studio says an asset has", () => {
     const part = (path: string | null) => ({ path, transferId: "t", size: 1, digest: "d" });
 
