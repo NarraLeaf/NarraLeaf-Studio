@@ -1,4 +1,7 @@
 import { EventEmitter } from "events";
+import { promises as fs } from "fs";
+import os from "os";
+import path from "path";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -357,6 +360,80 @@ describe("a workspace", () => {
 
             expect(answered).toMatchObject({ success: true });
         });
+    });
+});
+
+describe("the file a transfer names", () => {
+    const ID = "6b0f5f0e-5f6e-4d3a-9b1c-0a5f3f1c2d4e";
+    const inside = (project: string, ...parts: string[]) => [project, ...parts].join(path.sep);
+
+    async function transfers(project: string, request: { action: "offer" | "collect"; file: string; transferId?: string }) {
+        const { team, window, answer } = harness();
+        const reached = vi.fn(async () => ({ ok: true as const, kind: "accepted" as const }));
+        team.transfer = reached;
+        answer(project, SERVER, "u-ada");
+        const common = { remoteOrigin: SERVER, project: "p1", transferId: request.transferId ?? ID, label: "a file" };
+        await new TeamTransferHandler().handle(window(WindowAppType.Workspace, project) as never, request.action === "offer"
+            ? { action: "offer", ...common, source: request.file }
+            : { action: "collect", ...common, destination: request.file, size: 1, digest: "d" });
+        return reached.mock.calls.length > 0;
+    }
+
+    it("may be the window's own copy on its way to the server, or the one coming down", async () => {
+        expect(await transfers(MINE, { action: "offer", file: inside(MINE, ".nlstudio", "team", "outbox", ID) })).toBe(true);
+        expect(await transfers(MINE, { action: "collect", file: inside(MINE, ".nlstudio", "team", "inbox", ID) })).toBe(true);
+        // As the renderer spells it: the project's folder, then forward slashes.
+        expect(await transfers(MINE, { action: "offer", file: `${MINE}/.nlstudio/team/outbox/${ID}` })).toBe(true);
+        expect(await transfers(MINE, { action: "collect", file: `${MINE}/.nlstudio/team/inbox/${ID}` })).toBe(true);
+    });
+
+    it("may still be a file of the asset store", async () => {
+        expect(await transfers(MINE, { action: "offer", file: inside(MINE, "assets", "content", "image", "ab", "a.png") })).toBe(true);
+        expect(await transfers(MINE, { action: "collect", file: inside(MINE, "assets", "content", "image", "ab", "a.png") })).toBe(true);
+    });
+
+    const refused: Array<[string, "offer" | "collect", string, string?]> = [
+        ["a climb out of the outbox", "offer", `${MINE}/.nlstudio/team/outbox/../../vcs/${ID}`],
+        ["a climb out of the inbox", "collect", `${MINE}/.nlstudio/team/inbox/../../../scripts/${ID}`],
+        ["a transfer id that climbs", "collect", `${MINE}/.nlstudio/team/inbox/../state`, "../state"],
+        ["another folder of .nlstudio", "collect", `${MINE}/.nlstudio/${ID}`],
+        ["another folder of .nlstudio/team", "collect", `${MINE}/.nlstudio/team/state/${ID}`],
+        ["a file beside the outbox and the inbox", "offer", `${MINE}/.nlstudio/team/${ID}`],
+        ["a folder whose name starts like the inbox", "collect", `${MINE}/.nlstudio/team/inbox2/${ID}`],
+        ["a folder inside the inbox", "collect", `${MINE}/.nlstudio/team/inbox/deeper/${ID}`],
+        ["the inbox itself", "collect", `${MINE}/.nlstudio/team/inbox`],
+        ["a file of another name in the inbox", "collect", `${MINE}/.nlstudio/team/inbox/session.lock`],
+        ["a name with an extension", "collect", `${MINE}/.nlstudio/team/inbox/run.exe`, "run.exe"],
+        ["the outbox for a file coming down", "collect", `${MINE}/.nlstudio/team/outbox/${ID}`],
+        ["the inbox for a file going up", "offer", `${MINE}/.nlstudio/team/inbox/${ID}`],
+        ["the repository's own folder", "collect", `${MINE}/.git/${ID}`],
+        ["a hook of the repository", "collect", `${MINE}/.git/hooks/${ID}`],
+        ["a file elsewhere in the project", "offer", `${MINE}/${ID}`],
+        ["another project's inbox", "collect", `${THEIRS}/.nlstudio/team/inbox/${ID}`],
+        ["a file elsewhere on the disk", "offer", WIN ? `C:\\Windows\\${ID}` : `/etc/${ID}`],
+        ["a path that names no project", "collect", `.nlstudio/team/inbox/${ID}`],
+        ["another letter case of the folder", "collect", `${MINE}/.NLStudio/Team/Inbox/${ID}`],
+        ["another letter case of the repository's folder", "collect", `${MINE}/.GIT/${ID}`],
+        ["another letter case of the name", "collect", `${MINE}/.nlstudio/team/inbox/${ID.toUpperCase()}`],
+    ];
+    it.each(refused)("is never %s", async (_what, action, file, transferId) => {
+        expect(await transfers(MINE, { action, file, ...(transferId === undefined ? {} : { transferId }) })).toBe(false);
+    });
+
+    it("is not one a link on disk takes somewhere else", async () => {
+        const made = await fs.mkdtemp(path.join(os.tmpdir(), "nl-team-transfer-"));
+        try {
+            const project = path.join(made, "mine");
+            const outside = path.join(made, "outside");
+            await fs.mkdir(path.join(project, ".nlstudio", "team", "outbox"), { recursive: true });
+            await fs.mkdir(outside, { recursive: true });
+            await fs.symlink(outside, path.join(project, ".nlstudio", "team", "inbox"), "junction");
+
+            expect(await transfers(project, { action: "offer", file: path.join(project, ".nlstudio", "team", "outbox", ID) })).toBe(true);
+            expect(await transfers(project, { action: "collect", file: path.join(project, ".nlstudio", "team", "inbox", ID) })).toBe(false);
+        } finally {
+            await fs.rm(made, { recursive: true, force: true });
+        }
     });
 });
 

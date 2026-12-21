@@ -29,9 +29,10 @@
  * The sixth is {@link TeamTransferHandler}, and it is here because a file is the one thing
  * a call cannot carry - see the note on `IPCEventType.teamTransfer`. It is also the only
  * one of the six that reads a path, so it has a second thing to check: a path it is given
- * must be inside the asset content store of the project this window has open - narrower than
- * the boundary every other file the window touches is held to, because the path is worked out
- * from what another machine said.
+ * must be inside the asset content store of the project this window has open, or be the
+ * transfer's own file in the folder a window carries whole files through - narrower than the
+ * boundary every other file the window touches is held to, because the path is worked out from
+ * what another machine said.
  */
 import path from "node:path";
 import { unpatchedFsPromises as fs } from "../../../../../utils/unpatchedFs";
@@ -160,14 +161,16 @@ export class TeamUnsubscribeHandler extends IPCHandler<IPCEventType.teamUnsubscr
  * ⚠ **The path is checked here rather than trusted.** Every other file this window reaches
  * goes through a grant that holds it to the project it has open; this one does not, because
  * the reading and the writing happen in the main process. So a boundary is applied by hand,
- * and it is narrower than the project: a source or a destination outside the project's asset
- * content store is refused, and a window with no project - a launcher, a wizard - has no
- * store to be inside and is refused everything.
+ * and it is narrower than the project: a source or a destination that is neither in the project's
+ * asset content store nor the transfer's own scratch file is refused, and a window with no
+ * project - a launcher, a wizard - has neither and is refused everything.
  *
  * ⚠ **The store, not the project.** The destination of a collect is worked out from a message
  * another Studio sent, so "inside the project" let a peer put a file anywhere in it - over a
- * script, a puppet runtime the editor imports, or the repository's own config. Team only ever
- * moves asset payloads, and those live under `assets/content` and nowhere else.
+ * script, a puppet runtime the editor imports, or the repository's own config. An asset's payload
+ * lives under `assets/content`. Any other file that travels whole goes through a copy in the
+ * project's own state folder, named by the transfer alone, and the renderer puts it where it
+ * belongs through the writes it is always held to - see {@link fileIsOwnScratch}.
  *
  * And the server is held to the rule every other Team request is: bytes go to or come from a
  * server for a project that uses the sign-in held there. `status` names no server - it reads what
@@ -191,12 +194,12 @@ export class TeamTransferHandler extends IPCHandler<IPCEventType.teamTransfer> {
                 requireTeamReach(window, request.remoteOrigin, { op: "transfer" });
             }
             const named = fileNamedBy(request);
-            if (named !== null && !(await withinAssetContent(window, named))) {
+            if (named !== null && !(await withinAssetContent(window, named)) && !(await isOwnScratch(window, request))) {
                 return {
                     ok: false,
                     problem: {
                         kind: "unavailable",
-                        detail: "that file is not an asset of the project this window has open",
+                        detail: "that file is not one this window may move for the project it has open",
                     },
                 } satisfies TeamTransferOutcome;
             }
@@ -245,6 +248,35 @@ export async function fileIsInAssetContent(projectPath: string | undefined, file
     return isStrictlyBelow(realStore, realFile);
 }
 
+/** What a transfer's own copy may be called: its id, and nothing a path could be read out of. */
+const SCRATCH_NAME = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Whether the file a request names is its own copy in the project's scratch folder: exactly
+ * `.nlstudio/team/outbox/<transfer id>` for a file going up, and `.nlstudio/team/inbox/<transfer id>`
+ * for one coming down.
+ *
+ * One file per request rather than a folder to be inside of, so nothing else under `.nlstudio` is
+ * reachable, nor a second transfer's file. Compared letter for letter, on a disk that folds case as
+ * on one that does not: the renderer spells these names itself, so another spelling is not its own.
+ * And compared again through the links on disk, for {@link fileIsInAssetContent}'s reason.
+ */
+export async function fileIsOwnScratch(projectPath: string | undefined, request: TeamTransferRequest): Promise<boolean> {
+    if (projectPath === undefined || projectPath === "" || (request.action !== "offer" && request.action !== "collect")) {
+        return false;
+    }
+    if (!SCRATCH_NAME.test(request.transferId)) {
+        return false;
+    }
+    const own = [".nlstudio", "team", request.action === "offer" ? "outbox" : "inbox", request.transferId];
+    const file = request.action === "offer" ? request.source : request.destination;
+    if (!path.isAbsolute(file) || path.resolve(file) !== path.resolve(projectPath, ...own)) {
+        return false;
+    }
+    const [realProject, realFile] = await Promise.all([realpathOfExisting(projectPath), realpathOfExisting(file)]);
+    return realFile === path.join(realProject, ...own);
+}
+
 function isStrictlyBelow(directory: string, file: string): boolean {
     return file.startsWith(directory.endsWith(path.sep) ? directory : directory + path.sep);
 }
@@ -270,6 +302,11 @@ async function realpathOfExisting(target: string): Promise<string> {
 async function withinAssetContent(window: AppWindow, file: string): Promise<boolean> {
     const props = window.getProps() as { projectPath?: string } | undefined;
     return fileIsInAssetContent(props?.projectPath, file);
+}
+
+async function isOwnScratch(window: AppWindow, request: TeamTransferRequest): Promise<boolean> {
+    const props = window.getProps() as { projectPath?: string } | undefined;
+    return fileIsOwnScratch(props?.projectPath, request);
 }
 
 /**
