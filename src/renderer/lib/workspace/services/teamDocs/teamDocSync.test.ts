@@ -1303,6 +1303,61 @@ describe("following a team project", () => {
         expect(ada.rows()).toEqual(["a"]);
     });
 
+    it("takes the offline base from the present, not from a past version on screen", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        const bob = new Window(server, "bob");
+        await ada.sync.start();
+        await bob.sync.start();
+        ada.edit(insert("a"));
+        await settle();
+
+        // The connection goes and comes back while Ada looks at the empty first version.
+        const present = ada.document;
+        ada.sync.holdEffects(true);
+        ada.document = fresh();
+        ada.setOnline(false);
+        for (let i = 0; i < 3; i += 1) await settle();
+        bob.edit(insert("b"));
+        ada.setOnline(true);
+        for (let i = 0; i < 5; i += 1) await settle();
+        expect(ada.rows()).toEqual([]);
+
+        ada.document = present;
+        ada.sync.holdEffects(false);
+        for (let i = 0; i < 8; i += 1) await settle();
+
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(ada.rows()).toEqual(["a", "b"]);
+        expect(server.log.map(effect => effect.op.op)).toEqual(["insert-block", "insert-block"]);
+    });
+
+    it("keeps an edit answered 'not reached' while a past version is on screen for the present", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        let open!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (open = resolve));
+        ada.edit(insert("a"));
+        const present = ada.document;
+        ada.sync.holdEffects(true);
+        ada.document = fresh();
+        ada.setOnline(false);
+        open();
+        ada.answerGate = null;
+        for (let i = 0; i < 3; i += 1) await settle();
+        expect(ada.rows()).toEqual([]);
+
+        ada.document = present;
+        ada.sync.holdEffects(false);
+        for (let i = 0; i < 3; i += 1) await settle();
+        ada.setOnline(true);
+        for (let i = 0; i < 8; i += 1) await settle();
+
+        expect(ada.rows()).toEqual(["a"]);
+        expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["a"]);
+    });
+
     it("starts again from the last saved version when the log no longer reaches back to it", async () => {
         const server = new FakeServer();
         const ada = new Window(server, "ada");

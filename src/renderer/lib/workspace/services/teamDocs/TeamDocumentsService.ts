@@ -111,6 +111,8 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
     private connectionToken: { cancel(): void } | null = null;
     private readonly listeners = new Set<(view: TeamDocView | null) => void>();
     private previewing: string | null = null;
+    /** Leaving a version's view, while the editors are reading the present again. */
+    private leaving: Promise<void> | null = null;
     private stopFreezeWatch: (() => void) | null = null;
     /** Set while the project is a personal copy of a team project: where it came from. */
     private detached: { remote: string; project: string } | null = null;
@@ -211,6 +213,7 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
      */
     public async previewVersion(revision: string, label?: string): Promise<boolean> {
         const ctx = this.getContext();
+        await this.leaving;
         if (this.sync === null) return false;
         const files = await this.sync.readVersion(revision);
         if (files === null) return false;
@@ -233,13 +236,29 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         return true;
     }
 
-    /** Come back from a version to the present: the editors re-read today's files, held effects land. */
-    public async endPreview(): Promise<void> {
+    /**
+     * Come back from a version to the present: the editors re-read today's files, and then held
+     * effects land. In that order - an effect applied while the re-read is still under way lands on
+     * the version, and the re-read drops it.
+     */
+    public endPreview(): Promise<void> {
+        this.leaving ??= Promise.resolve().then(() => this.leavePreview()).finally(() => {
+            this.leaving = null;
+        });
+        return this.leaving;
+    }
+
+    private async leavePreview(): Promise<void> {
         if (this.previewing === null) return;
         const ctx = this.getContext();
         const freeze = ctx.services.get<WorkspaceFreezeService>(Services.WorkspaceFreeze);
         if (freeze.getReason()?.kind === "revision") {
             freeze.thaw();
+        }
+        await ctx.services.get<WorkspaceReloadService>(Services.WorkspaceReload).whenIdle();
+        if (freeze.getReason()?.kind === "revision") {
+            // The view could not be left (the project's files are being rewritten): still looking at it.
+            return;
         }
         this.previewing = null;
         this.sync?.holdEffects(false);
@@ -319,6 +338,8 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
      */
     public async detach(): Promise<void> {
         const ctx = this.getContext();
+        // What is kept below is what the editors hold: the present, not a version being looked at.
+        await this.endPreview();
         const version = ctx.services.get<VersionControlService>(Services.VersionControl);
         const story = ctx.services.get<StoryService>(Services.Story);
         const freeze = ctx.services.get<WorkspaceFreezeService>(Services.WorkspaceFreeze);
@@ -559,7 +580,12 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         // Whenever another freeze lets go - a merge settled, a version view left by some other way -
         // the team's own partial freeze goes back up, or the project would be writable everywhere.
         this.stopFreezeWatch = ctx.services.get<WorkspaceFreezeService>(Services.WorkspaceFreeze).onChanged(reason => {
-            if (reason === null && this.sync !== null && this.previewing === null) {
+            if (reason === null && this.previewing !== null) {
+                // The version on screen was left by some other way than `endPreview`.
+                void this.endPreview().catch(error => console.warn("[TeamDocuments] could not come back to the present", error));
+                return;
+            }
+            if (reason === null && this.sync !== null) {
                 this.freezeKey = "";
                 void this.armFreeze(ctx);
             }

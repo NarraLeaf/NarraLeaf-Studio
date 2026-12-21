@@ -95,6 +95,8 @@ export class TeamDocSync {
     private diverged = false;
     /** While true, arriving effects wait in {@link pending}. See {@link holdEffects}. */
     private held = false;
+    /** What waits for {@link held} to lift. See {@link released}. */
+    private readonly waitingForRelease: Array<() => void> = [];
     /** Holds taken while a file is put back from the server; effects wait while any is up. */
     private fileHolds = 0;
     /** What this window and the server last agreed each whole file is: its digest, by path. */
@@ -367,6 +369,7 @@ export class TeamDocSync {
     private goOnline(): Promise<void> {
         const run = this.following.then(async () => {
             try {
+                if (this.held) await this.released();
                 await this.followOnline();
             } catch (error) {
                 if (!(error instanceof TeamDocStateError)) throw error;
@@ -527,6 +530,11 @@ export class TeamDocSync {
         if (this.lost(generation, link)) return;
 
         await this.catchUp(seq);
+        while (this.held) {
+            // A past version was put on screen meanwhile: the rest of this is about the present.
+            await this.released();
+            await this.catchUp(seq);
+        }
         if (this.persistenceBlocked || this.lost(generation, link)) return;
         for (const path of putBack) {
             await this.putBack(path);
@@ -606,10 +614,13 @@ export class TeamDocSync {
             this.set({ state: "offline" });
         }
         if (this.offlineBase === null && this.appliedSeq >= 0 && this.capturing === null) {
-            const stories = this.ports.story.snapshot();
+            // While a past version is on screen the stories are that version's; nothing can be edited
+            // until the present is back, so they are read then.
+            const stories = this.held ? null : this.ports.story.snapshot();
             const capturing = (async () => {
+                if (this.held) await this.released();
                 const full = await this.captureBase();
-                this.offlineBase = { ...full, stories };
+                this.offlineBase = stories === null ? full : { ...full, stories };
                 await this.persist();
             })();
             const tracked: Promise<void> = capturing.finally(() => {
@@ -633,6 +644,7 @@ export class TeamDocSync {
         this.agreed = null;
         // Edits go straight into this window's copy from here on.
         this.install(null);
+        if (this.held) this.set({ state: "offline" });
         if (this.offlineBase === null && this.appliedSeq >= 0) {
             // ❗ **Tracked as `capturing`, which a follow waits for before it agrees.** Taking the base
             // reads the whole project and is slow; waking from sleep drops the socket and opens a new
@@ -640,6 +652,7 @@ export class TeamDocSync {
             // server - and this then wrote a base nobody would clear and painted the window offline,
             // so the next open replayed everything since as offline edits.
             const capturing = (async () => {
+                if (this.held) await this.released();
                 const base = await this.captureBase();
                 this.offlineBase ??= base;
                 await this.persist();
@@ -923,13 +936,21 @@ export class TeamDocSync {
     /**
      * Stop applying arriving effects, or start again. While a past version is on screen the editors
      * hold that version, and an effect applied to it would be lost when the view returns to the
-     * present; held effects wait in order and are applied the moment the hold is lifted.
+     * present; held effects wait in order and are applied the moment the hold is lifted. So does
+     * everything else that reads or writes the author's copy: the base an offline replay is measured
+     * from, a follow, an edit to be taken back.
      */
     public holdEffects(hold: boolean): void {
         this.held = hold;
-        if (!hold) {
-            this.drain();
-        }
+        if (hold) return;
+        for (const resume of this.waitingForRelease.splice(0)) resume();
+        this.drain();
+        if (this.pending.size > 0 && this.online && !this.isHeld() && this.fileBatch === null) void this.catchUp();
+    }
+
+    /** Resolves once the editors hold the present: at once, or when {@link holdEffects} lets go. */
+    private async released(): Promise<void> {
+        while (this.held) await new Promise<void>(resolve => this.waitingForRelease.push(resolve));
     }
 
     private isHeld(): boolean {
@@ -1017,6 +1038,7 @@ export class TeamDocSync {
 
     /** A restore replaced everything: bring the tree to the version it made and carry on from there. */
     private async reset(revision: string, seq: number, by: string | undefined): Promise<void> {
+        if (this.held) await this.released();
         if (!this.online) {
             return;
         }
@@ -1092,6 +1114,7 @@ export class TeamDocSync {
     private runFileBatch(): void {
         const files = this.ports.files!;
         const batch = this.enqueue(async () => {
+            if (this.held) return;
             await files.flush();
             let wrote = false;
             for (;;) {
@@ -1188,6 +1211,7 @@ export class TeamDocSync {
         return this.enqueue(async () => {
             let at: number | undefined;
             try {
+                if (this.held) await this.released();
                 const current = await this.readCurrent(path);
                 if (current === null) {
                     this.ports.notify({ kind: "diverged", detail: `${path} could not be read from the server` });
@@ -1413,7 +1437,8 @@ export class TeamDocSync {
         sent?.(clientId);
         if (uiTransaction) this.uiTransactions.set(clientId, uiTransaction(clientId));
         this.early?.show(document as LiveDocument, op, derived, clientId);
-        void this.send(document, op, derived, undefined, clientId).then(answer => {
+        void this.send(document, op, derived, undefined, clientId).then(async answer => {
+            if (answer.kind === "refusal" && this.held) await this.released();
             if (answer.kind === "refusal" && answer.reason === "unreachable") {
                 // Never reached the server (the connection went, or the new one has not agreed):
                 // it goes into this window's copy and is replayed, rather than lost.
@@ -1553,8 +1578,9 @@ export class TeamDocSync {
         } else {
             this.early?.show(document, op, derived, clientId);
         }
-        void this.send(document, op, derived, undefined, clientId).then(answer => {
+        void this.send(document, op, derived, undefined, clientId).then(async answer => {
             if (answer.kind === "refusal") {
+                if (this.held) await this.released();
                 this.ports.undo?.abandoned(clientId);
                 this.noteAnswer(clientId, false);
                 const withdrawn = this.withdraw(document, clientId);
