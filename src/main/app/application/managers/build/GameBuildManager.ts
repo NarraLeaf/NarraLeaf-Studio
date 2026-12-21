@@ -59,6 +59,7 @@ import {
 } from "./preflight";
 import { formatArtifactSizeReport, measureBuildArtifacts } from "./artifactSize";
 import { readLastGameBuildRun, writeLastGameBuildRun } from "./lastRunRecord";
+import { TrustedBuildOutputs, type TrustedBuildOutput } from "./trustedBuildOutput";
 import { optimizeProjectImages } from "./optimizeAssetImages";
 import { findResizableImages } from "@shared/build/imageResizeEligibility";
 import { assembleDevModeBundleFromProjectPath } from "../devMode/pipeline/bundleAssembler";
@@ -559,6 +560,12 @@ export class GameBuildManager {
     private commandLineSigning = new Map<SigningPlatform, CommandLineSigningCredential>();
     /** Build settings `--build-setting` gave this launch, read ahead of the profile's. */
     private commandLineSettings: Record<string, string> = {};
+    /**
+     * Where each project's last run wrote, in this process's own keeping; see `trustedBuildOutput.ts`.
+     * It asks for the data directory when a run first finishes, which a test double that finishes
+     * none has no reason to provide.
+     */
+    private readonly lastOutputs = new TrustedBuildOutputs(() => this.app.getUserDataDir());
 
     constructor(private readonly app: App) {}
 
@@ -1392,7 +1399,7 @@ export class GameBuildManager {
                 : `deliver it by zipping the ${folder} folder; a player extracts it into the game's own folder`,
         });
         if (request.openWhenDone !== false) {
-            this.revealOutput(outputDir);
+            void this.revealOutput(outputDir);
         }
     }
 
@@ -2479,7 +2486,7 @@ export class GameBuildManager {
         // Absent (older stored selections, non-UI callers) keeps the pre-setting
         // behaviour of always revealing.
         if (request.openWhenDone !== false) {
-            this.revealOutput(outputDir);
+            void this.revealOutput(outputDir);
         }
     }
 
@@ -2488,35 +2495,64 @@ export class GameBuildManager {
      *
      * The session is gone by the time an author opens yesterday's report, and the record is what
      * outlives it.
+     *
+     * ⚠ **For showing, never for acting on.** The file sits inside the project, where the project's
+     * own window may write and where a file arriving from a server can land, so every path in it is
+     * something a person reads and nothing more. A path that is opened or uploaded comes from
+     * {@link lastBuildOutput}.
      */
     public readLastRun(projectPath: string): Promise<LastGameBuildRun | null> {
         return readLastGameBuildRun(path.resolve(projectPath));
     }
 
     /**
+     * Where this project's last run wrote and what it produced, as this pipeline itself recorded it.
+     *
+     * Kept in Studio's own data rather than read out of the project, so it is the one account of a
+     * build that nothing but the pipeline could have written. Null for a project with no run on
+     * record - one never built, or last built by a Studio from before this record was kept - and
+     * every caller treats that the way it treats "no build yet".
+     */
+    public lastBuildOutput(projectPath: string): Promise<TrustedBuildOutput | null> {
+        return this.lastOutputs.recall(projectPath);
+    }
+
+    /**
      * Show the last run's output folder in the desktop's file manager.
      *
-     * The folder comes from the record this pipeline wrote, and the caller names only the project.
-     * A window therefore cannot ask for an arbitrary directory to be opened - the only paths that
-     * reach the shell here are ones a build of this project chose for itself, which is the same
-     * folder the build already reveals when it finishes.
+     * The caller names only the project, and the folder comes from {@link lastBuildOutput} - not
+     * from the record beside the project, which anything able to write into the project folder can
+     * rewrite. The only paths that reach the shell here are ones a build this process ran chose
+     * for itself, which is the same folder the build already reveals when it finishes.
      *
-     * False when there is no run, or the run wrote nowhere: a report with no folder to show is a
-     * button that does nothing rather than an error to report.
+     * False when there is no run, the run wrote nowhere, or what it wrote is no longer a folder: a
+     * report with no folder to show is a button that does nothing rather than an error to report.
      */
     public async revealLastOutput(projectPath: string): Promise<boolean> {
-        const run = await this.readLastRun(projectPath);
-        const outputDir = run?.state.outputDir?.trim();
+        const outputDir = (await this.lastBuildOutput(projectPath))?.outputDir?.trim();
         if (!outputDir) {
             return false;
         }
-        this.revealOutput(outputDir);
-        return true;
+        return this.revealOutput(outputDir);
     }
 
-    private revealOutput(outputDir: string): void {
-        // Best-effort: surfacing the output folder must never fail a build.
+    /**
+     * Ask the desktop to show a folder, and say whether it was asked.
+     *
+     * ⚠ **Only ever a folder.** The desktop opens a folder and *runs* a file - an executable, a
+     * script, a shortcut - so the path is looked at first, whoever supplied it. Best effort beyond
+     * that: surfacing the output folder must never fail a build.
+     */
+    private async revealOutput(outputDir: string): Promise<boolean> {
+        try {
+            if (!(await fs.stat(outputDir)).isDirectory()) {
+                return false;
+            }
+        } catch {
+            return false;
+        }
         void shell.openPath(outputDir).catch(() => undefined);
+        return true;
     }
 
     /**
@@ -4115,8 +4151,26 @@ export class GameBuildManager {
         if (stamped.status === "done") {
             await this.discardCodecScratch(session);
         }
-        await writeLastGameBuildRun(session.projectPath, this.runRecord(session, stamped));
+        await this.recordRun(session, stamped);
         session.snapshot = stamped;
+    }
+
+    /**
+     * Write a run down twice: the report beside the project, and what it produced in this
+     * process's own keeping.
+     *
+     * The second is what "show the output folder" and "upload this build" go by - see
+     * `trustedBuildOutput.ts` for why the first cannot be. Every terminal snapshot comes through
+     * here, so a run that failed replaces the output of the one before it with nothing, which is
+     * what the report beside the project says as well.
+     */
+    private async recordRun(session: BuildSession, snapshot: GameBuildStateSnapshot): Promise<void> {
+        const remembered = this.lastOutputs.remember(session.projectPath, {
+            outputDir: snapshot.outputDir?.trim() || null,
+            artifacts: snapshot.artifacts ?? [],
+        });
+        await writeLastGameBuildRun(session.projectPath, this.runRecord(session, snapshot));
+        await remembered;
     }
 
     /** Remember where one of this run's compiles produced its codec images; see `codecScratch`. */
@@ -4252,7 +4306,7 @@ export class GameBuildManager {
         // Not awaited, unlike the finished path: this is reached from synchronous callers - the
         // cancel handler answers with the snapshot it just set - and a failed run is not one anybody
         // is about to open a report for in the same instant.
-        void writeLastGameBuildRun(session.projectPath, this.runRecord(session, session.snapshot));
+        void this.recordRun(session, session.snapshot);
     }
 
     /**

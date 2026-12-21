@@ -42,6 +42,7 @@ import type { TeamCallOutcome, TeamConnection, TeamStudioConfigOutcome, TeamSubs
 import type { TeamTransferOutcome, TeamTransferRequest } from "@shared/types/teamTransfer";
 import { WindowAppType } from "@shared/types/window";
 
+import type { TrustedBuildOutput } from "../../build/trustedBuildOutput";
 import { requireTeamReach, TeamReachRefusedError } from "../../team/teamWindowReach";
 import { AppWindow } from "../appWindow";
 import { IPCHandler } from "./IPCHandler";
@@ -320,24 +321,37 @@ export class TeamStudioConfigHandler extends IPCHandler<IPCEventType.teamStudioC
 }
 
 /**
- * Whether a path is one of the files the project's own last build recorded as an artifact.
+ * The file to read for an artifact a window named, or null when the project's last build produced
+ * no such file.
  *
- * ⚠ **The only paths a window may have read off its disk and sent.** The record is written by the
- * build pipeline, never by a window, so a path that matches one of its artifacts - resolved on both
- * sides, and a regular file now - is a build of this project and nothing else. A folder (an unpacked
- * app) is not sent: a server keeps one file per build.
+ * ⚠ **The only paths a window may have read off its disk and sent.** `output` is the main process's
+ * own record of the last build it ran for the project (`GameBuildManager.lastBuildOutput`) - never
+ * the report beside the project, which the project's window can rewrite and a file arriving from a
+ * server can replace. A path is sent only when all of these hold:
+ *
+ *   - it is one of the artifacts that record lists, resolved on both sides;
+ *   - where it really is, links followed, lies inside where the recorded output folder really is -
+ *     an output folder may sit inside the project, and a link planted at an artifact's name would
+ *     otherwise send whatever it points at;
+ *   - it is a regular file now. A folder (an unpacked app) is not sent: a server keeps one file per
+ *     build.
+ *
+ * What comes back is the resolved location, and that is what the caller reads.
  */
-export async function isLastBuildArtifact(
-    artifacts: readonly string[] | undefined,
+export async function lastBuildArtifactFile(
+    output: TrustedBuildOutput | null,
     file: string,
-): Promise<boolean> {
-    if (artifacts === undefined || artifacts.length === 0) return false;
+): Promise<string | null> {
+    if (output === null || !output.outputDir || output.artifacts.length === 0) return null;
+    if (typeof file !== "string" || file === "") return null;
     const wanted = path.resolve(file);
-    if (!artifacts.some((each) => path.resolve(each) === wanted)) return false;
+    if (!output.artifacts.some((each) => path.resolve(each) === wanted)) return null;
     try {
-        return (await fs.stat(wanted)).isFile();
+        const [realOutput, realFile] = await Promise.all([fs.realpath(output.outputDir), fs.realpath(wanted)]);
+        if (!isStrictlyBelow(realOutput, realFile)) return null;
+        return (await fs.stat(realFile)).isFile() ? realFile : null;
     } catch {
-        return false;
+        return null;
     }
 }
 
@@ -345,8 +359,8 @@ export async function isLastBuildArtifact(
  * Put one artifact of the project's last build on its server, as a playable build.
  *
  * Reached like a transfer - a workspace for a project that uses the sign-in at that server - and the
- * path is held to {@link isLastBuildArtifact} before a byte is read. How far it has got goes back to
- * the window that asked, a few times a second.
+ * path is held to {@link lastBuildArtifactFile} before a byte is read. How far it has got goes back
+ * to the window that asked, a few times a second.
  */
 export class TeamUploadBuildHandler extends IPCHandler<IPCEventType.teamUploadBuild> {
     readonly name = IPCEventType.teamUploadBuild;
@@ -360,14 +374,15 @@ export class TeamUploadBuildHandler extends IPCHandler<IPCEventType.teamUploadBu
             requireTeamReach(window, data.remoteOrigin, { op: "upload" });
             const projectPath = (window.getProps() as { projectPath?: string } | undefined)?.projectPath;
             if (projectPath === undefined || projectPath === "") throw new Error("This window has no project.");
-            const run = await window.app.getGameBuildManager().readLastRun(projectPath);
-            if (!(await isLastBuildArtifact(run?.state.artifacts, data.artifact))) {
+            const output = await window.app.getGameBuildManager().lastBuildOutput(projectPath);
+            const artifact = await lastBuildArtifactFile(output, data.artifact);
+            if (artifact === null) {
                 throw new Error("Only a file the project's last build produced can be uploaded.");
             }
             const outcome = await window.app.getTeamManager().uploadBuild(
                 data.remoteOrigin,
                 data.projectId,
-                data.artifact,
+                artifact,
                 {
                     name: data.name,
                     ...(data.note === undefined ? {} : { note: data.note }),

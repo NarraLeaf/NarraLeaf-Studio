@@ -1,6 +1,9 @@
 import { EventEmitter } from "events";
+import { promises as fs } from "fs";
+import os from "os";
+import path from "path";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { IPCEventType } from "@shared/types/ipcEvents";
 import { TeamMethod, type TeamConnection } from "@shared/types/team";
@@ -21,6 +24,8 @@ import {
     TeamSubscribeHandler,
     TeamTransferHandler,
     TeamUnsubscribeHandler,
+    TeamUploadBuildHandler,
+    lastBuildArtifactFile,
 } from "./teamAction";
 
 /**
@@ -466,5 +471,126 @@ describe("a window that never speaks to servers", () => {
         // A workspace whose project does not use the sign-in may still open the session to read
         // who the account is, so it is told where the session stands.
         expect(unused.delivered).toContain(announced);
+    });
+});
+
+/**
+ * Which file "upload this build" reads off the disk and sends.
+ *
+ * The window names a path, and the handler used to hold it to the artifacts listed in
+ * `.nlstudio/build/last-run.json` - a file inside the project, which the project's own window may
+ * write and a file arriving from a server can replace. So a script in the window, or a server and
+ * one click, could list any file on the disk as an artifact and have it sent. The list now comes
+ * from the main process's own record of the build it ran, and the file has to lie inside the folder
+ * that build wrote into.
+ */
+describe("uploading a build", () => {
+    let root = "";
+    let outputDir = "";
+    let artifact = "";
+    let secret = "";
+
+    beforeEach(async () => {
+        // Resolved, because the answer is a resolved location and a temporary directory is often
+        // reached through a link of its own.
+        root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "nls-upload-build-")));
+        outputDir = path.join(root, "dist");
+        artifact = path.join(outputDir, "game-setup.exe");
+        secret = path.join(root, "home", "id_ed25519");
+        await fs.mkdir(outputDir, { recursive: true });
+        await fs.mkdir(path.dirname(secret), { recursive: true });
+        await fs.writeFile(artifact, "installer", "utf-8");
+        await fs.writeFile(secret, "private key", "utf-8");
+    });
+
+    afterEach(async () => {
+        await fs.rm(root, { recursive: true, force: true });
+    });
+
+    describe("the file an artifact names", () => {
+        it("is the artifact itself when the last build produced it inside its output folder", async () => {
+            expect(await lastBuildArtifactFile({ outputDir, artifacts: [artifact] }, artifact)).toBe(artifact);
+        });
+
+        it("is nothing for a project with no build on record", async () => {
+            expect(await lastBuildArtifactFile(null, artifact)).toBeNull();
+            expect(await lastBuildArtifactFile({ outputDir: null, artifacts: [artifact] }, artifact)).toBeNull();
+        });
+
+        it("is nothing for a file the build did not list, though it sits in the output folder", async () => {
+            const stray = path.join(outputDir, "notes.txt");
+            await fs.writeFile(stray, "notes", "utf-8");
+
+            expect(await lastBuildArtifactFile({ outputDir, artifacts: [artifact] }, stray)).toBeNull();
+        });
+
+        it("is nothing for a listed file that lies outside the output folder", async () => {
+            expect(await lastBuildArtifactFile({ outputDir, artifacts: [artifact, secret] }, secret)).toBeNull();
+            const climbing = path.join(outputDir, "..", "home", "id_ed25519");
+            expect(await lastBuildArtifactFile({ outputDir, artifacts: [climbing] }, climbing)).toBeNull();
+        });
+
+        it("is nothing for a listed path that a link takes outside the output folder", async () => {
+            // A junction on Windows, where linking a directory needs no privilege; a symbolic link
+            // elsewhere. Either way the path spells the output folder and the bytes are not in it.
+            const linked = path.join(outputDir, "dlc");
+            await fs.symlink(path.dirname(secret), linked, "junction");
+            const through = path.join(linked, "id_ed25519");
+
+            expect(await lastBuildArtifactFile({ outputDir, artifacts: [through] }, through)).toBeNull();
+        });
+
+        it("is nothing for a folder, or for a file that has gone", async () => {
+            const unpacked = path.join(outputDir, "win-unpacked");
+            await fs.mkdir(unpacked);
+            const gone = path.join(outputDir, "gone.zip");
+
+            expect(await lastBuildArtifactFile({ outputDir, artifacts: [unpacked, gone] }, unpacked)).toBeNull();
+            expect(await lastBuildArtifactFile({ outputDir, artifacts: [unpacked, gone] }, gone)).toBeNull();
+        });
+    });
+
+    /** A workspace on a project that uses the sign-in, over a pipeline that answers as told. */
+    function uploadingWindow(pipeline: { lastBuildOutput: unknown; readLastRun: unknown }) {
+        const { team, window, answer } = harness();
+        answer(MINE, SERVER, "u-ada");
+        const uploadBuild = vi.fn(async () => ({ ok: true as const, value: { id: "b1" } as never }));
+        team.uploadBuild = uploadBuild;
+        const made = window(WindowAppType.Workspace, MINE);
+        (made.app as unknown as { getGameBuildManager: () => unknown }).getGameBuildManager = () => pipeline;
+        return { made, uploadBuild };
+    }
+    const request = (file: string) => ({ remoteOrigin: SERVER, projectId: "p1", artifact: file, name: "Build" });
+
+    it("sends nothing on the word of the record inside the project", async () => {
+        // The report beside the project lists a private key as an artifact; the pipeline's own
+        // record holds no build of this project at all.
+        const { made, uploadBuild } = uploadingWindow({
+            lastBuildOutput: async () => null,
+            readLastRun: async () => ({
+                kind: "build",
+                appTagName: "Release",
+                cancelled: false,
+                state: { status: "done", progress: null, artifacts: [secret], outputDir: path.dirname(secret) },
+            }),
+        });
+
+        const answered = await new TeamUploadBuildHandler().handle(made as never, request(secret) as never);
+
+        expect(answered).toMatchObject({ success: false });
+        expect(uploadBuild).not.toHaveBeenCalled();
+    });
+
+    it("sends the artifact the pipeline's own record lists", async () => {
+        const { made, uploadBuild } = uploadingWindow({
+            lastBuildOutput: async () => ({ outputDir, artifacts: [artifact] }),
+            readLastRun: async () => null,
+        });
+
+        const answered = await new TeamUploadBuildHandler().handle(made as never, request(artifact) as never);
+
+        expect(answered).toMatchObject({ success: true });
+        expect(uploadBuild).toHaveBeenCalledTimes(1);
+        expect((uploadBuild.mock.calls[0] as unknown[])[2]).toBe(artifact);
     });
 });
