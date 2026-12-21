@@ -130,7 +130,9 @@ class FakeServer {
                 const text = this.files.get(path);
                 if (text === undefined) return { ok: true, value: { seq: this.log.length, path, absent: true } };
                 const bytes = new TextEncoder().encode(text);
-                return { ok: true, value: { seq: this.log.length, path, size: bytes.length, offset: 0, chunk: btoa(String.fromCharCode(...bytes)) } };
+                const offset = (params.offset as number | undefined) ?? 0;
+                const chunk = bytes.subarray(offset, offset + 32 * 1024);
+                return { ok: true, value: { seq: this.log.length, path, size: bytes.length, offset, chunk: btoa(String.fromCharCode(...chunk)) } };
             }
             case "doc.intent": {
                 this.intentIds.push(params.clientId as string);
@@ -482,6 +484,13 @@ class Window {
         if (document.doc === "dictionary") {
             this.dictionaryApplied.push(structuredClone(op as LiveDictionaryOp));
             applyDictionaryOpToDocument(this.dictionary, structuredClone(op as LiveDictionaryOp));
+            return;
+        }
+        if (document.doc !== "story") {
+            const path = projectDocumentPath(document);
+            const held = new Map<string, unknown>([[path, JSON.parse(this.disk.get(path)!)]]);
+            applyProjectOp({ get: at => held.get(at), set: (at, value) => void held.set(at, value), delete: at => void held.delete(at) }, document, structuredClone(op), { now: NOW });
+            this.disk.set(path, JSON.stringify(held.get(path), null, 2));
             return;
         }
         applyStoryOpToDocument(this.document, structuredClone(op) as LiveStoryOp, { now: NOW });
@@ -2191,6 +2200,161 @@ describe("a language added to a team project after it was set up", () => {
         expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", reason: "nothing-there", withdrawn: true });
         expect(takes(ada)).toEqual([]);
         expect(server.log.filter(effect => (effect.document as { doc: string }).doc === "file")).toHaveLength(0);
+    });
+});
+
+describe("a follow the server could not answer", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("is tried again by itself while the connection stands", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        ada.setOnline(false);
+        await vi.advanceTimersByTimeAsync(10);
+        ada.edit(insert("a"));
+        server.turnAway = () => ({ code: "internal", detail: "the server had a fault" });
+        ada.setOnline(true);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(ada.sync.getView()).toMatchObject({ state: "offline", conflicts: [] });
+        expect(ada.rows()).toEqual([]);
+
+        server.turnAway = null;
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["a"]);
+        expect(ada.rows()).toEqual(["a"]);
+    });
+});
+
+describe("an edit larger than the server takes at once", () => {
+    const JAPANESE = "editor/localization/ja.json";
+    const long = (text: string, size = 600) => text.repeat(Math.ceil(size / text.length));
+    const turns = async (count = 12) => {
+        for (let i = 0; i < count; i += 1) await settle();
+    };
+    const rowsOf = (count: number) => Array.from({ length: count }, (_, at) => `r${at}`);
+    /** A library of translations well over the limit as a whole. */
+    const library = (changes: Record<string, string> = {}) => JSON.stringify({
+        schemaVersion: 1,
+        locale: "ja",
+        units: Object.fromEntries(rowsOf(300).map(id => [id, { source: id, target: changes[id] ?? long(id), status: "translated" }])),
+    }, null, 2);
+    const target = (text: string, id: string) => (JSON.parse(text) as { units: Record<string, { target: string }> }).units[id]!.target;
+
+    async function open(names = ["ada", "bob"]) {
+        const server = new FakeServer();
+        const windows = names.map(name => new Window(server, name, true));
+        server.files.set(JAPANESE, library());
+        for (const window of windows) {
+            window.disk.set(JAPANESE, library());
+            await window.sync.start();
+        }
+        return { server, ada: windows[0]!, bob: windows[1]! };
+    }
+    async function offline(ada: Window, edit: () => void): Promise<void> {
+        ada.setOnline(false);
+        await turns(4);
+        edit();
+        ada.setOnline(true);
+        await turns(60);
+    }
+
+    it("goes out in pieces when it is a paste made online", async () => {
+        const { server, ada, bob } = await open();
+        const rows = rowsOf(300);
+        ada.edit({ op: "insert-blocks", sceneId: SCENE, inserts: rows.map(id => ({ block: row(id, long(id)), target: { parentId: null } })) });
+        await turns(60);
+
+        expect(server.document.scenes[SCENE].rootBlockIds).toEqual(rows);
+        expect(ada.rows()).toEqual(rows);
+        expect(bob.rows()).toEqual(rows);
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        // And the window still edits.
+        ada.edit(insert("after"));
+        await turns();
+        expect(bob.rows()).toEqual([...rows, "after"]);
+    });
+
+    it("goes out in pieces when it is a scene written offline", async () => {
+        const { server, ada, bob } = await open();
+        const rows = rowsOf(300);
+        const written = structuredClone(fresh().scenes[SCENE]);
+        written.id = "00000000-0000-4000-8000-0000000000aa";
+        written.rootBlockIds = rows;
+        written.blocks = Object.fromEntries(rows.map(id => [id, row(id, long(id))]));
+        await offline(ada, () => ada.edit({ op: "create-scene", scene: written, chapterId: fresh().chapters[0].id, beforeSceneId: null }));
+
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(server.document.scenes[written.id].rootBlockIds).toEqual(rows);
+        expect(server.document.scenes[written.id].blocks.r7).toEqual(written.blocks.r7);
+        expect(bob.document.scenes[written.id].rootBlockIds).toEqual(rows);
+    });
+
+    it("is kept for the author when one row alone is too large, and what else they wrote still goes out", async () => {
+        const { server, ada, bob } = await open();
+        await offline(ada, () => {
+            ada.edit(insert("huge", long("x", TEAM_DOC_INTENT_LIMIT)));
+            ada.edit(insert("small"));
+        });
+
+        expect(ada.sync.getView().state).toBe("online");
+        expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["small"]);
+        expect(ada.rows()).toEqual(["small"]);
+        expect(bob.rows()).toEqual(["small"]);
+        const conflicts = ada.sync.getView().conflicts;
+        expect(conflicts).toHaveLength(1);
+        expect((conflicts[0] as { mine: StoryDocument }).mine.scenes[SCENE].rootBlockIds).toEqual(["huge", "small"]);
+    });
+
+    it("sends what changed in a document too large to send whole", async () => {
+        const { server, ada, bob } = await open();
+        await offline(ada, () => {
+            ada.writeFile(JAPANESE, library({ r5: "changed offline" }));
+            ada.edit(insert("a"));
+        });
+
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(target(server.files.get(JAPANESE)!, "r5")).toBe("changed offline");
+        expect(bob.disk.get(JAPANESE)).toBe(library({ r5: "changed offline" }));
+        expect(ada.disk.get(JAPANESE)).toBe(library({ r5: "changed offline" }));
+        expect(bob.rows()).toEqual(["a"]);
+    });
+
+    it("does not go over what a teammate wrote to that document meanwhile, unless the author says so", async () => {
+        const { server, ada, bob } = await open();
+        ada.setOnline(false);
+        await turns(4);
+        ada.writeFile(JAPANESE, library({ r5: "ada's" }));
+        bob.sink?.({ doc: "localization", locale: "ja" }, { op: "set-translation", locale: "ja", unitId: "r6", unit: { source: "r6", target: "bob's", status: "translated" } } as unknown as ProjectOp);
+        await turns();
+        ada.setOnline(true);
+        await turns(60);
+
+        expect(ada.sync.getView().state).toBe("online");
+        expect(target(server.files.get(JAPANESE)!, "r5")).toBe(long("r5"));
+        expect(ada.disk.get(JAPANESE)).toBe(library({ r6: "bob's" }));
+        expect(ada.sync.getView().conflicts).toMatchObject([{ kind: "file", path: JAPANESE, reason: "conflict" }]);
+
+        expect(await ada.sync.overrideConflict(0)).toBe(true);
+        await turns();
+        expect(server.files.get(JAPANESE)).toBe(library({ r5: "ada's" }));
+        expect(bob.disk.get(JAPANESE)).toBe(library({ r5: "ada's" }));
+        expect(ada.sync.getView().conflicts).toEqual([]);
+    });
+
+    it("goes out in pieces when it is an import into another document made online", async () => {
+        const { server, ada, bob } = await open();
+        const units = rowsOf(300).map(unitId => ({ unitId, unit: { source: unitId, target: long("new "), status: "translated" } }));
+        ada.sink?.({ doc: "localization", locale: "ja" }, { op: "set-translations", locale: "ja", units } as unknown as ProjectOp);
+        await turns(60);
+
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(target(server.files.get(JAPANESE)!, "r299")).toBe(long("new "));
+        expect(ada.disk.get(JAPANESE)).toBe(server.files.get(JAPANESE));
+        expect(bob.disk.get(JAPANESE)).toBe(server.files.get(JAPANESE));
+        expect(ada.state?.unsettled).toBeUndefined();
     });
 });
 

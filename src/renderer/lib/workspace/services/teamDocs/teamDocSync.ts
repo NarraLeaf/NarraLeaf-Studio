@@ -1,6 +1,6 @@
 import type { LiveDerived, LiveDocument, LiveStoryOp } from "@shared/live/ops";
 import { isProjectDocumentPath, isWholeFilePath, PROJECT_AREAS, projectAreaOf, projectDocumentPath, type ProjectArea, type ProjectOp, type TeamFileContent, type TeamFileDocument, type TeamFileOp, type TeamStoryLibraryOp } from "@shared/authority/project";
-import { projectOpClaimKeys } from "@shared/authority/project";
+import { ASSET_CATEGORY_TYPE_NAMES, projectOpClaimKeys } from "@shared/authority/project";
 import type { StoryDocument, StoryId, StoryLibraryEntry } from "@shared/types/story";
 import { storyDiffToOps } from "@shared/story/storyDiffToOps";
 import { applyStoryOpToDocument } from "@shared/story/applyStoryOp";
@@ -8,6 +8,7 @@ import type { TeamDocHandler } from "./teamDocWiring";
 import type { TeamBefore } from "./teamUndo";
 import type { UITransactionReply } from "../ui-editor/UIDocumentService";
 import { TeamEarlyEdits } from "./teamEarly";
+import { batchRows, documentPieces, fitsOneEdit, splitEdit, splitStoryOp } from "./teamLargeEdits";
 import {
     bytesOf,
     changesSince,
@@ -380,7 +381,7 @@ export class TeamDocSync {
         }
         const answer = conflict.kind === "file"
             ? await this.sendFile({ path: conflict.path, bytes: conflict.mine }, this.appliedSeq)
-            : await this.send({ doc: "story", storyId: conflict.storyId }, conflict.op);
+            : await this.sendStoryOp(conflict.storyId, conflict.op);
         if (answer.kind === "effect") {
             try {
                 await this.updateConflicts(conflicts => conflicts.filter(item => item !== conflict));
@@ -534,7 +535,7 @@ export class TeamDocSync {
 
             const resent = await this.sendUnsettled(fileBase, own);
             if (resent === null) {
-                if (!this.lost(generation, link)) await this.goOffline();
+                await this.cutShort(generation, link);
                 return;
             }
             putBack.push(...resent.refused);
@@ -542,10 +543,10 @@ export class TeamDocSync {
             // A refused file is recorded before any server version can replace the author's copy.
             for (const change of fileChanges) {
                 if (resent.refused.includes(change.path)) continue;
-                const answer = await this.sendFile(change, resent.basedOn);
+                const answer = await this.sendFile(change, resent.basedOn, { seq: fileBase, own });
                 if (answer.kind === "refusal" && answer.reason === "unreachable") {
                     // Not sent at all (the connection went): read again from disk on the next follow.
-                    if (!this.lost(generation, link)) await this.goOffline();
+                    await this.cutShort(generation, link);
                     return;
                 }
                 if (answer.kind === "refusal" && answer.reason !== "nothing-there") {
@@ -616,6 +617,17 @@ export class TeamDocSync {
                 await this.persist();
                 if (this.persistenceBlocked || this.lost(generation, link)) return;
             }
+            if (!fitsOneEdit({ doc: "story", storyId }, op)) {
+                const pieces = splitStoryOp(storyId, op);
+                if (pieces !== null) {
+                    // Kept before any of them goes out, like every operation of a replay.
+                    const operations = pieces.map(piece => ({ storyId, op: piece, clientId: this.mintClientId() }));
+                    this.replay = { ...this.replay, operations: [...operations, ...this.replay.operations.slice(1)] };
+                    await this.persist();
+                    if (this.persistenceBlocked || this.lost(generation, link)) return;
+                    continue;
+                }
+            }
             // The server tells an edit from before a restore apart only for whole files: a row it would
             // write over the restored version. So it is not asked, and the author decides.
             const answer: TeamDocAnswer = this.restoredThrough > this.replay.basedOn
@@ -623,7 +635,7 @@ export class TeamDocSync {
                 : await this.send({ doc: "story", storyId }, op, undefined, this.replay.basedOn, clientId);
             if (answer.kind === "refusal" && answer.reason === "unreachable") {
                 // Not sent: the replay stays as it is, for the next follow.
-                if (!this.lost(generation, link)) await this.goOffline();
+                await this.cutShort(generation, link);
                 return;
             }
             await this.finishReplayOperation(answer);
@@ -669,10 +681,20 @@ export class TeamDocSync {
             if (effect.seq !== basedOn + 1 || !own.has(effect.clientId)) break;
             basedOn = effect.seq;
         }
-        for (const edit of [...this.unsettled.values()]) {
+        for (const queue = [...this.unsettled.values()]; queue.length > 0;) {
+            const edit = queue.shift()!;
             const { clientId, document, op, derived } = edit;
             if (landed.has(clientId)) {
                 this.unsettled.delete(clientId);
+                continue;
+            }
+            const pieces = fitsOneEdit(document, op, derived) ? null : splitEdit(document, op, derived);
+            if (pieces !== null) {
+                // In its place, each under an id of its own, and kept before any of them goes out.
+                queue.unshift(...pieces.map(piece => ({ clientId: this.mintClientId(), document: piece.document as LiveDocument, op: piece.op, here: true })));
+                this.unsettled.clear();
+                for (const next of queue) this.unsettled.set(next.clientId, next);
+                await this.persist();
                 continue;
             }
             const path = projectDocumentPath(document);
@@ -696,6 +718,13 @@ export class TeamDocSync {
         }
         await this.persist();
         return { basedOn, refused };
+    }
+
+    /** A follow the server stopped answering: offline, and tried again if it is not the connection that went. */
+    private async cutShort(generation: number, link: string): Promise<void> {
+        if (this.lost(generation, link)) return;
+        await this.goOffline();
+        this.followLater();
     }
 
     /** Keep what the author has of a document whose edit was refused, before the server's replaces it. */
@@ -1557,8 +1586,12 @@ export class TeamDocSync {
         await this.persist();
     }
 
-    /** Send one file whole, against `basedOn`. */
-    private async sendFile(change: TeamFileChange, basedOn: number): Promise<TeamDocAnswer> {
+    /**
+     * Send one file whole, against `basedOn`. A document too large to travel whole goes as what
+     * changed in it: with `since` - what this window last agreed, and which edits after that are its
+     * own - only if nobody else has written it, and without, over whatever is there now.
+     */
+    private async sendFile(change: TeamFileChange, basedOn: number, since?: { seq: number; own: ReadonlySet<string> }): Promise<TeamDocAnswer> {
         const files = this.ports.files;
         if (files === undefined) return { kind: "refusal", reason: "rejected", detail: "files are not kept in step here" };
         const content = await contentFor(files, change.path, change.bytes);
@@ -1570,9 +1603,61 @@ export class TeamDocSync {
             return { kind: "refusal", reason: "unsendable", detail: `${change.path} could not be sent` };
         }
         const op: TeamFileOp = { op: "put-file", content };
+        if (change.bytes !== null && isProjectDocumentPath(change.path) && !fitsOneEdit({ doc: "file", path: change.path }, op)) {
+            return this.sendInPieces(change.path, change.bytes, since);
+        }
         const clientId = this.mintClientId();
         const answer = await this.send({ doc: "file", path: change.path }, op, undefined, basedOn, clientId);
         if (answer.kind === "refusal" && answer.reason === "unreachable") this.unansweredFiles.add(clientId);
+        return answer;
+    }
+
+    /** The part of {@link sendFile} for a document larger than one edit may be. */
+    private async sendInPieces(path: string, mine: Uint8Array, since?: { seq: number; own: ReadonlySet<string> }): Promise<TeamDocAnswer> {
+        const refused = (reason: string, detail?: string): TeamDocAnswer => ({ kind: "refusal", reason, ...(detail === undefined ? {} : { detail }) });
+        const gone = () => this.agreed === null || this.agreed !== this.ports.link();
+        let basedOn: number | undefined;
+        if (since !== undefined) {
+            const log = await this.readLog(since.seq);
+            if (log === null) return gone() ? refused("unreachable") : refused("conflict");
+            const mineToo = (id: string) => since.own.has(id) || id.startsWith(`${this.ports.instance}:`);
+            if (log.some(effect => isRestore(effect) || (!mineToo(effect.clientId) && touchedBy(effect).includes(path)))) return refused("conflict");
+            basedOn = log.at(-1)?.seq ?? since.seq;
+        }
+        const current = await this.readCurrent(path);
+        if (current === null) return refused("unreachable");
+        let pieces: ReturnType<typeof documentPieces> = null;
+        try {
+            const read = (bytes: Uint8Array): unknown => JSON.parse(new TextDecoder().decode(bytes));
+            pieces = documentPieces(path, current.bytes === null ? undefined : read(current.bytes), read(mine));
+        } catch {
+            pieces = null;
+        }
+        if (pieces === null) return refused("too-large");
+        if (pieces.length === 0) return refused("nothing-there");
+        let seq = basedOn ?? 0;
+        for (const piece of pieces) {
+            const answer = await this.send(piece.document, piece.op, undefined, basedOn);
+            if (answer.kind === "effect") {
+                seq = answer.seq;
+                if (basedOn !== undefined && seq === basedOn + 1) basedOn = seq;
+            } else if (answer.reason !== "nothing-there") {
+                return answer;
+            }
+        }
+        return { kind: "effect", seq };
+    }
+
+    /** Send one operation on a story as it was meant, over whatever is there now, in as many pieces as it takes. */
+    private async sendStoryOp(storyId: StoryId, op: LiveStoryOp | TeamStoryLibraryOp): Promise<TeamDocAnswer> {
+        const document: LiveDocument = { doc: "story", storyId };
+        const pieces = fitsOneEdit(document, op) ? [op] : splitStoryOp(storyId, op);
+        if (pieces === null) return { kind: "refusal", reason: "too-large" };
+        let answer: TeamDocAnswer = { kind: "refusal", reason: "nothing-there" };
+        for (const piece of pieces) {
+            answer = await this.send(document, piece);
+            if (answer.kind === "refusal") return answer;
+        }
         return answer;
     }
 
@@ -1697,13 +1782,14 @@ export class TeamDocSync {
                 return;
             }
             if (this.held) await this.released();
-            if (answer.reason !== "unreachable") {
+            if (answer.reason !== "unreachable" && answer.reason !== "too-large") {
                 this.unsettled.delete(clientId);
                 refused(answer);
                 return;
             }
             // Never reached the server (the connection went, or the new one has not agreed), or did and
             // only the answer was lost: it goes into this window's copy, and the next follow finds out.
+            // One too large to be a single edit takes the same way, since that follow sends it in pieces.
             const waiting = this.unsettled.get(clientId);
             if (document.doc !== "story" && waiting === undefined) return;
             await this.dropLink();
@@ -1882,6 +1968,9 @@ export class TeamDocSync {
         basedOn?: number,
         clientId: string = this.mintClientId(),
     ): Promise<TeamDocAnswer> {
+        if (!fitsOneEdit(document, op, derived)) {
+            return { kind: "refusal", reason: "too-large" };
+        }
         const link = this.agreed;
         const answered = await this.ports.call("doc.intent", {
             clientId,
@@ -2004,7 +2093,7 @@ export class TeamDocSync {
                 }
                 continue;
             }
-            for (const op of storyDiffToOps(was, mine)) {
+            for (const op of batchRows(storyId, storyDiffToOps(was, mine))) {
                 ops.push({ storyId, op });
             }
         }
@@ -2362,6 +2451,8 @@ function touchedBy(effect: TeamDocEffect): string[] {
             projectDocumentPath(document),
             ...Object.keys(derived?.translations ?? {}).map(locale => projectDocumentPath({ doc: "localization", locale })),
             ...Object.keys(derived?.voice ?? {}).map(locale => projectDocumentPath({ doc: "voice", locale })),
+            // Removing a folder removes the records filed in it.
+            ...(document.doc === "asset-groups" ? ASSET_CATEGORY_TYPE_NAMES[document.category] ?? [] : []).map(assetType => projectDocumentPath({ doc: "assets", assetType })),
         ];
     } catch {
         // About the project as a whole, or an address this window cannot place.
