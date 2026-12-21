@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils/cn";
 import type { AgentAccessChangeEntry, AgentAccessPromptProps } from "@shared/types/agentAccess";
 import { codePointLabel, splitHiddenCharacters } from "@shared/utils/hiddenCharacters";
 import { WindowAppType, WindowControlPolicy, type WindowControlAbility } from "@shared/types/window";
+import { splitRowAnchors } from "./rowAnchors";
 
 const AGENT_ACCESS_WINDOW_CONTROL_ABILITY: WindowControlAbility = {
     minimizable: false,
@@ -62,6 +63,24 @@ function ShownText({ text }: { text: string }) {
                 >
                     {segment.count > 1 ? `${codePointLabel(segment.codePoint)} ×${segment.count}` : codePointLabel(segment.codePoint)}
                 </span>
+            ))}
+        </>
+    );
+}
+
+/**
+ * The value of one argument, whole. A row anchor at the end of a story line prints in the quiet
+ * tone, so the lines read as the author wrote them; nothing is left out, and a flag an anchor
+ * carries stays at full strength.
+ */
+function ChangeValue({ text }: { text: string }) {
+    const segments = useMemo(() => splitRowAnchors(text), [text]);
+    return (
+        <>
+            {segments.map((segment, index) => segment.kind === "anchor" ? (
+                <span key={index} className="text-fg-subtle" data-agent-access-anchor>{segment.text}</span>
+            ) : (
+                <ShownText key={index} text={segment.text} />
             ))}
         </>
     );
@@ -395,7 +414,7 @@ export function AgentAccessApp() {
                                                     <ShownText text={entry.name} />
                                                 </div>
                                                 <pre className="mt-0.5 whitespace-pre-wrap break-words font-mono text-2xs leading-4 text-fg">
-                                                    {entry.value === "" ? <span className="text-fg-subtle">""</span> : <ShownText text={entry.value} />}
+                                                    {entry.value === "" ? <span className="text-fg-subtle">""</span> : <ChangeValue text={entry.value} />}
                                                 </pre>
                                             </div>
                                         ))}
