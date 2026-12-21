@@ -345,16 +345,22 @@ function placeBinding(
         if (paths.length === 0) {
             return null;
         }
-        const argOf = (built: Built) => slotArg(built, baseline);
-        const from = argOf(baseline) && isRecordWithValue(argOf(baseline)) ? ["value"] : [];
+        // The baseline is compared with another build to find the slot: against itself nothing differs.
+        const argOf = (built: Built) => slotArg(built, built === baseline ? builds[1] : baseline);
+        const from = isRecordWithValue(argOf(baseline)) ? ["value"] : [];
+        const matches = builds.map(built => readPath(argOf(built), from));
+        // A value no slot resolved to cannot be matched at a call, and is not JSON to save either.
+        if (matches.some(match => match === undefined)) {
+            return null;
+        }
         return paths.map(path => ({
             path,
             map: {
                 kind: "table",
                 from,
-                entries: builds.map(built => {
+                entries: builds.map((built, index) => {
                     const value = readPath(built.payload, path);
-                    const entry: StoryCustomCommandTableEntry = { match: readPath(argOf(built), from) as StoryPluginActionParamValue };
+                    const entry: StoryCustomCommandTableEntry = { match: matches[index] as StoryPluginActionParamValue };
                     return value === undefined ? { ...entry, absent: true as const } : { ...entry, value: value as StoryPluginActionParamValue };
                 }),
             },
