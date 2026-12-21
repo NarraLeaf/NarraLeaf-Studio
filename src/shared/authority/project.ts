@@ -250,8 +250,22 @@ export function isTeamFilePath(path: string): boolean {
     if (!isPortableVersionedPath(path) || !travelsAsFile(path)) {
         return false;
     }
+    // What is done with a put goes by its path as well: a document is parsed by its spec before it
+    // is kept, and an asset's bytes are a file named by their digest. Those rules read the spelling,
+    // so `Editor/localization/ja.json` would be written raw over a document nobody parsed, and
+    // `Assets/content/...` reconciled as an ordinary file. A path is shared only when it is handled
+    // the same way under both spellings.
     const folded = foldPath(path);
-    return folded === path || travelsAsFile(folded);
+    return folded === path || (travelsAsFile(folded) && handlingOf(folded) === handlingOf(path));
+}
+
+/** How a put at a path is handled: as a document of one kind, as an asset's bytes, or as a plain file. */
+function handlingOf(path: string): string {
+    const kind = specFor(path)?.kind;
+    if (kind !== undefined) {
+        return `document:${kind}`;
+    }
+    return path === ASSET_CONTENT_ROOT || path.startsWith(`${ASSET_CONTENT_ROOT}/`) ? "asset-content" : "file";
 }
 
 function travelsAsFile(path: string): boolean {
