@@ -97,6 +97,28 @@ describe("readDocxParagraphs", () => {
         expect(read(1_000)).toHaveLength(1_000);
         expect(() => read(OFFICE_MAX_ITEMS + 1)).toThrow(OfficeTooLargeError);
     });
+
+    it("counts what it walks past as well as what it keeps", () => {
+        const over = OFFICE_MAX_ITEMS + 1;
+        // Nothing of these reaches the result, and each is a turn of a loop all the same.
+        expect(() => readDocxParagraphs({ "word/document.xml": docx("<w:p/>"), "word/styles.xml": "<w:style/>".repeat(over) })).toThrow(OfficeTooLargeError);
+        expect(() => readDocxParagraphs({ "word/document.xml": docx(`<w:tbl><w:tr>${"<w:tc/>".repeat(over)}</w:tr></w:tbl>`) })).toThrow(OfficeTooLargeError);
+        expect(() => readDocxParagraphs({ "word/document.xml": docx(`<w:tbl><w:tr><w:tc>${"<w:p/>".repeat(over)}</w:tc></w:tr></w:tbl>`) })).toThrow(OfficeTooLargeError);
+        expect(() => readDocxParagraphs({ "word/document.xml": docx("<w:tbl/>".repeat(over)) })).toThrow(OfficeTooLargeError);
+        expect(() => readDocxParagraphs({ "word/document.xml": docx(`<w:p>${"<w:t/>".repeat(over)}</w:p>`) })).toThrow(OfficeTooLargeError);
+    }, 60_000);
+
+    it("reads a table row of many empty cells before a filled one without starting over", () => {
+        // The row's text is a run of tabs with something after it: trimming the end with a pattern
+        // tried every tab of the run as a start, which is the square of the row.
+        const empty = 300_000;
+        const started = performance.now();
+        const [row] = readDocxParagraphs({
+            "word/document.xml": docx(`<w:tbl><w:tr>${"<w:tc/>".repeat(empty)}<w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc><w:tc/></w:tr></w:tbl>`),
+        });
+        expect(row.text).toBe(`${"\t".repeat(empty)}x`);
+        expect(performance.now() - started).toBeLessThan(5_000);
+    });
 });
 
 describe("readXlsxSheets", () => {
@@ -169,7 +191,30 @@ describe("readXlsxSheets", () => {
         expect(() => readSheet(Array.from({ length: 20 }, (_unused, index) => cell(index + 1)).join(""), shared)).toThrow(OfficeTooLargeError);
     });
 
-    it("does not count blank cells that only carry a style", () => {
+    it("counts what it walks past as well as what it keeps", () => {
+        const over = OFFICE_MAX_ITEMS + 1;
+        // Empty cells, cells and rows that name a place already filled, and text runs with no text.
+        // (A row ends at the grid's last column, so the empty cells are spread over rows.)
+        expect(() => readSheet(`<row>${"<c/>".repeat(16_000)}</row>`.repeat(Math.ceil(over / 16_000)))).toThrow(OfficeTooLargeError);
+        expect(() => readSheet(`<row r="1">${'<c r="A1"/>'.repeat(over)}</row>`)).toThrow(OfficeTooLargeError);
+        expect(() => readSheet('<row r="1"/>'.repeat(over))).toThrow(OfficeTooLargeError);
+        expect(() => readSheet(`<row r="1"><c r="A1" t="inlineStr"><is>${"<t/>".repeat(over)}</is></c></row>`)).toThrow(OfficeTooLargeError);
+        expect(() => readSheet("", `<sst><si>${"<t/>".repeat(over)}</si></sst>`)).toThrow(OfficeTooLargeError);
+        // The parts that only say where the sheets are.
+        expect(() => readXlsxSheets({ "xl/workbook.xml": workbook, "xl/_rels/workbook.xml.rels": "<Relationship/>".repeat(over) })).toThrow(OfficeTooLargeError);
+        expect(() => readXlsxSheets({ "xl/workbook.xml": "<sheet/>".repeat(over) })).toThrow(OfficeTooLargeError);
+    }, 60_000);
+
+    it("reads a worksheet part once, however many sheets name it", () => {
+        const twice = "<workbook xmlns:r=\"r\"><sheets><sheet name=\"a\" r:id=\"rId1\"/><sheet name=\"b\" r:id=\"rId1\"/></sheets></workbook>";
+        expect(() => readXlsxSheets({
+            "xl/workbook.xml": twice,
+            "xl/_rels/workbook.xml.rels": rels,
+            "xl/worksheets/sheet1.xml": "<worksheet><sheetData/></worksheet>",
+        })).toThrow(/same worksheet/);
+    });
+
+    it("counts a blank cell that only carries a style as one cell, not as the row up to it", () => {
         const rows = Array.from({ length: 2_000 }, (_unused, index) => `<row r="${index + 1}"><c r="A${index + 1}"><v>${index}</v></c><c r="XFD${index + 1}" s="3"/></row>`).join("");
         const sheets = readSheet(rows);
         expect(sheets[0].rows).toHaveLength(2_000);

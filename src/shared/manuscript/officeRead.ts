@@ -19,6 +19,10 @@
  * - What is read is bounded. A worksheet says where each cell sits, so a few hundred bytes can ask
  *   for millions of cells, and one shared string can be referenced from every cell; `ReadBudget`
  *   counts what a read materialises and `OfficeTooLargeError` ends it.
+ * - What is looked at is counted too, kept or not. An empty cell, a style that is no heading and a
+ *   sheet with no part leave nothing in the result, and 128 MB of `<c/>` is thirty million of them:
+ *   every element a loop here reaches is charged as it is reached (see `charged`), and a worksheet
+ *   part is read once however many sheets name it.
  */
 
 /** The parts a docx read needs. Missing optional parts are fine. */
@@ -53,9 +57,10 @@ export class OfficeTooLargeError extends Error {
 }
 
 /**
- * The most paragraphs, table rows, worksheet rows and cells one read returns, padding included.
- * A long visual novel is tens of thousands of lines; two million is far past any script and still
- * a result main can hold and hand to the renderer.
+ * The most elements one read walks - paragraphs, text runs, table rows and cells, worksheet rows and
+ * cells - with the cells and rows it pads the result with counted as well. A long visual novel is
+ * tens of thousands of lines; two million is far past any script and still a result main can hold
+ * and hand to the renderer.
  */
 export const OFFICE_MAX_ITEMS = 2_000_000;
 /** The most text one read returns, in UTF-16 units. */
@@ -92,9 +97,34 @@ export function decodeXmlEntities(value: string): string {
     });
 }
 
+/** `elements`, each charged as it is reached: looking at one is work whether or not anything is kept of it. */
+function* charged<T>(budget: ReadBudget, elements: Iterable<T>): Generator<T> {
+    for (const element of elements) {
+        spend(budget, 1, 0);
+        yield element;
+    }
+}
+
+/** One pattern per attribute name: a read asks for the same few names once per element. */
+const ATTRIBUTE_PATTERNS = new Map<string, RegExp>();
+
 function attribute(tag: string, name: string): string | undefined {
-    const match = new RegExp(`\\s${name.replace(":", "\\:")}="([^"]*)"`).exec(tag);
+    let pattern = ATTRIBUTE_PATTERNS.get(name);
+    if (pattern === undefined) {
+        pattern = new RegExp(`\\s${name.replace(":", "\\:")}="([^"]*)"`);
+        ATTRIBUTE_PATTERNS.set(name, pattern);
+    }
+    const match = pattern.exec(tag);
     return match ? decodeXmlEntities(match[1]) : undefined;
+}
+
+/** `text` without the tabs it ends in. A loop, not `/\t+$/`: that pattern starts over at every tab of a run something follows. */
+function trimTrailingTabs(text: string): string {
+    let end = text.length;
+    while (end > 0 && text.charCodeAt(end - 1) === 0x09) {
+        end -= 1;
+    }
+    return end === text.length ? text : text.slice(0, end);
 }
 
 // ---------------------------------------------------------------------------
@@ -233,7 +263,13 @@ function readHeadingStyles(stylesXml: string | undefined): Map<string, number> {
     if (!stylesXml) {
         return levels;
     }
-    for (const style of scanElements(stylesXml, ["w:style"])) {
+    // The table is not returned, but it is built whole, so it is bounded on its own.
+    const budget = newBudget();
+    const keep = (styleId: string, level: number) => {
+        spend(budget, 0, styleId.length);
+        levels.set(styleId, level);
+    };
+    for (const style of charged(budget, scanElements(stylesXml, ["w:style"]))) {
         const styleId = attribute(style.tag, "w:styleId");
         if (!styleId || style.inner === undefined) {
             continue;
@@ -242,16 +278,16 @@ function readHeadingStyles(stylesXml: string | undefined): Map<string, number> {
         const name = nameTag ? attribute(nameTag, "w:val")?.toLowerCase() ?? "" : "";
         const heading = /^heading\s*(\d)$/.exec(name);
         if (heading) {
-            levels.set(styleId, Number(heading[1]));
+            keep(styleId, Number(heading[1]));
             continue;
         }
         if (name === "title") {
-            levels.set(styleId, 0);
+            keep(styleId, 0);
             continue;
         }
         const outline = outlineLevel(style.inner);
         if (outline !== undefined) {
-            levels.set(styleId, outline + 1);
+            keep(styleId, outline + 1);
         }
     }
     return levels;
@@ -268,9 +304,9 @@ function headingLevelFromStyleId(styleId: string): number | undefined {
 const PARAGRAPH_TEXT_ELEMENTS = ["w:t", "w:tab", "w:br", "w:cr", "w:noBreakHyphen"] as const;
 
 /** The visible text of one `<w:p>`'s inner XML. Deleted revisions are `w:delText`, so never read. */
-function paragraphText(inner: string): string {
+function paragraphText(inner: string, budget: ReadBudget): string {
     let text = "";
-    for (const element of scanElements(inner, PARAGRAPH_TEXT_ELEMENTS)) {
+    for (const element of charged(budget, scanElements(inner, PARAGRAPH_TEXT_ELEMENTS))) {
         if (element.name === "w:t") {
             text += decodeXmlEntities(element.inner ?? "");
         } else if (element.inner !== undefined) {
@@ -288,8 +324,8 @@ function paragraphText(inner: string): string {
 }
 
 /** One paragraph, from the XML between its `<w:p ...>` and `</w:p>`. */
-function readParagraph(inner: string, headingStyles: Map<string, number>): DocxParagraph {
-    const text = paragraphText(inner);
+function readParagraph(inner: string, headingStyles: Map<string, number>, budget: ReadBudget): DocxParagraph {
+    const text = paragraphText(inner, budget);
     const styleTag = firstTag(inner, "w:pStyle");
     const styleId = styleTag ? attribute(styleTag, "w:val") : undefined;
     let headingLevel = styleId !== undefined ? headingStyles.get(styleId) ?? headingLevelFromStyleId(styleId) : undefined;
@@ -326,28 +362,29 @@ export function readDocxParagraphs(parts: Partial<Record<string, string>>): Docx
     const headingStyles = readHeadingStyles(parts["word/styles.xml"]);
     const budget = newBudget();
     const out: DocxParagraph[] = [];
+    // Every paragraph, table, row and cell was charged as the scan reached it; this is the text.
     const push = (paragraph: DocxParagraph) => {
-        spend(budget, 1, paragraph.text.length);
+        spend(budget, 0, paragraph.text.length);
         out.push(paragraph);
     };
     // Tables first-class, paragraphs otherwise; a self-closing `<w:p/>` is an empty paragraph.
-    for (const element of scanElements(documentBody(documentXml), ["w:tbl", "w:p"])) {
+    for (const element of charged(budget, scanElements(documentBody(documentXml), ["w:tbl", "w:p"]))) {
         if (element.name === "w:p") {
-            push(element.inner === undefined ? { text: "" } : readParagraph(element.inner, headingStyles));
+            push(element.inner === undefined ? { text: "" } : readParagraph(element.inner, headingStyles, budget));
             continue;
         }
-        for (const row of scanElements(element.inner ?? "", ["w:tr"])) {
+        for (const row of charged(budget, scanElements(element.inner ?? "", ["w:tr"]))) {
             const cells: string[] = [];
-            for (const cell of scanElements(row.inner ?? "", ["w:tc"])) {
+            for (const cell of charged(budget, scanElements(row.inner ?? "", ["w:tc"]))) {
                 const paragraphs: string[] = [];
-                for (const paragraph of scanElements(cell.inner ?? "", ["w:p"])) {
+                for (const paragraph of charged(budget, scanElements(cell.inner ?? "", ["w:p"]))) {
                     if (paragraph.inner !== undefined) {
-                        paragraphs.push(readParagraph(paragraph.inner, headingStyles).text);
+                        paragraphs.push(readParagraph(paragraph.inner, headingStyles, budget).text);
                     }
                 }
                 cells.push(paragraphs.join(" ").trim());
             }
-            push({ text: cells.join("\t").replace(/\t+$/, "") });
+            push({ text: trimTrailingTabs(cells.join("\t")) });
         }
     }
     return out;
@@ -358,10 +395,10 @@ export function readDocxParagraphs(parts: Partial<Record<string, string>>): Docx
 // ---------------------------------------------------------------------------
 
 /** Text of an `<si>` or `<is>`: every `<t>`, minus the phonetic guide runs Japanese Excel adds. */
-function richText(xml: string): string {
+function richText(xml: string, budget: ReadBudget): string {
     let text = "";
     // A phonetic run is scanned as an element so the `<t>` inside it is passed over with it.
-    for (const element of scanElements(xml, ["rPh", "t"])) {
+    for (const element of charged(budget, scanElements(xml, ["rPh", "t"]))) {
         if (element.name === "t") {
             text += decodeXmlEntities(element.inner ?? "");
         }
@@ -402,28 +439,32 @@ function columnIndex(reference: string): number {
  * A row and a cell each say where they sit, and the result is dense, so the gaps are filled. The
  * budget is charged for the filling as well as for the text: without it 500 rows that each name
  * one cell in the last column read into eight million strings. An empty cell is not placed at all -
- * a trailing one is trimmed and an inner one is filling anyway - so a sheet that merely styles its
- * blank cells out to the last column costs nothing.
+ * a trailing one is trimmed and an inner one is filling anyway - so a sheet that styles a blank
+ * cell in the last column pays for that one cell and not for the row up to it.
+ *
+ * Every row and cell is charged as the scan reaches it, before anything about it is read: one that
+ * is empty, or that names a place already filled, adds nothing to the result and is still a turn
+ * of this loop.
  */
 function readSheetRows(sheetXml: string, sharedStrings: string[], budget: ReadBudget): string[][] {
     const rows: string[][] = [];
     const data = firstElement(sheetXml, "sheetData")?.inner ?? "";
     let nextRow = 0;
-    for (const rowElement of scanElements(data, ["row"])) {
+    for (const rowElement of charged(budget, scanElements(data, ["row"]))) {
         const declared = attribute(rowElement.tag, "r");
         const rowIndex = declared === undefined ? nextRow : checkedRowIndex(declared);
         if (rowIndex >= XLSX_MAX_ROWS) {
             throw new Error("Invalid worksheet row");
         }
-        if (rowIndex >= rows.length) {
-            spend(budget, rowIndex + 1 - rows.length, 0);
+        if (rowIndex > rows.length) {
+            spend(budget, rowIndex - rows.length, 0);
         }
         while (rows.length < rowIndex) {
             rows.push([]);
         }
         const cells: string[] = [];
         let nextColumn = 0;
-        for (const cell of scanElements(rowElement.inner ?? "", ["c"])) {
+        for (const cell of charged(budget, scanElements(rowElement.inner ?? "", ["c"]))) {
             const reference = attribute(cell.tag, "r");
             const column = reference === undefined ? nextColumn : columnIndex(reference);
             if (column >= XLSX_MAX_COLUMNS) {
@@ -437,7 +478,7 @@ function readSheetRows(sheetXml: string, sharedStrings: string[], budget: ReadBu
             if (type === "s") {
                 value = sharedStrings[Number(raw)] ?? "";
             } else if (type === "inlineStr") {
-                value = richText(firstElement(inner, "is")?.inner ?? "");
+                value = richText(firstElement(inner, "is")?.inner ?? "", budget);
             } else if (type === "b") {
                 value = raw === "1" ? "TRUE" : "FALSE";
             } else if (raw !== undefined) {
@@ -446,7 +487,7 @@ function readSheetRows(sheetXml: string, sharedStrings: string[], budget: ReadBu
             if (value === "") {
                 continue;
             }
-            spend(budget, Math.max(0, column + 1 - cells.length), value.length);
+            spend(budget, Math.max(0, column - cells.length), value.length);
             while (cells.length < column) {
                 cells.push("");
             }
@@ -464,19 +505,20 @@ export function readXlsxSheets(parts: Partial<Record<string, string>>): XlsxShee
     if (!workbook) {
         throw new Error("The workbook has no xl/workbook.xml");
     }
-    // The table is not returned, but it is built whole, so it is bounded on its own.
+    // The two tables are not returned, but they are built whole, so they are bounded on their own.
     const tableBudget = newBudget();
     const sharedStrings: string[] = [];
-    for (const item of scanElements(parts["xl/sharedStrings.xml"] ?? "", ["si"])) {
-        const text = richText(item.inner ?? "");
-        spend(tableBudget, 1, text.length);
+    for (const item of charged(tableBudget, scanElements(parts["xl/sharedStrings.xml"] ?? "", ["si"]))) {
+        const text = richText(item.inner ?? "", tableBudget);
+        spend(tableBudget, 0, text.length);
         sharedStrings.push(text);
     }
     const targets = new Map<string, string>();
-    for (const tag of openingTags(parts["xl/_rels/workbook.xml.rels"] ?? "", "Relationship")) {
+    for (const tag of charged(tableBudget, openingTags(parts["xl/_rels/workbook.xml.rels"] ?? "", "Relationship"))) {
         const id = attribute(tag, "Id");
         const target = attribute(tag, "Target");
         if (id && target) {
+            spend(tableBudget, 0, id.length + target.length);
             const normalized = target.startsWith("/") ? target.slice(1) : `xl/${target}`;
             targets.set(id, normalized.replace(/\/\.\//g, "/"));
         }
@@ -484,8 +526,11 @@ export function readXlsxSheets(parts: Partial<Record<string, string>>): XlsxShee
     // One budget for the workbook: the sheets are returned together.
     const budget = newBudget();
     const sheets: XlsxSheet[] = [];
+    // A part is read once. A workbook that names one from two sheets is not one a spreadsheet wrote,
+    // and reading it again for each would walk the same megabytes as many times as there are names.
+    const read = new Set<string>();
     let ordinal = 0;
-    for (const tag of openingTags(workbook, "sheet")) {
+    for (const tag of charged(budget, openingTags(workbook, "sheet"))) {
         ordinal += 1;
         const name = attribute(tag, "name") ?? `Sheet${ordinal}`;
         const relId = attribute(tag, "r:id");
@@ -494,7 +539,11 @@ export function readXlsxSheets(parts: Partial<Record<string, string>>): XlsxShee
         if (xml === undefined) {
             continue;
         }
-        spend(budget, 1, name.length);
+        if (read.has(path)) {
+            throw new Error("Two sheets of the workbook name the same worksheet");
+        }
+        read.add(path);
+        spend(budget, 0, name.length);
         sheets.push({ name, rows: readSheetRows(xml, sharedStrings, budget) });
     }
     return sheets;
