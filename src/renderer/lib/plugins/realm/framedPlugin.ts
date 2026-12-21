@@ -93,6 +93,9 @@ export async function loadFramedPlugin(options: FramedPluginOptions): Promise<Fr
     });
     const host = createPluginRealmHost(options.app, endpoint, {
         testProtocolVersion: options.testProtocolVersion,
+        // Beside the frame document, on the same host. The main process serves both and nothing
+        // else there (`pluginFrame.ts`).
+        viewUrl: new URL("view.html", target).href,
         log: options.log,
     });
 

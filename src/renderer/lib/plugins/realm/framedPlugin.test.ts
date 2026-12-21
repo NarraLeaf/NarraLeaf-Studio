@@ -186,12 +186,13 @@ describe("running a plugin in a frame of its own", () => {
         const { app, actionCleanup } = hostApp();
         const fake = fakeDocument(frameScript(realmApp => {
             realmApp.services.ui.actions.register({ id: "com.example.demo.a", onClick: () => undefined } as never);
-            realmApp.services.ui.panels.register({} as never);
+            // Refused where it is called: nothing in Studio's page can draw a widget for a plugin.
+            realmApp.services.widgets.register({} as never);
         }));
         cleanups.push(fake.closeFrameEndpoints);
 
         await expect(loadFramedPlugin({ app, frameUrl: FRAME_URL, entryUrl: ENTRY_URL, testProtocolVersion: 2, document: fake.doc }))
-            .rejects.toThrow(/app\.services\.ui\.panels/);
+            .rejects.toThrow(/app\.services\.widgets\.register/);
         expect(fake.frames()).toHaveLength(0);
         await vi.waitFor(() => expect(actionCleanup).toHaveBeenCalledTimes(1));
     });

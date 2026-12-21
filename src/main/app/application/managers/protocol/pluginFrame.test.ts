@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { APP_SCHEME_PRIVILEGES } from "./types";
 import {
     PLUGIN_FRAME_DOCUMENT,
+    PLUGIN_VIEW_DOCUMENT,
     PluginFrameHandler,
     decidePluginFrameRequest,
     isPluginFrameHost,
@@ -13,6 +14,7 @@ import {
     pluginFrameDocumentCsp,
     pluginFrameHost,
     pluginFrameUrl,
+    pluginViewCsp,
 } from "./pluginFrame";
 
 const DEMO = "com.example.demo";
@@ -100,9 +102,11 @@ describe("what a plugin frame may request", () => {
     const allowed = (url: string, pluginId = DEMO) => decidePluginFrameRequest({ pluginId, url });
     const own = pluginFrameHost(DEMO);
 
-    it("its own document and script", () => {
+    it("its own documents, script and stylesheet", () => {
         expect(allowed(`app://${own}/frame.html`)).toBe(true);
         expect(allowed(`app://${own}/frame.js`)).toBe(true);
+        expect(allowed(`app://${own}/view.html`)).toBe(true);
+        expect(allowed(`app://${own}/view.css`)).toBe(true);
         expect(allowed(`app://${own}/anything-else.js`)).toBe(false);
     });
 
@@ -145,11 +149,14 @@ describe("what a plugin frame may request", () => {
 describe("serving a plugin frame", () => {
     let dir: string;
     let scriptPath: string;
+    let stylePath: string;
 
     beforeAll(async () => {
         dir = await fs.mkdtemp(path.join(os.tmpdir(), "nls-plugin-frame-"));
         scriptPath = path.join(dir, "index.js");
         await fs.writeFile(scriptPath, "console.log('frame');");
+        stylePath = path.join(dir, "index.css");
+        await fs.writeFile(stylePath, "body{color:red}");
     });
 
     afterAll(async () => {
@@ -161,6 +168,7 @@ describe("serving a plugin frame", () => {
         APP_SCHEME_PRIVILEGES,
         { resolvePluginFrame: async hostname => (hostname === pluginFrameHost(DEMO) ? DEMO : null) },
         () => scriptPath,
+        () => stylePath,
     );
     const get = (url: string) => handler().handle(new Request(url));
 
@@ -184,6 +192,25 @@ describe("serving a plugin frame", () => {
         expect(response.statusCode).toBe(200);
         expect(String(response.data)).toBe("console.log('frame');");
         expect(response.headers["Content-Type"]).toBe("text/javascript; charset=utf-8");
+    });
+
+    it("serves a view document that can run no script, with Studio's stylesheet beside it", async () => {
+        const view = await get(`app://${pluginFrameHost(DEMO)}/view.html`);
+        expect(view.statusCode).toBe(200);
+        expect(view.data).toBe(PLUGIN_VIEW_DOCUMENT);
+        expect(view.headers["Content-Security-Policy"]).toBe(pluginViewCsp());
+        expect(directive(pluginViewCsp(), "script-src")).toEqual(["'none'"]);
+        expect(directive(pluginViewCsp(), "connect-src")).toEqual(["'none'"]);
+        expect(directive(pluginViewCsp(), "frame-src")).toEqual(["'none'"]);
+        expect(pluginViewCsp()).not.toMatch(/app:|https?:|\*|unsafe-eval/);
+        expect(PLUGIN_VIEW_DOCUMENT).not.toContain("<script");
+        expect(PLUGIN_VIEW_DOCUMENT).toContain('<div id="root"></div>');
+
+        const style = await get(`app://${pluginFrameHost(DEMO)}/view.css`);
+        expect(style.statusCode).toBe(200);
+        expect(String(style.data)).toBe("body{color:red}");
+        expect(style.headers["Content-Type"]).toBe("text/css; charset=utf-8");
+        expect((await get(`app://${pluginFrameHost(OTHER)}/view.html`)).statusCode).toBe(404);
     });
 
     it("serves nothing else on the host, and nothing at all for a host that names no framed plugin", async () => {

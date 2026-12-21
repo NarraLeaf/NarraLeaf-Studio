@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginApp } from "@/plugin";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
 import { createPluginRealmHost, type PluginRealmHost } from "./host";
-import { REALM_REFUSALS } from "./protocol";
-import { createRealmPluginApp } from "./realmApp";
+import { REALM_REFUSALS, REALM_VIEW_FAILED } from "./protocol";
+import { createRealmPluginApp, type RealmViewRegistry } from "./realmApp";
 
 /**
  * A stand-in for the `app` Studio builds for a plugin in its own page. Each registration answers
@@ -31,6 +31,8 @@ function fakeHostApp() {
     const registeredNodes: unknown[] = [];
     let selectProvider: (() => unknown[]) | undefined;
     const notifySelectChanged = vi.fn();
+    const editorOpen = vi.fn();
+    const editorClose = vi.fn();
 
     const app = {
         plugin: { id: "com.example.demo", version: "1.0.0" },
@@ -84,12 +86,17 @@ function fakeHostApp() {
             },
             agent: { registerTool: take("tool"), registerTools: take("tools") },
             tests: { register: take("test"), registerMany: take("tests") },
-            textEditor: { registerLanguage: take("language"), registerAction: take("textAction") },
+            textEditor: {
+                registerLanguage: take("language"),
+                registerAction: take("textAction"),
+                registerPreview: take("preview"),
+            },
             ui: {
+                panels: { register: take("panel"), registerMany: take("panels") },
                 actions: { register: take("action"), registerMany: take("actions"), registerGroup: take("group") },
                 keybindings: { register: take("keybinding"), registerMany: take("keybindings") },
                 notifications,
-                editors: { close: vi.fn() },
+                editors: { open: editorOpen, close: editorClose },
             },
             widgets: { list: () => [{ type: "core.button" }] },
             inlineTextEffects: { register: take("effect"), registerMany: take("effects") },
@@ -130,6 +137,8 @@ function fakeHostApp() {
         frameSubscription,
         registeredNodes,
         notifySelectChanged,
+        editorOpen,
+        editorClose,
         selectOptions: () => selectProvider?.(),
         setFrozen: (next: boolean) => {
             frozen = next;
@@ -150,6 +159,23 @@ function fakeHostApp() {
 const open: RealmEndpoint[] = [];
 const hosts: PluginRealmHost[] = [];
 
+/**
+ * A stand-in for what keeps a plugin's components and draws its icons in a real frame
+ * (`frame/views.tsx`, tested on its own): a number per component, and an icon "drawn" as markup
+ * that says what it was given.
+ */
+function stubViews() {
+    const components: unknown[] = [];
+    const registry: RealmViewRegistry = {
+        component: component => {
+            const known = components.indexOf(component);
+            return known >= 0 ? known + 1 : components.push(component);
+        },
+        icon: node => (typeof node === "string" ? { svg: node.startsWith("<") ? node : `<svg data-icon="${node}"></svg>` } : undefined),
+    };
+    return { components, registry };
+}
+
 async function connect() {
     const fake = fakeHostApp();
     const channel = new MessageChannel();
@@ -163,11 +189,17 @@ async function connect() {
     const logs: string[] = [];
     const host = createPluginRealmHost(fake.app, hostEndpoint, {
         testProtocolVersion: 7,
+        viewUrl: "app://pf-0123456789abcdef0123456789abcdef/view.html",
         log: (level, message) => logs.push(`${level} ${message}`),
     });
     hosts.push(host);
-    const { app, settled } = await createRealmPluginApp(realmEndpoint);
-    return { fake, host, hostEndpoint, realmEndpoint, app, settled, logs, hostErrors };
+    const views = stubViews();
+    const kitWords: Array<Record<string, string>> = [];
+    const { app, settled } = await createRealmPluginApp(realmEndpoint, {
+        views: views.registry,
+        onKitWords: words => kitWords.push(words),
+    });
+    return { fake, host, hostEndpoint, realmEndpoint, app, settled, logs, hostErrors, views, kitWords };
 }
 
 afterEach(() => {
@@ -285,11 +317,9 @@ describe("a plugin app across a realm boundary", () => {
         const registered = fake.taken.action[0] as { id: string; label: string; icon?: unknown; when?: unknown; onClick: (w: unknown) => void };
         expect(registered.id).toBe("com.example.demo.run");
         expect(registered.label).toBe("Run");
-        expect(registered.icon).toBeUndefined();
         expect(registered.when).toBeUndefined();
-        // Dropped out loud, once each, so the plugin's author can see why the icon is missing.
+        // Dropped out loud, once, so the plugin's author can see why the action is always offered.
         expect(warn.mock.calls.map(call => String(call[0]))).toEqual([
-            expect.stringMatching(/icon is not drawn/),
             expect.stringMatching(/`when` is not asked/),
         ]);
 
@@ -306,11 +336,132 @@ describe("a plugin app across a realm boundary", () => {
 
     it("refuses contributions that would run inside Studio's page, saying why", async () => {
         const { app } = await connect();
-        expect(() => app.services.ui.panels.register({} as never)).toThrow(REALM_REFUSALS.panels);
-        expect(() => app.services.ui.editors.open({} as never)).toThrow(REALM_REFUSALS.editors);
         expect(() => app.services.widgets.register({} as never)).toThrow(REALM_REFUSALS.widgets);
-        expect(() => app.services.textEditor.registerPreview({} as never)).toThrow(REALM_REFUSALS.textPreview);
         expect(() => app.services.story.actions.register({} as never)).toThrow(REALM_REFUSALS.storyActions);
+    });
+
+    describe("what a plugin draws", () => {
+        const Panel = (): null => null;
+
+        it("registers a panel whose component never crosses: Studio gets a frame to put in its place", async () => {
+            const { app, fake, settled, views } = await connect();
+            const railAction = vi.fn();
+            const dispose = app.services.ui.panels.register({
+                id: "com.example.demo.panel",
+                title: "Demo",
+                icon: "trophy",
+                position: "left",
+                component: Panel,
+                railAction,
+                payload: { tab: "all" },
+            } as never);
+            await settled();
+
+            const registered = fake.taken.panel[0] as Record<string, unknown>;
+            expect(registered).toMatchObject({ id: "com.example.demo.panel", title: "Demo", position: "left", payload: { tab: "all" } });
+            // Studio's stand-in, not the plugin's function - which stayed where it was.
+            expect(typeof registered.component).toBe("function");
+            expect(registered.component).not.toBe(Panel);
+            expect(views.components).toEqual([Panel]);
+            // The icon arrived as markup and is drawn by Studio; nothing of the plugin's renders here.
+            expect(registered.icon).toBeTruthy();
+            expect(registered.icon).not.toBe("trophy");
+
+            (registered.railAction as (workspace: unknown) => void)({ live: true });
+            await vi.waitFor(() => expect(railAction).toHaveBeenCalledTimes(1));
+            expect(railAction.mock.calls[0][0]).not.toEqual({ live: true });
+
+            void dispose();
+            await vi.waitFor(() => expect(fake.cleanups[0]).toHaveBeenCalledTimes(1));
+        });
+
+        it("gives a panel an icon even when its plugin sent none that can be drawn", async () => {
+            const { app, fake, settled } = await connect();
+            app.services.ui.panels.registerMany([
+                { id: "com.example.demo.a", title: "A", position: "left", component: Panel },
+                { id: "com.example.demo.b", title: "B", position: "left", component: Panel, icon: "<img src=x onerror=alert(1)>" },
+            ] as never);
+            await settled();
+            const [a, b] = fake.taken.panels[0] as Array<Record<string, unknown>>;
+            expect(a.icon).toBeTruthy();
+            // Not an <svg>: refused, and Studio's own stand-in icon is used instead.
+            expect(JSON.stringify(b.icon)).not.toContain("onerror");
+            expect(JSON.stringify(b.icon)).toBe(JSON.stringify(a.icon));
+            // One component used twice is one number.
+            expect(a.component).not.toBe(b.component);
+        });
+
+        it("refuses a view that names no component", async () => {
+            const { hostEndpoint, realmEndpoint } = await connect();
+            void hostEndpoint;
+            await expect(realmEndpoint.call("ui.panels.register", { id: "com.example.demo.p", title: "P", component: "Panel" }))
+                .rejects.toThrow(/must name the component/);
+            await expect(realmEndpoint.call("ui.editors.open", { id: "t", title: "T" })).rejects.toThrow(/must name the component/);
+        });
+
+        it("opens a tab the plugin draws, and closes it when the plugin goes", async () => {
+            const { app, fake, settled, host } = await connect();
+            app.services.ui.editors.open({ id: "com.example.demo.tab", title: "Tab", component: Panel, payload: { n: 1 } } as never, "group-2");
+            app.services.ui.editors.open({ id: "com.example.demo.other", title: "Other", component: Panel } as never);
+            await settled();
+            expect(fake.editorOpen).toHaveBeenCalledTimes(2);
+            const [tab, groupId] = fake.editorOpen.mock.calls[0];
+            expect(tab).toMatchObject({ id: "com.example.demo.tab", title: "Tab", payload: { n: 1 } });
+            expect(typeof tab.component).toBe("function");
+            expect(tab.component).not.toBe(Panel);
+            expect(groupId).toBe("group-2");
+
+            // One the plugin closed itself is not closed a second time.
+            app.services.ui.editors.close("com.example.demo.other");
+            await vi.waitFor(() => expect(fake.editorClose).toHaveBeenCalledWith("com.example.demo.other", undefined));
+            fake.editorClose.mockClear();
+
+            host.dispose();
+            expect(fake.editorClose.mock.calls).toEqual([["com.example.demo.tab"]]);
+        });
+
+        it("registers a text preview the same way", async () => {
+            const { app, fake, settled } = await connect();
+            app.services.textEditor.registerPreview({
+                id: "com.example.demo.preview",
+                extensions: ["md"],
+                title: "Preview",
+                component: Panel,
+            } as never);
+            await settled();
+            const registered = fake.taken.preview[0] as Record<string, unknown>;
+            expect(registered).toMatchObject({ id: "com.example.demo.preview", extensions: ["md"], title: "Preview" });
+            expect(typeof registered.component).toBe("function");
+            expect(registered.component).not.toBe(Panel);
+        });
+
+        it("draws an action's icon from the markup the plugin sent", async () => {
+            const { app, fake, settled } = await connect();
+            app.services.ui.actions.register({ id: "com.example.demo.act", label: "Act", icon: "star", onClick: () => undefined } as never);
+            app.services.ui.actions.register({ id: "com.example.demo.bare", label: "Bare", onClick: () => undefined } as never);
+            await settled();
+            expect((fake.taken.action[0] as { icon?: unknown }).icon).toBeTruthy();
+            expect((fake.taken.action[1] as { icon?: unknown }).icon).toBeUndefined();
+        });
+
+        it("ignores a failure reported for a view Studio does not have", async () => {
+            const { realmEndpoint, hostErrors } = await connect();
+            realmEndpoint.send(REALM_VIEW_FAILED, 99, "boom");
+            await realmEndpoint.call("storage.readJson", "x");
+            expect(hostErrors).toEqual([]);
+        });
+
+        it("sends the words Studio's bundled components say, and again when the language changes", async () => {
+            const { fake, host, kitWords, realmEndpoint } = await connect();
+            expect(kitWords).toHaveLength(1);
+            expect(Object.keys(kitWords[0])).toEqual(["common.clear"]);
+            expect(kitWords[0]["common.clear"]).toBeTruthy();
+            // The same words are not sent twice.
+            fake.setLocale("zh");
+            host.refresh();
+            await realmEndpoint.call("storage.readJson", "x");
+            expect(kitWords.length).toBeLessThanOrEqual(2);
+        });
     });
 
     it("runs a plugin node with its inputs read ahead", async () => {

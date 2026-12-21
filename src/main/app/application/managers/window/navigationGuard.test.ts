@@ -128,8 +128,9 @@ describe("decideWindowNavigation", () => {
             });
         const refused = { allowed: false, reason: "Subframe navigation is not allowed" };
 
-        it("lets the workspace page load a plugin's frame document", () => {
+        it("lets the workspace page load a plugin's frame document, and the document of a view it draws in", () => {
             expect(subframe(frameUrl)).toEqual({ allowed: true });
+            expect(subframe(`app://${pluginFrameHost("com.example.demo")}/view.html`)).toEqual({ allowed: true });
         });
 
         it("refuses a frame document nobody but the page may ask for", () => {
@@ -147,6 +148,8 @@ describe("decideWindowNavigation", () => {
             const host = pluginFrameHost("com.example.demo");
             for (const url of [
                 `app://${host}/frame.js`,
+                `app://${host}/view.css`,
+                `app://${host}/view.html?x=1`,
                 `app://${host}/frame.html?x=1`,
                 `app://${host}/frame.html#x`,
                 `app://${host}/`,

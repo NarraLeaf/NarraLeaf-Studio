@@ -3,10 +3,12 @@
  *
  * It waits for the one message that carries the channel, builds the plugin's `app` over it, puts
  * the module `narraleaf-studio/plugin` resolves to in place, and then does what Studio asks: load
- * the plugin's entry, or unload it. Everything the plugin does afterwards goes through `app`.
+ * the plugin's entry, unload it, or render one of its components into a view (`views.tsx`).
+ * Everything the plugin does afterwards goes through `app`.
  *
  * Built into a file of its own (project/build/pluginFrame.js), which refuses any import that
- * reaches outside this folder: what is bundled here is readable by every plugin.
+ * reaches outside this folder beyond a short list of Studio's plain components: what is bundled
+ * here is readable by every plugin.
  */
 
 import * as React from "react";
@@ -15,8 +17,11 @@ import * as ReactDOMClient from "react-dom/client";
 import * as ReactJsxRuntime from "react/jsx-runtime";
 import * as ReactJsxDevRuntime from "react/jsx-dev-runtime";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "../endpoint";
-import { REALM_HANDSHAKE, REALM_LOAD, REALM_REFUSALS, REALM_UNLOAD, type RealmConstants } from "../protocol";
+import { REALM_HANDSHAKE, REALM_LOAD, REALM_UNLOAD, type RealmConstants } from "../protocol";
 import { createRealmPluginApp } from "../realmApp";
+import { setKitWords } from "./kitWords";
+import { frameUi } from "./ui";
+import { createRealmViews } from "./views";
 
 const DEFINITION_MARKER = "__nlsPluginDefinition";
 
@@ -38,26 +43,12 @@ function isPluginDefinition(value: unknown): value is FramePluginDefinition {
         && typeof (value as FramePluginDefinition).setup === "function";
 }
 
-/**
- * `ui` as a frame has it for now: every component is Studio's own, drawn in Studio's page, and
- * none of them exists here. Reading one says so, instead of handing back `undefined` for React to
- * fail on later with a message about element types.
- */
-const unavailableUi = new Proxy(Object.freeze({}), {
-    get: (_target, key) => {
-        if (typeof key === "symbol") {
-            return undefined;
-        }
-        throw new Error(`${REALM_REFUSALS.ui} (ui.${key})`);
-    },
-});
-
 /** What `narraleaf-studio/plugin` and the React modules resolve to; see the shims Studio serves. */
 function exposePluginModule(constants: RealmConstants): void {
     Object.defineProperty(globalThis, "__NLS_PLUGIN_MODULE__", {
         value: Object.freeze({
             definePlugin,
-            ui: unavailableUi,
+            ui: frameUi,
             AssetType: Object.freeze({ ...constants.AssetType }),
             AssetSource: Object.freeze({ ...constants.AssetSource }),
             PanelPosition: Object.freeze({ ...constants.PanelPosition }),
@@ -78,7 +69,10 @@ function exposePluginModule(constants: RealmConstants): void {
 function serve(endpoint: RealmEndpoint): void {
     // Exposed before the app exists, and waiting on it inside: Studio may ask for the load in the
     // same breath as it hands over the channel.
-    const ready = createRealmPluginApp(endpoint).then(realm => {
+    const ready = createRealmPluginApp(endpoint, {
+        views: createRealmViews(endpoint),
+        onKitWords: setKitWords,
+    }).then(realm => {
         exposePluginModule(realm.init.constants);
         return realm;
     });

@@ -209,6 +209,7 @@ export class ProtocolManager implements IProtocolManager {
             APP_SCHEME_PRIVILEGES,
             this.app.pluginManager,
             () => path.resolve(this.app.getDistDir(), "plugin-frame", "index.js"),
+            () => path.resolve(this.app.getDistDir(), "windows", "workspace", "index.css"),
         ));
     }
 

@@ -30,6 +30,27 @@ import type { ProtocolHandler, ProtocolResponse, ProtocolScheme } from "./types"
 export const PLUGIN_FRAME_HOST_PREFIX = "pf-";
 export const PLUGIN_FRAME_DOCUMENT_PATH = "/frame.html";
 export const PLUGIN_FRAME_SCRIPT_PATH = "/frame.js";
+/**
+ * A frame a plugin draws in: a panel, an editor tab, a preview. It is on the plugin's origin like
+ * the frame its code runs in, which is what lets that code render into it - and it carries no
+ * script of its own. See {@link PLUGIN_VIEW_DOCUMENT}.
+ */
+export const PLUGIN_VIEW_DOCUMENT_PATH = "/view.html";
+export const PLUGIN_VIEW_STYLE_PATH = "/view.css";
+
+/** The documents a plugin host serves; the only two a frame on it may be navigated to. */
+const PLUGIN_FRAME_DOCUMENT_PATHS: readonly string[] = [PLUGIN_FRAME_DOCUMENT_PATH, PLUGIN_VIEW_DOCUMENT_PATH];
+/** Everything a plugin host serves. */
+const PLUGIN_FRAME_PATHS: readonly string[] = [
+    ...PLUGIN_FRAME_DOCUMENT_PATHS,
+    PLUGIN_FRAME_SCRIPT_PATH,
+    PLUGIN_VIEW_STYLE_PATH,
+];
+
+/** Whether a path on a plugin host is one of its documents. */
+export function isPluginFrameDocumentPath(pathname: string): boolean {
+    return PLUGIN_FRAME_DOCUMENT_PATHS.includes(pathname);
+}
 
 export function pluginFrameHost(pluginId: string): string {
     return PLUGIN_FRAME_HOST_PREFIX + createHash("sha256").update(pluginId).digest("hex").slice(0, 32);
@@ -104,6 +125,43 @@ export const PLUGIN_FRAME_DOCUMENT = [
     "</head><body></body></html>",
 ].join("");
 
+/**
+ * The document of a frame a plugin draws in.
+ *
+ * It has a root to render into, Studio's stylesheet so that what is drawn looks like the rest of
+ * the window, and nothing that runs: the plugin's components execute in the frame its entry was
+ * loaded in, and reach this document from there, as same-origin code may. So the policy below
+ * allows no script at all - there is none to allow, and a plugin gains nothing by adding one,
+ * since it already runs with every right this document has.
+ */
+export const PLUGIN_VIEW_DOCUMENT = [
+    "<!DOCTYPE html>",
+    // The class Studio's own root carries, so the first paint is already in the window's theme.
+    "<html class=\"nl-studio\"><head><meta charset=\"UTF-8\">",
+    `<link rel="stylesheet" href="${PLUGIN_VIEW_STYLE_PATH}">`,
+    "<style>html,body,#root{height:100%;margin:0}html,body{background:transparent}body{overflow:auto}</style>",
+    "</head><body><div id=\"root\"></div></body></html>",
+].join("");
+
+/** The policy a view document is served with: styles and inline pictures, and nothing else. */
+export function pluginViewCsp(): string {
+    return [
+        "default-src 'none'",
+        "script-src 'none'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src data: blob:",
+        "media-src data: blob:",
+        "font-src data:",
+        "connect-src 'none'",
+        "frame-src 'none'",
+        "child-src 'none'",
+        "worker-src 'none'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'none'",
+    ].join("; ");
+}
+
 /** {@link pluginFrameCsp} with the one inline block the document has allowed by its hash. */
 export function pluginFrameDocumentCsp(pluginId: string): string {
     return pluginFrameCsp(pluginId).replace("script-src 'self'", `script-src 'self' ${PLUGIN_FRAME_IMPORT_MAP_HASH}`);
@@ -131,7 +189,7 @@ export function decidePluginFrameRequest(request: PluginFrameRequest): boolean {
         return false;
     }
     if (url.hostname === pluginFrameHost(request.pluginId)) {
-        return url.pathname === PLUGIN_FRAME_DOCUMENT_PATH || url.pathname === PLUGIN_FRAME_SCRIPT_PATH;
+        return PLUGIN_FRAME_PATHS.includes(url.pathname);
     }
     if (url.hostname === AppHost.PluginApi) {
         return true;
@@ -155,8 +213,8 @@ export type PluginFrameSource = {
 };
 
 /**
- * Serves the two files a plugin frame is made of. The script is Studio's, read from the build;
- * nothing under this host comes from the plugin's package.
+ * Serves the files a plugin's frames are made of. The script and the stylesheet are Studio's, read
+ * from the build; nothing under this host comes from the plugin's package.
  */
 export class PluginFrameHandler implements ProtocolHandler {
     constructor(
@@ -164,6 +222,8 @@ export class PluginFrameHandler implements ProtocolHandler {
         public readonly privileges: ProtocolScheme["privileges"],
         private readonly plugins: PluginFrameSource,
         private readonly frameScriptPath: () => string,
+        /** Studio's own stylesheet, which a view document links so plugin views match the window. */
+        private readonly viewStylePath: () => string,
     ) {}
 
     canHandle(url: URL): boolean {
@@ -191,6 +251,24 @@ export class PluginFrameHandler implements ProtocolHandler {
                     "Content-Security-Policy": pluginFrameDocumentCsp(pluginId),
                 },
                 data: PLUGIN_FRAME_DOCUMENT,
+            };
+        }
+        if (url.pathname === PLUGIN_VIEW_DOCUMENT_PATH) {
+            return {
+                statusCode: 200,
+                headers: {
+                    ...headers,
+                    "Content-Type": "text/html; charset=utf-8",
+                    "Content-Security-Policy": pluginViewCsp(),
+                },
+                data: PLUGIN_VIEW_DOCUMENT,
+            };
+        }
+        if (url.pathname === PLUGIN_VIEW_STYLE_PATH) {
+            return {
+                statusCode: 200,
+                headers: { ...headers, "Content-Type": "text/css; charset=utf-8" },
+                data: await fs.readFile(this.viewStylePath()),
             };
         }
         if (url.pathname === PLUGIN_FRAME_SCRIPT_PATH) {

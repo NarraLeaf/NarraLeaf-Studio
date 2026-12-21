@@ -16,6 +16,9 @@
  *    push.
  *  - **Registrations**: what comes back is a number. The realm hands it to `dispose`; the
  *    cleanup function itself stays here.
+ *  - **Components** (a panel, an editor tab, a text preview): the component stays in the realm
+ *    and a number names it. What Studio registers is a frame the realm draws in; see
+ *    `hostViews.tsx`.
  */
 
 import type { Asset, PluginApp, PluginBlueprintNodeDef, PluginCleanup, PluginWordsEntry } from "@/plugin";
@@ -24,14 +27,17 @@ import type { Asset, PluginApp, PluginBlueprintNodeDef, PluginCleanup, PluginWor
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import { AssetSource } from "@/lib/workspace/services/assets/types";
 import { PanelPosition } from "@/apps/workspace/registry/types";
-import type { ActionDefinition, ActionGroup, ActionMenuItem } from "@/apps/workspace/registry/types";
+import type { ActionDefinition, ActionGroup, ActionMenuItem, PanelDefinition } from "@/apps/workspace/registry/types";
+import { translate } from "@/lib/i18n";
 import type { Keybinding } from "@/lib/workspace/services/ui/types";
 import type { BlueprintInspectorParamSelectOption } from "@/lib/ui-editor/blueprint-nodes/types";
 import type { TestDefinition } from "@/lib/testing/types";
 import type { PluginTextEditorActionDef } from "@/lib/workspace/services/ui/textEditorContributions";
 import type { RealmEndpoint, RealmMethod } from "./endpoint";
+import { createPluginViewHost } from "./hostViews";
 import {
     PRIVILEGED_SUBSCRIPTIONS,
+    REALM_KIT_WORD_KEYS,
     REALM_NOTIFICATION_MAX_LENGTH,
     type RealmInit,
     type RealmMirror,
@@ -62,6 +68,8 @@ export type PluginRealmHost = {
 
 export type PluginRealmHostOptions = {
     testProtocolVersion: number;
+    /** The document Studio serves for a frame this plugin draws in; see `hostViews.tsx`. */
+    viewUrl: string;
     log?: (level: "info" | "warning" | "error", message: string) => void;
 };
 
@@ -131,6 +139,7 @@ function readMirror(app: PluginApp): RealmMirror {
         globalFns: services.interface.listGlobalFns(),
         localizationKeys: services.localization.listKeys(),
         widgetTypes: services.widgets.list(),
+        kitWords: Object.fromEntries(REALM_KIT_WORD_KEYS.map(key => [key, translate(key)])),
     };
 }
 
@@ -163,6 +172,10 @@ export function createPluginRealmHost(
         registrations.delete(token as RealmRegistration);
         void cleanup();
     };
+
+    const views = createPluginViewHost(endpoint, options.viewUrl);
+    /** Tabs this plugin opened. Their contents are drawn by the plugin, so they close with it. */
+    const openedTabs = new Set<string>();
 
     // --- mirror -----------------------------------------------------------------------------
 
@@ -225,8 +238,8 @@ export function createPluginRealmHost(
 
     /**
      * An action as Studio's store takes it. `onClick` is handed the live workspace by the store;
-     * nothing of it is passed on, and nothing could be. `icon` and `when` are dropped: one is a
-     * React element and the other a predicate Studio calls synchronously, and neither can be
+     * nothing of it is passed on, and nothing could be. `icon` arrives as markup and is drawn as
+     * an image. `when` is dropped: it is a predicate Studio calls synchronously, which cannot be
      * served from another realm in this shape.
      */
     const hostAction = (raw: unknown): ActionDefinition => {
@@ -234,7 +247,7 @@ export function createPluginRealmHost(
         const onClick = requireFunction(action.onClick, "An action's onClick");
         return {
             ...(action as unknown as ActionDefinition),
-            icon: undefined,
+            icon: views.icon(action.icon),
             when: undefined,
             onClick: () => {
                 void onClick();
@@ -247,7 +260,7 @@ export function createPluginRealmHost(
             return item as unknown as ActionMenuItem;
         }
         if (Array.isArray(item.items)) {
-            return { ...(item as unknown as ActionMenuItem), icon: undefined, items: item.items.map(hostMenuItem) } as ActionMenuItem;
+            return { ...(item as unknown as ActionMenuItem), icon: views.icon(item.icon), items: item.items.map(hostMenuItem) } as ActionMenuItem;
         }
         return hostAction(item);
     };
@@ -255,7 +268,7 @@ export function createPluginRealmHost(
         const group = requireRecord(raw, "An action group");
         return {
             ...(group as unknown as ActionGroup),
-            icon: undefined,
+            icon: views.icon(group.icon),
             actions: Array.isArray(group.actions)
                 ? group.actions.map(item => (isRecord(item) && item.separator === true ? item : hostAction(item))) as ActionGroup["actions"]
                 : undefined,
@@ -330,7 +343,7 @@ export function createPluginRealmHost(
         const run = requireFunction(def.run, "A text editor action's run");
         return {
             ...(def as unknown as PluginTextEditorActionDef),
-            icon: undefined,
+            icon: views.icon(def.icon),
             run: async ctx => {
                 const call: RealmTextEditorActionCall = {
                     assetId: ctx.assetId,
@@ -344,6 +357,31 @@ export function createPluginRealmHost(
                 }
             },
         };
+    };
+
+    /**
+     * A panel as the workspace takes it. Its component is the frame the plugin draws in; its
+     * rail action, like an action's `onClick`, is called with nothing.
+     */
+    const hostPanel = (raw: unknown): PanelDefinition => {
+        const panel = requireRecord(raw, "A panel");
+        const { icon, component, railAction, ...rest } = panel;
+        return {
+            ...(rest as unknown as PanelDefinition),
+            icon: views.icon(icon) ?? views.fallbackIcon(),
+            component: component === undefined ? undefined : views.component(component, String(panel.title ?? "")),
+            railAction: typeof railAction === "function"
+                ? () => {
+                    void (railAction as RemoteFunction)();
+                }
+                : undefined,
+        };
+    };
+    /** A tab or a text preview: the same exchange of a component for the frame it is drawn in. */
+    const withView = (raw: unknown, what: string): Record<string, unknown> => {
+        const def = requireRecord(raw, what);
+        const { icon, component, ...rest } = def;
+        return { ...rest, icon: views.icon(icon), component: views.component(component, String(def.title ?? "")) };
     };
 
     const notify = (level: "info" | "success" | "warning" | "error") => (message: unknown): void => {
@@ -432,6 +470,17 @@ export function createPluginRealmHost(
 
         "textEditor.registerLanguage": (def: unknown) => track(services.textEditor.registerLanguage(def as never)),
         "textEditor.registerAction": (def: unknown) => track(services.textEditor.registerAction(hostTextEditorAction(def))),
+        "textEditor.registerPreview": (def: unknown) =>
+            track(services.textEditor.registerPreview(withView(def, "A text editor preview") as never)),
+
+        "ui.panels.register": (panel: unknown) => track(services.ui.panels.register(hostPanel(panel))),
+        "ui.panels.registerMany": (panels: unknown) =>
+            track(services.ui.panels.registerMany(requireList(panels, "Panels").map(hostPanel))),
+        "ui.editors.open": (tab: unknown, groupId?: unknown) => {
+            const def = withView(tab, "An editor tab");
+            services.ui.editors.open(def as never, typeof groupId === "string" ? groupId : undefined);
+            openedTabs.add(String(def.id));
+        },
 
         "ui.actions.register": (action: unknown) => track(services.ui.actions.register(hostAction(action))),
         "ui.actions.registerMany": (actions: unknown) =>
@@ -444,7 +493,11 @@ export function createPluginRealmHost(
         "ui.notifications.success": notify("success"),
         "ui.notifications.warning": notify("warning"),
         "ui.notifications.error": notify("error"),
-        "ui.editors.close": (tabId: string, groupId?: string) => services.ui.editors.close(tabId, groupId),
+        "ui.editors.close": (tabId: string, groupId?: string) => {
+            openedTabs.delete(tabId);
+            services.ui.editors.close(tabId, groupId);
+        },
+        ...views.methods,
 
         "inlineTextEffects.register": (def: unknown) => track(services.inlineTextEffects.register(def as never)),
         "inlineTextEffects.registerMany": (defs: unknown) =>
@@ -512,6 +565,13 @@ export function createPluginRealmHost(
             for (const token of [...registrations.keys()].reverse()) {
                 release(token);
             }
+            // A tab Studio's own page draws outlives the plugin that opened it. One the plugin
+            // draws cannot: its frame is about to go, and an empty tab would be all that is left.
+            for (const tabId of openedTabs) {
+                services.ui.editors.close(tabId);
+            }
+            openedTabs.clear();
+            views.dispose();
         },
     };
 }

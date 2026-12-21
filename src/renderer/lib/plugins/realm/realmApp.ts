@@ -26,15 +26,26 @@ import type {
     PluginWordsSource,
     BlueprintInspectorParamSelectOption,
 } from "@/plugin";
-import type { ActionDefinition, ActionGroup, ActionMenuItem } from "@/apps/workspace/registry/types";
+import type {
+    ActionDefinition,
+    ActionGroup,
+    ActionMenuItem,
+    EditorTabDefinition,
+    PanelDefinition,
+} from "@/apps/workspace/registry/types";
 import type { Keybinding } from "@/lib/workspace/services/ui/types";
 import type { TestDefinition } from "@/lib/testing/types";
-import type { PluginTextEditorActionDef } from "@/lib/workspace/services/ui/textEditorContributions";
+import type {
+    PluginTextEditorActionDef,
+    PluginTextEditorPreviewDef,
+} from "@/lib/workspace/services/ui/textEditorContributions";
 import type { RuntimePluginGame, RuntimePluginLogLevel } from "@/lib/ui-editor/runtime/plugins/runtimePluginApi";
 import type { RealmEndpoint } from "./endpoint";
 import {
     PRIVILEGED_SUBSCRIPTIONS,
     REALM_REFUSALS,
+    type RealmComponentRef,
+    type RealmIcon,
     type RealmInit,
     type RealmMirror,
     type RealmNodeExecution,
@@ -53,6 +64,23 @@ export type RealmPluginApp = {
      * `setup` returns, which is where such a failure is reported from.
      */
     settled(): Promise<void>;
+};
+
+/**
+ * What keeps the plugin's components and draws its icons; see `frame/views.tsx`. Handed in rather
+ * than imported so that this file stays free of React and of the DOM.
+ */
+export type RealmViewRegistry = {
+    /** The number a definition carries in place of the component. The same one for the same component. */
+    component(component: unknown): RealmComponentRef;
+    /** An icon as markup, or nothing when what the plugin gave does not draw one. */
+    icon(node: unknown): RealmIcon | undefined;
+};
+
+export type RealmPluginAppOptions = {
+    views?: RealmViewRegistry;
+    /** Called with the words Studio's bundled components say, at the start and when they change. */
+    onKitWords?: (words: Record<string, string>) => void;
 };
 
 const INTERPOLATION = /\{(\w+)\}/g;
@@ -77,7 +105,14 @@ function refuse(message: string): never {
     throw new Error(message);
 }
 
-export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<RealmPluginApp> {
+export async function createRealmPluginApp(
+    endpoint: RealmEndpoint,
+    options: RealmPluginAppOptions = {},
+): Promise<RealmPluginApp> {
+    const views: RealmViewRegistry = options.views ?? {
+        component: () => refuse("This plugin frame has nowhere to draw a component"),
+        icon: () => undefined,
+    };
     let mirror: RealmMirror;
     const localeListeners = new Set<(locale: string) => void>();
     const freezeListeners = new Set<(frozen: boolean, reason: PluginFreezeReason | null) => void>();
@@ -93,6 +128,9 @@ export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<Rea
             const frozenBefore = mirror.frozen;
             const reasonBefore = mirror.freezeReason;
             mirror = { ...mirror, ...changed };
+            if (changed.kitWords) {
+                options.onKitWords?.(mirror.kitWords);
+            }
             if (mirror.frozen !== frozenBefore || mirror.freezeReason !== reasonBefore) {
                 for (const listener of [...freezeListeners]) {
                     listener(mirror.frozen, mirror.freezeReason);
@@ -111,6 +149,7 @@ export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<Rea
 
     const init = await endpoint.call<RealmInit>("init");
     mirror = init.mirror;
+    options.onKitWords?.(mirror.kitWords);
     const pluginId = init.plugin.id;
 
     const warned = new Set<string>();
@@ -147,28 +186,26 @@ export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<Rea
 
     const plainAction = (action: ActionDefinition): Record<string, unknown> => {
         const { icon, when, onClick, ...rest } = action;
-        if (icon !== undefined) {
-            warnOnce("action.icon", "An action's icon is not drawn for a plugin that runs in a frame of its own.");
-        }
         if (when !== undefined) {
             warnOnce("action.when", "An action's `when` is not asked of a plugin that runs in a frame of its own; the action is always offered.");
         }
-        return { ...rest, onClick: () => onClick(detachedWorkspace as never) };
+        return { ...rest, icon: views.icon(icon), onClick: () => onClick(detachedWorkspace as never) };
     };
     const plainMenuItem = (item: ActionMenuItem): Record<string, unknown> => {
         if ("separator" in item && item.separator === true) {
             return { ...item };
         }
         if ("items" in item && Array.isArray(item.items)) {
-            const { icon: _icon, items, ...rest } = item;
-            return { ...rest, items: items.map(plainMenuItem) };
+            const { icon, items, ...rest } = item;
+            return { ...rest, icon: views.icon(icon), items: items.map(plainMenuItem) };
         }
         return plainAction(item as ActionDefinition);
     };
     const plainGroup = (group: ActionGroup): Record<string, unknown> => {
-        const { icon: _icon, actions, items, ...rest } = group;
+        const { icon, actions, items, ...rest } = group;
         return {
             ...rest,
+            icon: views.icon(icon),
             ...(actions ? { actions: actions.map(item => plainMenuItem(item as ActionMenuItem)) } : {}),
             ...(items ? { items: items.map(plainMenuItem) } : {}),
         };
@@ -197,10 +234,32 @@ export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<Rea
             }),
         };
     };
-    const plainTextEditorAction = (def: PluginTextEditorActionDef): Record<string, unknown> => {
-        const { icon: _icon, run, ...rest } = def;
+    /**
+     * A panel, a tab and a preview keep their component here; what crosses is its number, and the
+     * view Studio opens for it names that number back. See `frame/views.tsx`.
+     */
+    const plainPanel = (panel: PanelDefinition): Record<string, unknown> => {
+        const { icon, component, railAction, ...rest } = panel;
         return {
             ...rest,
+            icon: views.icon(icon),
+            ...(component ? { component: views.component(component) } : {}),
+            ...(railAction ? { railAction: () => railAction(detachedWorkspace as never) } : {}),
+        };
+    };
+    const plainTab = (tab: EditorTabDefinition): Record<string, unknown> => {
+        const { icon, component, ...rest } = tab;
+        return { ...rest, icon: views.icon(icon), component: views.component(component) };
+    };
+    const plainPreview = (def: PluginTextEditorPreviewDef): Record<string, unknown> => {
+        const { icon, component, ...rest } = def;
+        return { ...rest, icon: views.icon(icon), component: views.component(component) };
+    };
+    const plainTextEditorAction = (def: PluginTextEditorActionDef): Record<string, unknown> => {
+        const { icon, run, ...rest } = def;
+        return {
+            ...rest,
+            icon: views.icon(icon),
             run: async (call: RealmTextEditorActionCall): Promise<string | undefined> => {
                 let text = call.text;
                 let changed = false;
@@ -385,13 +444,13 @@ export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<Rea
             },
             textEditor: {
                 registerLanguage: def => register("textEditor.registerLanguage", def),
-                registerPreview: () => refuse(REALM_REFUSALS.textPreview),
+                registerPreview: def => register("textEditor.registerPreview", plainPreview(def)),
                 registerAction: def => register("textEditor.registerAction", plainTextEditorAction(def)),
             },
             ui: {
                 panels: {
-                    register: () => refuse(REALM_REFUSALS.panels),
-                    registerMany: () => refuse(REALM_REFUSALS.panels),
+                    register: panel => register("ui.panels.register", plainPanel(panel)),
+                    registerMany: panels => register("ui.panels.registerMany", panels.map(plainPanel)),
                 },
                 actions: {
                     register: action => register("ui.actions.register", plainAction(action)),
@@ -399,7 +458,9 @@ export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<Rea
                     registerGroup: group => register("ui.actions.registerGroup", plainGroup(group)),
                 },
                 editors: {
-                    open: () => refuse(REALM_REFUSALS.editors),
+                    open: (tab, groupId) => {
+                        void sent(endpoint.call("ui.editors.open", plainTab(tab as EditorTabDefinition), groupId));
+                    },
                     close: (tabId, groupId) => endpoint.send("ui.editors.close", tabId, groupId),
                 },
                 keybindings: {

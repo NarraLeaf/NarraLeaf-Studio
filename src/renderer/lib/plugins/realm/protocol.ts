@@ -32,7 +32,15 @@ export type RealmMirror = {
     globalFns: PluginBlueprintFnEntry[];
     localizationKeys: PluginLocalizationKeyEntry[];
     widgetTypes: PluginWidgetTypeInfo[];
+    /**
+     * The few words of Studio's own that the components bundled into a frame say - the label of a
+     * search field's clear button - in the editor's language. Keyed by Studio's translation key.
+     */
+    kitWords: Record<string, string>;
 };
+
+/** The translation keys {@link RealmMirror.kitWords} carries. */
+export const REALM_KIT_WORD_KEYS = ["common.clear"] as const;
 
 export type RealmMirrorKey = keyof RealmMirror;
 
@@ -83,6 +91,65 @@ export const REALM_UNLOAD = "realm.unload";
  */
 export const PRIVILEGED_SUBSCRIPTIONS: readonly string[] = ["agent.network.onFrame", "agent.tools.onApproval"];
 
+/**
+ * Views: where a plugin draws.
+ *
+ * A panel, an editor tab or a text preview a plugin contributes is a React component, and it stays
+ * in the plugin's frame. What Studio's page puts where the component would have gone is a second
+ * frame on the plugin's origin - a *view* - whose document runs no script at all; the plugin's
+ * frame, being of the same origin, renders the component into it. So the component is never
+ * handed to Studio, and nothing it draws can land outside the rectangle Studio gave it.
+ *
+ *  - `realm.view.mount`: a view's document is ready; render the named component into it.
+ *  - `realm.view.update`: the props changed.
+ *  - `realm.view.unmount`: Studio removed the view.
+ *  - `realm.view.appearance`: Studio's accent, font, motion preference or language changed.
+ *
+ * And from the frame to Studio:
+ *
+ *  - `ui.views.failed`: the component threw while rendering; Studio shows what it shows for a
+ *    panel of its own that failed.
+ *  - `ui.views.pressed`: a pointer went down inside the view. Studio's page sees nothing of what
+ *    happens in a frame, so this is what closes a menu left open outside it.
+ */
+export const REALM_VIEW_MOUNT = "realm.view.mount";
+export const REALM_VIEW_UPDATE = "realm.view.update";
+export const REALM_VIEW_UNMOUNT = "realm.view.unmount";
+export const REALM_VIEW_APPEARANCE = "realm.view.appearance";
+export const REALM_VIEW_FAILED = "ui.views.failed";
+export const REALM_VIEW_PRESSED = "ui.views.pressed";
+
+/** Names a component the plugin holds; what a definition carries in place of the component. */
+export type RealmComponentRef = number;
+
+/** What Studio's root element says about how the window looks; copied onto a view's own. */
+export type RealmViewAppearance = {
+    className: string;
+    style: string;
+    lang: string;
+};
+
+export type RealmViewMount = {
+    /** Studio's number for this view; every later message about it carries the same one. */
+    view: number;
+    /** The `name` of the frame the view lives in, by which the plugin's frame finds it. */
+    frame: string;
+    component: RealmComponentRef;
+    props: Record<string, unknown>;
+    appearance: RealmViewAppearance;
+};
+
+/**
+ * An icon as it crosses: the markup of one `<svg>`, which Studio draws as a mask in the colour of
+ * the text around it. Never inserted into Studio's page as markup.
+ */
+export type RealmIcon = {
+    svg: string;
+};
+
+/** The longest icon Studio accepts. A drawn icon is a few hundred characters. */
+export const REALM_ICON_MAX_LENGTH = 16 * 1024;
+
 /** A registration the host holds for the realm; the realm gives it back to `dispose`. */
 export type RealmRegistration = number;
 
@@ -111,10 +178,7 @@ export const REALM_NOTIFICATION_MAX_LENGTH = 2000;
  * across realms; the plugin side refuses them with a sentence saying what to use instead.
  */
 export const REALM_REFUSALS = {
-    panels: "app.services.ui.panels is not available to a plugin that runs in a frame of its own yet.",
-    editors: "app.services.ui.editors.open is not available to a plugin that runs in a frame of its own yet.",
-    textPreview: "app.services.textEditor.registerPreview is not available to a plugin that runs in a frame of its own yet.",
     widgets: "app.services.widgets.register is not available to a plugin that runs in a frame of its own: a widget is drawn inside Studio's interface editor, which only Studio's own page can do. Draw the widget from the runtime entry with app.game.widgets.",
     storyActions: "app.services.story.actions is not available to a plugin that runs in a frame of its own yet.",
-    ui: "The components of narraleaf-studio/plugin's `ui` are not available to a plugin that runs in a frame of its own yet.",
+    ui: "This component of narraleaf-studio/plugin's `ui` is not available to a plugin that runs in a frame of its own yet.",
 } as const;

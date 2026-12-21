@@ -2,7 +2,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { AppHost, AppProtocol } from "@shared/types/constants";
 import { WindowAppType } from "@shared/types/window";
-import { PLUGIN_FRAME_DOCUMENT_PATH, isPluginFrameHost } from "../protocol/pluginFrame";
+import { isPluginFrameDocumentPath, isPluginFrameHost } from "../protocol/pluginFrame";
 
 export type NavigationDecision =
     | { allowed: true }
@@ -74,7 +74,7 @@ function deny(reason: string): NavigationDecision {
 function isPluginFrameDocument(url: URL): boolean {
     return url.protocol === `${AppProtocol}:`
         && isPluginFrameHost(url.hostname)
-        && url.pathname === PLUGIN_FRAME_DOCUMENT_PATH
+        && isPluginFrameDocumentPath(url.pathname)
         && url.search === ""
         && url.hash === "";
 }
