@@ -18,6 +18,7 @@ import type { TeamClientOptions } from "../../team/TeamClient";
 import { TeamManager, type TeamClientLike } from "../../team/TeamManager";
 import { readSessionUses, SESSION_USES_KEY, withSessionUse } from "../../vcs/serverSessionScope";
 import {
+    fileIsOwnScratch,
     TeamCallHandler,
     TeamConnectionsHandler,
     TeamOpenHandler,
@@ -404,6 +405,8 @@ describe("the file a transfer names", () => {
         ["the inbox itself", "collect", `${MINE}/.nlstudio/team/inbox`],
         ["a file of another name in the inbox", "collect", `${MINE}/.nlstudio/team/inbox/session.lock`],
         ["a name with an extension", "collect", `${MINE}/.nlstudio/team/inbox/run.exe`, "run.exe"],
+        ["a transfer id that names a device", "collect", `${MINE}/.nlstudio/team/inbox/NUL`, "NUL"],
+        ["a transfer id that is not one Studio makes", "collect", `${MINE}/.nlstudio/team/inbox/one`, "one"],
         ["the outbox for a file coming down", "collect", `${MINE}/.nlstudio/team/outbox/${ID}`],
         ["the inbox for a file going up", "offer", `${MINE}/.nlstudio/team/inbox/${ID}`],
         ["the repository's own folder", "collect", `${MINE}/.git/${ID}`],
@@ -435,6 +438,22 @@ describe("the file a transfer names", () => {
             await fs.rm(made, { recursive: true, force: true });
         }
     });
+});
+
+it("does not collect a file whose half-written name is a link elsewhere", async () => {
+    const made = await fs.mkdtemp(path.join(os.tmpdir(), "nl-team-transfer-"));
+    try {
+        const id = "6b0f5f0e-5f6e-4d3a-9b1c-0a5f3f1c2d4e";
+        const inbox = path.join(made, "mine", ".nlstudio", "team", "inbox");
+        await fs.mkdir(inbox, { recursive: true });
+        await fs.mkdir(path.join(made, "outside"));
+        const request = { action: "collect", remoteOrigin: SERVER, project: "p1", transferId: id, label: "a file", destination: path.join(inbox, id), size: 1, digest: "d" } as const;
+        expect(await fileIsOwnScratch(path.join(made, "mine"), request)).toBe(true);
+        await fs.symlink(path.join(made, "outside"), path.join(inbox, `${id}.nlpart`), "junction");
+        expect(await fileIsOwnScratch(path.join(made, "mine"), request)).toBe(false);
+    } finally {
+        await fs.rm(made, { recursive: true, force: true });
+    }
 });
 
 describe("the launcher", () => {

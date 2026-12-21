@@ -43,6 +43,7 @@ import type { TeamCallOutcome, TeamConnection, TeamStudioConfigOutcome, TeamSubs
 import type { TeamTransferOutcome, TeamTransferRequest } from "@shared/types/teamTransfer";
 import { WindowAppType } from "@shared/types/window";
 
+import { partial } from "../../team/TeamTransfers";
 import { requireTeamReach, TeamReachRefusedError } from "../../team/teamWindowReach";
 import { AppWindow } from "../appWindow";
 import { IPCHandler } from "./IPCHandler";
@@ -248,8 +249,8 @@ export async function fileIsInAssetContent(projectPath: string | undefined, file
     return isStrictlyBelow(realStore, realFile);
 }
 
-/** What a transfer's own copy may be called: its id, and nothing a path could be read out of. */
-const SCRATCH_NAME = /^[A-Za-z0-9_-]{1,128}$/;
+/** What a transfer's own copy may be called: its id, a UUID as `crypto.randomUUID()` spells one. */
+const SCRATCH_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /**
  * Whether the file a request names is its own copy in the project's scratch folder: exactly
@@ -259,7 +260,8 @@ const SCRATCH_NAME = /^[A-Za-z0-9_-]{1,128}$/;
  * One file per request rather than a folder to be inside of, so nothing else under `.nlstudio` is
  * reachable, nor a second transfer's file. Compared letter for letter, on a disk that folds case as
  * on one that does not: the renderer spells these names itself, so another spelling is not its own.
- * And compared again through the links on disk, for {@link fileIsInAssetContent}'s reason.
+ * And compared again through the links on disk, for {@link fileIsInAssetContent}'s reason: for a
+ * file coming down, the name its bytes are written under until all of them are there as well.
  */
 export async function fileIsOwnScratch(projectPath: string | undefined, request: TeamTransferRequest): Promise<boolean> {
     if (projectPath === undefined || projectPath === "" || (request.action !== "offer" && request.action !== "collect")) {
@@ -273,8 +275,10 @@ export async function fileIsOwnScratch(projectPath: string | undefined, request:
     if (!path.isAbsolute(file) || path.resolve(file) !== path.resolve(projectPath, ...own)) {
         return false;
     }
-    const [realProject, realFile] = await Promise.all([realpathOfExisting(projectPath), realpathOfExisting(file)]);
-    return realFile === path.join(realProject, ...own);
+    const realProject = await realpathOfExisting(projectPath);
+    const written = path.join(realProject, ...own);
+    return await realpathOfExisting(written) === written
+        && (request.action === "offer" || await realpathOfExisting(partial(written)) === partial(written));
 }
 
 function isStrictlyBelow(directory: string, file: string): boolean {
