@@ -40,6 +40,15 @@ function cancelled(url: string, frame: FakeFrame | null | undefined, webContents
     return result;
 }
 
+describe("the request listener before any window hosts plugin frames", () => {
+    it("is registered for remote addresses only, so Studio's own protocol never reaches it", () => {
+        devModeNetworkPolicy.confine(899);
+        expect(hooks.filter?.urls).toContain("https://*/*");
+        expect(hooks.filter?.urls.some(pattern => pattern.startsWith("app:"))).toBe(false);
+        devModeNetworkPolicy.releaseConfined(899);
+    });
+});
+
 /**
  * Driven through the real `onBeforeRequest` hook, like the tests beside this one and for the same
  * reason: the session keeps one listener, and the frame guard shares it with the window policies.
@@ -53,7 +62,7 @@ describe("holding plugin frames to the addresses they are made of", () => {
         ));
     });
 
-    it("listens on Studio's own protocol as well as the remote ones", () => {
+    it("listens on Studio's own protocol as well as the remote ones, from the first guarded window on", () => {
         expect(hooks.filter?.urls).toContain("app://*/*");
         expect(hooks.filter?.urls).toContain("https://*/*");
     });

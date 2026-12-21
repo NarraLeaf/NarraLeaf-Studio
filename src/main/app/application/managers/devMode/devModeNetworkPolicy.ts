@@ -85,6 +85,8 @@ export type PreviewNetworkPolicy = {
  */
 class DevModeNetworkPolicyManager {
     private readonly installedSessions = new WeakSet<Session>();
+    /** Sessions whose request listener also sees `app://`; see {@link guardPluginFrames}. */
+    private readonly appAwareSessions = new WeakSet<Session>();
     private readonly policies = new Map<number, PreviewNetworkPolicy>();
     private readonly confined = new Set<number>();
     private readonly pluginFrameHosts = new Map<number, PluginFrameResolver>();
@@ -146,6 +148,10 @@ class DevModeNetworkPolicyManager {
     public guardPluginFrames(webContentsId: number, resolve: PluginFrameResolver): void {
         this.pluginFrameHosts.set(webContentsId, resolve);
         this.install(electronSession.defaultSession);
+        // Only now does the listener need to see Studio's own protocol. Until a window hosts
+        // plugin frames it is registered for remote addresses alone, so every asset an editor or
+        // a preview loads stays off this path entirely.
+        this.listenForRequests(electronSession.defaultSession, true);
     }
 
     /** The window is gone. */
@@ -224,12 +230,48 @@ class DevModeNetworkPolicyManager {
             return;
         }
         this.installedSessions.add(session);
+        this.listenForRequests(session, false);
 
-        // Layer 1 - main-process request block. Cancels any remote request that
-        // originates from a locked-down Dev Mode webContents, in any form
-        // (fetch / XHR / WebSocket / <img> / <script> / <link> / media / ...).
+        // Layer 2 - CSP. Constrains the Dev Mode document to the app protocol.
+        // Defense in depth over Layer 1, and it surfaces a clear "refused by
+        // Content-Security-Policy" error in the game console.
+        session.webRequest.onHeadersReceived((details, callback) => {
+            if (details.resourceType !== "mainFrame") {
+                callback({});
+                return;
+            }
+            if (this.isBlocked(details.webContentsId)) {
+                callback({ responseHeaders: this.withCsp(details.responseHeaders, LOCAL_ONLY_CSP) });
+                return;
+            }
+            const listed = this.listedCsp(details.webContentsId);
+            if (listed) {
+                callback({ responseHeaders: this.withCsp(details.responseHeaders, listed) });
+                return;
+            }
+            callback({});
+        });
+    }
+
+    /**
+     * Layer 1 - main-process request block. Cancels any remote request that originates from a
+     * locked-down webContents, in any form (fetch / XHR / WebSocket / <img> / <script> / <link> /
+     * media / ...), and - once a window hosts plugin frames - whatever a plugin frame may not ask
+     * for on Studio's own protocol.
+     *
+     * Registering again replaces the listener, which is how the filter is widened: there is one
+     * listener per session, and this is the only place that sets it.
+     */
+    private listenForRequests(session: Session, includeAppProtocol: boolean): void {
+        if (includeAppProtocol) {
+            if (this.appAwareSessions.has(session)) {
+                return;
+            }
+            this.appAwareSessions.add(session);
+        }
+        const seesApp = this.appAwareSessions.has(session);
         session.webRequest.onBeforeRequest(
-            { urls: [...BLOCKED_REMOTE_URL_PATTERNS, APP_URL_PATTERN] },
+            { urls: seesApp ? [...BLOCKED_REMOTE_URL_PATTERNS, APP_URL_PATTERN] : BLOCKED_REMOTE_URL_PATTERNS },
             (details, callback) => {
                 // Asked first, and for remote addresses too: a plugin frame is refused them by
                 // this before the window's own policy is consulted, so what a frame may reach
@@ -251,26 +293,6 @@ class DevModeNetworkPolicyManager {
                 callback({ cancel: this.isRefused(details.webContentsId, details.url) });
             },
         );
-
-        // Layer 2 - CSP. Constrains the Dev Mode document to the app protocol.
-        // Defense in depth over Layer 1, and it surfaces a clear "refused by
-        // Content-Security-Policy" error in the game console.
-        session.webRequest.onHeadersReceived((details, callback) => {
-            if (details.resourceType !== "mainFrame") {
-                callback({});
-                return;
-            }
-            if (this.isBlocked(details.webContentsId)) {
-                callback({ responseHeaders: this.withCsp(details.responseHeaders, LOCAL_ONLY_CSP) });
-                return;
-            }
-            const listed = this.listedCsp(details.webContentsId);
-            if (listed) {
-                callback({ responseHeaders: this.withCsp(details.responseHeaders, listed) });
-                return;
-            }
-            callback({});
-        });
     }
 
     /**
