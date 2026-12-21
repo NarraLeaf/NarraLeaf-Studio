@@ -278,6 +278,10 @@ async function main() {
     const isFeed = file => path.basename(file).endsWith(".yml");
     files.sort((a, b) => Number(isFeed(a)) - Number(isFeed(b)) || fs.statSync(a).size - fs.statSync(b).size);
 
+    // A version with a suffix (v2.0.0-Beta) is a pre-release, as release.yml marks it on GitHub.
+    // Unmarked, it becomes GitCode's latest release, which is the one Studio updates to.
+    const prerelease = tag.includes("-");
+
     let releaseAssets = [];
     let release = await call("GET", `/repos/${OWNER}/${REPO}/releases/tags/${encodeURIComponent(tag)}`);
     if (release.status === 404 || (release.status === 400 && /release/i.test(release.text))) {
@@ -287,6 +291,7 @@ async function main() {
             name: tag,
             body: `NarraLeaf Studio ${tag}\n\n与 GitHub 上的同名发行版是同一批文件，供无法顺畅访问 GitHub 时下载。更新说明见 ${GITHUB_RELEASE}/${tag}\n\nThe same files as the GitHub release of the same name. Release notes: ${GITHUB_RELEASE}/${tag}`,
             target_commitish: TARGET_BRANCH,
+            ...(prerelease ? { release_status: "pre" } : {}),
         });
         if (created.status < 200 || created.status >= 300) {
             throw new Error(`Creating the release answered ${created.status}: ${created.text.slice(0, 500)}`);
@@ -296,6 +301,10 @@ async function main() {
         throw new Error(`Reading the release answered ${release.status}: ${release.text.slice(0, 500)}`);
     } else {
         releaseAssets = Array.isArray(release.json?.assets) ? release.json.assets : [];
+        // The API can set this when it creates a release and not afterwards.
+        if (prerelease && release.json?.release_status !== "pre" && release.json?.prerelease !== true) {
+            console.log(`::warning::${tag} is a pre-release, and GitCode does not mark it as one. Change it on ${SITE}/${OWNER}/${REPO}/releases/${tag}, or Studio may be offered it as the newest version.`);
+        }
     }
 
     const upload = async file => {

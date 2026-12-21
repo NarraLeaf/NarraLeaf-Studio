@@ -43,7 +43,7 @@ export type UpdateFetch = (url: string, init?: { headers?: Record<string, string
 const OWNER_REPO = "NarraLeaf/NarraLeaf-Studio";
 const GITHUB = `https://github.com/${OWNER_REPO}`;
 const GITCODE = `https://gitcode.com/${OWNER_REPO}`;
-const GITCODE_LATEST_RELEASE_API = `https://api.gitcode.com/api/v5/repos/${OWNER_REPO}/releases/latest`;
+const GITCODE_RELEASES_API = `https://api.gitcode.com/api/v5/repos/${OWNER_REPO}/releases`;
 
 /**
  * The feed electron-updater reads on this platform: `latest.yml` (the Windows installer) or
@@ -109,21 +109,48 @@ async function askGitHub(fetcher: UpdateFetch, feedFile = channelFile()): Promis
     return feed && text ? offerFrom("github", GITHUB, `v${feed.version}`, text) : null;
 }
 
+/** A finished version's tag. One with a suffix (`v2.0.0-Beta`) is a pre-release. */
+const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
+
+/**
+ * The tag of GitCode's newest finished release, or null.
+ *
+ * What GitCode calls latest can be a pre-release, which GitHub's `latest` never is. Nobody is updated
+ * to one, so the list is asked for then, and the newest version in it that is not one is taken.
+ */
+async function newestGitCodeTag(fetcher: UpdateFetch): Promise<string | null> {
+    const tagOf = (release: unknown): string => {
+        const { tag_name: tag, prerelease } = (release ?? {}) as { tag_name?: unknown; prerelease?: unknown };
+        return typeof tag === "string" && prerelease !== true && RELEASE_TAG.test(tag) ? tag : "";
+    };
+    const ask = async (url: string): Promise<unknown> => {
+        const text = await readText(fetcher, url);
+        return text ? JSON.parse(text) : null;
+    };
+    try {
+        const latest = await ask(`${GITCODE_RELEASES_API}/latest`);
+        if (tagOf(latest)) {
+            return tagOf(latest);
+        }
+        if (typeof (latest as { tag_name?: unknown } | null)?.tag_name !== "string") {
+            return null;
+        }
+        const list = await ask(GITCODE_RELEASES_API);
+        return (Array.isArray(list) ? list : []).map(tagOf).filter(Boolean)
+            .reduce<string | null>((best, tag) => (best && compareVersions(best, tag) >= 0 ? best : tag), null);
+    } catch {
+        return null;
+    }
+}
+
 /**
  * GitCode's newest release. It has no `latest/download` redirect, so the tag comes from its API
  * (which answers without a token), and then the feed from the tag. A release whose feed is not
  * there yet is one still being copied, and counts as not having the version.
  */
 export async function askGitCode(fetcher: UpdateFetch, feedFile = channelFile()): Promise<UpdateOffer | null> {
-    const latest = await readText(fetcher, GITCODE_LATEST_RELEASE_API);
-    let tag = "";
-    try {
-        const payload = latest ? JSON.parse(latest) as { tag_name?: unknown } : null;
-        tag = typeof payload?.tag_name === "string" ? payload.tag_name : "";
-    } catch {
-        return null;
-    }
-    if (!/^v\d+\.\d+\.\d+/.test(tag)) {
+    const tag = await newestGitCodeTag(fetcher);
+    if (!tag) {
         return null;
     }
     // GitCode answers 404 to a release file asked for with any query string, so none is added.
