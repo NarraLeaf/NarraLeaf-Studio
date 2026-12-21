@@ -2203,6 +2203,97 @@ describe("a language added to a team project after it was set up", () => {
     });
 });
 
+describe("what is edited before the project is followed", () => {
+    const SCHEMA = "editor/save-schema.json";
+    const JAPANESE = "editor/localization/ja.json";
+    const translations = (text: string) => JSON.stringify({ schemaVersion: 1, locale: "ja", units: { a: { source: "a", target: text, status: "translated" } } }, null, 2);
+    const turns = async (count = 20) => {
+        for (let i = 0; i < count; i += 1) await settle();
+    };
+    /** A window that followed the project, closed, and opens again: its copy and its state. */
+    async function reopened() {
+        const server = new FakeServer();
+        server.files.set(JAPANESE, translations("agreed"));
+        server.files.set(SCHEMA, "agreed");
+        const last = new Window(server, "last", true);
+        const bob = new Window(server, "bob", true);
+        for (const window of [last, bob]) {
+            window.disk.set(JAPANESE, translations("agreed"));
+            window.disk.set(SCHEMA, "agreed");
+            await window.sync.start();
+        }
+        last.edit(insert("a", "one"));
+        await turns();
+        last.sync.stop();
+        const ada = new Window(server, "ada", true);
+        ada.document = structuredClone(last.document);
+        for (const [path, text] of last.disk) ada.disk.set(path, text);
+        ada.state = structuredClone(last.state);
+        return { server, ada, bob };
+    }
+    const work = (ada: Window) => {
+        ada.edit(insert("b", "early"));
+        ada.writeFile(JAPANESE, translations("early"));
+        ada.writeFile(SCHEMA, "early");
+    };
+
+    it("is sent when it was made while the server was being asked where it stands", async () => {
+        const { server, ada, bob } = await reopened();
+        const call = server.call.bind(server);
+        let asked = false;
+        server.call = (name, method, params, link) => {
+            if (name === "ada" && method === "doc.head" && !asked) {
+                asked = true;
+                work(ada);
+            }
+            return call(name, method, params, link);
+        };
+        await ada.sync.start();
+        await turns();
+
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(server.document.scenes[SCENE].rootBlockIds).toEqual(ada.rows());
+        expect([...bob.rows()].sort()).toEqual(["a", "b"]);
+        expect(server.files.get(JAPANESE)).toBe(translations("early"));
+        expect(server.files.get(SCHEMA)).toBe("early");
+    });
+
+    it("is sent by a later session when this one never reached the server", async () => {
+        const { server, ada } = await reopened();
+        ada.online = false;
+        await ada.sync.start();
+        work(ada);
+        await turns();
+        ada.sync.stop();
+
+        const next = new Window(server, "next", true);
+        next.document = structuredClone(ada.document);
+        for (const [path, text] of ada.disk) next.disk.set(path, text);
+        next.state = ada.state;
+        await next.sync.start();
+        await turns();
+        expect(next.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect([...server.document.scenes[SCENE].rootBlockIds].sort()).toEqual(["a", "b"]);
+        expect(server.files.get(JAPANESE)).toBe(translations("early"));
+        expect(server.files.get(SCHEMA)).toBe("early");
+    });
+
+    it("sends nothing, and draws nothing again, when nothing was edited", async () => {
+        const { server, ada, bob } = await reopened();
+        const log = server.log.length;
+        const document = ada.document;
+        await ada.sync.start();
+        await turns();
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(server.log).toHaveLength(log);
+        expect(ada.document).toBe(document);
+        expect(ada.state?.offline).toBeUndefined();
+        bob.edit(insert("c", "bob's"));
+        await turns();
+        expect(ada.rows()).toEqual(bob.rows());
+    });
+});
+
 describe("a follow the server could not answer", () => {
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());

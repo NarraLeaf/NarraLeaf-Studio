@@ -25,6 +25,7 @@ import { ProjectNameConvention } from "../../project/nameConvention";
 import { TeamDocSync, type TeamDocNotice, type TeamDocState, type TeamDocView } from "./teamDocSync";
 import { TeamDocWiring } from "./teamDocWiring";
 import { createTeamFilePorts, resumeTeamTransfers } from "./teamFilePorts";
+import { openTeamDocState } from "./teamDocOpening";
 import { writeTeamDocStore } from "./teamDocStateStore";
 import { TeamUndo } from "./teamUndo";
 import { createTeamUndoReaders } from "./teamUndoReaders";
@@ -80,6 +81,23 @@ function teamWritablePaths(): string[] {
     ];
 }
 
+/** The services besides the stories' that own a document the server holds. */
+const DOCUMENT_SERVICES: readonly Services[] = [
+    Services.Character,
+    Services.Localization,
+    Services.Voice,
+    Services.Assets,
+    Services.AppTags,
+    Services.Dlc,
+    Services.Brand,
+    Services.UIDocument,
+    Services.UIGraph,
+    Services.Dictionary,
+    Services.AudioTracks,
+    Services.AssetSets,
+    Services.VariableRegistry,
+];
+
 /** The id the partial freeze is armed under, so it can be told from a live session's. */
 const TEAM_FREEZE_SESSION = "team-documents";
 
@@ -114,6 +132,8 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
     /** Leaving a version's view, while the editors are reading the present again. */
     private leaving: Promise<void> | null = null;
     private stopFreezeWatch: (() => void) | null = null;
+    /** The workspace this is up for, or null once it has closed. */
+    private openFor: WorkspaceContext | null = null;
     /** Set while the project is a personal copy of a team project: where it came from. */
     private detached: { remote: string; project: string } | null = null;
 
@@ -123,7 +143,16 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
             ctx.services.get<VersionControlService>(Services.VersionControl),
             ctx.services.get<ServiceAssetsService>(Services.ServiceAssets),
             ctx.services.get<WorkspaceFreezeService>(Services.WorkspaceFreeze),
+            // Every service that owns a document the server holds: `openState` reads them as loaded.
+            ...DOCUMENT_SERVICES.map(id => ctx.services.get(id as never) as Service),
         ]);
+        if (!ctx.commandLineRun) {
+            // Awaited, and all of it local: the author can edit as soon as the services are up.
+            await this.openState(ctx).catch(error => {
+                console.warn("[TeamDocuments] could not record the copy the project opened with", error);
+            });
+        }
+        this.openFor = ctx;
         // Not awaited: following the project may wait on a network, and the workspace must not.
         void this.readDetached(ctx).then(() => this.begin(ctx)).catch(error => {
             console.warn("[TeamDocuments] could not follow the project", error);
@@ -131,6 +160,7 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
     }
 
     public override dispose(ctx: WorkspaceContext): void {
+        this.openFor = null;
         this.stopFreezeWatch?.();
         this.stopFreezeWatch = null;
         try {
@@ -409,6 +439,45 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         if (this.detached !== null) this.emit();
     }
 
+    /** Keep what the project holds as it opens, so what is edited before it is followed is sent. See `openTeamDocState`. */
+    private async openState(ctx: WorkspaceContext): Promise<void> {
+        const read = await ctx.services.get<ServiceAssetsService>(Services.ServiceAssets).readStore<TeamDocStore>(STORE);
+        const store = read.ok ? read.data : null;
+        if (!store || store.version !== 1 || store.detached !== undefined || store.state.seq < 0 && store.state.offline === undefined) {
+            return;
+        }
+        const story = ctx.services.get<StoryService>(Services.Story);
+        await story.loadAllStories();
+        const target = { remoteOrigin: "", project: store.project };
+        const wiring = new TeamDocWiring(ctx, target.remoteOrigin, target.project);
+        const state = await openTeamDocState(store.state, {
+            story: {
+                snapshot: () => story.snapshotLoadedDocuments(),
+                restore: stories => story.restoreTeamDocuments(stories),
+            },
+            apply: (document, op) => wiring.apply(document, op),
+            files: createTeamFilePorts(ctx, target),
+        });
+        if (state !== store.state) await this.saveState(ctx, store.project, state);
+    }
+
+    private saveState(ctx: WorkspaceContext, project: string, state: TeamDocState): Promise<void> {
+        const store: TeamDocStore = { version: 1, project, state };
+        return writeTeamDocStore(
+            ctx.services.get<FileSystemService>(Services.FileSystem),
+            ctx.project.resolve(ProjectNameConvention.StudioServices),
+            ctx.project.resolve(ProjectNameConvention.StudioServices, `${STORE}.json`),
+            store,
+        );
+    }
+
+    /** Whether this window has followed `project` before, and so has a place in it to go on from. */
+    private async hasFollowed(ctx: WorkspaceContext, project: string): Promise<boolean> {
+        const read = await ctx.services.get<ServiceAssetsService>(Services.ServiceAssets).readStore<TeamDocStore>(STORE);
+        const store = read.ok ? read.data : null;
+        return store?.version === 1 && store.project === project && (store.state.seq >= 0 || store.state.offline !== undefined);
+    }
+
     private async begin(ctx: WorkspaceContext): Promise<void> {
         const version = ctx.services.get<VersionControlService>(Services.VersionControl);
         const info = await version.getInfo();
@@ -419,10 +488,21 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         }
         const remoteOrigin = parsed.origin;
         const project = info.repositoryId;
+        // Read before asking for the connection: nothing may come between its state and listening for the next.
+        const followed = await this.hasFollowed(ctx, project);
         const opened = await getInterface().team.open(remoteOrigin).catch(() => null);
-        if (!opened?.success || !opened.data.capabilities.includes("documents")) {
-            // A server that does not hold the project's documents: the project is versioned the old
-            // way, and nothing here changes it.
+        if (!opened?.success || this.openFor !== ctx) {
+            return;
+        }
+        if (opened.data.state === "ready") {
+            if (!opened.data.capabilities.includes("documents")) {
+                // A server that does not hold the project's documents: the project is versioned the old
+                // way, and nothing here changes it.
+                return;
+            }
+        } else if (!followed) {
+            // What the server does is known only once it answers, and nothing here says it either.
+            this.beginOnceReady(ctx, remoteOrigin);
             return;
         }
         this.target = { remoteOrigin, project };
@@ -450,8 +530,20 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         const instance = globalThis.crypto?.randomUUID?.() ?? `w${Date.now().toString(36)}`;
         const wiring = new TeamDocWiring(ctx, remoteOrigin, project);
         // A window the server knows to be on the project: what its file transfers are authorised by.
-        await announceClient(remoteOrigin, { project }).catch(() => undefined);
-        void resumeTeamTransfers(ctx, { remoteOrigin, project }).catch(() => undefined);
+        const announced = announceClient(remoteOrigin, { project }).catch(() => undefined);
+        const resume = () => void resumeTeamTransfers(ctx, { remoteOrigin, project }).catch(() => undefined);
+        if (connection.state === "ready") {
+            await announced;
+            resume();
+        } else {
+            // Not waited for: the connection says it again itself when it opens.
+            const once = (online: boolean) => {
+                if (!online) return;
+                connectionListeners.delete(once);
+                resume();
+            };
+            connectionListeners.add(once);
+        }
 
         // Undo for this window's own edits while the server owns the documents. It sends its steps
         // through the sync built below, so it reaches it through `this.sync` once that exists.
@@ -557,14 +649,7 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
                     }
                     return read.data.state;
                 },
-                save: async state => {
-                    await writeTeamDocStore(
-                        ctx.services.get<FileSystemService>(Services.FileSystem),
-                        ctx.project.resolve(ProjectNameConvention.StudioServices),
-                        ctx.project.resolve(ProjectNameConvention.StudioServices, `${STORE}.json`),
-                        { version: 1, project, state },
-                    );
-                },
+                save: state => this.saveState(ctx, project, state),
             },
             notify: notice => this.notify(ctx, notice),
             files,
@@ -594,6 +679,19 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         await this.sync.start();
         await this.armFreeze(ctx);
         this.emit();
+    }
+
+    /** Begin again when a server that could not be reached yet has answered. */
+    private beginOnceReady(ctx: WorkspaceContext, remoteOrigin: string): void {
+        if (this.openFor !== ctx) return;
+        const token = getInterface().team.onConnectionChanged(({ connection }) => {
+            if (connection.remoteOrigin !== remoteOrigin || connection.state !== "ready" || this.connectionToken !== token) return;
+            token.cancel();
+            this.connectionToken = null;
+            void this.begin(ctx).catch(error => console.warn("[TeamDocuments] could not follow the project", error));
+        });
+        this.connectionToken?.cancel();
+        this.connectionToken = token;
     }
 
     /**

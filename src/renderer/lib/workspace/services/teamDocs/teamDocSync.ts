@@ -7,6 +7,8 @@ import { applyStoryOpToDocument } from "@shared/story/applyStoryOp";
 import type { TeamDocHandler } from "./teamDocWiring";
 import type { TeamBefore } from "./teamUndo";
 import type { UITransactionReply } from "../ui-editor/UIDocumentService";
+import { sameJsonValue } from "@shared/documents/specs/diffHelpers";
+import { openTeamDocState } from "./teamDocOpening";
 import { TeamEarlyEdits } from "./teamEarly";
 import { batchRows, documentPieces, fitsOneEdit, splitEdit, splitStoryOp } from "./teamLargeEdits";
 import {
@@ -307,7 +309,15 @@ export class TeamDocSync {
         }
         this.started = true;
         const generation = ++this.startGeneration;
-        const held = await this.ports.state.load();
+        const saved = await this.ports.state.load();
+        if (generation !== this.startGeneration) {
+            return;
+        }
+        // Already done where the workspace did it as it opened; the state is then returned as it is.
+        const held = saved === null ? null : await openTeamDocState(saved, { story: this.ports.story, apply: this.ports.documents.apply, files: this.ports.files }).catch(error => {
+            console.warn("[TeamDocSync] could not record the copy this window opened with", error);
+            return saved;
+        });
         if (generation !== this.startGeneration) {
             return;
         }
@@ -334,13 +344,7 @@ export class TeamDocSync {
         if (this.ports.isOnline()) {
             await this.goOnline();
         } else {
-            if (this.replay !== null && this.replay.shelved === undefined && this.offlineBase !== null) {
-                // The last window closed in the middle of a follow. Its edits are in the replay, and
-                // the copy may be anywhere between: started over, so what is edited now is told apart.
-                this.ports.story.restore(this.offlineBase.stories);
-                this.appliedSeq = this.offlineBase.seq;
-                await this.putReplayBack();
-            }
+            if (held !== saved) await this.persist();
             await this.goOffline();
         }
     }
@@ -554,7 +558,9 @@ export class TeamDocSync {
                 this.unanswered.clear();
                 // Read from here: the log from the base on is applied again, which shows what landed.
                 this.seen = new Map();
-                this.ports.story.restore(offline.stories);
+                if (this.replay !== null || !sameJsonValue(this.ports.story.snapshot(), offline.stories)) {
+                    this.ports.story.restore(offline.stories);
+                }
                 this.appliedSeq = offline.seq;
             } else {
                 // No base to replay against: nothing of these is replayed either way.
