@@ -25,6 +25,8 @@ import {
 const SCAN_DELAY_MS = 400;
 /** And how often regardless: some writers (the project file) do not pass through the observed boundary. */
 const SCAN_EVERY_MS = 10_000;
+/** How long until a follow that had to stop, though the server can be reached, is tried again. */
+const FOLLOW_AGAIN_MS = 15_000;
 
 type WriteAnswer = "landed" | "refused" | "timeout";
 
@@ -93,6 +95,16 @@ export class TeamDocSync {
      * in this window or the next.
      */
     private diverged = false;
+    /**
+     * The seq of the last restore this window has taken: everything before it was replaced at once.
+     * What was edited before it is about a project that is no longer there, and is not sent over it.
+     */
+    private restoredThrough = 0;
+    /** The last restore the author was told of, by seq: the log and the topic both report one. */
+    private restoredTold = 0;
+    /** Whether a restore was found that could not be taken: this copy is of before it. */
+    private restoreMissed = false;
+    private followAgain: ReturnType<typeof setTimeout> | null = null;
     /** While true, arriving effects wait in {@link pending}. See {@link holdEffects}. */
     private held = false;
     /** What waits for {@link held} to lift. See {@link released}. */
@@ -307,6 +319,8 @@ export class TeamDocSync {
         this.stopObserving = null;
         if (this.scanTimer !== null) clearTimeout(this.scanTimer);
         if (this.scanInterval !== null) clearInterval(this.scanInterval);
+        if (this.followAgain !== null) clearTimeout(this.followAgain);
+        this.followAgain = null;
         this.scanTimer = null;
         this.scanInterval = null;
         this.install(null);
@@ -436,6 +450,7 @@ export class TeamDocSync {
             return;
         }
         this.agreed = link;
+        this.restoreMissed = false;
         this.mismatchTold = false;
         this.persistenceBlocked = false;
         this.online = true;
@@ -519,6 +534,14 @@ export class TeamDocSync {
             // it first (see keepLocalWork).
             if (this.appliedSeq < 0 || this.diverged || this.appliedSeq < prunedThrough) {
                 const unknown = this.appliedSeq < 0 || (this.diverged && offline === null);
+                if (offline !== null && this.diverged) {
+                    // The version taken may be from after a restore, and then the log read on from it
+                    // says nothing of the restore, nor of which edits of this window's landed.
+                    for (const effect of (await this.readLog(offline.seq)) ?? []) {
+                        this.seen?.set(effect.seq, effect.clientId);
+                        if (isRestore(effect)) this.restoredThrough = Math.max(this.restoredThrough, effect.seq);
+                    }
+                }
                 if (!(await this.adoptBase(unknown ? { generation, link } : undefined))) {
                     this.stayOffline(generation);
                     return;
@@ -536,6 +559,11 @@ export class TeamDocSync {
             await this.catchUp(seq);
         }
         if (this.persistenceBlocked || this.lost(generation, link)) return;
+        if (this.restoreMissed) {
+            await this.goOffline();
+            this.followLater();
+            return;
+        }
         for (const path of putBack) {
             await this.putBack(path);
         }
@@ -560,7 +588,11 @@ export class TeamDocSync {
                 await this.persist();
                 if (this.persistenceBlocked || this.lost(generation, link)) return;
             }
-            const answer = await this.send({ doc: "story", storyId }, op, undefined, this.replay.basedOn, clientId);
+            // The server tells an edit from before a restore apart only for whole files: a row it would
+            // write over the restored version. So it is not asked, and the author decides.
+            const answer: TeamDocAnswer = this.restoredThrough > this.replay.basedOn
+                ? { kind: "refusal", reason: "conflict" }
+                : await this.send({ doc: "story", storyId }, op, undefined, this.replay.basedOn, clientId);
             if (answer.kind === "refusal" && answer.reason === "unreachable") {
                 // Not sent: the replay stays as it is, for the next follow.
                 if (!this.lost(generation, link)) await this.goOffline();
@@ -583,6 +615,15 @@ export class TeamDocSync {
         if (this.lost(generation, link)) return;
         this.install(mayEdit ? this.handler : null);
         this.set({ state: "online", seq: this.appliedSeq });
+    }
+
+    /** Follow again after a while, when what stopped the last one was not the connection. */
+    private followLater(): void {
+        if (this.followAgain !== null) return;
+        this.followAgain = setTimeout(() => {
+            this.followAgain = null;
+            if (this.started && !this.online && this.ports.isOnline()) void this.goOnline().catch(error => this.storageFailure(error));
+        }, FOLLOW_AGAIN_MS);
     }
 
     /** A follow that could not take the server's version: the copy stays the author's, offline, until the next one. */
@@ -711,9 +752,10 @@ export class TeamDocSync {
 
     /**
      * Replace this window's copy with the last saved version, read from the server, and stand at
-     * its seq. Read a file a chunk at a time; a version saved halfway through starts it again.
+     * its seq. Read a file a chunk at a time; a version saved halfway through starts it again. One
+     * from before `atLeast` is not taken.
      */
-    private async adoptBase(first?: { generation: number; link: string }): Promise<boolean> {
+    private async adoptBase(first?: { generation: number; link: string }, atLeast = 0): Promise<boolean> {
         for (let attempt = 0; attempt < 3; attempt += 1) {
             const read = await this.readFiles("doc.base", {}, true);
             if (read === null) {
@@ -721,6 +763,9 @@ export class TeamDocSync {
             }
             if (read === "moved") {
                 continue;
+            }
+            if (read.seq < atLeast) {
+                return false;
             }
             const documents = new Map<string, string>();
             const whole = new Map<string, Uint8Array>();
@@ -945,7 +990,7 @@ export class TeamDocSync {
         if (hold) return;
         for (const resume of this.waitingForRelease.splice(0)) resume();
         this.drain();
-        if (this.pending.size > 0 && this.online && !this.isHeld() && this.fileBatch === null) void this.catchUp();
+        if (this.pending.size > 0 && this.online && !this.isHeld() && this.fileBatch === null) this.catchUpSoon();
     }
 
     /** Resolves once the editors hold the present: at once, or when {@link holdEffects} lets go. */
@@ -959,7 +1004,28 @@ export class TeamDocSync {
 
     /* -------------------------------------------------------------- applying */
 
-    /** Fetch and apply every effect after what is applied, up to at least `until`. */
+    /** Every effect after `after`, applied or not. Null when the log cannot be read, or no longer reaches back to it. */
+    private async readLog(after: number): Promise<TeamDocEffect[] | null> {
+        const log: TeamDocEffect[] = [];
+        for (;;) {
+            const at = log.at(-1)?.seq ?? after;
+            const page = await this.ports.call("doc.effects", { after: at });
+            if (!page.ok) return null;
+            const effects = readEffects(page.value);
+            if (effects.length > 0 && effects[0]!.seq > at + 1) return null;
+            log.push(...effects);
+            if (effects.length === 0 || readBoolean(page.value, "more") !== true) return log;
+        }
+    }
+
+    private catchUpSoon(until?: number): void {
+        void this.catchUp(until).catch(error => this.storageFailure(error));
+    }
+
+    /**
+     * Fetch and apply every effect after what is applied, up to at least `until`. A restore among
+     * them is not an effect to apply: the version it made is taken instead, and read on from.
+     */
     private async catchUp(until = 0): Promise<void> {
         if (this.catchingUp !== null) {
             return this.catchingUp;
@@ -979,9 +1045,19 @@ export class TeamDocSync {
                     if (first !== undefined && first.seq > this.appliedSeq + 1 && !this.pending.has(this.appliedSeq + 1)) {
                         // The log starts after where this window stands: it was cleared while this
                         // window was away. Start again from the last saved version and read on.
+                        await this.keepUnsentFiles();
                         if (!(await this.adoptBase())) {
                             return;
                         }
+                        continue;
+                    }
+                    for (const effect of effects) this.seen?.set(effect.seq, effect.clientId);
+                    const restore = effects.filter(effect => effect.seq > this.appliedSeq && isRestore(effect)).at(-1);
+                    if (restore !== undefined) {
+                        if (!(await this.takeRestore(restore.seq))) {
+                            return;
+                        }
+                        this.tellRestored(restore.seq, readText(restore.op, "revision") ?? "", restore.by);
                         continue;
                     }
                     for (const effect of effects) {
@@ -1031,40 +1107,89 @@ export class TeamDocSync {
             const revision = readText(payload, "revision");
             const seq = readNumber(payload, "seq");
             if (revision !== undefined && seq !== undefined) {
-                void this.reset(revision, seq, readText(payload, "by"));
+                this.reset(revision, seq, readText(payload, "by"));
             }
         }
     }
 
-    /** A restore replaced everything: bring the tree to the version it made and carry on from there. */
-    private async reset(revision: string, seq: number, by: string | undefined): Promise<void> {
-        if (this.held) await this.released();
-        if (!this.online) {
-            return;
-        }
-        // Held, not offline: the copy is being replaced, so an edit made meanwhile would be read over
-        // by the adoption or left unsent. See `holding`.
-        this.install(this.view.mayEdit ? this.holding : null);
-        this.pending.clear();
-        // Every step was about documents that have just been replaced.
-        this.ports.undo?.reset();
-        this.libraries.clear();
-        let adopted = false;
-        try {
-            await this.adoptBase();
+    /**
+     * A restore replaced everything: bring the tree to the version it made and carry on from there.
+     * After a follow under way, and after a past version on screen: both would write over it. A window
+     * that is offline finds the restore in the log when it follows again.
+     */
+    private reset(revision: string, seq: number, by: string | undefined): void {
+        const run = this.following.then(async () => {
+            if (this.held) await this.released();
+            // A file being put back holds effects, and so the log, until it is done.
+            await this.fileQueue;
+            if (!this.online || this.persistenceBlocked) return;
             await this.catchUp(seq);
-            adopted = true;
+            // A log that no longer holds the restore's own step: the version it made is still there.
+            if (this.online && !this.restoreMissed && this.appliedSeq < seq && !(await this.takeRestore(seq))) return;
+            if (!this.online || this.appliedSeq < seq) return;
+            this.tellRestored(seq, revision, by);
+        });
+        this.following = run.catch(error => this.storageFailure(error));
+    }
+
+    /**
+     * Take the version a restore at `seq` made in place of this window's copy. False when it cannot
+     * be read: the copy is then of a project that is no longer there, so a window that was live goes
+     * offline - what is edited is kept, to be told apart from the restored version - and tries again.
+     */
+    private async takeRestore(seq: number): Promise<boolean> {
+        // Held, not offline: the copy is being replaced, so an edit made meanwhile would be read over
+        // by the adoption or left unsent. See `holding`. In a follow edits are held already.
+        const following = this.view.state === "online";
+        const live = this.sink === this.handler;
+        if (live) this.install(this.holding);
+        let taken = false;
+        try {
+            await this.keepUnsentFiles();
+            // Every step was about documents that are being replaced.
+            this.ports.undo?.reset();
+            this.libraries.clear();
+            taken = await this.adoptBase(undefined, seq);
         } finally {
-            if (this.sink === this.holding) {
-                // Online, edits go to the server again; still in a follow, they stay held until it ends
-                // (it installs the live sink itself); gone offline or failed, they go into the copy.
-                const live = adopted && this.online && this.view.state === "online" && this.view.mayEdit;
-                this.install(live ? this.handler : this.view.state === "syncing" ? this.holding : null);
-            }
+            if (live && this.sink === this.holding) this.install(taken && this.online ? this.handler : null);
         }
-        await this.persist();
-        this.set({ seq: this.appliedSeq });
-        this.ports.notify({ kind: "restored", revision, ...(by === undefined ? {} : { by }) });
+        if (taken) {
+            this.restoredThrough = Math.max(this.restoredThrough, seq);
+            await this.persist();
+            this.set({ seq: this.appliedSeq });
+            return true;
+        }
+        this.restoreMissed = true;
+        if (following) {
+            await this.goOffline();
+            this.followLater();
+        }
+        return false;
+    }
+
+    /** Tell the author, once, that the project was put back to a version. */
+    private tellRestored(seq: number, revision: string, by: string | undefined): void {
+        if (seq <= this.restoredTold) return;
+        this.restoredTold = seq;
+        this.ports.notify({ kind: "restored", revision, ...(by === undefined || by === "" ? {} : { by }) });
+    }
+
+    /**
+     * Before the server's version replaces every file of a window that is online: a whole file written
+     * here that the server has not been sent yet is kept as a conflict, with what the author wrote. (In
+     * a follow such files were sent, or refused and kept, before anything was replaced.)
+     */
+    private async keepUnsentFiles(): Promise<void> {
+        const files = this.ports.files;
+        if (files === undefined || this.view.state !== "online" || !this.knownLoaded || !this.view.mayEdit) return;
+        await files.flush();
+        const kept: TeamDocConflict[] = [];
+        for (const change of await changesSince(files, this.known, "whole")) {
+            const digest = change.bytes === null ? "" : await files.digest(change.bytes);
+            if (this.sentFiles.get(change.path) === digest || isAssetOrderPath(change.path)) continue;
+            kept.push({ kind: "file", path: change.path, mine: change.bytes, reason: "conflict" });
+        }
+        if (kept.length > 0) await this.addConflicts(kept);
     }
 
     private accept(effect: TeamDocEffect): void {
@@ -1075,7 +1200,7 @@ export class TeamDocSync {
         this.drain();
         if (this.pending.size > 0 && this.online && !this.isHeld() && this.fileBatch === null) {
             // A gap: something was missed. Delivery is weak on purpose; the log is not.
-            void this.catchUp(effect.seq);
+            this.catchUpSoon(effect.seq);
         }
     }
 
@@ -1086,7 +1211,8 @@ export class TeamDocSync {
         let moved = false;
         for (;;) {
             const next = this.pending.get(this.appliedSeq + 1);
-            if (next === undefined) {
+            if (next === undefined || isRestore(next)) {
+                // Nothing next, or a restore, which the log's reader takes: see `catchUp`.
                 break;
             }
             if (this.ports.files !== undefined && fileOf(next) !== null) {
@@ -1133,7 +1259,7 @@ export class TeamDocSync {
             if (this.fileBatch === batch) this.fileBatch = null;
             this.drain();
             if (this.pending.size > 0 && this.online && !this.persistenceBlocked && !this.isHeld() && this.fileBatch === null) {
-                void this.catchUp();
+                this.catchUpSoon();
             }
         });
     }
@@ -1238,7 +1364,7 @@ export class TeamDocSync {
                 else this.skipThrough.set(path, at);
                 this.fileHolds -= 1;
                 this.drain();
-                if (this.pending.size > 0 && this.online && !this.isHeld()) void this.catchUp();
+                if (this.pending.size > 0 && this.online && !this.isHeld()) this.catchUpSoon();
             }
         });
     }
@@ -1346,7 +1472,7 @@ export class TeamDocSync {
         this.seen?.set(effect.seq, effect.clientId);
         const document = effect.document as LiveDocument | { doc?: unknown } | null;
         if (document === null || typeof document !== "object" || typeof document.doc !== "string" || document.doc === "project") {
-            // A restore's own step in the log: it arrives as a reset, not as an effect to apply.
+            // About the project as a whole, not a document to apply it to.
             return;
         }
         if (document.doc === "file") {
@@ -2075,6 +2201,11 @@ type LibraryOutcome = "created" | "held" | "failed";
 /** Whether a document is one language's library - what a language added to a team project lacks on the server. */
 function isLibrary(document: LiveDocument): boolean {
     return document.doc === "voice" || document.doc === "localization";
+}
+
+/** Whether an effect is the log's own step for a version put back as the current state. */
+function isRestore(effect: TeamDocEffect): boolean {
+    return readText(effect.document, "doc") === "project" && readText(effect.op, "op") === "restore-revision";
 }
 
 /** A file effect's address and operation, or null for any other effect. */

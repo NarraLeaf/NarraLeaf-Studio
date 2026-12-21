@@ -47,6 +47,12 @@ class FakeServer {
     document = fresh();
     readonly log: Array<{ seq: number; clientId: string; by: string; document: unknown; op: LiveStoryOp; at: string }> = [];
     readonly written = new Map<string, number>();
+    /** The last saved version: the seq it stands at and its files. This server saves one only on a restore. */
+    base = { seq: 0, revision: "r0", files: new Map([[BASE_PATH, JSON.stringify(fresh(), null, 2)]]) };
+    /** A whole file sent from before this collides with the restore that replaced everything. */
+    floor = 0;
+    /** `doc.base` cannot be read. */
+    baseUnreadable = false;
     readonly listeners = new Set<Listener>();
     /** Drop topic deliveries, to make a window find a gap. */
     deaf = false;
@@ -93,18 +99,19 @@ class FakeServer {
                 return { ok: true, value: { ...head, kernel: this.kernel, compatible: true, session: link } };
             }
             case "doc.base": {
-                // This server never saves a version, so the base is the story it started with, at 0.
-                const text = JSON.stringify(fresh(), null, 2);
+                if (this.baseUnreadable) return { ok: false, problem: { detail: "the version could not be read", code: "internal" } };
+                const { seq, revision, files } = this.base;
                 if (params.path === undefined) {
-                    return { ok: true, value: { seq: 0, revision: "r0", files: [{ path: BASE_PATH, size: text.length }] } };
+                    return { ok: true, value: { seq, revision, files: [...files].map(([path, text]) => ({ path, size: text.length })) } };
                 }
-                const bytes = new TextEncoder().encode(text);
+                const path = params.path as string;
+                const bytes = new TextEncoder().encode(files.get(path));
                 const offset = (params.offset as number) ?? 0;
                 // Small chunks, so a file comes in several.
                 const chunk = bytes.subarray(offset, offset + 64);
                 return {
                     ok: true,
-                    value: { seq: 0, revision: "r0", path: BASE_PATH, size: bytes.length, offset, chunk: btoa(String.fromCharCode(...chunk)) },
+                    value: { seq, revision, path, size: bytes.length, offset, chunk: btoa(String.fromCharCode(...chunk)) },
                 };
             }
             case "doc.effects": {
@@ -167,12 +174,33 @@ class FakeServer {
         }
     }
 
+    /**
+     * Put the first version back, as the real server does: a step in the log that carries no
+     * document, a new version saved at once, and the topic told that everything was replaced. What
+     * wrote each row before it is forgotten with what they wrote; only whole files are held to it.
+     */
+    restore(by: string, files: ReadonlyMap<string, string> = new Map()): void {
+        const seq = this.log.length + 1;
+        this.document = fresh();
+        this.files.clear();
+        for (const [path, text] of files) this.files.set(path, text);
+        this.written.clear();
+        this.floor = seq;
+        this.log.push({
+            seq, clientId: `restore:project:${seq}`, by, document: { doc: "project" },
+            op: { op: "restore-revision", revision: "r0" } as unknown as LiveStoryOp, at: NOW,
+        });
+        this.base = { seq, revision: `r${seq}`, files: new Map([[BASE_PATH, JSON.stringify(this.document, null, 2)], ...files]) };
+        if (this.deaf) return;
+        for (const listener of this.listeners) listener({ kind: "doc-reset", seq, revision: this.base.revision, by });
+    }
+
     private putFile(by: string, params: Record<string, unknown>): { ok: true; value: unknown } {
         const path = (params.document as { path: string }).path;
         const content = (params.op as { content: TeamFileContent | null }).content;
         this.lastFileContent = content;
         const basedOn = params.basedOn as number | undefined;
-        if (basedOn !== undefined && (this.fileWritten.get(path) ?? 0) > basedOn) {
+        if (basedOn !== undefined && Math.max(this.fileWritten.get(path) ?? 0, this.floor) > basedOn) {
             return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "conflict", conflicts: [`file:${path}`] } };
         }
         const text = content === null ? undefined : (content as { data: string }).data;
@@ -1424,6 +1452,21 @@ describe("following a team project", () => {
             expect(ada.state?.seq).toBe(server.log.length);
         });
 
+        it("does not send what was edited offline over a version put back meanwhile", async () => {
+            const { server, ada } = await diverged();
+            ada.setOnline(false);
+            for (let i = 0; i < 3; i += 1) await settle();
+            ada.edit(insert("c"));
+            server.restore("bob");
+
+            ada.setOnline(true);
+            for (let i = 0; i < 8; i += 1) await settle();
+
+            expect(ada.rows()).toEqual([]);
+            expect(server.document.scenes[SCENE].rootBlockIds).toEqual([]);
+            expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [{ kind: "story", op: { op: "insert-block" } }] });
+        });
+
         it("still starts again when it closed offline in between", async () => {
             const { server, ada } = await diverged();
             ada.setOnline(false);
@@ -1437,6 +1480,145 @@ describe("following a team project", () => {
             await again.sync.start();
 
             expect(again.rows()).toEqual(["a", "b", "c"]);
+        });
+    });
+
+    describe("a version put back as the current state", () => {
+        const SCHEMA = "editor/save-schema.json";
+        const reconnect = async (ada: Window) => {
+            ada.setOnline(true);
+            for (let i = 0; i < 12; i += 1) await settle();
+        };
+
+        it("reaches a window that is open", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada");
+            await ada.sync.start();
+            ada.edit(insert("a"));
+            await settle();
+
+            server.restore("bob");
+            for (let i = 0; i < 6; i += 1) await settle();
+
+            expect(ada.rows()).toEqual([]);
+            // Told once, though the log and the topic both say so.
+            expect(ada.notices.filter(notice => notice.kind === "restored")).toMatchObject([{ kind: "restored", by: "bob" }]);
+            ada.edit(insert("b"));
+            await settle();
+            expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["b"]);
+            expect(ada.rows()).toEqual(["b"]);
+        });
+
+        it("reaches a teammate who was away when it was made, with what was edited since on top", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada");
+            const bob = new Window(server, "bob");
+            await ada.sync.start();
+            await bob.sync.start();
+            ada.edit(insert("a"));
+            await settle();
+            ada.sync.stop();
+
+            server.restore("bob");
+            for (let i = 0; i < 6; i += 1) await settle();
+            bob.edit(insert("b"));
+            await settle();
+
+            const again = new Window(server, "ada");
+            again.document = structuredClone(ada.document);
+            again.state = ada.state;
+            await again.sync.start();
+
+            expect(again.rows()).toEqual(["b"]);
+            expect(again.sync.getView()).toMatchObject({ state: "online", seq: 3, conflicts: [] });
+            expect(again.notices).toContainEqual({ kind: "restored", revision: "r0", by: "bob" });
+        });
+
+        it("is not overwritten by what a teammate edited offline before it, which is kept for them", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            ada.edit(insert("a", "one"));
+            await settle();
+            ada.setOnline(false);
+            await settle();
+            ada.edit(update("a", "offline"));
+            ada.edit(insert("c", "new"));
+            ada.disk.set(SCHEMA, "ada offline");
+            server.restore("bob", new Map([[SCHEMA, "restored"]]));
+
+            await reconnect(ada);
+
+            expect(ada.sync.getView().state).toBe("online");
+            expect(server.document.scenes[SCENE].rootBlockIds).toEqual([]);
+            expect(server.files.get(SCHEMA)).toBe("restored");
+            expect(ada.rows()).toEqual([]);
+            expect(ada.disk.get(SCHEMA)).toBe("restored");
+            const conflicts = ada.sync.getView().conflicts;
+            expect(conflicts.map(conflict => conflict.kind).sort()).toEqual(["file", "story", "story"]);
+            const added = conflicts.findIndex(conflict => conflict.kind === "story" && conflict.op.op === "insert-block");
+            expect(conflicts[added]).toMatchObject({ mine: { scenes: { [SCENE]: { rootBlockIds: ["a", "c"] } } } });
+
+            // And what was kept can still be put over it.
+            expect(await ada.sync.overrideConflict(added)).toBe(true);
+            await settle();
+            expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["c"]);
+        });
+
+        it("is taken from the log when the window was never told of it", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada");
+            const bob = new Window(server, "bob");
+            await ada.sync.start();
+            await bob.sync.start();
+            ada.edit(insert("a"));
+            await settle();
+            server.deaf = true;
+            server.restore("bob");
+            server.deaf = false;
+            server.call("bob", "doc.intent", { clientId: "bob:1", document: { doc: "story", storyId: STORY }, op: insert("b") });
+            for (let i = 0; i < 6; i += 1) await settle();
+
+            expect(ada.rows()).toEqual(["b"]);
+            expect(ada.sync.getView()).toMatchObject({ state: "online", seq: 3 });
+            ada.edit(insert("c"));
+            await settle();
+            expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["b", "c"]);
+        });
+
+        it("keeps a file written here and not sent yet when it replaces it", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            ada.writeFile(SCHEMA, "unsent");
+            server.restore("bob", new Map([[SCHEMA, "restored"]]));
+            for (let i = 0; i < 8; i += 1) await settle();
+
+            expect(ada.disk.get(SCHEMA)).toBe("restored");
+            const conflicts = ada.sync.getView().conflicts;
+            expect(conflicts).toMatchObject([{ kind: "file", path: SCHEMA, reason: "conflict" }]);
+            expect(new TextDecoder().decode((conflicts[0] as { mine: Uint8Array }).mine)).toBe("unsent");
+        });
+
+        it("leaves the window offline while the version cannot be read, rather than editing the old copy as if it were current", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada");
+            await ada.sync.start();
+            ada.edit(insert("a"));
+            await settle();
+            server.baseUnreadable = true;
+            server.restore("bob");
+            for (let i = 0; i < 6; i += 1) await settle();
+            expect(ada.sync.getView().state).toBe("offline");
+            ada.edit(insert("b"));
+            expect(ada.rows()).toEqual(["a", "b"]);
+
+            server.baseUnreadable = false;
+            ada.setOnline(false);
+            await settle();
+            await reconnect(ada);
+            expect(ada.rows()).toEqual([]);
+            expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [{ kind: "story", op: { op: "insert-block" } }] });
         });
     });
 
