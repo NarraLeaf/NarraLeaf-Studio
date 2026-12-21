@@ -438,6 +438,26 @@ describe("the file a transfer names", () => {
             await fs.rm(made, { recursive: true, force: true });
         }
     });
+
+    it("is not an asset whose half-written name is a link elsewhere, when it is coming down", async () => {
+        const made = await fs.mkdtemp(path.join(os.tmpdir(), "nl-team-transfer-"));
+        try {
+            const project = path.join(made, "mine");
+            const shard = path.join(project, "assets", "content", "image", "ab");
+            await fs.mkdir(shard, { recursive: true });
+            await fs.mkdir(path.join(made, "outside"));
+            const asset = path.join(shard, "a.png");
+            expect(await transfers(project, { action: "collect", file: asset })).toBe(true);
+
+            // Where the bytes of `a.png` are written until they are all there.
+            await fs.symlink(path.join(made, "outside"), `${asset}.nlpart`, "junction");
+            expect(await transfers(project, { action: "collect", file: asset })).toBe(false);
+            // Going up, nothing is written under that name.
+            expect(await transfers(project, { action: "offer", file: asset })).toBe(true);
+        } finally {
+            await fs.rm(made, { recursive: true, force: true });
+        }
+    });
 });
 
 it("does not collect a file whose half-written name is a link elsewhere", async () => {

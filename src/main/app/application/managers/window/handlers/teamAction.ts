@@ -195,7 +195,11 @@ export class TeamTransferHandler extends IPCHandler<IPCEventType.teamTransfer> {
                 requireTeamReach(window, request.remoteOrigin, { op: "transfer" });
             }
             const named = fileNamedBy(request);
-            if (named !== null && !(await withinAssetContent(window, named)) && !(await isOwnScratch(window, request))) {
+            if (
+                named !== null
+                && !(await withinAssetContent(window, named, request.action === "collect"))
+                && !(await isOwnScratch(window, request))
+            ) {
                 return {
                     ok: false,
                     problem: {
@@ -308,9 +312,18 @@ async function realpathOfExisting(target: string): Promise<string> {
     }
 }
 
-async function withinAssetContent(window: AppWindow, file: string): Promise<boolean> {
-    const props = window.getProps() as { projectPath?: string } | undefined;
-    return fileIsInAssetContent(props?.projectPath, file);
+/**
+ * Whether a file is in the asset content store of the project this window has open.
+ *
+ * For one that is `arriving`, the name its bytes are written under until all of them are there
+ * ({@link partial}) is held to the store as well. That name sits beside the destination, so it
+ * spells the store whenever the destination does - and a link left under it would take every byte
+ * that comes down, appended wherever it points, before anything compared a digest.
+ */
+async function withinAssetContent(window: AppWindow, file: string, arriving: boolean): Promise<boolean> {
+    const projectPath = (window.getProps() as { projectPath?: string } | undefined)?.projectPath;
+    return (await fileIsInAssetContent(projectPath, file))
+        && (!arriving || (await fileIsInAssetContent(projectPath, partial(file))));
 }
 
 async function isOwnScratch(window: AppWindow, request: TeamTransferRequest): Promise<boolean> {
