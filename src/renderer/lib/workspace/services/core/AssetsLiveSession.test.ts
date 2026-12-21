@@ -556,3 +556,48 @@ describe("an asset or folder id that is a name every object answers to", () => {
         }
     }));
 });
+
+describe("emptying a folder somebody else nested very deeply", () => {
+    /** `depth` folders, each inside the one before, filed deepest first - the order that costs most. */
+    function chain(depth: number): AssetGroup[] {
+        const groups: AssetGroup[] = [];
+        for (let level = depth - 1; level >= 0; level -= 1) {
+            groups.push({
+                ...IMAGE_GROUP,
+                id: `level-${level}`,
+                ...(level === 0 ? {} : { parentGroupId: `level-${level - 1}` }),
+            });
+        }
+        return groups;
+    }
+
+    it("takes every level with it, in time that grows with the number of folders", () => {
+        // The walk used to look through every folder again for each level it found, so a chain cost
+        // the square of its length - and the chain is another member's to build, one operation a
+        // folder. Twenty thousand levels held the window for more than a minute.
+        const aside: AssetGroup = { ...IMAGE_GROUP, id: "aside" };
+        const loop: AssetGroup = { ...IMAGE_GROUP, id: "loop", parentGroupId: "loop" };
+        const { service, groupMap } = createHarness(
+            [asset("deep", AssetType.Image, { groupId: "level-19999" }), asset("kept", AssetType.Image, { groupId: "aside" })],
+            [...chain(20_000), aside, loop],
+        );
+        const started = performance.now();
+        const touched = service.applyLiveOp({ op: "delete-asset-folder", category: AssetCategory.Image, folderId: "level-0", recursive: true });
+        expect(performance.now() - started).toBeLessThan(1000);
+        expect(Object.keys(groupMap[AssetCategory.Image]).sort()).toEqual(["aside", "loop"]);
+        expect(touched).toEqual([{ of: "assets", assetType: AssetType.Image }]);
+    });
+
+    it("finds the same files under a folder when the author empties it by hand", () => {
+        const { service } = createHarness(
+            [asset("deep", AssetType.Image, { groupId: "level-19999" }), asset("top", AssetType.Image, { groupId: "level-0" }), asset("kept", AssetType.Image)],
+            chain(20_000),
+        );
+        const manager = (service as unknown as { groupAssetsManager: GroupAssetsManager }).groupAssetsManager;
+        const started = performance.now();
+        const found = manager.collectGroupAssets(AssetCategory.Image, "level-0", true);
+        expect(performance.now() - started).toBeLessThan(1000);
+        expect(found.map(record => record.id).sort()).toEqual(["deep", "top"]);
+        expect(manager.collectGroupAssets(AssetCategory.Image, "level-0").map(record => record.id)).toEqual(["top"]);
+    });
+});

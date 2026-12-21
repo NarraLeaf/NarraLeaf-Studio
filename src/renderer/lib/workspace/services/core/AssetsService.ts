@@ -294,16 +294,28 @@ function collectFolderIds(
     if (!recursive) {
         return ids;
     }
-    let grew = true;
-    while (grew) {
-        grew = false;
-        for (const folder of Object.values(folders)) {
-            const id = (folder as { id?: unknown }).id;
-            if (typeof id === "string" && folder.parentGroupId !== undefined
-                && ids.has(folder.parentGroupId) && !ids.has(id)) {
-                ids.add(id);
-                grew = true;
+    // The folders inside each folder, read once, then walked down from the one being removed.
+    // Looking through every folder again for each level found cost the square of the folder count
+    // on a deep chain, and the chain is another member's to build. The Team server's applier walks
+    // the same way, and the two have to reach the same set.
+    const inside = new Map<string, string[]>();
+    for (const folder of Object.values(folders)) {
+        const id = (folder as { id?: unknown }).id;
+        const parent = folder.parentGroupId;
+        if (typeof id === "string" && parent !== undefined) {
+            const children = inside.get(parent);
+            if (children === undefined) {
+                inside.set(parent, [id]);
+            } else {
+                children.push(id);
             }
+        }
+    }
+    for (const id of ids) {
+        // A set hands out what is added to it while it is being read, so this reaches every
+        // level; one already in it is not added again, so a cycle ends.
+        for (const child of inside.get(id) ?? []) {
+            ids.add(child);
         }
     }
     return ids;
