@@ -73,6 +73,7 @@ const ADA: VcsServerSession = {
 let warnings: string[];
 let told: string[];
 let manager: VcsManager;
+let state: Map<string, unknown>;
 
 beforeEach(() => {
     warnings = [];
@@ -81,7 +82,7 @@ beforeEach(() => {
     oauth.answer.value = { ok: true, token: "the-new-token", refreshToken: "the-next-refresh" };
     tokens.stored = new Map([[ORIGIN, "the-old-token"]]);
     tokens.refresh = new Map([[ORIGIN, "a-refresh-token"]]);
-    const state = new Map<string, unknown>([["versionControl.serverSessions", [ADA]]]);
+    state = new Map<string, unknown>([["versionControl.serverSessions", [ADA]]]);
     const app = {
         logger: {
             info: () => undefined,
@@ -126,5 +127,32 @@ describe("renewing a browser sign-in", () => {
         expect(warnings.some((line) => line.includes("was ended by the server"))).toBe(true);
         expect(tokens.refresh.has(ORIGIN)).toBe(false);
         expect(told).toEqual([]);
+    });
+
+    /**
+     * The session says where a refresh token goes, and the token it renews says where it came
+     * from. `vcs.signIn` once wrote a session under a server's origin with an address of the
+     * caller's choosing and left that server's tokens beside it; the next renewal then sent the
+     * refresh token - a month of the account - to the new address.
+     */
+    it("does not send a refresh token to an address the token it renews does not name", async () => {
+        const claims = { sub: "u-ada", aud: [ADA.authUrl, ORIGIN], exp: Math.floor(Date.now() / 1000) + 60 };
+        const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+
+        tokens.stored.set(ORIGIN, token);
+        await manager.renewServerTokens();
+        expect(oauth.asked).toHaveLength(1);
+
+        // The same two tokens, under a session that now points somewhere else.
+        oauth.asked.length = 0;
+        tokens.stored.set(ORIGIN, token);
+        tokens.refresh.set(ORIGIN, "a-refresh-token");
+        state.set("versionControl.serverSessions", [{ ...ADA, authUrl: "https://evil.example:54080" }]);
+        await manager.renewServerTokens();
+
+        expect(oauth.asked).toEqual([]);
+        expect(tokens.stored.get(ORIGIN)).toBe(token);
+        expect(tokens.refresh.get(ORIGIN)).toBe("a-refresh-token");
+        expect(warnings.some((line) => line.includes("does not name") && line.includes("evil.example"))).toBe(true);
     });
 });

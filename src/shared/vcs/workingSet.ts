@@ -143,16 +143,89 @@ export function renderWorkingSetIgnoreFile(): string {
  * Accepts either separator; callers on Windows have both spellings in hand.
  */
 export function isVersioned(repositoryRelativePath: string): boolean {
-    const segments = splitRelative(repositoryRelativePath);
+    return versioned(splitRelative(repositoryRelativePath), EXCLUDED_NAMES, ROOT_EXCLUDED_DIRECTORIES);
+}
+
+function versioned(segments: readonly string[], names: ReadonlySet<string>, roots: readonly string[]): boolean {
     if (segments.length === 0) return false;
-    if (segments.some((segment) => segment === ".." || EXCLUDED_NAMES.has(segment))) return false;
+    if (segments.some((segment) => segment === ".." || names.has(segment))) return false;
 
     const relative = segments.join("/");
     if (ATOMIC_WRITE_TEMP_PATTERN.test(relative)) return false;
 
-    return !ROOT_EXCLUDED_DIRECTORIES.some(
-        (directory) => relative === directory || relative.startsWith(`${directory}/`),
-    );
+    return !roots.some((directory) => relative === directory || relative.startsWith(`${directory}/`));
+}
+
+/**
+ * Characters HFS+ leaves out when it compares names: `.g\u200cit` is `.git` there.
+ */
+const IGNORED_BY_HFS = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+
+/**
+ * One segment as a filesystem that ignores case and form compares it.
+ *
+ * Lower, upper, lower rather than one pass: some letters are not their pair's inverse. U+0131
+ * (dotless i) and U+017F (long s) upper-case to `I` and `S`, and U+212A (the Kelvin sign)
+ * lower-cases to `k`, so each of them names the plain letter's file on a disk that folds case.
+ */
+function foldSegment(segment: string): string {
+    return segment.replace(IGNORED_BY_HFS, "").normalize("NFC").toLowerCase().toUpperCase().toLowerCase();
+}
+
+/** A path as a filesystem that ignores case and form compares it. Rules that go by path ask of this too. */
+export function foldPath(repositoryRelativePath: string): string {
+    return splitRelative(repositoryRelativePath).map(foldSegment).join("/");
+}
+
+/**
+ * The shape of an NTFS short name: at most eight characters ending in `~` and digits, and at most
+ * three of extension. Windows answers `GIT~1` for `.git` and `NLSTUD~1` for `.nlstudio`, and after
+ * four clashes a hashed form (`NL1A2B~1`) nobody can list ahead of time - so the shape is refused,
+ * not a table of names.
+ */
+function isShortNameShape(segment: string): boolean {
+    const dot = segment.indexOf(".");
+    const base = dot < 0 ? segment : segment.slice(0, dot);
+    const extension = dot < 0 ? "" : segment.slice(dot + 1);
+    return base.length <= 8 && /^[^~]+~\d+$/.test(base) && extension.length <= 3 && !extension.includes(".");
+}
+
+/**
+ * Whether Windows would open something other than what the segment spells: it drops trailing dots
+ * and spaces (`.git.` is `.git`), reads a colon as a stream of the name before it
+ * (`.git::$INDEX_ALLOCATION` is the directory `.git`), and answers to short names.
+ */
+function isRespelledSegment(segment: string): boolean {
+    // eslint-disable-next-line no-control-regex
+    return /[\u0000-\u001f\u007f:]/.test(segment) || /[. ]$/.test(segment) || isShortNameShape(segment);
+}
+
+const FOLDED_EXCLUDED_NAMES: ReadonlySet<string> = new Set([...EXCLUDED_NAMES].map(foldSegment));
+const FOLDED_ROOT_EXCLUDED_DIRECTORIES: readonly string[] = ROOT_EXCLUDED_DIRECTORIES.map(foldPath);
+
+/**
+ * Whether a path **that arrived from somewhere else** names a versioned file on every filesystem.
+ *
+ * {@link isVersioned} is asked about paths read off this machine's disk, where a name is already
+ * what the filesystem made of it. A path a teammate or a server sends is a spelling this machine
+ * has yet to resolve, and Windows and macOS resolve many spellings to one file: `.GIT/config`,
+ * `.git./config`, `GIT~1/config` and `.git::$INDEX_ALLOCATION/config` are all the repository's own
+ * configuration there, and every one of them passes a rule that compares names exactly. A file
+ * written to such a path lands in the directory the rule exists to keep out - and `.git/config`
+ * runs a command the next time git touches the folder.
+ *
+ * So a path from elsewhere has to be spelled one way only - forward slashes, no empty, `.` or `..`
+ * segment, nothing Windows would respell - and has to be versioned both as written and as a
+ * filesystem that ignores case and form compares it.
+ */
+export function isPortableVersionedPath(repositoryRelativePath: string): boolean {
+    const segments = splitRelative(repositoryRelativePath);
+    if (segments.join("/") !== repositoryRelativePath || segments.some(isRespelledSegment)) return false;
+    if (!versioned(segments, EXCLUDED_NAMES, ROOT_EXCLUDED_DIRECTORIES)) return false;
+
+    const folded = segments.map(foldSegment);
+    if (folded.some((segment) => segment === "" || segment === ".")) return false;
+    return versioned(folded, FOLDED_EXCLUDED_NAMES, FOLDED_ROOT_EXCLUDED_DIRECTORIES);
 }
 
 /** Path to segments, tolerating either separator, a leading `./`, and trailing slashes. */

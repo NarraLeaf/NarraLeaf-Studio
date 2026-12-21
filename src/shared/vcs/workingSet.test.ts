@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ATOMIC_WRITE_TEMP_PATTERN, ATOMIC_WRITE_TEMP_SUFFIX } from "@shared/utils/atomicWriteTemp";
 import {
+    foldPath,
+    isPortableVersionedPath,
     isVersioned,
     renderWorkingSetIgnoreFile,
     workingSetIgnorePatterns,
@@ -129,6 +131,82 @@ describe("working set policy", () => {
             // does not.
             expect(isVersioned(`sub/${name}`), `${pattern} at depth`).toBe(anchored);
         }
+    });
+
+    describe("a path that arrived from somewhere else", () => {
+        it("is versioned when it is spelled one way and names content", () => {
+            for (const path of [
+                "project.json",
+                "editor/save-schema.json",
+                "assets/content/ab/cd/sprite.png",
+                "resources/BG_01 final.png",
+                "resources/\u80cc\u666f.png",
+                "resources/a~b.png",
+                "resources/.hidden",
+                "scripts/long-name~1.ts",
+            ]) {
+                expect(isPortableVersionedPath(path), path).toBe(true);
+            }
+        });
+
+        it("is refused under every spelling a disk resolves to a directory kept out", () => {
+            for (const path of [
+                // As written.
+                ".git/config",
+                ".nlstudio/build/last-run.json",
+                ".lore/config.toml",
+                "scripts/node_modules/pkg/index.js",
+                "dist/win-unpacked/game.exe",
+                // Case, which Windows and macOS ignore.
+                ".GIT/config",
+                ".Git/hooks/pre-commit",
+                ".NLSTUDIO/build/last-run.json",
+                ".LORE/config.toml",
+                "scripts/Node_Modules/pkg/index.js",
+                "DIST/win-unpacked/game.exe",
+                "Editor/Cache/thumbnail/a.png",
+                "scripts/.NarraLeaf/host.d.ts",
+                "sub/.ds_store",
+                // Letters whose case pair is another letter's.
+                ".g\u0131t/config",
+                ".nl\u017ftudio/x.json",
+                // Trailing dots and spaces, which Windows drops.
+                ".git./config",
+                ".git /config",
+                ".git.../config",
+                "editor/save-schema.json.",
+                // Streams, which name the directory itself.
+                ".git::$INDEX_ALLOCATION/config",
+                "editor/save-schema.json::$DATA",
+                // NTFS short names, listed and hashed.
+                "GIT~1/config",
+                "git~1/config",
+                "NLSTUD~1/build/last-run.json",
+                "NL1A2B~1/build/last-run.json",
+                "scripts/NODE_M~1/pkg/index.js",
+                "editor/SAVE-S~1.JSO",
+                // Characters HFS+ leaves out of a comparison.
+                ".g\u200cit/config",
+                ".git\ufeff/config",
+                "\u200c/x",
+                // More than one spelling of the same path.
+                "./project.json",
+                "editor//save-schema.json",
+                "editor/./save-schema.json",
+                "editor/../.git/config",
+                "editor\\save-schema.json",
+                "/project.json",
+                "project.json/",
+                "editor/a\u0000b.json",
+            ]) {
+                expect(isPortableVersionedPath(path), JSON.stringify(path)).toBe(false);
+            }
+        });
+
+        it("folds a path the way a disk that ignores case and form compares it", () => {
+            expect(foldPath("Editor/Story/INDEX.json")).toBe("editor/story/index.json");
+            expect(foldPath("Cafe\u0301/\u212Aelvin")).toBe("caf\u00e9/kelvin");
+        });
     });
 
     it("renders an ignore file whose comment lines cannot become rules", () => {
