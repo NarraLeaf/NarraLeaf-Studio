@@ -226,6 +226,7 @@ export class BaseApp {
         });
         this.pluginManager = new PluginManager(this.getUserDataDir(), this.pluginPermissionManager, {
             builtInPluginsDir: this.getBuiltInPluginsDir(),
+            framesThirdPartyPlugins: () => this.hasExperimentalCondition("plugin-realm"),
         });
         this.pluginIconCache = new PluginIconCache(this.getUserDataDir());
         this.uiTemplatePosterCache = new UITemplatePosterCache(this.getCacheRootDir());

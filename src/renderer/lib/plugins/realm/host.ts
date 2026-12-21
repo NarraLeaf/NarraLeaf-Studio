@@ -18,7 +18,12 @@
  *    cleanup function itself stays here.
  */
 
-import type { Asset, AssetType, PluginApp, PluginBlueprintNodeDef, PluginCleanup, PluginWordsEntry } from "@/plugin";
+import type { Asset, PluginApp, PluginBlueprintNodeDef, PluginCleanup, PluginWordsEntry } from "@/plugin";
+// The enums come from where they are declared rather than through `@/plugin`, which would bring
+// Studio's whole component kit along with them.
+import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
+import { AssetSource } from "@/lib/workspace/services/assets/types";
+import { PanelPosition } from "@/apps/workspace/registry/types";
 import type { ActionDefinition, ActionGroup, ActionMenuItem } from "@/apps/workspace/registry/types";
 import type { Keybinding } from "@/lib/workspace/services/ui/types";
 import type { BlueprintInspectorParamSelectOption } from "@/lib/ui-editor/blueprint-nodes/types";
@@ -38,11 +43,19 @@ import {
 
 export type PluginRealmHost = {
     /**
-     * Re-read the mirrored values and send the ones that changed. The freeze state and the editor
-     * language are followed without being asked; call this when anything else the mirror holds
-     * may have changed (assets, stories, surfaces, functions, localization keys, widget types).
+     * Re-read the mirrored values and send the ones that changed.
+     *
+     * Runs by itself just before the plugin hears anything from Studio - a callback, or the answer
+     * to a call - so plugin code reacting to Studio always reads current values. Call it as well
+     * when something changes that a plugin may be showing without being told, which is what
+     * keeps a plugin's own timers and listeners from reading stale ones.
+     *
+     * The asset catalogue is the exception to "re-read": it is large, so it is only compared
+     * after {@link assetsChanged} says it moved.
      */
     refresh(): void;
+    /** The asset catalogue changed; the next refresh sends it. */
+    assetsChanged(): void;
     /** Take back everything the realm registered and stop following the workspace. */
     dispose(): void;
 };
@@ -154,14 +167,19 @@ export function createPluginRealmHost(
     // --- mirror -----------------------------------------------------------------------------
 
     let sent: Partial<Record<RealmMirrorKey, string>> = {};
+    let initialized = false;
+    let assetsDirty = false;
     const refresh = (): void => {
-        if (endpoint.closed) {
+        if (endpoint.closed || !initialized) {
             return;
         }
         const current = readMirror(app);
         const changed: Partial<RealmMirror> = {};
         let any = false;
         for (const key of Object.keys(current) as RealmMirrorKey[]) {
+            if (key === "assets" && !assetsDirty) {
+                continue;
+            }
             const print = fingerprint(current[key]);
             if (sent[key] !== print) {
                 sent[key] = print;
@@ -169,10 +187,12 @@ export function createPluginRealmHost(
                 any = true;
             }
         }
+        assetsDirty = false;
         if (any) {
             endpoint.send("mirror.update", changed);
         }
     };
+    endpoint.setBeforeDeliver(refresh);
     const stopFollowingFreeze = services.workspace.onFreezeChange(() => refresh());
     const stopFollowingLocale = services.i18n.onLocaleChange(() => refresh());
 
@@ -357,6 +377,8 @@ export function createPluginRealmHost(
     const methods: Record<string, RealmMethod> = {
         init: (): RealmInit => {
             const mirror = readMirror(app);
+            initialized = true;
+            assetsDirty = false;
             sent = {};
             for (const key of Object.keys(mirror) as RealmMirrorKey[]) {
                 sent[key] = fingerprint(mirror[key]);
@@ -367,6 +389,11 @@ export function createPluginRealmHost(
                 mirror,
                 privilegedMethods: [...privileged.keys()],
                 testProtocolVersion: options.testProtocolVersion,
+                constants: {
+                    AssetType: { ...AssetType },
+                    AssetSource: { ...AssetSource },
+                    PanelPosition: { ...PanelPosition },
+                },
             };
         },
         dispose: (token: unknown) => release(token),
@@ -475,7 +502,11 @@ export function createPluginRealmHost(
 
     return {
         refresh,
+        assetsChanged: () => {
+            assetsDirty = true;
+        },
         dispose: () => {
+            endpoint.setBeforeDeliver(null);
             stopFollowingFreeze();
             stopFollowingLocale();
             for (const token of [...registrations.keys()].reverse()) {

@@ -230,6 +230,46 @@ describe("a plugin app across a realm boundary", () => {
         await vi.waitFor(() => expect(app.services.story.listStories()).toEqual([{ id: "st2", name: "Side" }]));
     });
 
+    it("brings the mirror up to date before the plugin hears anything from Studio", async () => {
+        const { app, fake, settled } = await connect();
+        const seenOnClick: unknown[] = [];
+        app.services.ui.actions.register({
+            id: "com.example.demo.read",
+            onClick: () => void seenOnClick.push(app.services.story.listStories()),
+        } as never);
+        await settled();
+
+        // Nobody told the realm; the change is picked up on the way to the callback.
+        (fake.app.services.story as { listStories: () => unknown }).listStories = () => [{ id: "st9", name: "New" }];
+        (fake.taken.action[0] as { onClick: (w: unknown) => void }).onClick({});
+        await vi.waitFor(() => expect(seenOnClick).toEqual([[{ id: "st9", name: "New" }]]));
+
+        // And on the way to an answer.
+        (fake.app.services.story as { listStories: () => unknown }).listStories = () => [];
+        await app.services.storage.readJson("settings");
+        expect(app.services.story.listStories()).toEqual([]);
+    });
+
+    it("sends the asset catalogue only after being told it changed", async () => {
+        const { app, fake, host } = await connect();
+        (fake.app.services.assets as { getMap: () => unknown }).getMap = () => ({ image: {} });
+        host.refresh();
+        await app.services.storage.readJson("settings");
+        expect(app.services.assets.getMap()).toEqual({ image: { a1: { id: "a1", type: "image", name: "bg.png" } } });
+
+        host.assetsChanged();
+        host.refresh();
+        await vi.waitFor(() => expect(app.services.assets.getMap()).toEqual({ image: {} }));
+    });
+
+    it("hands the frame the enums its copy of the plugin module exports", async () => {
+        const { realmEndpoint } = await connect();
+        const init = await realmEndpoint.call<{ constants: Record<string, Record<string, string>> }>("init");
+        expect(init.constants.PanelPosition).toEqual({ Left: "left", Right: "right", Bottom: "bottom" });
+        expect(init.constants.AssetSource).toEqual({ Local: "local", Remote: "remote" });
+        expect(init.constants.AssetType.Image).toBe("image");
+    });
+
     it("registers an action without handing the plugin the workspace", async () => {
         const { app, fake, settled } = await connect();
         const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -257,7 +297,7 @@ describe("a plugin app across a realm boundary", () => {
         registered.onClick(liveWorkspace);
         await vi.waitFor(() => expect(seen).toHaveLength(1));
         expect(seen[0]).not.toBe(liveWorkspace);
-        expect(() => (seen[0] as { getContext(): unknown }).getContext()).toThrow(/runs in its own realm/);
+        expect(() => (seen[0] as { getContext(): unknown }).getContext()).toThrow(/runs in a frame of its own/);
 
         expect(fake.cleanups[0]).not.toHaveBeenCalled();
         void dispose();

@@ -1,6 +1,7 @@
 import { registerPluginUIStructs } from "@shared/types/ui-editor/builtinStructs";
 import { getInterface } from "@/lib/app/bridge";
 import { createPluginPrivilegedFacade } from "@/lib/app/privilegedFacade";
+import { loadFramedPlugin } from "./realm/framedPlugin";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
 import * as ReactDOMClient from "react-dom/client";
@@ -247,6 +248,61 @@ export function pluginEntryImportSpecifier(entryUrl: string): string {
     return `${entryUrl}${entryUrl.includes("?") ? "&" : "?"}nlsLoad=${pluginEntryLoadSerial}`;
 }
 
+/**
+ * Run a plugin's entry and answer with what undoes it.
+ *
+ * In this page for a plugin Studio ships; in a frame of its own for any other, when main handed
+ * one over (`descriptor.frameUrl`). Either way the `app` built here is the plugin's real one and
+ * stays in this page - a framed plugin holds a look-alike that can only ask this one for things.
+ */
+async function runPluginEntry(
+    ctx: WorkspaceContext,
+    descriptor: WorkspacePluginDescriptor,
+    app: PluginApp,
+): Promise<() => Promise<void>> {
+    if (descriptor.frameUrl) {
+        const framed = await loadFramedPlugin({
+            app,
+            frameUrl: descriptor.frameUrl,
+            entryUrl: pluginEntryImportSpecifier(descriptor.entryUrl),
+            testProtocolVersion: TEST_PROTOCOL_VERSION,
+            log: (level, message) => {
+                (level === "error" ? console.error : level === "warning" ? console.warn : console.info)(message);
+            },
+        });
+        // The catalogue is too large to compare on every exchange, so its changes are announced.
+        const assetEvents = ctx.services.get<AssetsService>(Services.Assets).getEvents();
+        const onAssetsChanged = (): void => {
+            framed.host.assetsChanged();
+            framed.host.refresh();
+        };
+        const stopFollowingAssets = [
+            assetEvents.on("updated", onAssetsChanged),
+            assetEvents.on("deleted", onAssetsChanged),
+            assetEvents.on("imported", onAssetsChanged),
+        ];
+        return async () => {
+            for (const stop of stopFollowingAssets) {
+                stop();
+            }
+            await framed.dispose();
+        };
+    }
+
+    const mod = await import(pluginEntryImportSpecifier(descriptor.entryUrl)) as PluginModule;
+    const definition = resolvePluginDefinition(mod);
+    const setupResult = await definition.setup(app);
+    return async () => {
+        if (typeof setupResult === "function") {
+            try {
+                await setupResult();
+            } catch (error) {
+                console.error(`[plugin:${descriptor.plugin.id}] cleanup failed:`, error);
+            }
+        }
+    };
+}
+
 async function loadWorkspacePlugin(
     ctx: WorkspaceContext,
     descriptor: WorkspacePluginDescriptor,
@@ -254,18 +310,9 @@ async function loadWorkspacePlugin(
     const runtime = createPluginPrivilegedFacade(descriptor.plugin);
     const { app, dispose } = createPluginApp(ctx, descriptor, runtime.app);
     try {
-        const mod = await import(pluginEntryImportSpecifier(descriptor.entryUrl)) as PluginModule;
-        const definition = resolvePluginDefinition(mod);
-
-        const setupResult = await definition.setup(app);
+        const undo = await runPluginEntry(ctx, descriptor, app);
         const cleanup = async () => {
-            if (typeof setupResult === "function") {
-                try {
-                    await setupResult();
-                } catch (error) {
-                    console.error(`[plugin:${descriptor.plugin.id}] cleanup failed:`, error);
-                }
-            }
+            await undo();
             dispose();
             runtime.revoke();
         };

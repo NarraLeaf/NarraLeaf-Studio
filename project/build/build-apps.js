@@ -15,6 +15,7 @@ const { postcssPlugin } = require('./postCss-plugin');
 const { thirdPartyNoticesPlugin } = require('./third-party-notices');
 const { rendererChunkOptions, chunkStylesheetPlugin } = require('./rendererChunks');
 const { leanLocalePlugin } = require('./rendererLocales');
+const { pluginFrameBundleOptions } = require('./pluginFrame');
 
 /**
  * Build all renderer apps located under "src/renderer/apps/<appName>".
@@ -93,6 +94,10 @@ const { leanLocalePlugin } = require('./rendererLocales');
 
         console.log(`[build-apps] Generated HTML for ${appName}`);
     }));
+
+    // The script third-party plugin frames run. Not a window, so it is not under dist/windows.
+    console.log('[build-apps] Bundling the plugin frame script');
+    await esbuild.build(pluginFrameBundleOptions({ dev: isDev() }));
 
     console.log('[build-apps] All apps built successfully.');
 })();

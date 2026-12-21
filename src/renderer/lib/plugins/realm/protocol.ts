@@ -44,7 +44,38 @@ export type RealmInit = {
     /** Dotted paths of every function on `app.privileged`, e.g. `fs.stat`. */
     privilegedMethods: string[];
     testProtocolVersion: number;
+    /**
+     * The enums `narraleaf-studio/plugin` exports, sent as the plain objects they are, so the
+     * frame's copy of the module cannot drift from Studio's.
+     */
+    constants: RealmConstants;
 };
+
+export type RealmConstants = {
+    AssetType: Record<string, string>;
+    AssetSource: Record<string, string>;
+    PanelPosition: Record<string, string>;
+};
+
+/**
+ * The one message Studio's page posts to a plugin frame's window: it carries the port everything
+ * else travels over. Anything else arriving on the window is ignored.
+ */
+export const REALM_HANDSHAKE = "nls-plugin-realm";
+
+export type RealmHandshake = {
+    type: typeof REALM_HANDSHAKE;
+};
+
+/**
+ * What the frame exposes to Studio, beside the mirror updates the app itself listens for.
+ *
+ *  - `realm.load(entryUrl)`: import the plugin's entry, run its `setup`, and resolve once Studio
+ *    has accepted everything it registered - or reject with why not.
+ *  - `realm.unload()`: run the cleanup `setup` returned.
+ */
+export const REALM_LOAD = "realm.load";
+export const REALM_UNLOAD = "realm.unload";
 
 /**
  * The two `app.privileged` members that subscribe rather than ask. They answer with a token the
@@ -80,9 +111,10 @@ export const REALM_NOTIFICATION_MAX_LENGTH = 2000;
  * across realms; the plugin side refuses them with a sentence saying what to use instead.
  */
 export const REALM_REFUSALS = {
-    panels: "app.services.ui.panels is not available to a plugin that runs in its own realm yet: a panel is drawn in the plugin's own frame, which a later Studio version provides.",
-    editors: "app.services.ui.editors.open is not available to a plugin that runs in its own realm yet: an editor tab is drawn in the plugin's own frame, which a later Studio version provides.",
-    textPreview: "app.services.textEditor.registerPreview is not available to a plugin that runs in its own realm yet: a preview is drawn in the plugin's own frame, which a later Studio version provides.",
-    widgets: "app.services.widgets.register is not available to a plugin that runs in its own realm: a widget is drawn inside Studio's interface editor, which only Studio's own page can do. Draw the widget from the runtime entry with app.game.widgets.",
-    storyActions: "app.services.story.actions is not available to a plugin that runs in its own realm yet.",
+    panels: "app.services.ui.panels is not available to a plugin that runs in a frame of its own yet.",
+    editors: "app.services.ui.editors.open is not available to a plugin that runs in a frame of its own yet.",
+    textPreview: "app.services.textEditor.registerPreview is not available to a plugin that runs in a frame of its own yet.",
+    widgets: "app.services.widgets.register is not available to a plugin that runs in a frame of its own: a widget is drawn inside Studio's interface editor, which only Studio's own page can do. Draw the widget from the runtime entry with app.game.widgets.",
+    storyActions: "app.services.story.actions is not available to a plugin that runs in a frame of its own yet.",
+    ui: "The components of narraleaf-studio/plugin's `ui` are not available to a plugin that runs in a frame of its own yet.",
 } as const;

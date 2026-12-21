@@ -2041,6 +2041,15 @@ export class App extends BaseApp {
         // is a lifecycle nobody is keeping, and the next reader would have to prove the id-reuse
         // claim to themselves before touching anything near it.
         window.onClose(() => devModeNetworkPolicy.releaseConfined(workspaceWebContentsId));
+        if (this.hasExperimentalCondition("plugin-realm")) {
+            // Third-party plugins run in frames of their own in this window; hold each frame to
+            // the few addresses it is made of. See `guardPluginFrames`.
+            devModeNetworkPolicy.guardPluginFrames(
+                workspaceWebContentsId,
+                hostname => this.pluginManager.resolvePluginFrameNow(hostname),
+            );
+            window.onClose(() => devModeNetworkPolicy.releasePluginFrames(workspaceWebContentsId));
+        }
         window.setTitle(this.windowTitle("workspace"));
         this.applyWindowIcon(window);
         // Maximized right here rather than once the page reports ready: the window is on screen

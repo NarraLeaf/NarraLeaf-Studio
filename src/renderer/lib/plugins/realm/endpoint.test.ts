@@ -139,6 +139,32 @@ describe("plugin realm endpoint", () => {
         await expect(realm.call("leak")).rejects.toThrow(/Live cannot cross.*result\.workspace/);
     });
 
+    it("runs the before-deliver hook ahead of a callback and ahead of an answer, so what it sends lands first", async () => {
+        const { host, realm } = pair();
+        const order: string[] = [];
+        let kept: ((value: string) => unknown) | undefined;
+        host.expose({
+            keep: (fn: (value: string) => unknown) => void (kept = fn),
+            ask: () => "answer",
+        });
+        realm.expose({ note: (what: string) => void order.push(`note:${what}`) });
+        await realm.call("keep", (value: string) => void order.push(`callback:${value}`));
+
+        let tick = 0;
+        host.setBeforeDeliver(() => host.send("note", String(++tick)));
+        await kept!("a");
+        expect(order).toEqual(["note:1", "callback:a"]);
+
+        order.length = 0;
+        await realm.call("ask").then(value => order.push(`answer:${String(value)}`));
+        expect(order).toEqual(["note:2", "answer:answer"]);
+
+        host.setBeforeDeliver(null);
+        order.length = 0;
+        await kept!("b");
+        expect(order).toEqual(["callback:b"]);
+    });
+
     it("rejects pending and later calls once closed", async () => {
         const { host, realm } = pair();
         host.expose({ never: () => new Promise(() => undefined) });

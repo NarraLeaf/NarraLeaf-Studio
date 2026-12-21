@@ -28,6 +28,13 @@ export type RealmEndpoint = {
     send(method: string, ...args: unknown[]): void;
     /** Add methods the other side may call. A name already exposed is refused. */
     expose(methods: Record<string, RealmMethod>): void;
+    /**
+     * Run something just before this side delivers anything the other side's code will act on: a
+     * call into one of its functions, or the answer to a call it made. Whatever the hook sends
+     * therefore arrives first. Studio's side uses it to bring the mirror up to date, so a plugin
+     * never runs against values older than the event it is reacting to.
+     */
+    setBeforeDeliver(hook: (() => void) | null): void;
     /** Stop: pending calls reject, later calls reject, the port is closed. */
     close(reason?: string): void;
     readonly closed: boolean;
@@ -89,6 +96,18 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
     const importedSignals = new Map<number, AbortController>();
     let nextId = 1;
     let closed = false;
+    let beforeDeliver: (() => void) | null = null;
+
+    const runBeforeDeliver = (): void => {
+        if (!beforeDeliver || closed) {
+            return;
+        }
+        try {
+            beforeDeliver();
+        } catch (error) {
+            options.onError?.("before deliver", asError(error));
+        }
+    };
 
     const report = (what: string, error: unknown): void => {
         options.onError?.(what, asError(error));
@@ -153,6 +172,7 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
                 throw new RealmWireError("The other realm passed more functions than one channel holds", "");
             }
             const stub = (...args: unknown[]): unknown => {
+                runBeforeDeliver();
                 const answer = request(
                     callId => ({ t: "invoke", id: callId, fn: id, args: encodeWire(args, exports, "arguments") as unknown[] }),
                     "callback",
@@ -183,7 +203,11 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
         // rejects, and so the message handler itself never throws into the port.
         Promise.resolve()
             .then(run)
-            .then(value => post({ t: "ok", id, value: encodeWire(value, exports, "result") }))
+            .then(value => {
+                const encoded = encodeWire(value, exports, "result");
+                runBeforeDeliver();
+                post({ t: "ok", id, value: encoded });
+            })
             .catch(error => {
                 const failure = asError(error);
                 try {
@@ -329,11 +353,15 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
                 methods.set(name, handler);
             }
         },
+        setBeforeDeliver: hook => {
+            beforeDeliver = hook;
+        },
         close: reason => {
             if (closed) {
                 return;
             }
             closed = true;
+            beforeDeliver = null;
             const error = new Error(`${options.label}: the plugin realm channel closed${reason ? ` (${reason})` : ""}`);
             for (const waiting of pending.values()) {
                 waiting.reject(error);

@@ -44,6 +44,8 @@ import {
 
 export type RealmPluginApp = {
     app: PluginApp;
+    /** What Studio sent with the app; see {@link RealmInit}. */
+    init: RealmInit;
     /**
      * Resolves once Studio has accepted everything the plugin registered so far, and rejects with
      * the first refusal. A registration is a message, so an undeclared id or a duplicate cannot
@@ -146,10 +148,10 @@ export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<Rea
     const plainAction = (action: ActionDefinition): Record<string, unknown> => {
         const { icon, when, onClick, ...rest } = action;
         if (icon !== undefined) {
-            warnOnce("action.icon", "An action's icon is not drawn for a plugin that runs in its own realm.");
+            warnOnce("action.icon", "An action's icon is not drawn for a plugin that runs in a frame of its own.");
         }
         if (when !== undefined) {
-            warnOnce("action.when", "An action's `when` is not asked of a plugin that runs in its own realm; the action is always offered.");
+            warnOnce("action.when", "An action's `when` is not asked of a plugin that runs in a frame of its own; the action is always offered.");
         }
         return { ...rest, onClick: () => onClick(detachedWorkspace as never) };
     };
@@ -174,14 +176,14 @@ export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<Rea
     const plainKeybinding = (keybinding: Keybinding): Record<string, unknown> => {
         const { when, handler, ...rest } = keybinding;
         if (when !== undefined) {
-            warnOnce("keybinding.when", "A keybinding's `when` is not asked of a plugin that runs in its own realm; the binding is always active.");
+            warnOnce("keybinding.when", "A keybinding's `when` is not asked of a plugin that runs in a frame of its own; the binding is always active.");
         }
         return { ...rest, handler: () => handler({} as never) };
     };
     const plainTest = (definition: TestDefinition): Record<string, unknown> => {
         const { checkAvailability, parameters, ...rest } = definition;
         if (checkAvailability) {
-            warnOnce("test.checkAvailability", "A test's checkAvailability is not asked of a plugin that runs in its own realm.");
+            warnOnce("test.checkAvailability", "A test's checkAvailability is not asked of a plugin that runs in a frame of its own.");
         }
         return {
             ...rest,
@@ -189,7 +191,7 @@ export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<Rea
                 if (parameter.kind !== "select") {
                     return parameter;
                 }
-                warnOnce("test.options", "A select parameter's options are not asked of a plugin that runs in its own realm; the test is offered with none.");
+                warnOnce("test.options", "A select parameter's options are not asked of a plugin that runs in a frame of its own; the test is offered with none.");
                 const { options: _options, ...plain } = parameter;
                 return plain;
             }),
@@ -220,7 +222,7 @@ export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<Rea
     /** What an action's `onClick` is handed in place of the workspace, which lives in Studio's page. */
     const detachedWorkspace = Object.freeze({
         getContext: () => refuse(
-            `Plugin "${pluginId}" runs in its own realm and is not handed the workspace. `
+            `Plugin "${pluginId}" runs in a frame of its own and is not handed the workspace. `
             + "Use app.services.*, or app.privileged.* for permission-checked file access.",
         ),
     });
@@ -488,6 +490,7 @@ export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<Rea
 
     return {
         app,
+        init,
         settled: async () => {
             while (pending.length > 0) {
                 const batch = pending;
