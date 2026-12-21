@@ -46,6 +46,21 @@ describe("Team whole-file content", () => {
         expect(await bytesOf(transferPorts, "notes.txt", content)).toEqual(large);
     });
 
+    it("does not read a file this Studio no longer shares as one that was removed", async () => {
+        // What was agreed may name a path an earlier Studio shared and this one does not look at.
+        // Reported as removed, its deletion would be sent to everybody who still holds the file.
+        const disk = new Map([["notes.txt", "same"], ["Notes~1.txt", "kept"], ["scripts/aux.ts", "kept"]]);
+        const local = {
+            list: async () => [...disk.keys()],
+            read: async (path: string) => new TextEncoder().encode(disk.get(path)),
+            digest: async (bytes: Uint8Array) => `d:${new TextDecoder().decode(bytes)}`,
+        } as unknown as TeamFilePorts;
+        const agreed = new Map([["notes.txt", "d:same"], ["Notes~1.txt", "d:kept"], ["scripts/aux.ts", "d:kept"], ["gone.txt", "d:gone"]]);
+
+        expect(await changesSince(local, agreed, "all")).toEqual([{ path: "gone.txt", bytes: null }]);
+        expect(await changesSince(local, agreed, "whole")).toEqual([{ path: "gone.txt", bytes: null }]);
+    });
+
     it("reports files that cannot be sent or collected", async () => {
         const unavailable = {
             offer: async () => null,

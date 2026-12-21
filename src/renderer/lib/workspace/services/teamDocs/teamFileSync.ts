@@ -52,6 +52,18 @@ export type TeamFilePorts = {
 /** A file's content as the server holds or sends it, decoded; null for no file. */
 export type TeamFileBytes = Uint8Array | null;
 
+/**
+ * Whether a transfer's id is one a transfer can have: letters, digits, `-` and `_`.
+ *
+ * This window mints a UUID for each of its own. One that arrives is another machine's to choose,
+ * and it ends up in the name of a file on this one - the scratch file a transfer is brought down
+ * into - so it is held to a shape that cannot be more than one path segment, or a name the
+ * filesystem keeps for something else.
+ */
+export function isTransferId(value: unknown): value is string {
+    return typeof value === "string" && /^[A-Za-z0-9_-]+$/.test(value);
+}
+
 /** One file whose content differs from what this window and the server last agreed. */
 export type TeamFileChange = { path: string; bytes: TeamFileBytes };
 
@@ -122,7 +134,11 @@ export async function changesSince(
     }
     for (const path of reference.keys()) {
         if (now.has(path) || isAssetContentPath(path)) continue;
-        if (scope === "whole" && !isWholeFilePath(path)) continue;
+        // A path the scope no longer admits is not a file that was removed. What was agreed may
+        // have been written by a Studio that shared more than this one does (a name Windows reads
+        // as another file, say); it is absent from `now` because it is not looked at, and reporting
+        // it would send its deletion to everybody who still holds it.
+        if (scope === "whole" ? !isWholeFilePath(path) : !isReplayedWhole(path)) continue;
         changes.push({ path, bytes: null });
     }
     return changes;

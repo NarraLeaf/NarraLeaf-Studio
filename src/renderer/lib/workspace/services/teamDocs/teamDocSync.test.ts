@@ -244,6 +244,9 @@ class Window {
     /** This window's project folder, for files that travel whole: text by path. */
     readonly disk = new Map<string, string>();
     readonly binary = new Map<string, Uint8Array>();
+    /** Every path this window read from its folder, and every transfer it asked to bring down. */
+    readonly reads: string[] = [];
+    readonly collects: Array<{ path: string; transferId: string }> = [];
     reloads = 0;
     private readonly writes = new Set<(path: string) => void>();
 
@@ -255,7 +258,10 @@ class Window {
         const encoder = new TextEncoder();
         const files: TeamFilePorts = {
             list: async () => [...new Set([...this.disk.keys(), ...this.binary.keys()])].sort(),
-            read: async path => this.binary.get(path) ?? (this.disk.has(path) ? encoder.encode(this.disk.get(path)) : null),
+            read: async path => {
+                this.reads.push(path);
+                return this.binary.get(path) ?? (this.disk.has(path) ? encoder.encode(this.disk.get(path)) : null);
+            },
             write: async (path, bytes) => {
                 this.binary.delete(path);
                 this.disk.set(path, new TextDecoder().decode(bytes));
@@ -277,7 +283,10 @@ class Window {
             },
             digest: async bytes => `d:${new TextDecoder().decode(bytes)}`,
             offer: async () => null,
-            collect: async () => null,
+            collect: async (path, transfer) => {
+                this.collects.push({ path, transferId: transfer.transferId });
+                return null;
+            },
             observe: listener => {
                 this.writes.add(listener);
                 return () => this.writes.delete(listener);
@@ -1350,6 +1359,118 @@ describe("following a team project", () => {
             expect(ada.sync.getView().conflicts).toHaveLength(1);
             expect(new TextDecoder().decode((ada.sync.getView().conflicts[0] as { mine: Uint8Array }).mine)).toBe("author edit");
         });
+        it("reads, writes, removes and fetches nothing for a file whose path no team project shares", async () => {
+            // The path of a file effect is its sender's to choose, and nothing between the message and
+            // the disk asked whether it was a path a team project shares: a file was written, read
+            // back as a conflict or deleted wherever the path said.
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            for (let i = 0; i < 4; i += 1) await settle();
+            const text = { encoding: "utf8", data: "theirs" };
+            const hostile: Array<{ path: string; content: unknown }> = [
+                { path: "../outside.txt", content: text },
+                { path: "scripts/../../outside.txt", content: text },
+                { path: ".nlstudio/team/state.json", content: null },
+                { path: ".NLStudio/dev-mode/scripts/compiled.js", content: text },
+                { path: ".lore/config.toml", content: text },
+                { path: ".Lore./config.toml", content: text },
+                { path: ".git/hooks/pre-commit", content: text },
+                { path: "scripts/node_modules/dep/index.js", content: text },
+                { path: "scripts/main.ts:hidden", content: text },
+                { path: "scripts/nul.ts", content: text },
+                { path: "editor/story/index.json", content: text },
+                { path: "Editor/UI/uidoc.json", content: text },
+                { path: "../outside.bin", content: { blob: { transferId: "t1", digest: "0".repeat(64), size: 1 } } },
+            ];
+            // What is already there, and what the effects would have deleted or read back.
+            ada.disk.set(".nlstudio/team/state.json", "mine");
+            ada.disk.set("../outside.txt", "mine");
+            const before = JSON.stringify([...ada.disk]);
+            ada.reads.length = 0;
+            let seq = ada.sync.getView().seq;
+            for (const { path, content } of hostile) {
+                seq += 1;
+                ada.deliverRaw?.({
+                    kind: "doc-effect",
+                    effect: { seq, clientId: `mallory:${seq}`, by: "mallory", document: { doc: "file", path }, op: { op: "put-file", content }, at: "" },
+                });
+                for (let i = 0; i < 6; i += 1) await settle();
+            }
+
+            expect(JSON.stringify([...ada.disk])).toBe(before);
+            expect(ada.reads).toEqual([]);
+            expect(ada.collects).toEqual([]);
+            expect(ada.sync.getView().conflicts).toEqual([]);
+            expect(ada.notices.filter(notice => notice.kind === "diverged")).toHaveLength(hostile.length);
+            // Each was stepped over, so the file that follows them still lands.
+            expect(ada.sync.getView().seq).toBe(seq);
+            ada.deliverRaw?.({
+                kind: "doc-effect",
+                effect: { seq: seq + 1, clientId: "bob:1", by: "bob", document: { doc: "file", path: SCHEMA }, op: { op: "put-file", content: text }, at: "" },
+            });
+            for (let i = 0; i < 6; i += 1) await settle();
+            expect(ada.disk.get(SCHEMA)).toBe("theirs");
+            expect(ada.sync.getView().seq).toBe(seq + 1);
+        });
+
+        it("asks the server for no file whose path no team project shares when it starts from a version", async () => {
+            // The listing a window starts from is the server's. A path in it that is neither a
+            // document nor a file that travels whole was fetched before it was dropped.
+            class Listing extends FakeServer {
+                readonly fetched: string[] = [];
+                override call(by: string, method: string, params: Record<string, unknown>, link?: string) {
+                    const answer = super.call(by, method, params, link);
+                    if (method !== "doc.base" || !answer.ok) return answer;
+                    if (params.path === undefined) {
+                        const value = answer.value as { files: unknown[] };
+                        const extra = [
+                            { path: "../outside.txt", size: 4 },
+                            { path: ".nlstudio/team/state.json", size: 4 },
+                            { path: ".Lore/config.toml", size: 4 },
+                            { path: "Editor/UI/uidoc.json", size: 4 },
+                            { path: "../big.bin", digest: "d", size: 4, transferId: "t1" },
+                            { path: "scripts/nul.ts", digest: "d", size: 4 },
+                            { path: "scripts/ok.ts", size: 4 },
+                        ];
+                        return { ok: true as const, value: { ...value, files: [...value.files, ...extra] } };
+                    }
+                    this.fetched.push(params.path as string);
+                    if (params.path === BASE_PATH) return answer;
+                    return { ok: true as const, value: { seq: 0, revision: "r0", path: params.path, size: 4, offset: 0, chunk: btoa("good") } };
+                }
+            }
+            const server = new Listing();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            for (let i = 0; i < 6; i += 1) await settle();
+
+            expect(ada.sync.getView().state).toBe("online");
+            expect([...new Set(server.fetched)].sort()).toEqual([BASE_PATH, "scripts/ok.ts"].sort());
+            expect(ada.collects).toEqual([]);
+            expect([...ada.disk.keys()]).toEqual(["scripts/ok.ts"]);
+            expect(ada.disk.get("scripts/ok.ts")).toBe("good");
+        });
+
+        it("puts nothing back at a path no team project shares", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            for (let i = 0; i < 4; i += 1) await settle();
+            // The server has no such file, so putting it back as the server has it is deleting it.
+            ada.disk.set("../outside.txt", "mine");
+            ada.disk.set(".nlstudio/team/state.json", "mine");
+            ada.reads.length = 0;
+            const putBack = (path: string) => (ada.sync as unknown as { putBack(path: string): Promise<void> }).putBack(path);
+            await putBack("../outside.txt");
+            await putBack(".nlstudio/team/state.json");
+            for (let i = 0; i < 6; i += 1) await settle();
+            expect(ada.disk.get("../outside.txt")).toBe("mine");
+            expect(ada.disk.get(".nlstudio/team/state.json")).toBe("mine");
+            expect(ada.reads).toEqual([]);
+            expect(ada.notices.filter(notice => notice.kind === "diverged")).toHaveLength(2);
+        });
+
         /** Long enough for the look after a write to have run and its answer to have landed. */
         const afterScan = async () => {
             await new Promise(resolve => setTimeout(resolve, 450));

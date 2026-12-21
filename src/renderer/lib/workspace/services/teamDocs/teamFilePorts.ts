@@ -1,12 +1,12 @@
 import { collectTransfer, listTransfers, offerTransfer } from "@/lib/team/teamTransfer";
 import { isVersioned } from "@shared/vcs/workingSet";
-import { ASSET_CONTENT_ROOT } from "@shared/authority/project";
+import { ASSET_CONTENT_ROOT, isTeamFilePath } from "@shared/authority/project";
 import { FsRejectErrorCode } from "@shared/types/os";
 import { BaseFileSystemService } from "../core/FileSystem";
 import { Services, type WorkspaceContext } from "../services";
 import { flushPendingSaves } from "../autosave/flushPendingSaves";
 import { WorkspaceReloadService } from "../core/WorkspaceReloadService";
-import type { TeamFilePorts } from "./teamFileSync";
+import { isTransferId, type TeamFilePorts } from "./teamFileSync";
 
 /** Where a window keeps the files it is carrying up or down, inside the project's own state folder. */
 const SCRATCH = ".nlstudio/team";
@@ -18,6 +18,12 @@ const COLLECT_TIMEOUT_MS = 10 * 60_000;
 /**
  * The disk of one workspace, as {@link TeamFilePorts}: the project folder, the editors' savers and
  * re-reading, and the server's blob store for files too large to travel inline.
+ *
+ * ⚠ **The paths handed to this are another machine's to choose**, and this is the last thing
+ * between one of them and the disk. Whoever calls asks `isTeamFilePath` first and reports a path
+ * that fails it; `write` and `remove` ask again and throw, so a caller that forgot writes nothing.
+ * `read` answers that nothing is there for a path outside the working set, which is where a path
+ * that climbs out of the project is too.
  */
 export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigin: string; project: string }): TeamFilePorts {
     const root = ctx.project.getConfig().projectPath.replace(/[\\/]+$/, "");
@@ -57,17 +63,22 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
             return found.sort();
         },
         read: async path => {
+            // What `list` above would never have named: a path with `..` in it, or one into the
+            // folders the working set leaves out - Studio's own state among them.
+            if (!isVersioned(path)) return null;
             const read = await BaseFileSystemService.readRaw(absolute(path));
             if (read.ok) return read.data;
             if (read.error.code === FsRejectErrorCode.NOT_FOUND) return null;
             throw new Error(`Could not read ${absolute(path)}: ${read.error.message}`);
         },
         write: async (path, bytes) => {
+            assertTeamFile(path);
             await ensureParent(path);
             const written = await BaseFileSystemService.writeRaw(absolute(path), bytes);
             if (!written.ok) throw new Error(written.error.message);
         },
         remove: async path => {
+            assertTeamFile(path);
             await BaseFileSystemService.deleteFile(absolute(path));
         },
         flush: async () => {
@@ -94,6 +105,9 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
             return { transferId, digest: answered.digest, size: answered.size };
         },
         collect: async (path, transfer) => {
+            // The id is the server's, and it names the scratch file the bytes are written to, read
+            // back from and then deleted. One with a separator in it names a file somewhere else.
+            if (!isTransferId(transfer.transferId)) return null;
             const scratch = `${SCRATCH}/inbox/${transfer.transferId}`;
             await ensureParent(scratch);
             const started = await collectTransfer({ ...target, ...transfer, label: path, destination: absolute(scratch) });
@@ -120,4 +134,11 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
             if (path !== null) listener(path);
         }),
     };
+}
+
+/** Refuse to touch a path that is not a file a team project shares. See {@link createTeamFilePorts}. */
+function assertTeamFile(path: string): void {
+    if (!isTeamFilePath(path)) {
+        throw new Error(`not a file a team project shares: ${path}`);
+    }
 }

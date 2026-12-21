@@ -1,5 +1,5 @@
 import type { LiveDerived, LiveDocument, LiveStoryOp } from "@shared/live/ops";
-import { isProjectDocumentPath, isWholeFilePath, PROJECT_AREAS, projectAreaOf, projectDocumentPath, type ProjectArea, type ProjectOp, type TeamFileContent, type TeamFileDocument, type TeamFileOp, type TeamStoryLibraryOp } from "@shared/authority/project";
+import { isProjectDocumentPath, isTeamFilePath, isWholeFilePath, PROJECT_AREAS, projectAreaOf, projectDocumentPath, type ProjectArea, type ProjectOp, type TeamFileContent, type TeamFileDocument, type TeamFileOp, type TeamStoryLibraryOp } from "@shared/authority/project";
 import type { StoryDocument, StoryId, StoryLibraryEntry } from "@shared/types/story";
 import { storyDiffToOps } from "@shared/story/storyDiffToOps";
 import { applyStoryOpToDocument } from "@shared/story/applyStoryOp";
@@ -792,6 +792,9 @@ export class TeamDocSync {
         let wrote = false;
         const disk = await manifestOf(port, "whole");
         for (const [path, bytes] of wanted) {
+            // Asked where the list was made as well. Asked again here because this is where a path
+            // the server named becomes a file, and the list is not this method's to vouch for.
+            if (!isWholeFilePath(path)) continue;
             const digest = await port.digest(bytes);
             known.set(path, digest);
             if (disk.get(path) !== digest) {
@@ -812,6 +815,9 @@ export class TeamDocSync {
 
     /** The bytes a note stands for: a large file read from the saved version, or one still in transfer. */
     private async noteBytes(note: TeamFileNote, revision: string | null): Promise<Uint8Array | null> {
+        // A note is the server's description of a file. One for a path no team project shares
+        // stands for no bytes this window will fetch.
+        if (!isTeamFilePath(note.path)) return null;
         if (note.transferId !== undefined) {
             return (await this.ports.files?.collect(note.path, { transferId: note.transferId, digest: note.digest, size: note.size })) ?? null;
         }
@@ -853,6 +859,10 @@ export class TeamDocSync {
         for (const entry of entries) {
             const path = readText(entry, "path");
             if (path === undefined) continue;
+            // The listing is the server's. Only what a caller keeps is asked for at all - a document,
+            // or a file that travels whole - so a path that is neither is never sent back to be
+            // read, and never reaches a caller that might forget to ask.
+            if (!isProjectDocumentPath(path) && !isWholeFilePath(path)) continue;
             const digest = readText(entry, "digest");
             if (digest !== undefined) {
                 const transferId = readText(entry, "transferId");
@@ -1120,6 +1130,16 @@ export class TeamDocSync {
         const files = this.ports.files!;
         const file = fileOf(effect)!;
         const path = file.document.path;
+        if (!isTeamFilePath(path)) {
+            // The path is the sender's to choose, and what follows reads, writes and deletes the
+            // file it names. The kernel refuses this very path on the server (`applyPutFile`), so an
+            // honest server never publishes it: one that arrives is a log this window cannot
+            // follow, and it is reported as any other effect that cannot be brought in is. Nothing
+            // is fetched for it either - asked before the bytes, not after.
+            console.warn("[TeamDocSync] refused a file effect for a path no team project shares", JSON.stringify(path));
+            this.ports.notify({ kind: "diverged", detail: `${path} could not be brought down from the server` });
+            return false;
+        }
         if ((this.skipThrough.get(path) ?? -1) >= effect.seq) {
             return false;
         }
@@ -1164,6 +1184,13 @@ export class TeamDocSync {
     private putBack(path: string): Promise<void> {
         const files = this.ports.files;
         if (files === undefined) return Promise.resolve();
+        if (!isTeamFilePath(path)) {
+            // Every caller today names a file this window listed itself. Asked all the same, for
+            // the reason `applyFile` asks: what follows writes or deletes whatever the path names.
+            console.warn("[TeamDocSync] refused to put back a path no team project shares", JSON.stringify(path));
+            this.ports.notify({ kind: "diverged", detail: `${path} could not be read from the server` });
+            return Promise.resolve();
+        }
         this.fileHolds += 1;
         this.skipThrough.set(path, Number.POSITIVE_INFINITY);
         return this.enqueue(async () => {

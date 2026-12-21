@@ -20,6 +20,7 @@ import type { DocumentDiff } from "@shared/documents/diff";
 import { WorkspaceFreezeService } from "../core/WorkspaceFreezeService";
 import { ASSET_PAYLOAD_ROOT, liveDocumentPath } from "@shared/live/sharedDocuments";
 import { STORY_LIBRARY_PATH } from "@shared/authority/storyFiles";
+import { isProjectDocumentPath } from "@shared/authority/project";
 import { FsRejectErrorCode } from "@shared/types/os";
 import { ProjectNameConvention } from "../../project/nameConvention";
 import { TeamDocSync, type TeamDocNotice, type TeamDocState, type TeamDocView } from "./teamDocSync";
@@ -513,6 +514,9 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
                     let others = false;
                     for (const [path, text] of files) {
                         if (path === STORY_LIBRARY_PATH || path.startsWith("editor/story/stories/")) continue;
+                        // The list came from the server and was asked this where it was read. Asked
+                        // again where a path in it becomes a file, which is here.
+                        if (!isProjectDocumentPath(path)) continue;
                         const absolute = `${root}/${path}`;
                         await fs.createDir(absolute.slice(0, absolute.lastIndexOf("/")));
                         await fs.write(absolute, text, "utf-8");
