@@ -89,7 +89,7 @@ import { configureLoreAuthStore } from "./loreAuthStore";
 // Value import, and safe to be one for the same reason: `tls` and `https` and the module
 // above, with nothing of Lore's in it. It is not behind the plug either, because asking an
 // address what it is has to work on a host that has no backend to sign anything in.
-import { probeVcsServer, serverAddressForAuthUrl } from "./serverDiscovery";
+import { hostOfDescribedAddress, probeVcsServer, serverAddressForAuthUrl } from "./serverDiscovery";
 // Two plain file reads and nothing of Lore's, which is the whole reason it exists: the
 // repository id of a project that has not been opened has to be readable without taking
 // the exclusive lock on it.
@@ -1281,6 +1281,39 @@ export class VcsManager extends Manager {
     }
 
     /**
+     * Refuse a sign-in that would hand a server this installation already knows to another machine.
+     *
+     * A stored sign-in is filed under the server's data address and records where its tokens go.
+     * Both halves of a new sign-in come from outside this process - a token's own claims, a
+     * server's description of itself, a window's request - so a sign-in at one machine could name
+     * another server's data address and replace that server's record: every project on it would
+     * then present the author's account to, and take its sign-in from, the wrong machine. A
+     * server that is already known is therefore signed in to where it was signed in to before.
+     *
+     * Moving a server to another machine is still possible, as two acts the author takes and can
+     * see: remove the server, then add it again.
+     *
+     * Asked before anything is opened, because the record in the global state is not the only
+     * one: the backend keeps its own, keyed the same way, and the sign-in itself writes it.
+     */
+    private refuseSignInElsewhere(backend: VcsBackend, remoteOrigin: string, authUrl: string): void {
+        const known = this.storedServerSession(remoteOrigin);
+        const knownHost = known ? hostOfDescribedAddress(known.authUrl) : null;
+        // A record whose sign-in address is not an address has nothing to be compared with.
+        if (known === null || knownHost === null) return;
+        if (hostOfDescribedAddress(authUrl) === knownHost) return;
+        this.app.logger.warn(
+            "[Vcs] Refused a sign-in for", remoteOrigin, "at", authUrl,
+            "- this installation signs in to that server at", known.authUrl,
+        );
+        throw new backend.VcsSignInError(
+            { kind: "token" },
+            `This installation signs in to ${remoteOrigin} at ${known.authUrl}, and this token is for`
+            + ` ${authUrl}. Remove the server first to sign in to it somewhere else.`,
+        );
+    }
+
+    /**
      * Record the working tree as a new revision.
      *
      * The pipeline, in the one order that does not lose data:
@@ -2237,6 +2270,13 @@ export class VcsManager extends Manager {
                     + " to sign in to.",
                 );
             }
+            // The address the sign-in below resolves to, worked out by the same rule and ahead
+            // of it, so that a token for another machine is refused before it is sent anywhere.
+            this.refuseSignInElsewhere(
+                backend,
+                session.remoteOrigin,
+                backend.signInAddressFor(backend.readSignInToken(options.token), options.authUrl),
+            );
 
             const signedIn = await backend.signInToServer(
                 { ...session.globals, offline: false },
@@ -2491,6 +2531,14 @@ export class VcsManager extends Manager {
                 "This token does not say which server it is for, so the address has to be typed.",
             );
         }
+        // The record this would be written over, found under the key the sign-in files it by and
+        // set against the address the sign-in resolves to - both worked out by the backend's own
+        // rules, ahead of it, so that nothing has been sent anywhere when this refuses.
+        this.refuseSignInElsewhere(
+            backend,
+            parseVcsRemoteUrl(remoteUrl)?.origin ?? remoteUrl.trim(),
+            backend.signInAddressFor(read, options.authUrl),
+        );
 
         // No repository: the store this writes is per-user and outside any of them. The
         // backend wants the field, and an empty one is what the calls that have no project
@@ -2566,6 +2614,12 @@ export class VcsManager extends Manager {
         const probe = await probeVcsServer(address, { userDataDir: this.app.getUserDataDir() });
         if (probe.kind !== "ready") {
             this.app.logger.info("[Vcs] Asked", remoteOrigin, "what it is -", probe.kind);
+            return this.storedServerSessions();
+        }
+        // A probe answers about the machine a description names, which is not always the one that
+        // was asked. Only this server's account of itself belongs on this server's record.
+        if (probe.address !== address) {
+            this.app.logger.info("[Vcs] Asked", remoteOrigin, "what it is - it described", probe.address);
             return this.storedServerSessions();
         }
 

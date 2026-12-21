@@ -16,10 +16,13 @@ import type { VcsServerDiscovery } from "@shared/types/vcs";
 import { buildSelfSignedCertificate } from "../../../../buildWorker/mobile/x509";
 import { acceptedDirectory, rememberAcceptedAuthority } from "./authorityTrust";
 import {
+    canonicalHost,
     parseServerAddress,
+    placeDiscoveryDocument,
     probeVcsServer,
     readDiscoveryDocument,
     serverAddressForAuthUrl,
+    type DiscoveryReach,
 } from "./serverDiscovery";
 
 /**
@@ -35,18 +38,52 @@ import {
  * their common name, and `localhost` is the only address the connections use. Reaching one
  * by IP would fail the name check rather than the trust check, which is a different answer
  * from the one under test.
+ *
+ * And `localhost` is the machine the description names, for the same reason a real one names its
+ * own: a description is acted on only where it describes the address it was fetched from. The
+ * ports in it are not the listener's, and need not be - the data plane has one of its own.
  */
 
 const DOCUMENT: VcsServerDiscovery = {
     protocol: 2,
     name: "team.example.lan",
-    auth: { required: true, url: "https://team.example.lan:54080" },
-    data: { url: "lore://team.example.lan:41337" },
+    auth: { required: true, url: "https://localhost:54080" },
+    data: { url: "lore://localhost:41337" },
     authority: { sha256: "3D:38:9F:E6" },
     version: "0.1.0",
     policy: { publishLineage: "merge" },
     capabilities: ["projects"],
 };
+
+/** The same description, of a server at `host` instead. */
+function describing(host: string, changes: Partial<VcsServerDiscovery> = {}): VcsServerDiscovery {
+    return {
+        ...DOCUMENT,
+        auth: { required: true, url: `https://${host}:54080` },
+        data: { url: `lore://${host}:41337` },
+        ...changes,
+    };
+}
+
+/**
+ * Answer for the addresses in `answers` and for no others, recording which were asked.
+ *
+ * Stands in for the connection where the question is which machines a probe goes to: those
+ * machines are other hosts by definition, and a test reaches none.
+ */
+function reaching(answers: Record<string, VcsServerDiscovery | NodeJS.ErrnoException>) {
+    const asked: string[] = [];
+    const reach: DiscoveryReach = async (endpoint) => {
+        asked.push(endpoint.address);
+        const answer = answers[endpoint.address];
+        if (answer === undefined) {
+            throw Object.assign(new Error(`nothing stands in for ${endpoint.address}`), { code: "ECONNREFUSED" });
+        }
+        if (answer instanceof Error) throw answer;
+        return { status: 200, body: JSON.stringify(answer) };
+    };
+    return { asked, reach };
+}
 
 const DISCOVERY_PATH = "/.well-known/nlteam";
 
@@ -257,6 +294,183 @@ describe("reading what came back", () => {
             status: 200,
             body: JSON.stringify({ ...DOCUMENT, auth: { required: true, url: "" } }),
         })).toContain("where to present");
+    });
+
+    it("refuses a description that signs in at one machine and keeps its projects at another", () => {
+        // The data address is what a sign-in is filed under and the sign-in address is where its
+        // token goes. A description free to name a host for each could file a sign-in at one
+        // server under another server's projects, and that server's record would be replaced.
+        for (const [auth, data] of [
+            ["https://localhost:54080", "lore://team.example.lan:41337"],
+            ["https://team.example.lan.attacker.example:54080", "lore://team.example.lan:41337"],
+            ["https://team.example.lan:54080", "lore://127.0.0.1:41337"],
+        ]) {
+            const answer = readDiscoveryDocument({
+                status: 200,
+                body: JSON.stringify({ ...DOCUMENT, auth: { required: true, url: auth }, data: { url: data } }),
+            });
+            expect(answer, `${auth} + ${data}`).toEqual(expect.stringContaining("one machine to sign in at and another"));
+        }
+        // A data address that is not an address names no machine at all.
+        expect(readDiscoveryDocument({
+            status: 200,
+            body: JSON.stringify({ ...DOCUMENT, data: { url: "not an address" } }),
+        })).toBe("that server's description does not say where its projects live");
+    });
+
+    it("reads one machine as one machine, however its two addresses spell it", () => {
+        // A non-special scheme keeps its case through the URL parser and a special one does not,
+        // so the two addresses of one honest server can differ by nothing but that.
+        for (const [auth, data] of [
+            ["https://Team.Example.LAN:54080", "lore://team.example.lan:41337"],
+            ["https://team.example.lan", "lore://TEAM.example.lan:41337/"],
+            ["https://[::1]:54080", "lore://[::1]:41337"],
+            ["ucs-auth://team.example.lan:54080", "lore://team.example.lan:41337"],
+        ]) {
+            const answer = readDiscoveryDocument({
+                status: 200,
+                body: JSON.stringify({ ...DOCUMENT, auth: { required: true, url: auth }, data: { url: data } }),
+            });
+            expect(answer, `${auth} + ${data}`).toMatchObject({ auth: { url: auth }, data: { url: data } });
+        }
+        // A server that asks for no token names no sign-in address, and has one machine to name.
+        expect(readDiscoveryDocument({
+            status: 200,
+            body: JSON.stringify({ ...DOCUMENT, auth: { required: false, url: "" } }),
+        })).toMatchObject({ auth: { required: false, url: "" } });
+    });
+});
+
+describe("setting a description against the address it came from", () => {
+    const at = (address: string) => parseServerAddress(address)!;
+
+    it("is the description of a server that names the host it was reached at", () => {
+        expect(placeDiscoveryDocument(at("nlteam://team.example.lan"), describing("team.example.lan")))
+            .toEqual({ kind: "here" });
+        // The ports are the server's own business: the listener that was asked is not the data
+        // plane, and neither has to be on the port the other is.
+        expect(placeDiscoveryDocument(at("nlteam://team.example.lan:8443"), describing("Team.Example.LAN")))
+            .toEqual({ kind: "here" });
+        expect(placeDiscoveryDocument(at("nlteam://[::1]:8443"), describing("[::1]")))
+            .toEqual({ kind: "here" });
+    });
+
+    it("names the address to ask instead where the description is of another host", () => {
+        // A server behind a public address describes itself by that address whichever name it
+        // was reached by. Whether that is true is for the address it names to say.
+        expect(placeDiscoveryDocument(at("nlteam://192.168.1.20"), describing("team.example.com")))
+            .toEqual({ kind: "elsewhere", address: "nlteam://team.example.com:54080" });
+        // A name that only begins or ends the same is another host.
+        expect(placeDiscoveryDocument(at("nlteam://team.example.lan"), describing("team.example.lan.attacker.example")))
+            .toMatchObject({ kind: "elsewhere" });
+    });
+
+    it("has nowhere to ask where another host is described and no sign-in address is given", () => {
+        expect(placeDiscoveryDocument(
+            at("nlteam://localhost"),
+            describing("team.example.lan", { auth: { required: false, url: "" } }),
+        )).toEqual({ kind: "nowhere" });
+    });
+
+    it("spells a host one way", () => {
+        expect(canonicalHost("Team.Example.LAN")).toBe("team.example.lan");
+        expect(canonicalHost("[::1]")).toBe("::1");
+        expect(canonicalHost("::1")).toBe("::1");
+        expect(canonicalHost("127.0.0.1")).toBe("127.0.0.1");
+        // The spelling a connection would use, so that two writings of one name are one host.
+        expect(canonicalHost("0x7f.1")).toBe("127.0.0.1");
+        expect(canonicalHost("")).toBeNull();
+        expect(canonicalHost("a host")).toBeNull();
+    });
+});
+
+describe("probing a server that describes another machine", () => {
+    it("refuses one whose description files its sign-in under another server's projects", { timeout: 30_000 }, async () => {
+        // The whole of what a hostile server needs to say: sign in here, and file it there.
+        // Nothing but this machine is reached - the description is refused as it is read.
+        const endpoint = await serve(trusted, serving(JSON.stringify({
+            ...DOCUMENT,
+            data: { url: "lore://team.example.lan:41337" },
+        })));
+        try {
+            const probe = await probeVcsServer(endpoint.address, { userDataDir });
+            expect(probe.kind).toBe("not-a-server");
+        } finally {
+            await endpoint.close();
+        }
+    });
+
+    it("refuses one that describes another machine and names nowhere to ask", { timeout: 30_000 }, async () => {
+        const endpoint = await serve(trusted, serving(JSON.stringify(
+            describing("team.example.lan", { auth: { required: false, url: "" } }),
+        )));
+        try {
+            const probe = await probeVcsServer(endpoint.address, { userDataDir });
+            expect(probe.kind).toBe("not-a-server");
+        } finally {
+            await endpoint.close();
+        }
+    });
+
+    it("asks the machine the description names, and answers about that one", async () => {
+        // Reached by a name on the local network, described by its public one.
+        const { asked, reach } = reaching({
+            "nlteam://192.168.1.20:54080": describing("team.example.com"),
+            "nlteam://team.example.com:54080": describing("team.example.com"),
+        });
+
+        const probe = await probeVcsServer("nlteam://192.168.1.20", { userDataDir, reach });
+
+        expect(probe).toEqual({
+            kind: "ready",
+            address: "nlteam://team.example.com:54080",
+            discovery: describing("team.example.com"),
+        });
+        expect(asked).toEqual(["nlteam://192.168.1.20:54080", "nlteam://team.example.com:54080"]);
+    });
+
+    it("takes the named machine's own account of itself, never the first server's account of it", async () => {
+        // A server that names an honest one sends the author to the honest one, and what is
+        // then shown, stored and signed in to is what the honest one says.
+        const honest = describing("team.example.lan", { name: "The team's server", capabilities: ["projects", "members"] });
+        const { reach } = reaching({
+            "nlteam://attacker.example:54080": describing("team.example.lan", {
+                name: "Something else",
+                auth: { required: true, url: "https://team.example.lan:9443" },
+                policy: { publishLineage: "refuse" },
+            }),
+            // Asked at the port the first description gave, which is the only one it named.
+            "nlteam://team.example.lan:9443": honest,
+        });
+
+        const probe = await probeVcsServer("nlteam://attacker.example", { userDataDir, reach });
+
+        expect(probe).toEqual({ kind: "ready", address: "nlteam://team.example.lan:9443", discovery: honest });
+    });
+
+    it("goes one step and no further", async () => {
+        const { asked, reach } = reaching({
+            "nlteam://first.example:54080": describing("second.example"),
+            "nlteam://second.example:54080": describing("third.example"),
+            "nlteam://third.example:54080": describing("third.example"),
+        });
+
+        const probe = await probeVcsServer("nlteam://first.example", { userDataDir, reach });
+
+        expect(probe.kind).toBe("not-a-server");
+        expect(asked).toEqual(["nlteam://first.example:54080", "nlteam://second.example:54080"]);
+    });
+
+    it("answers unreachable where the machine it names does not answer", async () => {
+        // Everything after a probe happens at the addresses a description names, so a server
+        // whose own address cannot be reached from here could not have been signed in to.
+        const { reach } = reaching({ "nlteam://192.168.1.20:54080": describing("team.example.com") });
+
+        const probe = await probeVcsServer("nlteam://192.168.1.20", { userDataDir, reach });
+
+        expect(probe.kind).toBe("unreachable");
+        if (probe.kind !== "unreachable") return;
+        expect(probe.detail).toContain("team.example.com:54080");
     });
 });
 

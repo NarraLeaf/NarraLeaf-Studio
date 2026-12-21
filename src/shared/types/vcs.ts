@@ -870,7 +870,14 @@ export type VcsServerCapability = TeamCapability;
  * server of this kind. Only the second is a question for the author.
  */
 export type VcsServerProbe =
-    /** It answered and this machine already trusts it. */
+    /**
+     * It answered and this machine already trusts it.
+     *
+     * `discovery` is the server's description of itself: its sign-in address and its data address
+     * name one host, and that host is the one `address` names. `address` is usually the one that
+     * was typed, and is the described one where they differ - a server reached by one name that
+     * describes itself by another is asked again under the name it gave, and this is that answer.
+     */
     | { kind: "ready"; address: string; discovery: VcsServerDiscovery }
     /**
      * It answered, and its certificate chains to an authority this machine does not
