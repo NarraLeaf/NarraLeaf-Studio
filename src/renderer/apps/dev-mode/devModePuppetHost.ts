@@ -19,6 +19,7 @@ import { AppHost, AppProtocol } from "@shared/types/constants";
 import { getInterface } from "@/lib/app/bridge";
 import type { PuppetBackendModuleSource } from "@/lib/ui-editor/runtime/game/puppetBackendHost";
 import type { SurfacePuppetHost } from "@/lib/ui-editor/runtime/game/surfacePuppetHosts";
+import { isPuppetBackendName } from "@shared/utils/puppetRuntimes";
 
 const BACKEND_ENTRY_FILE = "index.js";
 
@@ -61,7 +62,9 @@ export async function listDevModePuppetBackendModules(
         return [];
     }
     return Promise.all(listing.data.data
-        .filter(entry => entry.type === "directory")
+        // The same rule the editor holds a backend name to, so the two agree on what a runtime is:
+        // a folder the editor will not load is not loaded here either.
+        .filter(entry => entry.type === "directory" && isPuppetBackendName(entry.fileName))
         .map(async entry => {
             const directory = `${root}/${entry.fileName}`;
             return {
