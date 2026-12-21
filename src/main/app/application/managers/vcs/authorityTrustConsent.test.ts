@@ -24,7 +24,11 @@ import { VcsManager } from "./VcsManager";
  */
 
 const install = vi.hoisted(() => ({
-    /** Every certificate path the install command was run for. */
+    /**
+     * The command of every install that was run, as a person would type it. The command and not
+     * the arguments: where Studio can only say what to run (Linux) there are no arguments, and the
+     * certificate's path is in the command on every platform.
+     */
     ran: [] as string[],
     probe: { value: null as unknown },
 }));
@@ -34,8 +38,8 @@ const install = vi.hoisted(() => ({
 // installing a certificate minted by it.
 vi.mock("./authorityTrust", async importOriginal => ({
     ...(await importOriginal<Record<string, unknown>>()),
-    runAuthorityInstall: async (plan: { argv: readonly string[] }) => {
-        install.ran.push(plan.argv[plan.argv.length - 1] ?? "");
+    runAuthorityInstall: async (plan: { command: string }) => {
+        install.ran.push(plan.command);
         return { installed: true, output: "" };
     },
 }));
@@ -140,7 +144,8 @@ describe("installing a server's authority", () => {
         const outcome = await manager.trustAuthority(found.authority.path, prompt);
 
         expect(outcome.installed).toBe(true);
-        expect(install.ran).toEqual([found.authority.path]);
+        expect(install.ran).toHaveLength(1);
+        expect(install.ran[0]).toContain(found.authority.path);
         await expect(fs.access(path.join(acceptedDirectory(userDataDir), path.basename(found.authority.path))))
             .resolves.toBeUndefined();
     });
