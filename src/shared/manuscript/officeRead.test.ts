@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeXmlEntities, isXlsxPart, readDocxParagraphs, readXlsxSheets } from "./officeRead";
+import { OFFICE_MAX_ITEMS, OfficeTooLargeError, decodeXmlEntities, isXlsxPart, readDocxParagraphs, readXlsxSheets } from "./officeRead";
 
 const W = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
 
@@ -58,6 +58,45 @@ describe("readDocxParagraphs", () => {
     it("refuses an archive with no document part", () => {
         expect(() => readDocxParagraphs({})).toThrow();
     });
+
+    it("reads what it can around tags that never close", () => {
+        const read = (body: string) => readDocxParagraphs({ "word/document.xml": docx(body) });
+        // A table with no end is not a table: its paragraphs read as paragraphs.
+        expect(read("<w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p>")).toEqual([{ text: "A" }]);
+        // After a paragraph with no end only the empty form can still be one.
+        expect(read("<w:p><w:r><w:t>lost</w:t></w:r><w:p/><w:p/>")).toEqual([{ text: "" }, { text: "" }]);
+        expect(read("<w:p><w:r><w:t>kept</w:t><w:t>cut")).toEqual([]);
+        expect(read("<w:p><w:r><w:t>kept</w:t><w:t>cut</w:r></w:p>")).toEqual([{ text: "kept" }]);
+    });
+
+    it("takes time in proportion to the document, whatever it holds", () => {
+        // Each of these made a lazy pattern start over from every opening tag: 512 KB took ten
+        // seconds, and the cost grew with the square. Four megabytes each must now be immediate.
+        const size = 4 * 1024 * 1024;
+        const fill = (unit: string) => unit.repeat(Math.ceil(size / unit.length));
+        const hostile = [
+            fill("<w:tbl>"),
+            fill("<w:p>"),
+            fill("<w:p "),
+            `${fill("<w:p ")}>`,
+            fill("<w:body>"),
+            `<w:p>${fill("<w:t>")}</w:p>`,
+            `<w:p>${fill("<w:pPr>")}</w:p>`,
+            `<w:p>${fill("<w:pPr><w:outlineLvl ")}</w:p>`,
+            `<w:tbl>${fill("<w:tr><w:tc>")}</w:tbl>`,
+        ];
+        const started = performance.now();
+        for (const body of hostile) {
+            readDocxParagraphs({ "word/document.xml": docx(body), "word/styles.xml": fill("<w:style w:styleId=\"a\"><w:name ") });
+        }
+        expect(performance.now() - started).toBeLessThan(5_000);
+    });
+
+    it("refuses a document of more paragraphs than an import holds", () => {
+        const read = (count: number) => readDocxParagraphs({ "word/document.xml": docx("<w:p/>".repeat(count)) });
+        expect(read(1_000)).toHaveLength(1_000);
+        expect(() => read(OFFICE_MAX_ITEMS + 1)).toThrow(OfficeTooLargeError);
+    });
 });
 
 describe("readXlsxSheets", () => {
@@ -104,6 +143,49 @@ describe("readXlsxSheets", () => {
         expect(() => read('<row r="1"><c r="XFE1"><v>1</v></c></row>')).toThrow();
         expect(() => read('<row r="1"><c r="A1048577"><v>1</v></c></row>')).toThrow();
         expect(read('<row r="1"><c r="XFD1"><v>1</v></c></row>')[0].rows[0]).toHaveLength(16_384);
+    });
+
+    const readSheet = (sheetData: string, shared?: string) => readXlsxSheets({
+        "xl/workbook.xml": workbook,
+        "xl/_rels/workbook.xml.rels": rels,
+        ...(shared === undefined ? {} : { "xl/sharedStrings.xml": shared }),
+        "xl/worksheets/sheet1.xml": `<worksheet><sheetData>${sheetData}</sheetData></worksheet>`,
+        "xl/worksheets/sheet2.xml": `<worksheet><sheetData>${sheetData}</sheetData></worksheet>`,
+    });
+
+    it("refuses a sheet whose cell positions ask for more cells than an import holds", () => {
+        // 500 rows of one cell in the last column: a few kilobytes that used to read into eight
+        // million strings.
+        const rows = Array.from({ length: 500 }, (_unused, index) => `<row r="${index + 1}"><c r="XFD${index + 1}"><v>1</v></c></row>`).join("");
+        expect(() => readSheet(rows)).toThrow(OfficeTooLargeError);
+        // The same reach in rows: each sheet alone fits, the workbook does not.
+        expect(() => readSheet('<row r="1048576"><c r="A1048576"><v>1</v></c></row>')).toThrow(OfficeTooLargeError);
+    });
+
+    it("refuses one shared string repeated into more text than an import holds", () => {
+        const shared = `<sst><si><t>${"x".repeat(1024 * 1024)}</t></si></sst>`;
+        const cell = (row: number) => `<row r="${row}"><c r="A${row}" t="s"><v>0</v></c></row>`;
+        expect(readSheet(cell(1), shared)[0].rows[0][0]).toHaveLength(1024 * 1024);
+        expect(() => readSheet(Array.from({ length: 20 }, (_unused, index) => cell(index + 1)).join(""), shared)).toThrow(OfficeTooLargeError);
+    });
+
+    it("does not count blank cells that only carry a style", () => {
+        const rows = Array.from({ length: 2_000 }, (_unused, index) => `<row r="${index + 1}"><c r="A${index + 1}"><v>${index}</v></c><c r="XFD${index + 1}" s="3"/></row>`).join("");
+        const sheets = readSheet(rows);
+        expect(sheets[0].rows).toHaveLength(2_000);
+        expect(sheets[0].rows[1_999]).toEqual(["1999"]);
+    });
+
+    it("takes time in proportion to the sheet, whatever it holds", () => {
+        const size = 4 * 1024 * 1024;
+        const fill = (unit: string) => unit.repeat(Math.ceil(size / unit.length));
+        const started = performance.now();
+        for (const data of [fill("<row>"), fill("<row "), `<row r="1">${fill("<c>")}</row>`, `<row r="1"><c r="A1" t="inlineStr"><is>${fill("<rPh>")}</is></c></row>`, `<row r="1"><c r="A1">${fill("<v>")}</c></row>`]) {
+            readSheet(data, fill("<si><t>"));
+        }
+        readXlsxSheets({ "xl/workbook.xml": fill("<sheet "), "xl/_rels/workbook.xml.rels": fill("<Relationship ") });
+        readXlsxSheets({ "xl/workbook.xml": workbook, "xl/worksheets/sheet1.xml": fill("<sheetData>") });
+        expect(performance.now() - started).toBeLessThan(5_000);
     });
 });
 
