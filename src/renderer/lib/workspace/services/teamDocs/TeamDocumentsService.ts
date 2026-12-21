@@ -255,6 +255,7 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
             await ctx.services.get<WorkspaceFreezeService>(Services.WorkspaceFreeze).showRevision({
                 origin: { kind: "revision", revision },
                 read: async path => files.get(path) ?? (isTeamDocumentPath(path) ? null : present.read(path)),
+                leavesToDisk: path => !files.has(path) && !isTeamDocumentPath(path),
                 prewarm: async () => undefined,
             }, label);
         } catch (error) {

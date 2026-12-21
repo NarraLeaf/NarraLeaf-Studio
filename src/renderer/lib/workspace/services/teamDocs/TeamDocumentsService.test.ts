@@ -4,6 +4,8 @@ import { KERNEL_VERSION } from "@shared/authority/kernel";
 import { createEmptyStoryDocument } from "@shared/story/storyModel";
 import { applyStoryOpToDocument } from "@shared/story/applyStoryOp";
 import type { StoryBlock, StoryDocument } from "@shared/types/story";
+import type { DocumentSource } from "@shared/documents/documentSource";
+import { pushProjectDocumentSource, readProjectDataFromSource } from "@/lib/app/documentSource";
 import type { WorkspaceFreezeReason } from "@/lib/app/writeFreeze";
 import { Services, type WorkspaceContext } from "../services";
 import { TeamDocumentsService } from "./TeamDocumentsService";
@@ -199,7 +201,7 @@ describe("looking at a past version", () => {
      */
     function workspace() {
         const disk = "present";
-        const world = { held: disk, log: [] as string[] };
+        const world = { held: disk, log: [] as string[], source: null as DocumentSource | null };
         let reason: WorkspaceFreezeReason | null = null;
         let reload: Promise<void> | null = null;
         let reread!: () => void;
@@ -210,7 +212,8 @@ describe("looking at a past version", () => {
                 watchers.add(watch);
                 return () => watchers.delete(watch);
             },
-            showRevision: async () => {
+            showRevision: async (source: DocumentSource) => {
+                world.source = source;
                 reason = { kind: "revision", revision: "r1" } as WorkspaceFreezeReason;
                 world.held = "past";
             },
@@ -235,7 +238,7 @@ describe("looking at a past version", () => {
         };
         const ctx = { project: { getConfig: () => ({ projectPath: "/project" }), resolve: (...parts: string[]) => parts.join("/") }, services } as unknown as WorkspaceContext;
         const sync = {
-            readVersion: async () => new Map([["editor/ui.json", "past"]]),
+            readVersion: async () => new Map([["editor/ui/uidoc.json", "past"]]),
             holdEffects: (hold: boolean) => {
                 world.log.push(hold ? "held" : `applied over the ${world.held}`);
             },
@@ -245,6 +248,21 @@ describe("looking at a past version", () => {
         Object.assign(service, { ctx, sync });
         return { world, service, freeze, reread: () => reread() };
     }
+
+    it("shows the version's documents, and today's of any file the version does not hold", async () => {
+        const { world, service } = workspace();
+        await service.previewVersion("r1");
+        const release = pushProjectDocumentSource("/project", world.source!);
+        try {
+            expect(await readProjectDataFromSource("/project/editor/ui/uidoc.json")).toEqual({ text: "past" });
+            // A document the server keeps that was not there yet: missing, not today's.
+            expect(await readProjectDataFromSource("/project/editor/app-tags.json")).toEqual({ text: null });
+            // Read from disk as usual. Answering for it here would ask this source again, without end.
+            expect(await readProjectDataFromSource("/project/editor/story/transform-presets.json")).toBeNull();
+        } finally {
+            release();
+        }
+    });
 
     it("applies teammates' held edits only once the editors hold the present again", async () => {
         const { world, service, reread } = workspace();
