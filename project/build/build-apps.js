@@ -20,7 +20,8 @@ const { leanLocalePlugin } = require('./rendererLocales');
  * Build all renderer apps located under "src/renderer/apps/<appName>".
  * Each app must have an "index.tsx" entry file.
  * The build output is written to "dist/windows/<appName>" with:
- *   - index.js  : bundled renderer script (an ES module; code behind `import()` goes to chunk-*.js)
+ *   - index.js  : bundled renderer script (an ES module whose code behind `import()` goes to
+ *                 chunk-*.js, or one classic script for a window that runs third-party code)
  *   - index.html: generated via project/assets/app-entry-html.ejs
  */
 
@@ -55,7 +56,7 @@ const { leanLocalePlugin } = require('./rendererLocales');
 
         await esbuild.build({
             entryPoints: [entryFile],
-            ...rendererChunkOptions(outDir),
+            ...rendererChunkOptions(outDir, appName),
             bundle: true,
             platform: 'browser',
             sourcemap: isDev(),
