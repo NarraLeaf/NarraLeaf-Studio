@@ -54,6 +54,7 @@ const {
     VcsSignOutHandler,
     VcsStartDeviceSignInHandler,
     VcsSyncHandler,
+    VcsTrustAuthorityHandler,
     VcsUnresolveConflictsHandler,
 } = await import("./vcsAction");
 const { VcsUseServerSessionHandler } = await import("./vcsServerSessionAction");
@@ -387,6 +388,7 @@ describe("the handlers that reach a server", () => {
             startDeviceSignIn: vi.fn(async (_authUrl: string) => ({ ok: false, reason: "unknown" })),
             finishDeviceSignIn: vi.fn(async () => ({ ok: false, reason: "unknown" })),
             cancelDeviceSignIn: vi.fn(() => undefined),
+            trustAuthority: vi.fn(async (_certificatePath: string, _promptWindow: object) => ({ installed: true, output: "" })),
         };
         // The folders this window holds a write grant over - for the launcher, the one the wizard it
         // opened handed back. Compared resolved, the way the storage manager compares them.
@@ -492,6 +494,55 @@ describe("the handlers that reach a server", () => {
                 }
             });
         }
+
+        it("vcs.probeServer tells the manager which window the probe is for", async () => {
+            const { window, manager } = makeServerWindow(undefined, [], WindowAppType.Settings);
+
+            await new VcsProbeServerHandler().handle(window, { address: "nlteam://team.example.lan" });
+
+            // An untrusted answer raises a trust request, and a request belongs to a window.
+            expect(manager.probeServer.mock.calls[0]).toEqual(["nlteam://team.example.lan", window]);
+        });
+    });
+
+    /**
+     * Installing an authority is sent by the trust window when the author presses the button, and
+     * by nothing else. Every other window - the ones that add servers included - asking for it is
+     * a window installing a root certificate nobody was asked about.
+     */
+    describe("vcs.trustAuthority", () => {
+        const CERTIFICATE = "/userData/vcs-authorities/abcdef01.crt";
+
+        it("goes to the manager from the trust window, which is told which window it was", async () => {
+            const { window, manager } = makeServerWindow(undefined, [], WindowAppType.ServerTrustPrompt);
+
+            const result = await new VcsTrustAuthorityHandler().handle(window, { certificatePath: CERTIFICATE });
+
+            expect(result).toMatchObject({ success: true, data: { installed: true } });
+            expect(manager.trustAuthority.mock.calls[0]).toEqual([CERTIFICATE, window]);
+        });
+
+        it("is refused to every other kind of window", async () => {
+            for (const [type, project] of [
+                [WindowAppType.Launcher, undefined],
+                [WindowAppType.Settings, undefined],
+                [WindowAppType.Workspace, mine],
+                [WindowAppType.DevMode, mine],
+                [WindowAppType.ProjectWizard, undefined],
+                [WindowAppType.ProjectTrustPrompt, undefined],
+                [WindowAppType.ServerSessionPrompt, undefined],
+                [WindowAppType.AgentAccessPrompt, undefined],
+                [WindowAppType.PluginPermissionPrompt, undefined],
+                [WindowAppType.Raw, undefined],
+            ] as const) {
+                const { window, manager } = makeServerWindow(project, [], type);
+
+                const result = await new VcsTrustAuthorityHandler().handle(window, { certificatePath: CERTIFICATE });
+
+                expect(result, type).toMatchObject({ success: false, code: WINDOW_SERVER_OFF_LIMITS_CODE });
+                expect(manager.trustAuthority, type).not.toHaveBeenCalled();
+            }
+        });
     });
 
     describe("vcs.push", () => {

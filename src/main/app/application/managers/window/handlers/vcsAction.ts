@@ -3,6 +3,7 @@ import path from "path";
 import { IPCMessageType } from "@shared/types/ipc";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
 import { IPCEvents, IPCEventType, RequestStatus } from "@shared/types/ipcEvents";
+import { WindowAppType } from "@shared/types/window";
 import type {
     RevisionId,
     VcsAvailability,
@@ -37,7 +38,7 @@ import type {
     VcsWorkingTreeDiffResult,
 } from "@shared/types/vcs";
 import { readLocalRepository, readRemoteOrigin } from "../../vcs/localRepositories";
-import { requireServerSetupWindow } from "../../vcs/serverSetupWindows";
+import { requireServerSetupWindow, ServerSetupRefusedError } from "../../vcs/serverSetupWindows";
 import { requireIdleRecentProject } from "../recentProjectGuard";
 import { WorkingFileRefusedError } from "../../vcs/workingFile";
 import {
@@ -595,11 +596,15 @@ export class VcsSignInHandler extends IPCHandler<IPCEventType.vcsSignIn> {
 /**
  * Put a server's certificate authority into this account's trust store.
  *
- * The only handler here that changes anything outside a project, and the manager checks
- * the path against Studio's own directory before running anything - see
- * `VcsManager.trustAuthority`. A refusal by the operating system comes back as
- * `installed: false` with whatever it printed, because those refusals say something
- * specific and a bare failure would leave the author with "it did not work".
+ * The only handler here that changes anything outside a project. A refusal by the operating
+ * system comes back as `installed: false` with whatever it printed, because those refusals say
+ * something specific and a bare failure would leave the author with "it did not work".
+ *
+ * ⚠ **Answered to the trust window and to nothing else.** The press that agrees is made in that
+ * window, so that is the only kind of window that sends this; and the manager installs only for
+ * the one this process opened for a request it recorded itself, and only that request's
+ * certificate - see `VcsManager.trustAuthority`. Any other window asking is a window installing a
+ * root certificate nobody was asked about.
  */
 export class VcsTrustAuthorityHandler extends IPCHandler<IPCEventType.vcsTrustAuthority> {
     readonly name = IPCEventType.vcsTrustAuthority;
@@ -609,7 +614,12 @@ export class VcsTrustAuthorityHandler extends IPCHandler<IPCEventType.vcsTrustAu
         window: AppWindow,
         { certificatePath }: IPCEvents[IPCEventType.vcsTrustAuthority]["data"],
     ): Promise<RequestStatus<{ installed: boolean; output: string }>> {
-        return this.tryUse(() => window.app.getVcsManager().trustAuthority(certificatePath));
+        return this.tryUse(() => {
+            if (window.getWindowType() !== WindowAppType.ServerTrustPrompt) {
+                throw new ServerSetupRefusedError("vcs.trustAuthority");
+            }
+            return window.app.getVcsManager().trustAuthority(certificatePath, window);
+        });
     }
 }
 
@@ -647,6 +657,10 @@ export class VcsSignOutHandler extends IPCHandler<IPCEventType.vcsSignOut> {
  *
  * Answered only to a window that adds servers (`serverSetupWindows.ts`): the address is the
  * caller's to choose, and reaching it makes this machine connect to that host.
+ *
+ * The window is handed to the manager with the address, because an untrusted answer is what
+ * raises a trust request and a request belongs to the window whose probe found it - see
+ * `authorityTrustRequests.ts`.
  */
 export class VcsProbeServerHandler extends IPCHandler<IPCEventType.vcsProbeServer> {
     readonly name = IPCEventType.vcsProbeServer;
@@ -658,7 +672,7 @@ export class VcsProbeServerHandler extends IPCHandler<IPCEventType.vcsProbeServe
     ): Promise<RequestStatus<VcsServerProbe>> {
         return this.tryUse(() => {
             requireServerSetupWindow(window, "vcs.probeServer");
-            return window.app.getVcsManager().probeServer(address);
+            return window.app.getVcsManager().probeServer(address, window);
         });
     }
 }

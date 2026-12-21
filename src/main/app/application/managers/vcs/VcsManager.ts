@@ -1,4 +1,5 @@
 import { unpatchedFsPromises as fs } from "../../../../utils/unpatchedFs";
+import { X509Certificate } from "crypto";
 import os from "os";
 import path from "path";
 import { shell } from "electron";
@@ -83,6 +84,7 @@ import {
     rememberAcceptedAuthority,
     runAuthorityInstall,
 } from "./authorityTrust";
+import { AuthorityTrustRequests, fingerprintKey, type AuthorityTrustRequest } from "./authorityTrustRequests";
 import { configureLoreAuthStore } from "./loreAuthStore";
 // Value import, and safe to be one for the same reason: `tls` and `https` and the module
 // above, with nothing of Lore's in it. It is not behind the plug either, because asking an
@@ -661,6 +663,13 @@ export class VcsManager extends Manager {
      * thing both calls have; dropped after a few minutes either way.
      */
     private readonly pendingRefresh = new Map<string, { refreshToken: string; at: number }>();
+
+    /**
+     * The authorities waiting for an author's answer, as this process knows them: which probe found
+     * each, for which window, and which trust window was opened for it. An install goes by this
+     * record and by nothing a window says - see `authorityTrustRequests.ts`.
+     */
+    private readonly authorityTrustRequests = new AuthorityTrustRequests();
 
     /** Whether this host can run version control at all, and why not if it cannot. */
     public async getAvailability(): Promise<VcsAvailability> {
@@ -2260,25 +2269,42 @@ export class VcsManager extends Manager {
      * experience but an impossible one: the command an author was told to ask for names a
      * certificate file that lives on the server, so it could not be run on their machine.
      *
-     * What the author decided is settled before this is called. The interface has already
-     * shown them the authority, its fingerprint and the server it answers for, and has
-     * only offered the button where the token they pasted vouches for that fingerprint.
      * See `authorityTrust.ts` for what trusting an authority costs if that decision is
      * wrong.
      *
-     * **The path is checked against Studio's own directory rather than taken as given.**
-     * A renderer names a file here, and a renderer is where untrusted content ends up; a
-     * path passed straight to `certutil` would let a document decide which certificate
-     * this machine installs. Only files this process wrote are eligible, and it wrote
-     * them from a certificate an endpoint had just presented.
+     * ⚠ **The consent is this process's to establish, not the caller's to assert.** The author
+     * decides in a trust window, and a press there is the only thing that may reach this - so
+     * `promptWindow` has to be a trust window this process opened for a request it recorded
+     * itself ({@link putAuthorityTrustRequestTo}), and the certificate has to be that request's.
+     * That window was opened on the address and fingerprint recorded here, so what the author
+     * read is what gets installed. A caller that is any other window, or that names any other
+     * file, is refused: a probe writes a certificate for whatever host it is pointed at, and
+     * "it is a file Studio wrote" was never evidence that anybody had been asked.
+     *
+     * **The file is checked as well as the path.** It has to sit in Studio's own directory, and
+     * it has to still hold the certificate whose fingerprint was shown: the path is handed to
+     * the platform's install command, and what that command reads is what the account trusts.
      */
-    public async trustAuthority(certificatePath: string): Promise<{ installed: boolean; output: string }> {
+    public async trustAuthority(
+        certificatePath: string,
+        promptWindow: object,
+    ): Promise<{ installed: boolean; output: string }> {
+        const request = this.authorityTrustRequests.promptedIn(promptWindow);
+        if (request === null) {
+            throw new Error("No server is waiting to be trusted from this window.");
+        }
         const directory = authorityDirectory(this.app.getUserDataDir());
         const target = path.resolve(certificatePath);
-        if (path.dirname(target) !== path.resolve(directory) || !target.endsWith(".crt")) {
+        if (
+            target !== path.resolve(request.authority.path)
+            || path.dirname(target) !== path.resolve(directory)
+            || !target.endsWith(".crt")
+        ) {
             throw new Error("That certificate is not one this installation wrote.");
         }
-        await fs.access(target);
+        if (!(await this.holdsAuthority(target, request.authority.fingerprint))) {
+            throw new Error("That certificate is not one this installation wrote.");
+        }
 
         const outcome = await runAuthorityInstall(authorityInstallPlan(target));
         if (outcome.installed) {
@@ -2295,6 +2321,40 @@ export class VcsManager extends Manager {
             outcome.installed ? "" : `- ${outcome.output}`,
         );
         return outcome;
+    }
+
+    /** Whether the file at `target` is a certificate with this SHA-256 fingerprint. */
+    private async holdsAuthority(target: string, fingerprint: string): Promise<boolean> {
+        try {
+            const held = new X509Certificate(await fs.readFile(target));
+            const wanted = fingerprintKey(fingerprint);
+            return wanted !== "" && fingerprintKey(held.fingerprint256) === wanted;
+        } catch {
+            // Gone, unreadable, or not a certificate: none of them is the one that was shown.
+            return false;
+        }
+    }
+
+    /**
+     * Take the trust request a window's last probe raised, to put it to the author.
+     *
+     * `askedBy` is the window asking for the trust window to be raised, and `fingerprint` the
+     * authority it says it means. Null unless that is the authority this process's own probe found
+     * for that same window - see `authorityTrustRequests.ts`. What comes back is this process's
+     * record, and it is what the trust window is opened on.
+     */
+    public takeAuthorityTrustRequest(askedBy: object, fingerprint: string): AuthorityTrustRequest | null {
+        return this.authorityTrustRequests.take(askedBy, fingerprint);
+    }
+
+    /** Record that `promptWindow` is the trust window opened for `request`; only it may install it. */
+    public putAuthorityTrustRequestTo(promptWindow: object, request: AuthorityTrustRequest): void {
+        this.authorityTrustRequests.putTo(promptWindow, request);
+    }
+
+    /** A trust window has closed: whatever it was opened for can no longer be installed from it. */
+    public settleAuthorityTrustRequest(promptWindow: object): void {
+        this.authorityTrustRequests.settle(promptWindow);
     }
 
     /**
@@ -2328,9 +2388,17 @@ export class VcsManager extends Manager {
      * machine does not trust the server yet. That file is written before the author is asked
      * anything, because the fingerprint they are shown has to be that file's - it is the file
      * the install names.
+     *
+     * `askedBy` is the window the probe was made for, where it was made for one. An untrusted
+     * answer is then recorded as a trust request of that window's, which is the only way an
+     * authority becomes something the author can be asked about - and so the only way one is ever
+     * installed. A probe nobody's window asked for raises none.
      */
-    public async probeServer(address: string): Promise<VcsServerProbe> {
+    public async probeServer(address: string, askedBy?: object): Promise<VcsServerProbe> {
         const probe = await probeVcsServer(address, { userDataDir: this.app.getUserDataDir() });
+        if (askedBy !== undefined) {
+            this.authorityTrustRequests.noteProbe(askedBy, probe);
+        }
         // The address rather than the answer's, which a refused one does not carry.
         this.app.logger.info("[Vcs] Probed", address, "-", probe.kind);
         return probe;
