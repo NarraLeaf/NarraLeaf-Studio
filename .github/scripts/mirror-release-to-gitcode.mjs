@@ -252,6 +252,23 @@ function formatSize(bytes) {
     return bytes >= 1 << 20 ? `${(bytes / (1 << 20)).toFixed(1)} MB` : `${(bytes / 1024).toFixed(0)} KB`;
 }
 
+/**
+ * Fail while GitCode's latest release is this pre-release.
+ *
+ * Studio updates to whatever GitCode calls latest, and marking a release as a pre-release does not
+ * always take that away from it. Asked before the feeds go up, because a release without them is one
+ * no Studio updates to: an installed stable version stays where it is until this is put right.
+ */
+async function assertNotLatest(call, tag) {
+    const latest = await call("GET", `/repos/${OWNER}/${REPO}/releases/latest`);
+    if (latest.status !== 200 || typeof latest.json?.tag_name !== "string") {
+        throw new Error(`Reading GitCode's latest release answered ${latest.status}, so ${tag} is left without its latest*.yml. Run this again.`);
+    }
+    if (latest.json.tag_name === tag) {
+        throw new Error(`GitCode calls ${tag} its latest release, and it is a pre-release. It is left without its latest*.yml, so no Studio updates to it. Set the newest finished version as the latest on ${SITE}/${OWNER}/${REPO}/releases, then run this again.`);
+    }
+}
+
 async function main() {
     const args = parseArgs(process.argv.slice(2));
     const tag = args.tag;
@@ -279,7 +296,8 @@ async function main() {
     files.sort((a, b) => Number(isFeed(a)) - Number(isFeed(b)) || fs.statSync(a).size - fs.statSync(b).size);
 
     // A version with a suffix (v2.0.0-Beta) is a pre-release, as release.yml marks it on GitHub.
-    // Unmarked, it becomes GitCode's latest release, which is the one Studio updates to.
+    // Unmarked, it becomes GitCode's latest release, which is the one Studio updates to; whether it did
+    // all the same is asked before the feeds go up.
     const prerelease = tag.includes("-");
 
     let releaseAssets = [];
@@ -301,10 +319,6 @@ async function main() {
         throw new Error(`Reading the release answered ${release.status}: ${release.text.slice(0, 500)}`);
     } else {
         releaseAssets = Array.isArray(release.json?.assets) ? release.json.assets : [];
-        // The API can set this when it creates a release and not afterwards.
-        if (prerelease && release.json?.release_status !== "pre" && release.json?.prerelease !== true) {
-            console.log(`::warning::${tag} is a pre-release, and GitCode does not mark it as one. Change it on ${SITE}/${OWNER}/${REPO}/releases/${tag}, or Studio may be offered it as the newest version.`);
-        }
     }
 
     const upload = async file => {
@@ -364,6 +378,9 @@ async function main() {
 
     // Everything but the feeds side by side; the feeds once the rest is there, one at a time.
     await inPool(files.filter(file => !isFeed(file)), PARALLEL_UPLOADS, upload);
+    if (prerelease) {
+        await assertNotLatest(call, tag);
+    }
     for (const feed of files.filter(isFeed)) {
         await upload(feed);
     }
