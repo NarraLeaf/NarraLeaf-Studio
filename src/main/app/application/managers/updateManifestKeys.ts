@@ -19,4 +19,5 @@
  * The signing tool reads this file as text: keep one quoted key per line inside the brackets.
  */
 export const UPDATE_MANIFEST_PUBLIC_KEYS: readonly string[] = [
+    "k+19wGwK3bw55tupAiP+JyF/BmOkQFTko+i6gdjz17A=", // c5d5abd3
 ];
