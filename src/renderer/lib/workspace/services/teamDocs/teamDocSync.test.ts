@@ -211,6 +211,8 @@ class Window {
     failStateWhen: ((state: TeamDocState) => boolean) | null = null;
     beforeStateSave: ((state: TeamDocState) => Promise<void>) | null = null;
     readonly notices: TeamDocNotice[] = [];
+    /** Whether an operation does not apply to this window's copy, which has come to differ from the server's. */
+    failApply: ((op: LiveStoryOp | LiveDictionaryOp) => boolean) | null = null;
     /** The id each effect applied here was sent under, when it was one of this window's own. */
     readonly appliedAs: Array<string | undefined> = [];
     /** Each of this window's own edits the server refused, by the id it was sent under. */
@@ -394,6 +396,7 @@ class Window {
 
     /** Apply one operation to the copy that holds its document. */
     applyHere(document: LiveDocument, op: LiveStoryOp | LiveDictionaryOp, clientId?: string): void {
+        if (this.failApply?.(op) === true) throw new Error("that does not apply here");
         this.appliedAs.push(clientId);
         if (document.doc === "voice") {
             const voice = op as unknown as { op: "set-take"; unitId: string; unit: unknown };
@@ -1315,6 +1318,71 @@ describe("following a team project", () => {
         expect(again.sync.getView().state).toBe("online");
         // The fake's base is the empty story at seq 0; with the log still holding seq 1 it reads on to it.
         expect(again.rows()).toEqual(["a"]);
+    });
+
+    describe("a copy found to differ from the server's", () => {
+        /** Bob's row `a` does not apply to Ada's copy; everything after it does. */
+        async function diverged(): Promise<{ server: FakeServer; ada: Window; bob: Window }> {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada");
+            const bob = new Window(server, "bob");
+            await ada.sync.start();
+            await bob.sync.start();
+            ada.failApply = op => op.op === "insert-block" && op.block.id === "a";
+            bob.edit(insert("a"));
+            await settle();
+            ada.failApply = null;
+            bob.edit(insert("b"));
+            await settle();
+            expect(ada.rows()).toEqual(["b"]);
+            expect(ada.notices.at(-1)?.kind).toBe("diverged");
+            return { server, ada, bob };
+        }
+
+        it("starts again from the server when the project opens again, though more effects were applied since", async () => {
+            const { server, ada } = await diverged();
+            ada.sync.stop();
+
+            const again = new Window(server, "ada");
+            again.document = structuredClone(ada.document);
+            again.state = ada.state;
+            await again.sync.start();
+
+            expect(again.rows()).toEqual(["a", "b"]);
+            expect(again.kept).toHaveLength(1);
+            expect(again.state?.seq).toBe(2);
+        });
+
+        it("starts again from the server on the next connection, and still sends what was edited offline", async () => {
+            const { server, ada, bob } = await diverged();
+            ada.setOnline(false);
+            for (let i = 0; i < 3; i += 1) await settle();
+            ada.edit(update("b", "offline"));
+
+            ada.setOnline(true);
+            for (let i = 0; i < 8; i += 1) await settle();
+
+            expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            expect(ada.rows()).toEqual(["a", "b"]);
+            expect(bob.text("b")).toBe("offline");
+            expect(ada.text("b")).toBe("offline");
+            expect(ada.state?.seq).toBe(server.log.length);
+        });
+
+        it("still starts again when it closed offline in between", async () => {
+            const { server, ada } = await diverged();
+            ada.setOnline(false);
+            for (let i = 0; i < 3; i += 1) await settle();
+            ada.edit(insert("c"));
+            ada.sync.stop();
+
+            const again = new Window(server, "ada");
+            again.document = structuredClone(ada.document);
+            again.state = ada.state;
+            await again.sync.start();
+
+            expect(again.rows()).toEqual(["a", "b", "c"]);
+        });
     });
 
     describe("files that travel whole", () => {

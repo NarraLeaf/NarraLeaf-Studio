@@ -86,6 +86,13 @@ export class TeamDocSync {
     /** State writes share one order with conflict additions and removals. */
     private stateQueue: Promise<void> = Promise.resolve();
     private persistenceBlocked = false;
+    /**
+     * Whether this copy is known to differ from the server's: an effect did not apply to it, or an
+     * edit could not be taken back out of it. It is written with the state (as seq -1) whatever is
+     * applied after, until the copy has been taken from the server again - which the next follow does,
+     * in this window or the next.
+     */
+    private diverged = false;
     /** While true, arriving effects wait in {@link pending}. See {@link holdEffects}. */
     private held = false;
     /** Holds taken while a file is put back from the server; effects wait while any is up. */
@@ -149,10 +156,7 @@ export class TeamDocSync {
                         this.uiTransactions.get(id)?.({ kind: "redrawn", before: snapshot.before.parts });
                     }
                 },
-                diverged: detail => {
-                    this.ports.notify({ kind: "diverged", detail });
-                    void this.persist(-1).catch(error => this.storageFailure(error));
-                },
+                diverged: detail => this.markDiverged(detail),
             });
     }
 
@@ -270,6 +274,7 @@ export class TeamDocSync {
         this.replay = held?.replay ?? null;
         this.set({ conflicts: (held?.conflicts ?? []).map(loadConflict) });
         this.appliedSeq = held?.seq ?? -1;
+        this.diverged = held !== null && held.seq < 0 && held.offline !== undefined;
         this.known = new Map(Object.entries(held?.files ?? {}));
         this.knownLoaded = held?.files !== undefined;
         const files = this.ports.files;
@@ -456,6 +461,13 @@ export class TeamDocSync {
                 }
             }
 
+            // A copy that differs from the server's is recorded as it is before anything replaces it:
+            // what was edited offline is replayed, and what makes it differ is in no operation.
+            if (offline !== null && this.diverged && !(await this.keepLocalWork(generation, link))) {
+                this.stayOffline(generation);
+                return;
+            }
+
             // Keep the complete author documents before restoring the agreed base.
             if (offline !== null) {
                 if (this.replay === null) {
@@ -498,17 +510,14 @@ export class TeamDocSync {
                 }
             }
 
-            // An unknown or pruned seq starts again from the server's saved version. An unknown one
-            // means nothing proves what this copy shares with the server, so it is not diffed: what is
-            // here is recorded where the author can find it first (see keepLocalWork).
-            if (this.appliedSeq < 0 || this.appliedSeq < prunedThrough) {
-                const unknown = this.appliedSeq < 0;
+            // An unknown or pruned seq starts again from the server's saved version, and so does a copy
+            // that differs from the server's. An unknown one means nothing proves what this copy shares
+            // with the server, so it is not diffed: what is here is recorded where the author can find
+            // it first (see keepLocalWork).
+            if (this.appliedSeq < 0 || this.diverged || this.appliedSeq < prunedThrough) {
+                const unknown = this.appliedSeq < 0 || (this.diverged && offline === null);
                 if (!(await this.adoptBase(unknown ? { generation, link } : undefined))) {
-                    if (generation !== this.startGeneration) return;
-                    this.online = false;
-                    this.agreed = null;
-                    this.install(null);
-                    this.set({ state: "offline" });
+                    this.stayOffline(generation);
                     return;
                 }
             }
@@ -566,6 +575,15 @@ export class TeamDocSync {
         if (this.lost(generation, link)) return;
         this.install(mayEdit ? this.handler : null);
         this.set({ state: "online", seq: this.appliedSeq });
+    }
+
+    /** A follow that could not take the server's version: the copy stays the author's, offline, until the next one. */
+    private stayOffline(generation: number): void {
+        if (generation !== this.startGeneration) return;
+        this.online = false;
+        this.agreed = null;
+        this.install(null);
+        this.set({ state: "offline" });
     }
 
     private tellMismatch(theirs: number | undefined, detail?: string): void {
@@ -670,7 +688,7 @@ export class TeamDocSync {
     public async detachedState(): Promise<TeamDocState> {
         const offline = this.offlineBase ?? (this.appliedSeq >= 0 ? await this.captureBase() : undefined);
         return {
-            seq: this.appliedSeq,
+            seq: this.diverged ? -1 : this.appliedSeq,
             ...(offline === undefined ? {} : { offline }),
             ...(this.knownLoaded ? { files: Object.fromEntries(this.known) } : {}),
             ...(this.replay === null ? {} : { replay: this.replay }),
@@ -710,6 +728,7 @@ export class TeamDocSync {
             await this.ports.story.adoptFiles(documents);
             await this.writeWholeFiles(wanted);
             this.appliedSeq = read.seq;
+            this.diverged = false;
             this.pending.clear();
             this.early?.clear();
             return true;
@@ -1322,11 +1341,18 @@ export class TeamDocSync {
         try {
             this.applyOwn(effect.clientId, document as LiveDocument, effect.op as ProjectOp, effect.derived as LiveDerived | undefined);
         } catch (error) {
-            // A document this window holds differently from the server: the honest repair is a
-            // fresh start from the last version, which the next connection makes.
-            this.ports.notify({ kind: "diverged", detail: error instanceof Error ? error.message : String(error) });
-            void this.persist(-1).catch(error => this.storageFailure(error));
+            this.markDiverged(error instanceof Error ? error.message : String(error));
         }
+    }
+
+    /**
+     * A document this window holds differently from the server: the honest repair is a fresh start
+     * from the last version, which the next follow makes (see {@link diverged}).
+     */
+    private markDiverged(detail: string): void {
+        this.diverged = true;
+        this.ports.notify({ kind: "diverged", detail });
+        void this.persist().catch(error => this.storageFailure(error));
     }
 
     /* -------------------------------------------------------------- sending */
@@ -1715,9 +1741,9 @@ export class TeamDocSync {
         return ops;
     }
 
-    private snapshotState(conflicts = this.view.conflicts, replay = this.replay, seq = this.appliedSeq): TeamDocState {
+    private snapshotState(conflicts = this.view.conflicts, replay = this.replay): TeamDocState {
         return {
-            seq,
+            seq: this.diverged ? -1 : this.appliedSeq,
             ...(this.offlineBase === null ? {} : { offline: this.offlineBase }),
             ...(this.knownLoaded ? { files: Object.fromEntries(this.known) } : {}),
             ...(replay === null ? {} : { replay }),
@@ -1739,8 +1765,8 @@ export class TeamDocSync {
         return result;
     }
 
-    private persist(seq?: number): Promise<void> {
-        return this.queueState(() => this.writeState(this.snapshotState(undefined, undefined, seq)));
+    private persist(): Promise<void> {
+        return this.queueState(() => this.writeState(this.snapshotState()));
     }
 
     private updateConflicts(update: (conflicts: TeamDocConflict[]) => TeamDocConflict[]): Promise<void> {
