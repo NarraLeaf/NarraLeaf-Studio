@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { WorkspaceFreezeReason } from "../core/WorkspaceFreezeService";
+import type { WorkspaceFreezeReason } from "@/lib/app/writeFreeze";
 import { Services, type WorkspaceContext } from "../services";
 import { TeamDocumentsService } from "./TeamDocumentsService";
 import type { TeamDocSync } from "./teamDocSync";

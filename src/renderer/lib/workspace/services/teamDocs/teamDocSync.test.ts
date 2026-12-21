@@ -11,12 +11,14 @@ import { KERNEL_VERSION } from "@shared/authority/kernel";
 import { HistoryService } from "../history/HistoryService";
 import { projectHistoryScope, storySceneHistoryScope } from "../history/historyScopes";
 import { TeamUndo } from "./teamUndo";
-import { applyDictionaryOpToDocument } from "@shared/authority/project";
+import { applyDictionaryOpToDocument, applyProjectOp, projectDocumentPath, projectOpClaimKeys, type ProjectOp } from "@shared/authority/project";
+import { TEAM_DOC_INTENT_LIMIT } from "@shared/types/team";
 import type { LiveDictionaryOp, LiveDocument } from "@shared/live/ops";
 import type { ProjectDictionaryDocument } from "@shared/types/dictionary";
 
 const STORY = "00000000-0000-4000-8000-000000000001";
 const NOW = "2026-11-14T00:00:00.000Z";
+const DICTIONARY = "editor/dictionary.json";
 const BASE_PATH = `editor/story/stories/${STORY}/storydoc.json`;
 
 function fresh(): StoryDocument {
@@ -68,6 +70,11 @@ class FakeServer {
     readonly agreed = new Set<string>();
     /** Every method asked, with the session it came in on. */
     readonly asked: Array<{ method: string; link: string | undefined }> = [];
+    /**
+     * Turn an intent away before it is looked at, as the real server does for a role that does not
+     * edit, a record somebody holds, or a request it cannot read. Null lets it through.
+     */
+    turnAway: ((params: Record<string, unknown>) => { code: string; detail: string } | null) | null = null;
     /** Refuse the next story intent with this reason, once. */
     refuseNext: string | null = null;
     /**
@@ -127,6 +134,12 @@ class FakeServer {
             }
             case "doc.intent": {
                 this.intentIds.push(params.clientId as string);
+                const { document, op: asked, derived } = params;
+                if (new TextEncoder().encode(JSON.stringify({ document, op: asked, derived })).length > TEAM_DOC_INTENT_LIMIT) {
+                    return { ok: false, problem: { code: "bad-params", detail: "that edit is larger than one edit may be" } };
+                }
+                const away = this.turnAway?.(params) ?? null;
+                if (away !== null) return { ok: false, problem: away };
                 const earlier = this.oncePerId ? this.log.find(effect => effect.clientId === params.clientId) : undefined;
                 if (earlier !== undefined) return { ok: true, value: { kind: "effect", effect: earlier } };
                 if ((params.document as { doc: string }).doc === "file") return this.putFile(by, params);
@@ -140,6 +153,9 @@ class FakeServer {
                     && !this.files.has(`editor/voice/${(params.document as { locale: string }).locale}.json`)) {
                     // A language's library the server does not hold: its applier makes the edit a no-op.
                     return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "nothing-there" } };
+                }
+                if ((params.document as { doc: string }).doc !== "story" && this.files.has(projectDocumentPath(params.document as LiveDocument))) {
+                    return this.applyToFile(by, params);
                 }
                 if ((params.document as { doc: string }).doc !== "story") {
                     // Every other document: logged and broadcast; the windows hold their own copies.
@@ -172,6 +188,30 @@ class FakeServer {
             default:
                 throw new Error(`unexpected ${method}`);
         }
+    }
+
+    /** One operation on a document this server holds as text, through the appliers the real one runs. */
+    private applyToFile(by: string, params: Record<string, unknown>): { ok: true; value: unknown } {
+        const document = params.document as LiveDocument;
+        const op = params.op as ProjectOp;
+        const path = projectDocumentPath(document);
+        const keys = projectOpClaimKeys(document, op);
+        const basedOn = params.basedOn as number | undefined;
+        if (basedOn !== undefined && keys.some(key => (this.written.get(key) ?? 0) > basedOn)) {
+            return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "conflict", conflicts: keys } };
+        }
+        const held = new Map<string, unknown>([[path, JSON.parse(this.files.get(path)!)]]);
+        const applied = applyProjectOp({ get: at => held.get(at), set: (at, value) => void held.set(at, value), delete: at => void held.delete(at) }, document, structuredClone(op), { now: NOW });
+        if (!applied.changed) return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "nothing-there" } };
+        this.files.set(path, JSON.stringify(held.get(path), null, 2));
+        const effect = { seq: this.log.length + 1, clientId: params.clientId as string, by, document, op: op as LiveStoryOp, at: NOW };
+        this.log.push(effect);
+        for (const key of keys) this.written.set(key, effect.seq);
+        this.fileWritten.set(path, effect.seq);
+        if (!this.deaf) {
+            for (const listener of this.listeners) listener({ kind: "doc-effect", effect });
+        }
+        return { ok: true, value: { kind: "effect", effect } };
     }
 
     /**
@@ -247,6 +287,8 @@ class Window {
     readonly abandoned: string[] = [];
     /** The project dictionary: the document the early-drawing tests edit. */
     dictionary: ProjectDictionaryDocument = { schemaVersion: 1, entries: [], options: { suggestReadings: false, checkVariants: false } };
+    /** The dictionary is a file of this window's folder: saved by a flush, read again by a reload. */
+    dictionaryOnDisk = false;
     /** Every dictionary operation applied here, in order - drawn, taken back or landed. */
     readonly dictionaryApplied: LiveDictionaryOp[] = [];
     /** Story operations drawn before the server answered them, by the id they went out under. */
@@ -301,9 +343,11 @@ class Window {
                     await settle();
                     throw new Error("save failed");
                 }
+                if (this.dictionaryOnDisk) this.disk.set(DICTIONARY, JSON.stringify(this.dictionary, null, 2));
             },
             reload: async () => {
                 this.reloads += 1;
+                if (this.dictionaryOnDisk) this.dictionary = JSON.parse(this.disk.get(DICTIONARY)!) as ProjectDictionaryDocument;
             },
             digest: async bytes => `d:${new TextDecoder().decode(bytes)}`,
             offer: async () => null,
@@ -445,7 +489,9 @@ class Window {
 
     /** A dictionary gesture, through the sink. */
     setTerm(term: string, reading: string | null): void {
-        this.sink?.({ doc: "dictionary" }, { op: "set-dictionary-entry", term, entry: reading === null ? null : { term, reading } });
+        const op = { op: "set-dictionary-entry", term, entry: reading === null ? null : { term, reading } } as const;
+        if (this.sink?.({ doc: "dictionary" }, op) === true || !this.dictionaryOnDisk) return;
+        applyDictionaryOpToDocument(this.dictionary, structuredClone(op));
     }
 
     terms(): string[] {
@@ -2145,6 +2191,179 @@ describe("a language added to a team project after it was set up", () => {
         expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", reason: "nothing-there", withdrawn: true });
         expect(takes(ada)).toEqual([]);
         expect(server.log.filter(effect => (effect.document as { doc: string }).doc === "file")).toHaveLength(0);
+    });
+});
+
+describe("an edit of another document than the story that did not get through", () => {
+    /** Two windows on one dictionary, which the server holds too. */
+    async function open(names = ["ada"]) {
+        const server = new FakeServer();
+        server.oncePerId = true;
+        const windows = names.map(name => new Window(server, name, true, true));
+        server.files.set(DICTIONARY, JSON.stringify(windows[0]!.dictionary, null, 2));
+        for (const window of windows) {
+            window.dictionaryOnDisk = true;
+            window.disk.set(DICTIONARY, server.files.get(DICTIONARY)!);
+            await window.sync.start();
+        }
+        return { server, windows, ada: windows[0]!, bob: windows[1]! };
+    }
+    const held = (server: FakeServer) => (JSON.parse(server.files.get(DICTIONARY)!) as ProjectDictionaryDocument).entries.map(entry => `${entry.term}:${entry.reading}`);
+    const turns = async (count = 12) => {
+        for (let i = 0; i < count; i += 1) await settle();
+    };
+
+    it("is taken back and told when the server turns it away, and the window goes on", async () => {
+        const { server, ada } = await open();
+        server.turnAway = params => ((params.document as LiveDocument).doc === "dictionary" ? { code: "refused", detail: "your role does not edit" } : null);
+        ada.setTerm("Ada", "a-da");
+        ada.edit(insert("a"));
+        await turns();
+
+        expect(ada.terms()).toEqual([]);
+        expect(ada.notices.filter(notice => notice.kind === "refused")).toEqual([{ kind: "refused", reason: "refused", detail: "your role does not edit", withdrawn: true }]);
+        expect(ada.sync.getView().state).toBe("online");
+        expect(ada.rows()).toEqual(["a"]);
+    });
+
+    it("leaves the story's edits to the same rule, rather than sending one that is always refused for good", async () => {
+        const { server, ada } = await open();
+        server.turnAway = params => ((params.op as LiveStoryOp).op === "insert-block" ? { code: "refused", detail: "not yours to edit" } : null);
+        ada.edit(insert("a"));
+        await turns();
+        expect(ada.sync.getView().state).toBe("online");
+        expect(ada.abandoned).toHaveLength(1);
+        expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", detail: "not yours to edit" });
+    });
+
+    it("is sent again once connected when it never reached the server", async () => {
+        const { server, ada, bob } = await open(["ada", "bob"]);
+        let open2!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (open2 = resolve));
+        ada.setTerm("Ada", "a-da");
+        await settle();
+        ada.setOnline(false);
+        open2();
+        ada.answerGate = null;
+        await turns(4);
+        expect(held(server)).toEqual([]);
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+
+        ada.setOnline(true);
+        await turns();
+        expect(held(server)).toEqual(["Ada:a-da"]);
+        expect(bob.terms()).toEqual(["Ada:a-da"]);
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(ada.state?.unsettled).toBeUndefined();
+    });
+
+    it("lands once when only the answer was lost, with what was edited on top of it", async () => {
+        const { server, ada, bob } = await open(["ada", "bob"]);
+        server.deaf = true;
+        ada.loseAnswers = 1;
+        ada.dropWithAnswer = true;
+        ada.setTerm("Ada", "a-da");
+        await turns(4);
+        server.deaf = false;
+        ada.setTerm("Bea", "be-a");
+
+        ada.setOnline(true);
+        await turns();
+        expect(held(server)).toEqual(["Ada:a-da", "Bea:be-a"]);
+        expect(ada.terms()).toEqual(["Ada:a-da", "Bea:be-a"]);
+        expect(bob.disk.get(DICTIONARY)).toBe(server.files.get(DICTIONARY));
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(server.log.filter(effect => (effect.op as { op: string }).op === "set-dictionary-entry")).toHaveLength(1);
+    });
+
+    it("is sent by the next window when this one closed before the answer", async () => {
+        const { server, ada } = await open();
+        ada.answerGate = new Promise<void>(() => undefined);
+        ada.setTerm("Ada", "a-da");
+        await turns(4);
+        ada.sync.stop();
+
+        const again = new Window(server, "ada", true, true);
+        again.dictionaryOnDisk = true;
+        again.dictionary = structuredClone(ada.dictionary);
+        again.state = ada.state;
+        await again.sync.start();
+        await turns();
+        expect(held(server)).toEqual(["Ada:a-da"]);
+        expect(again.terms()).toEqual(["Ada:a-da"]);
+    });
+
+    it("is kept as a conflict, with the author's document, when it is refused after all", async () => {
+        const { server, ada } = await open();
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.setTerm("Ada", "a-da");
+        await settle();
+        ada.setOnline(false);
+        release();
+        ada.answerGate = null;
+        await turns(4);
+        server.turnAway = params => (params.basedOn === undefined ? null : { code: "refused", detail: "somebody holds it" });
+
+        ada.setOnline(true);
+        await turns();
+        expect(ada.sync.getView().state).toBe("online");
+        expect(ada.terms()).toEqual([]);
+        const conflicts = ada.sync.getView().conflicts;
+        expect(conflicts).toMatchObject([{ kind: "file", path: DICTIONARY, reason: "refused", detail: "somebody holds it" }]);
+        expect(new TextDecoder().decode((conflicts[0] as { mine: Uint8Array }).mine)).toContain("a-da");
+    });
+
+    it("does not go over what a teammate wrote to the same document meanwhile", async () => {
+        const { server, ada, bob } = await open(["ada", "bob"]);
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.setTerm("Ada", "mine");
+        await settle();
+        ada.setOnline(false);
+        release();
+        ada.answerGate = null;
+        await turns(4);
+        bob.setTerm("Ada", "theirs");
+        await turns(4);
+
+        ada.setOnline(true);
+        await turns();
+        expect(held(server)).toEqual(["Ada:theirs"]);
+        expect(ada.terms()).toEqual(["Ada:theirs"]);
+        expect(ada.sync.getView().conflicts).toMatchObject([{ kind: "file", path: DICTIONARY, reason: "conflict" }]);
+    });
+
+    it("keeps an undo step whose answer was lost, as the edit it took back was kept", async () => {
+        const { server, ada } = await open();
+        ada.setTerm("Ada", "a-da");
+        await turns(4);
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        expect(ada.history!.undo(projectHistoryScope())).toBe(true);
+        await settle();
+        ada.setOnline(false);
+        release();
+        ada.answerGate = null;
+        await turns(4);
+        expect(ada.terms()).toEqual([]);
+
+        ada.setOnline(true);
+        await turns();
+        expect(held(server)).toEqual([]);
+        expect(ada.terms()).toEqual([]);
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+    });
+
+    it("sends a document whose save was still pending when the connection came back", async () => {
+        const { server, ada } = await open();
+        ada.setOnline(false);
+        await turns(4);
+        ada.setTerm("Ada", "a-da");
+        expect(ada.disk.get(DICTIONARY)).not.toContain("a-da");
+        ada.setOnline(true);
+        await turns();
+        expect(held(server)).toEqual(["Ada:a-da"]);
     });
 });
 

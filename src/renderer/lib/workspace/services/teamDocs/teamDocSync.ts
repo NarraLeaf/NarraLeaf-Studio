@@ -1,5 +1,6 @@
 import type { LiveDerived, LiveDocument, LiveStoryOp } from "@shared/live/ops";
 import { isProjectDocumentPath, isWholeFilePath, PROJECT_AREAS, projectAreaOf, projectDocumentPath, type ProjectArea, type ProjectOp, type TeamFileContent, type TeamFileDocument, type TeamFileOp, type TeamStoryLibraryOp } from "@shared/authority/project";
+import { projectOpClaimKeys } from "@shared/authority/project";
 import type { StoryDocument, StoryId, StoryLibraryEntry } from "@shared/types/story";
 import { storyDiffToOps } from "@shared/story/storyDiffToOps";
 import { applyStoryOpToDocument } from "@shared/story/applyStoryOp";
@@ -80,6 +81,17 @@ export class TeamDocSync {
      * {@link TeamDocReplay.ifLanded}) and clears this.
      */
     private readonly unanswered = new Map<string, { storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp }>();
+    /**
+     * This window's edits of every other document that were sent live and not answered yet, by id, in
+     * the order they were made. Each is on screen already ({@link early}), and so in the documents an
+     * offline base is taken from: nothing would show it as a change. So one still here when a follow
+     * begins is sent again, under the same id - the server keeps one effect per id, so one that did
+     * land is answered with what it did.
+     */
+    private readonly unsettled = new Map<string, TeamDocSentEdit>();
+    /** Whole files sent whose answer never came, by the id each went out under. */
+    private readonly unansweredFiles = new Set<string>();
+    private saveQueued = false;
     /**
      * While a follow brings this window in step: the id of each effect applied, by seq, so the
      * replay can tell which of {@link unanswered} the server applied. Null outside a follow.
@@ -288,6 +300,8 @@ export class TeamDocSync {
         this.replay = held?.replay ?? null;
         this.set({ conflicts: (held?.conflicts ?? []).map(loadConflict) });
         this.appliedSeq = held?.seq ?? -1;
+        this.unsettled.clear();
+        for (const edit of held?.unsettled ?? []) this.unsettled.set(edit.clientId, { ...edit, here: true });
         this.diverged = held !== null && held.seq < 0 && held.offline !== undefined;
         this.known = new Map(Object.entries(held?.files ?? {}));
         this.knownLoaded = held?.files !== undefined;
@@ -469,9 +483,14 @@ export class TeamDocSync {
         const fileBase = offline?.seq ?? this.appliedSeq;
         let fileChanges: TeamFileChange[] = [];
         const putBack: string[] = [];
+        /** Every edit this window sent whose answer it never heard, by id. */
+        const own = new Set([...this.unsettled.keys(), ...this.unanswered.keys(), ...this.unansweredFiles, ...(this.replay?.ifLanded?.clientIds ?? [])]);
         this.fileHolds += 1;
         try {
+            for (const edit of [...this.unsettled.values()]) this.keepHere(edit);
             if (files !== undefined && mayEdit && fileBase >= 0) {
+                // What an editor holds and has not saved yet is a change like any other.
+                await files.flush();
                 if (offline?.files !== undefined) {
                     fileChanges = await changesSince(files, new Map(Object.entries(offline.files)), "all");
                 } else if (this.knownLoaded) {
@@ -513,9 +532,17 @@ export class TeamDocSync {
                 this.unanswered.clear();
             }
 
+            const resent = await this.sendUnsettled(fileBase, own);
+            if (resent === null) {
+                if (!this.lost(generation, link)) await this.goOffline();
+                return;
+            }
+            putBack.push(...resent.refused);
+
             // A refused file is recorded before any server version can replace the author's copy.
             for (const change of fileChanges) {
-                const answer = await this.sendFile(change, fileBase);
+                if (resent.refused.includes(change.path)) continue;
+                const answer = await this.sendFile(change, resent.basedOn);
                 if (answer.kind === "refusal" && answer.reason === "unreachable") {
                     // Not sent at all (the connection went): read again from disk on the next follow.
                     if (!this.lost(generation, link)) await this.goOffline();
@@ -550,6 +577,7 @@ export class TeamDocSync {
         } finally {
             this.fileHolds -= 1;
         }
+        this.unansweredFiles.clear();
         if (this.lost(generation, link)) return;
 
         await this.catchUp(seq);
@@ -615,6 +643,78 @@ export class TeamDocSync {
         if (this.lost(generation, link)) return;
         this.install(mayEdit ? this.handler : null);
         this.set({ state: "online", seq: this.appliedSeq });
+    }
+
+    /**
+     * Send again every edit in {@link unsettled} the server does not have, against `base`. Answers the
+     * documents of those it would not take - each kept as a conflict with what the author has, to be
+     * put back as the server holds it - and the seq the author's other files can be sent against:
+     * `base` moved past every effect right after it that is one of `own`, since the author made the
+     * rest on top of those. Null when the connection went.
+     */
+    private async sendUnsettled(base: number, own: ReadonlySet<string>): Promise<{ basedOn: number; refused: string[] } | null> {
+        const refused: string[] = [];
+        if (base < 0) {
+            // Nothing says what these were made against. The copy they are in is recorded whole before
+            // the server's replaces it (see `keepLocalWork`).
+            this.unsettled.clear();
+        }
+        if (own.size === 0 || base < 0) return { basedOn: base, refused };
+        const log = (await this.readLog(base)) ?? [];
+        const landed = new Set(log.map(effect => effect.clientId));
+        const restored = log.some(isRestore);
+        const others = new Set(log.filter(effect => !own.has(effect.clientId)).flatMap(touchedBy));
+        let basedOn = base;
+        for (const effect of log) {
+            if (effect.seq !== basedOn + 1 || !own.has(effect.clientId)) break;
+            basedOn = effect.seq;
+        }
+        for (const edit of [...this.unsettled.values()]) {
+            const { clientId, document, op, derived } = edit;
+            if (landed.has(clientId)) {
+                this.unsettled.delete(clientId);
+                continue;
+            }
+            const path = projectDocumentPath(document);
+            // The server tells two edits of one record apart where the record has a claim. Where it has
+            // none the later edit wins, which is right for one just made and not for one made before
+            // what a teammate wrote since.
+            const stale = restored || refused.includes(path) || (others.has(path) && projectOpClaimKeys(document, op).length === 0);
+            const answer: TeamDocAnswer = stale ? { kind: "refusal", reason: "conflict" } : await this.send(document, op, derived, basedOn, clientId);
+            if (answer.kind === "refusal" && answer.reason === "unreachable") return null;
+            this.unsettled.delete(clientId);
+            if (answer.kind === "effect") {
+                if (answer.seq === basedOn + 1) basedOn = answer.seq;
+                continue;
+            }
+            if (answer.reason === "nothing-there") {
+                if (isLibrary(document)) await this.ensureLibrary(path);
+                continue;
+            }
+            if (!refused.includes(path)) refused.push(path);
+            await this.refuseDocument(path, answer);
+        }
+        await this.persist();
+        return { basedOn, refused };
+    }
+
+    /** Keep what the author has of a document whose edit was refused, before the server's replaces it. */
+    private async refuseDocument(path: string, answer: { reason: string; detail?: string }): Promise<void> {
+        const files = this.ports.files;
+        if (files === undefined) {
+            this.ports.notify({ kind: "refused", reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) });
+            return;
+        }
+        this.skipThrough.set(path, Number.POSITIVE_INFINITY);
+        await files.flush();
+        await this.addConflicts([{ kind: "file", path, mine: await files.read(path), reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
+    }
+
+    /** Put an edit that got no answer into this window's copy for good, if it is not in it yet. */
+    private keepHere(edit: TeamDocSentEdit): void {
+        if (edit.here) return;
+        edit.here = true;
+        this.applyOwn(edit.clientId, edit.document, edit.op, edit.derived);
     }
 
     /** Follow again after a while, when what stopped the last one was not the connection. */
@@ -746,6 +846,7 @@ export class TeamDocSync {
             ...(offline === undefined ? {} : { offline }),
             ...(this.knownLoaded ? { files: Object.fromEntries(this.known) } : {}),
             ...(this.replay === null ? {} : { replay: this.replay }),
+            ...(this.unsettled.size === 0 ? {} : { unsettled: this.unsettledState() }),
             ...(this.view.conflicts.length === 0 ? {} : { conflicts: this.view.conflicts.map(storeConflict) }),
         };
     }
@@ -1461,15 +1562,23 @@ export class TeamDocSync {
         const files = this.ports.files;
         if (files === undefined) return { kind: "refusal", reason: "rejected", detail: "files are not kept in step here" };
         const content = await contentFor(files, change.path, change.bytes);
+        if (content === "unsendable" && (this.agreed === null || this.agreed !== this.ports.link())) {
+            // The connection went while the bytes were going up: nothing is wrong with the file.
+            return { kind: "refusal", reason: "unreachable" };
+        }
         if (content === "unsendable") {
             return { kind: "refusal", reason: "unsendable", detail: `${change.path} could not be sent` };
         }
         const op: TeamFileOp = { op: "put-file", content };
-        return this.send({ doc: "file", path: change.path }, op, undefined, basedOn);
+        const clientId = this.mintClientId();
+        const answer = await this.send({ doc: "file", path: change.path }, op, undefined, basedOn, clientId);
+        if (answer.kind === "refusal" && answer.reason === "unreachable") this.unansweredFiles.add(clientId);
+        return answer;
     }
 
     private apply(effect: TeamDocEffect): void {
         this.seen?.set(effect.seq, effect.clientId);
+        this.unsettled.delete(effect.clientId);
         const document = effect.document as LiveDocument | { doc?: unknown } | null;
         if (document === null || typeof document !== "object" || typeof document.doc !== "string" || document.doc === "project") {
             // About the project as a whole, not a document to apply it to.
@@ -1563,37 +1672,56 @@ export class TeamDocSync {
         sent?.(clientId);
         if (uiTransaction) this.uiTransactions.set(clientId, uiTransaction(clientId));
         this.early?.show(document as LiveDocument, op, derived, clientId);
-        void this.send(document, op, derived, undefined, clientId).then(async answer => {
-            if (answer.kind === "refusal" && this.held) await this.released();
-            if (answer.kind === "refusal" && answer.reason === "unreachable") {
-                // Never reached the server (the connection went, or the new one has not agreed):
-                // it goes into this window's copy and is replayed, rather than lost.
-                void this.dropLink().then(() => {
-                    // The server may have applied it and only the answer been lost: kept, so the
-                    // replay can tell which it was (see TeamDocReplay.ifLanded).
-                    if (document.doc === "story") this.unanswered.set(clientId, { storyId: document.storyId, op: op as LiveStoryOp | TeamStoryLibraryOp });
-                    try {
-                        this.applyOwn(clientId, document as LiveDocument, op, derived);
-                    } catch (error) {
-                        this.unanswered.delete(clientId);
-                        this.ports.undo?.abandoned(clientId);
-                        this.noteAnswer(clientId, false);
-                        const withdrawn = this.withdraw(document as LiveDocument, clientId);
-                        this.ports.notify({ kind: "refused", reason: "unreachable", detail: error instanceof Error ? error.message : String(error), withdrawn });
-                    }
-                });
-                return;
-            }
-            if (answer.kind === "refusal" && answer.reason === "nothing-there" && isLibrary(document as LiveDocument)) {
+        this.sendLive(document as LiveDocument, op, derived, clientId, answer => {
+            if (answer.reason === "nothing-there" && isLibrary(document as LiveDocument)) {
                 void this.repairLibrary(document as LiveDocument, op, derived, clientId);
                 return;
             }
-            if (answer.kind === "refusal") {
-                this.refuseOwn(document as LiveDocument, clientId, answer);
-            }
+            this.refuseOwn(document as LiveDocument, clientId, answer);
         });
         return true;
     };
+
+    /**
+     * Send an edit of this window's own that is on screen already. One the server refuses is handed to
+     * `refused`; one that gets no answer is kept, in this window's copy and to be sent again.
+     */
+    private sendLive(document: LiveDocument, op: ProjectOp, derived: LiveDerived | undefined, clientId: string, refused: (answer: { reason: string; detail?: string }) => void): void {
+        if (document.doc !== "story") {
+            this.unsettled.set(clientId, { clientId, document, op: structuredClone(op), ...(derived === undefined ? {} : { derived: structuredClone(derived) }) });
+            this.saveSoon();
+        }
+        void this.send(document, op, derived, undefined, clientId).then(async answer => {
+            if (answer.kind === "effect") {
+                this.unsettled.delete(clientId);
+                return;
+            }
+            if (this.held) await this.released();
+            if (answer.reason !== "unreachable") {
+                this.unsettled.delete(clientId);
+                refused(answer);
+                return;
+            }
+            // Never reached the server (the connection went, or the new one has not agreed), or did and
+            // only the answer was lost: it goes into this window's copy, and the next follow finds out.
+            const waiting = this.unsettled.get(clientId);
+            if (document.doc !== "story" && waiting === undefined) return;
+            await this.dropLink();
+            try {
+                if (document.doc === "story") {
+                    // Kept, so the replay can tell which it was (see TeamDocReplay.ifLanded).
+                    this.unanswered.set(clientId, { storyId: document.storyId, op: op as LiveStoryOp | TeamStoryLibraryOp });
+                    this.applyOwn(clientId, document, op, derived);
+                } else if (this.unsettled.has(clientId)) {
+                    this.keepHere(waiting!);
+                }
+            } catch (error) {
+                this.unanswered.delete(clientId);
+                this.unsettled.delete(clientId);
+                this.refuseOwn(document, clientId, { reason: "unreachable", detail: error instanceof Error ? error.message : String(error) });
+            }
+        });
+    }
 
     /**
      * One of this window's edits was refused: it leaves the undo, an agent waiting on it hears so,
@@ -1704,17 +1832,7 @@ export class TeamDocSync {
         } else {
             this.early?.show(document, op, derived, clientId);
         }
-        void this.send(document, op, derived, undefined, clientId).then(async answer => {
-            if (answer.kind === "refusal") {
-                if (this.held) await this.released();
-                this.ports.undo?.abandoned(clientId);
-                this.noteAnswer(clientId, false);
-                const withdrawn = this.withdraw(document, clientId);
-                if (answer.reason !== "unreachable") {
-                    this.ports.notify({ kind: "refused", reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }), ...(withdrawn ? { withdrawn } : {}) });
-                }
-            }
-        });
+        this.sendLive(document, op, derived, clientId, answer => this.refuseOwn(document, clientId, answer));
         return clientId;
     }
 
@@ -1764,6 +1882,7 @@ export class TeamDocSync {
         basedOn?: number,
         clientId: string = this.mintClientId(),
     ): Promise<TeamDocAnswer> {
+        const link = this.agreed;
         const answered = await this.ports.call("doc.intent", {
             clientId,
             document,
@@ -1772,13 +1891,17 @@ export class TeamDocSync {
             ...(basedOn === undefined ? {} : { basedOn }),
         });
         if (!answered.ok) {
-            // An explicit UI denial must withdraw the optimistic edit and keep it out of offline replay.
-            // Only `refused`, and only for the interface: the other outer codes are conditions a retry
-            // outlives (a lapsed sign-in renews, a server coming back answers), and an edit kept for
-            // replay is recovered while one withdrawn is lost. The interface is the document whose
-            // edit is also owed to a reserved history command and to the agent that asked for it.
-            const reason = document.doc === "ui" && answered.problem.code === "refused" ? "refused" : "unreachable";
-            return { kind: "refusal", reason, detail: answered.problem.detail };
+            // Turned away before the edit was looked at. Two of the codes are still about the edit, and
+            // the same edit sent again is answered the same: `refused` (the account does not edit this,
+            // somebody holds it) and `bad-params` (the server cannot read it). Those are told, or kept
+            // as a conflict, like any refusal; keeping one for replay would stop every later edit
+            // behind it for good. `refused` is also how a connection that has not agreed a kernel is
+            // answered, so it is only believed while the connection it was asked on still stands. The
+            // other codes are conditions a retry outlives: a lapsed sign-in renews, a server comes back.
+            const code = answered.problem.code;
+            const stands = link !== null && link === this.agreed && link === this.ports.link();
+            const about = code === "bad-params" ? "rejected" : code === "refused" && (stands || document.doc === "ui") ? "refused" : null;
+            return { kind: "refusal", reason: about ?? "unreachable", detail: answered.problem.detail };
         }
         const kind = readText(answered.value, "kind");
         if (kind === "effect") {
@@ -1786,7 +1909,7 @@ export class TeamDocSync {
             if (effect !== null) {
                 this.accept(effect);
             }
-            return { kind: "effect" };
+            return { kind: "effect", seq: effect?.seq ?? 0 };
         }
         const reason = readText(answered.value, "reason") ?? "refused";
         const detail = readText(answered.value, "detail");
@@ -1899,8 +2022,23 @@ export class TeamDocSync {
             ...(this.offlineBase === null ? {} : { offline: this.offlineBase }),
             ...(this.knownLoaded ? { files: Object.fromEntries(this.known) } : {}),
             ...(replay === null ? {} : { replay }),
+            ...(this.unsettled.size === 0 ? {} : { unsettled: this.unsettledState() }),
             ...(conflicts.length === 0 ? {} : { conflicts: conflicts.map(storeConflict) }),
         };
+    }
+
+    private unsettledState(): TeamDocState["unsettled"] {
+        return [...this.unsettled.values()].map(({ here: _here, ...edit }) => edit);
+    }
+
+    /** Write the state once for however many edits go out before it is written. */
+    private saveSoon(): void {
+        if (this.saveQueued) return;
+        this.saveQueued = true;
+        void this.queueState(() => {
+            this.saveQueued = false;
+            return this.writeState(this.snapshotState());
+        }).catch(error => this.storageFailure(error));
     }
 
     private async writeState(state: TeamDocState): Promise<void> {
@@ -2059,6 +2197,16 @@ type TeamDocReplay = {
     };
 };
 
+/** An edit of a document other than the story, sent live and not answered yet. */
+type TeamDocSentEdit = {
+    clientId: string;
+    document: LiveDocument;
+    op: ProjectOp;
+    derived?: LiveDerived;
+    /** Whether it is part of this window's copy, rather than drawn over it until the answer comes. */
+    here?: boolean;
+};
+
 type StoredTeamDocConflict =
     | Extract<TeamDocConflict, { kind: "story" }>
     | (Omit<Extract<TeamDocConflict, { kind: "file" }>, "mine"> & { mine: string | null });
@@ -2071,6 +2219,8 @@ export type TeamDocState = {
     files?: Record<string, string>;
     /** Story replay work survives interruptions before its conflicts have been recorded. */
     replay?: TeamDocReplay;
+    /** Edits of other documents than the story that were sent and not answered: the next follow sends them again. */
+    unsettled?: Array<Omit<TeamDocSentEdit, "here">>;
     /** Unresolved conflicts; file bytes are base64 for the JSON store. */
     conflicts?: StoredTeamDocConflict[];
 };
@@ -2099,7 +2249,7 @@ function sameConflict(left: TeamDocConflict, right: TeamDocConflict): boolean {
 
 export type TeamDocOutcome<T> = { ok: true; value: T } | { ok: false; problem: { detail: string; code?: string } };
 
-type TeamDocAnswer = { kind: "effect" } | { kind: "refusal"; reason: string; detail?: string };
+type TeamDocAnswer = { kind: "effect"; seq: number } | { kind: "refusal"; reason: string; detail?: string };
 
 export type TeamDocNotice =
     /** `withdrawn`: the edit was already on screen and has been taken back off it. */
@@ -2201,6 +2351,22 @@ type LibraryOutcome = "created" | "held" | "failed";
 /** Whether a document is one language's library - what a language added to a team project lacks on the server. */
 function isLibrary(document: LiveDocument): boolean {
     return document.doc === "voice" || document.doc === "localization";
+}
+
+/** Every file an effect wrote, as far as its own words say. */
+function touchedBy(effect: TeamDocEffect): string[] {
+    const document = effect.document as LiveDocument | TeamFileDocument;
+    const derived = effect.derived as LiveDerived | undefined;
+    try {
+        return [
+            projectDocumentPath(document),
+            ...Object.keys(derived?.translations ?? {}).map(locale => projectDocumentPath({ doc: "localization", locale })),
+            ...Object.keys(derived?.voice ?? {}).map(locale => projectDocumentPath({ doc: "voice", locale })),
+        ];
+    } catch {
+        // About the project as a whole, or an address this window cannot place.
+        return [];
+    }
 }
 
 /** Whether an effect is the log's own step for a version put back as the current state. */
