@@ -12,7 +12,7 @@ import {
     installCommandLineRunEnd,
     readCommandLineRunIdentity,
 } from '@/app/application/commandLineRunEnd';
-import { installWindowTag, readWindowTag } from '@shared/utils/windowTag';
+import { installWindowTag, keepTaggedWindowsDrawing, readWindowTag } from '@shared/utils/windowTag';
 import { isMcpStdioLaunch } from '@/app/application/managers/agent/agentStdioBridge';
 import { startAgentStdioBridge } from '@/app/application/managers/agent/agentStdioMain';
 
@@ -40,6 +40,7 @@ commandLineRun?.useLog(line => bootLogger.info(`[CommandLine] ${line}`));
 // label when the launch asked for one. See `windowTag.ts`.
 if (!mcpStdioBridge) {
     installWindowTag(electronApp, readWindowTag(process.env));
+    keepTaggedWindowsDrawing(electronApp.commandLine, readWindowTag(process.env));
 }
 
 /**
