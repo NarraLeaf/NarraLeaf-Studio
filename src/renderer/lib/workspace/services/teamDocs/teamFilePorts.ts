@@ -1,6 +1,6 @@
 import { collectTransfer, listTransfers, offerTransfer } from "@/lib/team/teamTransfer";
 import { isVersioned } from "@shared/vcs/workingSet";
-import { ASSET_CONTENT_ROOT } from "@shared/authority/project";
+import { ASSET_CONTENT_ROOT, isTeamFilePath } from "@shared/authority/project";
 import { FsRejectErrorCode } from "@shared/types/os";
 import { BaseFileSystemService } from "../core/FileSystem";
 import { Services, type WorkspaceContext } from "../services";
@@ -29,6 +29,14 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
         const folded = separator === "\\";
         const inside = folded ? normalized.toLowerCase().startsWith(`${base.toLowerCase()}/`) : normalized.startsWith(`${base}/`);
         return inside ? normalized.slice(base.length + 1) : null;
+    };
+    // The last check before the disk, whoever asked: this port changes the files the project
+    // shares and no others, so a path that reached it some other way is a fault, not a write.
+    const shared = (path: string): string => {
+        if (!isTeamFilePath(path)) {
+            throw new Error(`Not a file this project shares: ${JSON.stringify(path)}`);
+        }
+        return path;
     };
     const ensureParent = async (path: string) => {
         const at = path.lastIndexOf("/");
@@ -63,12 +71,12 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
             throw new Error(`Could not read ${absolute(path)}: ${read.error.message}`);
         },
         write: async (path, bytes) => {
-            await ensureParent(path);
+            await ensureParent(shared(path));
             const written = await BaseFileSystemService.writeRaw(absolute(path), bytes);
             if (!written.ok) throw new Error(written.error.message);
         },
         remove: async path => {
-            await BaseFileSystemService.deleteFile(absolute(path));
+            await BaseFileSystemService.deleteFile(absolute(shared(path)));
         },
         flush: async () => {
             const result = await flushPendingSaves(ctx);

@@ -22,6 +22,27 @@ function ports() {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe("Team file writes", () => {
+    it("writes and removes only files the project shares", async () => {
+        const write = vi.spyOn(BaseFileSystemService, "writeRaw").mockResolvedValue({ ok: true, data: undefined } as never);
+        const remove = vi.spyOn(BaseFileSystemService, "deleteFile").mockResolvedValue({ ok: true, data: undefined } as never);
+        vi.spyOn(BaseFileSystemService, "createDir").mockResolvedValue({ ok: true, data: undefined } as never);
+        const port = ports();
+
+        for (const path of [".git/config", ".GIT/config", ".git./config", ".nlstudio/build/last-run.json", "../outside.txt", "editor/story/index.json"]) {
+            await expect(port.write(path, bytes), path).rejects.toThrow("Not a file this project shares");
+            await expect(port.remove(path), path).rejects.toThrow("Not a file this project shares");
+        }
+        expect(write).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+
+        await port.write("editor/save-schema.json", bytes);
+        await port.remove("editor/save-schema.json");
+        expect(write).toHaveBeenCalledWith("/project/editor/save-schema.json", bytes);
+        expect(remove).toHaveBeenCalledWith("/project/editor/save-schema.json");
+    });
+});
+
 describe("Team file scan failures", () => {
     it.each(["whole", "all"] as const)("stops a %s scan when the project directory cannot be listed", async scope => {
         vi.spyOn(BaseFileSystemService, "list").mockResolvedValue(failure());

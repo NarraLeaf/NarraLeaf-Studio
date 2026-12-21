@@ -58,7 +58,7 @@ import type { StoryDocument, StoryId, StoryLibraryEntry, StoryLibraryIndex } fro
 import { applyStoryOpToDocument, storyOpSceneReach } from "@shared/story/applyStoryOp";
 import { createEmptyStoryLibraryIndex } from "@shared/story/storyModel";
 import { applyStoryOpToLibrary } from "./storyFiles";
-import { isVersioned } from "@shared/vcs/workingSet";
+import { foldPath, isPortableVersionedPath } from "@shared/vcs/workingSet";
 import { STORY_COMMENTS_DOCUMENT_PATH } from "@shared/documents/specs/storyComments";
 
 /**
@@ -210,8 +210,11 @@ const AREA_BY_KIND: Readonly<Record<string, ProjectArea>> = {
  * file a later Studio adds - is the game's configuration, so a new kind of file is guarded as
  * closely as the most guarded area rather than left open.
  */
-export function projectAreaOf(path: string): ProjectArea {
-    const kind = specFor(path)?.kind;
+export function projectAreaOf(spelled: string): ProjectArea {
+    // By the path as a disk that ignores case compares it: `Editor/UI/x.json` is the interface's on
+    // Windows and macOS, and an area is a permission, so it is not left to the spelling.
+    const path = foldPath(spelled);
+    const kind = (specFor(spelled) ?? specFor(path))?.kind;
     const byKind = kind === undefined ? undefined : AREA_BY_KIND[kind];
     if (byKind !== undefined) {
         return byKind;
@@ -240,10 +243,19 @@ export const ASSET_CONTENT_ROOT = "assets/content";
  * comments' offline copy, whose truth is the server's threads; and the repository's own ignore file.
  */
 export function isTeamFilePath(path: string): boolean {
-    if (!isVersioned(path) || path.includes("\\") || path.startsWith("/") || path === ".loreignore") {
+    // A put names a path somebody else chose, and whoever applies it writes there: it has to be the
+    // same file on every disk (see isPortableVersionedPath), and it may not be one of the paths
+    // below under another spelling either - `Editor/Story/index.json` is the story library on
+    // Windows and macOS.
+    if (!isPortableVersionedPath(path) || !travelsAsFile(path)) {
         return false;
     }
-    if (path === STORY_COMMENTS_DOCUMENT_PATH || path === STORY_LIBRARY_FILE) {
+    const folded = foldPath(path);
+    return folded === path || travelsAsFile(folded);
+}
+
+function travelsAsFile(path: string): boolean {
+    if (path === ".loreignore" || path === STORY_COMMENTS_DOCUMENT_PATH || path === STORY_LIBRARY_FILE) {
         return false;
     }
     return specFor(path)?.kind !== "story";

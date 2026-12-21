@@ -254,6 +254,37 @@ describe("a team project's documents", () => {
             expect(isTeamFilePath(".loreignore")).toBe(false);
         });
 
+        it("refuses a path that is a kept-out file under another spelling", () => {
+            // Each of these is the file on its right on Windows or macOS, and whoever applies a put
+            // writes where it says.
+            for (const path of [
+                ".GIT/config",
+                ".git./config",
+                "GIT~1/config",
+                ".git::$INDEX_ALLOCATION/config",
+                ".NLSTUDIO/build/last-run.json",
+                ".LORE/config.toml",
+                ".LoreIgnore",
+                "Editor/Story/index.json",
+                "editor/Story-Comments.json",
+                STORY_PATH.toUpperCase(),
+                "editor//variables.json",
+                "editor\\variables.json",
+                "/editor/variables.json",
+            ]) {
+                expect(isTeamFilePath(path), path).toBe(false);
+                expect(isWholeFilePath(path), path).toBe(false);
+            }
+        });
+
+        it("reads a path's area without regard to case", () => {
+            expect(projectAreaOf("editor/ui/x.json")).toBe("ui");
+            expect(projectAreaOf("Editor/UI/x.json")).toBe("ui");
+            expect(projectAreaOf("Assets/content/aa/bb/cc")).toBe("assets");
+            expect(projectAreaOf("EDITOR/story/animations/a.json")).toBe("story");
+            expect(projectAreaOf("editor/save-schema.json")).toBe("config");
+        });
+
         it("puts, replaces and removes a file, and says when nothing changed", () => {
             const view = memory({});
             const doc = { doc: "file", path: "editor/save-schema.json" } as const;
