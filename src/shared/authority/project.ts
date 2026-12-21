@@ -1082,13 +1082,22 @@ export function assetBytesOf(op: ProjectOp): Array<{ assetType: string; assetId:
         for (const create of op.creates) {
             const id = (create.record as { id?: unknown }).id;
             if (create.bytes.from === "transfer" && typeof id === "string") {
-                for (const part of create.bytes.parts) found.push({ assetType: op.assetType, assetId: id, ...part });
+                for (const part of create.bytes.parts) found.push(assetPartOf(op.assetType, id, part));
             }
         }
     } else if (op.op === "replace-asset-content" && op.bytes.from === "transfer") {
-        for (const part of op.bytes.parts) found.push({ assetType: op.assetType, assetId: op.assetId, ...part });
+        for (const part of op.bytes.parts) found.push(assetPartOf(op.assetType, op.assetId, part));
     }
     return found;
+}
+
+/**
+ * One transfer of one asset, field by field. Never the part spread over the asset: a part is what
+ * another machine sent, and one carrying an `assetId` of its own would otherwise name its bytes as
+ * some other asset's.
+ */
+function assetPartOf(assetType: string, assetId: string, part: { transferId: string; path: string | null; size: number; digest: string }) {
+    return { assetType, assetId, transferId: part.transferId, path: part.path, size: part.size, digest: part.digest };
 }
 
 /**
@@ -1096,10 +1105,34 @@ export function assetBytesOf(op: ProjectOp): Array<{ assetType: string; assetId:
  * collects them and writes them at the file's path in the next saved version.
  */
 export function fileBytesOf(document: ProjectDocument, op: ProjectOp): { path: string; transferId: string; digest: string; size: number } | undefined {
-    if (document.doc !== "file" || op.op !== "put-file" || op.content === null || !("blob" in op.content)) {
+    if (document.doc !== "file" || op.op !== "put-file" || op.content === null || typeof op.content !== "object" || !("blob" in op.content)) {
         return undefined;
     }
-    return { path: document.path, ...op.content.blob };
+    const transfer = fileTransferOf(op.content.blob);
+    // The path is the one the edit was addressed to, which is the one that was checked. The transfer
+    // is read field by field: spread here, a `path` riding inside it replaced the checked one, and
+    // the server writes the bytes wherever this answers.
+    return transfer === null ? undefined : { path: document.path, ...transfer };
+}
+
+/**
+ * A whole file's transfer as `put-file` names one, or null when what arrived is not exactly that:
+ * an id, a SHA-256 in lowercase hex, a length, and nothing else. "Nothing else" is part of the shape
+ * because whatever reads this next may take a field it finds for its own.
+ */
+function fileTransferOf(blob: unknown): { transferId: string; digest: string; size: number } | null {
+    if (blob === null || typeof blob !== "object" || Array.isArray(blob)) {
+        return null;
+    }
+    const { transferId, digest, size } = blob as { transferId?: unknown; digest?: unknown; size?: unknown };
+    if (typeof transferId !== "string" || typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)
+        || typeof size !== "number" || !Number.isInteger(size) || size < 0) {
+        return null;
+    }
+    if (Object.keys(blob).some(key => key !== "transferId" && key !== "digest" && key !== "size")) {
+        return null;
+    }
+    return { transferId, digest, size };
 }
 
 /* ------------------------------------------------------------------ whole files */
@@ -1123,12 +1156,11 @@ function applyPutFile(view: KernelProjectView, path: string, op: TeamFileOp): Pr
         }
         next = parseProjectFile(path, content.data);
     } else if ("blob" in content) {
-        const blob = content.blob as { transferId?: unknown; digest?: unknown; size?: unknown } | null;
-        if (blob === null || typeof blob !== "object" || typeof blob.transferId !== "string" || typeof blob.digest !== "string"
-            || !/^[0-9a-f]{64}$/.test(blob.digest) || typeof blob.size !== "number" || !Number.isInteger(blob.size) || blob.size < 0) {
+        const blob = fileTransferOf(content.blob);
+        if (blob === null) {
             throw new Error(`a file's transfer is malformed: ${path}`);
         }
-        next = { $file: 1, blob: { transferId: blob.transferId, digest: blob.digest, size: blob.size } };
+        next = { $file: 1, blob };
     } else {
         if ((content.encoding !== "utf8" && content.encoding !== "base64") || typeof content.data !== "string") {
             throw new Error(`a file's content is malformed: ${path}`);

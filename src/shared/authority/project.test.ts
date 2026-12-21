@@ -314,6 +314,43 @@ describe("a team project's documents", () => {
             expect(fileBytesOf(doc, op)).toEqual({ path: "icon.png", transferId: "t1", digest: DIGEST, size: 9 });
             expect(projectOpClaimKeys(doc, op)).toEqual(["file:icon.png"]);
         });
+
+        it("names a transfer's bytes at the path the edit was addressed to, whatever the transfer says of itself", () => {
+            // The address is what was checked; a transfer that also carried a `path` used to be believed
+            // over it, and the server writes the bytes wherever this answers.
+            const doc = { doc: "file", path: "icon.png" } as const;
+            const smuggled = { op: "put-file", content: { blob: { transferId: "t1", digest: DIGEST, size: 9, path: ".lore/config.toml" } } } as never;
+            expect(fileBytesOf(doc, smuggled)).toBeUndefined();
+            const view = memory({});
+            expect(() => applyProjectOp(view, doc, smuggled, { now: NOW })).toThrow(/transfer is malformed/);
+            expect(view.files.size).toBe(0);
+
+            // Nothing that is not a transfer is read as one, and nothing here throws on the way.
+            for (const blob of [null, "t1", 7, [], { transferId: "t1" }, { transferId: "t1", digest: "short", size: 9 }, { transferId: "t1", digest: DIGEST, size: -1 }, { transferId: 5, digest: DIGEST, size: 9 }]) {
+                const op = { op: "put-file", content: { blob } } as never;
+                expect(fileBytesOf(doc, op)).toBeUndefined();
+                expect(() => applyProjectOp(view, doc, op, { now: NOW })).toThrow(/malformed/);
+            }
+            expect(fileBytesOf(doc, { op: "put-file", content: 7 } as never)).toBeUndefined();
+            expect(view.files.size).toBe(0);
+        });
+
+        it("names an asset's transfers under the asset the operation is about, whatever a part says of itself", () => {
+            const part = { path: null, transferId: "t1", size: 3, digest: "d", assetId: "somebody-else", assetType: "font", extra: true };
+            const named = [{ assetType: "image", assetId: "a1", transferId: "t1", path: null, size: 3, digest: "d" }];
+            expect(assetBytesOf({
+                op: "create-assets",
+                assetType: "image",
+                creates: [{ record: { id: "a1", type: "image", name: "Backdrop" }, bytes: { from: "transfer", parts: [part] } }],
+            })).toEqual(named);
+            expect(assetBytesOf({
+                op: "replace-asset-content",
+                assetType: "image",
+                assetId: "a1",
+                record: { id: "a1", type: "image", name: "Backdrop" },
+                bytes: { from: "transfer", parts: [part] },
+            })).toEqual(named);
+        });
     });
 });
 
