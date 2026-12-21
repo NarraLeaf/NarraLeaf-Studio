@@ -60,6 +60,8 @@ import { applyStoryOpToDocument, storyOpSceneReach } from "@shared/story/applySt
 import { createEmptyStoryLibraryIndex } from "@shared/story/storyModel";
 import { applyStoryOpToLibrary } from "./storyFiles";
 import { isVersioned } from "@shared/vcs/workingSet";
+import { defineEntry, isForbiddenRecordKey, ownEntry } from "@shared/utils/recordKeys";
+import { isValidLocalizationKeyName } from "@shared/types/localization";
 import { STORY_COMMENTS_DOCUMENT_PATH } from "@shared/documents/specs/storyComments";
 
 /**
@@ -521,6 +523,12 @@ function applyCharacters(view: KernelProjectView, path: string, op: LiveCharacte
     switch (op.op) {
         case "create-character": {
             const record = op.character as unknown as { profile: { id: string } };
+            if (isForbiddenRecordKey(record.profile.id)) {
+                // A list here, but the editor keeps the cast by id, and the two have to agree about
+                // who is in it: see `recordKeys.ts`.
+                changed = false;
+                break;
+            }
             const at = find(record.profile.id);
             if (at >= 0) {
                 characters[at] = record as never;
@@ -553,6 +561,12 @@ function applyCharacters(view: KernelProjectView, path: string, op: LiveCharacte
             break;
         }
         case "set-character-group": {
+            // Refused whole: the members would otherwise be filed under a group that is not there.
+            // The record's own id is asked as well, because the editor keeps a group by that one.
+            if (isForbiddenRecordKey(op.groupId) || isForbiddenRecordKey((op.group as { id?: unknown }).id)) {
+                changed = false;
+                break;
+            }
             const groups = { ...((store as { groups?: Record<string, unknown> }).groups ?? {}) };
             groups[op.groupId] = { ...op.group };
             (store as { groups?: Record<string, unknown> }).groups = groups;
@@ -614,7 +628,8 @@ export function applyUnitsOpToDocument(document: { units?: Record<string, unknow
         if (entry.unit === null) {
             delete units[entry.unitId];
         } else {
-            units[entry.unitId] = entry.unit;
+            // Under whatever id it has: a unit's id is not Studio's to mint. See `defineEntry`.
+            defineEntry(units, entry.unitId, entry.unit);
         }
     }
     document.units = units;
@@ -633,6 +648,7 @@ function applyDerived(view: KernelProjectView, derived: LiveDerived): string[] {
     const write = (path: string, entries: Readonly<Record<string, unknown>>) => {
         const document = view.get(path) as { units?: Record<string, unknown> } | undefined;
         if (document === undefined) return;
+        // A spread copies each id as an ordinary key, which is how a unit is filed: see `defineEntry`.
         document.units = { ...(document.units ?? {}), ...structuredClone(entries) };
         touched.push(path);
     };
@@ -650,10 +666,16 @@ export function applyLocalizationKeyOpToDocument(document: { keys?: Record<strin
     const keys = { ...(document.keys ?? {}) };
     switch (op.op) {
         case "set-key":
+            // A key's name is the one id here that an author types, so it is held to the rule for
+            // those names rather than to `isForbiddenRecordKey`: `constructor` is a name an author
+            // may give a key, and filing it is an ordinary write. `__proto__` is no name under either
+            // rule. The editor refuses any other name before it sends one, and a stored document
+            // drops one on the way in, so this refuses nothing either of them could have held.
+            if (!isValidLocalizationKeyName(op.name)) return false;
             keys[op.name] = op.definition;
             break;
         case "remove-key":
-            if (!(op.name in keys)) return false;
+            if (ownEntry(keys, op.name) === undefined) return false;
             delete keys[op.name];
             break;
         default:
@@ -677,14 +699,15 @@ export function applyVariableOpToDocument(registry: { entries?: Record<string, u
     const entries = registry.entries ?? (registry.entries = {});
     switch (op.op) {
         case "create-variable":
+            if (isForbiddenRecordKey(op.entry.id)) return false;
             entries[op.entry.id] = { ...op.entry };
             return true;
         case "update-variable":
-            if (!entries[op.variableId]) return false;
+            if (isForbiddenRecordKey(op.variableId) || !ownEntry(entries, op.variableId)) return false;
             entries[op.variableId] = { ...op.entry };
             return true;
         case "delete-variable":
-            if (!entries[op.variableId]) return false;
+            if (!ownEntry(entries, op.variableId)) return false;
             delete entries[op.variableId];
             return true;
         default:
@@ -953,13 +976,13 @@ function applyAssets(view: KernelProjectView, path: string, op: LiveAssetOp): Pr
         case "replace-asset-content":
             // Bytes that are not said are a replacement nobody can carry out: see `isLiveAssetBytes`.
             if (op.op === "replace-asset-content" && !isLiveAssetBytes(op.bytes)) return { changed: false, touched: [] };
-            if (!records[op.assetId]) return { changed: false, touched: [] };
+            if (isForbiddenRecordKey(op.assetId) || !ownEntry(records, op.assetId)) return { changed: false, touched: [] };
             records[op.assetId] = { ...(op.record as Record<string, unknown>) };
             break;
         case "move-assets": {
             let moved = false;
             for (const move of op.moves) {
-                const record = records[move.assetId];
+                const record = ownEntry(records, move.assetId);
                 if (!record) continue;
                 if (move.groupId === null) delete record.groupId;
                 else record.groupId = move.groupId;
@@ -974,7 +997,7 @@ function applyAssets(view: KernelProjectView, path: string, op: LiveAssetOp): Pr
                 const record = create.record as Record<string, unknown>;
                 // Skipped like a record with no id, and for its reason: one creation that cannot be
                 // carried out does not take the assets filed beside it.
-                if (typeof record.id !== "string" || records[record.id] || !isLiveAssetBytes(create.bytes)) continue;
+                if (typeof record.id !== "string" || isForbiddenRecordKey(record.id) || ownEntry(records, record.id) || !isLiveAssetBytes(create.bytes)) continue;
                 records[record.id] = { ...record };
                 created = true;
             }
@@ -984,7 +1007,7 @@ function applyAssets(view: KernelProjectView, path: string, op: LiveAssetOp): Pr
         case "delete-assets": {
             let deleted = false;
             for (const assetId of op.assetIds) {
-                if (records[assetId]) {
+                if (ownEntry(records, assetId)) {
                     delete records[assetId];
                     deleted = true;
                 }
@@ -1013,6 +1036,7 @@ function applyAssetFolders(view: KernelProjectView, category: string, path: stri
     if (view.get(path) === undefined) view.set(path, folders);
     switch (op.op) {
         case "set-asset-folder":
+            if (isForbiddenRecordKey(op.folderId)) return { changed: false, touched: [] };
             folders[op.folderId] = { ...(op.folder as Record<string, unknown>) };
             return { changed: true, touched: [path] };
         case "delete-asset-folder": {
@@ -1038,7 +1062,7 @@ function applyAssetFolders(view: KernelProjectView, category: string, path: stri
                 }
             }
             const touched = [path];
-            for (const type of ASSET_CATEGORY_TYPE_NAMES[category] ?? []) {
+            for (const type of ownEntry(ASSET_CATEGORY_TYPE_NAMES, category) ?? []) {
                 const shardPath = liveDocumentPath({ doc: "assets", assetType: type });
                 const records = view.get(shardPath) as Record<string, Record<string, unknown>> | undefined;
                 if (records === undefined) continue;
@@ -1057,14 +1081,14 @@ function applyAssetFolders(view: KernelProjectView, category: string, path: stri
         case "restore-asset-folder": {
             const touched = [path];
             for (const folder of op.folders) {
-                if (typeof folder.id === "string") folders[folder.id] = { ...(folder as Record<string, unknown>) };
+                if (typeof folder.id === "string" && !isForbiddenRecordKey(folder.id)) folders[folder.id] = { ...(folder as Record<string, unknown>) };
             }
             for (const { assetType, record } of op.assets) {
                 const shardPath = liveDocumentPath({ doc: "assets", assetType });
                 const records = (view.get(shardPath) as Record<string, Record<string, unknown>> | undefined) ?? {};
                 if (view.get(shardPath) === undefined) view.set(shardPath, records);
                 const id = (record as { id?: unknown }).id;
-                if (typeof id === "string") {
+                if (typeof id === "string" && !isForbiddenRecordKey(id)) {
                     records[id] = { ...(record as Record<string, unknown>) };
                     touched.push(shardPath);
                 }

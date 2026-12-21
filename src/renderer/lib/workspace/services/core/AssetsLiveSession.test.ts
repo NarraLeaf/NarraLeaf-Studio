@@ -488,3 +488,71 @@ describe("what a session carries", () => {
         expect(service.recordsOf("hologram")).toBeNull();
     });
 });
+
+describe("an asset or folder id that is a name every object answers to", () => {
+    // A plain object answers for these without holding them, and the first is `Object.prototype`.
+    const NAMES = ["__proto__", "constructor", "prototype"] as const;
+    const BUILT_INS: readonly object[] = [Object.prototype, Object];
+
+    /** Run, then take anything written onto a built-in back off so a failure here stays one failure. */
+    function guarded(run: () => void | Promise<void>): () => Promise<void> {
+        return async () => {
+            const known = BUILT_INS.map(target => Object.getOwnPropertyNames(target));
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+            try {
+                await run();
+                expect(BUILT_INS.map(target => Object.getOwnPropertyNames(target))).toEqual(known);
+            } finally {
+                BUILT_INS.forEach((target, index) => {
+                    for (const name of Object.getOwnPropertyNames(target)) {
+                        if (!known[index].includes(name)) delete (target as Record<string, unknown>)[name];
+                    }
+                });
+                warn.mockRestore();
+            }
+        };
+    }
+
+    it("names no record to move, edit or remove", guarded(() => {
+        for (const id of [...NAMES, "toString"]) {
+            const held = asset("held", AssetType.Image);
+            const { service, metadata, updated } = createHarness([held]);
+            const apply = (op: unknown) => expect(() => service.applyLiveOp(op as never)).not.toThrow();
+            apply({ op: "move-assets", assetType: AssetType.Image, moves: [{ assetId: id, groupId: "polluted" }] });
+            apply({ op: "update-asset", assetType: AssetType.Image, assetId: id, record: { ...held, id, name: "polluted" } });
+            apply({ op: "replace-asset-content", assetType: AssetType.Image, assetId: id, record: { ...held, id, name: "polluted" }, bytes: { from: "trash" } });
+            apply({ op: "delete-assets", assetType: AssetType.Image, assetIds: [id] });
+            expect(({} as Record<string, unknown>).groupId).toBeUndefined();
+            expect(({} as Record<string, unknown>).name).toBeUndefined();
+            expect(Object.keys(metadata[AssetType.Image])).toEqual(["held"]);
+            expect(Object.getPrototypeOf(metadata[AssetType.Image])).toBe(Object.prototype);
+            expect(updated).toEqual([]);
+        }
+    }));
+
+    it("files no record and no folder, as the server files none, and the ones beside them are filed", guarded(async () => {
+        for (const id of NAMES) {
+            const { service, metadata, groupMap } = createHarness([]);
+            const bytes = { from: "transfer", parts: [] };
+            const apply = (op: unknown) => expect(() => service.applyLiveOp(op as never)).not.toThrow();
+            apply({
+                op: "create-assets",
+                assetType: AssetType.Image,
+                creates: [{ record: asset(id, AssetType.Image), bytes }, { record: asset("whole", AssetType.Image), bytes }],
+            });
+            apply({ op: "set-asset-folder", category: AssetCategory.Image, folderId: id, folder: { ...IMAGE_GROUP, id } });
+            apply({
+                op: "restore-asset-folder",
+                category: AssetCategory.Image,
+                folders: [{ ...IMAGE_GROUP, id }, IMAGE_GROUP],
+                assets: [{ assetType: AssetType.Image, record: asset(id, AssetType.Image) }],
+            });
+            expect(Object.keys(metadata[AssetType.Image])).toEqual(["whole"]);
+            expect(Object.getPrototypeOf(metadata[AssetType.Image])).toBe(Object.prototype);
+            expect(Object.keys(groupMap[AssetCategory.Image])).toEqual([IMAGE_GROUP.id]);
+            expect(Object.getPrototypeOf(groupMap[AssetCategory.Image])).toBe(Object.prototype);
+            // Let the queued file work for the one that was filed run out before the harness goes.
+            await new Promise(resolve => setTimeout(resolve, 0));
+        }
+    }));
+});

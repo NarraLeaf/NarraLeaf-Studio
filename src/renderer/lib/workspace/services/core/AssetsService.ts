@@ -8,6 +8,7 @@ import type {
     LiveDigestScope,
 } from "@shared/live/ops";
 import { bundlePathIsInside, isLiveAssetBytes } from "@shared/live/blobs";
+import { isForbiddenRecordKey, ownEntry } from "@shared/utils/recordKeys";
 import type { TeamTransferProblem, TeamTransferState } from "@shared/types/teamTransfer";
 import { RequestStatus } from "@shared/types/ipcEvents";
 import { FsRejectErrorCode, FsRequestResult } from "@shared/types/os";
@@ -985,7 +986,7 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                 }
                 const moved: Asset<AssetType, AssetSource>[] = [];
                 for (const move of op.moves) {
-                    const record = records[move.assetId];
+                    const record = ownEntry(records, move.assetId);
                     if (!record) {
                         console.warn(`[AssetsService] no record ${move.assetId} in ${op.assetType}; row not filed`);
                         continue;
@@ -1012,9 +1013,11 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                 }
                 for (const create of op.creates) {
                     const record = create.record as unknown as Asset<AssetType, AssetSource>;
-                    if (typeof record.id !== "string" || records[record.id]) {
+                    if (typeof record.id !== "string" || isForbiddenRecordKey(record.id) || ownEntry(records, record.id)) {
                         // An id already here is the host's `asset-id-taken` seen from the other side:
-                        // whatever produced it, overwriting a record would take a file with it.
+                        // whatever produced it, overwriting a record would take a file with it. An id
+                        // nothing is filed under is left out with the Team server's applier: see
+                        // `recordKeys.ts`.
                         continue;
                     }
                     if (!isLiveAssetBytes(create.bytes)) {
@@ -1068,7 +1071,7 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                 // slices for a row nobody has any more. See `cancelTransfers`.
                 this.abandonTransfers(op.assetIds);
                 for (const assetId of op.assetIds) {
-                    const record = records[assetId];
+                    const record = ownEntry(records, assetId);
                     if (!record) {
                         continue;
                     }
@@ -1089,6 +1092,11 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                     console.warn(`[AssetsService] no folder shard for ${op.category}; effect not applied`);
                     return [];
                 }
+                if (isForbiddenRecordKey(op.folderId)) {
+                    // Not filed, with the Team server's applier: see `recordKeys.ts`.
+                    console.warn("[AssetsService] a folder cannot be filed under that id; effect not applied");
+                    return [];
+                }
                 folders[op.folderId] = cloneRecord(op.folder) as unknown as AssetGroup;
                 void this.getGroupAssetsManager().persistGroups(op.category as AssetCategory);
                 this.events.emit("groupsUpdated", { category: op.category as AssetCategory, groupId: op.folderId });
@@ -1104,7 +1112,7 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                     return [];
                 }
                 for (const folder of op.folders) {
-                    if (typeof folder.id === "string") {
+                    if (typeof folder.id === "string" && !isForbiddenRecordKey(folder.id)) {
                         folders[folder.id] = cloneRecord(folder) as unknown as AssetGroup;
                     }
                 }
@@ -1112,7 +1120,7 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
                 for (const entry of op.assets) {
                     const records = this.liveRecords(entry.assetType);
                     const record = entry.record as unknown as Asset<AssetType, AssetSource>;
-                    if (!records || typeof record.id !== "string" || records[record.id]) {
+                    if (!records || typeof record.id !== "string" || isForbiddenRecordKey(record.id) || ownEntry(records, record.id)) {
                         continue;
                     }
                     records[record.id] = cloneRecord(record);
@@ -1534,7 +1542,9 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
 
     /** The live record behind an address, as the library's own model. The applier's reader. */
     private liveRecord(assetType: string, assetId: string): Asset<AssetType, AssetSource> | null {
-        return this.liveRecords(assetType)?.[assetId] ?? null;
+        // Never under an id nothing is filed under, so an edit to one is an edit to a record that is
+        // not there - here and in the Team server's applier alike. See `recordKeys.ts`.
+        return isForbiddenRecordKey(assetId) ? null : ownEntry(this.liveRecords(assetType), assetId) ?? null;
     }
 
     /**
