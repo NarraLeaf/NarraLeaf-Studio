@@ -24,7 +24,7 @@ import { FsRejectErrorCode } from "@shared/types/os";
 import { ProjectNameConvention } from "../../project/nameConvention";
 import { TeamDocSync, type TeamDocNotice, type TeamDocState, type TeamDocView } from "./teamDocSync";
 import { TeamDocWiring } from "./teamDocWiring";
-import { createTeamFilePorts } from "./teamFilePorts";
+import { createTeamFilePorts, resumeTeamTransfers } from "./teamFilePorts";
 import { writeTeamDocStore } from "./teamDocStateStore";
 import { TeamUndo } from "./teamUndo";
 import { createTeamUndoReaders } from "./teamUndoReaders";
@@ -430,6 +430,7 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         const wiring = new TeamDocWiring(ctx, remoteOrigin, project);
         // A window the server knows to be on the project: what its file transfers are authorised by.
         await announceClient(remoteOrigin, { project }).catch(() => undefined);
+        void resumeTeamTransfers(ctx, { remoteOrigin, project }).catch(() => undefined);
 
         // Undo for this window's own edits while the server owns the documents. It sends its steps
         // through the sync built below, so it reaches it through `this.sync` once that exists.
