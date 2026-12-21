@@ -2218,13 +2218,142 @@ describe("a follow the server could not answer", () => {
         ada.setOnline(true);
         await vi.advanceTimersByTimeAsync(100);
         expect(ada.sync.getView()).toMatchObject({ state: "offline", conflicts: [] });
-        expect(ada.rows()).toEqual([]);
+        // What the author wrote stays in front of them meanwhile.
+        expect(ada.rows()).toEqual(["a"]);
 
         server.turnAway = null;
         await vi.advanceTimersByTimeAsync(20_000);
         expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
         expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["a"]);
         expect(ada.rows()).toEqual(["a"]);
+    });
+});
+
+describe("a follow cut short", () => {
+    const SCHEMA = "editor/save-schema.json";
+    const turns = async (count = 12) => {
+        for (let i = 0; i < count; i += 1) await settle();
+    };
+    /** Bob changed row `a`; Ada wrote two rows and a file offline, and the server stopped answering part way. */
+    async function cut(stopAt: (op: LiveStoryOp) => boolean) {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", true);
+        const bob = new Window(server, "bob", true);
+        await ada.sync.start();
+        await bob.sync.start();
+        ada.edit(insert("a", "one"));
+        await turns();
+        ada.setOnline(false);
+        await turns(4);
+        ada.edit(insert("b", "offline"));
+        ada.edit(insert("c", "offline"));
+        ada.writeFile(SCHEMA, "ada offline");
+        bob.edit(insert("z", "bob's"));
+        await turns(4);
+        server.turnAway = params => (params.basedOn !== undefined && stopAt(params.op as LiveStoryOp) ? { code: "unavailable", detail: "closing" } : null);
+        ada.setOnline(true);
+        await turns(20);
+        expect(ada.sync.getView().state).toBe("offline");
+        server.turnAway = null;
+        return { server, ada, bob };
+    }
+    const again = async (ada: Window) => {
+        ada.setOnline(false);
+        await turns(4);
+        ada.setOnline(true);
+        await turns(30);
+    };
+
+    it("goes on from what the author wrote after it, as well as before", async () => {
+        const { server, ada, bob } = await cut(op => op.op === "insert-block" && op.block.id === "c");
+        expect([...ada.rows()].sort()).toEqual(["a", "b", "c", "z"]);
+        ada.edit(update("b", "again"));
+        ada.edit(update("c", "again"));
+        ada.edit(insert("d", "after"));
+        ada.writeFile(SCHEMA, "ada again");
+
+        await again(ada);
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect([...server.document.scenes[SCENE].rootBlockIds].sort()).toEqual(["a", "b", "c", "d", "z"]);
+        expect([bob.text("b"), bob.text("c"), bob.text("d"), bob.text("z")]).toEqual(["again", "again", "after", "bob's"]);
+        expect(ada.rows()).toEqual(server.document.scenes[SCENE].rootBlockIds);
+        expect(server.files.get(SCHEMA)).toBe("ada again");
+        expect(ada.state?.replay).toBeUndefined();
+    });
+
+    it("does the same when the window closed in between", async () => {
+        const { server, ada } = await cut(op => (op as { op: string }).op === "put-file");
+        ada.edit(update("b", "again"));
+        await turns(4);
+        ada.sync.stop();
+
+        const next = new Window(server, "ada", true);
+        next.document = structuredClone(ada.document);
+        for (const [path, text] of ada.disk) next.disk.set(path, text);
+        next.state = ada.state;
+        await next.sync.start();
+        await turns(30);
+        expect(next.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect([...server.document.scenes[SCENE].rootBlockIds].sort()).toEqual(["a", "b", "c", "z"]);
+        expect(next.text("b")).toBe("again");
+        expect(server.files.get(SCHEMA)).toBe("ada offline");
+    });
+
+    it("goes on from what the author wrote when the window closed in the middle and opens again offline", async () => {
+        const { server, ada } = await cut(op => op.op === "insert-block" && op.block.id === "c");
+        ada.sync.stop();
+        const next = new Window(server, "ada", true);
+        const { shelved: _shelved, ...replay } = ada.state!.replay!;
+        next.state = { ...ada.state!, replay };
+        next.online = false;
+        await next.sync.start();
+        expect(next.rows()).toContain("c");
+        next.edit(update("c", "again"));
+        next.setOnline(true);
+        await turns(30);
+        expect(next.sync.getView().state).toBe("online");
+        expect(server.document.scenes[SCENE].blocks.c.payload).toEqual(row("c", "again").payload);
+    });
+
+    it("does not take what teammates wrote for the author's own when nothing was edited before it", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", true);
+        const bob = new Window(server, "bob", true);
+        await ada.sync.start();
+        await bob.sync.start();
+        ada.setOnline(false);
+        await turns(4);
+        ada.writeFile(SCHEMA, "ada offline");
+        bob.edit(insert("z", "bob's"));
+        await turns(4);
+        // The log is read, and then the file that was refused cannot be put back.
+        bob.writeFile(SCHEMA, "bob's");
+        await new Promise(resolve => setTimeout(resolve, 450));
+        ada.beforeStateSave = async state => {
+            if (state.conflicts !== undefined && ada.rows().includes("z")) ada.swapLinkSilently();
+        };
+        ada.setOnline(true);
+        await turns(20);
+        ada.beforeStateSave = null;
+        ada.edit(insert("y", "ada's"));
+        await again(ada);
+        expect(ada.sync.getView().state).toBe("online");
+        expect([...server.document.scenes[SCENE].rootBlockIds].sort()).toEqual(["y", "z"]);
+        expect(ada.sync.getView().conflicts).toMatchObject([{ kind: "file", path: SCHEMA }]);
+    });
+
+    it("still tells a teammate's change apart from the author's own", async () => {
+        const { server, ada, bob } = await cut(op => op.op === "insert-block" && op.block.id === "c");
+        ada.edit(update("a", "ada's"));
+        ada.edit(update("b", "again"));
+        bob.edit(update("a", "bob's"));
+        await turns(4);
+
+        await again(ada);
+        expect(server.document.scenes[SCENE].blocks.a.payload).toEqual(row("a", "bob's").payload);
+        expect(ada.text("a")).toBe("bob's");
+        expect(ada.text("b")).toBe("again");
+        expect(ada.sync.getView().conflicts).toMatchObject([{ kind: "story", reason: "conflict", op: { op: "update-block", blockId: "a" } }]);
     });
 });
 
