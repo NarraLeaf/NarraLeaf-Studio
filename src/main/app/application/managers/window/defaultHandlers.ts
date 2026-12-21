@@ -30,7 +30,7 @@ import {
     VcsInitRepositoryHandler,
     VcsGetStatusHandler, VcsCommitHandler, VcsCheckpointHandler, VcsRestoreRevisionHandler,
     VcsGetRemoteHandler, VcsSetRemoteHandler, VcsGetSyncStateHandler, VcsPushHandler, VcsSyncHandler, VcsCloneHandler,
-    VcsGetServerSessionHandler, VcsSignInHandler, VcsSignOutHandler, VcsTrustAuthorityHandler,
+    VcsGetServerSessionHandler, VcsSignOutHandler, VcsTrustAuthorityHandler,
     VcsProbeServerHandler, VcsListServersHandler, VcsAddServerHandler, VcsRefreshServerHandler, VcsForgetServerHandler,
     VcsSignInWithPasswordHandler, VcsSignInWithBrowserHandler, VcsCompleteBrowserSignInHandler,
     VcsStartDeviceSignInHandler,
@@ -595,7 +595,6 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new VcsSetRemoteHandler(),
         new VcsGetServerSessionHandler(),
         new VcsUseServerSessionHandler(),
-        new VcsSignInHandler(),
         new VcsProbeServerHandler(),
         new VcsListServersHandler(),
         // The Team protocol, whole. See ./handlers/teamAction.ts for why this is five
