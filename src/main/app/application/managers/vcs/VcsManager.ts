@@ -106,7 +106,7 @@ import {
     rememberServerRefreshToken,
     rememberServerToken,
 } from "./serverTokens";
-import { completeBrowserSignIn, refreshWithServer, signInWithBrowser, signInWithDevice, tokenExpiry, type ServerDeviceCode, type ServerOAuthResult } from "./serverOAuth";
+import { completeBrowserSignIn, refreshWithServer, signInPageOpener, signInWithBrowser, signInWithDevice, tokenExpiry, type ServerDeviceCode, type ServerOAuthResult } from "./serverOAuth";
 import { portAnswers } from "./portAnswers";
 // Pure policy over the global state, with nothing of Lore's in it: which project may act as which
 // account. See that module's header for the rule.
@@ -2600,7 +2600,9 @@ export class VcsManager extends Manager {
             authUrl,
             deviceName: `${os.hostname().replace(/\.local$/, "")}`,
             userDataDir: this.app.getUserDataDir(),
-            openExternal: (url) => shell.openExternal(url),
+            // Held to the endpoint's own pages: what is opened here is opened by the operating
+            // system, and the endpoint was named by a window.
+            openExternal: signInPageOpener(authUrl, (url) => shell.openExternal(url)),
         });
         this.app.logger.info("[Vcs] Browser sign-in", authUrl, outcome.ok ? "accepted" : outcome.reason);
         if (!outcome.ok) return outcome;
@@ -2629,7 +2631,9 @@ export class VcsManager extends Manager {
             authUrl,
             deviceName: `${os.hostname().replace(/\.local$/, "")}`,
             userDataDir: this.app.getUserDataDir(),
-            openExternal: (url) => shell.openExternal(url),
+            // Held to the endpoint's own pages: the address the device flow opens is one the server
+            // chose, and anything but a page of that server is refused before the system sees it.
+            openExternal: signInPageOpener(authUrl, (url) => shell.openExternal(url)),
             signal: abort.signal,
             onCode: (value) => shown(value),
         });

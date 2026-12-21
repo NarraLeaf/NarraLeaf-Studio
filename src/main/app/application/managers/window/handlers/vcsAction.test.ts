@@ -11,17 +11,20 @@ vi.mock("electron", () => ({
     net: { request: vi.fn() },
 }));
 
-const { WINDOW_PROJECT_MISMATCH_CODE } = await import("@shared/types/window");
+const { WINDOW_PROJECT_MISMATCH_CODE, WINDOW_SERVER_OFF_LIMITS_CODE, WindowAppType } = await import("@shared/types/window");
 const { WorkingFileRefusedError, readWorkingSetFile } = await import("../../vcs/workingFile");
 const {
     VcsAbortMergeHandler,
     VcsAddServerHandler,
+    VcsCancelDeviceSignInHandler,
     VcsCheckpointHandler,
     VcsCloneHandler,
     VcsCommitHandler,
+    VcsCompleteBrowserSignInHandler,
     VcsCompleteMergeHandler,
     VcsDiffRevisionsHandler,
     VcsDiffWorkingTreeHandler,
+    VcsFinishDeviceSignInHandler,
     VcsGetChangedPathsHandler,
     VcsGetHistoryHandler,
     VcsGetInfoHandler,
@@ -35,6 +38,7 @@ const {
     VcsGetThreeWayHandler,
     VcsInitRepositoryHandler,
     VcsIsRepositoryHandler,
+    VcsProbeServerHandler,
     VcsPublishProjectHandler,
     VcsPushHandler,
     VcsReadBlobHandler,
@@ -45,7 +49,10 @@ const {
     VcsRestoreRevisionHandler,
     VcsSetRemoteHandler,
     VcsSignInHandler,
+    VcsSignInWithBrowserHandler,
+    VcsSignInWithPasswordHandler,
     VcsSignOutHandler,
+    VcsStartDeviceSignInHandler,
     VcsSyncHandler,
     VcsUnresolveConflictsHandler,
 } = await import("./vcsAction");
@@ -358,7 +365,12 @@ describe("the version-control writers take their project from the window", () =>
  * project a sign-in is recorded for.
  */
 describe("the handlers that reach a server", () => {
-    function makeServerWindow(projectPath?: string, writable: string[] = []) {
+    /** A workspace when it has a project and the launcher when it has none, unless told otherwise. */
+    function makeServerWindow(
+        projectPath?: string,
+        writable: string[] = [],
+        windowType: string = projectPath === undefined ? WindowAppType.Launcher : WindowAppType.Workspace,
+    ) {
         const call = () => vi.fn(async (_projectPath: string, ..._rest: unknown[]) => ({}));
         const manager = {
             push: call(),
@@ -368,6 +380,13 @@ describe("the handlers that reach a server", () => {
             cloneRepository: call(),
             getServerSession: call(),
             useServerSession: call(),
+            probeServer: vi.fn(async (_address: string) => ({ kind: "unreachable", detail: "" })),
+            signInWithPassword: vi.fn(async (..._rest: unknown[]) => ({ ok: false, reason: "unknown" })),
+            signInWithBrowser: vi.fn(async (_authUrl: string) => ({ ok: false, reason: "unknown" })),
+            completeBrowserSignIn: vi.fn((_callbackUrl: string) => "none"),
+            startDeviceSignIn: vi.fn(async (_authUrl: string) => ({ ok: false, reason: "unknown" })),
+            finishDeviceSignIn: vi.fn(async () => ({ ok: false, reason: "unknown" })),
+            cancelDeviceSignIn: vi.fn(() => undefined),
         };
         // The folders this window holds a write grant over - for the launcher, the one the wizard it
         // opened handed back. Compared resolved, the way the storage manager compares them.
@@ -378,9 +397,102 @@ describe("the handlers that reach a server", () => {
             app,
             getApp: () => app,
             getProps: () => ({ projectPath }),
+            getWindowType: () => windowType,
         } as unknown as AppWindowLike;
         return { window, manager };
     }
+
+    /**
+     * Reaching an address and signing in there name where to go and take no project, so the only
+     * thing that can bound who asks is the kind of window. The dialog that adds a server is mounted
+     * in the launcher, in Settings and in a workspace's Team panel; nothing else asks for any of
+     * this, and a window that runs a project's own scripts must not be able to.
+     */
+    describe("adding a server and signing in to one", () => {
+        const AUTH = "https://team.example.lan:54080";
+        const doors = [
+            {
+                name: "vcs.probeServer",
+                run: (window: AppWindowLike) => new VcsProbeServerHandler().handle(window, { address: "nlteam://team.example.lan" }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.probeServer,
+            },
+            {
+                name: "vcs.signInWithPassword",
+                run: (window: AppWindowLike) =>
+                    new VcsSignInWithPasswordHandler().handle(window, { authUrl: AUTH, username: "ada", password: "p" }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.signInWithPassword,
+            },
+            {
+                name: "vcs.signInWithBrowser",
+                run: (window: AppWindowLike) => new VcsSignInWithBrowserHandler().handle(window, { authUrl: AUTH }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.signInWithBrowser,
+            },
+            {
+                name: "vcs.completeBrowserSignIn",
+                run: (window: AppWindowLike) =>
+                    new VcsCompleteBrowserSignInHandler().handle(window, { callbackUrl: "http://127.0.0.1:1/callback" }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.completeBrowserSignIn,
+            },
+            {
+                name: "vcs.startDeviceSignIn",
+                run: (window: AppWindowLike) => new VcsStartDeviceSignInHandler().handle(window, { authUrl: AUTH }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.startDeviceSignIn,
+            },
+            {
+                name: "vcs.finishDeviceSignIn",
+                run: (window: AppWindowLike) => new VcsFinishDeviceSignInHandler().handle(window),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.finishDeviceSignIn,
+            },
+            {
+                name: "vcs.cancelDeviceSignIn",
+                run: (window: AppWindowLike) => new VcsCancelDeviceSignInHandler().handle(window),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.cancelDeviceSignIn,
+            },
+            {
+                name: "vcs.addServer",
+                run: (window: AppWindowLike) =>
+                    new VcsAddServerHandler().handle(window, { authUrl: AUTH, remoteUrl: "", token: "t" }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.addServer,
+            },
+        ] as const;
+
+        for (const door of doors) {
+            it(`${door.name} answers the launcher, Settings and a workspace`, async () => {
+                for (const [type, project] of [
+                    [WindowAppType.Launcher, undefined],
+                    [WindowAppType.Settings, undefined],
+                    [WindowAppType.Workspace, mine],
+                ] as const) {
+                    const { window, manager } = makeServerWindow(project, [], type);
+
+                    const result = await door.run(window);
+
+                    expect(result.success, type).toBe(true);
+                    expect(door.called(manager), type).toHaveBeenCalledTimes(1);
+                }
+            });
+
+            it(`${door.name} is refused to every other kind of window`, async () => {
+                for (const [type, project] of [
+                    [WindowAppType.DevMode, mine],
+                    [WindowAppType.ProjectWizard, undefined],
+                    [WindowAppType.ServerTrustPrompt, undefined],
+                    [WindowAppType.ProjectTrustPrompt, undefined],
+                    [WindowAppType.ServerSessionPrompt, undefined],
+                    [WindowAppType.AgentAccessPrompt, undefined],
+                    [WindowAppType.PluginPermissionPrompt, undefined],
+                    [WindowAppType.Raw, undefined],
+                ] as const) {
+                    const { window, manager } = makeServerWindow(project, [], type);
+
+                    const result = await door.run(window);
+
+                    expect(result, type).toMatchObject({ success: false, code: WINDOW_SERVER_OFF_LIMITS_CODE });
+                    expect(door.called(manager), type).not.toHaveBeenCalled();
+                }
+            });
+        }
+    });
 
     describe("vcs.push", () => {
         it("pushes the window's own project, under either spelling", async () => {
