@@ -482,7 +482,7 @@ function assertBlockMoveAllowed(
         throw new Error(`Block not found: ${blockId}`);
     }
     assertBlockPlacement(scene, scene.blocks[blockId], target.parentId);
-    if (target.parentId && collectBlockSubtree(scene, blockId).includes(target.parentId)) {
+    if (target.parentId && collectBlockSubtree(scene, blockId).has(target.parentId)) {
         throw new Error("Cannot move a block into its own subtree");
     }
 }
@@ -493,6 +493,15 @@ export function moveBlockInScene(
     target: { parentId: StoryBlockId | null; beforeBlockId?: StoryBlockId | null },
 ): void {
     assertBlockMoveAllowed(scene, blockId, target);
+    moveValidatedBlock(scene, blockId, target);
+}
+
+/** The move itself, for a caller that has just asked {@link assertBlockMoveAllowed} of this very tree. */
+function moveValidatedBlock(
+    scene: StoryScene,
+    blockId: StoryBlockId,
+    target: { parentId: StoryBlockId | null; beforeBlockId?: StoryBlockId | null },
+): void {
     const block = scene.blocks[blockId];
     const oldSiblings = block.parentId ? scene.blocks[block.parentId]?.childrenIds : scene.rootBlockIds;
     if (oldSiblings) {
@@ -515,6 +524,12 @@ export function moveBlockInScene(
  *
  * Validated whole before anything moves. A half-applied move would leave the document mutated with the
  * change event never emitted — the editor would be showing a scene that no longer exists.
+ *
+ * A block named more than once in a group is moved once, where it was named last: every naming
+ * lands it in front of the same anchor, so only the last one decides where it ends up, and the
+ * earlier ones were work for nothing. That work is why they are dropped. The lists arrive from other
+ * machines, and one that named a single wide group twelve thousand times held every machine
+ * applying it for as long as twelve thousand walks of that group take.
  */
 export function moveBlocksInScene(
     scene: StoryScene,
@@ -524,10 +539,11 @@ export function moveBlocksInScene(
     // detach one, which makes a move that is invalid against the starting tree valid. Replay those
     // moves in order, copying only blocks whose parent or children can change, and check each one
     // against the tree it will actually see rather than the one the batch started from.
-    const preview = moves.length > 1
+    const groups = moves.map(move => ({ blockIds: lastNamedOnce(move.blockIds), target: move.target }));
+    const preview = groups.length > 1
         ? { ...scene, rootBlockIds: [...scene.rootBlockIds], blocks: { ...scene.blocks } }
         : null;
-    for (const move of moves) {
+    for (const move of groups) {
         for (const blockId of move.blockIds) {
             assertBlockMoveAllowed(preview ?? scene, blockId, move.target);
             if (preview) {
@@ -537,15 +553,30 @@ export function moveBlocksInScene(
                         preview.blocks[id] = { ...block, childrenIds: [...block.childrenIds] };
                     }
                 }
-                moveBlockInScene(preview, blockId, move.target);
+                // Asked of this tree a few lines up, and copying a block changes no answer.
+                moveValidatedBlock(preview, blockId, move.target);
             }
         }
     }
-    for (const move of moves) {
+    for (const move of groups) {
         for (const blockId of move.blockIds) {
             moveBlockInScene(scene, blockId, move.target);
         }
     }
+}
+
+/** `ids` with every id once, each where it was named last. */
+function lastNamedOnce(ids: readonly StoryBlockId[]): StoryBlockId[] {
+    const seen = new Set<StoryBlockId>();
+    const kept: StoryBlockId[] = [];
+    for (let index = ids.length - 1; index >= 0; index -= 1) {
+        const id = ids[index];
+        if (!seen.has(id)) {
+            seen.add(id);
+            kept.push(id);
+        }
+    }
+    return kept.reverse();
 }
 
 export function createTextId(generateId: StoryIdFactory): StoryTextId {
@@ -1002,13 +1033,20 @@ function removeId(ids: string[], id: string): void {
     }
 }
 
-function collectBlockSubtree(scene: StoryScene, blockId: StoryBlockId): StoryBlockId[] {
-    const ids: StoryBlockId[] = [];
+/**
+ * A block and everything under it, in the order a walk down the tree meets them.
+ *
+ * A set, because the walk asks "have I been here" once per block: asked of a list, a group of ten
+ * thousand rows cost fifty million comparisons to walk once, and every machine following a team
+ * project walks whatever another member's operation names.
+ */
+function collectBlockSubtree(scene: StoryScene, blockId: StoryBlockId): Set<StoryBlockId> {
+    const ids = new Set<StoryBlockId>();
     const visit = (id: StoryBlockId) => {
-        if (ids.includes(id)) {
+        if (ids.has(id)) {
             return;
         }
-        ids.push(id);
+        ids.add(id);
         scene.blocks[id]?.childrenIds.forEach(visit);
     };
     visit(blockId);

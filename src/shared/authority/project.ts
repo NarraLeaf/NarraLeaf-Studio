@@ -1013,17 +1013,23 @@ function applyAssetFolders(view: KernelProjectView, category: string, path: stri
         case "delete-asset-folder": {
             const doomed = new Set<string>([op.folderId]);
             if (op.recursive) {
-                let grew = true;
-                while (grew) {
-                    grew = false;
-                    for (const folder of Object.values(folders)) {
-                        const id = folder.id;
-                        const parent = folder.parentGroupId;
-                        if (typeof id === "string" && typeof parent === "string" && doomed.has(parent) && !doomed.has(id)) {
-                            doomed.add(id);
-                            grew = true;
-                        }
+                // The folders inside each folder, read once, then walked down from the one being
+                // removed. Looking through every folder again for each level found cost the square
+                // of the folder count on a deep chain, and the chain is another member's to build.
+                const inside = new Map<string, string[]>();
+                for (const folder of Object.values(folders)) {
+                    const id = folder.id;
+                    const parent = folder.parentGroupId;
+                    if (typeof id === "string" && typeof parent === "string") {
+                        const children = inside.get(parent);
+                        if (children === undefined) inside.set(parent, [id]);
+                        else children.push(id);
                     }
+                }
+                for (const id of doomed) {
+                    // A set hands out what is added to it while it is being read, so this reaches
+                    // every level; one already in it is not added again, so a cycle ends.
+                    for (const child of inside.get(id) ?? []) doomed.add(child);
                 }
             }
             const touched = [path];

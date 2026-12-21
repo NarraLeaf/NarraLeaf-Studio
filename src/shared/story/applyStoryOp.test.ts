@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { LiveStoryOp } from "@shared/live/ops";
 import type { StoryBlock, StoryDocument } from "@shared/types/story";
 import { applyStoryOpToDocument, storyOpSceneReach } from "./applyStoryOp";
-import { createEmptyStoryDocument } from "./storyModel";
+import { createEmptyStoryDocument, moveBlockInScene } from "./storyModel";
 
 const NOW = "2026-11-14T00:00:00.000Z";
 const LATER = "2026-11-14T01:00:00.000Z";
@@ -196,5 +196,148 @@ describe("applyStoryOpToDocument", () => {
     it("names the scene a row operation reaches, and nothing for a structural one", () => {
         expect(storyOpSceneReach({ op: "delete-block", sceneId: "s", blockId: "b" })).toEqual(["s"]);
         expect(storyOpSceneReach({ op: "delete-scene", sceneId: "s" })).toBeUndefined();
+    });
+});
+
+describe("moving rows in bulk", () => {
+    const group = (id: string, parentId: string | null, childrenIds: string[] = []): StoryBlock => ({
+        id, kind: "control", parentId, childrenIds, payload: { control: "sequence" },
+    });
+
+    /** A scene holding one group with `children` rows inside it, and an empty group beside it. */
+    function wideScene(children: number): { document: StoryDocument; sceneId: string } {
+        const { document, sceneId } = freshDocument();
+        const scene = document.scenes[sceneId];
+        const ids = Array.from({ length: children }, (_, index) => `row-${index}`);
+        scene.blocks.wide = group("wide", null, ids);
+        scene.blocks.other = group("other", null);
+        for (const id of ids) {
+            scene.blocks[id] = { ...narration(id, "line"), parentId: "wide" };
+        }
+        scene.rootBlockIds = ["wide", "other"];
+        return { document, sceneId };
+    }
+
+    it("moves a wide group named thousands of times in one operation without stalling", () => {
+        // What one member can send every other machine: ten thousand rows under one group, and a move
+        // that names the group twelve thousand times. Each naming used to walk the group's rows with
+        // a linear search per row, twice - about an hour of one thread, on the server and in every
+        // Studio following the project.
+        const { document, sceneId } = wideScene(10_000);
+        const started = performance.now();
+        apply(document, {
+            op: "move-blocks",
+            sceneId,
+            moves: [{ blockIds: Array.from({ length: 12_000 }, () => "wide"), target: { parentId: "other" } }],
+        });
+        expect(performance.now() - started).toBeLessThan(1_000);
+        const scene = document.scenes[sceneId];
+        expect(scene.rootBlockIds).toEqual(["other"]);
+        expect(scene.blocks.other.childrenIds).toEqual(["wide"]);
+        expect(scene.blocks.wide.parentId).toBe("other");
+        expect(scene.blocks.wide.childrenIds).toHaveLength(10_000);
+    });
+
+    it("walks a wide group in time that grows with its size, once per group that names it", () => {
+        // Naming the group in separate groups is not the same statement repeated - each is checked
+        // against the tree the one before it left - so each still walks it. What that costs is now
+        // the rows walked, not their square: fifty of these took twenty seconds.
+        const { document, sceneId } = wideScene(10_000);
+        const started = performance.now();
+        apply(document, {
+            op: "move-blocks",
+            sceneId,
+            moves: Array.from({ length: 50 }, () => ({ blockIds: ["wide"], target: { parentId: "other" } })),
+        });
+        expect(performance.now() - started).toBeLessThan(1_000);
+        expect(document.scenes[sceneId].blocks.other.childrenIds).toEqual(["wide"]);
+    });
+
+    it("deletes a wide group without stalling", () => {
+        const { document, sceneId } = wideScene(50_000);
+        const started = performance.now();
+        apply(document, { op: "delete-block", sceneId, blockId: "wide" });
+        expect(performance.now() - started).toBeLessThan(1_000);
+        expect(Object.keys(document.scenes[sceneId].blocks)).toEqual(["other"]);
+    });
+
+    it("lands a row named twice in a group where it was named last", () => {
+        const { document, sceneId } = freshDocument();
+        const scene = document.scenes[sceneId];
+        for (const id of ["a", "b", "c"]) {
+            scene.blocks[id] = narration(id, id);
+        }
+        scene.blocks.box = group("box", null);
+        scene.rootBlockIds = ["a", "b", "c", "box"];
+        apply(document, { op: "move-blocks", sceneId, moves: [{ blockIds: ["a", "b", "a"], target: { parentId: "box" } }] });
+        expect(scene.blocks.box.childrenIds).toEqual(["b", "a"]);
+        expect(scene.rootBlockIds).toEqual(["c", "box"]);
+    });
+
+    it("moves exactly as moving each named row in turn would, repeats included", () => {
+        // The batch is one statement of what a run of single moves does. Held against that run over
+        // random trees and random batches - repeated ids, anchors that are themselves moving, targets
+        // inside what is being moved - so naming a row twice can never come to mean something else.
+        let seed = 0x2f6e2b1;
+        const random = (below: number): number => {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            return seed % below;
+        };
+        const pick = <T,>(list: readonly T[]): T => list[random(list.length)]!;
+        let agreedMoves = 0;
+        let agreedRefusals = 0;
+        for (let round = 0; round < 3_000; round += 1) {
+            const { document, sceneId } = freshDocument();
+            const scene = document.scenes[sceneId];
+            const ids = Array.from({ length: 2 + random(7) }, (_, index) => `n${index}`);
+            scene.rootBlockIds = [];
+            for (const [index, id] of ids.entries()) {
+                // Each row goes under an earlier group or at the top, so the tree is a tree.
+                const parents = ids.slice(0, index).filter(candidate => scene.blocks[candidate]!.kind === "control");
+                const parentId = parents.length > 0 && random(3) > 0 ? pick(parents) : null;
+                scene.blocks[id] = random(3) > 0 ? group(id, parentId) : { ...narration(id, id), parentId };
+                (parentId === null ? scene.rootBlockIds : scene.blocks[parentId]!.childrenIds).push(id);
+            }
+            const anyId = (): string => (random(12) === 0 ? "missing" : pick(ids));
+            const moves = Array.from({ length: 1 + random(3) }, () => ({
+                blockIds: Array.from({ length: 1 + random(5) }, anyId),
+                target: {
+                    parentId: random(3) === 0 ? null : anyId(),
+                    ...(random(2) === 0 ? {} : { beforeBlockId: random(4) === 0 ? null : anyId() }),
+                },
+            }));
+
+            const inTurn = structuredClone(scene);
+            let inTurnRefused = false;
+            try {
+                for (const move of moves) {
+                    for (const blockId of move.blockIds) {
+                        moveBlockInScene(inTurn, blockId, move.target);
+                    }
+                }
+            } catch {
+                inTurnRefused = true;
+            }
+
+            const before = structuredClone(scene);
+            let refused = false;
+            try {
+                apply(document, { op: "move-blocks", sceneId, moves: structuredClone(moves) });
+            } catch {
+                refused = true;
+            }
+            expect(refused, JSON.stringify({ round, before, moves })).toBe(inTurnRefused);
+            if (refused) {
+                // Refused whole: a batch that fails halfway must not leave half of itself behind.
+                expect(scene, JSON.stringify({ round, moves })).toEqual(before);
+                agreedRefusals += 1;
+            } else {
+                expect(scene, JSON.stringify({ round, before, moves })).toEqual(inTurn);
+                agreedMoves += 1;
+            }
+        }
+        // The generator has to exercise both answers for the comparison to mean anything.
+        expect(agreedMoves).toBeGreaterThan(300);
+        expect(agreedRefusals).toBeGreaterThan(300);
     });
 });

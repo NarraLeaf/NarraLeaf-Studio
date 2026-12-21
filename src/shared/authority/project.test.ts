@@ -215,6 +215,29 @@ describe("a team project's documents", () => {
         expect(view.get("assets/assets.metadata.video.json")).toEqual({});
     });
 
+    it("deletes a long chain of nested folders without stalling", () => {
+        // Each folder filed before the one it sits in, which is the order that used to cost a whole
+        // pass over the section for every level: twenty thousand of them took a minute and a half.
+        const depth = 20_000;
+        const folders: Record<string, Record<string, unknown>> = {};
+        for (let index = depth - 1; index >= 0; index -= 1) {
+            folders[`f${index}`] = index === 0 ? { id: "f0", name: "Top" } : { id: `f${index}`, name: "In", parentGroupId: `f${index - 1}` };
+        }
+        folders.aside = { id: "aside", name: "Aside" };
+        // A folder that claims to sit inside itself is a damaged record, and must not turn the walk into a loop.
+        folders.loop = { id: "loop", name: "Loop", parentGroupId: "loop" };
+        const view = memory({
+            "assets/assets.groups.image.json": folders,
+            "assets/assets.metadata.image.json": { deep: { id: "deep", type: "image", groupId: `f${depth - 1}` }, kept: { id: "kept", type: "image", groupId: "aside" } },
+        });
+        const started = performance.now();
+        const applied = applyProjectOp(view, { doc: "asset-groups", category: "image" }, { op: "delete-asset-folder", category: "image", folderId: "f0", recursive: true }, { now: NOW });
+        expect(performance.now() - started).toBeLessThan(1_000);
+        expect(applied.touched.sort()).toEqual(["assets/assets.groups.image.json", "assets/assets.metadata.image.json"]);
+        expect(Object.keys(view.get("assets/assets.groups.image.json") as object).sort()).toEqual(["aside", "loop"]);
+        expect(view.get("assets/assets.metadata.image.json")).toEqual({ kept: { id: "kept", type: "image", groupId: "aside" } });
+    });
+
     it("names the transfers an asset operation brings", () => {
         expect(assetBytesOf({
             op: "create-assets",
