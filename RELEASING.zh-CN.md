@@ -61,6 +61,16 @@ node scripts/sign-update-manifest.mjs public-key --key <私钥文件>
 - 加入新公钥的那一版，仍由已在列表里的密钥签名；
 - 之后的版本最好两把都签（`--key` 写两次），新旧安装都能通过。
 
+公钥加进列表之后，在包含这项改动的检出里核对：
+
+```
+node scripts/sign-update-manifest.mjs keys
+node scripts/sign-update-manifest.mjs sign --key <私钥文件> <任意文件>
+node scripts/sign-update-manifest.mjs verify <任意文件>
+```
+
+`keys` 输出这个检出信任的每一把公钥的指纹。新公钥的指纹（`public-key` 输出里 `//` 后面的那一段）必须在其中。`sign` 会拒绝不在列表里的密钥，所以它写出的签名能被 `verify` 接受，就说明列表里的那一行和私钥对得上。每把公钥单独占一行，保持 `public-key` 输出的样子；`updateManifestSignature.test.ts` 里的测试会拒绝格式不对或重复的条目，也会拒绝超过三把公钥的列表。
+
 ## 发布之后
 
 - release 不再是草稿。稳定版标为 Latest，带后缀的版本标为 Pre-release。

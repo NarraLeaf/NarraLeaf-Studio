@@ -61,6 +61,16 @@ The second command prints the line to paste into the list. A new key is trusted 
 - the version that adds a key is still signed with a key that was already listed;
 - later versions are best signed with both (`--key` given twice), so that older and newer installations both accept them.
 
+To check a key once it is in the list, from a checkout that contains the change:
+
+```
+node scripts/sign-update-manifest.mjs keys
+node scripts/sign-update-manifest.mjs sign --key <private key file> <any file>
+node scripts/sign-update-manifest.mjs verify <any file>
+```
+
+`keys` prints the fingerprint of every key the checkout trusts. The new key's fingerprint, which `public-key` printed after `//`, must be among them. `sign` refuses a key that is not in the list, so a signature it writes and `verify` accepts shows that the entry matches the private key. Each key stays on a line of its own, as `public-key` prints it; the tests in `updateManifestSignature.test.ts` reject a malformed or repeated entry, and a list of more than three keys.
+
 ## After publishing
 
 - The release is no longer a draft. A stable version is marked Latest; a version with a suffix is marked Pre-release.
