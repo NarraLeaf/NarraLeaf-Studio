@@ -1,0 +1,486 @@
+/**
+ * Studio's end of a plugin realm: the list of things a plugin in a frame of its own may ask for.
+ *
+ * The plugin's real `app` object - the one `createPluginApp` builds, with its registrations
+ * tracked and its privileged facade bound to the plugin's own actor - stays here, in Studio's
+ * page, and never crosses. What the frame holds is a look-alike (`realmApp.ts`) whose every
+ * member ends in a message to one of the methods exposed below. So this table *is* the plugin's
+ * reach: a member of `app` that is not named here cannot be used from a frame at all.
+ *
+ * Three kinds of member need more than passing the call along:
+ *
+ *  - **Synchronous reads** (`assets.getMap()`, `workspace.frozen`): sent ahead as a mirror and
+ *    re-sent when they change. See {@link RealmMirror}.
+ *  - **Values Studio asks a plugin for synchronously** (the words a plugin offers for translation,
+ *    the options of a dynamic select): the plugin pushes them, and Studio answers from the last
+ *    push.
+ *  - **Registrations**: what comes back is a number. The realm hands it to `dispose`; the
+ *    cleanup function itself stays here.
+ */
+
+import type { Asset, AssetType, PluginApp, PluginBlueprintNodeDef, PluginCleanup, PluginWordsEntry } from "@/plugin";
+import type { ActionDefinition, ActionGroup, ActionMenuItem } from "@/apps/workspace/registry/types";
+import type { Keybinding } from "@/lib/workspace/services/ui/types";
+import type { BlueprintInspectorParamSelectOption } from "@/lib/ui-editor/blueprint-nodes/types";
+import type { TestDefinition } from "@/lib/testing/types";
+import type { PluginTextEditorActionDef } from "@/lib/workspace/services/ui/textEditorContributions";
+import type { RealmEndpoint, RealmMethod } from "./endpoint";
+import {
+    PRIVILEGED_SUBSCRIPTIONS,
+    REALM_NOTIFICATION_MAX_LENGTH,
+    type RealmInit,
+    type RealmMirror,
+    type RealmMirrorKey,
+    type RealmNodeExecution,
+    type RealmRegistration,
+    type RealmTextEditorActionCall,
+} from "./protocol";
+
+export type PluginRealmHost = {
+    /**
+     * Re-read the mirrored values and send the ones that changed. The freeze state and the editor
+     * language are followed without being asked; call this when anything else the mirror holds
+     * may have changed (assets, stories, surfaces, functions, localization keys, widget types).
+     */
+    refresh(): void;
+    /** Take back everything the realm registered and stop following the workspace. */
+    dispose(): void;
+};
+
+export type PluginRealmHostOptions = {
+    testProtocolVersion: number;
+    log?: (level: "info" | "warning" | "error", message: string) => void;
+};
+
+type RemoteFunction = (...args: unknown[]) => unknown;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function requireFunction(value: unknown, what: string): RemoteFunction {
+    if (typeof value !== "function") {
+        throw new Error(`${what} must be a function`);
+    }
+    return value as RemoteFunction;
+}
+
+function requireRecord(value: unknown, what: string): Record<string, unknown> {
+    if (!isRecord(value)) {
+        throw new Error(`${what} must be an object`);
+    }
+    return value;
+}
+
+function requireList(value: unknown, what: string): unknown[] {
+    if (!Array.isArray(value)) {
+        throw new Error(`${what} must be a list`);
+    }
+    return value;
+}
+
+/**
+ * Every function on the privileged facade, by dotted path.
+ *
+ * The facade is Studio's own object, a literal of nested literals (`privilegedFacade.ts`), so
+ * walking it here names exactly the verbs it has - and a verb added there is reachable from a
+ * realm without a second list to forget. Nothing the realm sends is used as a property name.
+ */
+function collectPrivilegedMethods(facade: unknown): Map<string, RemoteFunction> {
+    const found = new Map<string, RemoteFunction>();
+    const visit = (node: unknown, prefix: string, depth: number): void => {
+        if (!isRecord(node) || depth > 4) {
+            return;
+        }
+        for (const key of Object.keys(node)) {
+            const value = node[key];
+            const path = prefix ? `${prefix}.${key}` : key;
+            if (typeof value === "function") {
+                found.set(path, value as RemoteFunction);
+            } else {
+                visit(value, path, depth + 1);
+            }
+        }
+    };
+    visit(facade, "", 0);
+    return found;
+}
+
+function readMirror(app: PluginApp): RealmMirror {
+    const services = app.services;
+    return {
+        locale: services.i18n.locale,
+        frozen: services.workspace.frozen,
+        freezeReason: services.workspace.freezeReason,
+        assets: services.assets.getMap(),
+        stories: services.story.listStories(),
+        surfaces: services.interface.listSurfaces(),
+        globalFns: services.interface.listGlobalFns(),
+        localizationKeys: services.localization.listKeys(),
+        widgetTypes: services.widgets.list(),
+    };
+}
+
+/** A comparison that is cheap to write and exact for what the mirror holds, which is all JSON. */
+function fingerprint(value: unknown): string {
+    return JSON.stringify(value) ?? "undefined";
+}
+
+export function createPluginRealmHost(
+    app: PluginApp,
+    endpoint: RealmEndpoint,
+    options: PluginRealmHostOptions,
+): PluginRealmHost {
+    const services = app.services;
+    const pluginId = app.plugin.id;
+    const log = options.log ?? (() => undefined);
+
+    const registrations = new Map<RealmRegistration, PluginCleanup>();
+    let nextRegistration = 1;
+    const track = (cleanup: PluginCleanup): RealmRegistration => {
+        const token = nextRegistration++;
+        registrations.set(token, cleanup);
+        return token;
+    };
+    const release = (token: unknown): void => {
+        const cleanup = registrations.get(token as RealmRegistration);
+        if (!cleanup) {
+            return;
+        }
+        registrations.delete(token as RealmRegistration);
+        void cleanup();
+    };
+
+    // --- mirror -----------------------------------------------------------------------------
+
+    let sent: Partial<Record<RealmMirrorKey, string>> = {};
+    const refresh = (): void => {
+        if (endpoint.closed) {
+            return;
+        }
+        const current = readMirror(app);
+        const changed: Partial<RealmMirror> = {};
+        let any = false;
+        for (const key of Object.keys(current) as RealmMirrorKey[]) {
+            const print = fingerprint(current[key]);
+            if (sent[key] !== print) {
+                sent[key] = print;
+                (changed as Record<string, unknown>)[key] = current[key];
+                any = true;
+            }
+        }
+        if (any) {
+            endpoint.send("mirror.update", changed);
+        }
+    };
+    const stopFollowingFreeze = services.workspace.onFreezeChange(() => refresh());
+    const stopFollowingLocale = services.i18n.onLocaleChange(() => refresh());
+
+    // --- values the plugin pushes ----------------------------------------------------------
+
+    /** One value the realm pushed, and the listeners Studio left on it. */
+    const createPushed = <T,>(initial: T) => {
+        let current = initial;
+        const listeners = new Set<() => void>();
+        return {
+            get: () => current,
+            set: (next: T) => {
+                current = next;
+                for (const listener of [...listeners]) {
+                    listener();
+                }
+            },
+            subscribe: (listener: () => void) => {
+                listeners.add(listener);
+                return () => {
+                    listeners.delete(listener);
+                };
+            },
+        };
+    };
+    const pushedWords = new Map<RealmRegistration, ReturnType<typeof createPushed<readonly PluginWordsEntry[]>>>();
+    const pushedOptions = new Map<RealmRegistration, ReturnType<typeof createPushed<BlueprintInspectorParamSelectOption[]>>>();
+
+    // --- adapters for definitions that carry functions --------------------------------------
+
+    /**
+     * An action as Studio's store takes it. `onClick` is handed the live workspace by the store;
+     * nothing of it is passed on, and nothing could be. `icon` and `when` are dropped: one is a
+     * React element and the other a predicate Studio calls synchronously, and neither can be
+     * served from another realm in this shape.
+     */
+    const hostAction = (raw: unknown): ActionDefinition => {
+        const action = requireRecord(raw, "An action");
+        const onClick = requireFunction(action.onClick, "An action's onClick");
+        return {
+            ...(action as unknown as ActionDefinition),
+            icon: undefined,
+            when: undefined,
+            onClick: () => {
+                void onClick();
+            },
+        };
+    };
+    const hostMenuItem = (raw: unknown): ActionMenuItem => {
+        const item = requireRecord(raw, "A menu item");
+        if (item.separator === true) {
+            return item as unknown as ActionMenuItem;
+        }
+        if (Array.isArray(item.items)) {
+            return { ...(item as unknown as ActionMenuItem), icon: undefined, items: item.items.map(hostMenuItem) } as ActionMenuItem;
+        }
+        return hostAction(item);
+    };
+    const hostGroup = (raw: unknown): ActionGroup => {
+        const group = requireRecord(raw, "An action group");
+        return {
+            ...(group as unknown as ActionGroup),
+            icon: undefined,
+            actions: Array.isArray(group.actions)
+                ? group.actions.map(item => (isRecord(item) && item.separator === true ? item : hostAction(item))) as ActionGroup["actions"]
+                : undefined,
+            items: Array.isArray(group.items) ? group.items.map(hostMenuItem) : undefined,
+        };
+    };
+    const hostKeybinding = (raw: unknown): Keybinding => {
+        const keybinding = requireRecord(raw, "A keybinding");
+        const handler = requireFunction(keybinding.handler, "A keybinding's handler");
+        return {
+            ...(keybinding as unknown as Keybinding),
+            when: undefined,
+            handler: async () => {
+                await handler();
+            },
+        };
+    };
+
+    /**
+     * A node as the catalogue takes it. Studio hands `execute` a lazy `resolveInput`; a realm
+     * cannot be asked mid-execution, so every declared data input is read here, before the call.
+     */
+    const hostNode = (raw: unknown): PluginBlueprintNodeDef => {
+        const def = requireRecord(raw, "A blueprint node");
+        const execute = requireFunction(def.execute, "A blueprint node's execute");
+        const pins = Array.isArray(def.pins) ? def.pins.filter(isRecord) : [];
+        const inputPins = pins
+            .filter(pin => pin.kind === "input" && pin.semantic === "data" && typeof pin.id === "string")
+            .map(pin => pin.id as string);
+        return {
+            ...(def as unknown as PluginBlueprintNodeDef),
+            execute: async ctx => {
+                const inputs: Record<string, unknown> = {};
+                for (const pinId of inputPins) {
+                    inputs[pinId] = ctx.resolveInput?.(pinId);
+                }
+                const call: RealmNodeExecution = {
+                    params: ctx.params,
+                    inputs,
+                    eventName: ctx.eventName,
+                    eventPayload: ctx.eventPayload,
+                    signal: ctx.signal,
+                };
+                const result = await execute(call);
+                return isRecord(result) ? result : undefined;
+            },
+        };
+    };
+
+    /**
+     * A test as the registry takes it. The two members Studio calls synchronously while drawing
+     * the picker cannot be served from another realm: availability is left to the host's own
+     * checks, and a select answers with no options, which the picker shows by greying the test
+     * out and naming the parameter.
+     */
+    const hostTest = (raw: unknown): TestDefinition => {
+        const definition = requireRecord(raw, "A test definition");
+        requireFunction(definition.run, "A test's run");
+        const parameters = Array.isArray(definition.parameters)
+            ? definition.parameters.map(parameter => (
+                isRecord(parameter) && parameter.kind === "select"
+                    ? { ...parameter, options: () => [] }
+                    : parameter
+            ))
+            : definition.parameters;
+        const { checkAvailability: _checkAvailability, ...rest } = definition;
+        return { ...rest, parameters } as unknown as TestDefinition;
+    };
+
+    const hostTextEditorAction = (raw: unknown): PluginTextEditorActionDef => {
+        const def = requireRecord(raw, "A text editor action");
+        const run = requireFunction(def.run, "A text editor action's run");
+        return {
+            ...(def as unknown as PluginTextEditorActionDef),
+            icon: undefined,
+            run: async ctx => {
+                const call: RealmTextEditorActionCall = {
+                    assetId: ctx.assetId,
+                    fileName: ctx.fileName,
+                    encoding: ctx.encoding,
+                    text: ctx.getText(),
+                };
+                const next = await run(call);
+                if (typeof next === "string") {
+                    ctx.setText(next);
+                }
+            },
+        };
+    };
+
+    const notify = (level: "info" | "success" | "warning" | "error") => (message: unknown): void => {
+        const text = String(message ?? "");
+        services.ui.notifications[level](
+            text.length > REALM_NOTIFICATION_MAX_LENGTH ? `${text.slice(0, REALM_NOTIFICATION_MAX_LENGTH)}…` : text,
+        );
+    };
+
+    /**
+     * Studio's own record of the asset the realm names. What arrives is a copy the plugin could
+     * have edited - its source, its storage details - so only its type and id are read, and the
+     * fetch is made with the record Studio holds.
+     */
+    const ownAsset = (raw: unknown): Asset => {
+        const named = requireRecord(raw, "An asset");
+        const found = typeof named.id === "string"
+            ? services.assets.get(named.type as AssetType, named.id)
+            : undefined;
+        if (!found) {
+            throw new Error("No such asset in this project");
+        }
+        return found;
+    };
+
+    // --- the table --------------------------------------------------------------------------
+
+    const privileged = collectPrivilegedMethods(app.privileged);
+    const subscriptions = new Set(PRIVILEGED_SUBSCRIPTIONS);
+
+    const methods: Record<string, RealmMethod> = {
+        init: (): RealmInit => {
+            const mirror = readMirror(app);
+            sent = {};
+            for (const key of Object.keys(mirror) as RealmMirrorKey[]) {
+                sent[key] = fingerprint(mirror[key]);
+            }
+            return {
+                plugin: app.plugin,
+                manifest: app.manifest,
+                mirror,
+                privilegedMethods: [...privileged.keys()],
+                testProtocolVersion: options.testProtocolVersion,
+            };
+        },
+        dispose: (token: unknown) => release(token),
+        log: (level: unknown, message: unknown) => {
+            const kind = level === "error" || level === "warning" ? level : "info";
+            log(kind, `[plugin:${pluginId}] ${String(message ?? "")}`);
+        },
+
+        "storage.readJson": (namespace: string) => services.storage.readJson(namespace),
+        "storage.writeJson": (namespace: string, data: Record<string, unknown>) => services.storage.writeJson(namespace, data),
+
+        "assets.fetch": (asset: unknown) => services.assets.fetch(ownAsset(asset)),
+        /**
+         * The bytes behind `createObjectUrl`. A `blob:` address belongs to the page that made it,
+         * so the one Studio's page would make is of no use to a frame; the frame makes its own.
+         */
+        "assets.readBytes": async (asset: unknown): Promise<Uint8Array> => {
+            const result = await services.assets.fetch(ownAsset(asset)) as { data?: unknown };
+            const data = result?.data;
+            return data instanceof Uint8Array ? data : new TextEncoder().encode(JSON.stringify(data ?? null));
+        },
+
+        "workspace.registerReloader": (reload: unknown) => {
+            const run = requireFunction(reload, "A reloader");
+            return track(services.workspace.registerReloader(async () => {
+                await run();
+            }));
+        },
+
+        "agent.registerTool": (def: unknown) => track(services.agent.registerTool(def as never)),
+        "agent.registerTools": (defs: unknown) => track(services.agent.registerTools(requireList(defs, "Agent tools") as never)),
+
+        "tests.register": (definition: unknown) => track(services.tests.register(hostTest(definition))),
+        "tests.registerMany": (definitions: unknown) =>
+            track(services.tests.registerMany(requireList(definitions, "Test definitions").map(hostTest))),
+
+        "textEditor.registerLanguage": (def: unknown) => track(services.textEditor.registerLanguage(def as never)),
+        "textEditor.registerAction": (def: unknown) => track(services.textEditor.registerAction(hostTextEditorAction(def))),
+
+        "ui.actions.register": (action: unknown) => track(services.ui.actions.register(hostAction(action))),
+        "ui.actions.registerMany": (actions: unknown) =>
+            track(services.ui.actions.registerMany(requireList(actions, "Actions").map(hostAction))),
+        "ui.actions.registerGroup": (group: unknown) => track(services.ui.actions.registerGroup(hostGroup(group))),
+        "ui.keybindings.register": (keybinding: unknown) => track(services.ui.keybindings.register(hostKeybinding(keybinding))),
+        "ui.keybindings.registerMany": (keybindings: unknown) =>
+            track(services.ui.keybindings.registerMany(requireList(keybindings, "Keybindings").map(hostKeybinding))),
+        "ui.notifications.info": notify("info"),
+        "ui.notifications.success": notify("success"),
+        "ui.notifications.warning": notify("warning"),
+        "ui.notifications.error": notify("error"),
+        "ui.editors.close": (tabId: string, groupId?: string) => services.ui.editors.close(tabId, groupId),
+
+        "inlineTextEffects.register": (def: unknown) => track(services.inlineTextEffects.register(def as never)),
+        "inlineTextEffects.registerMany": (defs: unknown) =>
+            track(services.inlineTextEffects.registerMany(requireList(defs, "Inline text effects") as never)),
+
+        "localization.registerWords": (entries: unknown) => {
+            const pushed = createPushed<readonly PluginWordsEntry[]>(requireList(entries, "Words") as PluginWordsEntry[]);
+            const unregister = services.localization.registerWords({ list: pushed.get, subscribe: pushed.subscribe });
+            const token = track(() => {
+                pushedWords.delete(token);
+                return unregister();
+            });
+            pushedWords.set(token, pushed);
+            return token;
+        },
+        "localization.updateWords": (token: unknown, entries: unknown) => {
+            pushedWords.get(token as RealmRegistration)?.set(requireList(entries, "Words") as PluginWordsEntry[]);
+        },
+
+        "story.listScenes": (storyId: string) => services.story.listScenes(storyId),
+        "voice.listUnits": (localeCode?: string) => services.voice.listUnits(localeCode),
+
+        "blueprintNodes.register": (def: unknown) => services.blueprintNodes.register(hostNode(def)),
+        "blueprintNodes.registerMany": (defs: unknown) =>
+            services.blueprintNodes.registerMany(requireList(defs, "Blueprint nodes").map(hostNode)),
+        "blueprintNodes.registerDynamicSelectOptionsSource": (sourceId: unknown, initial: unknown) => {
+            const pushed = createPushed(requireList(initial, "Select options") as BlueprintInspectorParamSelectOption[]);
+            const unregister = services.blueprintNodes.registerDynamicSelectOptionsSource(String(sourceId), pushed.get);
+            const token = track(() => {
+                pushedOptions.delete(token);
+                return unregister();
+            });
+            pushedOptions.set(token, pushed);
+            return token;
+        },
+        "blueprintNodes.updateDynamicSelectOptions": (token: unknown, next: unknown) => {
+            pushedOptions.get(token as RealmRegistration)
+                ?.set(requireList(next, "Select options") as BlueprintInspectorParamSelectOption[]);
+        },
+        "blueprintNodes.notifyDynamicSelectOptionsChanged": () => services.blueprintNodes.notifyDynamicSelectOptionsChanged(),
+    };
+
+    for (const [path, fn] of privileged) {
+        methods[`privileged.${path}`] = subscriptions.has(path)
+            // A subscription answers with a token whose `cancel` lives here; the realm gets a
+            // registration instead and builds its own token around it.
+            ? (handler: unknown) => {
+                const token = fn(requireFunction(handler, "A subscription handler")) as { cancel(): void };
+                return track(() => token.cancel());
+            }
+            : (...args: unknown[]) => fn(...args);
+    }
+
+    endpoint.expose(methods);
+
+    return {
+        refresh,
+        dispose: () => {
+            stopFollowingFreeze();
+            stopFollowingLocale();
+            for (const token of [...registrations.keys()].reverse()) {
+                release(token);
+            }
+        },
+    };
+}

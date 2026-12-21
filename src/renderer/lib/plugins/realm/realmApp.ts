@@ -1,0 +1,499 @@
+/**
+ * The plugin's end of a plugin realm: the `app` a plugin's `setup` is handed when it runs in a
+ * frame of its own.
+ *
+ * It has the shape of the `PluginApp` Studio builds in its own page, and none of its substance:
+ * every member either reads the mirror Studio keeps up to date here, or sends a message to the
+ * table in `host.ts`. A plugin written against `narraleaf-studio/plugin` keeps calling the same
+ * members and getting the same answers; what it can no longer do is hand Studio something to run
+ * inside Studio's page.
+ *
+ * This file is bundled into the frame. It may import types from anywhere and code from nowhere
+ * outside this folder - anything else it pulled in would be Studio's own page code, running where
+ * a plugin can reach it.
+ */
+
+import type {
+    Asset,
+    AssetType,
+    PluginApp,
+    PluginBlueprintNodeDef,
+    PluginCleanup,
+    PluginFreezeReason,
+    PluginInlineTextEffectDef,
+    PluginMessageBundle,
+    PluginTranslator,
+    PluginWordsSource,
+    BlueprintInspectorParamSelectOption,
+} from "@/plugin";
+import type { ActionDefinition, ActionGroup, ActionMenuItem } from "@/apps/workspace/registry/types";
+import type { Keybinding } from "@/lib/workspace/services/ui/types";
+import type { TestDefinition } from "@/lib/testing/types";
+import type { PluginTextEditorActionDef } from "@/lib/workspace/services/ui/textEditorContributions";
+import type { RuntimePluginGame, RuntimePluginLogLevel } from "@/lib/ui-editor/runtime/plugins/runtimePluginApi";
+import type { RealmEndpoint } from "./endpoint";
+import {
+    PRIVILEGED_SUBSCRIPTIONS,
+    REALM_REFUSALS,
+    type RealmInit,
+    type RealmMirror,
+    type RealmNodeExecution,
+    type RealmRegistration,
+    type RealmTextEditorActionCall,
+} from "./protocol";
+
+export type RealmPluginApp = {
+    app: PluginApp;
+    /**
+     * Resolves once Studio has accepted everything the plugin registered so far, and rejects with
+     * the first refusal. A registration is a message, so an undeclared id or a duplicate cannot
+     * throw inside `setup` the way it does in Studio's own page; the loader awaits this after
+     * `setup` returns, which is where such a failure is reported from.
+     */
+    settled(): Promise<void>;
+};
+
+const INTERPOLATION = /\{(\w+)\}/g;
+
+function interpolate(template: string, params?: Record<string, string | number>): string {
+    if (!params) {
+        return template;
+    }
+    return template.replace(INTERPOLATION, (match, name: string) => (name in params ? String(params[name]) : match));
+}
+
+/** A locale `Intl` accepts. A plugin-provided language code need not be one. */
+function intlLocale(locale: string): string {
+    try {
+        return Intl.getCanonicalLocales(locale)[0] ?? "en";
+    } catch {
+        return "en";
+    }
+}
+
+function refuse(message: string): never {
+    throw new Error(message);
+}
+
+export async function createRealmPluginApp(endpoint: RealmEndpoint): Promise<RealmPluginApp> {
+    let mirror: RealmMirror;
+    const localeListeners = new Set<(locale: string) => void>();
+    const freezeListeners = new Set<(frozen: boolean, reason: PluginFreezeReason | null) => void>();
+    /** Re-run when the editor language changes: registrations whose words were read off getters. */
+    const relocalize = new Set<() => void>();
+
+    endpoint.expose({
+        "mirror.update": (changed: Partial<RealmMirror>) => {
+            if (!mirror) {
+                return;
+            }
+            const localeBefore = mirror.locale;
+            const frozenBefore = mirror.frozen;
+            const reasonBefore = mirror.freezeReason;
+            mirror = { ...mirror, ...changed };
+            if (mirror.frozen !== frozenBefore || mirror.freezeReason !== reasonBefore) {
+                for (const listener of [...freezeListeners]) {
+                    listener(mirror.frozen, mirror.freezeReason);
+                }
+            }
+            if (mirror.locale !== localeBefore) {
+                for (const rerun of [...relocalize]) {
+                    rerun();
+                }
+                for (const listener of [...localeListeners]) {
+                    listener(mirror.locale);
+                }
+            }
+        },
+    });
+
+    const init = await endpoint.call<RealmInit>("init");
+    mirror = init.mirror;
+    const pluginId = init.plugin.id;
+
+    const warned = new Set<string>();
+    const warnOnce = (key: string, message: string): void => {
+        if (warned.has(key)) {
+            return;
+        }
+        warned.add(key);
+        console.warn(`[plugin:${pluginId}] ${message}`);
+    };
+
+    let pending: Promise<unknown>[] = [];
+    const sent = <T,>(promise: Promise<T>): Promise<T> => {
+        pending.push(promise);
+        // Observed, so a refusal the loader reports through `settled` is not also an unhandled one.
+        promise.catch(() => undefined);
+        return promise;
+    };
+    const disposer = (token: Promise<RealmRegistration>): PluginCleanup => {
+        let done = false;
+        return () => {
+            if (done) {
+                return;
+            }
+            done = true;
+            void token.then(value => endpoint.send("dispose", value)).catch(() => undefined);
+        };
+    };
+    /** Register something with Studio and answer, at once, with the function that takes it back. */
+    const register = (method: string, ...args: unknown[]): PluginCleanup =>
+        disposer(sent(endpoint.call<RealmRegistration>(method, ...args)));
+
+    // --- shaping definitions for the crossing ------------------------------------------------
+
+    const plainAction = (action: ActionDefinition): Record<string, unknown> => {
+        const { icon, when, onClick, ...rest } = action;
+        if (icon !== undefined) {
+            warnOnce("action.icon", "An action's icon is not drawn for a plugin that runs in its own realm.");
+        }
+        if (when !== undefined) {
+            warnOnce("action.when", "An action's `when` is not asked of a plugin that runs in its own realm; the action is always offered.");
+        }
+        return { ...rest, onClick: () => onClick(detachedWorkspace as never) };
+    };
+    const plainMenuItem = (item: ActionMenuItem): Record<string, unknown> => {
+        if ("separator" in item && item.separator === true) {
+            return { ...item };
+        }
+        if ("items" in item && Array.isArray(item.items)) {
+            const { icon: _icon, items, ...rest } = item;
+            return { ...rest, items: items.map(plainMenuItem) };
+        }
+        return plainAction(item as ActionDefinition);
+    };
+    const plainGroup = (group: ActionGroup): Record<string, unknown> => {
+        const { icon: _icon, actions, items, ...rest } = group;
+        return {
+            ...rest,
+            ...(actions ? { actions: actions.map(item => plainMenuItem(item as ActionMenuItem)) } : {}),
+            ...(items ? { items: items.map(plainMenuItem) } : {}),
+        };
+    };
+    const plainKeybinding = (keybinding: Keybinding): Record<string, unknown> => {
+        const { when, handler, ...rest } = keybinding;
+        if (when !== undefined) {
+            warnOnce("keybinding.when", "A keybinding's `when` is not asked of a plugin that runs in its own realm; the binding is always active.");
+        }
+        return { ...rest, handler: () => handler({} as never) };
+    };
+    const plainTest = (definition: TestDefinition): Record<string, unknown> => {
+        const { checkAvailability, parameters, ...rest } = definition;
+        if (checkAvailability) {
+            warnOnce("test.checkAvailability", "A test's checkAvailability is not asked of a plugin that runs in its own realm.");
+        }
+        return {
+            ...rest,
+            parameters: parameters?.map(parameter => {
+                if (parameter.kind !== "select") {
+                    return parameter;
+                }
+                warnOnce("test.options", "A select parameter's options are not asked of a plugin that runs in its own realm; the test is offered with none.");
+                const { options: _options, ...plain } = parameter;
+                return plain;
+            }),
+        };
+    };
+    const plainTextEditorAction = (def: PluginTextEditorActionDef): Record<string, unknown> => {
+        const { icon: _icon, run, ...rest } = def;
+        return {
+            ...rest,
+            run: async (call: RealmTextEditorActionCall): Promise<string | undefined> => {
+                let text = call.text;
+                let changed = false;
+                await run({
+                    assetId: call.assetId,
+                    fileName: call.fileName,
+                    encoding: call.encoding as never,
+                    getText: () => text,
+                    setText: next => {
+                        text = next;
+                        changed = true;
+                    },
+                });
+                return changed ? text : undefined;
+            },
+        };
+    };
+
+    /** What an action's `onClick` is handed in place of the workspace, which lives in Studio's page. */
+    const detachedWorkspace = Object.freeze({
+        getContext: () => refuse(
+            `Plugin "${pluginId}" runs in its own realm and is not handed the workspace. `
+            + "Use app.services.*, or app.privileged.* for permission-checked file access.",
+        ),
+    });
+
+    /**
+     * The `game` a node's execute sees while it runs in the editor: the same empty environment
+     * Studio's own page gives a plugin node there, built here because it is made of functions.
+     */
+    const log = (level: RuntimePluginLogLevel, message: string): void => endpoint.send("log", level, message);
+    const gameOnly = (namespace: string) => (): never => refuse(
+        `[plugin:${pluginId}] app.game.${namespace} is only available in a game runtime entry.`,
+    );
+    const editorGame: RuntimePluginGame = {
+        blueprintNodes: { register: gameOnly("blueprintNodes"), registerMany: gameOnly("blueprintNodes") },
+        widgets: { register: gameOnly("widgets"), registerMany: gameOnly("widgets") },
+        inlineTextEffects: { register: gameOnly("inlineTextEffects"), registerMany: gameOnly("inlineTextEffects") },
+        storyActions: { register: gameOnly("storyActions"), registerMany: gameOnly("storyActions") },
+        data: {
+            readJson: () => {
+                log("warning", "app.game.data is not readable in the editor; read the authored copy through app.services.storage.");
+                return null;
+            },
+        },
+        config: {
+            get: () => {
+                log("warning", "app.game.config is only readable in a build.");
+                return null;
+            },
+        },
+        log,
+    };
+    const plainNode = (def: PluginBlueprintNodeDef): Record<string, unknown> => ({
+        ...def,
+        execute: (call: RealmNodeExecution) => def.execute({
+            params: call.params,
+            resolveInput: pinId => call.inputs[pinId],
+            eventName: call.eventName,
+            eventPayload: call.eventPayload,
+            signal: call.signal,
+            game: editorGame,
+        }),
+    });
+
+    // --- values Studio would ask for synchronously, pushed instead ---------------------------
+
+    const selectSources = new Set<{ provider: () => BlueprintInspectorParamSelectOption[]; token: Promise<RealmRegistration> }>();
+
+    // --- privileged ---------------------------------------------------------------------------
+
+    const subscriptions = new Set(PRIVILEGED_SUBSCRIPTIONS);
+    const privileged: Record<string, unknown> = {};
+    for (const path of init.privilegedMethods) {
+        const parts = path.split(".");
+        let node = privileged;
+        for (const part of parts.slice(0, -1)) {
+            node = (node[part] ??= {}) as Record<string, unknown>;
+        }
+        const method = `privileged.${path}`;
+        node[parts[parts.length - 1]] = subscriptions.has(path)
+            ? (handler: unknown) => {
+                const cancel = disposer(sent(endpoint.call<RealmRegistration>(method, handler)));
+                return { cancel: () => void cancel() };
+            }
+            : (...args: unknown[]) => endpoint.call(method, ...args);
+    }
+
+    // --- the app ------------------------------------------------------------------------------
+
+    const translator = (bundle: PluginMessageBundle): PluginTranslator => {
+        const fallback = bundle.fallbackLocale ?? Object.keys(bundle.messages)[0] ?? "";
+        return {
+            get locale() {
+                return mirror.locale;
+            },
+            t: (key, params) => interpolate(
+                bundle.messages[mirror.locale]?.[key] ?? bundle.messages[fallback]?.[key] ?? key,
+                params,
+            ),
+        };
+    };
+
+    const registerInlineTextEffects = (method: string, payload: () => PluginInlineTextEffectDef | PluginInlineTextEffectDef[]): PluginCleanup => {
+        // Labels are often getters over the plugin's translator. They cross as the words they
+        // answer with now, so the registration is made again whenever the editor language changes.
+        let current = register(method, payload());
+        const rerun = (): void => {
+            void current();
+            current = register(method, payload());
+        };
+        relocalize.add(rerun);
+        return () => {
+            relocalize.delete(rerun);
+            void current();
+        };
+    };
+
+    const app: PluginApp = {
+        plugin: init.plugin,
+        manifest: init.manifest,
+        privileged: privileged as PluginApp["privileged"],
+        services: {
+            storage: {
+                readJson: namespace => endpoint.call("storage.readJson", namespace),
+                writeJson: (namespace, data) => endpoint.call("storage.writeJson", namespace, data),
+            },
+            assets: {
+                getMap: () => mirror.assets,
+                list: <T extends AssetType>(type: T) => Object.values(mirror.assets[type] ?? {}) as never,
+                get: <T extends AssetType>(type: T, assetId: string) => mirror.assets[type]?.[assetId] as never,
+                fetch: asset => endpoint.call("assets.fetch", asset),
+                createObjectUrl: async (asset: Asset) => {
+                    const bytes = await endpoint.call<Uint8Array>("assets.readBytes", asset);
+                    const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+                    return URL.createObjectURL(new Blob([buffer]));
+                },
+                revokeObjectUrl: url => {
+                    if (url.startsWith("blob:")) {
+                        URL.revokeObjectURL(url);
+                    }
+                },
+            },
+            workspace: {
+                get frozen() {
+                    return mirror.frozen;
+                },
+                get freezeReason() {
+                    return mirror.freezeReason;
+                },
+                onFreezeChange: listener => {
+                    freezeListeners.add(listener);
+                    return () => {
+                        freezeListeners.delete(listener);
+                    };
+                },
+                registerReloader: reload => register("workspace.registerReloader", reload),
+            },
+            i18n: {
+                get locale() {
+                    return mirror.locale;
+                },
+                onLocaleChange: listener => {
+                    localeListeners.add(listener);
+                    return () => {
+                        localeListeners.delete(listener);
+                    };
+                },
+                formatNumber: (value, options) => new Intl.NumberFormat(intlLocale(mirror.locale), options).format(value),
+                formatDate: (value, options) => new Intl.DateTimeFormat(intlLocale(mirror.locale), options).format(value),
+                formatList: (items, options) => new Intl.ListFormat(intlLocale(mirror.locale), options).format(items),
+                createTranslator: translator,
+            },
+            agent: {
+                registerTool: def => register("agent.registerTool", def),
+                registerTools: defs => register("agent.registerTools", defs),
+            },
+            tests: {
+                protocolVersion: init.testProtocolVersion,
+                register: definition => register("tests.register", plainTest(definition)),
+                registerMany: definitions => register("tests.registerMany", definitions.map(plainTest)),
+            },
+            textEditor: {
+                registerLanguage: def => register("textEditor.registerLanguage", def),
+                registerPreview: () => refuse(REALM_REFUSALS.textPreview),
+                registerAction: def => register("textEditor.registerAction", plainTextEditorAction(def)),
+            },
+            ui: {
+                panels: {
+                    register: () => refuse(REALM_REFUSALS.panels),
+                    registerMany: () => refuse(REALM_REFUSALS.panels),
+                },
+                actions: {
+                    register: action => register("ui.actions.register", plainAction(action)),
+                    registerMany: actions => register("ui.actions.registerMany", actions.map(plainAction)),
+                    registerGroup: group => register("ui.actions.registerGroup", plainGroup(group)),
+                },
+                editors: {
+                    open: () => refuse(REALM_REFUSALS.editors),
+                    close: (tabId, groupId) => endpoint.send("ui.editors.close", tabId, groupId),
+                },
+                keybindings: {
+                    register: keybinding => register("ui.keybindings.register", plainKeybinding(keybinding)),
+                    registerMany: keybindings => register("ui.keybindings.registerMany", keybindings.map(plainKeybinding)),
+                },
+                notifications: {
+                    info: message => endpoint.send("ui.notifications.info", message),
+                    success: message => endpoint.send("ui.notifications.success", message),
+                    warning: message => endpoint.send("ui.notifications.warning", message),
+                    error: message => endpoint.send("ui.notifications.error", message),
+                },
+            },
+            widgets: {
+                register: () => refuse(REALM_REFUSALS.widgets),
+                registerMany: () => refuse(REALM_REFUSALS.widgets),
+                get: type => mirror.widgetTypes.find(info => info.type === type),
+                list: () => mirror.widgetTypes,
+                has: type => mirror.widgetTypes.some(info => info.type === type),
+            },
+            inlineTextEffects: {
+                register: def => registerInlineTextEffects("inlineTextEffects.register", () => def),
+                registerMany: defs => registerInlineTextEffects("inlineTextEffects.registerMany", () => defs),
+            },
+            interface: {
+                listSurfaces: () => mirror.surfaces,
+                listGlobalFns: () => mirror.globalFns,
+            },
+            localization: {
+                listKeys: () => mirror.localizationKeys,
+                registerWords: (source: PluginWordsSource) => {
+                    const token = sent(endpoint.call<RealmRegistration>("localization.registerWords", [...source.list()]));
+                    const unsubscribe = source.subscribe?.(() => {
+                        void token
+                            .then(value => endpoint.send("localization.updateWords", value, [...source.list()]))
+                            .catch(() => undefined);
+                    });
+                    const dispose = disposer(token);
+                    return () => {
+                        unsubscribe?.();
+                        void dispose();
+                    };
+                },
+            },
+            story: {
+                listStories: () => mirror.stories,
+                listScenes: storyId => endpoint.call("story.listScenes", storyId),
+                actions: {
+                    register: () => refuse(REALM_REFUSALS.storyActions),
+                    registerMany: () => refuse(REALM_REFUSALS.storyActions),
+                },
+            },
+            voice: {
+                listUnits: localeCode => endpoint.call("voice.listUnits", localeCode),
+            },
+            blueprintNodes: {
+                register: def => {
+                    void sent(endpoint.call("blueprintNodes.register", plainNode(def)));
+                },
+                registerMany: defs => {
+                    void sent(endpoint.call("blueprintNodes.registerMany", defs.map(plainNode)));
+                },
+                registerDynamicSelectOptionsSource: (sourceId, provider) => {
+                    const token = sent(endpoint.call<RealmRegistration>(
+                        "blueprintNodes.registerDynamicSelectOptionsSource",
+                        sourceId,
+                        provider(),
+                    ));
+                    const entry = { provider, token };
+                    selectSources.add(entry);
+                    const dispose = disposer(token);
+                    return () => {
+                        selectSources.delete(entry);
+                        void dispose();
+                    };
+                },
+                notifyDynamicSelectOptionsChanged: () => {
+                    // Studio answers a select from the last list pushed, so the lists go first and
+                    // the notice that makes it look again goes after them.
+                    const pushes = [...selectSources].map(entry => entry.token
+                        .then(value => endpoint.send("blueprintNodes.updateDynamicSelectOptions", value, entry.provider()))
+                        .catch(() => undefined));
+                    void Promise.all(pushes).then(() => endpoint.send("blueprintNodes.notifyDynamicSelectOptionsChanged"));
+                },
+            },
+        },
+    };
+
+    return {
+        app,
+        settled: async () => {
+            while (pending.length > 0) {
+                const batch = pending;
+                pending = [];
+                await Promise.all(batch);
+            }
+        },
+    };
+}
