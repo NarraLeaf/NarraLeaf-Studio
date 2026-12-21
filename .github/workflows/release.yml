@@ -31,6 +31,14 @@ name: Release
 # an older tag, or a copy that failed for some other reason, run "Mirror to GitCode" by hand once
 # whatever stopped it is fixed.
 #
+# Update signatures: an installed Studio reads an update only from a feed signed by a key compiled
+# into it (src/main/app/application/managers/updateManifestKeys.ts), and the private key is kept
+# offline - it is not a secret of this repository and this workflow never sees it. So a release is
+# not finished when this run is: `latest.yml` and `latest-mac.yml` are then signed on the machine
+# that holds the key (scripts/sign-update-manifest.mjs) and the two `.sig` files attached to the
+# release by hand. Until they are, installed copies refuse the release instead of updating to it,
+# and the copy on GitCode is left without its feeds (see mirror-gitcode.yml).
+#
 # Signing: the Windows installer is unsigned. The macOS app is signed with the project's own
 # self-signed certificate ("NarraLeaf Studio Self-Signed", repository secrets MAC_SIGNING_P12 and
 # MAC_SIGNING_P12_PASSWORD) - not for Gatekeeper, which still asks on first open because the
@@ -90,6 +98,21 @@ jobs:
 
       - name: Enable Corepack
         run: corepack enable
+
+      # A Studio built with no update key refuses every update, including the one that would give
+      # it a key, so it must never be published. Same shape as the certificate check below: a tag
+      # build fails, a dispatched dry run only warns.
+      - name: Check the update keys
+        shell: bash
+        run: |
+          if node scripts/sign-update-manifest.mjs keys --require; then
+            exit 0
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "::error::updateManifestKeys.ts lists no update key. A Studio released without one can never update again."
+            exit 1
+          fi
+          echo "::warning::updateManifestKeys.ts lists no update key; this dry run packages a Studio that refuses every update."
 
       # npm_config_arch pins the Electron runtime to the *target's* architecture
       # rather than the runner's: prepare-preview-runner.js stages
