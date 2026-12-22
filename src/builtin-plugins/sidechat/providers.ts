@@ -181,6 +181,11 @@ export type SidechatTurn = {
     raw: unknown;
     stop: SidechatStop;
     usage: SidechatUsage;
+    /**
+     * The provider refused the thinking of the earlier turns, and answered without it. Leave it out
+     * of the conversation from here on: see {@link withoutThinking}.
+     */
+    thinkingRefused?: true;
 };
 
 export type SidechatRequest = {
@@ -192,6 +197,32 @@ export type SidechatRequest = {
 export type SidechatProvider = {
     stream(request: SidechatRequest, onEvent: (event: SidechatEvent) => void, signal: AbortSignal): Promise<SidechatTurn>;
 };
+
+const THINKING_BLOCKS: ReadonlySet<unknown> = new Set(["thinking", "redacted_thinking"]);
+
+/**
+ * The conversation without the model's earlier thinking, which is optional to send back.
+ *
+ * Current Claude models sign each piece of it together with the system prompt, the tools and every
+ * message before it, and refuse it once any of those is different: a conversation that was
+ * condensed or read back from disk, a plugin's tool that came or went. Its other blocks stay.
+ */
+export function withoutThinking(messages: readonly SidechatMessage[]): SidechatMessage[] {
+    return messages.map(message => {
+        if (message.role !== "assistant" || message.protocol !== "anthropic" || !Array.isArray(message.raw)) {
+            return message;
+        }
+        const raw = (message.raw as unknown[]).filter(block => !THINKING_BLOCKS.has(asRecord(block)?.type));
+        return raw.length === message.raw.length ? message : { ...message, raw };
+    });
+}
+
+/** The answer of a provider that will not take back the thinking it was sent. */
+function refusesEarlierThinking(error: unknown): boolean {
+    const text = messageOf(error).toLowerCase();
+    return text.includes("thinking")
+        && (text.includes("bound to a different conversation") || text.includes("signature") || text.includes("cannot be modified"));
+}
 
 // ── Errors ────────────────────────────────────────────────────────────────────────────────────
 
@@ -960,10 +991,13 @@ type SidechatUserMessage = Extract<SidechatMessage, { role: "user" }>;
 function userMessageText(message: SidechatUserMessage): string {
     let text = message.text;
     for (const attachment of message.attachments ?? []) {
+        const name = attachment.name.trim() || attachment.kind;
         if (attachment.kind !== "file") {
+            if (attachment.omitted) {
+                text += `${text === "" ? "" : "\n\n"}[Attached image: ${name} was left out to keep the conversation short.]`;
+            }
             continue;
         }
-        const name = attachment.name.trim() || "file";
         const heading = attachment.truncated
             ? `[Attached file: ${name} (truncated)]`
             : `[Attached file: ${name}]`;
@@ -1011,8 +1045,11 @@ function anthropicMessages(messages: readonly SidechatMessage[]): Anthropic.Mess
             }
             out.push({ role: "user", content });
         } else if (message.role === "assistant") {
-            if (message.protocol === "anthropic" && message.raw) {
-                out.push({ role: "assistant", content: message.raw as Anthropic.ContentBlockParam[] });
+            if (message.protocol === "anthropic" && Array.isArray(message.raw)) {
+                // A turn with nothing in it - a refusal, or one that only thought - cannot be sent.
+                if (message.raw.length > 0) {
+                    out.push({ role: "assistant", content: message.raw as Anthropic.ContentBlockParam[] });
+                }
                 continue;
             }
             const content: Anthropic.ContentBlockParam[] = [];
@@ -1078,6 +1115,7 @@ function createAnthropicProvider(
                 emitted = true;
                 onEvent(event);
             };
+            let messages = request.messages;
             const send = async (counts: ReadonlyMap<string, number>): Promise<SidechatTurn> => {
                 const tools: Anthropic.Tool[] = usableTools(request.tools).map(tool => ({
                     name: tool.name,
@@ -1108,7 +1146,7 @@ function createAnthropicProvider(
                     model,
                     max_tokens: maxTokens,
                     system: [{ type: "text", text: request.system, ...cache }],
-                    messages: anthropicMessages(request.messages),
+                    messages: anthropicMessages(messages),
                     ...(tools.length > 0 ? { tools } : {}),
                     ...(thinking ? { thinking } : {}),
                     ...(effort ? { output_config: { effort } } : {}),
@@ -1172,10 +1210,21 @@ function createAnthropicProvider(
                         : message.stop_reason === "refusal"
                             ? "refusal"
                             : "end_turn";
-                return { parts, raw: message.content, stop, usage };
+                return { parts, raw: message.content, stop, usage, ...(messages !== request.messages ? { thinkingRefused: true as const } : {}) };
+            };
+            const sendWithoutRefusedThinking = async (counts: ReadonlyMap<string, number>): Promise<SidechatTurn> => {
+                try {
+                    return await send(counts);
+                } catch (error) {
+                    if (emitted || messages !== request.messages || !refusesEarlierThinking(error)) {
+                        throw error;
+                    }
+                    messages = withoutThinking(request.messages);
+                    return send(counts);
+                }
             };
             try {
-                return await withOptionalFeatures(scope, ANTHROPIC_FEATURES, () => emitted, send);
+                return await withOptionalFeatures(scope, ANTHROPIC_FEATURES, () => emitted, sendWithoutRefusedThinking);
             } catch (error) {
                 throw classifyProviderError(error);
             }

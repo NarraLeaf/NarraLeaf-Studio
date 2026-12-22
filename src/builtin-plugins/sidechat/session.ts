@@ -26,7 +26,7 @@ import type {
     PluginAgentToolSummary,
     PluginApp,
 } from "narraleaf-studio/plugin";
-import { messagesForRequest, runExchange, type SidechatTurnView, type ToolsBridge } from "./conversation";
+import { condenseToFit, messagesForRequest, runExchange, type SidechatTurnView, type ToolsBridge } from "./conversation";
 import {
     CONVERSATION_KEY,
     CONVERSATION_NAMESPACE,
@@ -90,6 +90,9 @@ export const DEFAULT_SETTINGS: SidechatSettings = {
     activeProviderId: "",
     activeModelId: "",
 };
+
+/** The largest a saved conversation is written: the store takes 4 MB per value. */
+const STORED_BYTES_MAX = 3.5 * 1024 * 1024;
 
 /** The namespace the settings are stored under; the file is `plugin__<id>__settings.json`. */
 const STORAGE_NAMESPACE = "settings";
@@ -748,6 +751,7 @@ export class SidechatSession {
                 id: `turn-${this.entryCounter}`,
                 signal: controller.signal,
                 supportsImage: modelConfig.supportsImage,
+                contextLength: modelConfig.contextLength,
                 startedAt,
                 titleOf: (toolName: string) => titles.get(toolName) ?? toolName,
                 onView: view => {
@@ -864,9 +868,13 @@ export class SidechatSession {
             return;
         }
         try {
+            const stored = (messages: readonly SidechatMessage[]) =>
+                storeConversation(this.snapshot.entries, messagesForRequest(messages), this.entryCounter);
+            const fits = (messages: readonly SidechatMessage[]) =>
+                new TextEncoder().encode(JSON.stringify(stored(messages))).length <= STORED_BYTES_MAX;
             const answer = await this.storage.write(
                 { namespace: SESSIONS_NAMESPACE, key: sessionKey(id) },
-                storeConversation(this.snapshot.entries, messagesForRequest(this.messages), this.entryCounter),
+                stored(fits(this.messages) ? this.messages : condenseToFit(this.messages, fits)),
             );
             if (!answer.success) {
                 throw new Error(answer.error ?? "Studio refused the request");

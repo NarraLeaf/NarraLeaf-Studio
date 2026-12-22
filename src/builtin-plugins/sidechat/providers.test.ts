@@ -668,6 +668,23 @@ describe("configured model request fields", () => {
     });
 });
 
+describe("the messages a provider is sent", () => {
+    it("leaves out an Anthropic turn with nothing in it", async () => {
+        resetLearnedFeatures();
+        const bodies: { messages: unknown[] }[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as { messages: unknown[] });
+            return new Response("{}", { status: 500, headers: { "content-type": "application/json" } });
+        }) as typeof fetch;
+        await expect(createProvider("anthropic", "https://empty.example", "m", relay).stream({
+            system: "s",
+            messages: [{ role: "user", text: "a" }, { role: "assistant", protocol: "anthropic", parts: [], raw: [] }, { role: "user", text: "b" }],
+            tools: [],
+        }, () => undefined, new AbortController().signal)).rejects.toThrow();
+        expect(bodies[0].messages).toEqual([{ role: "user", content: "a" }, { role: "user", content: "b" }]);
+    });
+});
+
 describe("user attachments sent to providers", () => {
     const sse = (body: string) => new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
     const openaiChunk = (delta: Record<string, unknown>, finish: string | null = null) =>
