@@ -2458,6 +2458,35 @@ describe("following a team project", () => {
             });
         });
 
+        it("leaves a file saved again while its last save was on the way to the server", async () => {
+            // The first save came back from the server as an effect like anybody's. By then the
+            // file held the second: that was kept as a conflict, and the first written over it -
+            // the author's own older save, put in place of their newer one.
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            const bob = new Window(server, "bob", true);
+            await ada.sync.start();
+            await bob.sync.start();
+            let release!: () => void;
+            ada.answerGate = new Promise<void>(resolve => (release = resolve));
+            ada.writeFile(SCHEMA, "first save");
+            await afterScan();
+            ada.writeFile(SCHEMA, "second save");
+
+            ada.answerGate = null;
+            release();
+            await afterScan();
+
+            expect(ada.disk.get(SCHEMA)).toBe("second save");
+            expect(ada.sync.getView().conflicts).toEqual([]);
+            // And the second save goes out on the next look, as any change does.
+            await afterScan();
+            await afterScan();
+            expect(server.files.get(SCHEMA)).toBe("second save");
+            expect(bob.disk.get(SCHEMA)).toBe("second save");
+            expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        });
+
         describe("an account that may no longer edit when its window follows again", () => {
             // Its stories are put back as the project has them, with what it wrote kept as conflicts.
             // Its other files were not looked at: nothing sent them, nothing said so, and the copy

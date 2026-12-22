@@ -1774,6 +1774,7 @@ export class TeamDocSync {
             disk = null;
         }
         const mine = disk === null ? null : await files.digest(disk);
+        let savedAgain = false;
         if (whole) {
             const heldAs = this.isOwn(effect.clientId) ? undefined : await this.heldUnder(files, path, disk);
             if (heldAs !== undefined) {
@@ -1789,7 +1790,12 @@ export class TeamDocSync {
             }
             const agreed = this.known.get(path) ?? null;
             if (this.sentFiles.get(path) === (theirs ?? "")) this.sentFiles.delete(path);
-            if (mine !== agreed && mine !== theirs && this.sentFiles.get(path) !== mine && !isAssetOrderPath(path)) {
+            // This window's own save, back from the server, and the file holds neither that nor
+            // what was agreed before it: the author has saved again since. That is the newer of the
+            // two and stays where it is - the next look sends it. Taken for somebody else's, it
+            // was kept as a conflict and the older save written over it.
+            savedAgain = this.isOwn(effect.clientId) && mine !== theirs && mine !== agreed;
+            if (!savedAgain && mine !== agreed && mine !== theirs && this.sentFiles.get(path) !== mine && !isAssetOrderPath(path)) {
                 await this.addConflicts([{ kind: "file", path, mine: disk, reason: "conflict" }]);
             }
             if (theirs === null) {
@@ -1799,7 +1805,7 @@ export class TeamDocSync {
                 this.known.set(path, theirs);
             }
         }
-        if (mine === theirs) {
+        if (mine === theirs || savedAgain) {
             return false;
         }
         if (bytes === null) await files.remove(path);
