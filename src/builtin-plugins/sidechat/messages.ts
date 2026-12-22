@@ -175,6 +175,7 @@ const en = {
     errorStopped: "The conversation was stopped.",
     errorHost: "Studio refused the request",
     errorStorage: "The conversation could not be saved on this machine.",
+    errorUnreadable: "A conversation saved on this machine could not be read. Its file was kept.",
     usage: "{input} in, {output} out, {cached} cached",
 };
 
@@ -341,6 +342,7 @@ const zh = {
     errorStopped: "对话已停止",
     errorHost: "Studio 拒绝了该请求",
     errorStorage: "无法将对话保存到本机",
+    errorUnreadable: "保存在本机的对话无法读取，原文件已保留",
     usage: "输入 {input}，输出 {output}，缓存 {cached}",
 };
 
@@ -507,6 +509,7 @@ const ja = {
     errorStopped: "会話を停止した",
     errorHost: "Studio がリクエストを拒否した",
     errorStorage: "会話をこの端末に保存できなかった",
+    errorUnreadable: "この端末に保存した会話を読み込めなかった。元のファイルは残してある",
     usage: "入力 {input}、出力 {output}、キャッシュ {cached}",
 };
 
@@ -673,6 +676,7 @@ const zhHant = {
     errorStopped: "對話已停止",
     errorHost: "Studio 拒絕了該請求",
     errorStorage: "無法將對話儲存到本機",
+    errorUnreadable: "儲存在本機的對話無法讀取，原檔案已保留",
     usage: "輸入 {input}，輸出 {output}，快取 {cached}",
 };
 

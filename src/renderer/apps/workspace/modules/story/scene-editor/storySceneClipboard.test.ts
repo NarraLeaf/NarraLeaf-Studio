@@ -1,6 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { sceneVariableDefs, type StoryBlock, type StoryScene } from "@shared/types/story";
-import { cloneSerializedBlock, cloneSerializedBlocks } from "./storySceneClipboard";
+import { Character } from "@/lib/workspace/services/character/Character";
+import { CharacterProfile } from "@/lib/workspace/services/character/CharacterProfile";
+import { cloneSerializedBlock, cloneSerializedBlocks, parseDialogueLine } from "./storySceneClipboard";
+
+function castMember(id: string, name: string, ...aliases: string[]): Character {
+    const profile = CharacterProfile.create(id, name);
+    aliases.forEach(alias => profile.addNickname(alias));
+    return Character.fromJSON({ profile: profile.toJSON() });
+}
+
+/** 饼姐 is one character's alias, 小编 two characters', and 主编 one's alias and another's name. */
+const ALIASED_CAST = [castMember("editor", "责编", "饼姐", "小编", "主编"), castMember("intern", "实习生", "小编"), castMember("chief", "主编")];
+
+describe("one pasted line of dialogue", () => {
+    it("belongs to the character whose name or alias it opens with, names first", () => {
+        expect(parseDialogueLine("饼姐：开会了", ALIASED_CAST)).toEqual({ speaker: { characterId: "editor" }, text: "开会了" });
+        expect(parseDialogueLine("主编: 散会", ALIASED_CAST)).toEqual({ speaker: { characterId: "chief" }, text: "散会" });
+        expect(parseDialogueLine("路人: 散会", ALIASED_CAST)).toBeNull();
+    });
+
+    it("keeps an alias two characters share as the speaker written, instead of picking one", () => {
+        expect(parseDialogueLine("小编：收到", ALIASED_CAST)).toEqual({ speaker: { speakerName: "小编" }, text: "收到" });
+    });
+});
 
 describe("cloning a story declaration", () => {
     it("gives the copied variable its own runtime storage key", () => {

@@ -372,7 +372,7 @@ export const characters = {
         thumbnailAlt: "サムネイル",
         color: "色",
         aliases: "別名",
-        aliasesTip: "コマンドラインやエージェントでストーリーを書くとき、話者が別名の台詞はこのキャラクターのものになります。ストーリーエディターが認識するのはキャラクター名だけで、ゲーム内では常にキャラクター名が表示されます",
+        aliasesTip: "話者が別名の台詞はこのキャラクターのものになります。ゲーム内では常にキャラクター名が表示されます",
         addAliasPlaceholder: "別名を追加…",
         aliasIsName: "「{alias}」はこのキャラクターの名前と同じです",
         aliasTakenByName: "「{alias}」は {names} の名前です。話者が「{alias}」の台詞は {names} のものになります",

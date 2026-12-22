@@ -16,7 +16,34 @@ function temps(...names: string[]): TempSpeakerRef[] {
     return names.map(name => ({ name, blockIds: ["b1"] }));
 }
 
+function castMember(id: string, name: string, ...aliases: string[]): Character {
+    const profile = CharacterProfile.create(id, name);
+    aliases.forEach(alias => profile.addNickname(alias));
+    return Character.fromJSON({ profile: profile.toJSON() });
+}
+
+/** 饼姐 is one character's alias, 小编 two characters', and 主编 one's alias and another's name. */
+const ALIASED_CAST = [castMember("editor", "责编", "饼姐", "小编", "主编"), castMember("intern", "实习生", "小编"), castMember("chief", "主编")];
+
 describe("getSpeakerCandidates", () => {
+    const listed = (query: string, speakers: TempSpeakerRef[] = []) =>
+        getSpeakerCandidates(ALIASED_CAST, speakers, query).map(candidate => candidate.name);
+
+    it("finds a character by its alias, ahead of the bare name, even one the story already uses", () => {
+        expect(listed("饼姐")).toEqual(["责编", "饼姐"]);
+        expect(listed("饼姐", temps("饼姐"))).toEqual(["责编", "饼姐"]);
+        // Part of an alias lists the character as well.
+        expect(listed("饼")).toEqual(["责编", "饼"]);
+    });
+
+    it("puts the character with that name ahead of one with that alias", () => {
+        expect(listed("主编")).toEqual(["主编", "责编"]);
+    });
+
+    it("leads with the name as typed when two characters share the alias, so Enter picks neither", () => {
+        expect(listed("小编")).toEqual(["小编", "责编", "实习生"]);
+    });
+
     // The property the whole `#` interaction rests on: there is always something to take, so Enter
     // and Tab never have to mean anything different.
     it("always offers the typed name, so the list is never empty", () => {

@@ -58,8 +58,11 @@ export type HistoryCommandBody = {
     kind: "command";
     undo: () => void | Promise<void>;
     redo: () => void | Promise<void>;
-    /** Take `incoming` into this entry, or answer false to keep them apart. */
-    fold?: (incoming: HistoryCommandBody) => boolean;
+    /**
+     * Take `incoming` into this entry, or answer false to keep them apart. The step takes the newer
+     * one's name, unless the answer is `"keep-label"`: what came in is a consequence of the step.
+     */
+    fold?: (incoming: HistoryCommandBody) => boolean | "keep-label";
     /** What `fold` reads off an incoming entry. Opaque to the stack. */
     payload?: unknown;
     /**
@@ -225,9 +228,12 @@ export function mergeHistoryEntries(previous: HistoryEntry, incoming: HistoryEnt
         previous.label = incoming.label;
         return true;
     }
-    if (previous.body.kind === "command" && incoming.body.kind === "command" && previous.body.fold?.(incoming.body)) {
+    const folded = previous.body.kind === "command" && incoming.body.kind === "command" && previous.body.fold?.(incoming.body);
+    if (folded) {
         previous.updatedAt = incoming.updatedAt;
-        previous.label = incoming.label;
+        if (folded !== "keep-label") {
+            previous.label = incoming.label;
+        }
         return true;
     }
     return false;

@@ -7,6 +7,7 @@ import { Badge } from "@/lib/components/elements/Badge";
 import { useTranslation } from "@/lib/i18n";
 import type { TranslationKey } from "@shared/i18n";
 import type { Character } from "@/lib/workspace/services/character/Character";
+import { speakerNamed } from "@/lib/story/characterNaming";
 import { planPastedRows, speakerMemoryKey, splitPastedText } from "@/lib/story/paste/storyPasteModel";
 import { useCreateCharacterFreeze } from "./storySceneReadOnly";
 import { characterIdentity } from "./StoryRowGutter";
@@ -479,12 +480,7 @@ function defaultTargetFor(label: string, characters: Character[], memory: StoryP
             return remembered;
         }
     }
-    const normalized = speakerMemoryKey(label);
-    const match = characters.find(character => {
-        const profile = character.profile;
-        return speakerMemoryKey(profile.getName()) === normalized
-            || profile.getNicknames().some(nickname => speakerMemoryKey(nickname) === normalized);
-    });
+    const match = speakerNamed(characters, label, speakerMemoryKey);
     return match ? { kind: "character", characterId: match.profile.getId() } : { kind: "tempSpeaker" };
 }
 

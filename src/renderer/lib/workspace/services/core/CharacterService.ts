@@ -138,6 +138,9 @@ export function sameAuthoredRecord(before: StoredCharacter, after: StoredCharact
     return sameRecord(withLiveAvatarStamps(before, after), withLiveAvatarStamps(after, after));
 }
 
+/** Shared by an edit's step and what follows from it, which is what lets the stack offer one to the other. */
+const characterEditKey = (id: string): string => `character-edit:${id}`;
+
 export class CharacterService extends Service<CharacterService> implements ICharacterService {
     private readonly characters: Record<string, Character> = {};
     private readonly characterOrder: string[] = [];
@@ -287,8 +290,13 @@ export class CharacterService extends Service<CharacterService> implements IChar
      *
      * Inside a live session the record is handed to the sink as the corresponding operation and no
      * entry is pushed, for the reason {@link deleteCharacter} gives.
+     *
+     * `follows` is for a change Studio makes because of an edit the author just made - the framing of
+     * a new picture, found seconds after it was chosen. Given the character as it stood before the
+     * newest step, it says whether that step is the edit in question; then this belongs to it and
+     * leaves no step of its own. Any other step on top, and it is one step as always.
      */
-    public commitCharacterRecord(record: StoredCharacter, label: HistoryLabel): boolean {
+    public commitCharacterRecord(record: StoredCharacter, label: HistoryLabel, follows?: (before: Character) => boolean): boolean {
         const id = record.profile.id;
         const existing = this.characters[id];
         // Normalised through the model's own clone, so the comparison below and the record put in
@@ -367,6 +375,7 @@ export class CharacterService extends Service<CharacterService> implements IChar
         this.settleOpenEdits(id, before);
         this.getHistoryService().pushCommand(projectHistoryScope(), {
             label,
+            ...(follows ? { mergeKey: characterEditKey(id), mergeWindowMs: Number.POSITIVE_INFINITY, payload: { follows } } : {}),
             undo: () => this.opSink
                 ? this.restoreRecordsThroughSink([{ id, expected: after, target: before }], "undo")
                 : this.adoptRecord(id, before),
@@ -472,6 +481,13 @@ export class CharacterService extends Service<CharacterService> implements IChar
         this.settleOpenEdits(id, stored);
         return this.getHistoryService().pushCommand(projectHistoryScope(), {
             label,
+            // Taken in only when it says it follows this edit. The two closures below need no change:
+            // undo puts back the record from before the edit, redo the one that was live at the undo.
+            mergeKey: characterEditKey(id),
+            fold: incoming => {
+                const follows = (incoming.payload as { follows?: (before: Character) => boolean } | undefined)?.follows;
+                return follows?.(Character.fromJSON(structuredClone(stored))) ? "keep-label" : false;
+            },
             undo: async () => {
                 if (this.opSink) {
                     // The images the gesture wrote into the library are files on this machine with no

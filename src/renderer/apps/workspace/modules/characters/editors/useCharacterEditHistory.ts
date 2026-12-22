@@ -22,9 +22,10 @@ const SETTLE_MS = 600;
  *
  * Nothing happens on that stack ahead of an open run: an undo, a redo or another step records it
  * first ({@link HistoryService.registerOpenEdit}). A step another gesture pushes for this same
- * character - a PSD import, a rename, the auto-framing that follows a new picture - says what the
- * character was before it ({@link CharacterService.onStep}), so what the run held besides that is
- * recorded under it and what the gesture did itself is not recorded twice.
+ * character - a PSD import, a rename - says what the character was before it
+ * ({@link CharacterService.onStep}), so what the run held besides that is recorded under it and what
+ * the gesture did itself is not recorded twice. The entrance and the avatar framing Studio fits to a
+ * new picture say the same, and then join the picture's step instead of leaving their own.
  *
  * Changes an undo or redo makes move the starting point and record nothing, and neither does a bake
  * noting which avatar it rendered (`sameAuthoredRecord`). Inside a live team session
