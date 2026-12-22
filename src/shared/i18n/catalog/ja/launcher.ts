@@ -96,6 +96,7 @@ export const launcher = {
                 confirm: "アップロード",
                 busy: "アップロード中…",
                 failed: "プロジェクトをアップロードできませんでした",
+                taken: "サーバーに同じアプリ ID のプロジェクトがすでにあります",
             },
             clone: {
                 action: "クローン",

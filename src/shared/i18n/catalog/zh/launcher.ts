@@ -102,6 +102,7 @@ export const launcher = {
                 confirm: "上传",
                 busy: "正在上传…",
                 failed: "未能上传项目",
+                taken: "服务器上已有应用 ID 相同的项目",
             },
             clone: {
                 action: "克隆",

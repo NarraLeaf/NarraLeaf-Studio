@@ -110,6 +110,7 @@ export const launcher = {
                 confirm: "Upload",
                 busy: "Uploading…",
                 failed: "The project could not be uploaded",
+                taken: "This server already has a project with the same app ID",
             },
             clone: {
                 action: "Clone",

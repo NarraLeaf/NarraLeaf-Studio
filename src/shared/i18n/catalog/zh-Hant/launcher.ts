@@ -87,6 +87,7 @@ export const launcher = {
                 confirm: "上傳",
                 busy: "正在上傳…",
                 failed: "未能上傳專案",
+                taken: "伺服器上已有應用程式 ID 相同的專案",
             },
             clone: {
                 action: "複製",

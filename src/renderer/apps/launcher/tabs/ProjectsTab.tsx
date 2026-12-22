@@ -1321,7 +1321,10 @@ function UploadProjectDialog({
             return;
         }
         setBusy(false);
-        if (sent?.success && !sent.data.ok) setFailure(t(SERVER_PROBLEM_KEYS[sent.data.problem.kind]));
+        // It goes under its app id, so that is what is taken: another project may well share its title.
+        if (sent?.success && !sent.data.ok) setFailure(t(sent.data.problem.kind === "name-taken"
+            ? "launcher.projects.team.upload.taken"
+            : SERVER_PROBLEM_KEYS[sent.data.problem.kind]));
         else setFailure(t(sent?.code === "recent-project-open" ? "launcher.projects.team.errorOpen" : "launcher.projects.team.upload.failed"));
     };
 

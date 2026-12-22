@@ -200,7 +200,7 @@ describe("a project on this machine alone", () => {
     it("stays as it was when the server will not take it, and says why", async () => {
         bridge.publish.mockResolvedValueOnce({ success: true, data: { ok: false, problem: { kind: "name-taken" } } });
         await upload();
-        expect(await screen.findByText("launcher.servers.problem.nameTaken")).toBeTruthy();
+        expect(await screen.findByText("launcher.projects.team.upload.taken")).toBeTruthy();
         expect(bridge.launch).not.toHaveBeenCalled();
         expect(bridge.updated).not.toHaveBeenCalled();
     });
