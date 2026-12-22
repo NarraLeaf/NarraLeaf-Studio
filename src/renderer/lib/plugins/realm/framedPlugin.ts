@@ -73,8 +73,13 @@ function frameContainer(doc: Document): HTMLElement {
     const container = doc.createElement("div");
     container.id = CONTAINER_ID;
     container.setAttribute("aria-hidden", "true");
-    // Zero-sized and hidden: these frames run a plugin's logic and draw nothing.
-    container.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none";
+    // These frames run a plugin's logic and show nothing. Not `visibility: hidden` or a box of no
+    // size, though: a browser draws no frame of a document it can tell nobody sees, and with that
+    // goes every `requestAnimationFrame` the plugin's components ask for, whose `window` is this one
+    // wherever they are drawn. So it is one pixel, clear, behind everything -
+    // and inert, so that neither the pointer nor the keyboard's focus can be in it.
+    container.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;z-index:-1";
+    container.setAttribute("inert", "");
     doc.body.appendChild(container);
     return container;
 }
@@ -123,7 +128,7 @@ export async function loadFramedPlugin(options: FramedPluginOptions): Promise<Fr
     frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
     frame.setAttribute("aria-hidden", "true");
     frame.tabIndex = -1;
-    frame.style.cssText = "width:0;height:0;border:0";
+    frame.style.cssText = "position:absolute;left:0;top:0;width:1px;height:1px;border:0";
 
     const channel = new MessageChannel();
     const endpoint = createRealmEndpoint(channel.port1 as unknown as RealmPort, {

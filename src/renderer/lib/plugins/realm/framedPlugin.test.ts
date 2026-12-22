@@ -178,6 +178,26 @@ describe("running a plugin in a frame of its own", () => {
         expect(fake.record.entry).toBe(ENTRY_URL);
     });
 
+    it("keeps the frame where the browser goes on drawing it, out of the author's sight, pointer and focus", async () => {
+        const { app } = hostApp();
+        const fake = fakeDocument(frameScript(() => undefined));
+        cleanups.push(fake.closeFrameEndpoints);
+        const framed = await loadFramedPlugin({ app, frameUrl: FRAME_URL, entryUrl: ENTRY_URL, testProtocolVersion: 2, document: fake.doc });
+        cleanups.push(() => void framed.dispose());
+
+        const [frame] = fake.frames();
+        const container = frame.parent!;
+        for (const { style } of [container, frame]) {
+            // Hidden or of no size, it is drawn no frames: a plugin's `requestAnimationFrame`, which
+            // is this window's, is then never called back.
+            expect(style.cssText).toMatch(/width:1px;height:1px/);
+            expect(style.cssText).not.toMatch(/visibility:hidden|display:none/);
+        }
+        expect(container.style.cssText).toMatch(/opacity:0/);
+        expect(container.style.cssText).toMatch(/pointer-events:none/);
+        expect(container.attributes).toHaveProperty("inert");
+    });
+
     it("unloads by running the plugin's cleanup, taking back its registrations and removing the frame", async () => {
         const { app, actionCleanup } = hostApp();
         const pluginCleanup = vi.fn();
