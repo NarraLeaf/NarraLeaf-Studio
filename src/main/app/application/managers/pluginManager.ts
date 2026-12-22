@@ -38,8 +38,6 @@ interface PluginRegistryState extends Record<string, any> {
 
 type PluginManagerOptions = {
     builtInPluginsDir?: string;
-    /** Whether third-party plugins run their Studio entry in a frame of their own. */
-    framesThirdPartyPlugins?: () => boolean;
 };
 
 type BuiltInPluginSource = {
@@ -280,13 +278,9 @@ export class PluginManager {
      * Whether a plugin's Studio entry runs in a frame of its own. Built-in plugins ship with
      * Studio and stay in the workspace page; every other plugin is somebody else's code.
      *
-     * One built-in plugin runs framed all the same ({@link FRAMED_BUILT_IN_PLUGINS}), under the
-     * same condition as third-party ones.
+     * One built-in plugin runs framed all the same ({@link FRAMED_BUILT_IN_PLUGINS}).
      */
     private runsInFrame(plugin: Pick<PluginListItem, "builtIn" | "pluginId">): boolean {
-        if (this.options.framesThirdPartyPlugins?.() !== true) {
-            return false;
-        }
         return !plugin.builtIn || FRAMED_BUILT_IN_PLUGINS.has(plugin.pluginId);
     }
 

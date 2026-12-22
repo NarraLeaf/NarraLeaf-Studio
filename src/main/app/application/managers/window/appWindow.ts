@@ -758,9 +758,7 @@ export class AppWindow<T extends WindowAppType = any> extends WindowProxy {
                 isMainFrame: event.isMainFrame,
                 windowType: this.getWindowType(),
                 appEntryPath: this.getApp().getAppEntry(this.getWindowType()),
-                ...(this.getApp().hasExperimentalCondition("plugin-realm")
-                    ? { pluginFrame: { initiatedByMainFrame: isSameFrame(event.initiator, webContents.mainFrame) } }
-                    : {}),
+                pluginFrame: { initiatedByMainFrame: isSameFrame(event.initiator, webContents.mainFrame) },
             });
             if (decision.allowed) {
                 return;

@@ -62,16 +62,13 @@ describe("PluginManager, deciding which plugins run in a frame", () => {
     let userDataDir: string;
     let builtInPluginsDir: string;
     let sources: string;
-    let framing: boolean;
     const permissionManager = { revokePluginPermissions: vi.fn(), grantPermission: vi.fn() };
 
     const launch = () => new PluginManager(userDataDir, permissionManager as never, {
         builtInPluginsDir,
-        framesThirdPartyPlugins: () => framing,
     });
 
     beforeEach(async () => {
-        framing = true;
         userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), "nls-plugin-frames-"));
         builtInPluginsDir = `${userDataDir}-builtin`;
         sources = `${userDataDir}-sources`;
@@ -106,7 +103,7 @@ describe("PluginManager, deciding which plugins run in a frame", () => {
         expect(byId[BUILT_IN].frameUrl).toBeUndefined();
     });
 
-    it("frames the one built-in plugin that is the working example, under the same condition", async () => {
+    it("frames the one built-in plugin that is the working example", async () => {
         const [menuBar] = [...FRAMED_BUILT_IN_PLUGINS];
         expect(menuBar).toBe("narraleaf.menu-bar");
         await writePlugin(path.join(builtInPluginsDir, "menu-bar"), menuBar!, { studio: "main.js", runtime: "runtime.js" });
@@ -122,13 +119,6 @@ describe("PluginManager, deciding which plugins run in a frame", () => {
         const runtime = (await manager.listRuntimePlugins()).find(d => d.plugin.id === menuBar);
         expect(runtime).toBeDefined();
         expect((runtime as { frameUrl?: string }).frameUrl).toBeUndefined();
-
-        framing = false;
-        const unframed = launch();
-        const plain = (await unframed.listWorkspacePlugins()).find(d => d.plugin.id === menuBar);
-        expect(plain).toBeDefined();
-        expect(plain!.frameUrl).toBeUndefined();
-        await expect(unframed.resolvePluginFrame(pluginFrameHost(menuBar!))).resolves.toBeNull();
     });
 
     it("never hands a frame to a game runtime entry", async () => {
@@ -152,15 +142,6 @@ describe("PluginManager, deciding which plugins run in a frame", () => {
         await expect(manager.resolvePluginFrame(THIRD_PARTY)).resolves.toBeNull();
 
         await manager.setPluginEnabled(THIRD_PARTY, false);
-        await expect(manager.resolvePluginFrame(pluginFrameHost(THIRD_PARTY))).resolves.toBeNull();
-    });
-
-    it("frames nothing, and serves no frame host, while framing is off", async () => {
-        framing = false;
-        const manager = await withInstalledPlugins();
-        for (const descriptor of await manager.listWorkspacePlugins()) {
-            expect(descriptor.frameUrl).toBeUndefined();
-        }
         await expect(manager.resolvePluginFrame(pluginFrameHost(THIRD_PARTY))).resolves.toBeNull();
     });
 });

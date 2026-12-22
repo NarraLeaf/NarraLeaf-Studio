@@ -21,7 +21,6 @@ export const EXPERIMENTAL_CONDITION_IDS = [
     "debuggable-build",
     "live-session-freeze",
     "narralang",
-    "plugin-realm",
     "scripted-file-dialog",
     "slow-live-transfer",
     "trust-all-projects",
@@ -61,13 +60,6 @@ export const EXPERIMENTAL_CONDITIONS: readonly ExperimentalConditionDescriptor[]
         summary: "The story editor offers NarraLang: a story or a scene can be exported as a script "
             + "from the story panel and from the palette, and a scene tab can be read as one "
             + "instead of as rows.",
-    },
-    {
-        id: "plugin-realm",
-        flag: `${EXPERIMENTAL_CONDITION_FLAG_PREFIX}plugin-realm`,
-        summary: "Third-party plugins run their Studio entry in a frame of their own instead of in "
-            + "the workspace page. A plugin that contributes a panel, an editor tab or a preview "
-            + "fails to load with the reason; built-in plugins are unaffected.",
     },
     {
         id: "scripted-file-dialog",
