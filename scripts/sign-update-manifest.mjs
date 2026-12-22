@@ -2,7 +2,8 @@
 /**
  * Sign the update manifests of a release, on the machine that holds the private key.
  *
- *   node scripts/sign-update-manifest.mjs sign --key <private key> latest.yml latest-mac.yml
+ *   node scripts/sign-update-manifest.mjs sign --tag vX.Y.Z --key <private key> latest.yml latest-mac.yml
+ *   node scripts/sign-update-manifest.mjs provenance --tag vX.Y.Z latest.yml latest-mac.yml
  *   node scripts/sign-update-manifest.mjs verify latest.yml latest-mac.yml
  *   node scripts/sign-update-manifest.mjs public-key --key <private key>
  *   node scripts/sign-update-manifest.mjs keys [--require]
@@ -18,6 +19,13 @@
  * none of the keys given is one Studio trusts, since no installed copy would accept the result,
  * and it checks what it wrote before it says so.
  *
+ * A signature is what makes an installed Studio trust a manifest, so `sign` first establishes that
+ * the file in hand is the one the release build produced: `--tag vX.Y.Z` asks GitHub, through
+ * `gh attestation verify`, for the attestation release.yml made for these exact bytes at that tag.
+ * A manifest that fails, or a check that could not be made, is not signed; there is no falling back
+ * to signing it anyway. `--without-provenance` signs a file that is not a release's manifest (to
+ * try out a new key, say) and has to be asked for by name. `provenance` makes the same check alone.
+ *
  * `verify` checks each manifest against the `.sig` beside it, exactly as Studio will.
  *
  * `public-key` prints the line that goes into updateManifestKeys.ts for a private key.
@@ -31,8 +39,11 @@
  * The private key is a PKCS#8 PEM file, as `openssl genpkey -algorithm ed25519` writes it, and may
  * be encrypted with a passphrase, which is then asked for on the terminal. It is read from the path
  * given and used in memory. This script never prints it, never copies it and never writes it
- * anywhere; it has no command that creates one. It needs nothing but Node: no packages, no network.
+ * anywhere; it has no command that creates one. Signing and verifying need nothing but Node: no
+ * packages, no network. The provenance check is the one part that needs the GitHub CLI, signed in,
+ * and the network.
  */
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -47,6 +58,78 @@ const SIGNATURE_LINE = /^[A-Za-z0-9+/]{86}==$/;
 const PUBLIC_KEY = /^[A-Za-z0-9+/]{43}=$/;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const MAX_SIGNATURES = 8;
+
+/**
+ * Where a release's manifests are built. A manifest is accepted as a release's only with an
+ * attestation from this workflow in this repository; release.yml makes the same check before it
+ * publishes, and a test holds the two to each other.
+ */
+const RELEASE_REPOSITORY = "NarraLeaf/NarraLeaf-Studio";
+const RELEASE_WORKFLOW = `${RELEASE_REPOSITORY}/.github/workflows/release.yml`;
+const RELEASE_TAG = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
+
+/** What `gh` is asked, for one manifest of the release tagged `tag`. */
+export function provenanceArguments(file, tag) {
+    return [
+        "attestation", "verify", path.resolve(file),
+        "--repo", RELEASE_REPOSITORY,
+        "--signer-workflow", RELEASE_WORKFLOW,
+        "--source-ref", `refs/tags/${tag}`,
+        "--deny-self-hosted-runners",
+    ];
+}
+
+/** Run the GitHub CLI and report how it ended; `error` is set when it could not be started. */
+function runGh(args) {
+    const result = spawnSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return { status: result.status, stderr: result.stderr ?? "", error: result.error };
+}
+
+/**
+ * Whether each file is one release.yml built at `tag`, by GitHub's attestation for its bytes.
+ * Every way of not getting a yes is a no: no attestation, another workflow or ref, `gh` missing or
+ * signed out, the network down.
+ */
+export function checkProvenance(files, tag, gh = runGh) {
+    if (!RELEASE_TAG.test(tag)) {
+        throw new Error(`--tag takes the release's tag, like v1.2.3, not ${tag}`);
+    }
+    return files.map(file => {
+        const result = gh(provenanceArguments(file, tag));
+        if (result.error) {
+            const missing = result.error.code === "ENOENT";
+            return {
+                file,
+                ok: false,
+                reason: missing
+                    ? "the GitHub CLI (gh) is not installed or not on PATH, and the check is made with it"
+                    : `the GitHub CLI could not be run: ${result.error.message}`,
+            };
+        }
+        if (result.status !== 0) {
+            const said = result.stderr.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0);
+            return {
+                file,
+                ok: false,
+                reason: `GitHub did not confirm that release.yml built it at ${tag}` +
+                    (said.length > 0 ? `\n${said.map(line => `      gh: ${line}`).join("\n")}` : ""),
+            };
+        }
+        return { file, ok: true };
+    });
+}
+
+/** Print each verdict; true when every file passed. */
+function reportProvenance(verdicts, tag) {
+    for (const verdict of verdicts) {
+        if (verdict.ok) {
+            console.log(`${verdict.file}: built by release.yml at ${tag}`);
+        } else {
+            console.error(`${verdict.file}: REFUSED - ${verdict.reason}`);
+        }
+    }
+    return verdicts.every(verdict => verdict.ok);
+}
 
 /** The public keys listed in the text of updateManifestKeys.ts. */
 export function parseTrustedKeys(source) {
@@ -190,18 +273,24 @@ function check(manifestBytes, signatureText, trustedKeys) {
 
 function parseArgs(argv) {
     const [command, ...rest] = argv;
-    const options = { command, keys: [], publicKeys: [], files: [], require: false };
+    const options = { command, keys: [], publicKeys: [], files: [], require: false, tag: null, withoutProvenance: false };
     for (let index = 0; index < rest.length; index += 1) {
         const arg = rest[index];
-        if (arg === "--key" || arg === "--public-key") {
+        if (arg === "--key" || arg === "--public-key" || arg === "--tag") {
             const value = rest[index + 1];
             if (value === undefined) {
                 throw new Error(`${arg} needs a value.`);
             }
-            (arg === "--key" ? options.keys : options.publicKeys).push(value);
+            if (arg === "--tag") {
+                options.tag = value;
+            } else {
+                (arg === "--key" ? options.keys : options.publicKeys).push(value);
+            }
             index += 1;
         } else if (arg === "--require") {
             options.require = true;
+        } else if (arg === "--without-provenance") {
+            options.withoutProvenance = true;
         } else if (arg.startsWith("--")) {
             throw new Error(`Unknown option ${arg}.`);
         } else {
@@ -224,18 +313,43 @@ function trustedKeysFor(options) {
 
 const USAGE = [
     "Usage:",
-    "  sign --key <private key> [--key <another>] <manifest>...   write <manifest>.sig beside each",
-    "  verify <manifest>...                                      check each against its .sig, as Studio will",
-    "  public-key --key <private key>                            print the line for updateManifestKeys.ts",
-    "  keys [--require]                                          print the keys this checkout's Studio trusts",
+    "  sign --tag <vX.Y.Z> --key <private key> [--key <another>] <manifest>...",
+    "                                             check each was built for that release, then write <manifest>.sig",
+    "  sign --without-provenance --key <private key> <file>...   sign a file that is not a release's manifest",
+    "  provenance --tag <vX.Y.Z> <manifest>...    check each was built by release.yml at that tag",
+    "  verify <manifest>...                       check each against its .sig, as Studio will",
+    "  public-key --key <private key>             print the line for updateManifestKeys.ts",
+    "  keys [--require]                           print the keys this checkout's Studio trusts",
     "Options: --public-key <base64> (repeatable) names the trusted keys instead of updateManifestKeys.ts.",
 ].join("\n");
 
-async function sign(options) {
+function provenance(options, gh) {
+    if (options.tag === null || options.files.length === 0) {
+        throw new Error(USAGE);
+    }
+    if (!reportProvenance(checkProvenance(options.files, options.tag, gh), options.tag)) {
+        process.exitCode = 1;
+    }
+}
+
+async function sign(options, gh) {
     if (options.keys.length === 0 || options.files.length === 0) {
         throw new Error(USAGE);
     }
+    if ((options.tag === null) === !options.withoutProvenance) {
+        throw new Error(
+            "sign needs to know what it is signing: --tag <vX.Y.Z> for a release's manifests, which are then checked " +
+            "against GitHub's attestation for that tag, or --without-provenance for a file that is not one.",
+        );
+    }
     const trusted = trustedKeysFor(options);
+    // Before the private key is opened: a manifest that is not the release's is not worth a passphrase.
+    if (options.tag !== null && !reportProvenance(checkProvenance(options.files, options.tag, gh), options.tag)) {
+        throw new Error(
+            "Nothing was signed. A manifest that fails this check is not the one the release build produced, " +
+            "or the check could not be made; find out which before signing anything.",
+        );
+    }
     const signers = [];
     for (const file of options.keys) {
         const privateKey = await loadPrivateKey(file);
@@ -258,6 +372,12 @@ async function sign(options) {
         }
         fs.writeFileSync(`${file}${SIGNATURE_SUFFIX}`, text);
         console.log(`${file}${SIGNATURE_SUFFIX}: signed with ${signers.map(signer => fingerprint(signer.publicKey)).join(" and ")}`);
+    }
+    if (options.withoutProvenance) {
+        console.error(
+            "Signed without checking where the file was built. release.yml does not publish a manifest " +
+            "GitHub has no attestation for, whatever signs it.",
+        );
     }
 }
 
@@ -305,11 +425,14 @@ function printKeys(options) {
     }
 }
 
-async function main() {
-    const options = parseArgs(process.argv.slice(2));
+/** Run one command. `gh` stands in for the GitHub CLI in tests. */
+export async function main(argv = process.argv.slice(2), gh = runGh) {
+    const options = parseArgs(argv);
     switch (options.command) {
         case "sign":
-            return sign(options);
+            return sign(options, gh);
+        case "provenance":
+            return provenance(options, gh);
         case "verify":
             return verifyFiles(options);
         case "public-key":
@@ -335,7 +458,7 @@ function startedAsScript() {
     }
 }
 
-// Run only as a script, so a test can import the parser above without running a command.
+// Run only as a script, so a test can import the functions above without running a command.
 if (startedAsScript()) {
     main().catch(error => {
         console.error(error.message);
