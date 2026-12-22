@@ -42,6 +42,27 @@ export function frameFreezeGuard({ frozen, reason }: RealmViewFreeze): FreezeGua
     };
 }
 
+// What Studio last said for what is drawn from no view: a dialog an action opened.
+let ambient: RealmViewFreeze = NOT_FROZEN;
+const ambientListeners = new Set<() => void>();
+
+export function setAmbientFreeze(freeze: RealmViewFreeze): void {
+    ambient = freeze;
+    for (const listener of [...ambientListeners]) {
+        listener();
+    }
+}
+
+export function useAmbientFreeze(): RealmViewFreeze {
+    return React.useSyncExternalStore(
+        listener => {
+            ambientListeners.add(listener);
+            return () => ambientListeners.delete(listener);
+        },
+        () => ambient,
+    );
+}
+
 /**
  * A plugin may name the document it edits, as Studio's own panels do to stay live inside a
  * partial freeze. In a frame that is not looked at: a view is switched off by any freeze, which is

@@ -24,6 +24,7 @@ import {
     REALM_VIEW_APPEARANCE,
     REALM_VIEW_FAILED,
     REALM_VIEW_FREEZE,
+    REALM_AMBIENT_VIEW,
     REALM_VIEW_KEY,
     REALM_VIEW_MOUNT,
     REALM_VIEW_PRESSED,
@@ -40,7 +41,7 @@ import {
 } from "../protocol";
 import type { RealmViewRegistry } from "../realmApp";
 import { setTooltipDelay, startTooltipTracking } from "@/lib/tooltip/tooltipController";
-import { NOT_FROZEN, RealmFreezeContext } from "./freeze";
+import { NOT_FROZEN, RealmFreezeContext, setAmbientFreeze } from "./freeze";
 import { RealmViewContext, connectStandIns, contextMenuIsOpen, type RealmViewContextValue } from "./standIns";
 
 export type RealmViewEnvironment = {
@@ -276,6 +277,10 @@ export function createRealmViews(
             }
         },
         [REALM_VIEW_FREEZE]: (id: number, freeze: RealmViewFreeze) => {
+            if (id === REALM_AMBIENT_VIEW) {
+                setAmbientFreeze(readFreeze(freeze));
+                return;
+            }
             const view = views.get(id);
             if (view) {
                 view.freeze = readFreeze(freeze);

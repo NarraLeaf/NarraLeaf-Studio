@@ -347,7 +347,8 @@ export function standInTitle(title: string | undefined, pluginName: string | und
     if (!name) {
         return title;
     }
-    return title ? `${title} \u2014 ${name}` : name;
+    // A plugin that titles its dialog with its own name is named once.
+    return title && title.trim() !== name ? `${title} \u2014 ${name}` : name;
 }
 
 export type StandInLayerProps = {

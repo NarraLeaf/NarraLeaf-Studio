@@ -326,6 +326,38 @@ describe("dialogs asked for from a plugin's view", () => {
     });
 });
 
+describe("a dialog opened from no view at all", () => {
+    // An action has nothing to draw in. What a plugin does today is make a root of its own and
+    // render a dialog there; in a frame that root is in a document nobody sees.
+    it("is asked of Studio from the view that stands for no view", async () => {
+        const host = studio();
+        const onClose = vi.fn();
+        render(<Modal isOpen onClose={onClose} title="WakaTime">body</Modal>);
+        await settle();
+        expect(host.last()).toMatchObject({ view: 0, kind: "dialog", rect: null, props: { title: "WakaTime" } });
+        const id = host.last().standIn;
+        await host.tell(id, "ready", "nls-plugin-dialog-1");
+        // Its contents are drawn in the view Studio put inside its dialog, as from a view.
+        expect(host.surfaces[0].root.textContent).toBe("body");
+        await host.tell(id, "close");
+        expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("can ask a question too, and still cannot put a list or a menu anywhere", async () => {
+        const host = studio();
+        render(
+            <>
+                <ConfirmModal isOpen onClose={() => undefined} onConfirm={() => undefined} title="Sure?" message="Really" />
+                <Select value="a" options={OPTIONS} onChange={() => undefined} />
+            </>,
+        );
+        await settle();
+        fireEvent.click(screen.getByRole("button"));
+        await settle();
+        expect(host.shown.map(request => [request.view, request.kind])).toEqual([[0, "confirm"]]);
+    });
+});
+
 describe("the asset picker asked for from a plugin's view", () => {
     it("is Studio's, anchored where the plugin says, and answers with what the author picked", async () => {
         const host = studio();

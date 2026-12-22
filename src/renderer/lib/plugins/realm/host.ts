@@ -44,8 +44,18 @@ import {
     type RealmMirrorKey,
     type RealmNodeExecution,
     type RealmRegistration,
+    type RealmStoryBlockRequest,
     type RealmTextEditorActionCall,
+    REALM_AUTHOR_ACT_MS,
+    REALM_CLIPBOARD_MAX_LENGTH,
+    REALM_CLIPBOARD_WRITE,
+    REALM_STORY_BLOCK_IDS,
+    REALM_STORY_ROW_WORDS_FRESH_MS,
+    REALM_STORY_ROW_WORDS_MAX,
 } from "./protocol";
+import { blockLater } from "@/lib/story/pluginActionBlockLater";
+import type { StoryPluginActionRegistration } from "@/lib/workspace/services/services";
+import type { StoryBlock } from "@shared/types/story";
 
 export type PluginRealmHost = {
     /**
@@ -71,6 +81,8 @@ export type PluginRealmHostOptions = {
     /** The document Studio serves for a frame this plugin draws in; see `hostViews.tsx`. */
     viewUrl: string;
     log?: (level: "info" | "warning" | "error", message: string) => void;
+    /** In place of the page's own clipboard, where there is none to write to. */
+    writeClipboard?: (text: string) => Promise<void>;
 };
 
 type RemoteFunction = (...args: unknown[]) => unknown;
@@ -173,7 +185,13 @@ export function createPluginRealmHost(
         void cleanup();
     };
 
-    const views = createPluginViewHost(endpoint, options.viewUrl, { pluginName: app.plugin.name });
+    // When the author last pressed, typed or chose something of this plugin's: in one of its
+    // views, in what Studio draws for them, or an action, a key or a rail button of its own.
+    let actedAt = 0;
+    const acted = (): void => {
+        actedAt = Date.now();
+    };
+    const views = createPluginViewHost(endpoint, options.viewUrl, { pluginName: app.plugin.name, onAuthorAct: acted });
     /** Tabs this plugin opened. Their contents are drawn by the plugin, so they close with it. */
     const openedTabs = new Set<string>();
 
@@ -256,6 +274,7 @@ export function createPluginRealmHost(
             icon: views.icon(action.icon),
             when: hostWhen(action.when, "An action's"),
             onClick: () => {
+                acted();
                 void onClick();
             },
         };
@@ -288,6 +307,7 @@ export function createPluginRealmHost(
             ...(keybinding as unknown as PluginKeybinding),
             when: hostWhen(keybinding.when, "A keybinding's"),
             handler: async () => {
+                acted();
                 await handler();
             },
         };
@@ -351,6 +371,7 @@ export function createPluginRealmHost(
             ...(def as unknown as PluginTextEditorActionDef),
             icon: views.icon(def.icon),
             run: async ctx => {
+                acted();
                 const call: RealmTextEditorActionCall = {
                     assetId: ctx.assetId,
                     fileName: ctx.fileName,
@@ -378,6 +399,7 @@ export function createPluginRealmHost(
             component: component === undefined ? undefined : views.component(component, String(panel.title ?? "")),
             railAction: typeof railAction === "function"
                 ? () => {
+                    acted();
                     void (railAction as RemoteFunction)();
                 }
                 : undefined,
@@ -388,6 +410,114 @@ export function createPluginRealmHost(
         const def = requireRecord(raw, what);
         const { icon, component, ...rest } = def;
         return { ...rest, icon: views.icon(icon), component: views.component(component, String(def.title ?? "")) };
+    };
+
+    /**
+     * A story action of the plugin's, as the scene editor takes one.
+     *
+     * The editor calls both of its functions while it works - `createBlock` as the author commits
+     * a line, `describe` as it draws each row - and the plugin's code is a message away. So:
+     *
+     *  - the block is handed over as one that is on its way ({@link blockLater}), made by the
+     *    plugin from ids Studio generated for it;
+     *  - what a row reads as is answered from what the plugin last said for those params, and
+     *    asked for in the background. A row shows the action's label until the first answer, and
+     *    the action is registered again when an answer changes, which is what makes the editor
+     *    draw its rows again.
+     */
+    const registerStoryAction = (raw: unknown): PluginCleanup => {
+        const def = requireRecord(raw, "A story action");
+        const createBlock = requireFunction(def.createBlock, "A story action's createBlock");
+        const describe = typeof def.describe === "function" ? (def.describe as RemoteFunction) : null;
+        const { createBlock: _createBlock, describe: _describe, ...rest } = def;
+        const said = new Map<string, { words: string | null; at: number; asking: boolean }>();
+        let alive = true;
+        let again: ReturnType<typeof setTimeout> | null = null;
+        let unregister: PluginCleanup = () => undefined;
+        const announce = (): void => {
+            if (again !== null || !alive) {
+                return;
+            }
+            // A scene's rows are asked about together and answered together: one redraw for them.
+            again = setTimeout(() => {
+                again = null;
+                if (!alive) {
+                    return;
+                }
+                void unregister();
+                unregister = services.story.actions.register({ ...registration });
+            }, 30);
+        };
+        const registration: StoryPluginActionRegistration = {
+            ...(rest as unknown as StoryPluginActionRegistration),
+            createBlock: input => {
+                const request: RealmStoryBlockRequest = {
+                    ids: Array.from({ length: REALM_STORY_BLOCK_IDS }, () => input.generateId()),
+                    ...(input.initialText !== undefined ? { initialText: input.initialText } : {}),
+                };
+                return blockLater(Promise.resolve(createBlock(request)).then(block => {
+                    if (!isRecord(block)) {
+                        throw new Error("createBlock must return a story block");
+                    }
+                    return block as unknown as StoryBlock;
+                }));
+            },
+            ...(describe
+                ? {
+                    describe: (params: Record<string, unknown>) => {
+                        let key: string;
+                        try {
+                            key = JSON.stringify(params) ?? "";
+                        } catch {
+                            return undefined;
+                        }
+                        if (key.length > 4000) {
+                            return undefined;
+                        }
+                        let entry = said.get(key);
+                        if (!entry) {
+                            if (said.size >= 500) {
+                                said.clear();
+                            }
+                            entry = { words: null, at: 0, asking: false };
+                            said.set(key, entry);
+                        }
+                        const held = entry;
+                        if (!held.asking && Date.now() - held.at > REALM_STORY_ROW_WORDS_FRESH_MS) {
+                            held.asking = true;
+                            Promise.resolve(describe(params)).then(
+                                answer => {
+                                    const words = typeof answer === "string" && answer.trim()
+                                        ? answer.slice(0, REALM_STORY_ROW_WORDS_MAX)
+                                        : null;
+                                    const changed = words !== held.words;
+                                    held.words = words;
+                                    held.at = Date.now();
+                                    held.asking = false;
+                                    if (changed) {
+                                        announce();
+                                    }
+                                },
+                                () => {
+                                    held.at = Date.now();
+                                    held.asking = false;
+                                },
+                            );
+                        }
+                        return held.words ?? undefined;
+                    },
+                }
+                : {}),
+        };
+        unregister = services.story.actions.register(registration);
+        return () => {
+            alive = false;
+            if (again !== null) {
+                clearTimeout(again);
+                again = null;
+            }
+            return unregister();
+        };
     };
 
     const notify = (level: "info" | "success" | "warning" | "error") => (message: unknown): void => {
@@ -525,7 +655,29 @@ export function createPluginRealmHost(
             pushedWords.get(token as RealmRegistration)?.set(requireList(entries, "Words") as PluginWordsEntry[]);
         },
 
+        [REALM_CLIPBOARD_WRITE]: async (text: unknown) => {
+            if (typeof text !== "string" || text.length > REALM_CLIPBOARD_MAX_LENGTH) {
+                throw new Error("What is written to the clipboard must be text, and not more than Studio copies for a plugin");
+            }
+            // The rule a page lives by, for a frame the browser does not count a press for: only
+            // just after the author did something with this plugin, so that nothing lands on the
+            // clipboard that they did not ask for.
+            if (Date.now() - actedAt > REALM_AUTHOR_ACT_MS) {
+                throw new Error("A plugin can write to the clipboard only just after the author pressed or chose something of its own");
+            }
+            await (options.writeClipboard ?? (value => navigator.clipboard.writeText(value)))(text);
+        },
+
         "story.listScenes": (storyId: string) => services.story.listScenes(storyId),
+        "story.actions.register": (raw: unknown) => track(registerStoryAction(raw)),
+        "story.actions.registerMany": (raws: unknown) => {
+            const cleanups = requireList(raws, "Story actions").map(registerStoryAction);
+            return track(() => {
+                for (const cleanup of cleanups.splice(0).reverse()) {
+                    void cleanup();
+                }
+            });
+        },
         "voice.listUnits": (localeCode?: string) => services.voice.listUnits(localeCode),
 
         "blueprintNodes.register": (def: unknown) => services.blueprintNodes.register(hostNode(def)),

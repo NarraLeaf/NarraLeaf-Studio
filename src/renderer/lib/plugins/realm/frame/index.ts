@@ -17,7 +17,7 @@ import * as ReactDOMClient from "react-dom/client";
 import * as ReactJsxRuntime from "react/jsx-runtime";
 import * as ReactJsxDevRuntime from "react/jsx-dev-runtime";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "../endpoint";
-import { REALM_HANDSHAKE, REALM_LOAD, REALM_UNLOAD, type RealmConstants } from "../protocol";
+import { REALM_CLIPBOARD_WRITE, REALM_HANDSHAKE, REALM_LOAD, REALM_UNLOAD, type RealmConstants } from "../protocol";
 import { createRealmPluginApp } from "../realmApp";
 import { setKitWords } from "./kitWords";
 import { frameUi } from "./ui";
@@ -66,7 +66,29 @@ function exposePluginModule(constants: RealmConstants): void {
     });
 }
 
+/**
+ * `navigator.clipboard.writeText`, as it works for a plugin in Studio's page.
+ *
+ * The browser lets a page write to the clipboard just after its user pressed something in it. A
+ * plugin's code runs in this frame, which shows nothing and is never pressed - the press was in
+ * one of its views, or on a button of Studio's - so the browser refuses the frame. Studio knows
+ * when the author acted on something of this plugin's, and writes the text for it then. Reading
+ * the clipboard is not lent: nothing a plugin was given says what is on it.
+ */
+function lendClipboard(endpoint: RealmEndpoint): void {
+    const clipboard = (globalThis as { Clipboard?: { prototype: object } }).Clipboard?.prototype;
+    if (!clipboard) {
+        return;
+    }
+    Object.defineProperty(clipboard, "writeText", {
+        configurable: true,
+        writable: true,
+        value: (text: string): Promise<void> => endpoint.call(REALM_CLIPBOARD_WRITE, String(text)).then(() => undefined),
+    });
+}
+
 function serve(endpoint: RealmEndpoint): void {
+    lendClipboard(endpoint);
     // Exposed before the app exists, and waiting on it inside: Studio may ask for the load in the
     // same breath as it hands over the channel.
     const ready = createRealmPluginApp(endpoint, {

@@ -227,6 +227,8 @@ describe("Studio's own components, drawn for a plugin", () => {
         expect(standInTitle(undefined, "Steam Achievements")).toBe("Steam Achievements");
         expect(standInTitle("Edit achievement", undefined)).toBe("Edit achievement");
         expect(standInTitle("Edit", "  ")).toBe("Edit");
+        // Its own name as the title is the name, once.
+        expect(standInTitle("WakaTime", "WakaTime")).toBe("WakaTime");
         expect(standInTitle("Edit", "n".repeat(500))).toHaveLength("Edit \u2014 ".length + 80);
 
         layer([

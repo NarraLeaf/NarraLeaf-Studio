@@ -34,7 +34,8 @@ import type { ModalProps } from "@/lib/components/elements/Modal";
 import type { SelectOption, SelectProps } from "@/lib/components/elements/Select";
 import type { AssetSelectorProps } from "@/apps/workspace/modules/assets/components/AssetSelector";
 import type { WordsSourceFieldProps, WordsSourceValue } from "@/lib/ui-editor/widget-modules/shared/text/WordsSourceField";
-import type { RealmIcon, RealmRect, RealmStandInKind, RealmStandInShow } from "../protocol";
+import { REALM_AMBIENT_KINDS, REALM_AMBIENT_VIEW, type RealmIcon, type RealmRect, type RealmStandInKind, type RealmStandInShow } from "../protocol";
+import { RealmFreezeContext, useAmbientFreeze } from "./freeze";
 import { translate } from "./kitWords";
 
 /** Which view a component is being drawn in, and the document that view is. */
@@ -46,6 +47,17 @@ export type RealmViewContextValue = {
 };
 
 export const RealmViewContext = React.createContext<RealmViewContextValue | null>(null);
+
+/**
+ * Where a component is when it is in no view: a root the plugin made in its own frame, which is
+ * how an action with nothing to draw in opens a dialog. That frame shows nothing, so the only
+ * things that can be asked for from here are the ones Studio draws over the whole window.
+ */
+function ambientView(kind: RealmStandInKind): RealmViewContextValue | null {
+    return REALM_AMBIENT_KINDS.includes(kind) && typeof document !== "undefined"
+        ? { view: REALM_AMBIENT_VIEW, document }
+        : null;
+}
 
 /** The contents of a dialog Studio opened, once this frame has taken them over. */
 export type DialogSurface = {
@@ -177,7 +189,8 @@ function returnFocus(doc: Document, target: HTMLElement | null | undefined): voi
  * Studio can tell a request that belongs to an opening it has already closed from a new one.
  */
 function useStandIn(options: StandInOptions): React.MutableRefObject<number | null> {
-    const context = React.useContext(RealmViewContext);
+    const inView = React.useContext(RealmViewContext);
+    const context = React.useMemo(() => inView ?? ambientView(options.kind), [inView, options.kind]);
     const idRef = React.useRef<number | null>(null);
     const latest = React.useRef(options);
     latest.current = options;
@@ -709,7 +722,9 @@ export function Modal({
     showCloseButton = true,
     footer,
 }: ModalProps) {
-    const context = React.useContext(RealmViewContext);
+    const inView = React.useContext(RealmViewContext);
+    const context = React.useMemo(() => inView ?? ambientView("dialog"), [inView]);
+    const ambientFreeze = useAmbientFreeze();
     const [surface, setSurface] = React.useState<DialogSurface | null>(null);
     const held = React.useRef<DialogSurface | null>(null);
     const [height, setHeight] = React.useState(0);
@@ -761,10 +776,15 @@ export function Modal({
     if (!isOpen || !surface || !inside) {
         return null;
     }
-    return createPortal(
+    const contents = (
         <RealmViewContext.Provider value={inside}>
             <DialogContents footer={footer} onHeight={setHeight}>{children}</DialogContents>
-        </RealmViewContext.Provider>,
+        </RealmViewContext.Provider>
+    );
+    return createPortal(
+        // Inside a view the contents are told of a freeze by the view around them. With no view
+        // around them, they are told here.
+        inView ? contents : <RealmFreezeContext.Provider value={ambientFreeze}>{contents}</RealmFreezeContext.Provider>,
         surface.root,
     );
 }

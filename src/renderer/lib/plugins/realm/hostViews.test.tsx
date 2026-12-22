@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
+import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
-import { createPluginViewHost, sanitizeTip } from "./hostViews";
+import { PluginAmbientLayers, createPluginViewHost, sanitizeTip } from "./hostViews";
 import { TOOLTIP_BUBBLE_CLASS, setTooltipDelay } from "@/lib/tooltip";
 import {
     REALM_ICON_MAX_LENGTH,
+    REALM_AMBIENT_VIEW,
     REALM_STANDINS_PER_VIEW,
     REALM_WORDS_FIELDS_PER_VIEW,
     REALM_STANDIN_EVENT,
@@ -487,6 +489,62 @@ describe("what a plugin's view asks Studio to draw over it", () => {
         await expect(frameEndpoint.call(REALM_STANDIN_SHOW, words(view, 999, "one too many"))).rejects.toThrow(/more components open/);
         await expect(frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 998, kind: "alert", rect: null, props: { message: "x" } }))
             .rejects.toThrow(/more components open/);
+    });
+
+    it("says so in the view's place when it is put in a window of its own, where the plugin cannot reach it", async () => {
+        const connection = connect();
+        const View = standIn(connection.views, 3, "Achievements");
+        const other = document.implementation.createHTMLDocument("detached");
+        const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        render(<>{createPortal(<View panelId="p" />, other.body)}</>);
+        // What Studio shows for a view that failed, named by what the author knows it as.
+        await waitFor(() => expect(other.body.textContent).toContain("Achievements"));
+        expect(other.body.querySelector("iframe")).toBeNull();
+        expect(other.body.querySelector("button")).not.toBeNull();
+        quiet.mockRestore();
+        // The plugin was never asked to draw into a frame it could not have found.
+        expect(connection.heard("mount")).toEqual([]);
+    });
+
+    describe("from no view of the plugin's", () => {
+        const ambient = (kind: string, standInId: number, props: Record<string, unknown>) => ({ view: REALM_AMBIENT_VIEW, standIn: standInId, kind, rect: null, props });
+
+        it("draws a dialog an action opened, once the workspace has somewhere for it, and tells the plugin how it ended", async () => {
+            const { frameEndpoint, heard } = connect();
+            // Nowhere to draw yet: asked for and not shown, and nothing is wrong.
+            await frameEndpoint.call(REALM_STANDIN_SHOW, ambient("confirm", 1, { title: "Early", message: "Too early" }));
+            expect(screen.queryByText("Too early")).toBeNull();
+
+            render(<PluginAmbientLayers />);
+            await act(async () => {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, ambient("confirm", 2, { title: "Reset", message: "Reset the key?", confirmText: "Reset" }));
+            });
+            expect(screen.getByText("Reset the key?")).toBeTruthy();
+            fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+            await waitFor(() => expect(heard("event").some(entry => entry[1] === 2 && entry[2] === "confirm")).toBe(true));
+        });
+
+        it("draws nothing else from there: no list, no menu, no field has a place in the window", async () => {
+            const { frameEndpoint } = connect();
+            render(<PluginAmbientLayers />);
+            await expect(frameEndpoint.call(REALM_STANDIN_SHOW, {
+                view: REALM_AMBIENT_VIEW,
+                standIn: 3,
+                kind: "select",
+                rect: { x: 0, y: 0, width: 100, height: 28 },
+                props: { value: "a", options: [{ value: "a", label: "Alpha" }] },
+            })).rejects.toThrow(/only open a dialog/);
+        });
+
+        it("tells the plugin of a freeze there, and goes with the plugin", async () => {
+            const { views, heard } = connect();
+            render(<PluginAmbientLayers />);
+            await waitFor(() => expect(heard("freeze").some(entry => entry[1] === REALM_AMBIENT_VIEW)).toBe(true));
+            const frames = document.querySelectorAll("iframe[hidden]").length;
+            expect(frames).toBeGreaterThan(0);
+            act(() => views.dispose());
+            expect(document.querySelectorAll("iframe[hidden]").length).toBe(frames - 1);
+        });
     });
 
     it("takes a view's stand-ins down with the view", async () => {

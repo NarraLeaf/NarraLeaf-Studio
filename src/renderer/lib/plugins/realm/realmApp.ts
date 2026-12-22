@@ -30,6 +30,7 @@ import type { EditorTabDefinition, PanelDefinition } from "@/apps/workspace/regi
 import type { PluginActionDefinition, PluginActionGroup, PluginActionMenuItem, PluginKeybinding } from "../pluginWhen";
 import { assertWhenKey, assertWhenValue, parseWhen } from "./when";
 import type { TestDefinition } from "@/lib/testing/types";
+import type { StoryPluginActionRegistration } from "@/lib/workspace/services/services";
 import type {
     PluginTextEditorActionDef,
     PluginTextEditorPreviewDef,
@@ -46,6 +47,7 @@ import {
     type RealmNodeExecution,
     type RealmRegistration,
     type RealmTextEditorActionCall,
+    type RealmStoryBlockRequest,
 } from "./protocol";
 
 export type RealmPluginApp = {
@@ -336,6 +338,32 @@ export async function createRealmPluginApp(
         }),
     });
 
+    /**
+     * A story action. Its two functions are the plugin's code, which Studio calls across the
+     * channel: for a row's block, with the ids Studio made for it, and for what a row reads as.
+     */
+    const plainStoryAction = (registration: StoryPluginActionRegistration): Record<string, unknown> => {
+        const { createBlock, describe, ...rest } = registration ?? ({} as StoryPluginActionRegistration);
+        if (typeof createBlock !== "function") {
+            throw new Error(`Plugin action must supply createBlock: ${String(rest.id ?? "")}`);
+        }
+        return {
+            ...rest,
+            createBlock: (request: RealmStoryBlockRequest) => {
+                const ids = [...request.ids];
+                return createBlock({
+                    // Studio's ids first. A block that wants more than were sent gets ones made
+                    // here, which are as unlikely to be taken.
+                    generateId: () => ids.shift() ?? crypto.randomUUID(),
+                    ...(request.initialText !== undefined ? { initialText: request.initialText } : {}),
+                });
+            },
+            ...(typeof describe === "function"
+                ? { describe: (params: Record<string, unknown>) => describe(params) ?? null }
+                : {}),
+        };
+    };
+
     // --- values Studio would ask for synchronously, pushed instead ---------------------------
 
     const selectSources = new Set<{ provider: () => BlueprintInspectorParamSelectOption[]; token: Promise<RealmRegistration> }>();
@@ -529,8 +557,8 @@ export async function createRealmPluginApp(
                 listStories: () => mirror.stories,
                 listScenes: storyId => endpoint.call("story.listScenes", storyId),
                 actions: {
-                    register: () => refuse(REALM_REFUSALS.storyActions),
-                    registerMany: () => refuse(REALM_REFUSALS.storyActions),
+                    register: registration => register("story.actions.register", plainStoryAction(registration)),
+                    registerMany: registrations => register("story.actions.registerMany", registrations.map(plainStoryAction)),
                 },
             },
             voice: {

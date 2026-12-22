@@ -32,6 +32,8 @@ import {
     REALM_ICON_MAX_LENGTH,
     REALM_NOTIFICATION_MAX_LENGTH,
     REALM_TIP_MAX_LENGTH,
+    REALM_AMBIENT_KINDS,
+    REALM_AMBIENT_VIEW,
     REALM_STANDINS_PER_VIEW,
     REALM_WORDS_FIELDS_PER_VIEW,
     REALM_STANDIN_EVENT,
@@ -70,6 +72,36 @@ export type PluginViewHost = {
     dispose(): void;
 };
 
+// What plugins show from no view of theirs - the dialog an action opens - is drawn from one place
+// in the workspace, where Studio's own dialogs get everything they read from around them.
+const ambientLayers = new Map<object, React.ComponentType>();
+const ambientListeners = new Set<() => void>();
+let ambientSnapshot: ReadonlyArray<[object, React.ComponentType]> = [];
+function ambientChanged(): void {
+    ambientSnapshot = [...ambientLayers];
+    for (const listener of [...ambientListeners]) {
+        listener();
+    }
+}
+
+/** Mounted once in the workspace. Draws nothing until a plugin opens a dialog from an action. */
+export function PluginAmbientLayers() {
+    const layers = React.useSyncExternalStore(
+        listener => {
+            ambientListeners.add(listener);
+            return () => ambientListeners.delete(listener);
+        },
+        () => ambientSnapshot,
+    );
+    return (
+        <>
+            {layers.map(([key, Layer], index) => <Layer key={ambientKeys.get(key) ?? index} />)}
+        </>
+    );
+}
+const ambientKeys = new WeakMap<object, number>();
+let nextAmbientKey = 1;
+
 /** What a view's component hands the host so it can be reached from the channel. */
 type ViewAttachment = {
     frame: HTMLIFrameElement;
@@ -92,6 +124,8 @@ type ViewController = {
     readonly pluginName: string | undefined;
     readonly disposed: boolean;
     attach(attachment: ViewAttachment): number;
+    /** The same for what is shown from no view; its number is {@link REALM_AMBIENT_VIEW}. */
+    attachAmbient(attachment: ViewAttachment): void;
     /** Tell the plugin what happened in one of a view's stand-ins. */
     emit(view: number, standIn: number, name: string, ...args: unknown[]): void;
     /** The frame a stand-in was opened from: the view's own, or that of the dialog it is inside. */
@@ -241,6 +275,15 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
         if (!frame || !keys || controller.disposed) {
             return undefined;
         }
+        // The plugin draws into a frame it finds beside its own, in this window. An editor moved
+        // to a window of its own is another document, where the plugin's frame has no sibling to
+        // find. Nothing a plugin draws in can be moved out today - only the blueprint and interface
+        // editors are, and neither holds a plugin's view - so this says what happened, in the
+        // place the view would have been, if that ever stops being true.
+        if (frame.ownerDocument !== document) {
+            setFailure("A plugin's view cannot be drawn in a window of its own");
+            return undefined;
+        }
         const view = controller.attach({ frame, keys, fail: setFailure, showStandIns: setStandIns, showTip: setTip, boxOf: standIn => boxes.current.get(standIn) });
         viewRef.current = view;
         // Every load, not only the first: a frame that React moved in the document loads again,
@@ -375,12 +418,73 @@ function PluginIcon({ svg }: { svg: string }) {
     );
 }
 
+/**
+ * What a plugin shows from no view, drawn where the whole workspace is around it.
+ *
+ * It has no frame of its own - a hidden, empty one stands where a view's would be, so that
+ * everything written for a view's stand-ins holds here as it is.
+ */
+function AmbientLayer({ controller }: { controller: ViewController }) {
+    const frameRef = React.useRef<HTMLIFrameElement | null>(null);
+    const keysRef = React.useRef<HTMLSpanElement | null>(null);
+    const [standIns, setStandIns] = React.useState<StandInState[]>([]);
+    const { frozen, reason } = controller.useFreeze();
+
+    React.useLayoutEffect(() => {
+        const frame = frameRef.current;
+        const keys = keysRef.current;
+        if (!frame || !keys || controller.disposed) {
+            return undefined;
+        }
+        controller.attachAmbient({
+            frame,
+            keys,
+            fail: () => undefined,
+            showStandIns: setStandIns,
+            showTip: () => undefined,
+            boxOf: () => undefined,
+        });
+        return () => controller.detach(REALM_AMBIENT_VIEW);
+    }, [controller]);
+
+    React.useEffect(() => {
+        controller.freeze(REALM_AMBIENT_VIEW, { frozen, reason });
+    }, [controller, frozen, reason]);
+
+    const emit = React.useCallback((standIn: number, name: string, ...args: unknown[]): void => {
+        controller.emit(REALM_AMBIENT_VIEW, standIn, name, ...args);
+    }, [controller]);
+    const registerDialog = React.useCallback((standIn: number, target: StandInDialogTarget | null): void => {
+        controller.registerDialog(REALM_AMBIENT_VIEW, standIn, target);
+    }, [controller]);
+
+    return (
+        <>
+            <iframe ref={frameRef} hidden aria-hidden="true" tabIndex={-1} sandbox="" title="" />
+            <span ref={keysRef} contentEditable="true" suppressContentEditableWarning hidden />
+            <StandInLayer
+                standIns={standIns}
+                origin={frameRef}
+                emit={emit}
+                viewUrl={controller.viewUrl}
+                pluginName={controller.pluginName}
+                registerDialog={registerDialog}
+            />
+        </>
+    );
+}
+
 export type PluginViewHostOptions = {
     /** In place of Studio's own freeze hook, for where there is no workspace around the view. */
     useFreeze?: () => RealmViewFreeze;
     /** The plugin's name, shown on the dialogs Studio draws for it. */
     pluginName?: string;
+    /** Told when the author presses, types or chooses something in what this plugin shows. */
+    onAuthorAct?: () => void;
 };
+
+/** What Studio's components report on their own, with nobody having touched them. */
+const QUIET_STANDIN_EVENTS: ReadonlySet<string> = new Set(["size", "ready", "wheel"]);
 
 function useWorkspaceFreezeForView(): RealmViewFreeze {
     const guard = useFreezeGuard();
@@ -455,11 +559,17 @@ export function createPluginViewHost(
             entries.set(view, { ...attachment, standIns: new Map(), dialogs: new Map(), closed: new Set() });
             return view;
         },
+        attachAmbient: attachment => {
+            entries.set(REALM_AMBIENT_VIEW, { ...attachment, standIns: new Map(), dialogs: new Map(), closed: new Set() });
+        },
         emit: (view, standIn, name, ...args) => {
             // Only about a stand-in that is up. Studio's menu, for one, reports closing by every
             // route it closed by - the row that was pressed, and focus having moved to press it.
             if (endpoint.closed || !entries.get(view)?.standIns.has(standIn)) {
                 return;
+            }
+            if (!QUIET_STANDIN_EVENTS.has(name)) {
+                options.onAuthorAct?.();
             }
             endpoint.send(REALM_STANDIN_EVENT, standIn, name, args);
             // Closing is Studio's to do, and it is done now: the plugin is told, not asked.
@@ -533,6 +643,11 @@ export function createPluginViewHost(
         return frame.isConnected && doc.hasFocus() && doc.activeElement === frame;
     };
 
+    const Ambient = (): React.ReactElement | null => (controller.disposed ? null : <AmbientLayer controller={controller} />);
+    ambientKeys.set(controller, nextAmbientKey++);
+    ambientLayers.set(controller, Ambient);
+    ambientChanged();
+
     return {
         component: (ref, label) => {
             if (typeof ref !== "number" || !Number.isInteger(ref) || ref <= 0) {
@@ -576,6 +691,7 @@ export function createPluginViewHost(
                 if (!frame?.isConnected) {
                     return;
                 }
+                options.onAuthorAct?.();
                 if (typeof PointerEvent === "function") {
                     frame.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
                 }
@@ -607,6 +723,9 @@ export function createPluginViewHost(
                 entry.showTip({ ...tip, frame });
             },
             [REALM_VIEW_KEY]: (view: unknown, raw: unknown, standIn?: unknown) => {
+                if (entries.has(view as number)) {
+                    options.onAuthorAct?.();
+                }
                 // A key pressed inside a frame never reaches this page either. Repeated here it
                 // closes the dialog or menu it was pressed over, and reaches Studio's shortcuts -
                 // from an element that reads as a text field, so only the shortcuts Studio allows
@@ -640,6 +759,10 @@ export function createPluginViewHost(
                 const entry = entries.get(view);
                 if (!entry || entry.closed.has(state.id)) {
                     return;
+                }
+                // From no view there is no place in the window that is the plugin's to draw at.
+                if (view === REALM_AMBIENT_VIEW && state.within === undefined && !REALM_AMBIENT_KINDS.includes(state.kind)) {
+                    throw new Error("Outside a view a plugin can only open a dialog");
                 }
                 if (!entry.standIns.has(state.id)) {
                     const fields = state.kind === "wordsField";
@@ -676,6 +799,8 @@ export function createPluginViewHost(
         },
         dispose: () => {
             disposed = true;
+            ambientLayers.delete(controller);
+            ambientChanged();
             observer?.disconnect();
             observer = null;
             appearanceOf = null;

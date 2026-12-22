@@ -212,6 +212,24 @@ export type RealmViewKey = {
     repeat: boolean;
 };
 
+/**
+ * The view number of what a plugin shows from no view at all: the dialog an action opens, drawn
+ * from a root the plugin made in its own frame. Views are numbered from one.
+ */
+export const REALM_AMBIENT_VIEW = 0;
+/** What may be shown from no view: only what Studio draws over the whole window. */
+export const REALM_AMBIENT_KINDS: readonly RealmStandInKind[] = ["dialog", "confirm", "alert", "assetSelector"];
+
+/** Frame to Studio: put this text on the clipboard. Answered only just after the author acted. */
+export const REALM_CLIPBOARD_WRITE = "ui.clipboard.writeText";
+export const REALM_CLIPBOARD_MAX_LENGTH = 1_000_000;
+/**
+ * How long after the author pressed, typed or chose something of a plugin's the plugin may still
+ * write to the clipboard. The browser's own rule for a page, kept for a frame that the browser
+ * does not count the press for.
+ */
+export const REALM_AUTHOR_ACT_MS = 5000;
+
 /** How many stand-ins one view may have showing at once, words fields aside. */
 export const REALM_STANDINS_PER_VIEW = 8;
 /**
@@ -305,8 +323,21 @@ export const REALM_NOTIFICATION_MAX_LENGTH = 2000;
  * Contributions that hand Studio something to run inside its own page. They have no meaning
  * across realms; the plugin side refuses them with a sentence saying what to use instead.
  */
+/**
+ * What Studio sends when it wants the block of a plugin's story action.
+ *
+ * The plugin's `createBlock` asks for ids as it goes, and an id has to be Studio's to give. So
+ * Studio sends a handful with the request, which is more than a row and its children use.
+ */
+export type RealmStoryBlockRequest = { ids: string[]; initialText?: string };
+/** How many ids go with one {@link RealmStoryBlockRequest}. */
+export const REALM_STORY_BLOCK_IDS = 32;
+/** The longest text a row of a plugin's story action is shown as. */
+export const REALM_STORY_ROW_WORDS_MAX = 500;
+/** How long what a plugin said a row reads as is taken as still true before it is asked again. */
+export const REALM_STORY_ROW_WORDS_FRESH_MS = 3000;
+
 export const REALM_REFUSALS = {
     widgets: "app.services.widgets.register is not available to a plugin that runs in a frame of its own: a widget is drawn inside Studio's interface editor, which only Studio's own page can do. Draw the widget from the runtime entry with app.game.widgets.",
-    storyActions: "app.services.story.actions is not available to a plugin that runs in a frame of its own yet.",
     ui: "This component of narraleaf-studio/plugin's `ui` is not available to a plugin that runs in a frame of its own yet.",
 } as const;

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginApp } from "@/plugin";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
 import { createPluginRealmHost, type PluginRealmHost } from "./host";
-import { REALM_REFUSALS, REALM_VIEW_FAILED } from "./protocol";
+import { REALM_REFUSALS, REALM_VIEW_FAILED, REALM_CLIPBOARD_WRITE } from "./protocol";
 import { createRealmPluginApp, type RealmViewRegistry } from "./realmApp";
 
 /**
@@ -107,6 +107,7 @@ function fakeHostApp() {
             story: {
                 listStories: () => [{ id: "st1", name: "Main" }],
                 listScenes: vi.fn(async () => [{ id: "sc1" }]),
+                actions: { register: take("storyAction") },
             },
             voice: { listUnits: vi.fn(async () => []) },
             blueprintNodes: {
@@ -190,10 +191,12 @@ async function connect() {
     const realmEndpoint = createRealmEndpoint(channel.port2 as unknown as RealmPort, { label: "realm" });
     open.push(hostEndpoint, realmEndpoint);
     const logs: string[] = [];
+    const written: string[] = [];
     const host = createPluginRealmHost(fake.app, hostEndpoint, {
         testProtocolVersion: 7,
         viewUrl: "app://pf-0123456789abcdef0123456789abcdef/view.html",
         log: (level, message) => logs.push(`${level} ${message}`),
+        writeClipboard: async text => void written.push(text),
     });
     hosts.push(host);
     const views = stubViews();
@@ -202,7 +205,7 @@ async function connect() {
         views: views.registry,
         onKitWords: words => kitWords.push(words),
     });
-    return { fake, host, hostEndpoint, realmEndpoint, app, settled, logs, hostErrors, views, kitWords };
+    return { fake, host, hostEndpoint, realmEndpoint, app, settled, logs, hostErrors, views, kitWords, written };
 }
 
 afterEach(() => {
@@ -403,7 +406,121 @@ describe("a plugin app across a realm boundary", () => {
     it("refuses contributions that would run inside Studio's page, saying why", async () => {
         const { app } = await connect();
         expect(() => app.services.widgets.register({} as never)).toThrow(REALM_REFUSALS.widgets);
-        expect(() => app.services.story.actions.register({} as never)).toThrow(REALM_REFUSALS.storyActions);
+    });
+
+    it("writes to the clipboard for a plugin only just after the author used something of its own", async () => {
+        const { app, fake, realmEndpoint, settled, written } = await connect();
+        // Nothing pressed: a plugin cannot put something on the clipboard by itself.
+        await expect(realmEndpoint.call(REALM_CLIPBOARD_WRITE, "unasked")).rejects.toThrow(/only just after the author/);
+        expect(written).toEqual([]);
+
+        const copied: unknown[] = [];
+        app.services.ui.actions.register({
+            id: "com.example.demo.copy",
+            label: "Copy",
+            onClick: () => void realmEndpoint.call(REALM_CLIPBOARD_WRITE, "the report").then(() => copied.push("ok")),
+        } as never);
+        await settled();
+        (fake.taken.action[0] as { onClick(): void }).onClick();
+        await vi.waitFor(() => expect(copied).toEqual(["ok"]));
+        expect(written).toEqual(["the report"]);
+
+        // Text only, and not without end.
+        await expect(realmEndpoint.call(REALM_CLIPBOARD_WRITE, { not: "text" })).rejects.toThrow(/must be text/);
+        // And the press does not last.
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(Date.now() + 60_000);
+        await expect(realmEndpoint.call(REALM_CLIPBOARD_WRITE, "later")).rejects.toThrow(/only just after the author/);
+        vi.useRealTimers();
+        expect(written).toEqual(["the report"]);
+    });
+
+    describe("a story action", () => {
+        type Kept = {
+            id: string;
+            label: string;
+            params?: unknown;
+            createBlock(input: { generateId(): string; initialText?: string }): unknown;
+            describe?(params: Record<string, unknown>): string | null | undefined;
+        };
+        const unlock = (words: (id: unknown) => string = id => `Unlock ${String(id)}`) => ({
+            id: "com.example.demo.unlock",
+            label: "Unlock",
+            keywords: ["unlock"],
+            params: [{ key: "achievement", label: "Achievement", kind: "string" as const }],
+            createBlock: ({ generateId, initialText }: { generateId(): string; initialText?: string }) => ({
+                id: generateId(),
+                kind: "action" as const,
+                parentId: null,
+                childrenIds: [generateId()],
+                payload: { action: "plugin", pluginId: "com.example.demo", actionId: "com.example.demo.unlock", params: initialText ? { achievement: initialText } : {} },
+            }),
+            describe: (params: Record<string, unknown>) => (params.achievement ? words(params.achievement) : null),
+        });
+
+        it("registers with Studio as data, and makes its block from the ids Studio generated for it", async () => {
+            const { app, fake, settled } = await connect();
+            app.services.story.actions.register(unlock() as never);
+            await settled();
+            const kept = fake.taken.storyAction[0] as Kept;
+            expect(kept.id).toBe("com.example.demo.unlock");
+            expect(kept.label).toBe("Unlock");
+            expect(kept.params).toEqual([{ key: "achievement", label: "Achievement", kind: "string" }]);
+
+            let next = 0;
+            const made = kept.createBlock({ generateId: () => `studio-${next++}`, initialText: "ACH_WIN" });
+            // On its way: the plugin's code is a message away.
+            expect(typeof (made as PromiseLike<unknown>).then).toBe("function");
+            await expect(made).resolves.toEqual({
+                id: "studio-0",
+                kind: "action",
+                parentId: null,
+                childrenIds: ["studio-1"],
+                payload: { action: "plugin", pluginId: "com.example.demo", actionId: "com.example.demo.unlock", params: { achievement: "ACH_WIN" } },
+            });
+        });
+
+        it("refuses one with no createBlock where it was written, as Studio's own registration does", async () => {
+            const { app } = await connect();
+            expect(() => app.services.story.actions.register({ id: "com.example.demo.x", label: "X" } as never))
+                .toThrow(/must supply createBlock/);
+        });
+
+        it("says what a row reads as from the plugin's last answer, and registers again when the answer changes", async () => {
+            let prefix = "Unlock";
+            const { app, fake, settled } = await connect();
+            app.services.story.actions.register(unlock(id => `${prefix} ${String(id)}`) as never);
+            await settled();
+            const first = fake.taken.storyAction[0] as Kept;
+            // Asked while a row is drawn: nothing to say yet, so the row shows the label.
+            expect(first.describe!({ achievement: "ACH_WIN" })).toBeUndefined();
+            await vi.waitFor(() => expect(fake.taken.storyAction).toHaveLength(2));
+            const second = fake.taken.storyAction[1] as Kept;
+            expect(second.describe!({ achievement: "ACH_WIN" })).toBe("Unlock ACH_WIN");
+            // A row the plugin has nothing to say about stays on the label, and costs no redraw.
+            expect(second.describe!({})).toBeUndefined();
+            await new Promise(resolve => setTimeout(resolve, 80));
+            expect(fake.taken.storyAction).toHaveLength(2);
+
+            // What the plugin says can change under the same params - its language, its catalog.
+            prefix = "Award";
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(Date.now() + 10_000);
+            expect(second.describe!({ achievement: "ACH_WIN" })).toBe("Unlock ACH_WIN");
+            vi.useRealTimers();
+            await vi.waitFor(() => expect(fake.taken.storyAction).toHaveLength(3));
+            expect((fake.taken.storyAction[2] as Kept).describe!({ achievement: "ACH_WIN" })).toBe("Award ACH_WIN");
+        });
+
+        it("goes when the plugin takes it back", async () => {
+            const { app, fake, settled } = await connect();
+            const before = fake.cleanups.length;
+            const dispose = app.services.story.actions.registerMany([unlock() as never]);
+            await settled();
+            expect(fake.taken.storyAction).toHaveLength(1);
+            void dispose();
+            await vi.waitFor(() => expect(fake.cleanups[before]).toHaveBeenCalledTimes(1));
+        });
     });
 
     describe("what a plugin draws", () => {
