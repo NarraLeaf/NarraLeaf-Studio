@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AssetOrderManager } from "./AssetOrderManager";
 import { AssetsMetadataManager } from "./AssetsMetadataManager";
 import { AssetsService } from "../../core/AssetsService";
@@ -6,6 +6,13 @@ import { AssetType } from "../assetTypes";
 import { Services } from "../../services";
 import { clearWorkspaceAnomalies, getWorkspaceAnomalies } from "@/lib/workspace/recovery/anomalyLog";
 import { i18nStore } from "@/lib/i18n";
+import {
+    freezeProjectWrites,
+    holdProjectWritesForReload,
+    observeRefusedWrites,
+    thawProjectWrites,
+    type WorkspaceFreezeReason,
+} from "@/lib/app/writeFreeze";
 
 /**
  * What an open does with `assets/assets.metadata.<type>.json` when the file is there and will not
@@ -50,7 +57,9 @@ function emptyMetadataShards(): Record<string, string> {
  * exercise is that the bytes are preserved somewhere, so a harness that could not model the copy
  * could not tell a shard that was set aside from one that was merely abandoned.
  */
-function createHarness(files: Record<string, string> = {}) {
+function createHarness(files: Record<string, string> = {}, root = "") {
+    /** Every shard this library asked to have created, whether or not anything was written. */
+    const ensured: string[] = [];
     const writes: { path: string; data: string }[] = [];
     const copies: { from: string; to: string }[] = [];
     const reported: { path: string; quarantinePath: string | null }[] = [];
@@ -74,6 +83,7 @@ function createHarness(files: Record<string, string> = {}) {
 
     const filesystemService = {
         async ensureRegularFile(path: string, data: string) {
+            ensured.push(path);
             if (readText(path) === undefined) {
                 return record(path, data);
             }
@@ -126,8 +136,8 @@ function createHarness(files: Record<string, string> = {}) {
 
     const context = {
         project: {
-            resolve: (segments: string[]) => segments.join("/"),
-            getConfig: () => ({ projectPath: "" }),
+            resolve: (segments: string[]) => [...(root ? [root] : []), ...segments].join("/"),
+            getConfig: () => ({ projectPath: root }),
         },
         services: {
             get(serviceId: Services) {
@@ -162,7 +172,7 @@ function createHarness(files: Record<string, string> = {}) {
     const service = new AssetsService();
     service.setContext(context as any);
 
-    return { service, context, writes, copies, present, reported, notices };
+    return { service, context, writes, copies, present, reported, notices, ensured };
 }
 
 /** The order `AssetsService.init` brings the metadata and order managers up in. */
@@ -310,5 +320,70 @@ describe("a metadata shard that cannot be read", () => {
         for (const type of Object.values(AssetType)) {
             expect(metadataManager.isShardUnreadable(type)).toBe(false);
         }
+    });
+});
+
+/**
+ * Reading the library while the project may not be written, which is what opening a past version
+ * does: the project is frozen and every document is read again out of that version.
+ *
+ * The reading side used to ask for all seven shards to be created first and be refused seven times,
+ * and the refusals reached the author as "changes are not being saved" for having clicked a row.
+ */
+describe("the asset library read again while nothing may be written", () => {
+    const ROOT = "D:/projects/my-game";
+    const VIEWING: WorkspaceFreezeReason = { kind: "revision", revision: "aa", label: "#27" };
+
+    beforeEach(() => clearWorkspaceAnomalies());
+    afterEach(() => {
+        thawProjectWrites();
+        clearWorkspaceAnomalies();
+    });
+
+    it("asks for nothing to be created when a past version is opened", async () => {
+        const refused: string[] = [];
+        const stop = observeRefusedWrites(refusal => refused.push(refusal.path));
+        freezeProjectWrites({ projectPath: ROOT, reason: VIEWING });
+        const release = holdProjectWritesForReload(ROOT);
+        const harness = createHarness({
+            ...emptyMetadataShards(),
+            [AUDIO_SHARD]: metadataShard(assetRecord(AUDIO_ONE, AssetType.Audio)),
+        }, ROOT);
+
+        const { metadataManager } = await initAssets(harness);
+
+        expect(harness.ensured).toEqual([]);
+        expect(refused).toEqual([]);
+        expect(Object.keys(metadataManager.getAssets()[AssetType.Audio])).toEqual([AUDIO_ONE]);
+        release();
+        stop();
+    });
+
+    it("takes a version recorded before a type existed as holding none of it", async () => {
+        freezeProjectWrites({ projectPath: ROOT, reason: VIEWING });
+        const shards = emptyMetadataShards();
+        delete shards[`assets.metadata.${AssetType.Model}.json`];
+
+        const { metadataManager } = await initAssets(createHarness(shards, ROOT));
+
+        expect(metadataManager.getAssets()[AssetType.Model]).toEqual({});
+        // An anomaly is what offers recovery mode, for a project with nothing wrong with it.
+        expect(getWorkspaceAnomalies()).toEqual([]);
+    });
+
+    it("still records a missing shard in a recovery shell", async () => {
+        freezeProjectWrites({ projectPath: ROOT, reason: { kind: "recovery" } });
+        const shards = emptyMetadataShards();
+        delete shards[IMAGE_SHARD];
+
+        await initAssets(createHarness(shards, ROOT));
+
+        expect(getWorkspaceAnomalies().map(anomaly => anomaly.path)).toEqual([expect.stringContaining(IMAGE_SHARD)]);
+    });
+
+    it("creates what is missing once the project may be written", async () => {
+        const harness = createHarness({}, ROOT);
+        await initAssets(harness);
+        expect(harness.ensured).toHaveLength(Object.values(AssetType).length);
     });
 });

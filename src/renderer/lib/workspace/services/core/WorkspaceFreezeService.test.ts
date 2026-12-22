@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DocumentSource } from "@shared/documents/documentSource";
-import { freezeProjectWrites, getProjectWriteFreeze, holdProjectWritesForReload, isProjectWriteReloadHeld, thawForeignProjectWrites, thawProjectWrites } from "@/lib/app/writeFreeze";
+import { freezeProjectWrites, getProjectWriteFreeze, holdProjectWritesForReload, isProjectWriteReloadHeld, observeRefusedWrites, thawForeignProjectWrites, thawProjectWrites } from "@/lib/app/writeFreeze";
 import { clearProjectDocumentSource, getProjectDocumentSource } from "@/lib/app/documentSource";
 import { clearMergeConflictReads, mergeConflictReadPath } from "@/lib/app/mergeConflictReads";
 import { BaseFileSystemService } from "./FileSystem";
@@ -509,6 +509,29 @@ describe("WorkspaceFreezeService", () => {
 
         expect(migrationSave.ok).toBe(true);
         expect(privilegedFs.requestWrite).not.toHaveBeenCalled();
+    });
+
+    /**
+     * Looking is not editing. Opening a version re-reads every service, and the ones that create what
+     * they cannot find used to make the first click on a version announce that changes were not being
+     * saved - before the author had changed anything.
+     */
+    it("says nothing about the writes of opening a version, and speaks for the first edit after it", async () => {
+        const service = await createService();
+        const refused: string[] = [];
+        const unobserve = observeRefusedWrites(refusal => refused.push(refusal.path));
+        reload.mockImplementationOnce(async () => {
+            await BaseFileSystemService.write(`${PROJECT}/${STORY_INDEX}`, "{}", "utf-8");
+            return { cause: "revision", origin: { kind: "working-tree" }, reloaded: [], failures: [] };
+        });
+
+        await service.showRevision(createRevisionSource("rev-1", {}).source);
+        expect(refused).toEqual([]);
+
+        await BaseFileSystemService.write(`${PROJECT}/${STORY_INDEX}`, "{\"stories\":[]}", "utf-8");
+        expect(refused).toEqual([`${PROJECT}/${STORY_INDEX}`]);
+        expect(privilegedFs.requestWrite).not.toHaveBeenCalled();
+        unobserve();
     });
 
     it("returns to the working tree and thaws when the author leaves", async () => {
