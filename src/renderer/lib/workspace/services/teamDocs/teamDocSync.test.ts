@@ -2913,6 +2913,41 @@ describe("following a team project", () => {
                 expect(Object.fromEntries(ada.disk)).toEqual({ [NEW]: "theirs" });
             });
 
+            it("can have the author's version applied where the old name was put back beside the renamed file", async () => {
+                // A disk that tells the two names apart: the refused removal's file comes back as a
+                // file of its own, and the renamed one beside it is a second spelling, never sent.
+                // "Use mine" put the new name alone, which the server refuses while the old stands.
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                const bob = folding(server, "bob");
+                const from = await shared(ada, bob, server);
+                ada.setOnline(false);
+                await settle();
+                rename(ada, OLD, NEW, "mine");
+                server.call("carol", "doc.intent", {
+                    clientId: "carol:edit",
+                    document: { doc: "file", path: OLD },
+                    op: { op: "put-file", content: { encoding: "utf8", data: "theirs" } },
+                });
+
+                ada.setOnline(true);
+                await afterScan();
+                await afterScan();
+                expect(ada.sync.getView().state).toBe("online");
+                expect(ada.sync.getView().conflicts).toMatchObject([{ kind: "file", path: NEW, renamedFrom: OLD, reason: "conflict" }]);
+                expect(Object.fromEntries(ada.disk)).toEqual({ [OLD]: "theirs", [NEW]: "mine" });
+                expect(Object.fromEntries(server.files)).toEqual({ [OLD]: "theirs" });
+
+                expect(await ada.sync.overrideConflict(0)).toBe(true);
+                await afterScan();
+                expect(sent(server, from)).toEqual([[OLD, "put"], [OLD, "removed"], [NEW, "put"]]);
+                expect(server.respellingsRefused).toEqual([]);
+                expect(ada.sync.getView().conflicts).toEqual([]);
+                expect(Object.fromEntries(server.files)).toEqual({ [NEW]: "mine" });
+                expect(Object.fromEntries(ada.disk)).toEqual({ [NEW]: "mine" });
+                expect(Object.fromEntries(bob.disk)).toEqual({ [NEW]: "mine" });
+            });
+
             it("keeps the renamed file when a teammate removed it under the old name meanwhile", async () => {
                 // The old name is put back as the server has it: gone. Removed through that name, the
                 // file the author renamed went with it on a disk that keeps one file for both.

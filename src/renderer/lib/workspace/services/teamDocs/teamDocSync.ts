@@ -437,7 +437,7 @@ export class TeamDocSync {
             return false;
         }
         const answer = conflict.kind === "file"
-            ? await this.sendFile({ path: conflict.path, bytes: conflict.mine }, this.appliedSeq)
+            ? await this.sendMine(conflict)
             : await this.sendStoryOp(conflict.storyId, conflict.op);
         if (answer.kind === "effect") {
             try {
@@ -448,6 +448,33 @@ export class TeamDocSync {
             }
         }
         return false;
+    }
+
+    /**
+     * Send the author's version of a conflicted file over whatever the server has now.
+     *
+     * ❗ **For a file the author renamed by its capitals, that is two steps, old name first.** The
+     * conflict is kept when the removal of the old name is refused, under the new name, and the
+     * old name is put back as the server has it. On a disk that keeps one file for both names the
+     * next look sends the rename again and "use mine" has only the content left to put. On one
+     * that tells them apart the old file now stands beside the renamed one, which is therefore not
+     * sent at all (a second spelling), so nothing ever removes the old name - and the server, which
+     * holds one spelling of a file, turned the put away every time it was tried. The conflict could
+     * neither be applied nor go away. So while the server does not have the file under the new
+     * name, the old one is removed first, as the rename itself would have.
+     */
+    private async sendMine(conflict: Extract<TeamDocConflict, { kind: "file" }>): Promise<TeamDocAnswer> {
+        const from = conflict.renamedFrom;
+        if (from !== undefined && conflict.mine !== null) {
+            const held = await this.ports.call("doc.file", { path: conflict.path });
+            if (!held.ok) return { kind: "refusal", reason: "unreachable", detail: held.problem.detail };
+            if (readBoolean(held.value, "absent") === true) {
+                const removed = await this.sendFile({ path: from, bytes: null }, this.appliedSeq);
+                // "Nothing there" is the old name gone already: by a teammate, or by this rename.
+                if (removed.kind === "refusal" && removed.reason !== "nothing-there") return removed;
+            }
+        }
+        return this.sendFile({ path: conflict.path, bytes: conflict.mine }, this.appliedSeq);
     }
 
     /* -------------------------------------------------------------- connection */
@@ -628,7 +655,7 @@ export class TeamDocSync {
                 if (answer.kind === "refusal" && answer.reason !== "nothing-there") {
                     const renamed = respelledTo(fileChanges, index);
                     if (renamed !== undefined) unmoved.add(change.path);
-                    if (!isAssetOrderPath(change.path)) await this.addConflicts([{ kind: "file", path: (renamed ?? change).path, mine: (renamed ?? change).bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
+                    if (!isAssetOrderPath(change.path)) await this.addConflicts([{ kind: "file", path: (renamed ?? change).path, mine: (renamed ?? change).bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }), ...(renamed === undefined ? {} : { renamedFrom: change.path }) }]);
                     putBack.push(change.path);
                     this.skipThrough.set(change.path, Number.POSITIVE_INFINITY);
                 } else {
@@ -1871,7 +1898,7 @@ export class TeamDocSync {
             const renamed = respelledTo(survey.changes, index);
             if (renamed !== undefined) unmoved.add(change.path);
             if (!isAssetOrderPath(change.path)) {
-                await this.addConflicts([{ kind: "file", path: (renamed ?? change).path, mine: (renamed ?? change).bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
+                await this.addConflicts([{ kind: "file", path: (renamed ?? change).path, mine: (renamed ?? change).bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }), ...(renamed === undefined ? {} : { renamedFrom: change.path }) }]);
             }
             void this.putBack(change.path).catch(error => this.storageFailure(error));
         }
@@ -2669,6 +2696,12 @@ export type TeamDocConflict =
         mine: TeamFileBytes;
         reason: string;
         detail?: string;
+        /**
+         * For a file the author renamed by its capitals, when it was the removal of the old name
+         * the server would not take: that name. `path` is the one the author gave the file. See
+         * `TeamDocSync.sendMine`.
+         */
+        renamedFrom?: string;
     };
 
 /** A file a listing names without its bytes: held as a note by the server. */
