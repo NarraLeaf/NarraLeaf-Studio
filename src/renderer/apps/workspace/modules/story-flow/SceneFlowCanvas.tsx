@@ -206,6 +206,8 @@ export interface SceneFlowCanvasProps {
     minTitleRenderedPx?: number;
     /** Turns the map into an interactive reading of the story. See {@link SceneFlowEditing}. */
     editing?: SceneFlowEditing;
+    /** The keys that ask to delete the selected line, or null for none. See `useCanvasDeleteKeys`. */
+    deleteKeyCode?: string[] | null;
 }
 
 function resolvePosition(
@@ -232,6 +234,7 @@ function SceneFlowCanvasInner({
     fitPadding = 0.2,
     minTitleRenderedPx,
     editing,
+    deleteKeyCode = null,
 }: SceneFlowCanvasProps) {
     // React Flow derives document-wide ids from this (the dot-grid `<pattern>`, edge markers, handle
     // element ids) and falls back to a literal "1" when unset, so two canvases on one page collide.
@@ -685,7 +688,7 @@ function SceneFlowCanvasInner({
             // the context the connect gesture is careful to send the author to. Deliberately absent.
             edgesReconnectable={false}
             edgesFocusable={Boolean(editing)}
-            deleteKeyCode={editing ? ["Backspace", "Delete"] : null}
+            deleteKeyCode={editing ? deleteKeyCode : null}
             nodesDraggable
             // The blueprint canvas's mouse: a left drag on empty canvas draws a selection box, and
             // the middle button (or Space with the left) moves the view. Here a left drag used to
