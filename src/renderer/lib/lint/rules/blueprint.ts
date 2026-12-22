@@ -65,7 +65,7 @@ import { blueprintStructNameParam } from "../../ui-editor/blueprint-nodes/struct
 import { blueprintLabelKey, blueprintNodeTitleKey } from "@/apps/workspace/modules/blueprint-lite/blueprintNodeI18n";
 import { anchorComponentId, anchorElementId } from "@shared/blueprint/ownerShape";
 import { UI_TEXT_SITES, uiTextHasWords } from "@shared/types/ui-editor/textSource";
-import { clipLiteral } from "./ui";
+import { clipLiteral } from "../clipLiteral";
 import type { LintContext } from "../context";
 import type { LintFinding, LintLocation, LintRule } from "../types";
 
