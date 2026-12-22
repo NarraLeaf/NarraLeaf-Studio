@@ -58,7 +58,8 @@ export type RealmPluginApp = {
      * Resolves once Studio has accepted everything the plugin registered so far, and rejects with
      * the first refusal. A registration is a message, so an undeclared id or a duplicate cannot
      * throw inside `setup` the way it does in Studio's own page; the loader awaits this after
-     * `setup` returns, which is where such a failure is reported from.
+     * `setup` returns, which is where such a failure is reported from. A refusal after that has no
+     * loader to report it, and is written to Studio's log with what was refused.
      */
     settled(): Promise<void>;
 };
@@ -162,6 +163,7 @@ export async function createRealmPluginApp(
 
     /** Registrations Studio has not accepted yet, and the ones refused before `settled` reported them. */
     const unsettled = new Set<Promise<unknown>>();
+    let loaded = false;
     /**
      * The take-backs still waiting to learn which registration they are about; settles when all of
      * them have gone out. Null when there are none, which is nearly always.
@@ -174,12 +176,36 @@ export async function createRealmPluginApp(
     /** Send something after every take-back the plugin asked for before it: at once, unless one waits. */
     const inOrder = <T,>(send: () => Promise<T>): Promise<T> => (takingBack ? takingBack.then(send) : send());
 
+    /** What a refused registration was, for a message: the member it was made with and the ids it gave. */
+    const describeCall = (method: string, args: readonly unknown[]): string => {
+        const definitions = Array.isArray(args[0]) ? args[0] as unknown[] : [args[0]];
+        const names = definitions.flatMap(definition => {
+            if (typeof definition === "string") {
+                return [definition];
+            }
+            const { id, type, name } = (typeof definition === "object" && definition !== null ? definition : {}) as Record<string, unknown>;
+            const named = id ?? type ?? name;
+            return typeof named === "string" ? [named] : [];
+        });
+        const member = method.startsWith("privileged.") ? `app.${method}` : `app.services.${method}`;
+        const shown = names.slice(0, 5).map(name => JSON.stringify(name));
+        return `${member}(${[...shown, ...(names.length > 5 ? ["…"] : [])].join(", ")})`;
+    };
     /** Ask Studio to register or open something. */
     const ask = <T,>(method: string, ...args: unknown[]): Promise<T> => {
         const answer = inOrder(() => endpoint.call<T>(method, ...args));
         unsettled.add(answer);
-        // Observed, so a refusal the loader reports through `settled` is not also an unhandled one.
-        answer.then(() => unsettled.delete(answer), () => undefined);
+        answer.then(
+            () => unsettled.delete(answer),
+            error => {
+                // Before the plugin has loaded the loader reports it, through `settled`. After, the
+                // call has long returned and nobody is waiting: said here, or it is said nowhere.
+                if (loaded) {
+                    unsettled.delete(answer);
+                    log("error", `${describeCall(method, args)} was refused: ${error instanceof Error ? error.message : String(error)}`);
+                }
+            },
+        );
         return answer;
     };
     const disposer = (token: Promise<RealmRegistration>): PluginCleanup => {
@@ -642,6 +668,7 @@ export async function createRealmPluginApp(
                 unsettled.clear();
                 await Promise.all(batch);
             }
+            loaded = true;
         },
     };
 }

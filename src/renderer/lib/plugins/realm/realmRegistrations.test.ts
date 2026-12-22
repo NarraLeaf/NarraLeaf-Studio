@@ -156,6 +156,32 @@ describe("taking a registration back and making it again with the same id", () =
     });
 });
 
+describe("a registration refused after the plugin has loaded", () => {
+    it("is written to Studio's log with what was refused", async () => {
+        const { app, settled, idle, logs } = await connect();
+        await settled();
+        app.services.ui.actions.register({ id: "someone.else.act", label: "Act", onClick: nothing });
+        app.services.ui.panels.registerMany([
+            { id: `${PLUGIN_ID}.fine`, title: "Fine", position: "left", component: Panel },
+            { id: "someone.else.panel", title: "Panel", position: "left", component: Panel },
+        ] as never);
+        app.services.blueprintNodes.register({ type: "undeclared.node", pins: [], execute: nothing } as never);
+        await idle();
+        expect(logs()).toHaveLength(3);
+        expect(logs()[0]).toMatch(/^error \[plugin:com\.example\.demo\] app\.services\.ui\.actions\.register\("someone\.else\.act"\) was refused: .+/);
+        expect(logs()[1]).toContain(`app.services.ui.panels.registerMany("${PLUGIN_ID}.fine", "someone.else.panel") was refused: `);
+        expect(logs()[2]).toContain('app.services.blueprintNodes.register("undeclared.node") was refused: ');
+    });
+
+    it("is the loader's to report while the plugin is still loading", async () => {
+        const { app, settled, idle, logs } = await connect();
+        app.services.ui.actions.register({ id: "someone.else.act", label: "Act", onClick: nothing });
+        await idle();
+        await expect(settled()).rejects.toThrow(/someone\.else\.act/);
+        expect(logs()).toEqual([]);
+    });
+});
+
 describe("the subscriptions among the privileged members", () => {
     it("are exactly the facade's: each listed one exists, and none is missing", () => {
         const facade = createPluginPrivilegedFacade(descriptor.plugin).app;
