@@ -76,6 +76,7 @@ type ViewAttachment = {
 
 type ViewController = {
     readonly viewUrl: string;
+    readonly pluginName: string | undefined;
     readonly disposed: boolean;
     attach(attachment: ViewAttachment): number;
     /** Tell the plugin what happened in one of a view's stand-ins. */
@@ -229,6 +230,7 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
                 origin={frameRef}
                 emit={emit}
                 viewUrl={controller.viewUrl}
+                pluginName={controller.pluginName}
                 registerDialog={registerDialog}
             />
         </div>
@@ -262,6 +264,8 @@ function PluginIcon({ svg }: { svg: string }) {
 export type PluginViewHostOptions = {
     /** In place of Studio's own freeze hook, for where there is no workspace around the view. */
     useFreeze?: () => RealmViewFreeze;
+    /** The plugin's name, shown on the dialogs Studio draws for it. */
+    pluginName?: string;
 };
 
 function useWorkspaceFreezeForView(): RealmViewFreeze {
@@ -349,6 +353,7 @@ export function createPluginViewHost(
                 dialogs?.delete(standIn);
             }
         },
+        pluginName: options.pluginName,
         useFreeze: options.useFreeze ?? useWorkspaceFreezeForView,
         freeze: (view, freeze) => {
             if (entries.has(view) && !endpoint.closed) {

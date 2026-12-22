@@ -173,7 +173,7 @@ export function createPluginRealmHost(
         void cleanup();
     };
 
-    const views = createPluginViewHost(endpoint, options.viewUrl);
+    const views = createPluginViewHost(endpoint, options.viewUrl, { pluginName: app.plugin.name });
     /** Tabs this plugin opened. Their contents are drawn by the plugin, so they close with it. */
     const openedTabs = new Set<string>();
 

@@ -302,6 +302,22 @@ export type StandInDialogTarget = {
     keys: HTMLElement;
 };
 
+/**
+ * The title of something Studio draws over the window for a plugin: the plugin's words, then the
+ * plugin's name.
+ *
+ * A panel is plainly the plugin's - it sits under the plugin's own heading. A dialog is not: it
+ * is Studio's frame, in the middle of Studio's window, around words Studio did not write. So the
+ * frame says whose it is, in the one place a plugin cannot draw over.
+ */
+export function standInTitle(title: string | undefined, pluginName: string | undefined): string | undefined {
+    const name = pluginName?.trim().slice(0, 80);
+    if (!name) {
+        return title;
+    }
+    return title ? `${title} \u2014 ${name}` : name;
+}
+
 export type StandInLayerProps = {
     /** Every stand-in of the view; the layer draws the ones that belong at its level. */
     standIns: StandInState[];
@@ -310,6 +326,8 @@ export type StandInLayerProps = {
     origin: React.RefObject<HTMLIFrameElement | null>;
     emit(standIn: number, name: string, ...args: unknown[]): void;
     viewUrl: string;
+    /** The plugin's name as its manifest gives it, shown on what is drawn for it. */
+    pluginName?: string;
     registerDialog(standIn: number, target: StandInDialogTarget | null): void;
 };
 
@@ -350,7 +368,7 @@ function hostMenu(rows: MenuRow[], choose: (id: string) => void): ContextMenuDef
     });
 }
 
-function AssetPicker({ state, emit }: OneProps) {
+function AssetPicker({ state, emit, pluginName }: OneProps) {
     const props = state.props as AssetStandInProps;
     const anchor = React.useRef<HTMLDivElement | null>(null);
     // The picker reads its anchor while it renders, so the anchor is put down a pass ahead of it.
@@ -367,7 +385,7 @@ function AssetPicker({ state, emit }: OneProps) {
                         multiple={props.multiple}
                         selectedIds={props.selectedIds}
                         anchorRef={state.rect ? anchor : undefined}
-                        title={props.title}
+                        title={standInTitle(props.title, pluginName)}
                         modelFamily={props.modelFamily as never}
                         onClose={() => emit(state.id, "close")}
                         onConfirm={assets => emit(state.id, "confirm", assets)}
@@ -381,7 +399,7 @@ function AssetPicker({ state, emit }: OneProps) {
 let nextDialogFrame = 1;
 
 function Dialog(all: OneProps) {
-    const { state, emit, viewUrl, registerDialog } = all;
+    const { state, emit, viewUrl, registerDialog, pluginName } = all;
     const props = state.props as DialogStandInProps;
     const frameRef = React.useRef<HTMLIFrameElement | null>(null);
     const keysRef = React.useRef<HTMLSpanElement | null>(null);
@@ -407,7 +425,7 @@ function Dialog(all: OneProps) {
         <Modal
             isOpen
             onClose={() => emit(id, "close")}
-            title={props.title}
+            title={standInTitle(props.title, pluginName)}
             size={props.size}
             closeOnOverlayClick={props.closeOnOverlayClick}
             closeOnEscape={props.closeOnEscape}
@@ -439,7 +457,7 @@ function Dialog(all: OneProps) {
 }
 
 function One(all: OneProps) {
-    const { state, origin, emit } = all;
+    const { state, origin, emit, pluginName } = all;
     const id = state.id;
     switch (state.kind) {
         case "select": {
@@ -539,7 +557,7 @@ function One(all: OneProps) {
             return (
                 <ConfirmModal
                     isOpen
-                    title={props.title}
+                    title={standInTitle(props.title, pluginName)}
                     message={props.message}
                     confirmText={props.confirmText}
                     cancelText={props.cancelText}
@@ -555,7 +573,7 @@ function One(all: OneProps) {
             return (
                 <AlertModal
                     isOpen
-                    title={props.title}
+                    title={standInTitle(props.title, pluginName)}
                     message={props.message}
                     confirmText={props.confirmText}
                     onClose={() => emit(id, "close")}

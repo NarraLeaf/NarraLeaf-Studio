@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { StandInLayer, clampToFrame, sanitizeStandIn, type StandInState } from "./hostStandIns";
+import { StandInLayer, clampToFrame, sanitizeStandIn, standInTitle, type StandInState } from "./hostStandIns";
 import { REALM_STANDIN_MAX_ITEMS } from "./protocol";
 
 afterEach(cleanup);
@@ -92,12 +92,12 @@ describe("what a plugin asks Studio to draw, checked", () => {
 });
 
 describe("Studio's own components, drawn for a plugin", () => {
-    function layer(standIns: StandInState[], emit = vi.fn()) {
+    function layer(standIns: StandInState[], emit = vi.fn(), pluginName?: string) {
         const origin = { current: document.createElement("iframe") };
         const registerDialog = vi.fn();
         const utils = render(
             <div style={{ position: "relative" }}>
-                <StandInLayer standIns={standIns} origin={origin} emit={emit} viewUrl={VIEW_URL} registerDialog={registerDialog} />
+                <StandInLayer standIns={standIns} origin={origin} emit={emit} viewUrl={VIEW_URL} pluginName={pluginName} registerDialog={registerDialog} />
             </div>,
         );
         return { emit, registerDialog, ...utils };
@@ -164,6 +164,22 @@ describe("Studio's own components, drawn for a plugin", () => {
         expect(emit).not.toHaveBeenCalled();
         fireEvent.load(frame);
         expect(emit).toHaveBeenCalledWith(7, "ready", frame.name);
+    });
+
+    it("says whose dialog it is, in the frame the plugin cannot draw over", () => {
+        expect(standInTitle("Edit achievement", "Steam Achievements")).toBe("Edit achievement \u2014 Steam Achievements");
+        // No title of the plugin's: the name alone, rather than a dialog that says nothing.
+        expect(standInTitle(undefined, "Steam Achievements")).toBe("Steam Achievements");
+        expect(standInTitle("Edit achievement", undefined)).toBe("Edit achievement");
+        expect(standInTitle("Edit", "  ")).toBe("Edit");
+        expect(standInTitle("Edit", "n".repeat(500))).toHaveLength("Edit \u2014 ".length + 80);
+
+        layer([
+            state("dialog", { title: "Edit achievement", contentHeight: 100 }),
+            { ...state("confirm", { message: "Sure?" }), id: 8 },
+        ], vi.fn(), "Steam Achievements");
+        expect(screen.getByText("Edit achievement \u2014 Steam Achievements")).toBeTruthy();
+        expect(screen.getByText("Steam Achievements")).toBeTruthy();
     });
 
     it("draws what was opened from a dialog's contents inside that dialog, not under it", () => {
