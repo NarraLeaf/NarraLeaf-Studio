@@ -1415,7 +1415,10 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
                                 "nl-frame-sticky absolute right-2 top-1 z-10 rounded-md bg-surface-sunken",
                                 "opacity-0 transition-opacity",
                                 "pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100",
-                                "focus-within:pointer-events-auto focus-within:opacity-100",
+                                // The keyboard only, as the ring on the two buttons: a pressed one
+                                // keeps the focus, and `focus-within` left the chip on that row after
+                                // the pointer had gone.
+                                "has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
                             )}>
                             <div className={cn(
                                 "flex items-center gap-0.5 rounded-md p-0.5",

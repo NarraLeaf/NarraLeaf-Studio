@@ -528,13 +528,17 @@ select:focus {
  * utility is in the stylesheet, and only the composed `box-shadow` is discarded. It looks like it
  * works right up until you photograph it.
  *
- * Needed by any control that is reachable by keyboard but deliberately NOT focusable by pointer —
+ * `:focus-visible`, not `:focus`: the outline says where the keyboard is, and a control pressed with
+ * the pointer keeps the focus long after the press. On `:focus` it left an outline on every pin, compare
+ * button and list row that had been clicked, until something else took the focus.
+ *
+ * Also needed by a control that is reachable by keyboard but deliberately NOT focusable by pointer —
  * the story editor's rich-text strip, whose `mousedown` is prevented so the caret stays in the line.
  * There, focus arrives only from the keyboard, and an invisible focus position is the whole feature
  * missing. `outline` rather than `box-shadow` so the indicator costs no layout and cannot be clipped
  * by an overflow ancestor.
  */
-.nl-focus-ring:focus {
+.nl-focus-ring:focus-visible {
     outline: 2px solid rgb(var(--nl-primary)) !important;
     outline-offset: 1px !important;
 }

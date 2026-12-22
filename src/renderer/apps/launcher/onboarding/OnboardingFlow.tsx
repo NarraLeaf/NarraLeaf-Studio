@@ -273,11 +273,8 @@ export function OnboardingFlow({ onFinish }: OnboardingFlowProps) {
                                                     type="button"
                                                     onClick={() => goTo(entryIndex)}
                                                     aria-current={active ? "step" : undefined}
-                                                    // No focus ring: `.nl-focus-ring` fires on plain
-                                                    // `:focus`, so a mouse press left an outline
-                                                    // sitting on the row until something else took
-                                                    // the focus. The row answers a press by filling
-                                                    // instead, which is what the panel rail does,
+                                                    // No focus ring: the row answers a press by
+                                                    // filling, which is what the panel rail does,
                                                     // and `focus-visible` fills it the same way for
                                                     // a keyboard - the fill is a background, so the
                                                     // app's blanket `button:focus { outline: none }`
