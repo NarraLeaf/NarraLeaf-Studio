@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { WINDOW_ICON_DEFAULT, WINDOW_ICON_IDS, WINDOW_ICON_KEY } from "@shared/constants/windowIcon";
 import { AGENT_FOLLOW_KEY } from "@shared/agent/follow";
 import { GLOBAL_STATE_DEFAULTS } from "@shared/types/state/globalState";
-import { getSettingByKey, getSettingsByCategory, shownSettingValue } from "./registry";
+import { getSettingByKey, getSettingsByCategory, isSettingListed, shownSettingValue } from "./registry";
 import { SettingValueType } from "./types";
 
 describe("shownSettingValue", () => {
@@ -42,6 +42,20 @@ describe("the follow row", () => {
         expect(GLOBAL_STATE_DEFAULTS[AGENT_FOLLOW_KEY]).toBe(true);
         expect(shownSettingValue(follow, undefined)).toBe(true);
         expect(getSettingsByCategory("agent").map(setting => setting.key)).toEqual(["agent.access", AGENT_FOLLOW_KEY]);
+    });
+});
+
+describe("the Team rows", () => {
+    it("are absent until this machine is signed in to a Team server", () => {
+        for (const key of ["ui.teamAvatar.visible", "ui.teamLatency.visible"]) {
+            const row = getSettingsByCategory("appearance").find(setting => setting.key === key);
+            expect(row, key).toBeDefined();
+            expect(isSettingListed(row!, {})).toBe(false);
+            expect(isSettingListed(row!, { [key]: { enabled: false } })).toBe(false);
+            expect(isSettingListed(row!, { [key]: { enabled: true } })).toBe(true);
+        }
+        // Every other row stays, open or closed.
+        expect(isSettingListed(getSettingByKey("ui.themeMode")!, {})).toBe(true);
     });
 });
 

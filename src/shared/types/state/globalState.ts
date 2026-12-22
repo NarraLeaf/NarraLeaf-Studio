@@ -258,22 +258,16 @@ export interface GlobalStateType extends Record<string, any> {
     "editor.storyRowHighlight": "none" | "script" | "command";
     /**
      * How the cast is arranged wherever a character is picked: filed under its groups the way the
-     * Characters panel files it, or one flat list of every character.
-     *
-     * Grouped by default, and a project with no cast groups cannot tell the two apart - with nothing
-     * to file under, the grouped list is the flat one. See lib/settings/characterListOptions.
-     */
-    "editor.characterListGrouping": "grouped" | "all";
-    /**
-     * Whether the story editor's candidate menus show each cast group and asset folder as one entry
-     * whose contents open in a column beside it, or list everything in one column.
+     * Characters panel files it, or one flat list of every character. `submenus` files it and shows
+     * each cast group and asset folder in the story editor's candidate menus as one entry whose
+     * contents open in a column beside it.
      *
      * Submenus by default: a sizeable cast or library is the reason a project files it, and a menu is
      * opened to pick one name. Typing a name lists every match regardless, since a search that
-     * stopped at a folder would answer "nothing" about something that is there. See
-     * lib/settings/characterListOptions.
+     * stopped at a folder would answer "nothing" about something that is there. A project with no cast
+     * groups and no asset folders cannot tell the three apart. See lib/settings/characterListOptions.
      */
-    "editor.groupSubmenus": boolean;
+    "editor.characterListGrouping": "submenus" | "grouped" | "all";
     /**
      * How tall, in CSS pixels, the story inspector draws the preview of a character's appearance.
      *
@@ -663,8 +657,7 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "editor.localizedCommands": true,
     "editor.hideParamNames": false,
     "editor.storyRowHighlight": "none",
-    "editor.characterListGrouping": "grouped",
-    "editor.groupSubmenus": true,
+    "editor.characterListGrouping": "submenus",
     "editor.spellcheckLanguage": SPELLCHECK_LANGUAGE_DEFAULT,
     "editor.detachedEditorOnClose": "restoreTab",
     "workspace.confirmBeforeClose": false,
@@ -749,6 +742,9 @@ export const RETIRED_GLOBAL_STATE_KEYS: readonly string[] = [
     // the switch left to the author.
     "story.autoSnapshot.intervalMinutes",
     "story.autoSnapshot.keepRecent",
+    // Half of one question about how groups are shown; folded into `editor.characterListGrouping`
+    // (see `carriedRetiredValues`).
+    "editor.groupSubmenus",
 ];
 
 /**
@@ -780,6 +776,14 @@ export function carriedRetiredValues(stored: Readonly<Record<string, unknown>>):
             carried["ui.backgroundEditorFill"] = true;
             carried["ui.backgroundEditorOpacity"] = Math.round(surfaceOpacity);
         }
+    }
+
+    // `editor.groupSubmenus` was a switch beside `editor.characterListGrouping`, whose "grouped" now
+    // means headings alone. Both were written into every profile as defaults, so the pair is read
+    // together: a flat list stays flat, and grouped goes to whichever of the two forms was showing.
+    const groupSubmenus = stored["editor.groupSubmenus"];
+    if (typeof groupSubmenus === "boolean" && stored["editor.characterListGrouping"] !== "all") {
+        carried["editor.characterListGrouping"] = groupSubmenus ? "submenus" : "grouped";
     }
 
     return carried;

@@ -1,6 +1,5 @@
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
 import {
-    GROUP_SUBMENUS_KEY,
     CHARACTER_LIST_GROUPING_KEY,
     resolveGroupSubmenus,
     resolveCharacterListGrouping,
@@ -19,10 +18,10 @@ export function useCharacterListGrouping(): CharacterListGrouping {
 }
 
 /**
- * Reads the `editor.groupSubmenus` preference — whether the story editor's candidate menus show each
- * cast group and asset folder as one entry with its contents in a column beside it. Follows the
- * broadcast for the same reason as above.
+ * Whether the same preference asks the story editor's candidate menus to show each cast group and
+ * asset folder as one entry with its contents in a column beside it. Follows the broadcast for the
+ * same reason as above.
  */
 export function useGroupSubmenus(): boolean {
-    return useGlobalSetting(GROUP_SUBMENUS_KEY, resolveGroupSubmenus);
+    return useGlobalSetting(CHARACTER_LIST_GROUPING_KEY, resolveGroupSubmenus);
 }

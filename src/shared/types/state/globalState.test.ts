@@ -9,6 +9,18 @@ describe("showing the launcher after the last workspace closes", () => {
     });
 });
 
+describe("carriedRetiredValues: editor.groupSubmenus", () => {
+    it.each([
+        [{ "editor.characterListGrouping": "grouped", "editor.groupSubmenus": true }, "submenus"],
+        [{ "editor.characterListGrouping": "grouped", "editor.groupSubmenus": false }, "grouped"],
+        [{ "editor.groupSubmenus": false }, "grouped"],
+        [{ "editor.characterListGrouping": "all", "editor.groupSubmenus": true }, undefined],
+        [{ "editor.characterListGrouping": "grouped" }, undefined],
+    ])("keeps what the menus showed: %j", (stored, expected) => {
+        expect(carriedRetiredValues(stored)["editor.characterListGrouping"]).toBe(expected);
+    });
+});
+
 describe("carriedRetiredValues: editor.surfaceOpacity", () => {
     it("carries nothing at the old default, which is the editor plate's default too", () => {
         expect(carriedRetiredValues({ "editor.surfaceOpacity": 100 })).toEqual({});

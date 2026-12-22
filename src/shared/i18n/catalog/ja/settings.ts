@@ -228,16 +228,13 @@ export const settings = {
             },
         },
         characterListGrouping: {
-            label: "キャラクター一覧",
-            description: "キャラクターを選ぶときの一覧の並べ方",
+            label: "キャラクター選択時のグループ",
+            description: "キャラクターを選ぶときのグループの表示方法。ストーリーエディターの候補メニューでは、アセットのフォルダーにも適用される",
             options: {
-                grouped: "グループごとに表示",
-                all: "すべてのキャラクターを表示",
+                submenus: "サブメニューにまとめる",
+                grouped: "グループごとに並べる",
+                all: "グループ分けしない",
             },
-        },
-        groupSubmenus: {
-            label: "グループをサブメニューで表示",
-            description: "候補メニューで、キャラクターグループとアセットのフォルダを一項目にまとめ、中身を隣の列に表示する",
         },
         dictionaries: {
             label: "スペル辞書",
@@ -378,7 +375,6 @@ export const settings = {
         teamAvatarVisible: {
             label: "Team のアバターを表示",
             description: "プロジェクトが Team サーバーに接続しているとき、タイトルバーに Team アカウントのアバターを表示",
-            noServer: "Team サーバーにサインインすると使用可能",
         },
         teamLatencyVisible: {
             label: "Team サーバーの遅延を表示",

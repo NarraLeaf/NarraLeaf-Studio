@@ -230,16 +230,13 @@ export const settings = {
             },
         },
         characterListGrouping: {
-            label: "Character lists",
-            description: "How the cast is arranged where a character is picked.",
+            label: "Groups when picking a character",
+            description: "How character groups are shown where a character is picked. In the story editor's menus, asset folders follow it too.",
             options: {
-                grouped: "Group by cast group",
-                all: "Show all characters",
+                submenus: "Submenus",
+                grouped: "Headings",
+                all: "One list",
             },
-        },
-        groupSubmenus: {
-            label: "Show groups as submenus",
-            description: "In candidate menus, each character group and asset folder is one entry whose contents open in a column beside it.",
         },
         dictionaries: {
             label: "Spelling dictionaries",
@@ -384,7 +381,6 @@ export const settings = {
         teamAvatarVisible: {
             label: "Show Team avatar",
             description: "Your Team account in the title bar, while a project is connected to a Team server.",
-            noServer: "Available once you are signed in to a Team server.",
         },
         teamLatencyVisible: {
             label: "Show Team server latency",

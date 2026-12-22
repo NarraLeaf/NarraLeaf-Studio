@@ -216,16 +216,13 @@ export const settings = {
             },
         },
         characterListGrouping: {
-            label: "角色列表",
-            description: "选择角色时，角色列表的排列方式",
+            label: "选择角色时的分组",
+            description: "选择角色时，角色分组的显示方式；故事编辑器的候选菜单中，资产文件夹同样按此显示",
             options: {
-                grouped: "按分组显示角色",
-                all: "显示所有角色",
+                submenus: "收为子菜单",
+                grouped: "按分组列出",
+                all: "不分组",
             },
-        },
-        groupSubmenus: {
-            label: "分组显示为子菜单",
-            description: "候选菜单中，角色分组与资产文件夹各收为一项，其中的内容在旁边一列列出",
         },
         dictionaries: {
             label: "拼写词典",
@@ -362,7 +359,6 @@ export const settings = {
         teamAvatarVisible: {
             label: "显示 Team 头像",
             description: "工程连接到 Team 服务器时，在标题栏显示你的 Team 账号头像",
-            noServer: "连接到 Team 服务器后可用",
         },
         teamLatencyVisible: {
             label: "显示 Team 服务器延迟",
