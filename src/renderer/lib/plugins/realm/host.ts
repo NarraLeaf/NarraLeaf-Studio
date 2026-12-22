@@ -515,10 +515,11 @@ export function createPluginRealmHost(
     const hostPanel = (raw: unknown): PanelDefinition => {
         const panel = requireRecord(raw, "A panel");
         const fields = definitionFields(panel, "A panel's");
+        const id = fields.requiredText("id");
         const title = fields.requiredText("title");
         const { component, railAction } = panel;
         return withoutUnsaid({
-            id: fields.requiredText("id"),
+            id,
             title,
             titleKey: fields.text("titleKey") as PanelDefinition["titleKey"],
             position: fields.requiredOneOf("position", PANEL_POSITIONS),
@@ -528,7 +529,7 @@ export function createPluginRealmHost(
             // Handed back to the plugin's own component and read by nothing of Studio's.
             payload: panel.payload,
             icon: views.icon(panel.icon) ?? views.fallbackIcon(),
-            component: component === undefined || component === null ? undefined : views.component(component, title),
+            component: component === undefined || component === null ? undefined : views.component(component, title, `panel:${id}`),
             railAction: typeof railAction === "function"
                 ? () => {
                     acted();
@@ -541,30 +542,32 @@ export function createPluginRealmHost(
     const hostTab = (raw: unknown): EditorTabDefinition => {
         const tab = requireRecord(raw, "An editor tab");
         const fields = definitionFields(tab, "An editor tab's");
+        const id = fields.requiredText("id");
         const title = fields.requiredText("title");
         return withoutUnsaid({
-            id: fields.requiredText("id"),
+            id,
             title,
             closable: fields.flag("closable"),
             modified: fields.flag("modified"),
             preview: fields.flag("preview"),
             payload: tab.payload,
             icon: views.icon(tab.icon),
-            component: views.component(tab.component, title),
+            component: views.component(tab.component, title, `tab:${id}`),
         });
     };
     /** A text preview, likewise. */
     const hostPreview = (raw: unknown): PluginTextEditorPreviewDef => {
         const def = requireRecord(raw, "A text editor preview");
         const fields = definitionFields(def, "A text editor preview's");
+        const id = fields.requiredText("id");
         const title = fields.requiredText("title");
         return withoutUnsaid({
-            id: fields.requiredText("id"),
+            id,
             extensions: fields.requiredTexts("extensions"),
             title,
             titleKey: fields.text("titleKey") as PluginTextEditorPreviewDef["titleKey"],
             icon: views.icon(def.icon),
-            component: views.component(def.component, title) as PluginTextEditorPreviewDef["component"],
+            component: views.component(def.component, title, `preview:${id}`) as PluginTextEditorPreviewDef["component"],
         });
     };
 

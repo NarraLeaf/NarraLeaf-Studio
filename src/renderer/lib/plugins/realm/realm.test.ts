@@ -526,6 +526,30 @@ describe("a plugin app across a realm boundary", () => {
             expect(fake.taken.language[0]).toEqual({ id: "com.example.demo.l", extensions: ["x"], aliases: ["X"], monarch: { tokenizer: { root: [] } } });
         });
 
+        it("gives Studio the same component for a panel registered again under other words", async () => {
+            // A title that follows the editor language arrives as the panel registered once more.
+            // A new component for it would be a new view to React, and the one on screen - open,
+            // scrolled - taken down for a change of words.
+            const { realmEndpoint, fake } = await connect();
+            const panel = { id: "com.example.demo.p", position: "left", component: 1 };
+            await realmEndpoint.call("ui.panels.register", { ...panel, title: "Achievements" });
+            await realmEndpoint.call("ui.panels.register", { ...panel, title: "成就" });
+            const [first, second] = fake.taken.panel as Array<{ title: string; component: unknown }>;
+            expect(second.title).toBe("成就");
+            expect(second.component).toBe(first.component);
+
+            // Another panel drawn from the same component is another view, and so is a tab.
+            await realmEndpoint.call("ui.panels.register", { ...panel, id: "com.example.demo.q", title: "成就" });
+            expect((fake.taken.panel[2] as { component: unknown }).component).not.toBe(first.component);
+            await realmEndpoint.call("ui.editors.open", { id: "com.example.demo.p", title: "成就", component: 1 });
+            expect((fake.editorOpen.mock.calls[0]![0] as { component: unknown }).component).not.toBe(first.component);
+
+            // A tab opened again under a new title is likewise the tab that is there.
+            await realmEndpoint.call("ui.editors.open", { id: "com.example.demo.p", title: "Achievements *", component: 1 });
+            expect((fake.editorOpen.mock.calls[1]![0] as { component: unknown }).component)
+                .toBe((fake.editorOpen.mock.calls[0]![0] as { component: unknown }).component);
+        });
+
         it("keeps of a words entry and a select option only the text they are made of", async () => {
             const { realmEndpoint, fake } = await connect();
             await realmEndpoint.call("localization.registerWords", [

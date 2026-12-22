@@ -63,8 +63,8 @@ function connect(options: { refuseMount?: string } = {}) {
 /**
  * The stand-in as the workspace uses it: with whatever props a panel, a tab or a preview is given.
  */
-function standIn(views: ReturnType<typeof createPluginViewHost>, ref: number, label: string) {
-    return views.component(ref, label) as React.FunctionComponent<Record<string, unknown>>;
+function standIn(views: ReturnType<typeof createPluginViewHost>, ref: number, label: string, place = "panel:com.example.demo.panel") {
+    return views.component(ref, label, place) as React.FunctionComponent<Record<string, unknown>>;
 }
 
 function frameOf(container: HTMLElement): HTMLIFrameElement {
@@ -261,14 +261,48 @@ describe("the frame Studio puts where a framed plugin's component goes", () => {
         expect(heard("appearance")).toHaveLength(before);
     });
 
-    it("keeps one stand-in per component and name, and refuses a view that names no component", () => {
+    it("keeps one stand-in per component and place, and refuses a view that names no component", () => {
         const { views } = connect();
-        expect(views.component(2, "Tab")).toBe(views.component(2, "Tab"));
-        expect(views.component(2, "Tab")).not.toBe(views.component(2, "Other tab"));
-        expect(views.component(2, "Tab")).not.toBe(views.component(3, "Tab"));
+        expect(views.component(2, "Tab", "tab:a")).toBe(views.component(2, "Tab", "tab:a"));
+        // One component may be a panel and any number of tabs: each place is a view of its own.
+        expect(views.component(2, "Tab", "tab:a")).not.toBe(views.component(2, "Tab", "tab:b"));
+        expect(views.component(2, "Tab", "tab:a")).not.toBe(views.component(2, "Tab", "panel:a"));
+        expect(views.component(2, "Tab", "tab:a")).not.toBe(views.component(3, "Tab", "tab:a"));
+        // What it is called is not what it is.
+        expect(views.component(2, "Tab", "tab:a")).toBe(views.component(2, "Other words", "tab:a"));
         for (const bad of [undefined, null, "2", 0, -1, 1.5, {}, () => null]) {
-            expect(() => views.component(bad, "x")).toThrow(/must name the component/);
+            expect(() => views.component(bad, "x", "tab:a")).toThrow(/must name the component/);
         }
+    });
+
+    it("renames a view that is up where it stands, without taking it down", async () => {
+        // A panel's title follows the editor language: the plugin registers the panel again with
+        // the new words. The view on screen is the same view - the frame the author was reading
+        // and had scrolled in - under a new name.
+        const { views, heard } = connect();
+        const View = standIn(views, 3, "Achievements", "panel:com.example.demo.panel");
+        const Other = standIn(views, 3, "Achievements", "tab:com.example.demo.tab");
+        const { container } = render(<><div id="panel"><View panelId="p" /></div><div id="tab"><Other /></div></>);
+        const [panelFrame, tabFrame] = [...container.querySelectorAll("iframe")];
+        fireEvent.load(panelFrame);
+        fireEvent.load(tabFrame);
+        await vi.waitFor(() => expect(heard("mount")).toHaveLength(2));
+
+        let Again!: typeof View;
+        act(() => {
+            Again = standIn(views, 3, "成就", "panel:com.example.demo.panel");
+        });
+        expect(Again).toBe(View);
+        // The same frame, still in the document, called by the new words.
+        expect(container.querySelector("#panel iframe")).toBe(panelFrame);
+        expect(panelFrame.title).toBe("成就");
+        expect(panelFrame.name).toBe((heard("mount")[0][1] as RealmViewMount).frame);
+        // The tab drawn from the same component was not the one renamed.
+        expect(tabFrame.title).toBe("Achievements");
+        // And the plugin was asked to draw nothing again, and to take nothing down.
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(heard("mount")).toHaveLength(2);
+        expect(heard("unmount")).toHaveLength(0);
     });
 
     it("draws nothing once the plugin is gone", () => {
