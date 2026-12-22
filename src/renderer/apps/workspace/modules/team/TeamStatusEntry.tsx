@@ -11,6 +11,7 @@ import { useVersionSurface } from "../../hooks/useVersionSurface";
 import { isVersionSurfaceVisible } from "../../components/layout/versionRailModel";
 import { teamServerFace } from "./teamFace";
 import { TeamPanel } from "./TeamPanel";
+import { useTeamDocuments } from "./TeamHistoryRail";
 import { useTeamProjectSurface } from "./TeamProjectContext";
 import { registerTeamPresenceBridge } from "./teamPresenceController";
 
@@ -58,8 +59,11 @@ export function TeamStatusEntry() {
      * up to `TeamProjectProvider`, where both can reach one.
      */
     const team = useTeamProjectSurface();
+    const followed = useTeamDocuments().view !== null;
     /**
-     * How far away the server is, beside its name. Timed only while the author wants it shown and
+     * How far away the server is. Drawn beside its name only once it is slow enough to be felt: a
+     * figure that says all is well, all day, is one more thing in the corner to read past. It is
+     * in the cell's tooltip either way. Timed only while the author wants it shown and
      * the project's session with its server is up - see `useTeamLatency`.
      */
     const latencyShown = useGlobalSetting(TEAM_LATENCY_VISIBLE_KEY, resolveOnByDefault);
@@ -93,7 +97,7 @@ export function TeamStatusEntry() {
     // What the server itself answered wins over what the last local check left behind: the
     // sentence a reader needs is the one about the thing that is actually wrong, and "that server
     // does not hold this project" outranks anything a sync state can say about a branch.
-    const face = teamServerFace(team.state, surface.syncState);
+    const face = teamServerFace(team.state, followed ? null : surface.syncState);
     const tooltip = remote === null
         ? t("workspace.shell.versionControl.server.none")
         : latency === null
@@ -133,15 +137,14 @@ export function TeamStatusEntry() {
                         {t("workspace.shell.team.latency.reconnecting")}
                     </span>
                 )}
-                {latency !== null && (
+                {latency !== null && latencyTone !== "ok" && (
                     <span
                         data-team-latency={latencyTone ?? undefined}
                         className={cn(
                             "tabular-nums",
                             washed
-                                ? latencyTone !== "ok" && "font-semibold"
+                                ? "font-semibold"
                                 : cn(
-                                    latencyTone === "ok" && "text-fg-subtle",
                                     latencyTone === "slow" && "text-warning",
                                     latencyTone === "bad" && "text-danger",
                                 ),

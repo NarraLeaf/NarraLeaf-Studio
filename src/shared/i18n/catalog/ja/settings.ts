@@ -378,7 +378,7 @@ export const settings = {
         },
         teamLatencyVisible: {
             label: "Team サーバーの遅延を表示",
-            description: "ステータスバーのサーバー名の横に Team サーバーまでの往復遅延を表示",
+            description: "遅延が大きいとき、ステータスバーのサーバー名の横に Team サーバーまでの往復遅延を表示",
         },
         titleBarSearchVisible: {
             label: "タイトルバーの検索欄を表示",

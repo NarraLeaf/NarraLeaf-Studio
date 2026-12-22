@@ -362,7 +362,7 @@ export const settings = {
         },
         teamLatencyVisible: {
             label: "显示 Team 服务器延迟",
-            description: "在状态栏的服务器名称旁显示到 Team 服务器的往返延迟",
+            description: "延迟较高时，在状态栏的服务器名称旁显示到 Team 服务器的往返延迟",
         },
         titleBarSearchVisible: {
             label: "显示标题栏搜索框",

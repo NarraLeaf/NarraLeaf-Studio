@@ -1383,7 +1383,7 @@ export const AppSettings: AppSettingDefinition[] = [
         type: SettingValueType.Boolean,
         label: "Show Team server latency",
         labelKey: "settings.items.teamLatencyVisible.label",
-        description: "The round trip to the Team server, beside its name in the status bar.",
+        description: "The round trip to the Team server, beside its name in the status bar while it is slow.",
         descriptionKey: "settings.items.teamLatencyVisible.description",
         defaultValue: TEAM_LATENCY_VISIBLE_DEFAULT,
         availability: teamSignInAvailability,

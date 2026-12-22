@@ -384,7 +384,7 @@ export const settings = {
         },
         teamLatencyVisible: {
             label: "Show Team server latency",
-            description: "The round trip to the Team server, beside its name in the status bar.",
+            description: "The round trip to the Team server, beside its name in the status bar while it is slow.",
         },
         titleBarSearchVisible: {
             label: "Show title bar search box",

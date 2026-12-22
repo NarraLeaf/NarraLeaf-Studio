@@ -22,6 +22,7 @@ import { DevModeService } from "@/lib/workspace/services/core/DevModeService";
 import { useProjectDistrusted } from "../../hooks/useProjectDistrusted";
 import { useShortcutLabels } from "../../hooks/useShortcutLabels";
 import { useStudioTasks } from "./useStudioTasks";
+import { useTeamDocuments } from "../team/TeamHistoryRail";
 import { useVersionSurface } from "../../hooks/useVersionSurface";
 import { openVersionRail } from "../../components/layout/versionRailController";
 import { versionFace } from "../../components/layout/versionRailModel";
@@ -436,7 +437,7 @@ export function NotificationsEntry() {
  * wide whatever the cap says. It only becomes real on a branch, and it is there to stop a long
  * branch name from pushing the cells beside this one off the bar.
  *
- * Silent in exactly two states: no version control on this host (it was never shipped for this
+ * Silent for a team project, whose history is its server's. Otherwise in exactly two states: no version control on this host (it was never shipped for this
  * OS/arch, so a cell would be reporting on a feature that does not exist) and while the first probe
  * is still out. It speaks up for a project with no repository, because "not under version control"
  * is a thing the author needs to be able to notice.
@@ -448,8 +449,11 @@ export function VersionEntry() {
     // at mount and nothing until a revision is recorded. Neither of them scans - see
     // useVersionSurface.
     const { state, branch } = useVersionSurface();
+    // A project its Team server keeps the history of has no local versions to name: the number here
+    // was the last one recorded before that, and pressing it opened a rail that is not there.
+    const followed = useTeamDocuments().view !== null;
 
-    if (state.kind === "unavailable" || state.kind === "probing") {
+    if (followed || state.kind === "unavailable" || state.kind === "probing") {
         return null;
     }
     const onRevision = state.kind === "revision";
