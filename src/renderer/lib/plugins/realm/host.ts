@@ -56,6 +56,7 @@ import {
     REALM_AUTHOR_ACT_MS,
     REALM_CLIPBOARD_MAX_LENGTH,
     REALM_CLIPBOARD_WRITE,
+    REALM_MIRROR_SETTLE_MS,
     REALM_REGISTRATIONS_MAX,
     REALM_STORY_BLOCK_IDS,
     REALM_STORY_ROW_WORDS_FRESH_MS,
@@ -78,7 +79,7 @@ export type PluginRealmHost = {
      * after {@link assetsChanged} says it moved.
      */
     refresh(): void;
-    /** The asset catalogue changed; the next refresh sends it. */
+    /** The asset catalogue changed; it is sent a moment later, once for a run of changes, or ahead of whatever the plugin hears first. */
     assetsChanged(): void;
     /** Take back everything the realm registered and stop following the workspace. */
     dispose(): void;
@@ -300,10 +301,17 @@ export function createPluginRealmHost(
     let sent: Partial<Record<RealmMirrorKey, string>> = {};
     let initialized = false;
     let assetsDirty = false;
+    let readAt = Number.NEGATIVE_INFINITY;
+    let refreshLater: ReturnType<typeof setTimeout> | null = null;
     const refresh = (): void => {
+        if (refreshLater !== null) {
+            clearTimeout(refreshLater);
+            refreshLater = null;
+        }
         if (endpoint.closed || !initialized) {
             return;
         }
+        readAt = Date.now();
         const current = readMirror(app);
         const changed: Partial<RealmMirror> = {};
         let any = false;
@@ -323,7 +331,31 @@ export function createPluginRealmHost(
             endpoint.send("mirror.update", changed);
         }
     };
-    endpoint.setBeforeDeliver(refresh);
+    /**
+     * Refresh in a moment, once for however much happens until then. A timer and not an animation
+     * frame: a window that is covered draws none, and the plugin would be left with old values.
+     */
+    const refreshSoon = (): void => {
+        refreshLater ??= setTimeout(() => {
+            refreshLater = null;
+            refresh();
+        }, REALM_MIRROR_SETTLE_MS);
+    };
+    endpoint.setBeforeDeliver(what => {
+        // Reading everything the mirror holds is work for this page. Ahead of a call Studio makes
+        // it is always done: that call is about something that just happened. The answers are as
+        // many as the plugin cares to ask for, so ahead of those it is done at most so often, and
+        // whatever changed in between follows.
+        if (what === "answer" && !assetsDirty && Date.now() - readAt < REALM_MIRROR_SETTLE_MS) {
+            refreshSoon();
+            return;
+        }
+        refresh();
+    });
+    const assetsChanged = (): void => {
+        assetsDirty = true;
+        refreshSoon();
+    };
     const stopFollowingFreeze = services.workspace.onFreezeChange(() => refresh());
     const stopFollowingLocale = services.i18n.onLocaleChange(() => refresh());
 
@@ -813,7 +845,12 @@ export function createPluginRealmHost(
 
     const methods: Record<string, RealmMethod> = {
         init: (): RealmInit => {
+            if (initialized) {
+                throw new Error("This plugin realm has already been handed its app");
+            }
             const mirror = readMirror(app);
+            // The answer to this is everything there is; it needs nothing read ahead of it.
+            readAt = Date.now();
             initialized = true;
             assetsDirty = false;
             sent = {};
@@ -856,6 +893,8 @@ export function createPluginRealmHost(
         "workspace.registerReloader": (reload: unknown) => {
             const run = requireFunction(reload, "A reloader");
             return track(services.workspace.registerReloader(async () => {
+                // The project was read again from disk, its assets among it.
+                assetsDirty = true;
                 await run();
             }));
         },
@@ -995,11 +1034,13 @@ export function createPluginRealmHost(
 
     return {
         refresh,
-        assetsChanged: () => {
-            assetsDirty = true;
-        },
+        assetsChanged,
         dispose: () => {
             endpoint.setBeforeDeliver(null);
+            if (refreshLater !== null) {
+                clearTimeout(refreshLater);
+                refreshLater = null;
+            }
             stopFollowingFreeze();
             stopFollowingLocale();
             for (const token of [...registrations.keys()].reverse()) {

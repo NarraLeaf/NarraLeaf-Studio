@@ -48,6 +48,12 @@ export const REALM_KIT_WORD_KEYS = [
 
 export type RealmMirrorKey = keyof RealmMirror;
 
+/**
+ * How long a run of changes is gathered before the mirror is sent, and the least time between two
+ * readings of it that nothing but the plugin's own calls asked for.
+ */
+export const REALM_MIRROR_SETTLE_MS = 50;
+
 /** What `init` answers with. */
 export type RealmInit = {
     plugin: PluginIdentity;

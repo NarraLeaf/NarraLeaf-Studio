@@ -215,11 +215,11 @@ async function connect(options: { store?: UIStore } = {}) {
     hosts.push(host);
     const views = stubViews();
     const kitWords: Array<Record<string, string>> = [];
-    const { app, settled } = await createRealmPluginApp(realmEndpoint, {
+    const { app, init, settled } = await createRealmPluginApp(realmEndpoint, {
         views: views.registry,
         onKitWords: words => kitWords.push(words),
     });
-    return { fake, host, hostEndpoint, realmEndpoint, app, settled, logs, hostErrors, views, kitWords, written };
+    return { fake, host, hostEndpoint, realmEndpoint, app, init, settled, logs, hostErrors, views, kitWords, written };
 }
 
 afterEach(() => {
@@ -314,6 +314,51 @@ describe("a plugin app across a realm boundary", () => {
         await vi.waitFor(() => expect(app.services.assets.getMap()).toEqual({ image: {} }));
     });
 
+    it("sends the asset catalogue once for a run of changes, without waiting for the plugin to be told anything", async () => {
+        const { app, fake, host, hostEndpoint } = await connect();
+        const sends = vi.spyOn(hostEndpoint, "send");
+        const read = vi.spyOn(fake.app.services.assets, "getMap");
+        const map = fake.app.services.assets.getMap() as unknown as Record<string, Record<string, unknown>>;
+        read.mockClear();
+        for (let index = 0; index < 1000; index += 1) {
+            map.image[`b${index}`] = { id: `b${index}`, type: "image", name: "x" };
+            host.assetsChanged();
+        }
+        await vi.waitFor(() => expect(app.services.assets.get("image" as never, "b999")).toBeDefined());
+        expect(sends.mock.calls.filter(([method]) => method === "mirror.update")).toHaveLength(1);
+        expect(read.mock.calls.length).toBeLessThan(5);
+    });
+
+    it("reads the asset catalogue afresh for a plugin whose reloader runs", async () => {
+        const { app, fake, settled } = await connect();
+        let seen: unknown;
+        app.services.workspace.registerReloader(() => {
+            seen = app.services.assets.get("image" as never, "restored");
+        });
+        await settled();
+        (fake.app.services.assets.getMap() as unknown as Record<string, Record<string, unknown>>).image.restored = { id: "restored", type: "image" };
+        await (fake.taken.reloader[0] as () => Promise<void>)();
+        expect(seen).toEqual({ id: "restored", type: "image" });
+    });
+
+    it("does not read everything again for each of the calls a plugin makes in a burst", async () => {
+        const { fake, realmEndpoint, app } = await connect();
+        const read = vi.spyOn(fake.app.services.story, "listStories");
+        for (let index = 0; index < 200; index += 1) {
+            await realmEndpoint.call("dispose", 0);
+        }
+        expect(read.mock.calls.length).toBeLessThan(60);
+        // And what changed meanwhile still arrives.
+        read.mockReturnValue([{ id: "st2", name: "Side" }]);
+        await realmEndpoint.call("dispose", 0);
+        await vi.waitFor(() => expect(app.services.story.listStories()).toEqual([{ id: "st2", name: "Side" }]));
+    });
+
+    it("hands the app over once", async () => {
+        const { realmEndpoint } = await connect();
+        await expect(realmEndpoint.call("init")).rejects.toThrow(/already been handed/);
+    });
+
     it("keeps no more registrations standing than one plugin could need, and undoes the one too many", async () => {
         const { app, fake, settled, realmEndpoint } = await connect();
         for (let index = 0; index < 10_000; index += 1) {
@@ -335,8 +380,7 @@ describe("a plugin app across a realm boundary", () => {
     });
 
     it("hands the frame the enums its copy of the plugin module exports", async () => {
-        const { realmEndpoint } = await connect();
-        const init = await realmEndpoint.call<{ constants: Record<string, Record<string, string>> }>("init");
+        const { init } = await connect();
         expect(init.constants.PanelPosition).toEqual({ Left: "left", Right: "right", Bottom: "bottom" });
         expect(init.constants.AssetSource).toEqual({ Local: "local", Remote: "remote" });
         expect(init.constants.AssetType.Image).toBe("image");
