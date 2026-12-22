@@ -98,7 +98,8 @@ export function EnhancedInput({
         if (roundingPrecision !== null && typeof roundingPrecision === "number") {
             const parsed = Number.parseFloat(value);
             if (Number.isFinite(parsed)) {
-                return parsed.toFixed(roundingPrecision);
+                // Rounded, not padded: "1920.00" cuts the field short where "1920" fits.
+                return String(Number(parsed.toFixed(roundingPrecision)));
             }
         }
         return value;
