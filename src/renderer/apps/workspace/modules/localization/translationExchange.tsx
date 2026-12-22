@@ -53,7 +53,7 @@ import { itemWrite } from "@/lib/workspace/services/autosave/writeReport";
 import { getProjectWriteFreeze } from "@/lib/app/writeFreeze";
 import { getAgentEditorLocks } from "@/lib/workspace/services/agent/agentEditorLockStore";
 import { agentLockBlocking } from "../agent/useAgentEditorLocks";
-import { isFreezeBlocking } from "../../components/ui/freezeGuard";
+import { freezeUnavailableKey, isFreezeBlocking } from "../../components/ui/freezeGuard";
 import { useReadOnlyInspection } from "../../components/ui/readOnlyInspection";
 import { translationDocumentFreezeScope } from "./localizationFreezeScopes";
 import {
@@ -361,7 +361,7 @@ export function useTranslationExchange(): TranslationExchange {
             const message = inspectingRef.current
                 ? t("documentDiff.inspector.readOnly")
                 : isFreezeBlocking(reason, scope)
-                    ? t(reason?.kind === "live-session" ? "workspace.shell.freeze.unavailableLive" : "workspace.shell.freeze.unavailable")
+                    ? t(freezeUnavailableKey(reason))
                     : agentLock ? t(`workspace.agent.editorLock.reason.${agentLock}`) : null;
             if (message) {
                 uiService.showNotification(message, "warning");

@@ -152,6 +152,7 @@ export const lint = {
             title: "再生できない形式",
             description: "選んだビルド対象の一部が再生できないコーデック",
             message: "{asset} は {platform} で再生できない",
+            messageSomeSafari: "{asset} は一部のバージョンの Safari で再生できない（{platform}）",
             help:
                 "Ogg 形式の音声または動画のアセット。拡張子で判断し、直近のビルドで「配布用にビルド」"
                 + "で選んだプラットフォームについて確かめる。Ogg の音声（.ogg、.oga、.opus）"
@@ -1612,6 +1613,7 @@ export const lint = {
         channelDescription: "プロジェクトの検査と見つかった問題",
         started: "検査を開始",
         finishedCounts: "{errors}、{warnings}（{duration}）",
+        durationSeconds: "{seconds} 秒",
         // 場所、次に何がおかしいか、最後にそう言っているルール。コンパイラの 1 行と同じ並びで、
         // 読み手が目で追う順でもある。重大度の枠は無い。コンソールは行ごとに別の列で出している。
         finding: "{location} {message}（{rule}）",

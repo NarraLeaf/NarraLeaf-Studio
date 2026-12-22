@@ -35,7 +35,7 @@ import { blockTarget, eachScene, liveBlocks, storyLocation } from "./story";
  * (or a remote asset whose URL had no filename) are the case the append covers.
  *
  */
-export function assetFileName(asset: LintAssetEntry): string {
+export function assetFileName(asset: Pick<LintAssetEntry, "name" | "ext">): string {
     const name = asset.name;
     const ext = asset.ext?.trim().replace(/^\./, "");
     if (!ext) {
@@ -45,7 +45,7 @@ export function assetFileName(asset: LintAssetEntry): string {
 }
 
 /** Lower-cased extension, from the record if it has one and from the name if it does not. */
-function assetExtension(asset: LintAssetEntry): string {
+function assetExtension(asset: Pick<LintAssetEntry, "name" | "ext">): string {
     const recorded = asset.ext?.trim().replace(/^\./, "");
     if (recorded) {
         return recorded.toLowerCase();
@@ -64,6 +64,20 @@ function assetExtension(asset: LintAssetEntry): string {
  * `Object.keys` throws away.
  */
 const EVERY_BUILD_PLATFORM = Object.keys(GAME_BUILD_FORMATS_BY_PLATFORM) as readonly GameBuildPlatform[];
+
+/**
+ * How far a file falls short on the targets that cannot play it.
+ *
+ * `someSafari` is a file most players hear and some do not: older versions of Safari lack the
+ * container and current ones have it. `never` is one no player gets, whatever they run. An author
+ * told the first in the words of the second re-encodes a soundtrack believing the web build is mute.
+ */
+export type MediaFormatGap = "someSafari" | "never";
+
+type MediaFormatEntry = { platforms: readonly GameBuildPlatform[]; gap: MediaFormatGap };
+
+const OGG_AUDIO: MediaFormatEntry = { platforms: ["web", "ios"], gap: "someSafari" };
+const OGG_VIDEO: MediaFormatEntry = { platforms: EVERY_BUILD_PLATFORM, gap: "never" };
 
 /**
  * Containers a *selected* build target cannot play, per target.
@@ -103,7 +117,7 @@ const EVERY_BUILD_PLATFORM = Object.keys(GAME_BUILD_FORMATS_BY_PLATFORM) as read
  * and judging on those is a later milestone; until it lands, only containers whose answer holds for
  * every codec anyone actually ships inside them belong here.
  */
-const UNPLAYABLE_EXTENSIONS: Readonly<Record<string, readonly GameBuildPlatform[]>> = {
+const UNPLAYABLE_EXTENSIONS: Readonly<Record<string, MediaFormatEntry>> = {
     // Ogg *audio*, all three spellings. Not the codecs: Safari decodes both Vorbis and Opus. The
     // container is what arrived late - WebKit added "Ogg container support for both Opus and Vorbis
     // audio" in Safari 18.4 (2025-03), on macOS 15.4, iOS 18.4, iPadOS 18.4 and visionOS 2.4. That
@@ -111,21 +125,43 @@ const UNPLAYABLE_EXTENSIONS: Readonly<Record<string, readonly GameBuildPlatform[
     // and these stay flagged for the two Safari-engine targets - only those two, since every
     // Chromium target demuxes Ogg fine.
     // <https://webkit.org/blog/16574/webkit-features-in-safari-18-4/>
-    ogg: ["web", "ios"],
-    oga: ["web", "ios"],
-    opus: ["web", "ios"],
+    ogg: OGG_AUDIO,
+    oga: OGG_AUDIO,
+    opus: OGG_AUDIO,
     // Ogg *video*: `.ogv`, plus `.ogm` and `.ogx`, three conventional names for one container. These
     // name every platform because the failure is Theora, which neither WebKit nor Chromium decodes.
     // Measured on this repo's Electron 38.8.6 / Chromium 140 against a real ffmpeg-produced sample:
     // the file loads and its Vorbis track plays, while the video track reports 0x0 and never decodes
     // a frame - a desktop build is a black screen with sound, exactly like the Safari one.
     // `canPlayType('video/ogg; codecs="theora"')` answers with the empty string there too.
-    ogv: EVERY_BUILD_PLATFORM,
-    ogm: EVERY_BUILD_PLATFORM,
-    ogx: EVERY_BUILD_PLATFORM,
+    ogv: OGG_VIDEO,
+    ogm: OGG_VIDEO,
+    ogx: OGG_VIDEO,
 };
 
 const MEDIA_ASSET_TYPES: ReadonlySet<AssetType> = new Set([AssetType.Audio, AssetType.Video]);
+
+/** What the format check reads of an asset. */
+export type MediaFormatSubject = Pick<LintAssetEntry, "type" | "name" | "ext">;
+
+/**
+ * The media files among `assets` that some of `platforms` cannot play, and on which of them.
+ *
+ * The one reading of the table. The sweep asks it about the platforms of the most recent build; the
+ * build dialog asks it about the ones ticked right now, which is the only moment an author choosing
+ * a platform for the first time can be told.
+ */
+export function findMediaFormatGaps<Subject extends MediaFormatSubject>(
+    assets: readonly Subject[],
+    platforms: readonly GameBuildPlatform[],
+): { asset: Subject; platforms: GameBuildPlatform[]; gap: MediaFormatGap }[] {
+    const selected = new Set(platforms);
+    return assets.flatMap(asset => {
+        const entry = MEDIA_ASSET_TYPES.has(asset.type) ? UNPLAYABLE_EXTENSIONS[assetExtension(asset)] : undefined;
+        const affected = entry?.platforms.filter(platform => selected.has(platform)) ?? [];
+        return entry && affected.length > 0 ? [{ asset, platforms: affected, gap: entry.gap }] : [];
+    });
+}
 
 /**
  * The two targets whose engine is WebKit, and the only two that discard a WebM's alpha channel.
@@ -196,28 +232,16 @@ export const PORTABILITY_LINT_RULES: readonly LintRule[] = [
             if (ctx.buildPlatforms.length === 0) {
                 return [];
             }
-            const selected = new Set<GameBuildPlatform>(ctx.buildPlatforms);
-            const findings: LintFinding[] = [];
-            for (const asset of ctx.assets) {
-                if (!MEDIA_ASSET_TYPES.has(asset.type)) {
-                    continue;
-                }
-                const affected = (UNPLAYABLE_EXTENSIONS[assetExtension(asset)] ?? []).filter(platform =>
-                    selected.has(platform),
-                );
-                if (affected.length === 0) {
-                    continue;
-                }
-                findings.push(
-                    portabilityFinding(
-                        "portability/media-format",
-                        "lint.rule.portabilityMediaFormat.message",
-                        asset,
-                        affected,
-                    ),
-                );
-            }
-            return findings;
+            return findMediaFormatGaps(ctx.assets, ctx.buildPlatforms).map(({ asset, platforms, gap }) =>
+                portabilityFinding(
+                    "portability/media-format",
+                    gap === "someSafari"
+                        ? "lint.rule.portabilityMediaFormat.messageSomeSafari"
+                        : "lint.rule.portabilityMediaFormat.message",
+                    asset,
+                    platforms,
+                ),
+            );
         },
     },
     {

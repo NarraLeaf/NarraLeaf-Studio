@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils/cn";
 import { basename, join } from "@shared/utils/path";
 import { translate, useTranslation } from "@/lib/i18n";
 import {
+    ARTIFACT_DIGEST_FILE_NAME,
     deriveGameAppId,
     GAME_BUILD_ARCHS_BY_PLATFORM,
     gameBuildArtifactBaseName,
@@ -20,6 +21,7 @@ import {
     hostCanBuildTarget,
     platformFromSystem,
     predictGameBuildArtifacts,
+    predictsArtifactDigests,
     type BuildPreflightCode,
     type BuildPreflightFinding,
     type BuildPreflightSection,
@@ -91,6 +93,9 @@ import { BuildIconRow } from "./BuildIconRow";
 import { PluginConfigSection } from "./BuildPluginConfigSection";
 import { SigningSummary } from "./BuildSigningSection";
 import { PROJECT_ICON_TARGETS } from "@shared/types/projectIcons";
+import { assetFileName, findMediaFormatGaps, type MediaFormatSubject } from "@/lib/lint/rules/portability";
+import type { AssetsService } from "@/lib/workspace/services/core/AssetsService";
+import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 
 /**
  * Which topic answers for each page of the rail.
@@ -149,6 +154,12 @@ export type BuildDialogInfo = {
      * an installed copy has one. The fold drops whatever is disabled.
      */
     configurablePlugins: PluginBuildConfigDeclaringPlugin[];
+    /**
+     * The library's audio and video, for the formats a selected platform cannot play. Which those
+     * are follows the platforms this dialog owns, so the check happens on each render. Empty where
+     * the project has turned that check off.
+     */
+    mediaAssets: readonly MediaFormatSubject[];
     /**
      * Bundled locales; the source locale is flagged.
      *
@@ -515,6 +526,18 @@ export function BuildDialogContent({
             : state.formats[platform].size > 0));
     }, [state.formats]);
 
+    /**
+     * What the selected platforms cannot play of the project's media.
+     *
+     * Read here rather than filed by preflight because it is the project check's own finding, and
+     * that check reads the platforms of the most recent build: an author ticking Web for the first
+     * time was told nothing here, and told afterwards about a build that had already been made.
+     */
+    const mediaGaps = useMemo(
+        () => findMediaFormatGaps(info.mediaAssets, selectedPlatforms),
+        [info.mediaAssets, selectedPlatforms],
+    );
+
     const severityBySection = useMemo(() => {
         const map = {} as Partial<Record<BuildPreflightSection, BuildPreflightSeverity>>;
         for (const finding of findings) {
@@ -522,8 +545,11 @@ export function BuildDialogContent({
                 map[finding.section] = finding.severity === "error" ? "error" : (map[finding.section] ?? "warning");
             }
         }
+        if (mediaGaps.length > 0) {
+            map.content ??= "warning";
+        }
         return map;
-    }, [findings]);
+    }, [findings, mediaGaps]);
 
     const blocking = useMemo(() => findings.filter(f => f.severity === "error"), [findings]);
 
@@ -600,6 +626,7 @@ export function BuildDialogContent({
                             saving={savingContent}
                             rescanning={rescanning}
                             findings={findings}
+                            mediaGaps={mediaGaps}
                             onContentChange={(field, value) => { void commitContent(field, value); }}
                             onRescanPlugins={() => { void rescanPlugins(); }}
                             {...(onCreateDistributionKey
@@ -1261,6 +1288,7 @@ export function ContentSection({
     saving,
     rescanning,
     findings,
+    mediaGaps = [],
     onContentChange,
     onRescanPlugins,
     onCreateDistributionKey,
@@ -1273,6 +1301,8 @@ export function ContentSection({
     saving: keyof BuildContentSettings | null;
     rescanning: boolean;
     findings: BuildPreflightFinding[];
+    /** The project's media the selected platforms cannot play; see `findMediaFormatGaps`. */
+    mediaGaps?: readonly MediaGap[];
     onContentChange: (
         field: keyof BuildContentSettings,
         value: BuildContentSettings[keyof BuildContentSettings],
@@ -1343,6 +1373,7 @@ export function ContentSection({
                         .join(" · ")
                     : t("build.content.localesNone")}
             />
+            <MediaGaps gaps={mediaGaps} />
             {/* The key is the one finding here this dialog can settle on the spot, and the moment
                 to settle it is before the build ships: a game built without one never accepts a
                 patch. The button is Project ▸ Project's own Create, and it writes the manifest, so
@@ -1364,6 +1395,48 @@ export function ContentSection({
                     ),
                 } : undefined}
             />
+        </div>
+    );
+}
+
+type MediaGap = ReturnType<typeof findMediaFormatGaps>[number];
+
+/** How many of the files one sentence names before it leaves the rest to the count. */
+const MEDIA_GAP_NAMES_SHOWN = 3;
+
+/**
+ * The media a selected platform cannot play, one sentence per way it falls short.
+ *
+ * Worded and coloured as the findings under it are, because to the author it is one more of them.
+ */
+function MediaGaps({ gaps }: { gaps: readonly MediaGap[] }) {
+    const { t, tn, formatList } = useTranslation();
+    const sentences = (["someSafari", "never"] as const).flatMap(kind => {
+        const mine = gaps.filter(gap => gap.gap === kind);
+        if (mine.length === 0) {
+            return [];
+        }
+        const names = formatList(
+            mine.slice(0, MEDIA_GAP_NAMES_SHOWN).map(gap => assetFileName(gap.asset)),
+            { style: "narrow" },
+        );
+        const platforms = DIALOG_PLATFORMS.filter(platform => mine.some(gap => gap.platforms.includes(platform)));
+        return [{
+            kind,
+            text: tn(`build.content.mediaGap.${kind}`, mine.length, {
+                names: mine.length > MEDIA_GAP_NAMES_SHOWN ? `${names}…` : names,
+                platforms: formatList(platforms.map(platform => t(`build.platform.${platform}`)), { style: "narrow" }),
+            }),
+        }];
+    });
+    if (sentences.length === 0) {
+        return null;
+    }
+    return (
+        <div className="grid gap-1" data-build-media-gaps="">
+            {sentences.map(({ kind, text }) => (
+                <p key={kind} className="text-2xs leading-relaxed text-fg-subtle">{text}</p>
+            ))}
         </div>
     );
 }
@@ -1611,6 +1684,10 @@ export function OutputSection({
                                 {artifact.name}
                             </span>
                         ))}
+                        {/* No platform's own, so it follows them all, as it does in the report. */}
+                        {predictsArtifactDigests(artifacts) && (
+                            <span className="font-mono text-2xs text-fg-muted">{ARTIFACT_DIGEST_FILE_NAME}</span>
+                        )}
                     </div>
                 )}
             </div>
@@ -1667,6 +1744,18 @@ export async function openBuildDialog(workspace: Workspace): Promise<void> {
         await openBuildDialogNow(workspace);
     } finally {
         buildDialogOpening = false;
+    }
+}
+
+/** The library's audio and video, or none in a workspace whose library has not loaded. */
+function listMediaAssets(services: ReturnType<Workspace["getContext"]>["services"]): MediaFormatSubject[] {
+    try {
+        const assets = services.get<AssetsService>(Services.Assets).getAssets();
+        return [AssetType.Audio, AssetType.Video].flatMap(type => Object.values(assets[type] ?? {})
+            .map(({ name, ext }) => ({ type, name, ext })));
+    } catch (error) {
+        console.warn("[build] asset library unavailable", error);
+        return [];
     }
 }
 
@@ -1751,6 +1840,9 @@ async function openBuildDialogNow(workspace: Workspace): Promise<void> {
             version: projectConfig.metadata?.version?.trim() ?? "",
         },
         configurablePlugins: installedPlugins.success ? installedPlugins.data.plugins : [],
+        mediaAssets: projectService.getLintingConfiguration().severities["portability/media-format"] === "off"
+            ? []
+            : listMediaAssets(services),
         locales: localization.sourceLocale
             ? localization.locales.map(locale => ({
                 name: locale.displayName || locale.code,

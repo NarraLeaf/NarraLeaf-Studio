@@ -26,6 +26,8 @@ import {authoredName, byId, change, diffKeyed, fromToParams, previewValue, sameJ
  *    `chapters[].sceneIds` - these are sequences the author arranged, and reporting them element by
  *    element produces a wall of index changes that says nothing and, when this list becomes a
  *    resolution, would offer to interleave two orderings into a third the author never wrote.
+ *    And it gets that row only when what both sides hold was rearranged: writing or deleting a row
+ *    changes the array too, and is already said by the row that was written or deleted.
  *
  * Pure and non-throwing, per the `DocumentSpec.diff` contract, and defensive about every field: the
  * documents reaching it came out of a repository and may be older than the schema this build reads
@@ -243,7 +245,7 @@ function sceneLeaves(path: readonly string[], base: StoryScene, head: StoryScene
             }));
         }
     }
-    if (!sameJsonValue(base.rootBlockIds, head.rootBlockIds)) {
+    if (rowsReordered(base.rootBlockIds, head.rootBlockIds, base, head)) {
         leaves.push(change([...path, "rootBlockIds"], "moved", LABEL.blockOrder));
     }
 
@@ -301,7 +303,7 @@ function blockLeaves(path: readonly string[], base: StoryScene, head: StoryScene
         }
         // The children of a container are an ordered array: one leaf for the array, never one per
         // child that shifted.
-        if (!sameJsonValue(entry.base.childrenIds, entry.head.childrenIds)) {
+        if (rowsReordered(entry.base.childrenIds, entry.head.childrenIds, base, head)) {
             push(change([...blockPath, "childrenIds"], "moved", LABEL.blockOrder, {subject}), entry.key);
         }
         if (!sameJsonValue(entry.base.disabled, entry.head.disabled)) {
@@ -347,6 +349,31 @@ export function blockSubject(block: StoryBlock | undefined): string | undefined 
     return authoredName(previewValue(text?.value))
         ?? authoredName(previewValue(payload.source))
         ?? authoredName(payload.name);
+}
+
+/**
+ * Whether one list of rows was rearranged, as opposed to gaining or losing some.
+ *
+ * Compared over the rows that stayed where they were: on both sides, under the same parent. A row
+ * only one side holds is reported as added or removed and a row that changed parents as moved, and
+ * each of those also changes the array it left or joined - so comparing the arrays whole said "the
+ * rows were reordered" beside every line an author wrote or deleted.
+ *
+ * Asked of the blocks rather than by intersecting the two arrays, so that a list which lost a row
+ * for neither reason - a document whose array and blocks disagree - is still reported.
+ */
+function rowsReordered(
+    base: readonly string[] | undefined,
+    head: readonly string[] | undefined,
+    baseScene: StoryScene,
+    headScene: StoryScene,
+): boolean {
+    const stayed = (id: string): boolean => {
+        const before = baseScene.blocks?.[id];
+        const after = headScene.blocks?.[id];
+        return Boolean(before && after) && sameJsonValue(before?.parentId, after?.parentId);
+    };
+    return !sameJsonValue((base ?? []).filter(stayed), (head ?? []).filter(stayed));
 }
 
 /** Whether two id-carrying arrays hold the same ids in a different order. */

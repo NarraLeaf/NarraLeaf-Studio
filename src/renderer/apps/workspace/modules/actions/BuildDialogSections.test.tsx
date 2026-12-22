@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { BuildPreflightSection } from "@shared/types/gameBuild";
+import type { BuildPreflightSection, GameBuildPlatform } from "@shared/types/gameBuild";
+import { findMediaFormatGaps } from "@/lib/lint/rules/portability";
+import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import type { SigningCredential } from "@shared/types/signing";
 import { APP_TAG_ID_RELEASE, RELEASE_APP_TAG, resolveAppTagIdentity, type ProjectAppTag } from "@shared/types/appTag";
 import type { PluginBuildConfigFieldContribution } from "@shared/types/plugins";
@@ -65,6 +67,7 @@ const info: BuildDialogInfo = {
     appTags: [RELEASE_APP_TAG],
     baseIdentity: { displayName: "My Game", identifier: "com.example.game", version: "1.0.0" },
     configurablePlugins: [],
+    mediaAssets: [],
     locales: [],
     defaultOutputDir: "/tmp/dist",
     electronMirror: "",
@@ -372,6 +375,21 @@ describe("ContentSection", () => {
         expect(render({ state: togglePlatform(desktopOnly, "web", true) })).toContain(notice);
     });
 
+    it("names the media the ticked platforms cannot play, before any build of them", () => {
+        const audio = (name: string) => ({ type: AssetType.Audio, name, ext: "ogg" });
+        const songs = ["a.ogg", "b.ogg", "c.ogg", "d.ogg"].map(audio);
+        const gaps = (platforms: GameBuildPlatform[], assets = songs) => findMediaFormatGaps(assets, platforms);
+
+        expect(render({ mediaGaps: gaps(["windows"]) })).not.toContain("Safari");
+        expect(render({ mediaGaps: gaps(["windows", "web"], songs.slice(0, 1)) }))
+            .toContain("a.ogg does not play in some versions of Safari (Web).");
+        // The first few by name and the rest by the count: this is a line in a dialog, not a report.
+        expect(render({ mediaGaps: gaps(["web", "ios"]) }))
+            .toContain("4 files do not play in some versions of Safari (Web, iOS): a.ogg, b.ogg, c.ogg…");
+        expect(render({ mediaGaps: gaps(["windows"], [{ type: AssetType.Video, name: "cut.ogv", ext: "ogv" }]) }))
+            .toContain("cut.ogv does not play on Windows.");
+    });
+
     describe("the notice that this build will not accept patches", () => {
         const missingKey = [{ code: "distribution-key-missing" as const, severity: "warning" as const, section: "content" as const }];
         const sentence = enBuild.preflight["distribution-key-missing"];
@@ -622,10 +640,10 @@ describe("the plugins page", () => {
  */
 describe("OutputSection's artifact prediction", () => {
     const windowsZip = { ...initialDialogState(null, "windows", "x64") };
-    const render = (variant: ProjectAppTag) => renderToStaticMarkup(
+    const render = (variant: ProjectAppTag, state = windowsZip) => renderToStaticMarkup(
         <OutputSection
             info={info}
-            state={windowsZip}
+            state={state}
             variant={variant}
             identity={resolveAppTagIdentity(variant, info.baseIdentity)}
             findings={[]}
@@ -635,6 +653,13 @@ describe("OutputSection's artifact prediction", () => {
 
     it("names release's artifacts from the project alone", () => {
         expect(render(RELEASE_APP_TAG)).toContain("My-Game-1.0.0-win-x64.zip");
+    });
+
+    it("lists the checksum file, which the report and the console count as well", () => {
+        expect(render(RELEASE_APP_TAG)).toContain("SHA256SUMS");
+
+        const folderOnly = { ...windowsZip, formats: { ...windowsZip.formats, windows: new Set(["dir" as const]) } };
+        expect(render(RELEASE_APP_TAG, folderOnly)).not.toContain("SHA256SUMS");
     });
 
     it("carries the variant's name, even where the variant overrides nothing", () => {

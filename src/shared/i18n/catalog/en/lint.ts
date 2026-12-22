@@ -157,6 +157,7 @@ export const lint = {
             title: "Unplayable format",
             description: "A codec some selected build targets cannot play",
             message: "{asset} does not play on {platform}",
+            messageSomeSafari: "{asset} does not play in some versions of Safari ({platform})",
             help:
                 "An audio or video asset in the Ogg format, judged by its extension and checked against the "
                 + "platforms chosen in Build for distribution for the most recent build. Ogg audio (.ogg, .oga, "
@@ -1714,6 +1715,7 @@ export const lint = {
         started: "Check started",
         // `{errors}` and `{warnings}` are whole counts with their nouns, from `common.count.*`.
         finishedCounts: "{errors}, {warnings} in {duration}",
+        durationSeconds: "{seconds}s",
         // Site first, then what is wrong, then the rule that says so - a compiler's line, and the
         // order a reader scans in. No severity slot: the console prints the level in its own column
         // beside every line, and this used to repeat it inside the sentence.

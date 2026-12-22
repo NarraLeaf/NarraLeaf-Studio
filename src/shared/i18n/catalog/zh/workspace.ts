@@ -785,7 +785,7 @@ export const workspace = {
             preview: "查看",
             previewing: "正在查看已保存的版本，此处的改动不会保存",
             backToPresent: "回到当前",
-            compare: "与当前对比",
+            compare: "与当前比较",
             comparing: "该版本之后的改动",
             noDifferences: "该版本之后无改动",
             documentAdded: "该版本之后新建",
@@ -1341,6 +1341,7 @@ export const workspace = {
             // 隐藏，正是为了给这句话留一个可悬浮的落点。
             unavailable: "项目冻结期间不可用，解除冻结后恢复使用",
             unavailableLive: "实时会话期间不可用，离开会话后恢复使用",
+            unavailableRevision: "查看历史版本期间不可用，退出历史查看后恢复使用",
             unavailableTeam: "这部分内容不经团队服务器同步，团队项目里不能编辑（离线时只能编辑故事）",
         },
         distrust: {

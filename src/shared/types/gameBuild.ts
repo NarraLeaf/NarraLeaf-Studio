@@ -588,6 +588,14 @@ export type GameBuildStateSnapshot = {
      */
     variant?: string;
     /**
+     * The version control checkpoint this run recorded before it started, when it recorded one.
+     *
+     * The main process records it, so the window has no other way to hear that the project now
+     * stands on a new version - and everything in it that states the version (the status bar, the
+     * version rail) went on naming the old one until the project was reopened.
+     */
+    recordedRevision?: string;
+    /**
      * What this build carried out of the asset library, and what it left behind.
      *
      * Absent until a build has narrowed one, which is every packaging build and no preview. Where a
@@ -1051,6 +1059,18 @@ export function predictGameBuildArtifacts(input: {
         }
     }
     return predicted;
+}
+
+/** The checksum file a build writes over the files it produced. */
+export const ARTIFACT_DIGEST_FILE_NAME = "SHA256SUMS";
+
+/**
+ * Whether a build producing `artifacts` writes a {@link ARTIFACT_DIGEST_FILE_NAME} beside them.
+ *
+ * It lists files, so a build that produces only folders has nothing to put in one and writes none.
+ */
+export function predictsArtifactDigests(artifacts: readonly PredictedGameBuildArtifact[]): boolean {
+    return artifacts.some(artifact => artifact.kind === "file");
 }
 
 /** The platform value describing the machine Studio itself runs on. */

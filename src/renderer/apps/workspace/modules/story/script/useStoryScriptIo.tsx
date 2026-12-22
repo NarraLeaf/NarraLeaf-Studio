@@ -3,6 +3,7 @@ import { listSceneIdsInDocumentOrder, type StoryDocument, type StoryId, type Sto
 import { appPrivilegedFacade } from "@/lib/app/privilegedFacade";
 import { getProjectWriteFreeze } from "@/lib/app/writeFreeze";
 import { useTranslation } from "@/lib/i18n";
+import { freezeUnavailableKey } from "@/apps/workspace/components/ui/freezeGuard";
 import { exportStoryScript, parseStoryScript, planStoryScriptImport } from "@/lib/story/script/storyScriptCodec";
 import type { StoryScriptExportMode, StoryScriptImportPlan } from "@/lib/story/script/storyScriptTypes";
 import type { AssetsService } from "@/lib/workspace/services/core/AssetsService";
@@ -222,8 +223,9 @@ export function useStoryScriptIo(): StoryScriptIo {
         if (!context || !importRequest) {
             return;
         }
-        if (getProjectWriteFreeze() !== null) {
-            report(t("workspace.shell.freeze.unavailable"));
+        const frozen = getProjectWriteFreeze();
+        if (frozen !== null) {
+            report(t(freezeUnavailableKey(frozen.reason)));
             setImportRequest(null);
             return;
         }

@@ -27,7 +27,7 @@ import type { StoryService } from "@/lib/workspace/services/story/StoryService";
 import type { UIGraphService } from "@/lib/workspace/services/ui-editor/UIGraphService";
 import { countDlcGraphReferences } from "@/lib/workspace/services/dlc/dlcReferences";
 import type { ProjectAppTag } from "@shared/types/appTag";
-import type { ProjectDlc } from "@shared/types/dlc";
+import { editedDlcId, type ProjectDlc } from "@shared/types/dlc";
 import { dlcArtifactFileName } from "@shared/utils/dlcDelivery";
 import { useWorkspace } from "../../../context";
 import { dlcDocumentFreezeScope } from "../configFreezeScopes";
@@ -118,6 +118,8 @@ export function ProjectDlcSection({ uiService }: ProjectSectionProps) {
         return openIds.filter(id => known.has(id));
     }, [dlcs, openIds]);
 
+    const dlcIds = useMemo(() => dlcs.map(dlc => dlc.id), [dlcs]);
+
     const addDlc = useCallback(() => {
         // The same name every time on purpose - the service numbers it, so pressing Add twice gives
         // two DLC an author can tell apart rather than two rows reading "New DLC".
@@ -172,6 +174,7 @@ export function ProjectDlcSection({ uiService }: ProjectSectionProps) {
                         <DlcItem
                             key={dlc.id}
                             dlc={dlc}
+                            ids={dlcIds}
                             service={services?.dlc ?? null}
                             uiService={uiService}
                             variantOptions={variantOptions}
@@ -189,6 +192,7 @@ export function ProjectDlcSection({ uiService }: ProjectSectionProps) {
 /** One DLC: its name on the collapsed row, its three fields behind the disclosure. */
 function DlcItem({
     dlc,
+    ids,
     service,
     uiService,
     variantOptions,
@@ -197,6 +201,8 @@ function DlcItem({
     onDelete,
 }: {
     dlc: ProjectDlc;
+    /** Every DLC's id, this one's included: what an id typed here is kept clear of. */
+    ids: readonly string[];
     service: DlcService | null;
     uiService: ProjectSectionProps["uiService"];
     variantOptions: readonly SelectOption[];
@@ -256,17 +262,13 @@ function DlcItem({
                 <Field label={t("project.dlc.idTitle")}>
                     <IdInput
                         dlc={dlc}
+                        ids={ids}
                         service={service}
                         uiService={uiService}
                         inUse={inUse}
                         onIdChanged={onIdChanged}
                         disabled={frozen.disabled}
                     />
-                    {/* Under the id rather than under the name: it is what the id produces, and an
-                        author reading it is checking the id they just typed. */}
-                    <span className="text-2xs text-fg-subtle">
-                        {t("project.dlc.idFile", { file: dlcArtifactFileName(dlc.id) })}
-                    </span>
                 </Field>
 
                 <Field label={t("project.dlc.attachTitle")}>
@@ -284,12 +286,15 @@ function DlcItem({
                     />
                 </Field>
 
+                {/* The variants' Delete, above on this page: quiet on the row, and the red is the
+                    confirmation's. */}
                 <div className="flex justify-end">
                     <Button
                         size="sm"
-                        variant="danger"
+                        variant="ghost"
                         onClick={onDelete}
                         {...frozen}
+                        className="px-1.5 hover:text-danger"
                     >
                         {t("project.dlc.delete")}
                     </Button>
@@ -311,6 +316,7 @@ function DlcItem({
  */
 function IdInput({
     dlc,
+    ids,
     service,
     uiService,
     inUse,
@@ -318,6 +324,7 @@ function IdInput({
     disabled,
 }: {
     dlc: ProjectDlc;
+    ids: readonly string[];
     service: DlcService | null;
     uiService: ProjectSectionProps["uiService"];
     inUse: (id: string) => boolean;
@@ -361,30 +368,39 @@ function IdInput({
     }, [dlc.id, draft, inUse, onIdChanged, service, t, uiService]);
 
     return (
-        <Input
-            size="sm"
-            value={draft}
-            disabled={disabled}
-            aria-label={t("project.dlc.idTitle")}
-            className="w-full min-w-0"
-            data-dlc-field={`${dlc.id}:id`}
-            onChange={event => setDraft(event.target.value)}
-            onFocus={() => {
-                abandoning.current = false;
-            }}
-            onBlur={() => {
-                void commit();
-            }}
-            onKeyDown={event => {
-                if (event.key === "Enter") {
-                    event.currentTarget.blur();
-                } else if (event.key === "Escape") {
-                    abandoning.current = true;
-                    setDraft(dlc.id);
-                    event.currentTarget.blur();
-                }
-            }}
-        />
+        <>
+            <Input
+                size="sm"
+                value={draft}
+                disabled={disabled}
+                aria-label={t("project.dlc.idTitle")}
+                className="w-full min-w-0"
+                data-dlc-field={`${dlc.id}:id`}
+                onChange={event => setDraft(event.target.value)}
+                onFocus={() => {
+                    abandoning.current = false;
+                }}
+                onBlur={() => {
+                    void commit();
+                }}
+                onKeyDown={event => {
+                    if (event.key === "Enter") {
+                        event.currentTarget.blur();
+                    } else if (event.key === "Escape") {
+                        abandoning.current = true;
+                        setDraft(dlc.id);
+                        event.currentTarget.blur();
+                    }
+                }}
+            />
+            {/* Under the id rather than under the name: it is what the id produces. It follows the
+                field while it is typed in, by the rule the commit applies, because an author reading
+                it is checking the id they are typing - and what they type is not always the file
+                they get. */}
+            <span className="text-2xs text-fg-subtle">
+                {t("project.dlc.idFile", { file: dlcArtifactFileName(editedDlcId(ids, dlc.id, draft)) })}
+            </span>
+        </>
     );
 }
 

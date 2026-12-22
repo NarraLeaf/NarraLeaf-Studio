@@ -1371,6 +1371,7 @@ export const workspace = {
             // 読まされる必要はない。隠さず無効にしてあるのは、まさにここに出す先を残すため。
             unavailable: "プロジェクトが凍結している間は使えない。凍結を解除すると使える",
             unavailableLive: "リアルタイムセッション中は使えない。セッションから退出すると使える",
+            unavailableRevision: "履歴の閲覧中は使えない。履歴の閲覧をやめると使える",
             unavailableTeam: "チームサーバーで共有されない内容のため、チームプロジェクトでは編集できません（オフライン中はストーリーのみ編集できます）",
         },
         distrust: {
@@ -1551,7 +1552,7 @@ export const workspace = {
                 checkpointRestore: "復元前のチェックポイント",
                 checkpointLiveSession: "ライブセッション前のチェックポイント",
                 liveSessionMatched: "ライブセッションのバージョンに合わせました",
-                restored: "{version} に戻しました",
+                restored: "{version} を復元しました",
             },
             // バージョン管理は必須ではない。macOS Intel と Windows ARM64 向けのネイティブの実装が
             // 無いので、この 2 つは別のことを言う。作者が手を打てるのは一方だけだから。
