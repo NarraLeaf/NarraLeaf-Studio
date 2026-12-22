@@ -1,3 +1,4 @@
+import { derivePlayerGameId, readPlayerProjectSettings } from "@shared/player/playerPackage";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import { Button, Checkbox, Select, Switch, type SelectOption } from "@/lib/components/elements";
@@ -131,6 +132,8 @@ export type BuildDialogInfo = {
      */
     appTags: ProjectAppTag[];
     baseIdentity: AppTagBaseIdentity;
+    /** What a NarraLeaf Player package makes its game id from, besides the variant's identifier. */
+    player: { publisherId: string; author: string };
     /**
      * The project's DLC, so the Output page can offer to build the selected variant's alongside it.
      *
@@ -585,6 +588,7 @@ export function BuildDialogContent({
                     {page === "identity" && (
                         <IdentitySection
                             info={info}
+                            state={state}
                             identity={identity}
                             copyright={copyright}
                             findings={findings}
@@ -1032,6 +1036,9 @@ function TargetsSection({
                                 ))}
                             </div>
                         )}
+                        {enabled && platform === "player" && (
+                            <p className="mt-2 text-2xs leading-relaxed text-fg-subtle">{t("build.playerTargetHint")}</p>
+                        )}
                     </div>
                 );
             })}
@@ -1119,12 +1126,14 @@ function CrossBuildNote({ info, state }: { info: BuildDialogInfo; state: BuildDi
  */
 function IdentitySection({
     info,
+    state,
     identity,
     copyright,
     findings,
     onEdit,
 }: {
     info: BuildDialogInfo;
+    state: BuildDialogState;
     identity: AppTagIdentity;
     copyright: string;
     findings: BuildPreflightFinding[];
@@ -1164,6 +1173,17 @@ function IdentitySection({
                     <span className="ml-2 text-2xs text-fg-subtle">{t("build.identity.fromVariant")}</span>
                 ) : null}
             </Field>
+            {state.formats.player.size > 0 && (
+                <Field label={t("build.identity.playerGameId")}>
+                    <span className="font-mono text-2xs text-fg-muted">
+                        {derivePlayerGameId({
+                            ...info.player,
+                            identifier: identity.identifier.value,
+                            projectName: info.productName,
+                        })}
+                    </span>
+                </Field>
+            )}
             <Field label={t("build.identity.copyright")}>
                 <ReadValue value={copyright} />
             </Field>
@@ -1557,6 +1577,8 @@ export function OutputSection({
     const request = useMemo(() => stateToRequest(state), [state]);
     // A DLC states which variant it loads into, so which ones this build could produce follows the
     // variant selected on the Identity page.
+    // DLC is cut from the desktop game; no other package has anywhere to load one from.
+    const buildsDesktop = DESKTOP_PLATFORMS.some(platform => state.formats[platform].size > 0);
     const variantDlcs = useMemo(
         () => info.dlcs.filter(dlc => dlc.attachTo === variant.id),
         [info.dlcs, variant.id],
@@ -1622,12 +1644,15 @@ export function OutputSection({
                     <div className="grid min-w-0 gap-0.5">
                         <span className="text-xs text-fg">{t("build.output.includeDlc")}</span>
                         <span className="text-2xs text-fg-subtle">
-                            {tn("build.output.includeDlcHint", variantDlcs.length)}
+                            {buildsDesktop
+                                ? tn("build.output.includeDlcHint", variantDlcs.length)
+                                : t("build.output.includeDlcDesktopOnly")}
                         </span>
                     </div>
                     <Switch
                         size="sm"
-                        checked={state.includeDlc}
+                        checked={state.includeDlc && buildsDesktop}
+                        disabled={!buildsDesktop}
                         onCheckedChange={value => onChange({ ...state, includeDlc: value })}
                     />
                 </div>
@@ -1749,6 +1774,10 @@ async function openBuildDialogNow(workspace: Workspace): Promise<void> {
             displayName: productName,
             identifier: projectConfig.identifier?.trim() ?? "",
             version: projectConfig.metadata?.version?.trim() ?? "",
+        },
+        player: {
+            publisherId: readPlayerProjectSettings(projectConfig.app).publisherId,
+            author: projectConfig.metadata?.author ?? "",
         },
         configurablePlugins: installedPlugins.success ? installedPlugins.data.plugins : [],
         locales: localization.sourceLocale

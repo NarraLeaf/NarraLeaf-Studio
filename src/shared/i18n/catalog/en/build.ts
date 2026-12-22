@@ -19,7 +19,7 @@ export const build = {
         macos: "macOS",
         linux: "Linux",
         web: "Web",
-        player: "Player",
+        player: "NarraLeaf Player",
         android: "Android",
         ios: "iOS",
     },
@@ -105,6 +105,7 @@ export const build = {
         productName: "Product name",
         productNameSource: "From the project name",
         appId: "App ID",
+        playerGameId: "Player game id",
         copyright: "Copyright",
         icons: "Icons",
         iconsHint: "Click an icon to change it in Project ▸ App",
@@ -294,6 +295,7 @@ export const build = {
         artifacts: "Artifacts",
         artifactsEmpty: "Select a target to list the files it produces.",
             includeDlc: "Build this variant's DLC too",
+            includeDlcDesktopOnly: "DLC is built with the Windows, macOS and Linux games only.",
             includeDlcHint: {
                 one: "{count} DLC, into its own folder beside the installers.",
                 other: "{count} DLC, each into its own folder beside the installers.",
@@ -339,6 +341,7 @@ export const build = {
         "version-invalid": "Version {version} is not a valid semantic version; the build will fail.",
         "version-missing": "No version set; the game builds as 0.0.0.",
         "identifier-missing": "No project identifier; using the app id {appId}.",
+        "player-publisher-missing": "There is no publisher ID and no author, so the game id starts with @narraleaf. In NarraLeaf Player, a game by someone else with the same identifier would replace this one. Enter a publisher ID in Project ▸ Settings ▸ NarraLeaf Player.",
         // The build refuses the same file, so this says what stopped rather than what was assumed.
         "variants-unreadable": "The project's build variants could not be read: {reason}",
         // Platform-neutral: a mobile build falls back to the shell's own
@@ -421,7 +424,8 @@ export const build = {
         "output-not-empty": "The output folder is not empty. This build overwrites files with matching names.",
     },
     webStaticNotice: "The Web build is a static site for any web server. Asset encryption and the HTTP restriction do not apply to it.",
-    playerStaticNotice: "The Player build is a single .nlgame file that NarraLeaf Player installs. Asset encryption and the HTTP restriction do not apply to it.",
+    playerTargetHint: "One .nlgame file. Players install NarraLeaf Player first and open the file in it. It carries no DLC, and asset encryption and the network policy do not apply to it.",
+    playerStaticNotice: "Asset encryption and the network policy do not apply to the Player package.",
     toast: {
         submitted: "Build started. Progress is in the console.",
         done: "Build finished.",

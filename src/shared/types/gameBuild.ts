@@ -211,6 +211,9 @@ export type BuildPreflightCode =
     | "version-invalid"
     | "version-missing"
     | "identifier-missing"
+    // Neither a publisher id nor an author: every such game shares one publisher in NarraLeaf Player,
+    // where two with the same identifier replace each other.
+    | "player-publisher-missing"
     /**
      * The project's build variants are on disk but could not be read, so nothing here knows which
      * identity this build would carry. The build itself refuses the same file, so this is an error

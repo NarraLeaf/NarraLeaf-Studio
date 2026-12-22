@@ -21,7 +21,7 @@ export const build = {
         macos: "macOS",
         linux: "Linux",
         web: "Web",
-        player: "Player",
+        player: "NarraLeaf Player",
         android: "Android",
         ios: "iOS",
     },
@@ -101,6 +101,7 @@ export const build = {
         productName: "製品名",
         productNameSource: "プロジェクト名から",
         appId: "アプリ ID",
+        playerGameId: "Player のゲーム ID",
         copyright: "著作権表示",
         icons: "アイコン",
         iconsHint: "アイコンをクリックすると「プロジェクト ▸ アプリ」で変えられる",
@@ -275,6 +276,7 @@ export const build = {
         artifacts: "成果物",
         artifactsEmpty: "作られるファイルを見るには対象を選ぶ",
             includeDlc: "このバリアントの DLC も書き出す",
+            includeDlcDesktopOnly: "DLC は Windows、macOS、Linux のビルドでのみ書き出される",
             includeDlcHint: {
                 one: "{count} 件の DLC を、インストーラーの隣にある専用のフォルダーへ書き出します。",
                 other: "{count} 件の DLC を、インストーラーの隣にそれぞれ専用のフォルダーで書き出します。",
@@ -309,6 +311,7 @@ export const build = {
         "version-invalid": "バージョン {version} はセマンティックバージョンとして不正で、ビルドは失敗する",
         "version-missing": "バージョンが未設定。ゲームは 0.0.0 としてビルドされる",
         "identifier-missing": "プロジェクトの識別子が未設定。アプリ ID の {appId} を使う",
+        "player-publisher-missing": "発行者 ID も作者名もないため、ゲーム ID は @narraleaf で始まる。NarraLeaf Player では、同じ識別子を持つ他の人のゲームと互いに上書きされる。「プロジェクト ▸ 設定 ▸ NarraLeaf Player」で発行者 ID を入力する",
         // ビルド自身も同じファイルで止まるので、前提を置いた話ではなく、何で止まったかを言う。
         "variants-unreadable": "プロジェクトのビルドバリアントを読めなかった：{reason}",
         // プラットフォームを問わない書き方。モバイル向けのビルドはシェル自身の
@@ -388,7 +391,8 @@ export const build = {
         "output-not-empty": "出力フォルダが空ではない。このビルドは名前の一致するファイルを上書きする",
     },
     webStaticNotice: "Web ビルドは、どのウェブサーバーにも置ける静的サイト。アセットの暗号化と HTTP の制限は効かない",
-    playerStaticNotice: "Player ビルドは NarraLeaf Player がインストールする単一の .nlgame ファイル。アセットの暗号化と HTTP の制限は効かない",
+    playerTargetHint: "1 つの .nlgame ファイルになる。プレイヤーは先に NarraLeaf Player をインストールし、そこでこのファイルを開く。DLC は含まれず、アセットの暗号化とネットワークポリシーは効かない",
+    playerStaticNotice: "アセットの暗号化とネットワークポリシーは Player パッケージには効かない",
     toast: {
         submitted: "ビルドを開始した。進み具合はコンソールに出る",
         done: "ビルドが完了した",

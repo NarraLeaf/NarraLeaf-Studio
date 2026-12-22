@@ -1308,9 +1308,9 @@ export const help = {
         playerExport: {
             title: "NarraLeaf Player exports",
             body:
-                "NarraLeaf Player is a launcher that runs many games. A Player build wraps the web export in one .nlgame file.\n"
+                "NarraLeaf Player is a launcher that runs many games. A Player build is one .nlgame file. Players install NarraLeaf Player first, then open the file in it. Asset encryption and the network policy do not apply to the file, and it carries no DLC.\n"
                 + "\n"
-                + "- The publisher ID and the game's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.\n"
+                + "- The publisher ID and the project's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.\n"
                 + "- A wide or large tile image replaces the generated tile in the launcher. Leave both empty to use the project icon.\n"
                 + "- Quick start skips the title screen and enters the Start Game target. Turn it off when the title screen does setup the story needs.\n"
                 + "- Point the Player row in Project ▸ Settings ▸ Signing at a publisher key and the package is signed. The Player remembers that key on first install and warns players when a later update is signed by another key or not at all. Back up the key file, and publish its fingerprint so players can compare.",
@@ -1372,7 +1372,7 @@ export const help = {
                 "Clean Up Project in the Run menu takes away what has piled up in the project and nothing uses. Each row shows how much it would change; a row with nothing to change is greyed\n"
                 + "\n"
                 + "- Clear project cache deletes asset thumbnails and the files builds and previews leave in the project. They are made again when needed. Preview saves are kept\n"
-                + "- Delete unused assets removes the assets no story, page, blueprint, character or setting uses, and lists their names when ticked. When a blueprint picks an asset by a computed name, the assets of that kind are left out\n"
+                + "- Delete unused assets removes the assets no story, page, blueprint, character or setting uses, and lists their names when ticked. Those a blueprint may pick while the game runs are listed apart and start unticked\n"
                 + "- Delete unwired blueprint nodes removes nodes with no wire in or out that cannot run on their own. Event heads, function entries and comments stay\n"
                 + "- Delete orphaned comments removes comment threads whose row is in no story\n"
                 + "- Delete orphaned translations removes translations of lines that are in no story. Translations of disabled lines stay\n"

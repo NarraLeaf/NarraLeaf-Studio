@@ -3,6 +3,7 @@ import {
     buildPlayerIndexHtml,
     buildPlayerManifest,
     derivePlayerGameId,
+    derivePlayerPublisher,
     isSafePlayerPackagePath,
     playerImageMediaType,
     playerTileExtension,
@@ -48,6 +49,13 @@ describe("gameId", () => {
             author: "Mewbaka",
             projectName: "My Game",
         })).toBe("@mewbaka/my-game");
+    });
+
+    it("says when a project names no publisher, whose game id then starts as every such game's does", () => {
+        expect(derivePlayerPublisher({ publisherId: "", author: "Mewbaka" })).toBe("mewbaka");
+        expect(derivePlayerPublisher({ publisherId: " ", author: "" })).toBe("");
+        expect(derivePlayerGameId({ publisherId: "", identifier: "my-game", author: "", projectName: "" }))
+            .toBe("@narraleaf/my-game");
     });
 
     it("slugs an identifier a variant overrode and transliterates a project name", () => {

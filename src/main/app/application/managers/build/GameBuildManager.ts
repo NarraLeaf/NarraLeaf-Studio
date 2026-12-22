@@ -21,6 +21,7 @@ import {
     buildPlayerIndexHtml,
     buildPlayerManifest,
     derivePlayerGameId,
+    derivePlayerPublisher,
     playerExportFileName,
     readPlayerProjectSettings,
 } from "@shared/player/playerPackage";
@@ -732,6 +733,12 @@ export class GameBuildManager {
                 section: "identity",
                 detail: { appId: deriveGameAppId(undefined, derivedFrom) },
             });
+        }
+        if (targets.some(target => target.platform === "player") && !derivePlayerPublisher({
+            publisherId: readPlayerProjectSettings(projectConfig?.app).publisherId,
+            author: typeof projectConfig?.metadata?.author === "string" ? projectConfig.metadata.author : "",
+        })) {
+            findings.push({ code: "player-publisher-missing", severity: "warning", section: "identity" });
         }
         const appId = deriveGameAppId(identifier, derivedFrom);
         // Both mobile platforms normalize the app id, by opposite rules - the

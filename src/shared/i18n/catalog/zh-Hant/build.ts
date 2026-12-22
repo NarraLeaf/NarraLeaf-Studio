@@ -20,7 +20,7 @@ export const build = {
         macos: "macOS",
         linux: "Linux",
         web: "Web",
-        player: "Player",
+        player: "NarraLeaf Player",
         android: "Android",
         ios: "iOS"
     },
@@ -92,6 +92,7 @@ export const build = {
         productName: "產品名",
         productNameSource: "源自專案名",
         appId: "應用程式 ID",
+        playerGameId: "Player 遊戲 ID",
         copyright: "版權",
         icons: "圖示",
         iconsHint: "點擊圖示可在「專案 ▸ 應用程式」中修改",
@@ -254,6 +255,7 @@ export const build = {
         artifacts: "產物",
         artifactsEmpty: "選擇目標後此處會列出產物",
         includeDlc: "同時建置該變體的 DLC",
+        includeDlcDesktopOnly: "僅 Windows、macOS 與 Linux 建置會產出 DLC",
         includeDlcHint: {
             one: "{count} 個 DLC，輸出到安裝包旁的獨立資料夾中",
             other: "{count} 個 DLC，各自輸出到安裝包旁的獨立資料夾中"
@@ -278,6 +280,7 @@ export const build = {
         "version-invalid": "專案版本 {version} 不是合法的語義化版本號，建置會失敗",
         "version-missing": "未設定專案版本，將以 0.0.0 建置",
         "identifier-missing": "專案沒有識別碼，將使用應用程式 ID {appId}",
+        "player-publisher-missing": "未填寫發行者 ID 與作者，遊戲 ID 將以 @narraleaf 開頭；在 NarraLeaf Player 中，識別碼相同的他人遊戲會與它互相覆蓋。請在「專案 ▸ 設定 ▸ NarraLeaf Player」中填寫發行者 ID",
         "variants-unreadable": "無法讀取專案的變體：{reason}",
         "icon-missing": "未設定應用程式圖示，將使用 NarraLeaf 圖示",
         "icon-unusable": "{platform} 圖示無法讀取，將使用 NarraLeaf 圖示",
@@ -325,7 +328,8 @@ export const build = {
         "output-not-empty": "輸出目錄已有檔案，同名產物會被覆寫"
     },
     webStaticNotice: "Web 建置是可部署到任意網頁伺服器的靜態站點；資產加密與 HTTP 限制對它不生效",
-    playerStaticNotice: "Player 建置是單個 .nlgame 檔案，由 NarraLeaf Player 安裝；資產加密與 HTTP 限制對它不生效",
+    playerTargetHint: "匯出為一個 .nlgame 檔案；玩家需先安裝 NarraLeaf Player，再用它開啟該檔案。遊戲包不含 DLC，資產加密與網路策略對它不生效",
+    playerStaticNotice: "資產加密與網路策略對 Player 遊戲包不生效",
     toast: {
         submitted: "建置已開始，進度顯示在主控台",
         done: "建置完成",

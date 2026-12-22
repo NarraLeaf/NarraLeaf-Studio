@@ -58,6 +58,7 @@ const neverRemoves = async (_credential: SigningCredential) => false;
 /** A project called "My Game", with only the release variant and no plugin asking for anything. */
 const info: BuildDialogInfo = {
     dlcs: [],
+    player: { publisherId: "", author: "" },
     hostPlatform: "macos",
     hostArch: "arm64",
     productName: "My Game",
@@ -632,6 +633,25 @@ describe("OutputSection's artifact prediction", () => {
             onChange={noop}
         />,
     );
+
+    it("offers DLC only with a desktop game, which is what it is cut from", () => {
+        const dlcs = [{ id: "extra", name: "Extra", attachTo: RELEASE_APP_TAG.id }] as unknown as BuildDialogInfo["dlcs"];
+        const player = togglePlatform(togglePlatform(windowsZip, "windows", false), "player", true);
+        const markup = (state: typeof windowsZip) => renderToStaticMarkup(
+            <OutputSection
+                info={{ ...info, dlcs }}
+                state={{ ...state, includeDlc: true }}
+                variant={RELEASE_APP_TAG}
+                identity={resolveAppTagIdentity(RELEASE_APP_TAG, info.baseIdentity)}
+                findings={[]}
+                onChange={noop}
+            />,
+        );
+
+        expect(markup(windowsZip)).not.toContain(enBuild.output.includeDlcDesktopOnly);
+        expect(markup(player)).toContain(enBuild.output.includeDlcDesktopOnly);
+        expect(markup(player)).toContain('disabled=""');
+    });
 
     it("names release's artifacts from the project alone", () => {
         expect(render(RELEASE_APP_TAG)).toContain("My-Game-1.0.0-win-x64.zip");
