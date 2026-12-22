@@ -1305,14 +1305,10 @@ input[type="radio"]:focus {
     will-change: transform;
 }
 
-/* Rotation is taken from just outside a corner (`rotateAroundControls`). Moveable puts a zone beside
-   every handle; the ones beside an edge's midpoint would turn the element from the middle of a side,
-   where a press is far more often meant for whatever lies next to it. */
-.moveable.narraleaf-moveable .moveable-around-control:is([data-direction="n"], [data-direction="s"], [data-direction="e"], [data-direction="w"]) {
-    display: none;
-}
+/* Rotation is taken from just outside any handle (`rotateAroundControls`): Moveable puts a zone beside
+   each corner, and beside each edge's midpoint where the element has a handle there.
 
-/* What says a corner turns the selection. It is part of the zone it marks, so pressing it turns the
+   This is the mark that says so. It is part of the zone it sits on, so pressing it turns the
    element too. One corner is enough; the bottom-right one is where an element with a single handle
    has its zone. Moveable puts this class on the control box itself, with no `.moveable` on it. */
 .narraleaf-moveable .moveable-around-control[data-direction="ne"]::before,

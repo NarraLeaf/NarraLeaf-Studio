@@ -1834,7 +1834,7 @@ export const workspace = {
                 doubleClickOutlineItem: "アウトラインの要素をダブルクリック",
                 dragOutlineItem: "アウトラインの要素をドラッグ",
                 hoverElement: "レイヤーにホバー",
-                dragOutsideCorner: "角の外側をドラッグ",
+                dragOutsideCorner: "角または辺の中点の外側をドラッグ",
                 clickNode: "ノードをクリック",
                 rightClickCanvas: "キャンバスを右クリック",
                 dragPinToCanvas: "ピンからキャンバスの空白へドラッグ",

@@ -1585,7 +1585,7 @@ export const workspace = {
                 doubleClickOutlineItem: "按兩下大綱中的元素",
                 dragOutlineItem: "拖曳大綱中的元素",
                 hoverElement: "懸停在圖層上",
-                dragOutsideCorner: "在角的外側拖曳",
+                dragOutsideCorner: "在角或邊中點的外側拖曳",
                 clickNode: "按一下節點",
                 rightClickCanvas: "右鍵按一下畫布",
                 dragPinToCanvas: "從引腳拖到畫布空白處",
