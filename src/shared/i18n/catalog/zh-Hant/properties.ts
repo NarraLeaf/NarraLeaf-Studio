@@ -13,7 +13,11 @@ export const properties = {
         storyMotion: "故事動效",
         scene: "場景",
         component: "元件",
-        character: "角色"
+        character: "角色",
+        elements: {
+            one: "{count} 個元素",
+            other: "{count} 個元素",
+        },
     },
     scene: {
         title: "介面屬性",

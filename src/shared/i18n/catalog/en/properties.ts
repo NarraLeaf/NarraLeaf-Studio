@@ -13,6 +13,10 @@ export const properties = {
         scene: "Scene",
         component: "Component",
         character: "Character",
+        elements: {
+            one: "{count} element",
+            other: "{count} elements",
+        },
     },
     scene: {
         title: "Interface Properties",

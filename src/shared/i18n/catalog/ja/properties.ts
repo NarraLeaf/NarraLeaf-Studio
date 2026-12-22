@@ -14,6 +14,10 @@ export const properties = {
         scene: "シーン",
         component: "コンポーネント",
         character: "キャラクター",
+        elements: {
+            one: "{count} 個の要素",
+            other: "{count} 個の要素",
+        },
     },
     scene: {
         title: "インターフェースのプロパティ",

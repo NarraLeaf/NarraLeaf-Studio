@@ -14,6 +14,10 @@ export const properties = {
         scene: "场景",
         component: "组件",
         character: "角色",
+        elements: {
+            one: "{count} 个元素",
+            other: "{count} 个元素",
+        },
     },
     scene: {
         title: "界面属性",
