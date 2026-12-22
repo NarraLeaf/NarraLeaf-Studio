@@ -31,7 +31,7 @@ import {
     type ProjectCleanupTask,
 } from "@/lib/workspace/services/cleanup/projectCleanup";
 
-/** Loaded on the first run that frames avatars: onnxruntime-web is not part of opening the menu. */
+/** Loaded on the first run that frames avatars: the detector is not part of opening the menu. */
 const detectHeadFrame: HeadFrameDetector = async layers =>
     (await import("@/lib/workspace/services/character/headDetector")).detectHeadFrame(layers);
 
