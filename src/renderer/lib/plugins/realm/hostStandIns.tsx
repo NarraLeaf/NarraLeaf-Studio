@@ -205,7 +205,9 @@ function menuRows(raw: unknown, icon: IconReader, depth: number, budget: { left:
             id,
             label: text(row.label, ROW_TEXT) ?? "",
             disabled: row.disabled === true,
-            tooltip: text(row.tooltip),
+            // One paragraph: Studio's tooltips keep the line breaks of their text, and a row's
+            // tooltip is not somewhere for a plugin to stack lines up the window.
+            tooltip: text(row.tooltip)?.replace(/\s+/g, " "),
             shortcut: text(row.shortcut, 40),
             icon: icon(row.icon),
             submenuIconsEnabled: row.submenuIconsEnabled === true,
@@ -388,10 +390,10 @@ export const DRAWN_FOR_ATTRIBUTE = "data-nl-drawn-for";
  * and title bar - see `mountLayerOver`. Null for the first pass, before there is a frame to be
  * over; nothing that floats is drawn until there is somewhere of its own for it to go.
  */
-function useGuestLayer(origin: React.RefObject<HTMLElement | null>, drawnFor: string | undefined): HTMLElement | null {
+export function useGuestLayer(origin: React.RefObject<HTMLElement | null> | HTMLElement, drawnFor?: string): HTMLElement | null {
     const [layer, setLayer] = React.useState<HTMLElement | null>(null);
     React.useLayoutEffect(() => {
-        const frame = origin.current;
+        const frame = "current" in origin ? origin.current : origin;
         if (!frame) {
             return undefined;
         }

@@ -28,6 +28,7 @@ import type { RealmEndpoint, RealmMethod } from "./endpoint";
 import {
     DRAWN_FOR_ATTRIBUTE,
     StandInLayer,
+    useGuestLayer,
     clampToFrame,
     sanitizeStandIn,
     type StandInDialogTarget,
@@ -198,9 +199,11 @@ export function sanitizeTip(raw: unknown): RealmViewTip | null {
     }
     const tip = raw as Record<string, unknown>;
     const rect = tip.rect as Record<string, unknown> | null | undefined;
-    const text = typeof tip.text === "string" ? tip.text.slice(0, REALM_TIP_MAX_LENGTH) : "";
+    // One paragraph. Studio's bubble keeps the line breaks of its text, for Studio's own
+    // tooltips; a plugin's would use them to stand a column of lines up the window.
+    const text = typeof tip.text === "string" ? tip.text.replace(/\s+/g, " ").trim().slice(0, REALM_TIP_MAX_LENGTH) : "";
     const numbers = [rect?.x, rect?.y, rect?.width, rect?.height];
-    if (!text.trim() || !numbers.every(value => typeof value === "number" && Number.isFinite(value))) {
+    if (!text || !numbers.every(value => typeof value === "number" && Number.isFinite(value))) {
         return null;
     }
     const [x, y, width, height] = numbers as number[];
@@ -213,13 +216,20 @@ export function sanitizeTip(raw: unknown): RealmViewTip | null {
     };
 }
 
+/** The most of a plugin's tooltip that is drawn: what is past it is cut, not scrolled to. */
+const TIP_MAX_HEIGHT = "8.5rem";
+
 /**
  * The tooltip of a control inside a view, drawn by Studio: its own bubble, in its own page, placed
  * the way every other tooltip in the window is. The control's rectangle is held to the frame's, so
  * the bubble is always beside the view it speaks for and nowhere else in the window.
+ *
+ * Studio's own tooltips are drawn on the body, above everything. This one is drawn in the layer
+ * a plugin's menus are - over the view, under Studio's dialogs and title bar - and to a height.
  */
 function ViewTipBubble({ tip, onGone }: { tip: ViewTip; onGone(): void }) {
     const doc = tip.frame.ownerDocument;
+    const layer = useGuestLayer(tip.frame);
     const bubbleRef = React.useRef<HTMLDivElement | null>(null);
     const [style, setStyle] = React.useState<React.CSSProperties | null>(null);
 
@@ -236,7 +246,7 @@ function ViewTipBubble({ tip, onGone }: { tip: ViewTip; onGone(): void }) {
         const anchor = { left, top, right: left + rect.width, bottom: top + rect.height, width: rect.width, height: rect.height };
         const placed = placeTooltip(tip.side, anchor, bubble.getBoundingClientRect(), view.innerWidth, view.innerHeight);
         setStyle({ position: "fixed", top: Math.round(placed.top), left: Math.round(placed.left) });
-    }, [doc, tip]);
+    }, [doc, tip, layer]);
 
     // The view says when its tooltip goes. This is for when it does not: the pointer moving over
     // Studio's own page is the pointer no longer in the frame, whatever the frame goes on saying -
@@ -254,17 +264,20 @@ function ViewTipBubble({ tip, onGone }: { tip: ViewTip; onGone(): void }) {
         };
     }, [doc, onGone]);
 
+    if (!layer) {
+        return null;
+    }
     return createPortal(
         <div
             ref={bubbleRef}
             role="tooltip"
-            style={style ?? { position: "fixed", top: 0, left: 0, visibility: "hidden" }}
+            style={{ ...(style ?? { position: "fixed", top: 0, left: 0, visibility: "hidden" }), maxHeight: TIP_MAX_HEIGHT, overflow: "hidden" }}
             className={TOOLTIP_BUBBLE_CLASS}
         >
             {tip.text}
             {tip.shortcut ? <span className="ml-2 whitespace-nowrap text-fg-subtle tabular-nums">{tip.shortcut}</span> : null}
         </div>,
-        doc.body,
+        layer,
     );
 }
 
@@ -1118,12 +1131,12 @@ export function createPluginViewHost(
                 }
                 const frame = typeof standIn === "number" ? entry.dialogs.get(standIn)?.frame : entry.frame;
                 const tip = sanitizeTip(raw);
-                // Whether the pointer really is over the view is not something this page can
-                // check: it hears nothing of a pointer inside a frame, not even that it went in.
-                // So the view is taken at its word, and what bounds a bubble is the rest: it is
-                // drawn only for a view that is on screen, beside that view and nowhere else, in
-                // words alone, and it goes the moment the pointer moves over Studio's own page.
-                if (!tip || !frame?.isConnected || frame.getClientRects().length === 0) {
+                // This page hears nothing of a pointer inside a frame, but it does know which of
+                // its frames the pointer is in: a tooltip is drawn for the view the pointer is
+                // really over, and for no other - not for one the author is nowhere near, however
+                // often it asks. The rest bounds what is drawn: beside that view and nowhere else,
+                // in words alone, and gone the moment the pointer moves over Studio's own page.
+                if (!tip || !frame || !isUnderPointer(frame) || frame.getClientRects().length === 0) {
                     entry.showTip(null);
                     return;
                 }

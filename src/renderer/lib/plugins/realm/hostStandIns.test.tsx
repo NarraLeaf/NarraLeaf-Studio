@@ -101,6 +101,9 @@ describe("what a plugin asks Studio to draw, checked", () => {
         expect(() => sanitizeStandIn(ask("contextMenu", { position: { x: 0, y: 0 }, items: flat(REALM_MENU_MAX_ROWS + 1) }), noIcon)).toThrow(/more rows/);
         const menu = sanitizeStandIn(ask("contextMenu", { position: { x: 0, y: 0 }, items: flat(REALM_MENU_MAX_ROWS) }), noIcon).state;
         expect((menu.props as { items: Array<{ label: string }> }).items[0]!.label).toHaveLength(120);
+        // A row's tooltip is one paragraph: Studio's tooltips keep the line breaks they are given.
+        const tipped = sanitizeStandIn(ask("contextMenu", { position: { x: 0, y: 0 }, items: [{ id: "a", label: "A", tooltip: "one\n\n\ntwo\r\nthree" }] }), noIcon).state;
+        expect((tipped.props as { items: Array<{ tooltip: string }> }).items[0]!.tooltip).toBe("one two three");
         const options = sanitizeStandIn(ask("select", { options: [{ value: 1, label: "w".repeat(400), secondaryLabel: "s".repeat(400) }] }), noIcon).state;
         expect((options.props as { options: Array<{ label: string; secondaryLabel: string }> }).options[0]).toMatchObject({ label: "w".repeat(120), secondaryLabel: "s".repeat(120) });
         // Words are cut to a length, and a place to a number Studio can lay out.

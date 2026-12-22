@@ -665,8 +665,17 @@ describe("the tooltip of a control inside a view", () => {
     const onScreen = (frame: HTMLIFrameElement, yes = true) => {
         vi.spyOn(frame, "getClientRects").mockReturnValue((yes ? [{}] : []) as unknown as DOMRectList);
     };
-    const authorIsIn = onScreen;
-    const bubble = () => document.body.querySelector<HTMLElement>(":scope > [role='tooltip']");
+    /** Where the pointer is, which jsdom has no way to say: only Studio's page can ask it of a frame. */
+    const pointerIn = (frame: HTMLIFrameElement | null) => {
+        vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+            return selector === ":hover" ? this === frame : false;
+        });
+    };
+    const authorIsIn = (frame: HTMLIFrameElement) => {
+        onScreen(frame);
+        pointerIn(frame);
+    };
+    const bubble = () => document.querySelector<HTMLElement>(".nl-guest-layer > [role='tooltip']");
 
     it("is drawn by Studio, in Studio's page, as its own tooltips are", async () => {
         const { frameEndpoint, frame, view } = await mounted();
@@ -694,6 +703,30 @@ describe("the tooltip of a control inside a view", () => {
             await frameEndpoint.call(REALM_VIEW_TIP, view + 50, TIP);
         });
         expect(bubble()).toBeNull();
+    });
+
+    it("is drawn only for the view the pointer is really in, in the layer a plugin's menus are", async () => {
+        const { frameEndpoint, frame, view } = await mounted();
+        // On screen, and the pointer nowhere near it: the view asking is not the author hovering.
+        onScreen(frame);
+        pointerIn(null);
+        await act(async () => {
+            await frameEndpoint.call(REALM_VIEW_TIP, view, TIP);
+        });
+        expect(document.querySelector("[role='tooltip']")).toBeNull();
+
+        pointerIn(frame);
+        await act(async () => {
+            await frameEndpoint.call(REALM_VIEW_TIP, view, TIP);
+        });
+        const shown = bubble();
+        expect(shown).not.toBeNull();
+        // Under Studio's dialogs and title bar, which the body is above.
+        expect(document.querySelector("body > [role='tooltip']")).toBeNull();
+        expect(Number(shown!.parentElement!.style.zIndex)).toBeLessThan(50);
+        // And to a height: what does not fit is cut.
+        expect(shown!.style.maxHeight).not.toBe("");
+        expect(shown!.style.overflow).toBe("hidden");
     });
 
     it("goes when the pointer moves over Studio's own page, whatever the view goes on saying", async () => {
@@ -727,7 +760,7 @@ describe("the tooltip of a control inside a view", () => {
         });
         const contents = document.querySelector<HTMLIFrameElement>("iframe[name^='nls-plugin-dialog-']");
         expect(contents).not.toBeNull();
-        onScreen(contents!);
+        authorIsIn(contents!);
         await act(async () => {
             await frameEndpoint.call(REALM_VIEW_TIP, view, TIP, 5);
         });
@@ -757,6 +790,10 @@ describe("the tooltip of a control inside a view", () => {
         expect(sanitizeTip({ ...TIP, text: 5 })).toBeNull();
         expect(sanitizeTip({ ...TIP, rect: { x: 0, y: 0, width: Number.NaN, height: 1 } })).toBeNull();
         expect(sanitizeTip({ ...TIP, rect: null })).toBeNull();
+        // One paragraph, however many lines were sent.
+        expect(sanitizeTip({ ...TIP, text: "  Save\n\n\nthe\r\n\tproject  " })?.text).toBe("Save the project");
+        expect(sanitizeTip({ ...TIP, text: "\n".repeat(400) })).toBeNull();
+        expect(sanitizeTip({ ...TIP, text: "a\n".repeat(400) })?.text).not.toContain("\n");
         const long = sanitizeTip({ ...TIP, text: "x".repeat(5000), side: "sideways", shortcut: "k".repeat(500), extra: "<img>" });
         expect(long).toEqual({ rect: TIP.rect, text: "x".repeat(REALM_TIP_MAX_LENGTH), side: "top", shortcut: "k".repeat(40) });
         expect(sanitizeTip({ ...TIP, rect: { x: 1, y: 2, width: -5, height: -5 }, shortcut: undefined }))
