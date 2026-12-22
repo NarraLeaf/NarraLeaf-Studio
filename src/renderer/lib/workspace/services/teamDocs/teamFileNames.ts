@@ -1,4 +1,4 @@
-import { isProjectDocumentPath, isTeamFilePath } from "@shared/authority/project";
+import { isProjectDocumentPath, isTeamFilePath, isWholeFilePath } from "@shared/authority/project";
 import { STORY_COMMENTS_DOCUMENT_PATH } from "@shared/documents/specs/storyComments";
 import { foldPath, isPortableVersionedPath, isVersioned } from "@shared/vcs/workingSet";
 
@@ -89,4 +89,19 @@ export function unsharedName(path: string): { reason: Exclude<TeamUnsharedReason
     // Every part is a name of its own, and the path is still not one file everywhere: as a disk
     // that ignores case compares it, it is inside a folder the project leaves out (`Dist`, `.Git`).
     return { reason: isVersioned(foldPath(path)) ? "name" : "reserved" };
+}
+
+/**
+ * Whether a write to `path` changes what a look for whole files finds: a file that is sent whole,
+ * or one the look reports as not sent for what it is called.
+ *
+ * ❗ **Asked of the working set first, as the walk of the folder is.** {@link unsharedName} explains
+ * a path the walk listed, and the walk lists nothing outside the working set. Asked of any path at
+ * all it has a reason for every one of them - Studio's own state under `.nlstudio/` is "reserved" -
+ * and the state a window saves into the project folder was read as a file to look at. A look saves
+ * the state, so every look scheduled the next: an idle window walked and read the whole folder
+ * every half second.
+ */
+export function showsInALook(path: string): boolean {
+    return isVersioned(path) && (isWholeFilePath(path) || unsharedName(path) !== null);
 }

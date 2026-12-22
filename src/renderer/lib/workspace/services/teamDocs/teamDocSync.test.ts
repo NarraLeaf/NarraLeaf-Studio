@@ -337,6 +337,9 @@ class Window {
     readonly reads: string[] = [];
     readonly collects: Array<{ path: string; transferId: string }> = [];
     reloads = 0;
+    /** How often the folder was walked, and how often this window's state was saved. */
+    looks = 0;
+    saves = 0;
     private readonly writes = new Set<(path: string) => void>();
     /**
      * Whether the folder is on a disk that keeps one file for two spellings of a name, as Windows
@@ -372,7 +375,10 @@ class Window {
         this.link = `${name}-${++this.links}`;
         const encoder = new TextEncoder();
         const files: TeamFilePorts = {
-            list: async () => [...new Set([...this.disk.keys(), ...this.binary.keys()])].sort(),
+            list: async () => {
+                this.looks += 1;
+                return [...new Set([...this.disk.keys(), ...this.binary.keys()])].sort();
+            },
             read: async asked => {
                 this.reads.push(asked);
                 const path = this.spelled(asked);
@@ -487,6 +493,10 @@ class Window {
                     await this.beforeStateSave?.(state);
                     if (this.failStateWrites || this.failStateWhen?.(state)) throw new Error("state storage failed");
                     this.state = JSON.parse(JSON.stringify(state)) as TeamDocState;
+                    this.saves += 1;
+                    // The state is a file in the project folder too, written like any other: whoever
+                    // watches this window's writes is told of it.
+                    for (const listener of this.writes) listener(".nlstudio/services/team_docs.json");
                 },
             },
             notify: notice => {
@@ -2042,6 +2052,31 @@ describe("following a team project", () => {
             expect(server.files.get(SCHEMA)).toBe("bob");
             expect(ada.disk.get(SCHEMA)).toBe("bob");
             expect(bob.sync.getView().conflicts).toEqual([]);
+        });
+
+        it("looks at the folder once for a write, and not again for the state it saves after looking", async () => {
+            // The state is saved into the project folder, and that write was taken for a file to
+            // look at. Each look saved the state and so scheduled the next: an idle window walked
+            // and read the whole folder every half second for as long as it was open.
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            ada.writeFile(SCHEMA, "{}");
+            await afterScan();
+            expect(server.files.get(SCHEMA)).toBe("{}");
+
+            const { looks, saves } = ada;
+            await afterScan();
+            await afterScan();
+            await afterScan();
+            expect(ada.looks).toBe(looks);
+            expect(ada.saves).toBe(saves);
+
+            // A look that finds nothing to send or note leaves the state on disk as it is.
+            ada.writeFile(SCHEMA, "{}");
+            await afterScan();
+            expect(ada.looks).toBe(looks + 1);
+            expect(ada.saves).toBe(saves);
         });
 
         it("keeps what the author saved again while a file of theirs was being refused", async () => {

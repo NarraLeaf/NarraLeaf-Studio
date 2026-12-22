@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isTeamFilePath } from "@shared/authority/project";
-import { unsharedName } from "./teamFileNames";
+import { showsInALook, unsharedName } from "./teamFileNames";
 
 describe("why a file of the project folder is not shared", () => {
     it("says nothing of a file that is shared", () => {
@@ -70,5 +70,27 @@ describe("why a file of the project folder is not shared", () => {
             expect(unsharedName(path), path).not.toBeNull();
         }
         expect(unsharedName("scripts/\u200c/x.ts")).toEqual({ reason: "name" });
+    });
+});
+
+describe("which writes a look for whole files is made for", () => {
+    it("is made for a file sent whole, and for one the look would report", () => {
+        for (const path of ["scripts/intro.ts", "editor/save-schema.json", "scripts/notes~1.ts", "scripts/aux.ts", "Dist/readme.txt"]) {
+            expect(showsInALook(path), path).toBe(true);
+        }
+    });
+
+    it("is not made for a write the walk of the folder never lists, the window's own state first of all", () => {
+        // Every one of these has a reason in `unsharedName`, which is only ever asked of a listed path.
+        for (const path of [".nlstudio/services/team_docs.json", ".nlstudio/team/outbox/x", ".git/config", "dist/game.exe", "node_modules/x/index.js"]) {
+            expect(unsharedName(path), path).not.toBeNull();
+            expect(showsInALook(path), path).toBe(false);
+        }
+    });
+
+    it("is not made for a document, which travels as operations", () => {
+        for (const path of ["editor/dictionary.json", "editor/story/index.json", "editor/story-comments.json"]) {
+            expect(showsInALook(path), path).toBe(false);
+        }
     });
 });

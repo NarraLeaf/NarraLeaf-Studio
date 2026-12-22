@@ -28,7 +28,7 @@ import {
     type TeamFileChange,
     type TeamFilePorts,
 } from "./teamFileSync";
-import { unsharedName, type TeamUnsharedFile } from "./teamFileNames";
+import { showsInALook, type TeamUnsharedFile } from "./teamFileNames";
 import { foldPath } from "@shared/vcs/workingSet";
 
 /** How long after a write to a project file this looks for whole files to send. */
@@ -365,7 +365,7 @@ export class TeamDocSync {
             this.stopObserving = files.observe(path => {
                 // A file that will not be sent for its name is looked at as well: the look is what
                 // says so, and the author hears it now rather than at the next one that comes round.
-                if (isWholeFilePath(path) || unsharedName(path) !== null) this.queueScan();
+                if (showsInALook(path)) this.queueScan();
             });
             this.scanInterval = setInterval(() => this.queueScan(), SCAN_EVERY_MS);
         }
@@ -1842,6 +1842,10 @@ export class TeamDocSync {
         const survey = await surveySince(files, this.known, "whole");
         for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
         this.tellUnshared(survey.unshared);
+        // Whether what this window and the server agree on moved here, which is what the state on
+        // disk says of whole files. A look that found nothing leaves that file as it is: there is
+        // one every few seconds for as long as the window is open.
+        let agreedMoved = survey.merged.size > 0;
         const unmoved = new Set<string>();
         for (const [index, change] of survey.changes.entries()) {
             // The old spelling of this file still stands on the server: see `respelledTo`.
@@ -1857,9 +1861,11 @@ export class TeamDocSync {
                 // The server holds exactly this already.
                 if (change.bytes === null) this.known.delete(change.path);
                 else this.known.set(change.path, digest);
+                agreedMoved = true;
                 continue;
             }
             if (answer.reason === "unreachable") {
+                if (agreedMoved) await this.persist();
                 return;
             }
             const renamed = respelledTo(survey.changes, index);
@@ -1869,7 +1875,7 @@ export class TeamDocSync {
             }
             void this.putBack(change.path).catch(error => this.storageFailure(error));
         }
-        await this.persist();
+        if (agreedMoved) await this.persist();
     }
 
     /**
