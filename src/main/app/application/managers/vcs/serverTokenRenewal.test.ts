@@ -13,16 +13,25 @@ import { VcsManager } from "./VcsManager";
  * replaced token is handed on.
  */
 
+type Asked = { authUrl: string; refreshToken: string };
+type Answer = Record<string, unknown>;
+
 const oauth = vi.hoisted(() => ({
-    answer: { value: { ok: true, token: "the-new-token", refreshToken: "the-next-refresh" } as Record<string, unknown> },
-    asked: [] as unknown[],
+    /** What the server answers: one answer for every refresh, or one worked out from what was sent. */
+    answer: { value: { ok: true, token: "the-new-token", refreshToken: "the-next-refresh" } as Answer | ((asked: Asked) => Answer) },
+    asked: [] as Asked[],
+    /** When a list, every refresh waits in it until the test lets it through - in the order asked. */
+    held: { value: null as null | Array<() => void> },
 }));
 
 vi.mock("./serverOAuth", async importOriginal => ({
     ...(await importOriginal<Record<string, unknown>>()),
-    refreshWithServer: async (input: unknown) => {
+    refreshWithServer: async (input: Asked) => {
         oauth.asked.push(input);
-        return oauth.answer.value;
+        const held = oauth.held.value;
+        if (held !== null) await new Promise<void>(resolve => held.push(resolve));
+        const answer = oauth.answer.value;
+        return typeof answer === "function" ? answer(input) : answer;
     },
 }));
 
@@ -47,10 +56,13 @@ vi.mock("./serverTokens", async importOriginal => ({
     forgetServerRefreshToken: (_state: unknown, origin: string) => {
         tokens.refresh.delete(origin);
     },
+    forgetServerToken: (_state: unknown, origin: string) => {
+        tokens.stored.delete(origin);
+    },
 }));
 
 vi.mock("./backend", () => ({
-    requireVcsBackend: async () => ({ signInToServer: async () => undefined }),
+    requireVcsBackend: async () => ({ signInToServer: async () => undefined, signOutOfServer: async () => undefined }),
     getVcsAvailability: async () => ({ available: true }),
 }));
 
@@ -73,15 +85,18 @@ const ADA: VcsServerSession = {
 let warnings: string[];
 let told: string[];
 let manager: VcsManager;
+/** Studio's own record, which is where the list of sign-ins is kept. */
+let state: Map<string, unknown>;
 
 beforeEach(() => {
     warnings = [];
     told = [];
     oauth.asked.length = 0;
     oauth.answer.value = { ok: true, token: "the-new-token", refreshToken: "the-next-refresh" };
+    oauth.held.value = null;
     tokens.stored = new Map([[ORIGIN, "the-old-token"]]);
     tokens.refresh = new Map([[ORIGIN, "a-refresh-token"]]);
-    const state = new Map<string, unknown>([["versionControl.serverSessions", [ADA]]]);
+    state = new Map<string, unknown>([["versionControl.serverSessions", [ADA]]]);
     const app = {
         logger: {
             info: () => undefined,
@@ -185,5 +200,136 @@ describe("asking a server after the sign-in has ended", () => {
         oauth.answer.value = { ok: false, reason: "unreachable" };
         await expect(ask(async () => "the call's own answer")).resolves.toBe("the call's own answer");
         expect(tokens.refresh.get(ORIGIN)).toBe("a-refresh-token");
+    });
+});
+
+/**
+ * A renewal is a request, and the answer comes back to a machine that has moved on while it was out.
+ *
+ * What it set out to renew is one sign-in: this account, at this address, holding this refresh
+ * token. The answer used to be written under the server's name whatever was there by then - so a
+ * server taken off the machine meanwhile got its tokens sealed back, and a server signed in to again
+ * as somebody else had that sign-in's tokens replaced by the first account's. These hold the
+ * refresh open, change what is stored, and let the answer land.
+ */
+describe("a renewal that comes back to a different record", () => {
+    const BEA: VcsServerSession = {
+        ...ADA,
+        account: { ...ADA.account, userId: "u-bea", displayName: "Bea", username: "bea", identity: "Bea" },
+    };
+    /** Everything a renewal writes, named after the refresh token it was sent. */
+    const answerByToken = (asked: Asked): Answer =>
+        ({ ok: true, token: `token-after-${asked.refreshToken}`, refreshToken: `refresh-after-${asked.refreshToken}` });
+    /** Sign in again at the same server, the way `addServer` leaves the record. */
+    const signInAs = (session: VcsServerSession, token: string, refreshToken: string): void => {
+        state.set("versionControl.serverSessions", [
+            ...(state.get("versionControl.serverSessions") as VcsServerSession[])
+                .filter((each) => each.remoteOrigin !== session.remoteOrigin),
+            session,
+        ]);
+        tokens.stored.set(session.remoteOrigin, token);
+        tokens.refresh.set(session.remoteOrigin, refreshToken);
+    };
+    /** Begin the renewal pass and wait until its refresh is out. */
+    const beginRenewing = async (): Promise<{ held: Array<() => void>; pass: Promise<void> }> => {
+        const held: Array<() => void> = [];
+        oauth.held.value = held;
+        const pass = manager.renewServerTokens();
+        await vi.waitFor(() => expect(held).toHaveLength(1));
+        return { held, pass };
+    };
+
+    it("keeps nothing for a server that was taken off the machine while it was out", async () => {
+        const { held, pass } = await beginRenewing();
+
+        await manager.forgetServer(ORIGIN);
+        held[0]!();
+        await pass;
+
+        expect(tokens.stored.has(ORIGIN)).toBe(false);
+        expect(tokens.refresh.has(ORIGIN)).toBe(false);
+        expect(told).toEqual([]);
+    });
+
+    it("leaves another account's sign-in alone when the server was signed in to again while it was out", async () => {
+        const { held, pass } = await beginRenewing();
+
+        signInAs(BEA, "bea-token", "bea-refresh");
+        held[0]!();
+        await pass;
+
+        expect(tokens.stored.get(ORIGIN)).toBe("bea-token");
+        expect(tokens.refresh.get(ORIGIN)).toBe("bea-refresh");
+        expect(told).toEqual([]);
+    });
+
+    it("leaves the same account's newer sign-in alone too: the refresh token it sent is no longer the one kept", async () => {
+        const { held, pass } = await beginRenewing();
+
+        signInAs(ADA, "ada-signed-in-again", "ada-newer-refresh");
+        held[0]!();
+        await pass;
+
+        expect(tokens.stored.get(ORIGIN)).toBe("ada-signed-in-again");
+        expect(tokens.refresh.get(ORIGIN)).toBe("ada-newer-refresh");
+        expect(told).toEqual([]);
+    });
+
+    it("does not drop another sign-in's refresh token because the one it sent was refused", async () => {
+        oauth.answer.value = { ok: false, reason: "refused" };
+        const { held, pass } = await beginRenewing();
+
+        signInAs(BEA, "bea-token", "bea-refresh");
+        held[0]!();
+        await pass;
+
+        expect(tokens.refresh.get(ORIGIN)).toBe("bea-refresh");
+    });
+
+    it("is not handed to a call made with another account's sign-in, which renews its own", async () => {
+        oauth.answer.value = answerByToken;
+        const { held, pass } = await beginRenewing();
+
+        // Bea signs in, with a token that has already ended, and something asks the server as her
+        // while Ada's renewal is still out.
+        signInAs(BEA, tokenEnding(-3600), "bea-refresh");
+        const asked = (manager as unknown as Wrapped).withServerSession(BEA, async () => tokens.stored.get(ORIGIN));
+        await vi.waitFor(() => expect(held).toHaveLength(2));
+        // Ada's answer lands first, then Bea's.
+        held[0]!();
+        held[1]!();
+        await pass;
+
+        expect(oauth.asked).toEqual([
+            expect.objectContaining({ authUrl: ADA.authUrl, refreshToken: "a-refresh-token" }),
+            expect.objectContaining({ authUrl: BEA.authUrl, refreshToken: "bea-refresh" }),
+        ]);
+        expect(await asked).toBe("token-after-bea-refresh");
+        expect(tokens.stored.get(ORIGIN)).toBe("token-after-bea-refresh");
+        expect(tokens.refresh.get(ORIGIN)).toBe("refresh-after-bea-refresh");
+        expect(told).toEqual([ORIGIN]);
+    });
+
+    it("sends no refresh token to the address of the sign-in that was there before it", async () => {
+        // Two servers. While the pass waits on the first, the second is signed in to again at
+        // another address: the pass still holds the old record when it gets to it.
+        const OTHER = "lore://other.example.lan:41337";
+        const CAL: VcsServerSession = {
+            ...ADA,
+            remoteOrigin: OTHER,
+            authUrl: "https://other.example.lan:54080",
+            account: { ...ADA.account, userId: "u-cal", displayName: "Cal", username: "cal", identity: "Cal" },
+        };
+        signInAs(CAL, "cal-token", "cal-refresh");
+        const { held, pass } = await beginRenewing();
+
+        signInAs({ ...CAL, authUrl: "https://moved.example.lan:54080" }, "cal-token-there", "cal-refresh-there");
+        oauth.held.value = null;
+        held[0]!();
+        await pass;
+
+        expect(oauth.asked.filter((each) => each.refreshToken === "cal-refresh-there")).toEqual([]);
+        expect(oauth.asked.filter((each) => each.authUrl === CAL.authUrl)).toEqual([]);
+        expect(tokens.refresh.get(OTHER)).toBe("cal-refresh-there");
     });
 });

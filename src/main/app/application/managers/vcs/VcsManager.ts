@@ -581,6 +581,17 @@ const RENEW_BEFORE_MS = 7 * 24 * 60 * 60 * 1000;
  * to arrive, and a token with seconds left is refused by the time it does.
  */
 const LAPSED_WITHIN_MS = 60 * 1000;
+
+/**
+ * What makes a sign-in the same one: the server, the address it was made at, and the account.
+ *
+ * A newline cannot occur in any of the three - two are URLs and the third is an identifier a server
+ * issued - so one sign-in cannot be spelled to read as another.
+ */
+function signInKey(session: VcsServerSession): string {
+    return `${session.remoteOrigin}\n${session.authUrl}\n${session.account.userId}`;
+}
+
 /** How long a refresh token waits for `addServer` before it is dropped. */
 const PENDING_REFRESH_MS = 10 * 60 * 1000;
 
@@ -2926,7 +2937,7 @@ export class VcsManager extends Manager {
         await this.renewServerSession(session).catch(() => false);
     }
 
-    /** Renewals under way, by server. */
+    /** Renewals under way, by sign-in: see {@link signInKey}. */
     private readonly renewing = new Map<string, Promise<boolean>>();
 
     /**
@@ -2935,20 +2946,45 @@ export class VcsManager extends Manager {
      * A refresh token is spent by its first use. Two renewals started together would present the
      * same one, and a server takes the second as a refresh token that has leaked: it refuses, and
      * may end the sign-in it belongs to. Whoever asks while one is under way waits for that one.
+     *
+     * ⚠ **Shared by sign-in, not by server.** A server signed in to again as somebody else while a
+     * renewal is out is a different sign-in under the same name, and a call made with it must not
+     * be handed the first account's renewal as its own.
      */
     private renewServerSession(session: VcsServerSession): Promise<boolean> {
-        const underWay = this.renewing.get(session.remoteOrigin);
+        const key = signInKey(session);
+        const underWay = this.renewing.get(key);
         if (underWay !== undefined) return underWay;
         const started = this.renewServerSessionOnce(session).finally(() => {
-            this.renewing.delete(session.remoteOrigin);
+            if (this.renewing.get(key) === started) this.renewing.delete(key);
         });
-        this.renewing.set(session.remoteOrigin, started);
+        this.renewing.set(key, started);
         return started;
+    }
+
+    /**
+     * Whether what is kept for a server is still the sign-in a renewal is for: the same account at
+     * the same address, holding this refresh token (or, with none named, any).
+     *
+     * A renewal asks twice, either side of the request. The record is Studio's own and changes
+     * under a request that is out: the server is taken off the machine (`forgetServer`), or signed
+     * in to again (`addServer`) - as somebody else, or as the same person with a newer refresh
+     * token. What a renewal brings back belongs to the sign-in it set out from and to no other.
+     */
+    private isStillSignedInAs(session: VcsServerSession, refreshToken?: string): boolean {
+        const stored = this.storedServerSession(session.remoteOrigin);
+        if (stored === null || signInKey(stored) !== signInKey(session)) return false;
+        return refreshToken === undefined
+            || recallServerRefreshToken(this.app.getGlobalState(), session.remoteOrigin) === refreshToken;
     }
 
     /** True when the sign-in has a new token. */
     private async renewServerSessionOnce(session: VcsServerSession): Promise<boolean> {
         const state = this.app.getGlobalState();
+        // Before anything is sent: the refresh token kept under this server's name is presented to
+        // `session.authUrl`, so the record has to be the one that address came from. A caller that
+        // looked a while ago may be holding the sign-in that was there before.
+        if (!this.isStillSignedInAs(session)) return false;
         const refreshToken = recallServerRefreshToken(state, session.remoteOrigin);
         if (refreshToken === null) return false;
         const renewed = await refreshWithServer({
@@ -2956,6 +2992,16 @@ export class VcsManager extends Manager {
             refreshToken,
             userDataDir: this.app.getUserDataDir(),
         });
+        // And again now that the answer is here, before anything is written or dropped on the
+        // strength of it. Otherwise the answer is let go: its tokens are for a sign-in this
+        // machine no longer holds, and a refusal says nothing about the one it holds now.
+        if (!this.isStillSignedInAs(session, refreshToken)) {
+            this.app.logger.info(
+                "[Vcs] Let go of a renewal for", session.remoteOrigin,
+                "- the sign-in it was for was removed or replaced while it was out",
+            );
+            return false;
+        }
         if (!renewed.ok) {
             if (renewed.reason === "refused") {
                 forgetServerRefreshToken(state, session.remoteOrigin);
