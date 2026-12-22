@@ -360,7 +360,7 @@ export const settings = {
         },
         closeShowsLauncher: {
             label: "Show the launcher after closing a workspace",
-            description: "Turn this off to keep NarraLeaf Studio running in the background with no window open.",
+            description: "When off, closing the last workspace leaves NarraLeaf Studio running in the background with no window open.",
         },
         reopenLastProject: {
             label: "Reopen the last project on startup",

@@ -1730,7 +1730,7 @@ export class App extends BaseApp {
         }
 
         // Back to Launcher always goes home. A plain close (the close box, the macOS red light,
-        // Cmd+W) goes home too when `workspace.closeShowsLauncher` is on and this was the last
+        // Cmd+W) goes home too when `workspace.launcherAfterLastClose` is on and this was the last
         // workspace on screen; otherwise it stands on its own and the last-window handling takes
         // over (staying resident in the Dock on macOS, in the tray elsewhere).
         if (this.exitShowsLauncher(window, intent)) {
@@ -1763,7 +1763,7 @@ export class App extends BaseApp {
         if (intent === "launcher") {
             return true;
         }
-        if (this.globalState.get("workspace.closeShowsLauncher") !== true) {
+        if (this.globalState.get("workspace.launcherAfterLastClose") !== true) {
             return false;
         }
         return !this.liveWorkspaceWindows().some(other => other !== window);
@@ -2080,7 +2080,7 @@ export class App extends BaseApp {
         // and re-issue it via forceClose() once settled.
         //
         // The close box, the macOS red light and Cmd+W arrive here (a quit bypasses close guards).
-        // Whether the home screen follows is `workspace.closeShowsLauncher`'s call; File ▸ Back to
+        // Whether the home screen follows is `workspace.launcherAfterLastClose`'s call; File ▸ Back to
         // Launcher is its own channel and always goes home. See `handleWorkspaceExitRequest`.
         window.setCloseGuard(() => {
             this.requestWorkspaceExit(window, "close");

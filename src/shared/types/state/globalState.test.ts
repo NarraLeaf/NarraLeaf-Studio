@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { RETIRED_GLOBAL_STATE_KEYS, carriedRetiredValues } from "./globalState";
+import { GLOBAL_STATE_DEFAULTS, RETIRED_GLOBAL_STATE_KEYS, carriedRetiredValues } from "./globalState";
+
+describe("showing the launcher after the last workspace closes", () => {
+    it("is off, and does not read the switch 2.0.0-Beta wrote on into every profile", () => {
+        expect(GLOBAL_STATE_DEFAULTS["workspace.launcherAfterLastClose"]).toBe(false);
+        expect(RETIRED_GLOBAL_STATE_KEYS).toContain("workspace.closeShowsLauncher");
+        expect(carriedRetiredValues({ "workspace.closeShowsLauncher": true })).toEqual({});
+    });
+});
 
 describe("carriedRetiredValues: editor.surfaceOpacity", () => {
     it("carries nothing at the old default, which is the editor plate's default too", () => {

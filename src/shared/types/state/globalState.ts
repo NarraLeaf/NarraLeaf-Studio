@@ -339,14 +339,15 @@ export interface GlobalStateType extends Record<string, any> {
      * last-window handling takes over: Studio stays resident (the Dock on macOS, the tray
      * elsewhere) rather than quitting.
      *
-     * On by default. With a second workspace still open the home screen is not raised whatever
+     * Off by default: closing a window is not asking for another one, and File ▸ Back to Launcher is
+     * there for that. With a second workspace still open the home screen is not raised whatever
      * this says - the author already has somewhere to work, and a launcher appearing beside it is
      * a window they did not ask for.
      *
-     * A new key rather than the retired `workspace.returnToLauncherOnClose`, which every older
-     * profile still carries and `sweepRetiredKeys` deletes on each start.
+     * A new key rather than the retired `workspace.closeShowsLauncher`, which was on by default in
+     * 2.0.0-Beta and is therefore on in every profile that ran it, chosen or not.
      */
-    "workspace.closeShowsLauncher": boolean;
+    "workspace.launcherAfterLastClose": boolean;
     /**
      * Open a workspace window maximized rather than at the frame it was placed at.
      *
@@ -672,7 +673,7 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "editor.detachedEditorOnClose": "restoreTab",
     "workspace.confirmBeforeClose": false,
     "workspace.reopenLastProject": false,
-    "workspace.closeShowsLauncher": true,
+    "workspace.launcherAfterLastClose": false,
     "workspace.maximizeOnOpen": false,
     "workspace.recentProjectsLimit": 10,
     "dashboard.openOnWorkspaceOpen": true,
@@ -720,8 +721,9 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
  * `workspace.returnToLauncherOnClose` is the switch that used to make closing a workspace and
  * returning to the home screen the same exit. Both are now available at once - the close box and
  * File ▸ Back to Launcher - so nothing reads it, and every profile that predates the split is
- * carrying it. Its successor is `workspace.closeShowsLauncher`, a fresh key so that the value an
- * old profile carries is not read as the author's answer to the new question.
+ * carrying it. Its successor was `workspace.closeShowsLauncher`, on by default for one beta; the
+ * question is asked again under `workspace.launcherAfterLastClose`, off by default. Both are fresh
+ * keys so that the value an old profile carries is not read as the author's answer to the new one.
  *
  * Swept off disk once, at startup, by `GlobalStateManager.sweepRetiredKeys`.
  */
@@ -737,6 +739,7 @@ export const RETIRED_GLOBAL_STATE_KEYS: readonly string[] = [
     "workspace.autoSave",
     "workspace.confirmOnClose",
     "workspace.returnToLauncherOnClose",
+    "workspace.closeShowsLauncher",
     "sync.autoBackup",
     "sync.backupIntervalMinutes",
     "sync.backupPath",
