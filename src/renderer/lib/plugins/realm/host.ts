@@ -32,7 +32,7 @@ import type { ActionSeparator } from "@/apps/workspace/registry/types";
 import type { PluginActionDefinition, PluginActionGroup, PluginActionMenuItem, PluginActionSubmenu, PluginKeybinding } from "../pluginWhen";
 import { translate } from "@/lib/i18n";
 import type { BlueprintInspectorParamSelectOption } from "@/lib/ui-editor/blueprint-nodes/types";
-import type { TestDefinition } from "@/lib/testing/types";
+import type { TestDefinition, TestGameHandle, TestProjectHandle, TestRunContext } from "@/lib/testing/types";
 import type {
     PluginTextEditorActionDef,
     PluginTextEditorLanguageDef,
@@ -177,6 +177,45 @@ function readMirror(app: PluginApp): RealmMirror {
         localizationKeys: services.localization.listKeys(),
         widgetTypes: services.widgets.list(),
         kitWords: Object.fromEntries(REALM_KIT_WORD_KEYS.map(key => [key, translate(key)])),
+    };
+}
+
+/**
+ * What a test's `run` is handed, as something that can cross: plain objects holding functions.
+ *
+ * The game session above all. Studio's is an instance of a class, which a channel refuses - and it
+ * would be refused only once the game was already up, leaving the test nothing to stop it by. A
+ * capability the test did not declare is left out here as it is there; `"game" in ctx` is how a
+ * test asks.
+ */
+function testContextForRealm(ctx: TestRunContext): TestRunContext {
+    const project = ctx.project && ((from: TestProjectHandle): TestProjectHandle => ({
+        projectPath: from.projectPath,
+        listStories: () => from.listStories(),
+        listScenes: storyId => from.listScenes(storyId),
+    }))(ctx.project);
+    const game = ctx.game && ((from: TestGameHandle): TestGameHandle => ({
+        launch: async options => {
+            const session = await from.launch(options);
+            return {
+                id: session.id,
+                onEvent: listener => session.onEvent(listener),
+                sendCommand: command => session.sendCommand(command),
+                waitForExit: () => session.waitForExit(),
+                stop: () => session.stop(),
+            };
+        },
+    }))(ctx.game);
+    return {
+        runId: ctx.runId,
+        protocolVersion: ctx.protocolVersion,
+        signal: ctx.signal,
+        parameters: { ...ctx.parameters },
+        log: (level, message) => ctx.log(level, message),
+        progress: progress => ctx.progress(progress),
+        report: finding => ctx.report(finding),
+        ...(project ? { project } : {}),
+        ...(game ? { game } : {}),
     };
 }
 
@@ -477,7 +516,7 @@ export function createPluginRealmHost(
             presentation: fields.text("presentation"),
             requires: fields.texts("requires"),
             parameters,
-            run,
+            run: (ctx: TestRunContext) => run(testContextForRealm(ctx)),
         }) as unknown as TestDefinition;
     };
 

@@ -1008,6 +1008,95 @@ describe("a plugin app across a realm boundary", () => {
         await vi.waitFor(() => expect(fake.cleanups[0]).toHaveBeenCalledTimes(1));
     });
 
+    it("runs a plugin's test with everything Studio's own run context offers, the game it launched included", async () => {
+        const { app, fake, settled } = await connect();
+        const heard: unknown[] = [];
+        app.services.tests.register({
+            id: "com.example.demo.t",
+            title: { text: "Demo" },
+            presentation: "windowed",
+            requires: ["project.read", "game.launch"],
+            run: async ctx => {
+                ctx.log("info", { text: "starting" });
+                ctx.progress({ completed: 1, total: 2 });
+                const stories = await ctx.project!.listStories();
+                const session = await ctx.game!.launch({ network: "blocked" });
+                const stop = session.onEvent(event => void heard.push(event));
+                const reached = await session.sendCommand({ kind: "advance" } as never);
+                await session.stop();
+                const exit = await session.waitForExit();
+                await stop();
+                ctx.report({ severity: "info", message: { text: `${session.id} ${exit.reason}` } });
+                return { status: "passed", summary: { text: `${stories.length} ${reached} ${ctx.parameters.route}` } };
+            },
+        });
+        await settled();
+
+        /** Of a class, as the session Studio hands a test is. */
+        class Session {
+            private exit: ((value: unknown) => void)[] = [];
+            private gone: unknown = null;
+            public readonly stopped = vi.fn();
+            public readonly commands: unknown[] = [];
+            constructor(public readonly id: string) {}
+            onEvent(listener: (event: unknown) => void) {
+                listener({ kind: "console", line: "hello" });
+                return this.stopped;
+            }
+            async sendCommand(command: unknown) {
+                this.commands.push(command);
+                return true;
+            }
+            waitForExit() {
+                return this.gone ? Promise.resolve(this.gone) : new Promise(resolve => this.exit.push(resolve));
+            }
+            async stop() {
+                this.gone = { reason: "stopped-by-host", code: null, signal: null };
+                this.exit.forEach(resolve => resolve(this.gone));
+            }
+        }
+        const session = new Session("session-1");
+        const launch = vi.fn(async () => session);
+        const ctx = {
+            runId: "r1",
+            protocolVersion: 2,
+            signal: new AbortController().signal,
+            parameters: { route: "a" },
+            log: vi.fn(),
+            progress: vi.fn(),
+            report: vi.fn(),
+            project: { projectPath: "C:/game", listStories: async () => [{ id: "s", name: "S" }], listScenes: async () => [] },
+            game: { launch },
+        };
+        const [definition] = fake.taken.test as [{ run(ctx: unknown): Promise<unknown> }];
+        await expect(definition.run(ctx)).resolves.toEqual({ status: "passed", summary: { text: "1 true a" } });
+        expect(launch).toHaveBeenCalledWith({ network: "blocked" });
+        expect(session.commands).toEqual([{ kind: "advance" }]);
+        expect(heard).toEqual([{ kind: "console", line: "hello" }]);
+        expect(ctx.log).toHaveBeenCalledWith("info", { text: "starting" });
+        expect(ctx.progress).toHaveBeenCalledWith({ completed: 1, total: 2 });
+        expect(ctx.report).toHaveBeenCalledWith({ severity: "info", message: { text: "session-1 stopped-by-host" } });
+        expect(session.stopped).toHaveBeenCalledTimes(1);
+    });
+
+    it("hands a test only what it declared", async () => {
+        const { app, fake, settled } = await connect();
+        let offered: string[] = [];
+        app.services.tests.register({
+            id: "com.example.demo.t",
+            title: { text: "Demo" },
+            presentation: "headless",
+            run: async ctx => {
+                offered = Object.keys(ctx).filter(key => key === "game" || key === "project");
+                return { status: "passed" };
+            },
+        });
+        await settled();
+        const [definition] = fake.taken.test as [{ run(ctx: unknown): Promise<unknown> }];
+        await definition.run({ runId: "r", protocolVersion: 2, signal: new AbortController().signal, parameters: {}, log: vi.fn(), progress: vi.fn(), report: vi.fn() });
+        expect(offered).toEqual([]);
+    });
+
     it("passes a text editor action the text, and writes back only what the plugin set", async () => {
         const { app, fake, settled } = await connect();
         app.services.textEditor.registerAction({
