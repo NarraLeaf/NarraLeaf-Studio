@@ -3273,6 +3273,93 @@ describe("following a team project", () => {
     });
 });
 
+describe("a project that stopped being followed", () => {
+    // Once stopped, the state on disk is no longer this follow's to write: whoever stopped it writes
+    // it from then on. Making a personal copy puts its own record there, and a write of this
+    // follow's that came after it replaced that record - the copy could never go back to the team.
+    const SCHEMA = "editor/save-schema.json";
+    const afterScan = async () => {
+        await new Promise(resolve => setTimeout(resolve, 450));
+        for (let i = 0; i < 10; i += 1) await settle();
+    };
+    /** What whoever stopped the follow wrote in place of its state. */
+    const theirs = (): TeamDocState => ({ seq: -1 });
+
+    it("writes no state, and puts nothing back, for a file whose answer comes after", async () => {
+        // The look was waiting on the server when the follow stopped. The refusal that came then
+        // was kept as a conflict - a write of the state - and the file was put back as the server
+        // has it, in a folder that had just become a personal copy.
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", true);
+        await ada.sync.start();
+        ada.writeFile(SCHEMA, "agreed");
+        await afterScan();
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.writeFile(SCHEMA, "ada's");
+        await afterScan();
+        // Somebody else wrote the file meanwhile, and this window has not heard: the answer to
+        // come is a refusal, and what is put back is theirs.
+        server.deaf = true;
+        server.call("carol", "doc.intent", { clientId: "carol:1", document: { doc: "file", path: SCHEMA }, op: { op: "put-file", content: { encoding: "utf8", data: "carol's" } } });
+
+        await ada.sync.stop();
+        const written = theirs();
+        ada.state = written;
+        release();
+        await afterScan();
+
+        expect(ada.state).toBe(written);
+        expect(ada.disk.get(SCHEMA)).toBe("ada's");
+    });
+
+    it("does not begin on a file that arrived as it stopped", async () => {
+        // Queued behind other file work and not begun: it was written into the folder after the
+        // follow had stopped, and the state was saved to say so.
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", true);
+        await ada.sync.start();
+        await settle();
+
+        server.call("carol", "doc.intent", { clientId: "carol:1", document: { doc: "file", path: SCHEMA }, op: { op: "put-file", content: { encoding: "utf8", data: "carol's" } } });
+        await ada.sync.stop();
+        const written = theirs();
+        ada.state = written;
+        await afterScan();
+
+        expect(ada.state).toBe(written);
+        expect(ada.disk.has(SCHEMA)).toBe(false);
+    });
+
+    it("says when the state it had already asked to write is on disk", async () => {
+        // Whoever stopped it writes the state next, and must not be overtaken by a write of this
+        // follow's that was on its way.
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", true);
+        await ada.sync.start();
+        await settle();
+        const order: string[] = [];
+        let land!: () => void;
+        ada.beforeStateSave = () => new Promise<void>(resolve => {
+            order.push("asked");
+            land = () => {
+                order.push("landed");
+                resolve();
+            };
+        });
+        ada.edit(insert("a"));
+        for (let i = 0; i < 10; i += 1) await settle();
+        expect(order).toEqual(["asked"]);
+
+        const stopped = Promise.resolve(ada.sync.stop()).then(() => order.push("stopped"));
+        await settle();
+        expect(order).toEqual(["asked"]);
+        land();
+        await stopped;
+        expect(order).toEqual(["asked", "landed", "stopped"]);
+    });
+});
+
 describe("edits drawn before the server answers", () => {
     function gate() {
         let open!: () => void;

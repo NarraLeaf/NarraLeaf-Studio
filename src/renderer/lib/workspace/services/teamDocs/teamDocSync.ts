@@ -403,7 +403,21 @@ export class TeamDocSync {
         }
     }
 
-    public stop(): void {
+    /**
+     * Stop following the project. Answers once every write of the state asked before this has
+     * landed - the moment from which whoever stopped it may write the state themselves.
+     *
+     * ❗ **Once stopped, the state on disk is no longer this follow's to write, and neither is the
+     * folder.** Making a personal copy stops the follow and then puts its own record where the
+     * state was. Work that was under way went on regardless: an answer from the server that came
+     * after was kept as a conflict, a file was put back as the server has it, a file that had
+     * arrived was written - each of them saving the state, over that record, so the copy could no
+     * longer go back to the team. So from here nothing asks for a write of the state
+     * ({@link queueState}), file work that has not begun does not begin, and file work under way
+     * asks before it writes ({@link enqueue}). What was asked before is let through: it records
+     * what happened while the project was followed.
+     */
+    public stop(): Promise<void> {
         this.startGeneration += 1;
         this.stopListening?.();
         this.stopConnection?.();
@@ -426,6 +440,7 @@ export class TeamDocSync {
         this.online = false;
         this.agreed = null;
         this.started = false;
+        return this.stateQueue;
     }
 
     /** Save what the project holds now as a history version. */
@@ -1614,7 +1629,8 @@ export class TeamDocSync {
     }
 
     private drain(): void {
-        if (this.persistenceBlocked || this.isHeld() || this.fileBatch !== null) {
+        // Nothing more is brought in once stopped: see `stop`.
+        if (!this.started || this.persistenceBlocked || this.isHeld() || this.fileBatch !== null) {
             return;
         }
         let moved = false;
@@ -1648,14 +1664,15 @@ export class TeamDocSync {
     /** Apply every file effect that is next in line, one batch: flush first, re-read once after. */
     private runFileBatch(): void {
         const files = this.ports.files!;
-        const batch = this.enqueue(async () => {
+        const batch = this.enqueue(async stopped => {
             if (this.held) return;
             await files.flush();
             let wrote = false;
             for (;;) {
                 const next = this.pending.get(this.appliedSeq + 1);
                 if (next === undefined || fileOf(next) === null || this.held) break;
-                wrote = (await this.applyFile(next)) || wrote;
+                wrote = (await this.applyFile(next, stopped)) || wrote;
+                if (stopped()) return;
                 this.pending.delete(next.seq);
                 this.appliedSeq = next.seq;
             }
@@ -1683,8 +1700,18 @@ export class TeamDocSync {
         }
     }
 
-    private enqueue(task: () => Promise<void>): Promise<void> {
-        const run = this.fileQueue.then(task, task);
+    /**
+     * Do one piece of file work after those asked before it. `stopped` answers whether the follow
+     * that asked for it has stopped since: work that has not begun by then is not begun, and work
+     * under way asks it after everything it waits on from the server, before it writes. None is
+     * taken on once stopped. See {@link stop}.
+     */
+    private enqueue(task: (stopped: () => boolean) => Promise<void>): Promise<void> {
+        if (!this.started) return Promise.resolve();
+        const generation = this.startGeneration;
+        const stopped = () => generation !== this.startGeneration;
+        const begin = () => (stopped() ? Promise.resolve() : task(stopped));
+        const run = this.fileQueue.then(begin, begin);
         this.fileQueue = run.catch(error => {
             console.warn("[TeamDocSync] file work failed", error);
         });
@@ -1696,7 +1723,7 @@ export class TeamDocSync {
      * the author's bytes are kept as a conflict and the server's are written, the same way an
      * offline edit refused is reported. Answers whether anything on disk changed.
      */
-    private async applyFile(effect: TeamDocEffect): Promise<boolean> {
+    private async applyFile(effect: TeamDocEffect, stopped: () => boolean): Promise<boolean> {
         const files = this.ports.files!;
         const file = fileOf(effect)!;
         const path = file.document.path;
@@ -1715,6 +1742,8 @@ export class TeamDocSync {
             return false;
         }
         const bytes = await bytesOf(files, path, file.op.content);
+        // A large file takes a while to come down, and the follow may have stopped meanwhile.
+        if (stopped()) return false;
         if (bytes === "unavailable") {
             this.ports.notify({ kind: "diverged", detail: `${path} could not be brought down from the server` });
             return false;
@@ -1785,11 +1814,12 @@ export class TeamDocSync {
         }
         this.fileHolds += 1;
         this.skipThrough.set(path, Number.POSITIVE_INFINITY);
-        return this.enqueue(async () => {
+        return this.enqueue(async stopped => {
             let at: number | undefined;
             try {
                 if (this.held) await this.released();
                 const current = await this.readCurrent(path);
+                if (stopped()) return;
                 if (current === null) {
                     this.ports.notify({ kind: "diverged", detail: `${path} could not be read from the server` });
                     return;
@@ -1889,12 +1919,12 @@ export class TeamDocSync {
         if (this.scanTimer !== null) return;
         this.scanTimer = setTimeout(() => {
             this.scanTimer = null;
-            void this.enqueue(() => this.scanWhole()).catch(error => this.storageFailure(error));
+            void this.enqueue(stopped => this.scanWhole(stopped)).catch(error => this.storageFailure(error));
         }, SCAN_DELAY_MS);
     }
 
     /** Send every whole file written here since it was last agreed, each against the seq this window is at. */
-    private async scanWhole(): Promise<void> {
+    private async scanWhole(stopped: () => boolean): Promise<void> {
         const files = this.ports.files;
         if (files === undefined || !this.online || !this.view.mayEdit || !this.knownLoaded || this.view.state !== "online") {
             return;
@@ -1916,6 +1946,8 @@ export class TeamDocSync {
             // Turned away for where it is, and as it was then: the answer has not changed.
             if (change.bytes !== null && this.nameTaken.get(change.path) === digest) continue;
             const answer = await this.sendFile(change, this.appliedSeq);
+            // Nothing is made of an answer that comes once the follow has stopped: see `stop`.
+            if (stopped()) return;
             if (answer.kind === "effect") {
                 this.sentFiles.set(change.path, digest);
                 this.nameTaken.delete(change.path);
@@ -2670,7 +2702,7 @@ export class TeamDocSync {
 
     /** Write the state once for however many edits go out before it is written. */
     private saveSoon(): void {
-        if (this.saveQueued) return;
+        if (this.saveQueued || !this.started) return;
         this.saveQueued = true;
         void this.queueState(() => {
             this.saveQueued = false;
@@ -2686,7 +2718,13 @@ export class TeamDocSync {
         }
     }
 
+    /**
+     * Write the state after the writes asked before this one. Every write of it goes through here.
+     *
+     * Not once stopped: the state on disk is then whoever stopped it's to write. See {@link stop}.
+     */
     private queueState(task: () => Promise<void>): Promise<void> {
+        if (!this.started) return Promise.resolve();
         const result = this.stateQueue.then(task);
         this.stateQueue = result.catch(() => undefined);
         return result;
