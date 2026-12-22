@@ -103,8 +103,7 @@ import type {
     PrivilegedWriteBatchEntry,
 } from "./privileged";
 import type {
-    PluginAgentApprovalRequest,
-    PluginAgentApprovalResponse,
+    PluginAgentApprovalNotice,
     PluginAgentToolCall,
     PluginAgentToolCallResult,
     PluginAgentToolsState,
@@ -201,8 +200,11 @@ export interface RendererPrivilegedInterface {
         tools: {
             list(actor: PrivilegedActor): Promise<RequestStatus<{ tools: PluginAgentToolSummary[] }>>;
             call(actor: PrivilegedActor, call: PluginAgentToolCall): Promise<RequestStatus<PluginAgentToolCallResult>>;
-            onApproval(handler: (request: PluginAgentApprovalRequest) => void): AppEventToken;
-            respondApproval(actor: PrivilegedActor, response: PluginAgentApprovalResponse): Promise<RequestStatus<void>>;
+            /**
+             * A call is waiting for the author in Studio's own window. There is no counterpart
+             * that answers: a page cannot allow a write.
+             */
+            onAwaitingApproval(handler: (notice: PluginAgentApprovalNotice) => void): AppEventToken;
             state(actor: PrivilegedActor): Promise<RequestStatus<PluginAgentToolsState>>;
             setFullAccess(actor: PrivilegedActor, on: boolean): Promise<RequestStatus<PluginAgentToolsState>>;
             cancel(actor: PrivilegedActor): Promise<RequestStatus<{ cancelled: number }>>;

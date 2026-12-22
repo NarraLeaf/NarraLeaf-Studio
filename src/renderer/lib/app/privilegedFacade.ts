@@ -5,8 +5,7 @@ import type { RequestStatus } from "@shared/types/ipcEvents";
 import type { PluginIdentity, PluginPermissionRequest, PluginPermissionPromptResult } from "@shared/types/pluginPermissions";
 import type { AppEventToken } from "@shared/types/app";
 import type {
-    PluginAgentApprovalRequest,
-    PluginAgentApprovalResponse,
+    PluginAgentApprovalNotice,
     PluginAgentToolCall,
     PluginNetworkFrame,
     PluginNetworkRequest,
@@ -230,12 +229,12 @@ function createBoundPrivilegedFacade(token: PrivilegedFacadeToken, subscriptions
             tools: {
                 list: () => privileged().agent.tools.list(actor()),
                 call: (call: PluginAgentToolCall) => privileged().agent.tools.call(actor(), call),
-                onApproval: (handler: (request: PluginAgentApprovalRequest) => void): AppEventToken => {
+                onAwaitingApproval: (handler: (notice: PluginAgentApprovalNotice) => void): AppEventToken => {
                     const who = actor();
                     const pluginId = who.kind === "plugin" ? who.pluginId : "";
-                    const subscription = privileged().agent.tools.onApproval(request => {
-                        if (request.pluginId === pluginId) {
-                            handler(request);
+                    const subscription = privileged().agent.tools.onAwaitingApproval(notice => {
+                        if (notice.pluginId === pluginId) {
+                            handler(notice);
                         }
                     });
                     subscriptions?.add(subscription);
@@ -246,8 +245,6 @@ function createBoundPrivilegedFacade(token: PrivilegedFacadeToken, subscriptions
                         },
                     };
                 },
-                respondApproval: (response: PluginAgentApprovalResponse) =>
-                    privileged().agent.tools.respondApproval(actor(), response),
                 state: () => privileged().agent.tools.state(actor()),
                 setFullAccess: (on: boolean) => privileged().agent.tools.setFullAccess(actor(), on),
                 cancel: () => privileged().agent.tools.cancel(actor()),

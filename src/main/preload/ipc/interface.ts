@@ -58,8 +58,7 @@ import type { PluginPermissionDecision, PluginPermissionRequest } from "@shared/
 import type { ServerTrustPromptProps } from "@shared/types/serverTrust";
 import type { PrivilegedActor, PrivilegedWriteBatchEntry } from "@shared/types/privileged";
 import type {
-    PluginAgentApprovalRequest,
-    PluginAgentApprovalResponse,
+    PluginAgentApprovalNotice,
     PluginAgentToolCall,
     PluginNetworkFrame,
     PluginNetworkRequest,
@@ -214,10 +213,8 @@ function createPrivilegedBridge(guarded: boolean): RendererPrivilegedInterface {
                 list: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentToolsList, { actor }),
                 call: (actor: PrivilegedActor, call: PluginAgentToolCall) =>
                     invoke(IPCEventType.pluginAgentToolsCall, { actor, call }),
-                onApproval: (handler: (request: PluginAgentApprovalRequest) => void) =>
-                    ipcClient.onMessage(IPCEventType.pluginAgentToolsApproval, handler),
-                respondApproval: (actor: PrivilegedActor, response: PluginAgentApprovalResponse) =>
-                    invoke(IPCEventType.pluginAgentToolsApprovalResponse, { ...response, actor }),
+                onAwaitingApproval: (handler: (notice: PluginAgentApprovalNotice) => void) =>
+                    ipcClient.onMessage(IPCEventType.pluginAgentToolsAwaiting, handler),
                 state: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentToolsState, { actor }),
                 setFullAccess: (actor: PrivilegedActor, on: boolean) =>
                     invoke(IPCEventType.pluginAgentToolsFullAccess, { actor, on }),
