@@ -32,7 +32,7 @@ export class DevModeLaunchHandler extends IPCHandler<IPCEventType.devModeLaunch>
 
     public async handle(
         window: AppWindow,
-        { projectPath, entry, agent, agentClient }: IPCEvents[IPCEventType.devModeLaunch]["data"],
+        { projectPath, entry, agent, agentClient, agentHidden }: IPCEvents[IPCEventType.devModeLaunch]["data"],
     ): Promise<RequestStatus<{ status: IPCEvents[IPCEventType.devModeLaunch]["response"]["status"] }>> {
         return this.tryUse(async () => {
             // The window's project, not the payload's. Dev Mode compiles and runs the named
@@ -48,6 +48,7 @@ export class DevModeLaunchHandler extends IPCHandler<IPCEventType.devModeLaunch>
                 .launch(requireWindowProject(window, projectPath), entry, {
                     agent: agent === true,
                     ...(agent === true && typeof agentClient === "string" && agentClient.trim() ? { client: agentClient.trim().slice(0, 80) } : {}),
+                    ...(agent === true && agentHidden === true ? { hidden: true } : {}),
                 });
             return { status };
         });
@@ -105,7 +106,7 @@ export class DevModeAgentTakeoverEndHandler extends IPCHandler<IPCEventType.devM
 
 /**
  * Show the project's Dev Mode window, for the author to look at a session an agent holds (its window
- * opens hidden). The window's project, not the payload's, for the reason {@link DevModeLaunchHandler}
+ * may be off screen). The window's project, not the payload's, for the reason {@link DevModeLaunchHandler}
  * gives.
  */
 export class DevModeRevealHandler extends IPCHandler<IPCEventType.devModeReveal> {

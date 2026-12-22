@@ -198,10 +198,12 @@ export const playtestStart: AgentToolHandler = async (args, { ctx, request, foll
     const entriesBefore = before.success && before.data.kind === "state" && before.data.state.ready
         ? before.data.state.entries
         : -1;
-    // As the agent: the window opens hidden and read-only, and closes after five idle minutes.
+    // As the agent: the window comes up without taking the author's focus - or stays off screen when
+    // they do not have Studio follow the agent - is read-only, and closes after five idle minutes.
     let status = await refusedWhileAuthorPlays(() => service.launch(entry, {
         agent: true,
         ...(request.clientName ? { agentClient: request.clientName } : {}),
+        ...(follow.getState().follow ? {} : { agentHidden: true }),
     }));
     // The launch answers once the window is asked for; compiling follows. Wait (bounded) for the game
     // to be running so the next playtest call has something to act on.

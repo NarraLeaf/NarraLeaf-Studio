@@ -101,6 +101,8 @@ export type DevModeLaunchOptions = {
     agent?: boolean;
     /** That agent's client name, for the notice the window shows. */
     client?: string;
+    /** Open that agent's window off screen; see `agentHidden` on `IPCEventType.devModeLaunch`. */
+    hidden?: boolean;
 };
 
 /** What an agent asks for that would move the author's own game: every act, and settling a line, which may click. */
@@ -327,7 +329,7 @@ export class DevModeManager {
             return Promise.reject(new Error(refusal));
         }
         const requestedAt = Date.now();
-        const agent = options.agent === true ? { client: options.client } : null;
+        const agent = options.agent === true ? { client: options.client, hidden: options.hidden === true } : null;
         const key = this.projectKey(projectPath);
         const generation = this.stopGenerations.get(key) ?? 0;
         return this.enqueue(projectPath, () => {
@@ -426,7 +428,7 @@ export class DevModeManager {
         projectPath: string,
         entry: DevModeEntry,
         requestedAt: number,
-        agent: { client?: string } | null,
+        agent: { client?: string; hidden: boolean } | null,
     ): Promise<DevModeStatus> {
         if (agent && this.isAuthorPlaying(projectPath)) {
             throw authorsSessionError();
@@ -453,7 +455,7 @@ export class DevModeManager {
             // Before the window, so a revision that cannot be read refuses the launch instead of
             // opening a Dev Mode window that then has nothing to show.
             await this.resolveLaunchSource(session);
-            await this.startOrFocusWindow(session);
+            await this.startOrFocusWindow(session, agent?.hidden === true);
             await this.compileAndSendBundle(session, "starting");
             this.watchProjectFiles(session);
             return session.status;
@@ -602,9 +604,9 @@ export class DevModeManager {
     /**
      * Hand the session to an agent, or back to the author.
      *
-     * While an agent holds it, the window an agent's launch opens is hidden and stays hidden until the
-     * author asks to see it ({@link reveal}); its page turns away the author's own pointer and keys, so
-     * a stray click cannot move the game out from under the agent's play-test; closing it hides it
+     * While an agent holds it, the window comes up without taking the author's focus; its page turns
+     * away the author's own pointer and keys, so a stray click cannot move the game out from under the
+     * agent's play-test; closing it hides it, until the author asks to see it again ({@link reveal}),
      * instead of ending the session; and the session is stopped after {@link DEV_MODE_AGENT_IDLE_MS}
      * without a play-test call. The author's own launch takes the session back. The workspace asks
      * before the author stops or relaunches a held session.
@@ -673,7 +675,7 @@ export class DevModeManager {
         }
     }
 
-    private async startOrFocusWindow(session: DevModeSession): Promise<void> {
+    private async startOrFocusWindow(session: DevModeSession, hidden = false): Promise<void> {
         if (session.window && !session.window.isClosed()) {
             if (session.agentHold) {
                 // Left where it is: put away if the author closed it, on screen if they did not.
@@ -701,7 +703,7 @@ export class DevModeManager {
                 zero: session.requestedAt,
                 milestones: [{ name: "windowCreated", at: Math.max(session.requestedAt, Date.now()) }],
             },
-        }, {}, { hidden: session.agentHold !== null });
+        }, {}, { appear: !session.agentHold ? "front" : hidden ? "hidden" : "behind" });
         session.window = window;
         session.windowReady = false;
         window.onClose(() => {

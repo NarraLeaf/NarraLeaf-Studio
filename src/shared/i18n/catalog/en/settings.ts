@@ -417,7 +417,7 @@ export const settings = {
         },
         agentFollow: {
             label: "Follow the agent's edits",
-            description: "Open each page, scene or blueprint an agent changes, bring it to the front and outline the change.",
+            description: "Open each page, scene or blueprint an agent changes, bring it to the front and outline the change. Show the game window when an agent play-tests.",
         },
         projectTrust: {
             label: "Trusted projects",

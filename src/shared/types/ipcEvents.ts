@@ -3253,7 +3253,7 @@ export type IPCDevModeEvents = {
             entry: DevModeEntry;
             /**
              * Launched by an agent's `playtest_start`. The session is then held by the agent: its
-             * window opens hidden, takes no input from the author, hides rather than
+             * window opens without taking the focus, takes no input from the author, hides rather than
              * closes when the author closes it, and is stopped after {@link DEV_MODE_AGENT_IDLE_MS}
              * without a play-test call. Refused (`DevModeAgentErrorCode.authorSession`) while the author
              * has a Dev Mode window of their own open. A launch without it hands the session back to
@@ -3262,6 +3262,8 @@ export type IPCDevModeEvents = {
             agent?: boolean;
             /** The agent's client as it introduced itself (`clientInfo.name`), for the window's notice. */
             agentClient?: string;
+            /** Open the agent's window off screen: the author does not have Studio follow the agent. */
+            agentHidden?: boolean;
         },
         response: {
             status: DevModeStatus;

@@ -9,13 +9,13 @@ import { DevModeManager } from "./DevModeManager";
 import type { DevModeBundleLoadContext, DevModeBundleSource } from "./pipeline/types";
 
 /**
- * A Dev Mode session an agent's play-test opened: hidden, kept running when the author closes its
- * window, handed back by the author's own launch, and stopped after five minutes without a call.
+ * A Dev Mode session an agent's play-test opened: shown without taking the focus, kept running when
+ * the author closes its window, handed back by the author's own launch, and stopped after five minutes without a call.
  */
 
 let root: string;
 let devMode: DevModeManager;
-let launched: { window: FakeWindow; hidden: boolean }[];
+let launched: { window: FakeWindow; appear: string }[];
 /** What the project's workspace window was sent. */
 let workspaceEvents: { type: IPCEventType; payload: unknown }[];
 
@@ -104,9 +104,9 @@ function fakeApp(): App {
         getGlobalState: () => ({ get: () => undefined }),
         projectTrustManager: { isTrusted: () => true },
         getProjectSessionLockManager: () => ({ heldElsewhere: () => null }),
-        launchDevMode: async (_props: unknown, _options: unknown, extra: { hidden?: boolean } = {}) => {
+        launchDevMode: async (_props: unknown, _options: unknown, extra: { appear?: string } = {}) => {
             const window = fakeWindow();
-            launched.push({ window, hidden: extra.hidden === true });
+            launched.push({ window, appear: extra.appear ?? "front" });
             return window;
         },
     } as unknown as App;
@@ -131,13 +131,19 @@ afterEach(async () => {
 });
 
 describe("a Dev Mode session an agent opened", () => {
-    it("opens its window hidden and tells the window it is held", async () => {
+    it("opens its window without taking the focus and tells the window it is held", async () => {
         await expect(devMode.launch(root, SURFACE_ENTRY, { agent: true })).resolves.toBe("running");
 
         expect(launched).toHaveLength(1);
-        expect(launched[0].hidden).toBe(true);
+        expect(launched[0].appear).toBe("behind");
         expect(devMode.isAgentHeld(root)).toBe(true);
         expect(holdEvents(launched[0].window)).toEqual([{ held: true }]);
+    });
+
+    it("opens its window off screen when the author does not follow the agent", async () => {
+        await devMode.launch(root, SURFACE_ENTRY, { agent: true, hidden: true });
+
+        expect(launched[0].appear).toBe("hidden");
     });
 
     it("names the agent's client to the window", async () => {
@@ -149,7 +155,7 @@ describe("a Dev Mode session an agent opened", () => {
     it("an author's launch opens a visible window that is not held", async () => {
         await devMode.launch(root, SURFACE_ENTRY);
 
-        expect(launched[0].hidden).toBe(false);
+        expect(launched[0].appear).toBe("front");
         expect(devMode.isAgentHeld(root)).toBe(false);
         expect(holdEvents(launched[0].window)).toEqual([]);
     });

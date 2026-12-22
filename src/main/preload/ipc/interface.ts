@@ -582,12 +582,13 @@ export const IPCInterface: RendererPreloadedInterface = {
     },
 
     devMode: {
-        launch: (projectPath: string, entry: DevModeEntry, options?: { agent?: boolean; agentClient?: string }) =>
+        launch: (projectPath: string, entry: DevModeEntry, options?: { agent?: boolean; agentClient?: string; agentHidden?: boolean }) =>
             ipcClient.invoke(IPCEventType.devModeLaunch, {
                 projectPath,
                 entry,
                 ...(options?.agent ? { agent: true } : {}),
                 ...(options?.agent && options.agentClient ? { agentClient: options.agentClient } : {}),
+                ...(options?.agent && options.agentHidden ? { agentHidden: true } : {}),
             }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
         takeOverFromAgent: (projectPath: string) =>
             ipcClient.invoke(IPCEventType.devModeAgentTakeOver, { projectPath }) as Promise<RequestStatus<{ takenOver: boolean }>>,

@@ -18,6 +18,8 @@ type DevModeServiceEvents = {
 export type DevModeCaller = {
     agent?: boolean;
     agentClient?: string;
+    /** Open the agent's window off screen; the author does not have Studio follow the agent. */
+    agentHidden?: boolean;
 };
 
 /** An agent asked to start or stop Dev Mode while the author has a window of their own open. */
@@ -129,7 +131,7 @@ export class DevModeService extends Service<DevModeService> {
 
     /**
      * Show the Dev Mode window. The way the author looks at a session an agent holds whose window is
-     * off screen, where it opens; it stays read-only.
+     * off screen - they closed it, or do not have Studio follow the agent; it stays read-only.
      */
     public async reveal(): Promise<boolean> {
         const result = await getInterface().devMode.reveal(this.projectPath());
@@ -190,6 +192,7 @@ export class DevModeService extends Service<DevModeService> {
             const result = await getInterface().devMode.launch(this.projectPath(), entry, {
                 agent: caller.agent === true,
                 ...(caller.agent && caller.agentClient ? { agentClient: caller.agentClient } : {}),
+                ...(caller.agent && caller.agentHidden ? { agentHidden: true } : {}),
             });
             if (!result.success && result.code === DevModeAgentErrorCode.authorSession) {
                 refused = new DevModeAuthorSessionError(result.error);

@@ -2521,21 +2521,22 @@ export class App extends BaseApp {
     }
 
     /**
-     * Open a Dev Mode window. `hidden` leaves it off screen and unfocused: the window an agent's
-     * play-test runs in, which the author opens from the status bar when they want to watch. It keeps
-     * rendering while hidden (no background throttling), so its frames, timers and captures run as
-     * they would on screen.
+     * Open a Dev Mode window. `appear` says how it arrives: `front` takes the focus, as the author's
+     * own launch does; `behind` shows it without taking the focus, and `hidden` leaves it off screen
+     * until the author opens it from the status bar - both for the window an agent's play-test runs in.
+     * Those keep rendering covered or hidden (no background throttling), so their frames, timers and
+     * captures run as they would in front.
      */
     async launchDevMode(
         props: WindowProps[WindowAppType.DevMode],
         options: Partial<Electron.BrowserWindowConstructorOptions> = {},
-        { hidden = false }: { hidden?: boolean } = {},
+        { appear = "front" }: { appear?: "front" | "behind" | "hidden" } = {},
     ): Promise<AppWindow<WindowAppType.DevMode>> {
         const config: WindowConfig<WindowAppType.DevMode> = {
             windowType: WindowAppType.DevMode,
             isolated: true,
             // `focus()` on a hidden window orders it front on macOS, so a hidden one must not autofocus.
-            autoFocus: !hidden,
+            autoFocus: appear === "front",
             preload: this.getPreloadScript(),
             options: {
                 minWidth: 900,
@@ -2551,7 +2552,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.DevMode>(this, config, props);
-        if (hidden) {
+        if (appear !== "front") {
             window.win.webContents.setBackgroundThrottling(false);
         }
         window.setTitle(this.windowTitle("devMode"));
@@ -2579,9 +2580,11 @@ export class App extends BaseApp {
         // Do not rely only on renderer `appWindowReady` + showWhenReady: if the renderer never
         // announces ready (crash, IPC timing, aborted load), the window would stay hidden while
         // DevModeManager still reports running. Show as soon as main navigation completes.
-        if (!hidden) {
+        if (appear === "front") {
             await window.show();
             window.win.focus();
+        } else if (appear === "behind") {
+            window.win.showInactive();
         }
 
         window.onKeyUp("F12", () => {

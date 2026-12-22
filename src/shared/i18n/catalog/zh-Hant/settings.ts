@@ -392,7 +392,7 @@ export const settings = {
         },
         agentFollow: {
             label: "跟隨 Agent 的修改",
-            description: "Agent 每次修改時開啟對應的頁面、場景或藍圖，切到前台並標出改動"
+            description: "Agent 每次修改時開啟對應的頁面、場景或藍圖，切到前台並標出改動；Agent 試玩時顯示遊戲視窗"
         },
         projectTrust: {
             label: "受信任的專案",
