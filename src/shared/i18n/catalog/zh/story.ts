@@ -831,7 +831,7 @@ export const story = {
                 sound: "声音",
                 flow: "流程",
                 data: "变量",
-                utils: "其他",
+                utils: "工具",
                 invalid: "无效行",
                 empty: "空行",
             },

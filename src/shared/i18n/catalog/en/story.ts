@@ -939,7 +939,7 @@ export const story = {
                 sound: "Sound",
                 flow: "Flow",
                 data: "Variables",
-                utils: "Other",
+                utils: "Tools",
                 invalid: "Invalid rows",
                 empty: "Blank lines",
             },
