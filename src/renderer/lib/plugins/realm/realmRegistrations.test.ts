@@ -1,10 +1,164 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PluginApp } from "@/plugin";
+import { i18nStore } from "@/lib/i18n";
 import { createPluginPrivilegedFacade } from "@/lib/app/privilegedFacade";
+import { FocusManager } from "@/lib/workspace/services/ui/FocusManager";
+import { KeybindingService } from "@/lib/workspace/services/ui/KeybindingService";
+import { PanelService } from "@/lib/workspace/services/ui/PanelService";
+import { UIStore } from "@/lib/workspace/services/ui/UIStore";
+import { StoryService } from "@/lib/workspace/services/story/StoryService";
+import { Services, type WorkspaceContext } from "@/lib/workspace/services/services";
+import type { WorkspacePluginDescriptor } from "@shared/types/plugins";
+import { createPluginApp } from "../pluginRuntime";
+import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
+import { createPluginRealmHost, type PluginRealmHost } from "./host";
 import { PRIVILEGED_SUBSCRIPTIONS } from "./protocol";
+import { createRealmPluginApp } from "./realmApp";
+
+/**
+ * A plugin in a frame against what really holds its registrations: the app Studio builds for it,
+ * over the store the window is drawn from. `realm.test.ts` answers each registration with a cleanup
+ * of its own, so it cannot see one registration taking out another that has the same id.
+ */
+const PLUGIN_ID = "com.example.demo";
+
+const descriptor = {
+    plugin: { id: PLUGIN_ID, version: "1.0.0" },
+    manifest: {
+        manifestVersion: 2,
+        id: PLUGIN_ID,
+        name: "Demo",
+        version: "1.0.0",
+        entries: { studio: "main.js" },
+        contributes: { blueprintNodes: [], widgets: [], locales: [] },
+        permissions: [],
+    },
+    entryUrl: `app://plugins/${PLUGIN_ID}/main.js`,
+} as unknown as WorkspacePluginDescriptor;
+
+const teardown: Array<() => void> = [];
+
+async function connect() {
+    const store = new UIStore();
+    const keybindings = new KeybindingService(new FocusManager(), store);
+    const story = new StoryService();
+    vi.spyOn(story, "listStories").mockReturnValue([]);
+    const services = new Map<Services, unknown>([
+        [Services.UI, {
+            panels: new PanelService(store),
+            keybindings,
+            getStore: () => store,
+            editor: { open: vi.fn() },
+            notifications: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+        }],
+        [Services.Assets, { getAssets: () => ({}) }],
+        [Services.ServiceAssets, {}],
+        [Services.BlueprintNodeCatalog, {}],
+        [Services.Story, story],
+        [Services.UIDocument, { getDocument: () => ({ surfaces: [] }) }],
+        [Services.LocalBlueprint, { getBlueprintDocument: () => ({ blueprints: {} }) }],
+        [Services.Localization, { getKeysIfLoaded: () => undefined }],
+        [Services.WorkspaceFreeze, { isFrozen: () => false, getReason: () => null, onChanged: () => () => undefined }],
+        [Services.WorkspaceReload, {}],
+        [Services.UIEditorState, {}],
+    ]);
+    const ctx = { services: { get: (service: Services) => services.get(service) } } as unknown as WorkspaceContext;
+    const real = createPluginApp(ctx, descriptor, {} as PluginApp["privileged"]);
+
+    const channel = new MessageChannel();
+    const hostEndpoint: RealmEndpoint = createRealmEndpoint(channel.port1 as unknown as RealmPort, { label: "host" });
+    const realmEndpoint: RealmEndpoint = createRealmEndpoint(channel.port2 as unknown as RealmPort, { label: "realm" });
+    const logs: string[] = [];
+    const host: PluginRealmHost = createPluginRealmHost(real.app, hostEndpoint, {
+        testProtocolVersion: 1,
+        viewUrl: "app://pf-0123456789abcdef0123456789abcdef/view.html",
+        log: (level, message) => logs.push(`${level} ${message}`),
+    });
+    teardown.push(() => {
+        host.dispose();
+        real.dispose();
+        hostEndpoint.close();
+        realmEndpoint.close();
+    });
+    const components: unknown[] = [];
+    const { app, settled } = await createRealmPluginApp(realmEndpoint, {
+        views: {
+            component: component => {
+                const known = components.indexOf(component);
+                return known >= 0 ? known + 1 : components.push(component);
+            },
+            icon: () => undefined,
+        },
+    });
+    /** Everything sent so far has been handled, in Studio and back. */
+    const idle = async (): Promise<void> => {
+        for (let round = 0; round < 3; round += 1) {
+            await realmEndpoint.call("log", "info", "idle");
+        }
+    };
+    return { app, settled, idle, store, keybindings, story, logs: () => logs.filter(line => !line.endsWith(" idle")) };
+}
+
+const Panel = (): null => null;
+const nothing = (): void => undefined;
+
+afterEach(() => {
+    for (const run of teardown.splice(0)) {
+        run();
+    }
+    i18nStore.setLocale("en");
+    vi.restoreAllMocks();
+});
+
+describe("taking a registration back and making it again with the same id", () => {
+    // `stop(); stop = register({ id: same, ... })`: how a plugin changes a label or a badge.
+    it.each(["once Studio has accepted it", "before Studio has answered"])("leaves the new one, %s", async moment => {
+        const { app, settled, idle, store, keybindings, story } = await connect();
+        const { ui } = app.services;
+        const actionId = `${PLUGIN_ID}.act`;
+        const groupId = `${PLUGIN_ID}.menu`;
+        const panelId = `${PLUGIN_ID}.panel`;
+        const keyId = `${PLUGIN_ID}.key`;
+        const storyId = `${PLUGIN_ID}.say`;
+        const make = (label: string) => [
+            ui.actions.register({ id: actionId, label, onClick: nothing }),
+            ui.actions.registerGroup({ id: groupId, label, items: [] }),
+            ui.panels.register({ id: panelId, title: label, position: "left", component: Panel } as never),
+            ui.keybindings.register({ id: keyId, key: "ctrl+k", description: label, handler: nothing } as never),
+            app.services.story.actions.register({ id: storyId, label, createBlock: nothing } as never),
+        ];
+        const stops = make("Before");
+        if (moment.startsWith("once")) {
+            await settled();
+        }
+        for (const stop of stops) {
+            void stop();
+        }
+        const again = make("After");
+        await settled();
+        await idle();
+
+        expect(store.getActions().map(action => action.label)).toEqual(["After"]);
+        expect(store.getActionGroups().map(group => group.label)).toEqual(["After"]);
+        expect(store.getPanels().map(panel => panel.title)).toEqual(["After"]);
+        expect(keybindings.getAll().filter(binding => binding.id === keyId).map(binding => binding.description)).toEqual(["After"]);
+        expect(story.listPluginActions().map(action => action.label)).toEqual(["After"]);
+
+        // And the new ones can be taken back in their turn.
+        for (const stop of again) {
+            void stop();
+        }
+        await idle();
+        expect(store.getActions()).toEqual([]);
+        expect(store.getActionGroups()).toEqual([]);
+        expect(store.getPanels()).toEqual([]);
+        expect(story.listPluginActions()).toEqual([]);
+    });
+});
 
 describe("the subscriptions among the privileged members", () => {
     it("are exactly the facade's: each listed one exists, and none is missing", () => {
-        const facade = createPluginPrivilegedFacade({ id: "com.example.demo", version: "1.0.0" }).app;
+        const facade = createPluginPrivilegedFacade(descriptor.plugin).app;
         const found: string[] = [];
         const visit = (node: object, prefix: string): void => {
             for (const [key, value] of Object.entries(node)) {

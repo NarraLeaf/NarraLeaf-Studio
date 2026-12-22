@@ -158,26 +158,62 @@ export async function createRealmPluginApp(
         console.warn(`[plugin:${pluginId}] ${message}`);
     };
 
-    let pending: Promise<unknown>[] = [];
-    const sent = <T,>(promise: Promise<T>): Promise<T> => {
-        pending.push(promise);
+    const log = (level: RuntimePluginLogLevel, message: string): void => endpoint.send("log", level, message);
+
+    /** Registrations Studio has not accepted yet, and the ones refused before `settled` reported them. */
+    const unsettled = new Set<Promise<unknown>>();
+    /**
+     * The take-backs still waiting to learn which registration they are about; settles when all of
+     * them have gone out. Null when there are none, which is nearly always.
+     *
+     * Studio takes a registration back by the id it was made with. A plugin that refreshes a label
+     * says `stop(); stop = register({ id, ... })` with the same id, so the take-back has to reach
+     * Studio before the registration that follows it - or it takes the new one away.
+     */
+    let takingBack: Promise<unknown> | null = null;
+    /** Send something after every take-back the plugin asked for before it: at once, unless one waits. */
+    const inOrder = <T,>(send: () => Promise<T>): Promise<T> => (takingBack ? takingBack.then(send) : send());
+
+    /** Ask Studio to register or open something. */
+    const ask = <T,>(method: string, ...args: unknown[]): Promise<T> => {
+        const answer = inOrder(() => endpoint.call<T>(method, ...args));
+        unsettled.add(answer);
         // Observed, so a refusal the loader reports through `settled` is not also an unhandled one.
-        promise.catch(() => undefined);
-        return promise;
+        answer.then(() => unsettled.delete(answer), () => undefined);
+        return answer;
     };
     const disposer = (token: Promise<RealmRegistration>): PluginCleanup => {
+        let accepted: RealmRegistration | undefined;
         let done = false;
+        token.then(value => {
+            accepted = value;
+        }, () => undefined);
         return () => {
             if (done) {
                 return;
             }
             done = true;
-            void token.then(value => endpoint.send("dispose", value)).catch(() => undefined);
+            if (accepted !== undefined) {
+                endpoint.send("dispose", accepted);
+                return;
+            }
+            // Studio has not said yet which registration this is. What the plugin registers next
+            // waits for that answer, so the order it wrote is the order Studio sees.
+            const all = Promise.all([
+                takingBack,
+                token.then(value => endpoint.send("dispose", value), () => undefined),
+            ]);
+            takingBack = all;
+            void all.then(() => {
+                if (takingBack === all) {
+                    takingBack = null;
+                }
+            });
         };
     };
     /** Register something with Studio and answer, at once, with the function that takes it back. */
     const register = (method: string, ...args: unknown[]): PluginCleanup =>
-        disposer(sent(endpoint.call<RealmRegistration>(method, ...args)));
+        disposer(ask<RealmRegistration>(method, ...args));
 
     // --- shaping definitions for the crossing ------------------------------------------------
 
@@ -303,7 +339,6 @@ export async function createRealmPluginApp(
      * The `game` a node's execute sees while it runs in the editor: the same empty environment
      * Studio's own page gives a plugin node there, built here because it is made of functions.
      */
-    const log = (level: RuntimePluginLogLevel, message: string): void => endpoint.send("log", level, message);
     const gameOnly = (namespace: string) => (): never => refuse(
         `[plugin:${pluginId}] app.game.${namespace} is only available in a game runtime entry.`,
     );
@@ -381,7 +416,7 @@ export async function createRealmPluginApp(
         const method = `privileged.${path}`;
         node[parts[parts.length - 1]] = subscriptions.has(path)
             ? (handler: unknown) => {
-                const cancel = disposer(sent(endpoint.call<RealmRegistration>(method, handler)));
+                const cancel = disposer(ask<RealmRegistration>(method, handler));
                 return { cancel: () => void cancel() };
             }
             : (...args: unknown[]) => endpoint.call(method, ...args);
@@ -498,9 +533,10 @@ export async function createRealmPluginApp(
                 },
                 editors: {
                     open: (tab, groupId) => {
-                        void sent(endpoint.call("ui.editors.open", plainTab(tab as EditorTabDefinition), groupId));
+                        void ask("ui.editors.open", plainTab(tab as EditorTabDefinition), groupId);
                     },
-                    close: (tabId, groupId) => endpoint.send("ui.editors.close", tabId, groupId),
+                    // In order with the opening it may be about.
+                    close: (tabId, groupId) => void inOrder(async () => endpoint.send("ui.editors.close", tabId, groupId)),
                 },
                 keybindings: {
                     register: keybinding => register("ui.keybindings.register", plainKeybinding(keybinding)),
@@ -540,7 +576,7 @@ export async function createRealmPluginApp(
             localization: {
                 listKeys: () => mirror.localizationKeys,
                 registerWords: (source: PluginWordsSource) => {
-                    const token = sent(endpoint.call<RealmRegistration>("localization.registerWords", [...source.list()]));
+                    const token = ask<RealmRegistration>("localization.registerWords", [...source.list()]);
                     const unsubscribe = source.subscribe?.(() => {
                         void token
                             .then(value => endpoint.send("localization.updateWords", value, [...source.list()]))
@@ -566,17 +602,17 @@ export async function createRealmPluginApp(
             },
             blueprintNodes: {
                 register: def => {
-                    void sent(endpoint.call("blueprintNodes.register", plainNode(def)));
+                    void ask("blueprintNodes.register", plainNode(def));
                 },
                 registerMany: defs => {
-                    void sent(endpoint.call("blueprintNodes.registerMany", defs.map(plainNode)));
+                    void ask("blueprintNodes.registerMany", defs.map(plainNode));
                 },
                 registerDynamicSelectOptionsSource: (sourceId, provider) => {
-                    const token = sent(endpoint.call<RealmRegistration>(
+                    const token = ask<RealmRegistration>(
                         "blueprintNodes.registerDynamicSelectOptionsSource",
                         sourceId,
                         provider(),
-                    ));
+                    );
                     const entry = { provider, token };
                     selectSources.add(entry);
                     const dispose = disposer(token);
@@ -601,9 +637,9 @@ export async function createRealmPluginApp(
         app,
         init,
         settled: async () => {
-            while (pending.length > 0) {
-                const batch = pending;
-                pending = [];
+            while (unsettled.size > 0) {
+                const batch = [...unsettled];
+                unsettled.clear();
                 await Promise.all(batch);
             }
         },
