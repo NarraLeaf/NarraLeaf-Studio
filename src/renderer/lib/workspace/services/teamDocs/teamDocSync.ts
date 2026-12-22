@@ -17,10 +17,10 @@ import {
     contentFor,
     decodeBase64,
     encodeBase64,
-    inSameFolder,
     isAssetContentPath,
     isAssetOrderPath,
     manifestOf,
+    nameOf,
     otherSpelling,
     PRESENT,
     surveySince,
@@ -1888,14 +1888,16 @@ export class TeamDocSync {
      * capitals is sent - and when it came back from the server and was applied like anybody's, the
      * file the author had just renamed was deleted, with its own removal sent on the next look.
      *
-     * A file listed under another spelling of a folder on the way is not this: that one is the file
-     * `path` names, under the disk's own name for the folder (see `surveySince`), and is removed.
+     * A file listed under another spelling of a folder on the way, and under the same name of its
+     * own, is not this: that one is the file `path` names, under the disk's own name for the folder
+     * (see `surveySince`), and is removed. It is the file's own name that says it was renamed,
+     * whatever the folders on the way are called.
      */
     private async givenAnotherName(files: TeamFilePorts, path: string): Promise<boolean> {
         const listed = await files.list("whole");
         if (listed.includes(path)) return false;
         const under = otherSpelling(listed, path);
-        return under !== undefined && inSameFolder(under, path);
+        return under !== undefined && nameOf(under) !== nameOf(path);
     }
 
     /**

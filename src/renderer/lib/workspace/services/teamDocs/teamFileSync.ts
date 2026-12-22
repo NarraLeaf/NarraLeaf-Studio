@@ -253,6 +253,11 @@ export function inSameFolder(a: string, b: string): boolean {
     return a.slice(0, a.lastIndexOf("/") + 1) === b.slice(0, b.lastIndexOf("/") + 1);
 }
 
+/** A file's own name: the last part of its path. */
+export function nameOf(path: string): string {
+    return path.slice(path.lastIndexOf("/") + 1);
+}
+
 /** Paths by the name a disk that ignores case and form knows them by. */
 function bySpelling(paths: Iterable<string>): Map<string, string[]> {
     const out = new Map<string, string[]>();
@@ -313,6 +318,14 @@ export async function changesSince(
  * teammate's `Scripts/` the same way, and came back again - for good. Such a file is the agreed one
  * under this disk's own spelling of the folder: it is compared, and sent when edited, by the path
  * that was agreed.
+ *
+ * ❗ **That is said of the folders on the way, and never of the file's own name.** `Scripts/intro.ts`
+ * listed as `scripts/Intro.ts` is a file the author renamed, in a folder this disk spells its own
+ * way. Taken whole for "the folder's spelling", the rename was not sent - while a file edited in
+ * the same look to name it `./Intro` was, and on a teammate's disk that tells names apart the two
+ * no longer met. So the file's name is held against the agreed one by itself: where it differs the
+ * file was renamed, and it is sent under the folder the project has with the name it was given
+ * (`Scripts/Intro.ts`), old name first as any rename is.
  */
 export async function surveySince(
     ports: TeamFilePorts,
@@ -323,11 +336,13 @@ export async function surveySince(
     const merged = new Map<string, string>();
     const heldBack: string[] = [];
     const removed: string[] = [];
-    // A listed spelling that is not agreed, with the agreed path whose file it is: given that name
-    // by the author (`renamed`), or the same file under this disk's spelling of a folder (`kept`).
-    const respelt = new Map<string, { from: string; how: "renamed" | "kept" }>();
+    // A listed spelling that is not agreed, with the agreed path whose file it is: the same file
+    // under this disk's spelling of a folder (`to` is then the agreed path itself), or one the
+    // author gave another name, which the project is to have it under as `to`.
+    const respelt = new Map<string, { from: string; to: string }>();
     // Worked out only when something was made or removed, which is on few of the looks.
     let listed: Map<string, string[]> | null = null;
+    let agreed: Map<string, string[]> | null = null;
     for (const path of reference.keys()) {
         if (now.has(path) || isAssetContentPath(path)) continue;
         // Compared only among the files this manifest covers: a path outside it may be on disk (a
@@ -352,13 +367,39 @@ export async function surveySince(
         }
         const under = others.find(other => !respelt.has(other));
         if (under === undefined) {
-            if (!answers) removed.push(path);
+            // Every listed spelling is another agreed path's file already. Where one of those is
+            // that path under this disk's name for a folder, this is a second agreed spelling of
+            // it, which the disk keeps no file for.
+            const keeper = answers ? others.map(other => respelt.get(other)).find(was => was !== undefined && was.to === was.from) : undefined;
+            if (keeper !== undefined) {
+                merged.set(path, keeper.from);
+                unshared.push({ path, reason: "respelled", sharedAs: keeper.from });
+            } else if (!answers) {
+                removed.push(path);
+            }
             continue;
         }
-        respelt.set(under, { from: path, how: answers && !inSameFolder(path, under) ? "kept" : "renamed" });
+        if (!answers || inSameFolder(path, under)) {
+            respelt.set(under, { from: path, to: under });
+            continue;
+        }
+        // Only folders on the way are spelled another way, as far as the disk's answer says.
+        if (nameOf(under) === nameOf(path)) {
+            respelt.set(under, { from: path, to: path });
+            continue;
+        }
+        // The file's own name differs too. It is another agreed spelling's file where there is
+        // one of that very name (a server from before it refused a second spelling holds both):
+        // this path is then one the disk keeps no file for, as above.
+        const namesake = (agreed ??= bySpelling(reference.keys())).get(foldPath(path))?.find(other => other !== path && nameOf(other) === nameOf(under));
+        if (namesake !== undefined) {
+            merged.set(path, namesake);
+            unshared.push({ path, reason: "respelled", sharedAs: namesake });
+            continue;
+        }
+        respelt.set(under, { from: path, to: `${path.slice(0, path.lastIndexOf("/") + 1)}${nameOf(under)}` });
     }
     const changes: TeamFileChange[] = [];
-    let agreed: Map<string, string[]> | null = null;
     const made = new Map<string, string>();
     for (const [path, digest] of now) {
         if (reference.get(path) === digest) continue;
@@ -366,13 +407,13 @@ export async function surveySince(
         if (!reference.has(path)) {
             const key = foldPath(path);
             const was = respelt.get(path);
-            if (was?.how === "kept") {
+            if (was !== undefined && was.to === was.from) {
                 if (reference.get(was.from) !== digest) changes.push({ path: was.from, bytes: await ports.read(path) });
                 continue;
             }
             if (was !== undefined) {
                 made.set(key, path);
-                changes.push({ path: was.from, bytes: null }, { path, bytes: await ports.read(path), respells: was.from });
+                changes.push({ path: was.from, bytes: null }, { path: was.to, bytes: await ports.read(path), respells: was.from });
                 continue;
             }
             agreed ??= bySpelling(reference.keys());

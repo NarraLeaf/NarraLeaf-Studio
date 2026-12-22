@@ -3018,6 +3018,50 @@ describe("following a team project", () => {
                 await afterScan();
                 expect(Object.fromEntries(ada.disk)).toEqual({ [OTHER]: "other, edited" });
             });
+
+            it("sends a file renamed under it by the folder the project has, so a file that names it still finds it", async () => {
+                // The file's own name changed, and so did the file that imports it, in one look.
+                // The rename was read as the folder's spelling and not sent; the importer was. On a
+                // teammate's disk that tells names apart, the import then named no file.
+                const MAIN = "Scripts/main.ts";
+                const server = new FakeServer();
+                server.oneSpelling = true;
+                const ada = new Window(server, "ada", true);
+                ada.foldsNames = true;
+                const bob = new Window(server, "bob", true);
+                await ada.sync.start();
+                await bob.sync.start();
+                ada.writeFile(OTHER, "other");
+                await afterScan();
+                bob.writeFile(AGREED, "module");
+                bob.writeFile(MAIN, "import './intro'");
+                await afterScan();
+                expect(Object.fromEntries(ada.disk)).toEqual({ [OTHER]: "other", [HERE]: "module", "scripts/main.ts": "import './intro'" });
+
+                ada.disk.delete(HERE);
+                ada.disk.set("scripts/Intro.ts", "module");
+                ada.writeFile("scripts/main.ts", "import './Intro'");
+                await afterScan();
+
+                const project = { [OTHER]: "other", "Scripts/Intro.ts": "module", [MAIN]: "import './Intro'" };
+                expect(Object.fromEntries(server.files)).toEqual(project);
+                // Where names are told apart, the import resolves: the module is beside the importer.
+                expect(Object.fromEntries(bob.disk)).toEqual(project);
+                expect(Object.fromEntries(ada.disk)).toEqual({ [OTHER]: "other", "scripts/Intro.ts": "module", "scripts/main.ts": "import './Intro'" });
+                expect(ada.state?.files).toEqual({ [OTHER]: "d:other", "Scripts/Intro.ts": "d:module", [MAIN]: "d:import './Intro'" });
+                expect(server.respellingsRefused).toEqual([]);
+                for (const window of [ada, bob]) {
+                    expect(window.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+                    expect(window.notices.filter(notice => notice.kind === "unshared")).toEqual([]);
+                }
+
+                // And that is the end of it: nothing goes back and forth.
+                const settledAt = server.log.length;
+                ada.writeFile("scripts/main.ts", "import './Intro'");
+                bob.writeFile(MAIN, "import './Intro'");
+                await afterScan();
+                expect(server.log.length).toBe(settledAt);
+            });
         });
     });
 });

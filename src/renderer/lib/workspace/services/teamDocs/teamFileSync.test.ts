@@ -338,6 +338,37 @@ describe("a file given another spelling of its name, in what a look at the folde
         ]);
     });
 
+    it("sends a file renamed under such a folder by the folder the project has and the name it was given", async () => {
+        // Only the folder's spelling says nothing was renamed. Read as "the agreed file under this
+        // disk's name for the folder", a rename of the file itself was never sent - while a file
+        // edited in the same look to name it by its new name was.
+        const agreed = new Map([["Scripts/intro.ts", "d:module"], ["Scripts/main.ts", "d:import intro"]]);
+        const files = new Map([["scripts/Intro.ts", "module"], ["scripts/main.ts", "import Intro"]]);
+        const survey = await surveySince(folder(files, true), agreed, "whole");
+        expect(survey.changes).toEqual([
+            { path: "Scripts/intro.ts", bytes: null },
+            { path: "Scripts/Intro.ts", bytes: text("module"), respells: "Scripts/intro.ts" },
+            { path: "Scripts/main.ts", bytes: text("import Intro") },
+        ]);
+        expect(survey.unshared).toEqual([]);
+
+        // Once that is agreed, the file is the agreed one under this disk's name for the folder.
+        const after = new Map([["Scripts/Intro.ts", "d:module"], ["Scripts/main.ts", "d:import Intro"]]);
+        expect((await surveySince(folder(files, true), after, "whole")).changes).toEqual([]);
+    });
+
+    it("does not read two agreed spellings as a rename where the folder lists one of them under its own name for a folder", async () => {
+        // A server from before it refused a second spelling holds both. The one file here is the
+        // agreed spelling its own name matches; the other is one this disk keeps no file for.
+        const agreed = new Map([["Scripts/intro.ts", "d:first"], ["Scripts/Intro.ts", "d:second"]]);
+        for (const order of [[...agreed], [...agreed].reverse()]) {
+            const survey = await surveySince(folder(new Map([["scripts/Intro.ts", "second"]]), true), new Map(order), "whole");
+            expect(survey.changes).toEqual([]);
+            expect([...survey.merged]).toEqual([["Scripts/intro.ts", "Scripts/Intro.ts"]]);
+            expect(survey.unshared).toEqual([{ path: "Scripts/intro.ts", reason: "respelled", sharedAs: "Scripts/Intro.ts" }]);
+        }
+    });
+
     it("renames to one new spelling, and does not send a second made with it", async () => {
         const files = new Map([["scripts/INTRO.ts", "one"], ["scripts/Intro.ts", "two"]]);
         const survey = await surveySince(folder(files, false), new Map([["scripts/intro.ts", "d:same"]]), "whole");
