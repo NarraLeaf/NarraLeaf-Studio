@@ -109,7 +109,7 @@ function EnlargedHelpClip({ topic, onClose }: { topic: HelpTopic; onClose: () =>
             {...{ [ENLARGED_HELP_CLIP_ATTRIBUTE]: "" }}
             onClick={onClose}
             // Above the popover (`z-[120]`), which it may have been opened from.
-            className="fixed inset-0 z-[130] flex cursor-zoom-out items-center justify-center bg-black/60 p-8"
+            className="fixed inset-0 z-[130] flex cursor-zoom-out items-center justify-center bg-surface/80 p-8"
         >
             <div className="relative" style={{ width: "min(100%, 1120px, calc((100vh - 4rem) * 1.6))" }}>
                 <HelpClipPicture topic={topic} />
