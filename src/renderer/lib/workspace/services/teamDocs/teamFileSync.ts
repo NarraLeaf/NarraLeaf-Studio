@@ -69,7 +69,16 @@ export function isTransferId(value: unknown): value is string {
 }
 
 /** One file whose content differs from what this window and the server last agreed. */
-export type TeamFileChange = { path: string; bytes: TeamFileBytes };
+export type TeamFileChange = {
+    path: string;
+    bytes: TeamFileBytes;
+    /**
+     * On a file put under a new spelling of its name: the spelling it was agreed under. That one's
+     * removal is the change just before this one, and this one is not sent unless it landed - see
+     * {@link surveySince}.
+     */
+    respells?: string;
+};
 
 /**
  * The most a file the server holds itself - a document, or a file small enough to travel inline -
@@ -229,6 +238,11 @@ export function otherSpelling(paths: Iterable<string>, path: string): string | u
     return undefined;
 }
 
+/** Whether two paths are in the same folder, spelled the same way: they differ in the file's own name at most. */
+export function inSameFolder(a: string, b: string): boolean {
+    return a.slice(0, a.lastIndexOf("/") + 1) === b.slice(0, b.lastIndexOf("/") + 1);
+}
+
 /** Paths by the name a disk that ignores case and form knows them by. */
 function bySpelling(paths: Iterable<string>): Map<string, string[]> {
     const out = new Map<string, string[]>();
@@ -274,6 +288,21 @@ export async function changesSince(
  *
  * Spellings are compared as `foldPath` compares them: case, and the composed and decomposed forms
  * of a letter, which are one name on macOS.
+ *
+ * ❗ **A file given another spelling of its name is removed under the old one before it is put under
+ * the new.** `intro.ts` renamed `Intro.ts` is one agreed path that is not listed and one listed path
+ * that is not agreed. Sent new name first, the server - which holds one spelling of a file - refuses
+ * the put while the old name stands, and the look after it sends the same again: the rename never
+ * arrived, and nothing behind it in the list did either. So the two are one change in two steps,
+ * old name first, and the put says which removal it waits for ({@link TeamFileChange.respells}).
+ *
+ * ❗ **Where only a folder on the way is spelled another way, and the disk answers for the agreed
+ * path, nothing was renamed that can be sent.** A folder keeps the name it was made with for as long
+ * as it exists, and nothing here renames one: files a teammate put under `Scripts/` land in this
+ * disk's `scripts/` and are listed there. Read as a rename, that listing was sent back, landed in the
+ * teammate's `Scripts/` the same way, and came back again - for good. Such a file is the agreed one
+ * under this disk's own spelling of the folder: it is compared, and sent when edited, by the path
+ * that was agreed.
  */
 export async function surveySince(
     ports: TeamFilePorts,
@@ -281,17 +310,60 @@ export async function surveySince(
     scope: "whole" | "all",
 ): Promise<TeamFileSurvey> {
     const { manifest: now, unshared } = await look(ports, scope);
-    const changes: TeamFileChange[] = [];
     const merged = new Map<string, string>();
+    const removed: string[] = [];
+    // A listed spelling that is not agreed, with the agreed path whose file it is: given that name
+    // by the author (`renamed`), or the same file under this disk's spelling of a folder (`kept`).
+    const respelt = new Map<string, { from: string; how: "renamed" | "kept" }>();
     // Worked out only when something was made or removed, which is on few of the looks.
-    let agreed: Map<string, string[]> | null = null;
     let listed: Map<string, string[]> | null = null;
+    for (const path of reference.keys()) {
+        if (now.has(path) || isAssetContentPath(path)) continue;
+        // Compared only among the files this manifest covers: a path outside it may be on disk (a
+        // path the kernel stopped sharing as a whole file, because a disk that folds case reads it
+        // as another file, say); it is absent from `now` because it is not looked at, and reporting
+        // it would send its deletion to everybody who still holds it.
+        if (scope === "whole" ? !isWholeFilePath(path) : !isReplayedWhole(path)) continue;
+        listed ??= bySpelling(now.keys());
+        const others = listed.get(foldPath(path)) ?? [];
+        // Asked of the disk, which is what knows: one that tells the two names apart answers
+        // nothing for a file that was removed, and that removal is sent as any other is.
+        const answers = others.length > 0 && (await ports.read(path)) !== null;
+        const kept = others.find(other => reference.has(other));
+        if (kept !== undefined) {
+            if (answers) {
+                merged.set(path, kept);
+                unshared.push({ path, reason: "respelled", sharedAs: kept });
+            } else {
+                removed.push(path);
+            }
+            continue;
+        }
+        const under = others.find(other => !respelt.has(other));
+        if (under === undefined) {
+            if (!answers) removed.push(path);
+            continue;
+        }
+        respelt.set(under, { from: path, how: answers && !inSameFolder(path, under) ? "kept" : "renamed" });
+    }
+    const changes: TeamFileChange[] = [];
+    let agreed: Map<string, string[]> | null = null;
     const made = new Map<string, string>();
     for (const [path, digest] of now) {
         if (reference.get(path) === digest) continue;
         if (digest === PRESENT && reference.has(path)) continue;
         if (!reference.has(path)) {
             const key = foldPath(path);
+            const was = respelt.get(path);
+            if (was?.how === "kept") {
+                if (reference.get(was.from) !== digest) changes.push({ path: was.from, bytes: await ports.read(path) });
+                continue;
+            }
+            if (was !== undefined) {
+                made.set(key, path);
+                changes.push({ path: was.from, bytes: null }, { path, bytes: await ports.read(path), respells: was.from });
+                continue;
+            }
             agreed ??= bySpelling(reference.keys());
             const beside = agreed.get(key)?.find(other => now.has(other)) ?? made.get(key);
             if (beside !== undefined) {
@@ -302,24 +374,7 @@ export async function surveySince(
         }
         changes.push({ path, bytes: await ports.read(path) });
     }
-    for (const path of reference.keys()) {
-        if (now.has(path) || isAssetContentPath(path)) continue;
-        // A path the scope no longer admits is not a file that was removed. What was agreed may
-        // have been written by a Studio that shared more than this one does (a name Windows reads
-        // as another file, say); it is absent from `now` because it is not looked at, and reporting
-        // it would send its deletion to everybody who still holds it.
-        if (scope === "whole" ? !isWholeFilePath(path) : !isReplayedWhole(path)) continue;
-        listed ??= bySpelling(now.keys());
-        const kept = listed.get(foldPath(path))?.find(other => reference.has(other));
-        // Asked of the disk, which is what knows: one that tells the two names apart answers
-        // nothing for a file that was removed, and that removal is sent as any other is.
-        if (kept !== undefined && (await ports.read(path)) !== null) {
-            merged.set(path, kept);
-            unshared.push({ path, reason: "respelled", sharedAs: kept });
-            continue;
-        }
-        changes.push({ path, bytes: null });
-    }
+    for (const path of removed) changes.push({ path, bytes: null });
     return { changes, unshared, merged };
 }
 

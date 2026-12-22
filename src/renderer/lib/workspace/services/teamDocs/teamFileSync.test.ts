@@ -274,3 +274,72 @@ describe("two spellings of one file, in what a look at the folder finds", () => 
         expect([...survey.merged]).toEqual([[decomposed, composed]]);
     });
 });
+
+describe("a file given another spelling of its name, in what a look at the folder finds", () => {
+    const text = (value: string) => new TextEncoder().encode(value);
+    const same = (a: string, b: string) => a.toLowerCase().normalize("NFC") === b.toLowerCase().normalize("NFC");
+    /** A folder: on a disk that keeps one file for two spellings of a name, or one that tells them apart. */
+    const folder = (files: ReadonlyMap<string, string>, foldsNames: boolean) => {
+        const spelled = (path: string) => (foldsNames ? [...files.keys()].find(held => same(held, path)) ?? path : path);
+        return {
+            list: async () => [...files.keys()],
+            read: async (path: string) => (files.has(spelled(path)) ? text(files.get(spelled(path))!) : null),
+            digest: async (bytes: Uint8Array) => `d:${new TextDecoder().decode(bytes)}`,
+        } as unknown as TeamFilePorts;
+    };
+
+    it("removes the old name before it puts the new, on either kind of disk", async () => {
+        const agreed = new Map([["scripts/a.ts", "d:a"], ["scripts/intro.ts", "d:same"], ["scripts/z.ts", "d:z"]]);
+        for (const foldsNames of [true, false]) {
+            const files = new Map([["scripts/Intro.ts", "same"], ["scripts/a.ts", "a, edited"], ["scripts/new.ts", "new"]]);
+            const survey = await surveySince(folder(files, foldsNames), agreed, "whole");
+            expect({ foldsNames, changes: survey.changes }).toEqual({
+                foldsNames,
+                changes: [
+                    { path: "scripts/intro.ts", bytes: null },
+                    { path: "scripts/Intro.ts", bytes: text("same"), respells: "scripts/intro.ts" },
+                    { path: "scripts/a.ts", bytes: text("a, edited") },
+                    { path: "scripts/new.ts", bytes: text("new") },
+                    { path: "scripts/z.ts", bytes: null },
+                ],
+            });
+            expect(survey.unshared).toEqual([]);
+            expect([...survey.merged]).toEqual([]);
+        }
+    });
+
+    it("sends a renamed file's new content with its new name", async () => {
+        const survey = await surveySince(folder(new Map([["scripts/Intro.ts", "edited"]]), true), new Map([["scripts/intro.ts", "d:same"]]), "all");
+        expect(survey.changes).toEqual([
+            { path: "scripts/intro.ts", bytes: null },
+            { path: "scripts/Intro.ts", bytes: text("edited"), respells: "scripts/intro.ts" },
+        ]);
+    });
+
+    it("reads a file under another spelling of a folder as the agreed file, where the disk answers for both", async () => {
+        const agreed = new Map([["Scripts/intro.ts", "d:same"], ["Scripts/Deep/a.ts", "d:a"]]);
+        const unchanged = await surveySince(folder(new Map([["scripts/intro.ts", "same"], ["scripts/deep/a.ts", "a"]]), true), agreed, "whole");
+        expect(unchanged).toEqual({ changes: [], unshared: [], merged: new Map() });
+
+        // Edited, it is sent under the path that was agreed.
+        const edited = await surveySince(folder(new Map([["scripts/intro.ts", "edited"], ["scripts/deep/a.ts", "a"]]), true), agreed, "whole");
+        expect(edited.changes).toEqual([{ path: "Scripts/intro.ts", bytes: text("edited") }]);
+
+        // On a disk that tells the names apart the folder was renamed, and that is what is sent.
+        const moved = await surveySince(folder(new Map([["scripts/intro.ts", "same"]]), false), new Map([["Scripts/intro.ts", "d:same"]]), "whole");
+        expect(moved.changes).toEqual([
+            { path: "Scripts/intro.ts", bytes: null },
+            { path: "scripts/intro.ts", bytes: text("same"), respells: "Scripts/intro.ts" },
+        ]);
+    });
+
+    it("renames to one new spelling, and does not send a second made with it", async () => {
+        const files = new Map([["scripts/INTRO.ts", "one"], ["scripts/Intro.ts", "two"]]);
+        const survey = await surveySince(folder(files, false), new Map([["scripts/intro.ts", "d:same"]]), "whole");
+        expect(survey.changes).toEqual([
+            { path: "scripts/intro.ts", bytes: null },
+            { path: "scripts/INTRO.ts", bytes: text("one"), respells: "scripts/intro.ts" },
+        ]);
+        expect(survey.unshared).toEqual([{ path: "scripts/Intro.ts", reason: "respelled", sharedAs: "scripts/INTRO.ts" }]);
+    });
+});

@@ -86,6 +86,13 @@ class FakeServer {
     oncePerId = false;
     /** The id of every intent asked, in order. */
     readonly intentIds: string[] = [];
+    /**
+     * Refuse a file put at a second spelling of one this project has, as the server does: before the
+     * edit is looked at, with the code `conflict`. Off, this is a server from before it asked.
+     */
+    oneSpelling = false;
+    /** Every file put turned away for its spelling. */
+    readonly respellingsRefused: string[] = [];
 
     /**
      * Answer one call. `link` is the connection it came in on; a test speaking as another author
@@ -145,6 +152,13 @@ class FakeServer {
                 if (away !== null) return { ok: false, problem: away };
                 const earlier = this.oncePerId ? this.log.find(effect => effect.clientId === params.clientId) : undefined;
                 if (earlier !== undefined) return { ok: true, value: { kind: "effect", effect: earlier } };
+                if ((params.document as { doc: string }).doc === "file" && this.oneSpelling && (params.op as { content: unknown }).content !== null) {
+                    const path = (params.document as { path: string }).path;
+                    if (!this.files.has(path) && [...this.files.keys()].some(held => foldPath(held) === foldPath(path))) {
+                        this.respellingsRefused.push(path);
+                        return { ok: false, problem: { code: "conflict", detail: "that path is another spelling of a file this project already has" } };
+                    }
+                }
                 if ((params.document as { doc: string }).doc === "file") return this.putFile(by, params);
                 if (this.refuseNext !== null) {
                     const reason = this.refuseNext;
@@ -331,11 +345,24 @@ class Window {
      */
     foldsNames = false;
 
-    /** The name the folder has for the file `path` reaches, or `path` itself where there is none. */
+    /**
+     * The name the folder has for the file `path` reaches. For a file that is not there yet, `path`
+     * with every folder on the way under the name it already has: a folder keeps the name it was
+     * made with, and a file put into `Scripts/` lands in the `scripts/` that is there.
+     */
     private spelled(path: string): string {
         if (!this.foldsNames) return path;
+        const held = [...this.disk.keys(), ...this.binary.keys()];
         const key = foldPath(path);
-        return [...this.disk.keys(), ...this.binary.keys()].find(held => foldPath(held) === key) ?? path;
+        const same = held.find(other => foldPath(other) === key);
+        if (same !== undefined) return same;
+        const parts = path.split("/");
+        for (let depth = parts.length - 1; depth > 0; depth -= 1) {
+            const folder = `${foldPath(parts.slice(0, depth).join("/"))}/`;
+            const beside = held.find(other => foldPath(other).startsWith(folder));
+            if (beside !== undefined) return [...beside.split("/").slice(0, depth), ...parts.slice(depth)].join("/");
+        }
+        return path;
     }
 
     /** With `withUndo`: the window's undo stacks, and the team's undo over them. */
@@ -2483,6 +2510,258 @@ describe("following a team project", () => {
                 expect(unshared(bob)).toEqual(aside);
                 expect(unshared(ada)).toEqual([]);
                 expect(bob.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            });
+        });
+
+        describe("a file renamed by its capitals alone", () => {
+            const OLD = "scripts/intro.ts";
+            const NEW = "scripts/Intro.ts";
+            const unshared = (window: Window) => window.notices.filter(notice => notice.kind === "unshared");
+            /** A window whose folder is on a disk that keeps one file for both names: Windows, macOS. */
+            const folding = (server: FakeServer, name: string) => {
+                const window = new Window(server, name, true);
+                window.foldsNames = true;
+                return window;
+            };
+            /** The author renames a file in their file manager: the folder lists it under the new name. */
+            const rename = (window: Window, from: string, to: string, text = window.disk.get(from)!) => {
+                window.disk.delete(from);
+                window.writeFile(to, text);
+            };
+            /** Every whole file the server was sent since `from`, in order: its path, and whether it was a removal. */
+            const sent = (server: FakeServer, from: number) => server.log.slice(from)
+                .map(effect => [(effect.document as { path: string }).path, (effect.op as unknown as { content: unknown }).content === null ? "removed" : "put"]);
+            /** A server that holds one spelling of a file, with `OLD` in two windows' folders. */
+            const shared = async (ada: Window, bob: Window, server: FakeServer) => {
+                server.oneSpelling = true;
+                await ada.sync.start();
+                await bob.sync.start();
+                ada.writeFile(OLD, "same");
+                await afterScan();
+                expect(Object.fromEntries(bob.disk)).toEqual({ [OLD]: "same" });
+                return server.log.length;
+            };
+
+            it("is removed under the old name before it is put under the new", async () => {
+                // New name first, the server refused the put for as long as the old name stood - and
+                // it refuses before it looks at the edit, which reads here as a server that cannot be
+                // reached. The same put went out on every look, and nothing listed after it was sent.
+                const server = new FakeServer();
+                const ada = folding(server, "ada");
+                const bob = folding(server, "bob");
+                const from = await shared(ada, bob, server);
+
+                rename(ada, OLD, NEW);
+                await afterScan();
+                await afterScan();
+
+                expect(sent(server, from)).toEqual([[OLD, "removed"], [NEW, "put"]]);
+                expect(server.respellingsRefused).toEqual([]);
+                expect(Object.fromEntries(server.files)).toEqual({ [NEW]: "same" });
+                expect(Object.fromEntries(ada.disk)).toEqual({ [NEW]: "same" });
+                expect(Object.fromEntries(bob.disk)).toEqual({ [NEW]: "same" });
+                expect(ada.state?.files).toEqual({ [NEW]: "d:same" });
+                expect(bob.state?.files).toEqual({ [NEW]: "d:same" });
+                for (const window of [ada, bob]) {
+                    expect(window.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+                    expect(unshared(window)).toEqual([]);
+                }
+            });
+
+            it("is sent the same way from a disk that tells the two names apart", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                const bob = folding(server, "bob");
+                const from = await shared(ada, bob, server);
+
+                rename(ada, OLD, NEW, "edited as well");
+                await afterScan();
+                await afterScan();
+
+                expect(sent(server, from)).toEqual([[OLD, "removed"], [NEW, "put"]]);
+                expect(server.respellingsRefused).toEqual([]);
+                expect(Object.fromEntries(ada.disk)).toEqual({ [NEW]: "edited as well" });
+                expect(Object.fromEntries(bob.disk)).toEqual({ [NEW]: "edited as well" });
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            });
+
+            it("leaves the renamed file where it is when this window's own removal of the old name comes back", async () => {
+                // The old name reaches the renamed file on a disk that keeps one file for both. Applied
+                // like anybody's removal, the window's own deleted the file the author had just renamed.
+                // Here the put that follows cannot be sent, so nothing would have brought it back.
+                const server = new FakeServer();
+                const ada = folding(server, "ada");
+                const bob = folding(server, "bob");
+                const from = await shared(ada, bob, server);
+                server.turnAway = params => ((params.op as { content: unknown }).content === null ? null : { code: "internal", detail: "the server had a fault" });
+
+                rename(ada, OLD, NEW, "renamed and edited");
+                await afterScan();
+                expect(sent(server, from)).toEqual([[OLD, "removed"]]);
+                expect(Object.fromEntries(ada.disk)).toEqual({ [NEW]: "renamed and edited" });
+                expect(ada.sync.getView().conflicts).toEqual([]);
+
+                server.turnAway = null;
+                ada.writeFile(NEW, "renamed and edited");
+                await afterScan();
+                expect(Object.fromEntries(server.files)).toEqual({ [NEW]: "renamed and edited" });
+                expect(Object.fromEntries(ada.disk)).toEqual({ [NEW]: "renamed and edited" });
+                expect(Object.fromEntries(bob.disk)).toEqual({ [NEW]: "renamed and edited" });
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            });
+
+            it("does not put the new name while the removal of the old one is refused, and keeps the author's file", async () => {
+                // A teammate's edit of the file is on the server and has not arrived here yet.
+                const server = new FakeServer();
+                const ada = folding(server, "ada");
+                const bob = folding(server, "bob");
+                const from = await shared(ada, bob, server);
+                server.deaf = true;
+                server.call("carol", "doc.intent", {
+                    clientId: "carol:edit",
+                    document: { doc: "file", path: OLD },
+                    op: { op: "put-file", content: { encoding: "utf8", data: "theirs" } },
+                });
+
+                rename(ada, OLD, NEW, "mine");
+                await afterScan();
+                expect(server.respellingsRefused).toEqual([]);
+                expect(sent(server, from)).toEqual([[OLD, "put"]]);
+                const conflicts = ada.sync.getView().conflicts;
+                // Kept under the name the author gave the file, which is the one in their folder.
+                expect(conflicts).toMatchObject([{ kind: "file", path: NEW, reason: "conflict" }]);
+                expect(new TextDecoder().decode((conflicts[0] as { mine: Uint8Array }).mine)).toBe("mine");
+                // As the server has it, in the one file the folder has for the name.
+                expect(Object.fromEntries(ada.disk)).toEqual({ [NEW]: "theirs" });
+
+                // Once this window has caught up with the teammate's edit (the next effect to arrive
+                // shows the gap), the rename goes on the look after, over what the teammate wrote.
+                server.deaf = false;
+                server.call("carol", "doc.intent", {
+                    clientId: "carol:other",
+                    document: { doc: "file", path: "scripts/other.ts" },
+                    op: { op: "put-file", content: { encoding: "utf8", data: "other" } },
+                });
+                await afterScan();
+                ada.writeFile(NEW, "theirs");
+                await afterScan();
+                await afterScan();
+                expect(sent(server, from)).toEqual([[OLD, "put"], ["scripts/other.ts", "put"], [OLD, "removed"], [NEW, "put"]]);
+                expect(server.respellingsRefused).toEqual([]);
+                expect(Object.fromEntries(server.files)).toEqual({ [NEW]: "theirs", "scripts/other.ts": "other" });
+                expect(Object.fromEntries(ada.disk)).toEqual({ [NEW]: "theirs", "scripts/other.ts": "other" });
+                expect(Object.fromEntries(bob.disk)).toEqual({ [NEW]: "theirs", "scripts/other.ts": "other" });
+
+                // "Use mine" puts the author's version back, under the new name.
+                expect(await ada.sync.overrideConflict(0)).toBe(true);
+                await afterScan();
+                expect(server.files.get(NEW)).toBe("mine");
+                expect(ada.disk.get(NEW)).toBe("mine");
+                expect(bob.disk.get(NEW)).toBe("mine");
+                expect(server.respellingsRefused).toEqual([]);
+            });
+
+            it("keeps the renamed file when a teammate removed it under the old name meanwhile", async () => {
+                // The old name is put back as the server has it: gone. Removed through that name, the
+                // file the author renamed went with it on a disk that keeps one file for both.
+                const server = new FakeServer();
+                const ada = folding(server, "ada");
+                const bob = folding(server, "bob");
+                const from = await shared(ada, bob, server);
+                server.deaf = true;
+                server.call("carol", "doc.intent", { clientId: "carol:gone", document: { doc: "file", path: OLD }, op: { op: "put-file", content: null } });
+
+                rename(ada, OLD, NEW);
+                await afterScan();
+                expect(Object.fromEntries(ada.disk)).toEqual({ [NEW]: "same" });
+
+                server.deaf = false;
+                ada.writeFile(NEW, "same");
+                await afterScan();
+                await afterScan();
+                expect(sent(server, from)).toEqual([[OLD, "removed"], [NEW, "put"]]);
+                expect(server.respellingsRefused).toEqual([]);
+                expect(Object.fromEntries(server.files)).toEqual({ [NEW]: "same" });
+                expect(Object.fromEntries(ada.disk)).toEqual({ [NEW]: "same" });
+                expect(Object.fromEntries(bob.disk)).toEqual({ [NEW]: "same" });
+            });
+
+            it("is sent by a Studio that puts the new name first, to a server from before it refused one, without losing the file", async () => {
+                // The order this window sends in is its own. A teammate's older Studio sends the new
+                // name first; here that is a second spelling set aside until the first is removed.
+                const server = new FakeServer();
+                const ada = folding(server, "ada");
+                await ada.sync.start();
+                ada.writeFile(OLD, "same");
+                await afterScan();
+                for (const [path, data] of [[NEW, "same"], [OLD, null]] as const) {
+                    server.call("carol", "doc.intent", {
+                        clientId: `carol:${path}:${data}`,
+                        document: { doc: "file", path },
+                        op: { op: "put-file", content: data === null ? null : { encoding: "utf8", data } },
+                    });
+                }
+                await afterScan();
+                await afterScan();
+                expect(Object.fromEntries(ada.disk)).toEqual({ [NEW]: "same" });
+                expect(Object.fromEntries(server.files)).toEqual({ [NEW]: "same" });
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            });
+        });
+
+        describe("a folder spelled another way on this disk than in the project", () => {
+            const OTHER = "scripts/other.ts";
+            const AGREED = "Scripts/intro.ts";
+            const HERE = "scripts/intro.ts";
+
+            it("is not sent back as a rename, and its files go on being kept in step by the path agreed", async () => {
+                // A folder keeps the name it was made with. Files a teammate put under `Scripts/` land
+                // in this disk's `scripts/`; read as a rename, that was sent back, landed in the
+                // teammate's `Scripts/` the same way, and came back again - without end.
+                const server = new FakeServer();
+                server.oneSpelling = true;
+                const ada = new Window(server, "ada", true);
+                ada.foldsNames = true;
+                const bob = new Window(server, "bob", true);
+                await ada.sync.start();
+                await bob.sync.start();
+                ada.writeFile(OTHER, "other");
+                ada.writeFile(HERE, "same");
+                await afterScan();
+
+                // Bob's disk tells the names apart: he moves the one file into a folder `Scripts`.
+                bob.disk.delete(HERE);
+                bob.writeFile(AGREED, "same");
+                await afterScan();
+                await afterScan();
+                expect(Object.fromEntries(server.files)).toEqual({ [OTHER]: "other", [AGREED]: "same" });
+                expect(Object.fromEntries(ada.disk)).toEqual({ [OTHER]: "other", [HERE]: "same" });
+                expect(ada.state?.files).toEqual({ [OTHER]: "d:other", [AGREED]: "d:same" });
+
+                const settledAt = server.log.length;
+                await afterScan();
+                await afterScan();
+                expect(server.log.length).toBe(settledAt);
+                expect(server.respellingsRefused).toEqual([]);
+
+                // Edits travel both ways, under the path the project has for the file.
+                ada.writeFile(HERE, "by ada");
+                await afterScan();
+                expect(Object.fromEntries(server.files)).toEqual({ [OTHER]: "other", [AGREED]: "by ada" });
+                expect(bob.disk.get(AGREED)).toBe("by ada");
+                bob.writeFile(AGREED, "by bob");
+                await afterScan();
+                expect(Object.fromEntries(ada.disk)).toEqual({ [OTHER]: "other", [HERE]: "by bob" });
+                for (const window of [ada, bob]) {
+                    expect(window.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+                    expect(window.notices.filter(notice => notice.kind === "unshared")).toEqual([]);
+                }
+
+                // And removed by the teammate, the file goes here too.
+                bob.disk.delete(AGREED);
+                bob.writeFile(OTHER, "other, edited");
+                await afterScan();
+                expect(Object.fromEntries(ada.disk)).toEqual({ [OTHER]: "other, edited" });
             });
         });
     });

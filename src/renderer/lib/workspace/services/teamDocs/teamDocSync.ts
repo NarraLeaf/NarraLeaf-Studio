@@ -18,6 +18,7 @@ import {
     contentFor,
     decodeBase64,
     encodeBase64,
+    inSameFolder,
     isAssetContentPath,
     isAssetOrderPath,
     manifestOf,
@@ -39,6 +40,24 @@ const SCAN_EVERY_MS = 10_000;
 const FOLLOW_AGAIN_MS = 15_000;
 
 type WriteAnswer = "landed" | "refused" | "timeout";
+
+/**
+ * The put that waits on the removal at `index`: the same file under the new spelling of its name.
+ * Undefined for any other change.
+ *
+ * ❗ **While the old spelling stands on the server, the new one is not sent.** The server holds one
+ * spelling of a file and refuses a second, and it refuses before it looks at the edit - which reads
+ * here as a server that could not be reached, so the same put went out on every look after. A
+ * removal that was refused is therefore the end of both steps for this look: the old name is put
+ * back as the server has it, and the next look finds whatever is to be done then. The author's file
+ * is kept with the conflict, under the name they gave it - the one "use mine" can put it back at
+ * once the rename has gone through.
+ */
+function respelledTo(changes: readonly TeamFileChange[], index: number): TeamFileChange | undefined {
+    const change = changes[index];
+    const next = changes[index + 1];
+    return change !== undefined && change.bytes === null && next?.respells === change.path ? next : undefined;
+}
 
 /**
  * One window's half of a team project whose documents live on the Team server.
@@ -593,8 +612,11 @@ export class TeamDocSync {
             putBack.push(...resent.refused);
 
             // A refused file is recorded before any server version can replace the author's copy.
-            for (const change of fileChanges) {
+            const unmoved = new Set<string>();
+            for (const [index, change] of fileChanges.entries()) {
                 if (resent.refused.includes(change.path)) continue;
+                // The old spelling of this file still stands on the server: see `respelledTo`.
+                if (change.respells !== undefined && (unmoved.has(change.respells) || resent.refused.includes(change.respells))) continue;
                 // Against everything read just now where nobody else wrote the file: what did was the
                 // author's own, from before this was changed again.
                 const untouched = since !== null && !since.restored && !since.paths.has(change.path);
@@ -605,7 +627,9 @@ export class TeamDocSync {
                     return;
                 }
                 if (answer.kind === "refusal" && answer.reason !== "nothing-there") {
-                    if (!isAssetOrderPath(change.path)) await this.addConflicts([{ kind: "file", path: change.path, mine: change.bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
+                    const renamed = respelledTo(fileChanges, index);
+                    if (renamed !== undefined) unmoved.add(change.path);
+                    if (!isAssetOrderPath(change.path)) await this.addConflicts([{ kind: "file", path: (renamed ?? change).path, mine: (renamed ?? change).bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
                     putBack.push(change.path);
                     this.skipThrough.set(change.path, Number.POSITIVE_INFINITY);
                 } else {
@@ -1632,9 +1656,14 @@ export class TeamDocSync {
             }
             return false;
         }
-        const disk = await files.read(path);
-        const mine = disk === null ? null : await files.digest(disk);
         const whole = isWholeFilePath(path);
+        let disk = await files.read(path);
+        if (whole && bytes === null && disk !== null && this.isOwn(effect.clientId) && (await this.givenAnotherName(files, path))) {
+            // This window's own removal of the name a file had before it was renamed. What the disk
+            // answered with is the renamed file: nothing here is this path's to compare or remove.
+            disk = null;
+        }
+        const mine = disk === null ? null : await files.digest(disk);
         if (whole) {
             const heldAs = this.isOwn(effect.clientId) ? undefined : this.heldUnder(path, disk);
             if (heldAs !== undefined) {
@@ -1701,9 +1730,12 @@ export class TeamDocSync {
                     }
                     return;
                 }
-                const same = disk !== null && current.bytes !== null
+                // The server has no file here and the disk answers with one the author renamed: that
+                // file is not this path's to remove, and the next look sends it under its new name.
+                const renamed = current.bytes === null && disk !== null && isWholeFilePath(path) && (await this.givenAnotherName(files, path));
+                const same = renamed || (disk !== null && current.bytes !== null
                     ? (await files.digest(disk)) === (await files.digest(current.bytes))
-                    : disk === current.bytes;
+                    : disk === current.bytes);
                 if (!same) {
                     if (current.bytes === null) await files.remove(path);
                     else await files.write(path, current.bytes);
@@ -1793,7 +1825,10 @@ export class TeamDocSync {
         const survey = await surveySince(files, this.known, "whole");
         for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
         this.tellUnshared(survey.unshared);
-        for (const change of survey.changes) {
+        const unmoved = new Set<string>();
+        for (const [index, change] of survey.changes.entries()) {
+            // The old spelling of this file still stands on the server: see `respelledTo`.
+            if (change.respells !== undefined && unmoved.has(change.respells)) continue;
             const digest = change.bytes === null ? "" : await files.digest(change.bytes);
             if (this.sentFiles.get(change.path) === digest) continue;
             const answer = await this.sendFile(change, this.appliedSeq);
@@ -1810,12 +1845,34 @@ export class TeamDocSync {
             if (answer.reason === "unreachable") {
                 return;
             }
+            const renamed = respelledTo(survey.changes, index);
+            if (renamed !== undefined) unmoved.add(change.path);
             if (!isAssetOrderPath(change.path)) {
-                await this.addConflicts([{ kind: "file", path: change.path, mine: change.bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
+                await this.addConflicts([{ kind: "file", path: (renamed ?? change).path, mine: (renamed ?? change).bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
             }
             void this.putBack(change.path).catch(error => this.storageFailure(error));
         }
         await this.persist();
+    }
+
+    /**
+     * Whether what the folder answers for `path` is a file the author has given another spelling of
+     * its name: nothing is listed as `path`, and a file beside where it would be is listed under a
+     * name that differs from it in capitals or in the form of a letter.
+     *
+     * ❗ **Removing `path` then removes that file.** A disk that ignores case reaches `Intro.ts` by the
+     * name `intro.ts`. The removal of the old name is this window's own - it is how a rename by
+     * capitals is sent - and when it came back from the server and was applied like anybody's, the
+     * file the author had just renamed was deleted, with its own removal sent on the next look.
+     *
+     * A file listed under another spelling of a folder on the way is not this: that one is the file
+     * `path` names, under the disk's own name for the folder (see `surveySince`), and is removed.
+     */
+    private async givenAnotherName(files: TeamFilePorts, path: string): Promise<boolean> {
+        const listed = await files.list("whole");
+        if (listed.includes(path)) return false;
+        const under = otherSpelling(listed, path);
+        return under !== undefined && inSameFolder(under, path);
     }
 
     /**
