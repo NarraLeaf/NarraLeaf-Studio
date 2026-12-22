@@ -12,7 +12,6 @@ import { SERVERS_PANEL_SETTING_KEY } from "@shared/constants/servers";
 import type { VersionSurface } from "../../hooks/useVersionSurface";
 import type { TeamProjectSurface } from "../../hooks/useTeamProject";
 import { TeamCollaboration } from "./TeamCollaboration";
-import { TeamRequestsSection } from "./TeamRequests";
 import { TeamTodos } from "./TeamTodos";
 import { useTeamDocuments } from "./TeamHistoryRail";
 import { teamServerFace } from "./teamFace";
@@ -265,8 +264,6 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                             {t("workspace.shell.team.serverLocked")}
                         </p>
                     )}
-
-                    <TeamRequestsSection />
 
                     {/* A refusal that belongs to something pressed in here. */}
                     {surface.failure !== null && (
