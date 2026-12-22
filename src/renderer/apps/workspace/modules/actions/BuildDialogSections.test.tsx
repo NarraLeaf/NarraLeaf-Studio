@@ -7,6 +7,7 @@ import type { SigningCredential } from "@shared/types/signing";
 import { APP_TAG_ID_RELEASE, RELEASE_APP_TAG, resolveAppTagIdentity, type ProjectAppTag } from "@shared/types/appTag";
 import type { PluginBuildConfigFieldContribution } from "@shared/types/plugins";
 import type { PluginBuildConfigDeclaringPlugin } from "@shared/utils/pluginBuildConfig";
+import { resolveDependencies } from "@shared/utils/resolveDependencies";
 import type { AppTagService } from "@/lib/workspace/services/appTag/AppTagService";
 import type { ProjectDependencyResolution, ProjectDependencyTable } from "@shared/types/pluginDependencies";
 import {
@@ -226,7 +227,7 @@ describe("buildPluginEntries", () => {
         schemaVersion: 1,
         plugins: [
             { id: "narraleaf.gallery", name: "Gallery", builtIn: true, authoredVersion: "1.2.0", hard: true, usedBy: {} },
-            { id: "someone.unnamed", builtIn: false, authoredVersion: "0.4.1", hard: false, usedBy: {} },
+            { id: "someone.unnamed", builtIn: false, authoredVersion: "0.4.1", hard: true, usedBy: {} },
         ],
     };
 
@@ -242,7 +243,7 @@ describe("buildPluginEntries", () => {
             overall: "blocked",
         };
 
-        expect(buildPluginEntries(resolution, table)).toEqual([{
+        expect(buildPluginEntries(resolution, table, [])).toEqual([{
             id: "narraleaf.gallery",
             label: "Gallery",
             version: "1.2.0",
@@ -265,13 +266,13 @@ describe("buildPluginEntries", () => {
             overall: "ok",
         };
 
-        const [entry] = buildPluginEntries(resolution, table);
+        const [entry] = buildPluginEntries(resolution, table, []);
         expect(entry.label).toBe("Gallery");
         expect(entry.localized).toEqual(localized);
     });
 
     it("still names what ships before the first resolve, without claiming a status", () => {
-        expect(buildPluginEntries(null, table)).toEqual([
+        expect(buildPluginEntries(null, table, [])).toEqual([
             { id: "narraleaf.gallery", label: "Gallery", version: "1.2.0" },
             // No recorded name - the id is what is left to call it, and it beats an empty row.
             { id: "someone.unnamed", label: "someone.unnamed", version: "0.4.1" },
@@ -279,8 +280,25 @@ describe("buildPluginEntries", () => {
     });
 
     it("is empty rather than undefined when the project has no plugin table at all", () => {
-        expect(buildPluginEntries(null, null)).toEqual([]);
-        expect(buildPluginEntries(null)).toEqual([]);
+        expect(buildPluginEntries(null, null, [])).toEqual([]);
+        expect(buildPluginEntries(null, undefined, [])).toEqual([]);
+    });
+
+    it("leaves out what the build does not package: an editor-only plugin, and one only data is kept for", () => {
+        const dependency = (id: string, hard: boolean) => ({ id, builtIn: false, authoredVersion: "1.0.0", hard, usedBy: {} });
+        const used: ProjectDependencyTable = {
+            schemaVersion: 1,
+            plugins: [dependency("a.game", true), dependency("a.editor", true), dependency("a.data", false), dependency("a.gone", true)],
+        };
+        const installed = [
+            { pluginId: "a.game", manifest: { entries: { studio: "main.js", runtime: "runtime.js" } } },
+            { pluginId: "a.editor", manifest: { entries: { studio: "main.js" } } },
+            { pluginId: "a.data", manifest: { entries: { studio: "main.js", runtime: "runtime.js" } } },
+        ];
+        const resolution = resolveDependencies(used, installed.map(plugin => ({ id: plugin.pluginId, version: "1.0.0", enabled: true })));
+        const shown = [["a.game", false], ["a.gone", true]];
+        expect(buildPluginEntries(resolution, used, installed).map(entry => [entry.id, entry.suppressed])).toEqual(shown);
+        expect(buildPluginEntries(null, used, installed).map(entry => entry.id)).toEqual(["a.game", "a.gone"]);
     });
 });
 
