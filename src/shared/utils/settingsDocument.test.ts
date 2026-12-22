@@ -122,6 +122,26 @@ describe("planSettingsImport", () => {
         expect(plan.applicable).toHaveLength(0);
     });
 
+    it("reports a setting the document may not write, and does not apply it", () => {
+        const plan = planSettingsImport(
+            doc({ "ui.themeMode": "dark", "editor.softWrap": true, "ui.zoomPercent": 9000 }),
+            SPECS,
+            { "ui.themeMode": "auto", "editor.softWrap": true },
+            ["ui.themeMode", "editor.softWrap", "ui.zoomPercent", "some.futureKey"],
+        );
+        // Held back whatever it carries, a value that would not have passed included.
+        expect(plan.entries.find(entry => entry.key === "ui.themeMode")?.verdict).toBe("withheld");
+        expect(plan.entries.find(entry => entry.key === "ui.zoomPercent")?.verdict).toBe("withheld");
+        // Already the stored value: nothing about it is being held back.
+        expect(plan.entries.find(entry => entry.key === "editor.softWrap")?.verdict).toBe("same");
+        expect(plan.applicable).toHaveLength(0);
+    });
+
+    it("says a key this build does not have is unknown, held back or not", () => {
+        const plan = planSettingsImport(doc({ "some.futureKey": 1 }), SPECS, {}, ["some.futureKey"]);
+        expect(plan.entries[0]?.verdict).toBe("unknown");
+    });
+
     it("reports an out-of-range value with its reason, and does not apply it", () => {
         const plan = planSettingsImport(doc({ "ui.zoomPercent": 9000 }), SPECS, { "ui.zoomPercent": 100 });
         expect(plan.entries[0]?.verdict).toBe("invalid");

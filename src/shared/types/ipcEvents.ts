@@ -1813,9 +1813,11 @@ export type IPCVcsEvents = {
      * **Changes a setting of the operating system**, and is the only event here that does.
      *
      * Puts a server's certificate authority into this account's trust store, having been
-     * asked to by somebody who was shown its fingerprint. Only a certificate this process
-     * wrote is eligible - the path is checked against Studio's own directory, because a
-     * renderer names it and a renderer is where untrusted content ends up.
+     * asked to by somebody who was shown its fingerprint. Answered only to the server-trust
+     * prompt, and only for the certificate that prompt was raised on: the main process opens
+     * that window on its own record of what a probe found, so the press in it is the consent
+     * and the file it names is the one whose fingerprint was shown. Any other window, and any
+     * other file, is refused.
      *
      * The one event in this table with no `projectPath`, because it is the one that is not
      * about a project: an authority is trusted for the account, and the window that asks is
@@ -4343,6 +4345,10 @@ export type IPCBlueprintPersistenceEvents = {
  * window is raised from Settings as readily as from a workspace. The response says what
  * the machine now believes rather than which button was pressed - the install can be
  * refused by the operating system after the author has agreed.
+ *
+ * `props` says which authority the asking window means, and the main process uses it for that
+ * alone: the window is raised on the main process's own record of what that window's last
+ * `vcs.probeServer` found, and is not raised at all where that probe found no such authority.
  */
 export type IPCServerTrustEvents = {
     [IPCEventType.serverTrustPrompt]: {

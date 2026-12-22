@@ -24,11 +24,14 @@ class FakeSocket implements TeamSocketLike {
     closed = false;
     /** The token this socket presented. */
     readonly token: string;
+    /** How often this socket was told to ping. */
+    readonly heartbeatMs: number;
     private readonly handlers: TeamSocketOptions["handlers"];
 
     constructor(options: TeamSocketOptions) {
         this.handlers = options.handlers;
         this.token = options.token;
+        this.heartbeatMs = options.heartbeatMs;
     }
 
     send(text: string): void {
@@ -44,6 +47,11 @@ class FakeSocket implements TeamSocketLike {
     /** Pretend the server said this. */
     say(frame: Record<string, unknown>): void {
         this.handlers.onMessage(JSON.stringify(frame));
+    }
+
+    /** Pretend the server sent this text, which need not be a frame or even JSON. */
+    utter(text: string): void {
+        this.handlers.onMessage(text);
     }
 
     /** Pretend it opened and greeted, which is what makes a session ready. */
@@ -79,7 +87,11 @@ interface Driven {
     events: { topic: string; seq: number; payload: unknown }[];
 }
 
-function drive(log?: (line: string) => void): Driven {
+function drive(
+    log?: (line: string) => void,
+    /** Run after the event or the state has been recorded, for a listener that goes wrong. */
+    listening: { onEvent?: () => void; onStatus?: () => void } = {},
+): Driven {
     const sockets: FakeSocket[] = [];
     const states: TeamConnection["state"][] = [];
     const events: Driven["events"] = [];
@@ -89,8 +101,14 @@ function drive(log?: (line: string) => void): Driven {
         token: "a-token",
         userDataDir: "/tmp/userdata",
         identity: { installation: "installation-1", label: "Nomen", agent: "Studio 0.0.0-test" },
-        onEvent: (event) => events.push(event),
-        onStatus: (connection) => states.push(connection.state),
+        onEvent: (event) => {
+            events.push(event);
+            listening.onEvent?.();
+        },
+        onStatus: (connection) => {
+            states.push(connection.state);
+            listening.onStatus?.();
+        },
         log,
         openSocket: (options) => {
             const socket = new FakeSocket(options);
@@ -646,5 +664,256 @@ describe("announcing this installation", () => {
             expect(announcements(socket).sort())
                 .toEqual(["installation-1.repo-1", "installation-1.repo-2"]);
         });
+    });
+});
+
+/**
+ * A server that says something the protocol does not.
+ *
+ * Every frame is read inside the socket's own data listener, in the main process. An exception
+ * there is not a failed call: nothing is awaiting it, so it is an uncaught exception, and the
+ * process that holds every window goes down with it - and comes back up, reconnects to the same
+ * server, and is sent the same frame. So nothing a server sends may throw out of here, whatever
+ * it is, and what cannot be read ends that one session.
+ */
+describe("a frame that is not what the protocol says", () => {
+    it("ignores text that is JSON and not a frame", async () => {
+        const lines: string[] = [];
+        const driven = drive((line) => lines.push(line));
+        driven.client.connect();
+        current(driven).greet();
+
+        for (const text of ["null", "7", "true", "\"hello\"", "[]", "[{\"t\":\"hello\"}]", "{}", "{\"t\":7}", "not json"]) {
+            expect(() => current(driven).utter(text), text).not.toThrow();
+        }
+
+        // Nothing it could not read was taken for anything: the session is the one it was.
+        expect(driven.client.connection().state).toBe("ready");
+        expect(driven.client.connection().account?.username).toBe("ada");
+        expect(current(driven).closed).toBe(false);
+        expect(driven.events).toEqual([]);
+        expect(lines.some((line) => line.includes("not a frame"))).toBe(true);
+    });
+
+    it("ends the session over an opening frame that leaves out what it is read for", async () => {
+        vi.useFakeTimers();
+        try {
+            for (const [what, overrides] of Object.entries<Record<string, unknown>>({
+                "no server": { server: undefined },
+                "a server that is not an object": { server: "Nomen" },
+                "a server with no name": { server: { version: "0.1.0" } },
+                "a server with no version": { server: { name: "Nomen" } },
+                "no account": { account: undefined },
+                "an account that is null": { account: null },
+                "an account with no username": { account: { id: "u1", displayName: "Ada", operator: false } },
+                "an account whose name is not text": { account: { id: "u1", username: 7, displayName: "Ada", operator: false } },
+                "no session": { session: undefined },
+                "no methods": { methods: undefined },
+                "methods that are not a list": { methods: "projects.list" },
+                "a method that is not a name": { methods: ["projects.list", 7] },
+                "no capabilities": { capabilities: undefined },
+                "capabilities that are not a list": { capabilities: { session: true } },
+                "a capability that is not a name": { capabilities: ["session", null] },
+                "a protocol that is not a number": { protocol: "2" },
+            })) {
+                const driven = drive();
+                driven.client.connect();
+                const socket = current(driven);
+
+                expect(() => socket.greet(overrides), what).not.toThrow();
+
+                expect(socket.closed, what).toBe(true);
+                const connection = driven.client.connection();
+                expect(connection.state, what).toBe("offline");
+                expect(connection.detail, what).toContain("opening frame");
+                // Nothing of it was kept: no account to show, nothing it claimed to offer.
+                expect(connection.account, what).toBeUndefined();
+                expect(connection.capabilities, what).toEqual([]);
+                expect(driven.client.has("projects.list"), what).toBe(false);
+                // And it is not asked again on a timer, because it would say the same thing.
+                await vi.advanceTimersByTimeAsync(120_000);
+                expect(driven.sockets, what).toHaveLength(1);
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("the frame that used to bring the process down ends the session instead", () => {
+        const driven = drive();
+        driven.client.connect();
+        const socket = current(driven);
+
+        expect(() => socket.utter("{\"t\":\"hello\",\"protocol\":2}")).not.toThrow();
+
+        expect(socket.closed).toBe(true);
+        expect(driven.client.connection().state).toBe("offline");
+        expect(driven.states).toEqual(["connecting", "offline"]);
+    });
+
+    it("keeps what it reads of an opening frame, and nothing else in it", () => {
+        const driven = drive();
+        driven.client.connect();
+        current(driven).greet({
+            account: { id: "u1", username: "ada", displayName: "Ada", operator: "yes", email: 7, extra: { deep: true } },
+            server: { name: "Nomen", version: "0.1.0", extra: true },
+        });
+
+        expect(driven.client.connection()).toMatchObject({ state: "ready", serverName: "Nomen", serverVersion: "0.1.0" });
+        // Only `true` is an operator, and only text is an address.
+        expect(driven.client.connection().account).toEqual({ id: "u1", username: "ada", displayName: "Ada", operator: false });
+    });
+
+    it("pings at a pace a timer can keep, whatever the server asked for", async () => {
+        vi.useFakeTimers();
+        try {
+            // The pace of one session is what the next socket is opened with. Zero and a figure
+            // past what a timer holds both come out of `setInterval` as one millisecond.
+            for (const [asked, kept] of [
+                [0, 30_000],
+                [-5, 30_000],
+                ["soon", 30_000],
+                [1, 1_000],
+                [15_000, 15_000],
+                [1e12, 600_000],
+            ] as const) {
+                const driven = drive();
+                driven.client.connect();
+                current(driven).greet({ heartbeatMs: asked });
+                expect(driven.client.connection().state, String(asked)).toBe("ready");
+
+                current(driven).drop({ detail: "the connection closed" });
+                await vi.advanceTimersByTimeAsync(1_000);
+
+                expect(driven.sockets, String(asked)).toHaveLength(2);
+                expect(current(driven).heartbeatMs, String(asked)).toBe(kept);
+                driven.client.dispose();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("drops an event that names no topic to deliver it under", () => {
+        const lines: string[] = [];
+        const driven = drive((line) => lines.push(line));
+        driven.client.connect();
+        current(driven).greet();
+
+        for (const frame of [
+            { t: "event" },
+            { t: "event", topic: 7, seq: 1, payload: {} },
+            { t: "event", topic: { name: "projects" }, seq: 1 },
+            { t: "event", topic: "projects", seq: "8" },
+            { t: "event", topic: "projects" },
+        ]) {
+            expect(() => current(driven).say(frame), JSON.stringify(frame)).not.toThrow();
+        }
+
+        expect(driven.events).toEqual([]);
+        expect(current(driven).closed).toBe(false);
+    });
+
+    it("reads an answer with pieces missing as the refusal it is", async () => {
+        const driven = drive();
+        driven.client.connect();
+        current(driven).greet();
+
+        const refused = driven.client.call("projects.list");
+        await tick();
+        current(driven).say({ t: "error", id: current(driven).sent.at(-1)!["id"], code: { not: "a code" }, message: ["nor", "this"] });
+        expect(await refused).toEqual({ ok: false, problem: { kind: "refused", code: "internal", detail: "" } });
+
+        const subscribed = driven.client.subscribe("projects");
+        await tick();
+        current(driven).say({ t: "subscribed", id: current(driven).sent.at(-1)!["id"], topic: "projects" });
+        expect(await subscribed).toMatchObject({ ok: false, problem: { kind: "refused", code: "internal" } });
+
+        // An answer to nothing, and an answer with no id at all, are answers to nobody.
+        for (const frame of [{ t: "result" }, { t: "result", id: "1", value: 1 }, { t: "error", id: null }, { t: "subscribed", id: {} }]) {
+            expect(() => current(driven).say(frame), JSON.stringify(frame)).not.toThrow();
+        }
+        expect(current(driven).closed).toBe(false);
+    });
+
+    it("keeps a parting word only where it is one", () => {
+        const driven = drive();
+        driven.client.connect();
+        current(driven).greet();
+
+        expect(() => current(driven).say({ t: "bye", code: "unauthenticated", message: { not: "text" } })).not.toThrow();
+        current(driven).drop({ detail: "the connection closed" });
+
+        const connection = driven.client.connection();
+        expect(connection.problem).toEqual({ kind: "signed-out" });
+        expect(typeof connection.detail).toBe("string");
+    });
+
+    it("ends the session when whoever is listening for events throws, and lets nothing out", () => {
+        const lines: string[] = [];
+        const driven = drive((line) => lines.push(line), {
+            onEvent: () => {
+                throw new Error("a listener went wrong");
+            },
+        });
+        driven.client.connect();
+        const socket = current(driven);
+        socket.greet();
+
+        expect(() => socket.say({ t: "event", topic: "projects", seq: 8, payload: {} })).not.toThrow();
+
+        expect(socket.closed).toBe(true);
+        expect(driven.client.connection().state).toBe("offline");
+        expect(lines.some((line) => line.includes("a listener went wrong"))).toBe(true);
+    });
+
+    it("comes back from that the way it comes back from any dropped session", async () => {
+        vi.useFakeTimers();
+        try {
+            let broken = true;
+            const driven = drive(undefined, {
+                onEvent: () => {
+                    if (broken) throw new Error("a listener went wrong");
+                },
+            });
+            driven.client.connect();
+            current(driven).greet();
+            current(driven).say({ t: "event", topic: "projects", seq: 8, payload: {} });
+            broken = false;
+
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(driven.sockets).toHaveLength(2);
+            current(driven).greet();
+            expect(driven.client.connection().state).toBe("ready");
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("goes on working when whoever is told the state throws", async () => {
+        vi.useFakeTimers();
+        try {
+            const lines: string[] = [];
+            const driven = drive((line) => lines.push(line), {
+                onStatus: () => {
+                    throw new Error("a screen went wrong");
+                },
+            });
+
+            // Told from four places - opening, the greeting, a drop, and letting go - and a
+            // drop is reached from the socket's close listener, where a throw is as fatal.
+            expect(() => driven.client.connect()).not.toThrow();
+            expect(() => current(driven).greet()).not.toThrow();
+            expect(driven.client.connection().state).toBe("ready");
+            expect(() => current(driven).drop({ detail: "the connection closed" })).not.toThrow();
+
+            // The drop still did everything a drop does, the retry included.
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(driven.sockets).toHaveLength(2);
+            expect(() => driven.client.dispose()).not.toThrow();
+            expect(lines.some((line) => line.includes("a screen went wrong"))).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
