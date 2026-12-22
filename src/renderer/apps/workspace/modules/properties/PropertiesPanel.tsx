@@ -7,8 +7,8 @@ import {
     ArrowLeftRight,
     ArrowUpDown,
     Droplets,
-    Eye,
-    EyeOff,
+    Monitor,
+    MonitorOff,
     Link,
     RotateCw,
 } from "lucide-react";
@@ -546,7 +546,7 @@ export function createLayoutInspectorSchema(
         fields.push(defineField<UIInspectorData, any>({
             id: "layout.visibility",
             type: "inlineRow",
-            label: t("properties.layout.appearance"),
+            label: t("properties.layout.opacity"),
             gap: 8,
             wrap: false,
             items: [
@@ -607,12 +607,13 @@ export function createLayoutInspectorSchema(
                                 onClick={toggleVisibility}
                                 className={controlButtonClass()}
                                 aria-pressed={visible}
-                                aria-label={t("properties.layout.toggleVisibility")}
+                                aria-label={visible ? t("properties.layout.hideInGame") : t("properties.layout.showInGame")}
+                                data-tip={visible ? t("properties.layout.hideInGame") : t("properties.layout.showInGame")}
                             >
                                 {visible ? (
-                                    <Eye className="w-4 h-4" />
+                                    <Monitor className="w-4 h-4" />
                                 ) : (
-                                    <EyeOff className="w-4 h-4" />
+                                    <MonitorOff className="w-4 h-4" />
                                 )}
                             </button>
                         );
