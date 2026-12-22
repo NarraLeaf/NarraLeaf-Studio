@@ -950,10 +950,15 @@ function resolveAppearanceOpacityFromKeys(
     return candidates[0] ?? null;
 }
 
-export function resolveAppearanceDisplayableOpacity(
+/**
+ * The appearance property the element's own opacity is read from in the current state, with the row it
+ * is read from. Null at rest - the default look, with no state row matching - where the element keeps
+ * the opacity its layout gives it.
+ */
+function resolveDisplayableOpacityRow(
     appearance: AppearanceModel | null | undefined,
     ctx: AppearanceResolveContext,
-): number | null {
+): { key: string; row: AppearanceValueRow } | null {
     if (!isUsableAppearance(appearance)) {
         return null;
     }
@@ -973,10 +978,17 @@ export function resolveAppearanceDisplayableOpacity(
     }
     const isDefaultVariant = defaultVariant?.id === variant.id;
     const hasConditions = Boolean(resolved.row.conditions && Object.keys(resolved.row.conditions).length > 0);
-    if (isDefaultVariant && !hasConditions) {
+    if ((isDefaultVariant && !hasConditions) || coerceNumber(resolved.row.value) === undefined) {
         return null;
     }
-    const n = coerceNumber(resolved.row.value);
+    return resolved;
+}
+
+export function resolveAppearanceDisplayableOpacity(
+    appearance: AppearanceModel | null | undefined,
+    ctx: AppearanceResolveContext,
+): number | null {
+    const n = coerceNumber(resolveDisplayableOpacityRow(appearance, ctx)?.row.value);
     return n === undefined ? null : Math.max(0, Math.min(1, n));
 }
 
@@ -1087,16 +1099,22 @@ export function resolveImageRectangleLike(
         }
         applyContainerKey(next, key, raw);
     }
-    // Image-fill opacity doubles as Displayable opacity for image backgrounds; every other fill kind
-    // still needs it as a fill alpha. The test is "not image" rather than "is colour" because a
-    // gradient's fill opacity is a fill alpha in exactly the way a colour's is - reading it as the
-    // Displayable's opacity would move the widget's whole opacity when the author dimmed its fill.
-    if (next.fillType !== "image") {
-        const fillOpacityGroup = variant.propertyGroups.find(group => group.key === "fillOpacity");
-        const raw = fillOpacityGroup ? pickLastMatchingRowValue(fillOpacityGroup.rows, ctx.signals) : undefined;
-        if (raw !== undefined) {
-            applyContainerKey(next, "fillOpacity", raw);
-        }
+    // A state's image-fill opacity doubles as the Displayable's opacity, so while one is in charge the
+    // picture itself is drawn at full strength: fading it here as well would apply it twice. At rest
+    // the Displayable keeps its layout's opacity and the picture fades here, as every other fill kind
+    // does in every state. The test is "not image" rather than "is colour" because a gradient's fill
+    // opacity is a fill alpha in exactly the way a colour's is - reading it as the Displayable's
+    // opacity would move the widget's whole opacity when the author dimmed its fill.
+    const fillOpacityGroup = variant.propertyGroups.find(group => group.key === "fillOpacity");
+    const fillOpacity = fillOpacityGroup ? pickLastMatchingRowValue(fillOpacityGroup.rows, ctx.signals) : undefined;
+    if (fillOpacity !== undefined) {
+        const onDisplayable =
+            next.fillType === "image" &&
+            resolveDisplayableOpacityRow(appearance, {
+                ...ctx,
+                displayableOpacityKeys: IMAGE_FILL_DISPLAYABLE_OPACITY_KEYS,
+            })?.key === "fillOpacity";
+        applyContainerKey(next, "fillOpacity", onDisplayable ? 1 : fillOpacity);
     }
     return next;
 }
