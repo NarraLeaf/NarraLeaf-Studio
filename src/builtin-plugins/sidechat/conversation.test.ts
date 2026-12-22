@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentCallResult, PluginAgentApprovalNotice, PluginAgentToolSummary } from "narraleaf-studio/plugin";
-import { condenseHistory, messagesForRequest, modifiedTargets, runExchange, type SidechatActivity, type SidechatTurnView, type ToolsBridge } from "./conversation";
+import { answerOpenCalls, condenseHistory, messagesForRequest, modifiedTargets, runExchange, type SidechatActivity, type SidechatTurnView, type ToolsBridge } from "./conversation";
 import { SidechatError, type SidechatEvent, type SidechatMessage, type SidechatPart, type SidechatProvider, type SidechatTurn, type SidechatUserAttachment } from "./providers";
 
 /**
@@ -226,6 +226,70 @@ describe("a long run of tool calls", () => {
             [{ type: "tool_use", id: "c1", name: "story_show", input: {} }],
             second.raw,
         ]);
+    });
+});
+
+describe("a call that never ran", () => {
+    /** Every call in the conversation has its answer right after it, which providers insist on. */
+    const openCalls = (messages: readonly SidechatMessage[]) => messages.flatMap((message, index) => {
+        const next = messages[index + 1];
+        return message.role !== "assistant" ? [] : message.parts.flatMap(part => part.type === "tool_call"
+            && !(next?.role === "tool" && next.results.some(result => result.callId === part.id)) ? [part.id] : []);
+    });
+
+    const stopDuring = async (onCall: (controller: AbortController) => Awaited<ReturnType<ToolsBridge["call"]>>) => {
+        const { provider } = scriptedProvider([turn([call("c1", "story_show"), call("c2", "story_apply")], "tool_use"), turn([text("Done.")])]);
+        const controller = new AbortController();
+        const { tools } = makeTools();
+        const messages: SidechatMessage[] = [];
+        let last: SidechatTurnView | undefined;
+        await runExchange({ protocol: "openai", provider, tools: { ...tools, call: async () => onCall(controller) }, messages, text: "go", signal: controller.signal, onView: view => { last = view; }, titleOf: name => name });
+        return { messages, last };
+    };
+
+    it("is answered when the author stops while others wait", async () => {
+        const { messages, last } = await stopDuring(controller => {
+            controller.abort();
+            return { success: true, data: { ok: true, content: [{ type: "text", text: "scene" }] } };
+        });
+        expect(openCalls(messages)).toEqual([]);
+        expect(messages.at(-1)).toMatchObject({ role: "tool", results: [{ callId: "c1", isError: false }, { callId: "c2", isError: true }] });
+        expect(last?.state).toBe("stopped");
+        expect(last?.tools.map(tool => tool.state)).toEqual(["done", "failed"]);
+    });
+
+    it("reads as a stop, not a failure, when the host gives up the call because of it", async () => {
+        const { messages, last } = await stopDuring(controller => {
+            controller.abort();
+            return { success: false, error: "The call was cancelled." };
+        });
+        expect(openCalls(messages)).toEqual([]);
+        expect(last).toMatchObject({ state: "stopped" });
+        expect(last?.error).toBeUndefined();
+        expect(last?.tools.map(tool => tool.state)).toEqual(["failed", "failed"]);
+    });
+
+    it("is answered when the host refuses, when it throws, and when the answer was cut off", async () => {
+        const failed = await stopDuring(() => ({ success: false, error: "no" }));
+        expect(openCalls(failed.messages)).toEqual([]);
+        expect(failed.last?.state).toBe("failed");
+
+        const messages: SidechatMessage[] = [];
+        const common = { protocol: "openai" as const, messages, text: "go", signal: new AbortController().signal, onView: () => undefined, titleOf: (name: string) => name };
+        const { tools } = makeTools();
+        await expect(runExchange({ ...common, provider: scriptedProvider([turn([call("c1", "story_show")], "tool_use")]).provider, tools: { ...tools, call: async () => { throw new Error("gone"); } } })).rejects.toThrow("gone");
+        await runExchange({ ...common, provider: scriptedProvider([turn([call("c2", "story_show")], "max_tokens")]).provider, tools });
+        expect(openCalls(messages)).toEqual([]);
+    });
+
+    it("is answered in a conversation an older version saved that way", () => {
+        const assistant = (...ids: string[]): SidechatMessage => ({ role: "assistant", protocol: "openai", parts: ids.map(id => call(id, "story_show")) });
+        const answer = (...ids: string[]): SidechatMessage => ({ role: "tool", results: ids.map(id => ({ callId: id, name: "story_show", isError: false, content: [] })) });
+        const whole: SidechatMessage[] = [{ role: "user", text: "a" }, assistant("c1"), answer("c1"), { role: "user", text: "b" }];
+        expect(answerOpenCalls(whole)).toEqual(whole);
+        const repaired = answerOpenCalls([assistant("c1", "c2"), answer("c1"), assistant("c3"), { role: "user", text: "b" }, assistant("c4")]);
+        expect(openCalls(repaired)).toEqual([]);
+        expect(repaired.map(message => message.role)).toEqual(["assistant", "tool", "assistant", "tool", "user", "assistant", "tool"]);
     });
 });
 

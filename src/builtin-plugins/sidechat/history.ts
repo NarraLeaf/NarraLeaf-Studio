@@ -1,4 +1,4 @@
-import { SIDECHAT_ACTIVITIES, type SidechatActivity, type SidechatToolCall, type SidechatTurnView } from "./conversation";
+import { SIDECHAT_ACTIVITIES, answerOpenCalls, type SidechatActivity, type SidechatToolCall, type SidechatTurnView } from "./conversation";
 import { MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT_CHARS } from "./attachments";
 import { SidechatError, type SidechatErrorKind, type SidechatMessage, type SidechatUserAttachment } from "./providers";
 import type { SidechatEntry } from "./session";
@@ -211,7 +211,7 @@ export function restoreConversation(value: unknown): RestoredConversation | null
     });
     return {
         entries: restoredEntries,
-        messages: restoredMessages,
+        messages: answerOpenCalls(restoredMessages),
         entryCounter,
     };
 }

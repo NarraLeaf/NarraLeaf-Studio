@@ -531,6 +531,44 @@ function keepHistoryInBudget(messages: SidechatMessage[], fixedTokens: number, c
     messages.splice(0, messages.length, ...condensed);
 }
 
+type SidechatCall = Extract<SidechatPart, { type: "tool_call" }>;
+
+const NOT_RUN = "This call was not run: the conversation stopped before it. Nothing was changed.";
+
+/**
+ * Every call of one step with its answer. No provider accepts a conversation in which a call has
+ * none, so one that never ran is answered with that.
+ */
+function answeredCalls(calls: readonly SidechatCall[], results: readonly SidechatToolResult[]): SidechatToolResult[] {
+    return calls.map(call => results.find(result => result.callId === call.id)
+        ?? { callId: call.id, name: call.name, isError: true, content: [{ type: "text", text: NOT_RUN }] });
+}
+
+/** A conversation read back, with an answer for every call an older version stopped in the middle of. */
+export function answerOpenCalls(messages: readonly SidechatMessage[]): SidechatMessage[] {
+    const out: SidechatMessage[] = [];
+    messages.forEach((message, index) => {
+        const previous = messages[index - 1];
+        const calls = previous?.role === "assistant" ? callsOf(previous.parts) : [];
+        if (calls.length > 0 && message.role !== "tool") {
+            out.push({ role: "tool", results: answeredCalls(calls, []) });
+        }
+        out.push(calls.length > 0 && message.role === "tool" && calls.some(call => !message.results.some(result => result.callId === call.id))
+            ? { role: "tool", results: answeredCalls(calls, message.results) }
+            : message);
+    });
+    const last = messages[messages.length - 1];
+    const open = last?.role === "assistant" ? callsOf(last.parts) : [];
+    if (open.length > 0) {
+        out.push({ role: "tool", results: answeredCalls(open, []) });
+    }
+    return out;
+}
+
+function callsOf(parts: readonly SidechatPart[]): SidechatCall[] {
+    return parts.filter((part): part is SidechatCall => part.type === "tool_call");
+}
+
 function lastText(parts: readonly SidechatPart[]): string {
     return parts.filter((part): part is { type: "text"; text: string } => part.type === "text").map(part => part.text).join("");
 }
@@ -624,9 +662,20 @@ export async function runExchange(options: {
         const summaries = listed.data.tools;
         const summariesByName = new Map(summaries.map(tool => [tool.name, tool]));
         const fixedTokens = textTokens(SYSTEM_PROMPT) + textTokens(JSON.stringify(summaries));
+        /** End what the panel still shows as going on: it was stopped, or never came to run. */
+        const endOpenCalls = (message: string, code?: string) => {
+            for (const open of view.tools.filter(tool => tool.state === "running" || tool.state === "awaiting_approval")) {
+                open.state = "failed";
+                open.message = message;
+                if (code !== undefined) {
+                    open.code = code;
+                }
+            }
+        };
 
         for (let turn = 0; turn < MAX_TURNS; turn += 1) {
             if (signal.aborted) {
+                endOpenCalls(NOT_RUN, "declined");
                 view.state = "stopped";
                 view.pending = false;
                 publish();
@@ -673,6 +722,7 @@ export async function runExchange(options: {
                 view.pending = false;
                 if (signal.aborted) {
                     view.state = "stopped";
+                    endOpenCalls(NOT_RUN, "declined");
                 } else {
                     view.state = "failed";
                     view.error = error instanceof SidechatError ? error : new SidechatError("generic", error instanceof Error ? error.message : String(error));
@@ -688,19 +738,20 @@ export async function runExchange(options: {
             }
             messages.push({ role: "assistant", protocol, parts: answer.parts, raw: answer.raw });
             view.usage = answer.usage;
-            const calls = answer.parts.filter((part): part is { type: "tool_call"; id: string; name: string; args: Record<string, unknown> } => part.type === "tool_call");
+            const calls = callsOf(answer.parts);
+            if (calls.length > 0 && (answer.stop === "max_tokens" || answer.stop === "refusal")) {
+                messages.push({ role: "tool", results: answeredCalls(calls, []) });
+            }
             if (answer.stop === "max_tokens" && calls.length > 0) {
                 // A call cut off by the output ceiling parses as a shorter call; it is not one.
-                for (const call of view.tools.filter(tool => tool.state === "running" || tool.state === "awaiting_approval")) {
-                    call.state = "failed";
-                    call.message = "The model stopped before it finished writing this call, so it was not run.";
-                }
+                endOpenCalls("The model stopped before it finished writing this call, so it was not run.");
                 view.state = "failed";
                 view.error = new SidechatError("generic", "The model stopped before it finished writing its answer. Send the message again.");
                 publish();
                 return;
             }
             if (answer.stop === "refusal") {
+                endOpenCalls(NOT_RUN, "declined");
                 view.state = "failed";
                 view.error = new SidechatError("generic", "The model declined to answer.");
                 publish();
@@ -714,51 +765,66 @@ export async function runExchange(options: {
             }
 
             const results: SidechatToolResult[] = [];
-            for (const call of calls) {
-                const shown = view.tools.find(tool => tool.id === call.id && tool.state === "running");
-                if (signal.aborted) {
-                    view.state = "stopped";
-                    view.pending = false;
-                    publish();
-                    return;
-                }
-                view.activity = activityForTool(summariesByName.get(call.name));
-                publish();
-                const answered = await tools.call({ name: call.name, args: call.args });
-                if (!answered.success || !answered.data) {
-                    if (shown) {
-                        shown.state = "failed";
-                        shown.message = answered.error ?? "Studio refused the request";
+            try {
+                for (const call of calls) {
+                    const shown = view.tools.find(tool => tool.id === call.id && tool.state === "running");
+                    if (signal.aborted) {
+                        endOpenCalls(NOT_RUN, "declined");
+                        view.state = "stopped";
+                        view.pending = false;
+                        publish();
+                        return;
                     }
-                    view.state = "failed";
-                    view.error = new SidechatError("host", answered.error ?? "Studio refused the request");
+                    view.activity = activityForTool(summariesByName.get(call.name));
                     publish();
-                    return;
-                }
-                const result = answered.data;
-                if (shown) {
-                    shown.state = result.ok ? "done" : "failed";
-                    if (!result.ok) {
-                        shown.code = result.error.code;
-                        shown.message = result.error.message;
-                    } else if (summariesByName.get(call.name)?.write) {
-                        const targets = modifiedTargets(result.structured, call.args, shown.title);
-                        if (targets.length > 0) {
-                            shown.targets = targets;
+                    const answered = await tools.call({ name: call.name, args: call.args });
+                    if (!answered.success || !answered.data) {
+                        if (signal.aborted) {
+                            // Stopped while it was running, so nobody can say how far it got.
+                            const message = `The conversation was stopped while this ran: ${answered.error ?? "Studio gave no answer"}. Check the project before you rely on it.`;
+                            if (shown) {
+                                shown.state = "failed";
+                                shown.message = message;
+                            }
+                            results.push({ callId: call.id, name: call.name, isError: true, content: [{ type: "text", text: message }] });
+                            continue;
+                        }
+                        if (shown) {
+                            shown.state = "failed";
+                            shown.message = answered.error ?? "Studio refused the request";
+                        }
+                        view.state = "failed";
+                        view.error = new SidechatError("host", answered.error ?? "Studio refused the request");
+                        publish();
+                        return;
+                    }
+                    const result = answered.data;
+                    if (shown) {
+                        shown.state = result.ok ? "done" : "failed";
+                        if (!result.ok) {
+                            shown.code = result.error.code;
+                            shown.message = result.error.message;
+                        } else if (summariesByName.get(call.name)?.write) {
+                            const targets = modifiedTargets(result.structured, call.args, shown.title);
+                            if (targets.length > 0) {
+                                shown.targets = targets;
+                            }
                         }
                     }
+                    publish();
+                    results.push({
+                        callId: call.id,
+                        name: call.name,
+                        isError: !result.ok,
+                        content: result.ok
+                            ? toolResultContent(result.content)
+                            : [{ type: "text", text: `${result.error.code}: ${result.error.message}${result.error.hint ? `\nHint: ${result.error.hint}` : ""}` }],
+                    });
                 }
-                publish();
-                results.push({
-                    callId: call.id,
-                    name: call.name,
-                    isError: !result.ok,
-                    content: result.ok
-                        ? toolResultContent(result.content)
-                        : [{ type: "text", text: `${result.error.code}: ${result.error.message}${result.error.hint ? `\nHint: ${result.error.hint}` : ""}` }],
-                });
+            } finally {
+                // However the step ended, or the author's next message is refused for the call it left open.
+                messages.push({ role: "tool", results: answeredCalls(calls, results) });
             }
-            messages.push({ role: "tool", results });
         }
 
         view.state = "failed";
