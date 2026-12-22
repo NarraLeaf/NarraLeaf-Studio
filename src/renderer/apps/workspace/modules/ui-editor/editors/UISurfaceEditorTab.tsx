@@ -125,7 +125,7 @@ import { useBrandPaletteRevision } from "@/lib/ui-editor/runtime/useBrandPalette
 import { CANVAS_SCALE_PROPERTY } from "@/styles/transparencyBackdrop";
 import type { UIEditorReadOnly } from "@/lib/ui-editor/interaction/readOnlyInteraction";
 import { DetachedTitleBarControls, useDetachedTitleBar, useIsDetachedHost } from "@/lib/components/layout";
-import { useDetachUiSurfaceEditor } from "@/apps/workspace/detached/detachUiSurfaceEditor";
+import { UI_SURFACE_EDITOR_WINDOWS_OFFERED, useDetachUiSurfaceEditor } from "@/apps/workspace/detached/detachUiSurfaceEditor";
 import { showUiSurfaceEditorTab } from "../openUiSurfaceEditorTab";
 import { interfaceDocumentFreezeScope } from "../uiFreezeScope";
 
@@ -1040,7 +1040,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
                                 enabledSlotIds={referenceSlotIds}
                             />
                         ) : null}
-                        {isDetachedHost ? null : (
+                        {isDetachedHost || !UI_SURFACE_EDITOR_WINDOWS_OFFERED ? null : (
                             <SurfaceEditorToolbarButton
                                 onClick={detachToOwnWindow}
                                 data-tip={t("uiEditor.editor.detach")}
