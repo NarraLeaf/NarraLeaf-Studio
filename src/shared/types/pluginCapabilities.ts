@@ -289,7 +289,8 @@ export type PluginStorageListPayload = {
 
 /**
  * What `storage.read` answers. `found: false` is a key nothing is stored under, and is told apart
- * from a stored `null`; a store that cannot be read is a failure instead, never an empty answer.
+ * from a stored `null`; a store that cannot be read is a failure instead, never an empty answer. A
+ * damaged one fails once: its file is kept under another name, and the calls after that find it empty.
  */
 export type PluginStorageReadResult =
     | { found: false }

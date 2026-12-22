@@ -34,6 +34,9 @@ export const CONVERSATION_VERSION = 1;
 export const SESSIONS_NAMESPACE = "sessions";
 export const SESSION_INDEX_KEY = "index";
 export const SESSION_KEY_PREFIX = "session-";
+
+/** Where a list that could not be read is kept, since a new one is written over it. */
+export const UNREADABLE_NAMESPACE = "unreadable";
 export const SESSION_INDEX_VERSION = 1;
 
 /** How many conversations one project keeps. The oldest goes when another arrives. */
@@ -367,6 +370,12 @@ export function restoreSessionIndex(value: unknown): SessionIndex | null {
         ? value.activeId
         : null;
     return { version: SESSION_INDEX_VERSION, activeId, sessions };
+}
+
+/** When a conversation was started, which its id carries; 0 for an id that does not say. */
+export function sessionStartedAt(id: string): number {
+    const at = parseInt(id.slice(1, -6), 36);
+    return Number.isFinite(at) ? at : 0;
 }
 
 function isSessionSummary(value: unknown): value is SidechatSessionSummary {

@@ -236,6 +236,8 @@ export type SidechatErrorKind =
     | "generic"
     | "host"
     | "storage"
+    /** Conversations kept on this machine that will not read back. They are kept as they are. */
+    | "unreadable"
     | "aborted";
 
 /** A failure the panel has words for. `message` is the provider's own sentence when it gave one. */

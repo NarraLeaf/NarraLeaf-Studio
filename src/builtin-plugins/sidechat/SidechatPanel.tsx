@@ -52,6 +52,7 @@ const ERROR_KEYS: Record<SidechatError["kind"], SidechatMessageKey> = {
     generic: "errorGeneric",
     host: "errorHost",
     storage: "errorStorage",
+    unreadable: "errorUnreadable",
     aborted: "errorStopped",
 };
 

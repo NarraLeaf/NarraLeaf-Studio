@@ -33,10 +33,13 @@ import {
     MAX_SESSIONS,
     SESSIONS_NAMESPACE,
     SESSION_INDEX_KEY,
+    SESSION_KEY_PREFIX,
+    UNREADABLE_NAMESPACE,
     createSessionId,
     restoreConversation,
     restoreSessionIndex,
     sessionKey,
+    sessionStartedAt,
     storeConversation,
     storeSessionIndex,
     titleOf,
@@ -422,6 +425,8 @@ export class SidechatSession {
     private entryCounter = 0;
     private disposed = false;
     private settingsQueue: Promise<unknown> = Promise.resolve();
+    /** The list on this machine is in `sessions`. Until it is, writing the list would drop what it names. */
+    private indexRead = false;
 
     constructor(private readonly app: PluginApp) {}
 
@@ -809,6 +814,10 @@ export class SidechatSession {
                 throw new Error(answer.error ?? "Studio refused the request");
             }
             const stored = answer.data.found ? restoreConversation(answer.data.value) : null;
+            if (answer.data.found && !stored) {
+                this.patch({ error: new SidechatError("unreadable", id) });
+                return;
+            }
             this.messages.length = 0;
             this.entryCounter = 0;
             if (stored) {
@@ -900,6 +909,12 @@ export class SidechatSession {
             return;
         }
         try {
+            if (!this.indexRead) {
+                const index = await this.readIndex();
+                const known = new Set(this.sessions.map(summary => summary.id));
+                this.sessions = [...this.sessions, ...(index?.sessions ?? []).filter(summary => !known.has(summary.id))];
+                this.patch({ sessions: [...this.sessions] });
+            }
             const answer = await this.storage.write(
                 { namespace: SESSIONS_NAMESPACE, key: SESSION_INDEX_KEY },
                 storeSessionIndex(this.activeId, this.sessions),
@@ -970,17 +985,43 @@ export class SidechatSession {
                 return;
             }
             await this.adoptLegacyConversation();
-        } catch {
+        } catch (error) {
             // The conversation stays empty; sending a message starts a new one.
+            this.patch({ error: new SidechatError("unreadable", error instanceof Error ? error.message : String(error)) });
         }
     }
 
-    private async readIndex() {
+    private async readIndex(): Promise<SessionIndex | null> {
         const answer = await this.storage.read({ namespace: SESSIONS_NAMESPACE, key: SESSION_INDEX_KEY });
         if (!answer.success) {
             throw new Error(answer.error ?? "Studio refused the request");
         }
-        return answer.data.found ? restoreSessionIndex(answer.data.value) : null;
+        const index = answer.data.found
+            ? restoreSessionIndex(answer.data.value) ?? await this.rebuildIndex(answer.data.value)
+            : null;
+        this.indexRead = true;
+        return index;
+    }
+
+    /**
+     * The list made again from the conversations themselves, when the stored one is not a list. That
+     * one is put aside first, as the new one is written in its place.
+     */
+    private async rebuildIndex(unreadable: unknown): Promise<SessionIndex> {
+        const kept = await this.storage.write({ namespace: UNREADABLE_NAMESPACE, key: `index-${Date.now().toString(36)}` }, unreadable);
+        const listed = await this.storage.list(SESSIONS_NAMESPACE);
+        if (!kept.success || !listed.success) {
+            throw new Error((!kept.success ? kept.error : undefined) ?? (!listed.success ? listed.error : undefined) ?? "Studio refused the request");
+        }
+        const sessions: SidechatSessionSummary[] = [];
+        for (const key of listed.data.keys.filter(name => name.startsWith(SESSION_KEY_PREFIX))) {
+            const id = key.slice(SESSION_KEY_PREFIX.length);
+            const document = await this.storage.read({ namespace: SESSIONS_NAMESPACE, key });
+            const stored = document.success && document.data.found ? restoreConversation(document.data.value) : null;
+            const at = sessionStartedAt(id);
+            sessions.push({ id, title: stored ? titleOf(stored.entries) : "", createdAt: at, updatedAt: at });
+        }
+        return storeSessionIndex(null, sessions.sort((left, right) => right.updatedAt - left.updatedAt).slice(0, MAX_SESSIONS));
     }
 
     private async adoptLegacyConversation(): Promise<void> {
@@ -1015,6 +1056,7 @@ export class SidechatSession {
         }
         const stored = restoreConversation(answer.data.value);
         if (!stored) {
+            this.patch({ error: new SidechatError("unreadable", id) });
             return;
         }
         this.messages.length = 0;
