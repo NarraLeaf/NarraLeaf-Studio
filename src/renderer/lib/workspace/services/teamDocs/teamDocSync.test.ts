@@ -2712,6 +2712,79 @@ describe("an edit of another document than the story that did not get through", 
         expect(again.terms()).toEqual(["Ada:a-da"]);
     });
 
+    /** The next window on what `ada` left on disk, with the server taking anything it is sent. */
+    const reopen = async (server: FakeServer, ada: Window) => {
+        ada.sync.stop();
+        server.turnAway = null;
+        const again = new Window(server, "ada", true, true);
+        again.dictionaryOnDisk = true;
+        again.dictionary = structuredClone(ada.dictionary);
+        again.state = ada.state;
+        await again.sync.start();
+        await turns();
+        return again;
+    };
+
+    it("is not sent by the next window when this one was told it is refused", async () => {
+        const { server, ada } = await open();
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.setTerm("Ada", "a-da");
+        await turns(4);
+        // On disk as still to be sent, before the server has said anything.
+        expect(ada.state?.unsettled).toHaveLength(1);
+        expect(server.intentIds).toEqual([]);
+
+        server.turnAway = () => ({ code: "refused", detail: "your role does not edit" });
+        release();
+        await turns();
+        expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", detail: "your role does not edit" });
+        expect(server.intentIds).toHaveLength(1);
+
+        const again = await reopen(server, ada);
+        expect(server.intentIds).toHaveLength(1);
+        expect(held(server)).toEqual([]);
+        expect(again.terms()).toEqual([]);
+        expect(again.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+    });
+
+    it("is not sent by the next window when it could not be kept in this one's copy, and was told so", async () => {
+        const { server, ada } = await open();
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.failApply = () => true;
+        ada.setTerm("Ada", "a-da");
+        await turns(4);
+        expect(ada.state?.unsettled).toHaveLength(1);
+
+        ada.setOnline(false);
+        release();
+        await turns();
+        expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", reason: "unreachable", detail: "that does not apply here" });
+
+        await reopen(server, ada);
+        expect(server.intentIds).toEqual([]);
+        expect(held(server)).toEqual([]);
+    });
+
+    it("leaves the state on disk alone when the refusal comes after the project stopped being followed", async () => {
+        const { server, ada } = await open();
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.setTerm("Ada", "a-da");
+        await turns(4);
+        ada.sync.stop();
+        // Whoever stopped it writes the state from here on, as making a personal copy does.
+        const written: TeamDocState = { seq: -1 };
+        ada.state = written;
+
+        server.refuseNext = "held";
+        release();
+        await turns();
+        expect(server.intentIds).toHaveLength(1);
+        expect(ada.state).toBe(written);
+    });
+
     it("is kept as a conflict, with the author's document, when it is refused after all", async () => {
         const { server, ada } = await open();
         let release!: () => void;
