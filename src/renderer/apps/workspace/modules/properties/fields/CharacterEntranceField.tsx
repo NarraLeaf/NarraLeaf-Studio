@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { StoryTransformProps, StoryTransformRef } from "@shared/types/story";
 import { useTranslation } from "@/lib/i18n";
 import { Services } from "@/lib/workspace/services/services";
@@ -35,12 +35,18 @@ import type { CharacterEditorContext } from "../schemas/characterSchema";
 export function CharacterEntranceField({ data }: CustomFieldProps<CharacterEditorContext>) {
     const { t } = useTranslation();
     const profile = data.character.profile;
-    // Local, but tagged with whose value it is: the panel reuses one mounted field across
-    // characters, so a plain `useState` would show the previous character's defaults until
-    // something else re-rendered. Same shape as `CharacterVoiceTrackField`.
     const characterId = profile.getId();
-    const [draft, setDraft] = useState(() => ({ characterId, props: profile.getEntranceTransform() }));
-    const value = draft.characterId === characterId ? draft.props : profile.getEntranceTransform();
+    // Read from the character rather than kept here: this field is not the only writer. A new picture
+    // refits the defaults, undo restores them, and a copy held since the field mounted went on showing
+    // the numbers and the preview from before.
+    const character = data.character;
+    const value = useSyncExternalStore(
+        useCallback((listener: () => void) => {
+            const stop = character.subscribe(listener);
+            return () => { stop(); };
+        }, [character]),
+        () => character.profile.getEntranceTransform(),
+    );
 
     const { context, isInitialized } = useWorkspace();
     const projectService = useMemo(
@@ -114,11 +120,7 @@ export function CharacterEntranceField({ data }: CustomFieldProps<CharacterEdito
     };
 
     const commitProps = (props: StoryTransformProps | undefined): void => {
-        setDraft({ characterId, props });
         profile.setEntranceTransform(props);
-        // What the setter kept, which is not always what it was handed: a channel this record cannot
-        // carry is dropped, and the panel has to show the stored answer rather than the asked one.
-        setDraft({ characterId, props: profile.getEntranceTransform() });
     };
 
     return (
