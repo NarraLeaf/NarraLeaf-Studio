@@ -748,14 +748,28 @@ export class UIStore {
     }
 
     public updateAction(action: ActionDefinition): void {
-        const index = this.state.actions.findIndex(a => a.id === action.id);
-        if (index >= 0) {
+        this.updateActions([action]);
+    }
+
+    /** Put these in place of the actions that hold their ids, and say so once for all of them. */
+    public updateActions(actions: readonly ActionDefinition[]): void {
+        const updated = actions.filter(action => {
+            const index = this.state.actions.findIndex(a => a.id === action.id);
+            if (index < 0) {
+                return false;
+            }
             this.state.actions[index] = action;
-            this.state.actions.sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER));
+            return true;
+        });
+        if (updated.length === 0) {
+            return;
+        }
+        this.state.actions.sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER));
+        for (const action of updated) {
             this.registerKeybindingForAction(action);
             this.events.emit("actionUpdated", action);
-            this.events.emit("stateChanged", { actions: [...this.state.actions] });
         }
+        this.events.emit("stateChanged", { actions: [...this.state.actions] });
     }
 
     public getActions(): ActionDefinition[] {
@@ -795,13 +809,27 @@ export class UIStore {
     }
 
     public updateActionGroup(group: ActionGroup): void {
-        const index = this.state.actionGroups.findIndex(g => g.id === group.id);
-        if (index >= 0) {
+        this.updateActionGroups([group]);
+    }
+
+    /** {@link updateActions}, for groups. */
+    public updateActionGroups(groups: readonly ActionGroup[]): void {
+        const updated = groups.filter(group => {
+            const index = this.state.actionGroups.findIndex(g => g.id === group.id);
+            if (index < 0) {
+                return false;
+            }
             this.state.actionGroups[index] = group;
-            this.state.actionGroups.sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER));
-            this.events.emit("actionGroupUpdated", group);
-            this.events.emit("stateChanged", { actionGroups: [...this.state.actionGroups] });
+            return true;
+        });
+        if (updated.length === 0) {
+            return;
         }
+        this.state.actionGroups.sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER));
+        for (const group of updated) {
+            this.events.emit("actionGroupUpdated", group);
+        }
+        this.events.emit("stateChanged", { actionGroups: [...this.state.actionGroups] });
     }
 
     public getActionGroups(): ActionGroup[] {

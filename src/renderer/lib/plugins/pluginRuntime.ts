@@ -776,12 +776,8 @@ export function createPluginApp(
             redrawQueued = true;
             queueMicrotask(() => {
                 redrawQueued = false;
-                for (const action of offeredByExpression.actions.values()) {
-                    ui.getStore().updateAction(action);
-                }
-                for (const group of offeredByExpression.groups.values()) {
-                    ui.getStore().updateActionGroup(group);
-                }
+                ui.getStore().updateActions([...offeredByExpression.actions.values()]);
+                ui.getStore().updateActionGroups([...offeredByExpression.groups.values()]);
             });
         },
     });
