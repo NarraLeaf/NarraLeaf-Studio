@@ -93,6 +93,16 @@ class FakeServer {
     oneSpelling = false;
     /** Every file put turned away for its spelling. */
     readonly respellingsRefused: string[] = [];
+    /**
+     * Paths this project has that no window here is told of as a whole file: a document, an asset's
+     * content, a file a teammate put a moment ago. The server compares a new file's path with all
+     * of them.
+     */
+    readonly alsoHolds = new Set<string>();
+    /** Every file put turned away because its path is a folder of the project, or under a file of it. */
+    readonly foldersRefused: string[] = [];
+    /** The path of every file put asked, refused or not, in order. */
+    readonly putsAsked: string[] = [];
 
     /**
      * Answer one call. `link` is the connection it came in on; a test speaking as another author
@@ -152,8 +162,20 @@ class FakeServer {
                 if (away !== null) return { ok: false, problem: away };
                 const earlier = this.oncePerId ? this.log.find(effect => effect.clientId === params.clientId) : undefined;
                 if (earlier !== undefined) return { ok: true, value: { kind: "effect", effect: earlier } };
+                if ((params.document as { doc: string }).doc === "file" && (params.op as { content: unknown }).content !== null) {
+                    this.putsAsked.push((params.document as { path: string }).path);
+                }
                 if ((params.document as { doc: string }).doc === "file" && this.oneSpelling && (params.op as { content: unknown }).content !== null) {
                     const path = (params.document as { path: string }).path;
+                    const mine = foldPath(path);
+                    const inTheWay = [...this.files.keys(), ...this.alsoHolds].map(held => foldPath(held)).find(held => held.startsWith(`${mine}/`) || mine.startsWith(`${held}/`));
+                    if (inTheWay !== undefined) {
+                        this.foldersRefused.push(path);
+                        const detail = inTheWay.startsWith(`${mine}/`)
+                            ? "that path is a folder of this project: there are files under it"
+                            : "that path is under a file of this project, which is not a folder";
+                        return { ok: false, problem: { code: "conflict", detail } };
+                    }
                     if (!this.files.has(path) && [...this.files.keys()].some(held => foldPath(held) === foldPath(path))) {
                         this.respellingsRefused.push(path);
                         return { ok: false, problem: { code: "conflict", detail: "that path is another spelling of a file this project already has" } };
@@ -2425,6 +2447,132 @@ describe("following a team project", () => {
                         { path: "scripts/draft.", reason: "trailing", part: "draft." },
                     ],
                 }]);
+            });
+        });
+
+        describe("a file whose path the project has something else at", () => {
+            // The server compares a new file's path with every file the project has, and turns the
+            // put away before it looks at the edit, with the code `conflict`: the path is a folder
+            // there, or is under a file there, or is another spelling of one. That code read here as
+            // a server that could not be reached.
+            const unshared = (window: Window) => window.notices.filter(notice => notice.kind === "unshared");
+            const BLOCKED = "scripts/tools/build.ts";
+            const OTHER = "scripts/zeta.ts";
+            const told = [{ kind: "unshared", files: [{ path: BLOCKED, reason: "taken" }] }];
+            /** A server whose project has a file where this window's new one needs a folder. */
+            const blocking = () => {
+                const server = new FakeServer();
+                server.oneSpelling = true;
+                server.alsoHolds.add("scripts/tools");
+                return server;
+            };
+            const putsOf = (server: FakeServer, path: string) => server.putsAsked.filter(asked => asked === path).length;
+
+            it("stays in the folder and is named to the author, and the files after it are still sent", async () => {
+                // "Unreachable" ended the look where it stood: no file after this one was sent, on
+                // that look or on any later one, for as long as the file was there.
+                const server = blocking();
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+
+                ada.writeFile(BLOCKED, "mine");
+                ada.writeFile(OTHER, "shared");
+                await afterScan();
+
+                expect(Object.fromEntries(server.files)).toEqual({ [OTHER]: "shared" });
+                expect(ada.disk.get(BLOCKED)).toBe("mine");
+                expect(unshared(ada)).toEqual(told);
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            });
+
+            it("is asked of the server again when it changes, not on every look, and is said once", async () => {
+                const server = blocking();
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                ada.writeFile(BLOCKED, "mine");
+                await afterScan();
+                expect(putsOf(server, BLOCKED)).toBe(1);
+
+                // Another look, for another file: this one is as it was, and so is the answer.
+                ada.writeFile(OTHER, "shared");
+                await afterScan();
+                expect(putsOf(server, BLOCKED)).toBe(1);
+
+                ada.writeFile(BLOCKED, "mine, edited");
+                await afterScan();
+                expect(putsOf(server, BLOCKED)).toBe(2);
+                expect(unshared(ada)).toEqual(told);
+
+                // The project has room for it now.
+                server.alsoHolds.clear();
+                ada.writeFile(BLOCKED, "mine, once more");
+                await afterScan();
+                expect(Object.fromEntries(server.files)).toEqual({ [OTHER]: "shared", [BLOCKED]: "mine, once more" });
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            });
+
+            it("does not keep a window from following the project when it was made offline", async () => {
+                // The follow sends what was written offline before anything else, and one file that
+                // "could not be reached" cut it short every time it was tried: the window never came
+                // back online for as long as the file was in the folder.
+                const server = blocking();
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                ada.setOnline(false);
+                await settle();
+                ada.writeFile(BLOCKED, "mine");
+                ada.writeFile(OTHER, "shared");
+
+                ada.setOnline(true);
+                await afterScan();
+
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+                expect(Object.fromEntries(server.files)).toEqual({ [OTHER]: "shared" });
+                expect(ada.disk.get(BLOCKED)).toBe("mine");
+                expect(unshared(ada)).toEqual(told);
+                expect(putsOf(server, BLOCKED)).toBe(1);
+            });
+
+            it("is sent in the same look when what was in its way is a folder the author removed", async () => {
+                // What was put went before what was removed, so the file made where a folder had
+                // been was refused while the folder's files still stood on the server.
+                const INSIDE = "scripts/util/a.ts";
+                const FOLDER = "scripts/util";
+                const server = new FakeServer();
+                server.oneSpelling = true;
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                ada.writeFile(INSIDE, "a");
+                await afterScan();
+                expect(Object.fromEntries(server.files)).toEqual({ [INSIDE]: "a" });
+
+                ada.disk.delete(INSIDE);
+                ada.writeFile(FOLDER, "a file now");
+                await afterScan();
+
+                expect(Object.fromEntries(server.files)).toEqual({ [FOLDER]: "a file now" });
+                expect(server.foldersRefused).toEqual([]);
+                expect(unshared(ada)).toEqual([]);
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            });
+
+            it("is sent in the same look when what was in its way is a file the author made a folder of", async () => {
+                const INSIDE = "scripts/util/a.ts";
+                const FILE = "scripts/util";
+                const server = new FakeServer();
+                server.oneSpelling = true;
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                ada.writeFile(FILE, "a file");
+                await afterScan();
+
+                ada.disk.delete(FILE);
+                ada.writeFile(INSIDE, "a");
+                await afterScan();
+
+                expect(Object.fromEntries(server.files)).toEqual({ [INSIDE]: "a" });
+                expect(server.foldersRefused).toEqual([]);
+                expect(unshared(ada)).toEqual([]);
             });
         });
 

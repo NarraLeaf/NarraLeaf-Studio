@@ -41,6 +41,19 @@ const FOLLOW_AGAIN_MS = 15_000;
 type WriteAnswer = "landed" | "refused" | "timeout";
 
 /**
+ * Why a whole file was turned away for where it is put: the project has a folder at its path, a
+ * file where one of its folders would be, or another spelling of it. The server compares the path
+ * with every path the project has - documents and assets among them, and files this window has
+ * not been told of yet - and answers before it looks at the edit.
+ *
+ * ❗ **Nothing is wrong with the file, and nothing of the server's is to be put in its place.** So
+ * it is not kept as a conflict and not put back: the server has no file at that path, and putting
+ * that back deletes the author's. It stays where it is, unsent, and the author is told why, as for
+ * a file that is not sent for what it is called (`tellUnshared`).
+ */
+const NAME_TAKEN = "name-taken";
+
+/**
  * The put that waits on the removal at `index`: the same file under the new spelling of its name.
  * Undefined for any other change.
  *
@@ -140,6 +153,12 @@ export class TeamDocSync {
     /** State writes share one order with conflict additions and removals. */
     private stateQueue: Promise<void> = Promise.resolve();
     private persistenceBlocked = false;
+    /**
+     * Whole files the server turned away for where they are put (`NAME_TAKEN`), by what was in each.
+     * A look does not send one again while it holds the same bytes: the answer is the same, and a
+     * large file would go up whole every few seconds to hear it. A follow asks again.
+     */
+    private readonly nameTaken = new Map<string, string>();
     /**
      * Whether this copy is known to differ from the server's: an effect did not apply to it, or an
      * edit could not be taken back out of it. It is written with the state (as seq -1) whatever is
@@ -591,7 +610,7 @@ export class TeamDocSync {
                 if (survey !== null) {
                     fileChanges = survey.changes;
                     for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
-                    this.tellUnshared(survey.unshared, scope);
+                    this.tellUnshared([...survey.unshared, ...this.stillTaken(survey.changes)], scope);
                 }
             }
 
@@ -656,6 +675,11 @@ export class TeamDocSync {
                     await this.cutShort(generation, link);
                     return;
                 }
+                if (answer.kind === "refusal" && answer.reason === NAME_TAKEN && change.bytes !== null && files !== undefined) {
+                    // The file stays as the author has it, unsent: see `NAME_TAKEN`.
+                    this.keepNameTaken([{ path: change.path, digest: await files.digest(change.bytes) }]);
+                    continue;
+                }
                 if (answer.kind === "refusal" && answer.reason !== "nothing-there") {
                     const renamed = respelledTo(fileChanges, index);
                     if (renamed !== undefined) unmoved.add(change.path);
@@ -665,6 +689,7 @@ export class TeamDocSync {
                 } else {
                     // What the log still brings of the file from before this is not somebody else's.
                     if (answer.kind === "effect" && files !== undefined) this.sentFiles.set(change.path, change.bytes === null ? "" : await files.digest(change.bytes));
+                    this.nameTaken.delete(change.path);
                     await this.agreeOffline(change);
                 }
             }
@@ -1876,7 +1901,8 @@ export class TeamDocSync {
         }
         const survey = await surveySince(files, this.known, "whole");
         for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
-        this.tellUnshared(survey.unshared, "whole");
+        this.tellUnshared([...survey.unshared, ...this.stillTaken(survey.changes)], "whole");
+        const taken: Array<{ path: string; digest: string }> = [];
         // Whether what this window and the server agree on moved here, which is what the state on
         // disk says of whole files. A look that found nothing leaves that file as it is: there is
         // one every few seconds for as long as the window is open.
@@ -1887,21 +1913,31 @@ export class TeamDocSync {
             if (change.respells !== undefined && unmoved.has(change.respells)) continue;
             const digest = change.bytes === null ? "" : await files.digest(change.bytes);
             if (this.sentFiles.get(change.path) === digest) continue;
+            // Turned away for where it is, and as it was then: the answer has not changed.
+            if (change.bytes !== null && this.nameTaken.get(change.path) === digest) continue;
             const answer = await this.sendFile(change, this.appliedSeq);
             if (answer.kind === "effect") {
                 this.sentFiles.set(change.path, digest);
+                this.nameTaken.delete(change.path);
                 continue;
             }
             if (answer.reason === "nothing-there") {
                 // The server holds exactly this already.
                 if (change.bytes === null) this.known.delete(change.path);
                 else this.known.set(change.path, digest);
+                this.nameTaken.delete(change.path);
                 agreedMoved = true;
                 continue;
             }
             if (answer.reason === "unreachable") {
+                this.keepNameTaken(taken);
                 if (agreedMoved) await this.persist();
                 return;
+            }
+            if (answer.reason === NAME_TAKEN && change.bytes !== null) {
+                // The file stays as the author has it, unsent, and the look goes on: see `NAME_TAKEN`.
+                taken.push({ path: change.path, digest });
+                continue;
             }
             const renamed = respelledTo(survey.changes, index);
             if (renamed !== undefined) unmoved.add(change.path);
@@ -1910,7 +1946,32 @@ export class TeamDocSync {
             }
             void this.putBack(change.path).catch(error => this.storageFailure(error));
         }
+        this.keepNameTaken(taken);
         if (agreedMoved) await this.persist();
+    }
+
+    /**
+     * Of the files a look found changed, those the server turned away for where they are put and
+     * that are still there, as the notice names them - and forget the ones that are not: removed,
+     * renamed, or agreed since.
+     *
+     * A look hands these to {@link tellUnshared} with what it found itself, which forgets whatever a
+     * look does not name: left out, each would be told again on the next look.
+     */
+    private stillTaken(changes: readonly TeamFileChange[]): TeamUnsharedFile[] {
+        if (this.nameTaken.size === 0) return [];
+        const there = new Set(changes.filter(change => change.bytes !== null).map(change => change.path));
+        for (const path of [...this.nameTaken.keys()]) {
+            if (!there.has(path)) this.nameTaken.delete(path);
+        }
+        return [...this.nameTaken.keys()].map(path => ({ path, reason: "taken" }));
+    }
+
+    /** Remember files the server turned away for where they are put, and tell the author of them once. */
+    private keepNameTaken(files: ReadonlyArray<{ path: string; digest: string }>): void {
+        if (files.length === 0) return;
+        for (const file of files) this.nameTaken.set(file.path, file.digest);
+        this.tellUnshared(files.map(file => ({ path: file.path, reason: "taken" })), "aside");
     }
 
     /**
@@ -2036,7 +2097,8 @@ export class TeamDocSync {
      * path for good, so a file renamed to a name that is sent, and another one made later under the
      * old name, was never mentioned: the second file inherited the first one's silence. `from` says
      * where `found` comes from - a look at the folder (`whole` or `all`, its scope), which finds
-     * every such file there is, or the spellings set aside (`aside`), which is only those. After a
+     * every such file there is, or some of them only (`aside`): the spellings set aside, or files
+     * the server has just turned away for where they are put. After a
      * look, whatever it did not find is forgotten, to be told again should it come back. Two kinds
      * are kept: a spelling still set aside, which no look lists, and - after a look for whole
      * files only - a file only the wider look has ever found, which the narrower one may not walk to.
@@ -2466,9 +2528,16 @@ export class TeamDocSync {
             // behind it for good. `refused` is also how a connection that has not agreed a kernel is
             // answered, so it is only believed while the connection it was asked on still stands. The
             // other codes are conditions a retry outlives: a lapsed sign-in renews, a server comes back.
+            //
+            // A third is about the edit too: `conflict`, which is how a whole file is turned away for
+            // where it is put - see `NAME_TAKEN`. No retry outlives that either, and read as a
+            // server that could not be reached it stopped every file behind it, and every follow.
             const code = answered.problem.code;
             const stands = link !== null && link === this.agreed && link === this.ports.link();
-            const about = code === "bad-params" ? "rejected" : code === "refused" && (stands || document.doc === "ui") ? "refused" : null;
+            const about = code === "bad-params" ? "rejected"
+                : code === "refused" && (stands || document.doc === "ui") ? "refused"
+                : code === "conflict" && document.doc === "file" ? NAME_TAKEN
+                : null;
             return { kind: "refusal", reason: about ?? "unreachable", detail: answered.problem.detail };
         }
         const kind = readText(answered.value, "kind");

@@ -819,6 +819,7 @@ const UNSHARED_REASON_KEYS: Readonly<Record<TeamUnsharedReason, TranslationKey>>
     reserved: "workspace.shell.team.docs.unsharedReasons.reserved" as TranslationKey,
     name: "workspace.shell.team.docs.unsharedReasons.name" as TranslationKey,
     respelled: "workspace.shell.team.docs.unsharedReasons.respelled" as TranslationKey,
+    taken: "workspace.shell.team.docs.unsharedReasons.taken" as TranslationKey,
 };
 
 /** How many files a notice about several lists by name; the rest are counted. */
