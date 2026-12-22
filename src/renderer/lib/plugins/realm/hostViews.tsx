@@ -479,13 +479,9 @@ function PluginIcon({ image }: { image: string }) {
             style={{
                 backgroundColor: "currentColor",
                 maskImage: image,
-                WebkitMaskImage: image,
                 maskRepeat: "no-repeat",
-                WebkitMaskRepeat: "no-repeat",
                 maskPosition: "center",
-                WebkitMaskPosition: "center",
                 maskSize: "contain",
-                WebkitMaskSize: "contain",
             }}
         />
     );
