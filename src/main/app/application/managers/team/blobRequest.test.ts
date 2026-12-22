@@ -303,7 +303,7 @@ describe("collecting a file a server sends too much of", () => {
             pour(response, 32 * MIB, sent);
         });
         const { transfers, home } = await engine(served.authUrl);
-        const destination = path.join(home, "content", "too-long.png");
+        const destination = path.join(home, "assets", "content", "too-long.png");
 
         await transfers.handle({
             action: "collect",
@@ -314,7 +314,7 @@ describe("collecting a file a server sends too much of", () => {
             destination,
             size: 128 * KIB,
             digest: "0".repeat(64),
-        });
+        }, home);
 
         await expect.poll(() => transfers.views()[0]?.state, { timeout: 15_000 }).toBe("failed");
         expect(transfers.views()[0]?.problem).toEqual({ kind: "corrupt" });
@@ -340,10 +340,10 @@ describe("collecting a file a server sends too much of", () => {
                 project: "p1",
                 transferId: `t-${String(size)}`,
                 label: "asset",
-                destination: path.join(home, "content", `unsized-${String(size)}.png`),
+                destination: path.join(home, "assets", "content", `unsized-${String(size)}.png`),
                 size,
                 digest: "0".repeat(64),
-            });
+            }, home);
             expect(answered, String(size)).toMatchObject({ ok: false, problem: { kind: "refused" } });
         }
         expect(transfers.views()).toEqual([]);
@@ -357,7 +357,7 @@ describe("collecting a file a server sends too much of", () => {
             response.end(body);
         });
         const { transfers, home } = await engine(served.authUrl);
-        const destination = path.join(home, "content", "whole.png");
+        const destination = path.join(home, "assets", "content", "whole.png");
 
         await transfers.handle({
             action: "collect",
@@ -368,7 +368,7 @@ describe("collecting a file a server sends too much of", () => {
             destination,
             size: body.length,
             digest: crypto.createHash("sha256").update(body).digest("hex"),
-        });
+        }, home);
 
         await expect.poll(() => transfers.views()[0]?.state, { timeout: 15_000 }).toBe("done");
         expect(Buffer.compare(await fsp.readFile(destination), body)).toBe(0);
