@@ -16,6 +16,9 @@ name: Release
 #      The `publish` job checks both signatures exactly as an installed Studio will and only then
 #      takes the release out of draft; the copy to GitCode and the plugin types package follow it.
 #
+# RELEASING.md has the same steps for whoever cuts a release, with what to check afterwards and
+# what to do when a step fails.
+#
 # A version without a suffix is marked as the latest stable; one with a pre-release suffix
 # (2.0.0-Beta) is marked as a pre-release.
 #
