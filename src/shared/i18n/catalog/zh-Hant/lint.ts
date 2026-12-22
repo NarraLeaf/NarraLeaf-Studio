@@ -50,6 +50,7 @@ export const lint = {
             title: "無法播放的格式",
             description: "部分已選建置目標無法播放的編碼",
             message: "{asset} 在 {platform} 上無法播放",
+            messageSomeSafari: "{asset} 在部分版本的 Safari 上無法播放（{platform}）",
             help: "Ogg 格式的音訊或影片資產，按擴充名判斷，並對照最近一次建置時在「建置發行包」中選擇的平台檢查 Ogg 音訊（.ogg、.oga、.opus）針對 iOS 與 Web 報告，Ogg 影片（.ogv、.ogm、.ogx）針對所有平台報告。從未建置過的專案不做該檢查\n\n部分版本的 Safari 不播放 Ogg 音訊，因此 iOS 建置、以及用 Safari 開啟的 Web 建置中沒有聲音。Ogg 影片在所有平台上都只有聲音，畫面全黑\n\n- 在 Studio 之外將 Ogg 音訊轉換為 .m4a 或 .mp3，再在資產面板中右鍵該資產，選擇「取代檔案…」；使用它的位置繼續有效\n- Ogg 影片在資產面板中標有「需要轉換」，選擇「轉換檔案…」會將它取代為可以播放的副本"
         },
         portabilityVfxAlpha: {
@@ -678,6 +679,7 @@ export const lint = {
         channelDescription: "專案檢查及其發現的問題",
         started: "開始檢查",
         finishedCounts: "{errors}，{warnings}，用時 {duration}",
+        durationSeconds: "{seconds} 秒",
         finding: "{location} {message}（{rule}）",
         byRule: "按規則統計",
         ruleCount: "{rule}：{count}"
