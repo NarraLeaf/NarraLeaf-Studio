@@ -672,10 +672,15 @@ describe("probing an address", () => {
         }
     });
 
-    it("refuses an address that is not one without opening anything", async () => {
-        const probe = await probeVcsServer("team.example.lan:54080", { userDataDir });
-        expect(probe.kind).toBe("not-a-server");
-        if (probe.kind !== "not-a-server") return;
-        expect(probe.detail).toContain("nlteam://");
+    it("says an address is not one, of what no machine was asked about", async () => {
+        // It answered "not a NarraLeaf Team server", which the author reads as: something is at
+        // that address and it is the wrong thing. Nothing had been asked of any machine - the
+        // address was a browser's, or had no scheme - and what to correct was the address.
+        for (const typed of ["team.example.lan:54080", "https://team.example.lan", "http://team.example.lan:54080", "nlteam://team.example.lan/projects", ""]) {
+            const { asked, reach } = reaching({});
+            const probe = await probeVcsServer(typed, { userDataDir, reach });
+            expect(probe, typed).toEqual({ kind: "not-an-address" });
+            expect(asked, typed).toEqual([]);
+        }
     });
 });

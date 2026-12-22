@@ -440,11 +440,11 @@ async function probeEndpoint(
 ): Promise<VcsServerProbe> {
     const endpoint = parseServerAddress(address);
     if (!endpoint) {
-        return {
-            kind: "not-a-server",
-            detail: "A server address looks like nlteam://team.example.lan, with an optional"
-                + " :port after it.",
-        };
+        // What the author typed is answered as what it is. An address a server's description
+        // named is that server's to get right: it answered, and is not one that can be added.
+        return referred
+            ? { kind: "not-a-server", detail: "the server describes itself at an address that is not a server address" }
+            : { kind: "not-an-address" };
     }
 
     let placed: ReturnType<typeof placeDiscoveryDocument>;

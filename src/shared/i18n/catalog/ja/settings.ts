@@ -553,6 +553,7 @@ export const settings = {
         probe: {
             unreachable: "そのアドレスから応答がない",
             notAServer: "そのアドレスからの応答は NarraLeaf Team サーバーのものではない",
+            notAnAddress: "サーバーアドレスではない。サーバーアドレスは nlteam:// で始まる",
             untrusted: "そのアドレスのサーバーは信頼されなかった",
             failed: "そのアドレスを確認できなかった",
         },

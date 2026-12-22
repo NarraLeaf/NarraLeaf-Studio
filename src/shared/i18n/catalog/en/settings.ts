@@ -596,6 +596,7 @@ export const settings = {
         probe: {
             unreachable: "Nothing answered at that address.",
             notAServer: "The server at that address is not a NarraLeaf Team server.",
+            notAnAddress: "That is not a server address. A server address begins with nlteam://.",
             untrusted: "The server at that address was not trusted.",
             failed: "That address could not be checked.",
         },
