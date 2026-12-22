@@ -135,6 +135,17 @@ export const build = {
             allowlist: "The packaged game reaches only the addresses on the project allowlist.",
             any: "The packaged game can reach any address over HTTP or HTTPS.",
         },
+        // Media a platform ticked on Targets cannot play. {names} is the first few file names.
+        mediaGap: {
+            someSafari: {
+                one: "{names} does not play in some versions of Safari ({platforms}).",
+                other: "{count} files do not play in some versions of Safari ({platforms}): {names}",
+            },
+            never: {
+                one: "{names} does not play on {platforms}.",
+                other: "{count} files do not play on {platforms}: {names}",
+            },
+        },
     },
     /**
      * The plugins page. Field labels and descriptions come from the plugin's manifest, so the only

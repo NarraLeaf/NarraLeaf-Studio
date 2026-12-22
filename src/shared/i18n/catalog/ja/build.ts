@@ -131,6 +131,16 @@ export const build = {
             allowlist: "パッケージしたゲームはプロジェクトの許可一覧にあるアドレスだけに到達できる",
             any: "パッケージしたゲームは HTTP または HTTPS で任意のアドレスに到達できる",
         },
+        mediaGap: {
+            someSafari: {
+                one: "{names} は一部のバージョンの Safari で再生できない（{platforms}）",
+                other: "{count} 件のファイルは一部のバージョンの Safari で再生できない（{platforms}）：{names}",
+            },
+            never: {
+                one: "{names} は {platforms} で再生できない",
+                other: "{count} 件のファイルは {platforms} で再生できない：{names}",
+            },
+        },
     },
     /**
      * プラグインのページ。フィールドのラベルと説明はプラグインのマニフェストから来るので、

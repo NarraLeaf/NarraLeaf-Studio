@@ -131,6 +131,17 @@ export const build = {
             allowlist: "打包后的游戏仅能请求项目白名单中的地址",
             any: "打包出的游戏可以通过 HTTP 或 HTTPS 请求任意地址",
         },
+        // 「目标」页所选平台播放不了的音视频。{names} 是前几个文件名
+        mediaGap: {
+            someSafari: {
+                one: "{names} 在部分版本的 Safari 上无法播放（{platforms}）",
+                other: "{count} 个文件在部分版本的 Safari 上无法播放（{platforms}）：{names}",
+            },
+            never: {
+                one: "{names} 在 {platforms} 上无法播放",
+                other: "{count} 个文件在 {platforms} 上无法播放：{names}",
+            },
+        },
     },
     // 插件页。字段名与说明都来自插件清单，这里只写密文相关的措辞——密文是这一页唯一
     // 不会显示出来的取值。
