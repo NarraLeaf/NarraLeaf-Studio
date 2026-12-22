@@ -138,7 +138,8 @@ export const REALM_VIEW_PRESSED = "ui.views.pressed";
  *  - `ui.standIns.hide`: take it away.
  *  - `realm.standIn.event`: something happened in it - a choice, a confirmation, a dismissal.
  *    Carried by name, never as a function: a component passes new functions on every render,
- *    and each one that crossed would be kept for the life of the channel.
+ *    and each one that crossed would be kept for the life of the channel. `close` is news, not
+ *    a request: by the time it arrives Studio has taken the stand-in down, dialogs included.
  *  - `ui.views.key`: a key Studio may want was pressed while focus was inside a view. A frame's
  *    keys never reach Studio's page, so without this Escape would not close a dialog and no
  *    shortcut would work while a plugin's panel had focus.

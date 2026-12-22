@@ -616,10 +616,17 @@ function DialogContents({ footer, onHeight, children }: DialogContentsProps) {
     );
 }
 
+let warnedAboutClosing = false;
+
 /**
  * A dialog. Studio draws it - the dimmed window, the panel, the title and the close button, and
  * it answers Escape and a press outside - and puts a view inside for the contents, which are
  * drawn here.
+ *
+ * The author can always close it: the close button is always there and Escape always works, and
+ * when either is used Studio takes the dialog down and `onClose` is told. `onClose` cannot keep
+ * it open. A dialog whose `isOpen` is still true after that shows nothing until it has been
+ * false and true again.
  */
 export function Modal({
     isOpen,
@@ -642,14 +649,22 @@ export function Modal({
         setSurface(null);
         setHeight(0);
     }, []);
-    const data = { title, size, closeOnOverlayClick, closeOnEscape, showCloseButton, contentHeight: height };
+    if ((!closeOnEscape || !showCloseButton) && !warnedAboutClosing) {
+        warnedAboutClosing = true;
+        console.warn("ui.Modal: closeOnEscape and showCloseButton are always on for a plugin that runs in a frame of its own; the author can always close a dialog.");
+    }
+    const data = { title, size, closeOnOverlayClick, contentHeight: height };
     const idRef = useStandIn({
         kind: "dialog",
         open: isOpen,
         print: JSON.stringify(data),
         props: () => data,
         handlers: {
-            close: () => onClose(),
+            // Studio has already taken the dialog down; what was drawn in it goes with it.
+            close: () => {
+                release();
+                onClose();
+            },
             // Studio's dialog is up and the view inside it has loaded - or loaded again.
             ready: (frameName: string) => {
                 release();

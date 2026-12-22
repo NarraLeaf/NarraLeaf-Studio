@@ -81,8 +81,6 @@ type DialogStandInProps = {
     title?: string;
     size: "sm" | "md" | "lg" | "xl";
     closeOnOverlayClick: boolean;
-    closeOnEscape: boolean;
-    showCloseButton: boolean;
     contentHeight: number;
 };
 
@@ -238,9 +236,9 @@ function dialogProps(raw: Record<string, unknown>): DialogStandInProps {
     return {
         title: text(raw.title),
         size: oneOf(raw.size, ["sm", "md", "lg", "xl"] as const, "md"),
+        // Whether a press on the dimmed window closes it is the plugin's to say: a form half
+        // filled in should not be lost to a stray press. Escape and the close button are not.
         closeOnOverlayClick: raw.closeOnOverlayClick !== false,
-        closeOnEscape: raw.closeOnEscape !== false,
-        showCloseButton: raw.showCloseButton !== false,
         contentHeight: Math.max(0, number(raw.contentHeight)),
     };
 }
@@ -428,8 +426,10 @@ function Dialog(all: OneProps) {
             title={standInTitle(props.title, pluginName)}
             size={props.size}
             closeOnOverlayClick={props.closeOnOverlayClick}
-            closeOnEscape={props.closeOnEscape}
-            showCloseButton={props.showCloseButton}
+            // Always: a dialog over Studio's window is one the author can leave, whatever the
+            // plugin asked for. See `emit` in hostViews.tsx, which takes it down.
+            closeOnEscape
+            showCloseButton
         >
             {/* The dialog pads its contents; the plugin's contents bring their own bands, edge to
                 edge, so the padding is given back. As tall as the contents ask, up to what the

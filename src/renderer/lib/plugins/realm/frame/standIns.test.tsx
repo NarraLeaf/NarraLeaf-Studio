@@ -302,12 +302,14 @@ describe("dialogs asked for from a plugin's view", () => {
         await settle();
         expect(host.last()).toMatchObject({ kind: "select", view: 3, within: 1 });
 
+        // Studio closed it: what was drawn in it is let go at once, whether or not the plugin
+        // goes on to say the dialog is closed.
         await host.tell(1, "close");
         expect(onClose).toHaveBeenCalledTimes(1);
-        rerender(dialog(false));
-        await settle();
         expect(surface.released).toBe(true);
         expect(surface.root.textContent).toBe("");
+        rerender(dialog(false));
+        await settle();
         expect(host.hidden).toContainEqual([3, 1]);
     });
 

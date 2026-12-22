@@ -292,7 +292,16 @@ export function createPluginViewHost(
             entry.closed.clear();
         }
         entry.closed.add(standIn);
-        if (entry.standIns.delete(standIn)) {
+        let changed = entry.standIns.delete(standIn);
+        // What was opened from inside a dialog goes with the dialog.
+        for (const [id, state] of entry.standIns) {
+            if (state.within === standIn) {
+                entry.closed.add(id);
+                entry.standIns.delete(id);
+                changed = true;
+            }
+        }
+        if (changed) {
             entry.showStandIns([...entry.standIns.values()]);
         }
     };
@@ -331,13 +340,13 @@ export function createPluginViewHost(
                 return;
             }
             endpoint.send(REALM_STANDIN_EVENT, standIn, name, args);
-            // A list or a menu that closed is Studio's own control, shut: it goes now, without
-            // waiting for the plugin to agree. Left up, it would sit closed over the plugin's own
-            // control for as long as the plugin took - or for good. A dialog is different: asked
-            // to close, it is the plugin that decides, as with any dialog's `onClose`.
+            // Closing is Studio's to do, and it is done now: the plugin is told, not asked.
+            // A list or a menu left up would sit closed over the plugin's own control. A dialog
+            // left up is worse - it covers the window, the Plugins panel included, so a plugin
+            // that never answered would leave the author no way out but to quit. A plugin's own
+            // dialog in its own panel may refuse to close; one drawn over Studio may not.
             const entry = entries.get(view);
-            const kind = entry?.standIns.get(standIn)?.kind;
-            if (entry && name === "close" && (kind === "select" || kind === "combobox" || kind === "contextMenu")) {
+            if (entry && name === "close") {
                 forget(entry, standIn);
             }
         },

@@ -315,18 +315,52 @@ describe("what a plugin's view asks Studio to draw over it", () => {
         expect(screen.getByText("Again")).toBeTruthy();
     });
 
-    it("leaves a dialog up until the plugin takes it down, whatever was pressed in it", async () => {
+    it("closes a dialog when the author closes it, whatever the plugin asked for or does next", async () => {
         const { frameEndpoint, heard, view } = await mounted();
         await act(async () => {
-            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 5, kind: "confirm", rect: null, props: { message: "Sure?", cancelText: "Keep" } });
+            await frameEndpoint.call(REALM_STANDIN_SHOW, {
+                view,
+                standIn: 5,
+                kind: "dialog",
+                rect: null,
+                // A dialog that asks to have no way out.
+                props: { title: "Stay", closeOnEscape: false, showCloseButton: false, closeOnOverlayClick: false },
+            });
+            await frameEndpoint.call(REALM_STANDIN_SHOW, {
+                view,
+                standIn: 6,
+                kind: "select",
+                within: 5,
+                rect: { x: 0, y: 0, width: 80, height: 28 },
+                props: { options: [{ value: "x", label: "Inside" }] },
+            });
         });
-        fireEvent.click(screen.getByText("Keep"));
-        await waitFor(() => expect(heard("event")).toEqual([["event", 5, "close", []]]));
-        expect(screen.getByText("Sure?")).toBeTruthy();
+        const dialog = screen.getByRole("dialog");
+        expect(screen.getByText("Inside")).toBeTruthy();
+        // The close button is there all the same, and it closes - now, without the plugin's say.
+        const close = dialog.querySelector("button");
+        expect(close).not.toBeNull();
+        fireEvent.click(close!);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        // What was open inside it went with it.
+        expect(screen.queryByText("Inside")).toBeNull();
+        await waitFor(() => expect(heard("event")).toContainEqual(["event", 5, "close", []]));
+        // The plugin goes on asking for it: it does not come back.
         await act(async () => {
-            await frameEndpoint.call(REALM_STANDIN_HIDE, view, 5);
+            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 5, kind: "dialog", rect: null, props: { title: "Stay" } });
+            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 6, kind: "select", within: 5, rect: null, props: { options: [] } });
         });
+        expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("closes a question on Escape, and tells the plugin it was not answered", async () => {
+        const { frameEndpoint, heard, view } = await mounted();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 5, kind: "confirm", rect: null, props: { message: "Sure?", isLoading: true } });
+        });
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
         expect(screen.queryByText("Sure?")).toBeNull();
+        await waitFor(() => expect(heard("event")).toEqual([["event", 5, "close", []]]));
     });
 
     it("shows the same stand-in again with what changed, and takes no more than it draws for one view", async () => {
