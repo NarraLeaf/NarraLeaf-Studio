@@ -543,9 +543,9 @@ export class StorageManager extends Manager {
      * the same coin - a save that references an asset the author has since replaced 404s on that one
      * image, which is the truth rather than a stale picture of it.
      *
-     * Deriving a capability token is not a widening here: the only caller is the Dev Mode window,
-     * which already holds a declared recursive read grant over the whole project directory
-     * (`windowPermissionDeclarations`), so nothing becomes reachable that was not already.
+     * Deriving a capability token is not a widening here: the grant being re-keyed already exists
+     * and already names this file - the workspace issued it for one asset of the project this
+     * preview is of - and the only thing that changes is how long it lasts and who holds it.
      *
      * Returns null when the grant is missing, is not a read, or its target cannot be stat'd - the
      * caller keeps the original token in that case.

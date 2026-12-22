@@ -3,6 +3,7 @@ import { WindowAppType } from "@shared/types/window";
 import { ApiCapability } from "@shared/types/pluginPermissions";
 import { PrivilegedCapability } from "@shared/types/privileged";
 import type { IPCEventType } from "@shared/types/ipcEvents";
+import { PUPPET_RUNTIMES_PROJECT_DIR } from "@shared/utils/puppetRuntimes";
 import type { AppWindow } from "./appWindow";
 import { DEV_MODE_CHANNELS } from "./devModeChannels";
 
@@ -92,6 +93,26 @@ const projectFileSystemAccess = ({ window }: WindowPermissionContext): FileSyste
     ];
 };
 
+/**
+ * What a Dev Mode window reads from the project by naming a path: the drawing runtimes the author
+ * installed under `runtimes/puppet`, which it lists and loads itself (`devModePuppetHost.ts`).
+ *
+ * Nothing else, and nothing it can write. A preview's page runs the game, and a game does not get
+ * the project directory: every asset it shows is handed to it as a grant on that one asset by the
+ * workspace that opened it, its saves and screenshots are written by the main process, and the
+ * project's sources, its editor state and whatever else the author keeps beside them are not part
+ * of what a game is. A shipped game reads its own pack; this is the nearest a preview has to one.
+ */
+const previewFileSystemAccess = ({ window }: WindowPermissionContext): FileSystemGrant[] => {
+    const props = window.getProps();
+    if (!("projectPath" in props)) {
+        return [];
+    }
+    return [
+        { path: path.join(path.resolve(props.projectPath), ...PUPPET_RUNTIMES_PROJECT_DIR), recursive: true, mode: "read" },
+    ];
+};
+
 const workspaceImportGrants: RuntimeGrantPolicy = {
     selectFile: { mode: "read", recursive: false },
     selectSaveFile: { mode: "write", recursive: false },
@@ -145,7 +166,7 @@ export const windowPermissionDeclarations: { [T in WindowAppType]: WindowPermiss
     [WindowAppType.ProjectWizard]: { fs: noFileSystemAccess, api: noElevatedAccess, capabilities: noDefaultCapabilities },
     [WindowAppType.Workspace]: { fs: projectFileSystemAccess, api: noElevatedAccess, capabilities: workspaceDefaultCapabilities, runtimeGrants: workspaceImportGrants },
     // The one window whose page runs a game. See `devModeChannels.ts` for what it is answered on.
-    [WindowAppType.DevMode]: { fs: projectFileSystemAccess, api: noElevatedAccess, capabilities: noDefaultCapabilities, channels: DEV_MODE_CHANNELS },
+    [WindowAppType.DevMode]: { fs: previewFileSystemAccess, api: noElevatedAccess, capabilities: noDefaultCapabilities, channels: DEV_MODE_CHANNELS },
     [WindowAppType.PluginPermissionPrompt]: { fs: noFileSystemAccess, api: pluginPermissionElevatedAccess, capabilities: noDefaultCapabilities },
     // Nothing elevated: the one thing this window does with a yes is `vcs.trustAuthority`, which
     // is answered to this kind of window alone and installs only the certificate the main
