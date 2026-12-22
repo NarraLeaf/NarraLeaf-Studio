@@ -419,6 +419,30 @@ export function isCheckpoint(entry: Pick<FlatHistoryEntry, "kind">): boolean {
     return entry.kind === "checkpoint";
 }
 
+/**
+ * Whether anybody has submitted a version in the history that has been read.
+ *
+ * Decides how the list opens. Folding the checkpoints away assumes there are versions left to read
+ * once they are gone, and an author who has never submitted one has none: the list came down to the
+ * single row that says the project was created, over a day of their work it did not mention. Until
+ * they submit, the checkpoints are the history, and the list opens with them in it.
+ *
+ * Two rows that are not checkpoints do not count, because neither is a version anybody chose to
+ * record: the repository's first revision, which Studio writes when it starts one, and the row a
+ * restore leaves - an author who went back to a checkpoint once needs the checkpoints again next time.
+ *
+ * About what has been READ, not the whole history. A page with nothing submitted in it is the same
+ * empty list whether or not an older page would have something.
+ */
+export function hasSubmittedVersion(entries: readonly FlatHistoryEntry[]): boolean {
+    return entries.some(entry => entry.number > 1 && !isCheckpoint(entry) && !isRestore(entry));
+}
+
+function isRestore(entry: Pick<FlatHistoryEntry, "message">): boolean {
+    return recogniseSystemRevisionMessage(entry.message ?? "")?.key
+        === "workspace.shell.versionControl.systemMessage.restored";
+}
+
 export interface CollapseCheckpointsOptions {
     /** Default false: a checkpoint is not a commit, and an interval timer makes many of them. */
     showCheckpoints?: boolean;
@@ -436,7 +460,8 @@ export interface CollapseCheckpointsOptions {
  *
  * Collapsed by default because the two kinds answer different questions. A commit is a thing the
  * author decided to record; a checkpoint is the 15-minute timer catching their work, and on a
- * writing day there are dozens. A list where those are interleaved is a list nobody reads.
+ * writing day there are dozens. A list where those are interleaved is a list nobody reads. The rail
+ * opens with them shown when there is nothing else to read: see {@link hasSubmittedVersion}.
  */
 export function collapseCheckpoints(
     entries: readonly FlatHistoryEntry[],

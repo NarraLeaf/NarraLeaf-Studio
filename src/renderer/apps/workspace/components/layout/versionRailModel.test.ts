@@ -22,6 +22,7 @@ import {
     flattenFirstParent,
     focusedRevision,
     hasMoreHistory,
+    hasSubmittedVersion,
     hiddenCheckpointCount,
     historyRowHeadline,
     nextHistoryLimit,
@@ -439,6 +440,37 @@ describe("focusedRevision / findRevisionRow", () => {
         expect(findRevisionRow(rows, "zzz")).toBeNull();
         expect(findRevisionRow(null, "a")).toBeNull();
         expect(findRevisionRow(rows, null)).toBeNull();
+    });
+});
+
+describe("hasSubmittedVersion", () => {
+    const first: FlatHistoryEntry = { revision: "a", number: 1, message: "Create project", merge: false };
+    const checkpoint = (number: number): FlatHistoryEntry =>
+        ({ revision: `c${number}`, number, kind: "checkpoint", message: VCS_CHECKPOINT_MESSAGES.interval, merge: false });
+
+    it("is false while a project has only its first row and the checkpoints Studio took", () => {
+        expect(hasSubmittedVersion([])).toBe(false);
+        expect(hasSubmittedVersion([first])).toBe(false);
+        expect(hasSubmittedVersion([checkpoint(3), checkpoint(2), first])).toBe(false);
+        // The first revision carries no message in a repository started by an older Studio.
+        expect(hasSubmittedVersion([checkpoint(2), { revision: "a", number: 1, merge: false }])).toBe(false);
+    });
+
+    it("does not count going back to a checkpoint as submitting one", () => {
+        const restored: FlatHistoryEntry =
+            { revision: "r", number: 4, kind: "commit", message: composeRestoreMessage("#2"), merge: false };
+        expect(hasSubmittedVersion([restored, checkpoint(3), checkpoint(2), first])).toBe(false);
+    });
+
+    it("counts a version with a message, without one, and one another client recorded", () => {
+        for (const entry of [
+            { message: "Chapter one", kind: "commit" as const },
+            // What a submission records when the box was left empty.
+            { message: "Commit", kind: "commit" as const },
+            { message: "from the command line" },
+        ]) {
+            expect(hasSubmittedVersion([{ revision: "v", number: 3, merge: false, ...entry }, checkpoint(2), first])).toBe(true);
+        }
     });
 });
 
