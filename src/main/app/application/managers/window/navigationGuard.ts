@@ -10,6 +10,7 @@ export type NavigationDecision =
 
 export type WindowNavigationRequest = {
     url: string;
+    /** The address of the window's own page: its top document, whichever frame is navigating. */
     currentUrl?: string;
     isMainFrame: boolean;
     windowType: WindowAppType;
@@ -27,7 +28,10 @@ export function decideWindowNavigation(request: WindowNavigationRequest): Naviga
         return deny("Invalid navigation URL");
     }
 
-    if (isSameDocumentNavigation(request.currentUrl, target)) {
+    // Only the page itself may go where the page already is. `currentUrl` is the page's address
+    // for every frame in the window, so asked of a frame this would wave through a frame loading
+    // the window's own page inside itself - with the page's code, on the page's origin.
+    if (request.isMainFrame && isSameDocumentNavigation(request.currentUrl, target)) {
         return { allowed: true };
     }
 

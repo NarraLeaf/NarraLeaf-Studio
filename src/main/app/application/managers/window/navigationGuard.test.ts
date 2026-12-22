@@ -96,6 +96,28 @@ describe("decideWindowNavigation", () => {
         })).toEqual({ allowed: true });
     });
 
+    it("does not let a frame go to the address of the window's own page", () => {
+        const refused = { allowed: false, reason: "Subframe navigation is not allowed" };
+        for (const pageUrl of [
+            `${AppProtocol}://${AppHost.Windows}/${WindowAppType.Workspace}/index.html`,
+            pathToFileURL(workspaceEntry).href,
+        ]) {
+            for (const url of [pageUrl, `${pageUrl}#again`]) {
+                for (const initiatedByMainFrame of [true, false]) {
+                    expect(decideWindowNavigation({
+                        url,
+                        // What the window passes for every frame: where its page is.
+                        currentUrl: pageUrl,
+                        isMainFrame: false,
+                        windowType: WindowAppType.Workspace,
+                        appEntryPath: workspaceEntry,
+                        pluginFrame: { initiatedByMainFrame },
+                    }), url).toEqual(refused);
+                }
+            }
+        }
+    });
+
     it("blocks subframe navigation except about:blank", () => {
         expect(decideWindowNavigation({
             url: "about:blank",
