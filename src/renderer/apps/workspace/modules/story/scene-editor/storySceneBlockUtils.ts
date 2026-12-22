@@ -858,6 +858,20 @@ export function storyRowLineEdit(block: StoryBlock, line: string | null, frozen:
     return line === null ? { kind: "nothing" } : { kind: "line", seed: line, rewritesRow: true };
 }
 
+/** Where `current` points once the row `gone` is taken away: to `heir` if it was on that row, else where it was. */
+export function handRowOver(current: StoryBlockId | null, gone: StoryBlockId, heir: StoryBlockId | null): StoryBlockId | null {
+    return current === gone ? heir : current;
+}
+
+/** {@link handRowOver} for a selection. Returns the set it was given when the row was not in it. */
+export function handSelectionOver(current: Set<StoryBlockId>, gone: StoryBlockId, heir: StoryBlockId | null): Set<StoryBlockId> {
+    if (!current.has(gone)) {
+        return current;
+    }
+    const rest = [...current].filter(id => id !== gone);
+    return new Set(rest.length === 0 && heir ? [heir] : rest);
+}
+
 /**
  * Whether a re-committed command row keeps its own block, taking the rebuilt payload in place.
  *

@@ -86,6 +86,8 @@ import {
     getInsertionTargetAfter,
     getTextSegment,
     hasInspector,
+    handRowOver,
+    handSelectionOver,
     rewritesRowInPlace,
     storyRowActivation,
     storyRowLineEdit,
@@ -1564,12 +1566,12 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             freshContinuationRef.current = null;
             const previous = findPreviousSibling(scene, block.id);
             storyService.deleteBlock(storyId, sceneId, block.id);
-            if (previous) {
-                setActiveBlockId(previous.id);
-                setSelectedBlockIds(new Set([previous.id]));
-                selectionAnchorRef.current = previous.id;
-            }
-            setEditorMode({ kind: "idle" });
+            // Only while the row that goes is still the one the author is on. A click on another row
+            // selects it before this field blurs, and moving the selection here took it back again.
+            setActiveBlockId(current => handRowOver(current, block.id, previous?.id ?? null));
+            setSelectedBlockIds(current => handSelectionOver(current, block.id, previous?.id ?? null));
+            selectionAnchorRef.current = handRowOver(selectionAnchorRef.current, block.id, previous?.id ?? null);
+            setEditorMode(current => (current.kind === "text" && current.blockId === block.id ? { kind: "idle" } : current));
             return true;
         }
         const payload = block ? updateTextPayload(block, value, rich) : null;
