@@ -64,6 +64,8 @@ export type AutoFramePlanItem = {
     /** The asset ids to draw, bottom to top. */
     layers: string[];
     skip?: AutoFrameSkip;
+    /** The framing it had when the plan was read, null for none; what `autoFrameAvatars` writes over. */
+    framing: PortraitCrop | null;
 };
 
 /**
@@ -84,17 +86,28 @@ export function planAutoFrame(character: Character, overwrite: boolean): AutoFra
             ? appearance.getPose(target.selection.poseId)?.name ?? target.key
             : Object.values(target.selection.tags ?? {}).map(tag => tagNames.get(tag) ?? tag).join("+");
         const layers = appearance.resolveDrawList(target.selection).filter((asset): asset is string => Boolean(asset));
-        const ownFraming = Boolean(entry?.portrait)
-            || Boolean(target.selection.poseId && appearance.getPose(target.selection.poseId)?.portrait);
+        const framing = framingOf(character, target.key, target.selection);
         const skip: AutoFrameSkip | undefined = entry?.overrideAssetId?.trim()
             ? "override"
             : layers.length === 0
                 ? "empty"
-                : ownFraming && !overwrite
+                : framing && !overwrite
                     ? "framed"
                     : undefined;
-        return { key: target.key, label, selection: target.selection, layers, skip };
+        return { key: target.key, label, selection: target.selection, layers, skip, framing };
     });
+}
+
+/** The framing a differential has of its own: the bake's order, an avatar entry's before a pose's. */
+function framingOf(character: Character, key: string, selection: CharacterAvatarTarget["selection"]): PortraitCrop | null {
+    const appearance = character.profile.appearance;
+    return appearance.getAvatar(key)?.portrait
+        ?? (selection.poseId ? appearance.getPose(selection.poseId)?.portrait : undefined)
+        ?? null;
+}
+
+function sameFraming(a: PortraitCrop | null, b: PortraitCrop | null): boolean {
+    return a === null || b === null ? a === b : sameCrop(a, b);
 }
 
 /**
@@ -195,7 +208,16 @@ export async function autoFrameAvatars(ctx: WorkspaceContext, options: AutoFrame
             options.beforeCommit?.();
             // The live record now, not the one the plan was read from.
             const live = cast.getCharacter(character.profile.getId());
-            if (live) {
+            // Looking at the pictures takes seconds. A framing the author placed meanwhile is theirs.
+            for (const item of items) {
+                if (live && frames.has(item.key) && !sameFraming(item.framing, framingOf(live, item.key, item.selection))) {
+                    frames.delete(item.key);
+                    outcomes[items.indexOf(item)] = { key: item.key, label: item.label, result: "skipped", reason: "framed" };
+                    report.framed--;
+                    report.kept++;
+                }
+            }
+            if (live && frames.size > 0) {
                 cast.commitCharacterRecord(applyAutoFrames(live, frames), {
                     key: "characters.history.autoFrameAvatars",
                     params: { name: live.profile.getName() },
@@ -381,15 +403,13 @@ export async function avatarKeysAfterArtChange(
     detect: HeadFrameDetector,
 ): Promise<string[]> {
     const assets = ctx.services.get<AssetsService>(Services.Assets);
-    const appearance = character.profile.appearance;
     const keys: string[] = [];
     for (const item of planAutoFrame(character, true)) {
         const previous = before.get(item.key);
         if (item.skip || (previous && previous.join("|") === item.layers.join("|"))) {
             continue;
         }
-        const own = appearance.getAvatar(item.key)?.portrait
-            ?? (item.selection.poseId ? appearance.getPose(item.selection.poseId)?.portrait : undefined);
+        const own = item.framing;
         if (!own) {
             keys.push(item.key);
             continue;

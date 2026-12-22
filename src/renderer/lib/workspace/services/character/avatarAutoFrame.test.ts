@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Character } from "./Character";
-import { applyAutoFrames, avatarKeysAfterArtChange, captureAvatarLooks, planAutoFrame } from "./avatarAutoFrame";
+import { applyAutoFrames, autoFrameAvatars, avatarKeysAfterArtChange, captureAvatarLooks, planAutoFrame } from "./avatarAutoFrame";
 import { Services, type WorkspaceContext } from "../services";
 import { AssetType } from "../assets/assetTypes";
 
@@ -101,6 +101,39 @@ describe("applyAutoFrames", () => {
         const record = applyAutoFrames(character, new Map([["t2", { selection: { tags: { face: "t2" } }, crop }]]));
         const avatars = (record.profile.appearance as { avatars: Record<string, unknown> }).avatars;
         expect(avatars.t2).toEqual({ baked: "abcd1234", portrait: crop });
+    });
+});
+
+describe("autoFrameAvatars", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("keeps a framing the author places while the pictures are looked at", async () => {
+        vi.stubGlobal("createImageBitmap", async () => ({ width: 100, height: 200, close: () => undefined }));
+        const character = preset();
+        const placed = { x: 0.6, y: 0.1, w: 0.2, h: 0.1 };
+        const written: unknown[] = [];
+        const services: Record<string, unknown> = {
+            [Services.Assets]: {
+                getAssets: () => ({ [AssetType.Image]: new Proxy({}, { get: (_target, id) => ({ id }) }) }),
+                fetch: async () => ({ success: true, data: { data: new Uint8Array([1]) } }),
+            },
+            [Services.Character]: {
+                getCharacter: () => character,
+                commitCharacterRecord: (record: unknown) => { written.push(record); return true; },
+            },
+        };
+        const ctx = { services: { get: (name: string) => services[name] } } as unknown as WorkspaceContext;
+        const report = await autoFrameAvatars(ctx, {
+            characterIds: ["c1"],
+            keys: ["p2"],
+            overwrite: true,
+            detect: async () => {
+                character.profile.appearance.setPosePortrait("p2", placed);
+                return crop;
+            },
+        });
+        expect(written).toEqual([]);
+        expect(report).toMatchObject({ framed: 0, kept: 1, characters: [{ outcomes: [{ key: "p2", result: "skipped" }] }] });
     });
 });
 
