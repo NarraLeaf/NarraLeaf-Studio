@@ -262,6 +262,7 @@ async function runPluginEntry(
     app: PluginApp,
 ): Promise<() => Promise<void>> {
     if (descriptor.frameUrl) {
+        const uiStore = ctx.services.get<UIService>(Services.UI).getStore();
         const framed = await loadFramedPlugin({
             app,
             frameUrl: descriptor.frameUrl,
@@ -269,6 +270,10 @@ async function runPluginEntry(
             testProtocolVersion: TEST_PROTOCOL_VERSION,
             log: (level, message) => {
                 (level === "error" ? console.error : level === "warning" ? console.warn : console.info)(message);
+            },
+            tabs: {
+                isOpen: tabId => uiStore.getEditorTabs().some(tab => tab.id === tabId),
+                close: tabId => uiStore.closeEditorTab(tabId),
             },
         });
         // The catalogue is too large to compare on every exchange, so its changes are announced.

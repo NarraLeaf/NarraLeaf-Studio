@@ -4,6 +4,7 @@ import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpo
 import { createPluginRealmHost, type PluginRealmHost } from "./host";
 import { REALM_REFUSALS, REALM_VIEW_FAILED, REALM_CLIPBOARD_WRITE } from "./protocol";
 import { createRealmPluginApp, type RealmViewRegistry } from "./realmApp";
+import { UIStore } from "@/lib/workspace/services/ui/UIStore";
 
 /**
  * A stand-in for the `app` Studio builds for a plugin in its own page. Each registration answers
@@ -180,8 +181,18 @@ function stubViews() {
     return { components, registry };
 }
 
-async function connect() {
+/**
+ * @param options.store Studio's real store of tabs, wired the way the workspace wires it
+ *   (`pluginRuntime.ts`): the plugin's app opens and closes in a group, and the host is handed
+ *   the tabs of every group.
+ */
+async function connect(options: { store?: UIStore } = {}) {
     const fake = fakeHostApp();
+    const store = options.store;
+    if (store) {
+        fake.editorOpen.mockImplementation((tab: never, groupId?: string) => store.openEditorTabInGroup(tab, groupId));
+        fake.editorClose.mockImplementation((tabId: string, groupId?: string) => void store.closeEditorTabInGroup(tabId, groupId));
+    }
     const channel = new MessageChannel();
     const hostErrors: string[] = [];
     const hostEndpoint = createRealmEndpoint(channel.port1 as unknown as RealmPort, {
@@ -197,6 +208,9 @@ async function connect() {
         viewUrl: "app://pf-0123456789abcdef0123456789abcdef/view.html",
         log: (level, message) => logs.push(`${level} ${message}`),
         writeClipboard: async text => void written.push(text),
+        ...(store
+            ? { tabs: { isOpen: tabId => store.getEditorTabs().some(tab => tab.id === tabId), close: tabId => store.closeEditorTab(tabId) } }
+            : {}),
     });
     hosts.push(host);
     const views = stubViews();
@@ -749,6 +763,54 @@ describe("a plugin app across a realm boundary", () => {
 
             host.dispose();
             expect(fake.editorClose.mock.calls).toEqual([["com.example.demo.tab"]]);
+        });
+
+        describe("among Studio's real tabs", () => {
+            const openIds = (store: UIStore): string[] => store.getEditorTabs().map(tab => tab.id).sort();
+            const studioTab = (id: string) => ({ id, title: id, component: () => null });
+
+            it("closes a tab the plugin draws in whichever pane the author moved it to", async () => {
+                const store = new UIStore();
+                const { app, settled, host } = await connect({ store });
+                store.openEditorTabInGroup(studioTab("studio.story"));
+                app.services.ui.editors.open({ id: "com.example.demo.a", title: "A", component: Panel } as never);
+                app.services.ui.editors.open({ id: "com.example.demo.b", title: "B", component: Panel } as never);
+                await settled();
+                expect(openIds(store)).toEqual(["com.example.demo.a", "com.example.demo.b", "studio.story"]);
+
+                // The author drags both into a split of their own: neither is in the first group now.
+                expect(store.splitEditorGroup("main", "horizontal", "com.example.demo.a")).toBe(true);
+                const layout = store.getEditorLayout() as { second: { id: string } };
+                store.moveEditorTabToGroup("com.example.demo.b", "main", layout.second.id);
+                const first = store.getEditorLayout() as { first: { tabs: Array<{ id: string }> } };
+                expect(first.first.tabs.map(tab => tab.id)).toEqual(["studio.story"]);
+
+                // Closed by the plugin itself, without naming a group...
+                app.services.ui.editors.close("com.example.demo.a");
+                await vi.waitFor(() => expect(openIds(store)).toEqual(["com.example.demo.b", "studio.story"]));
+                // ...and closed for it when it goes. Nothing of the plugin's is left as an empty tab.
+                host.dispose();
+                expect(openIds(store)).toEqual(["studio.story"]);
+            });
+
+            it("refuses to open over a tab that is not the plugin's, and never closes one", async () => {
+                const store = new UIStore();
+                const { realmEndpoint, host } = await connect({ store });
+                store.openEditorTabInGroup(studioTab("studio.story"));
+                const before = store.getEditorTabs()[0];
+
+                await expect(realmEndpoint.call("ui.editors.open", { id: "studio.story", title: "Mine now", component: 1 }))
+                    .rejects.toThrow(/already open under the id "studio.story", and it is not this plugin's/);
+                expect(store.getEditorTabs()).toEqual([before]);
+
+                // Its own tab it may open again, which is how a tab's payload is updated.
+                await realmEndpoint.call("ui.editors.open", { id: "com.example.demo.t", title: "T", component: 1, payload: { n: 1 } });
+                await realmEndpoint.call("ui.editors.open", { id: "com.example.demo.t", title: "T", component: 1, payload: { n: 2 } });
+                expect(store.getEditorTabs().find(tab => tab.id === "com.example.demo.t")?.payload).toEqual({ n: 2 });
+
+                host.dispose();
+                expect(openIds(store)).toEqual(["studio.story"]);
+            });
         });
 
         it("registers a text preview the same way", async () => {

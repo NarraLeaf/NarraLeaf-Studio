@@ -90,6 +90,22 @@ export type PluginRealmHostOptions = {
     log?: (level: "info" | "warning" | "error", message: string) => void;
     /** In place of the page's own clipboard, where there is none to write to. */
     writeClipboard?: (text: string) => Promise<void>;
+    /** The workspace's editor tabs; see {@link PluginRealmHostTabs}. */
+    tabs?: PluginRealmHostTabs;
+};
+
+/**
+ * The workspace's editor tabs, wherever they are.
+ *
+ * `app.services.ui.editors` addresses one group of tabs - the first, unless it is told another -
+ * and a tab does not stay where it was opened: the author drags it into a split. What a plugin
+ * drew in has to be found again when the plugin goes, in whichever pane it ended up.
+ */
+export type PluginRealmHostTabs = {
+    /** Whether a tab with this id is open in any group. */
+    isOpen(tabId: string): boolean;
+    /** Close the tab with this id, in whichever group holds it. */
+    close(tabId: string): void;
 };
 
 type RemoteFunction = (...args: unknown[]) => unknown;
@@ -203,6 +219,14 @@ export function createPluginRealmHost(
     const views = createPluginViewHost(endpoint, options.viewUrl, { pluginName: app.plugin.name, onAuthorAct: acted });
     /** Tabs this plugin opened. Their contents are drawn by the plugin, so they close with it. */
     const openedTabs = new Set<string>();
+    /** Close a tab of this plugin's, in whichever group it is by now. */
+    const closeOwnTab = (tabId: string, ...inGroup: [groupId?: string]): void => {
+        if (options.tabs) {
+            options.tabs.close(tabId);
+        } else {
+            services.ui.editors.close(tabId, ...inGroup);
+        }
+    };
 
     // --- mirror -----------------------------------------------------------------------------
 
@@ -781,6 +805,12 @@ export function createPluginRealmHost(
             track(services.ui.panels.registerMany(requireList(panels, "Panels").map(hostPanel))),
         "ui.editors.open": (tab: unknown, groupId?: unknown) => {
             const def = hostTab(tab);
+            // A tab already open under this id that this plugin did not open is somebody else's:
+            // Studio's own, or another plugin's. Opening over it would put this plugin's view in
+            // its place, and it would then be closed, as this plugin's, when the plugin goes.
+            if (!openedTabs.has(def.id) && options.tabs?.isOpen(def.id)) {
+                throw new Error(`An editor tab is already open under the id "${def.id}", and it is not this plugin's`);
+            }
             services.ui.editors.open(def as never, typeof groupId === "string" ? groupId : undefined);
             openedTabs.add(def.id);
         },
@@ -798,9 +828,18 @@ export function createPluginRealmHost(
         "ui.notifications.success": notify("success"),
         "ui.notifications.warning": notify("warning"),
         "ui.notifications.error": notify("error"),
-        "ui.editors.close": (tabId: string, groupId?: string) => {
-            openedTabs.delete(tabId);
-            services.ui.editors.close(tabId, groupId);
+        "ui.editors.close": (tabId: unknown, groupId?: unknown) => {
+            if (typeof tabId !== "string") {
+                throw new TypeError("A tab is closed by its id");
+            }
+            const group = typeof groupId === "string" ? groupId : undefined;
+            // Its own tab is closed wherever the author has moved it to. Any other is looked for
+            // where it always was: in the group named, or the first.
+            if (openedTabs.delete(tabId)) {
+                closeOwnTab(tabId, group);
+            } else {
+                services.ui.editors.close(tabId, group);
+            }
         },
         ...views.methods,
 
@@ -894,7 +933,7 @@ export function createPluginRealmHost(
             // A tab Studio's own page draws outlives the plugin that opened it. One the plugin
             // draws cannot: its frame is about to go, and an empty tab would be all that is left.
             for (const tabId of openedTabs) {
-                services.ui.editors.close(tabId);
+                closeOwnTab(tabId);
             }
             openedTabs.clear();
             views.dispose();
