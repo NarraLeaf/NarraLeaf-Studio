@@ -6,9 +6,9 @@ import { RendererError } from "@shared/utils/error";
 import { APP_TAG_ID_RELEASE } from "@shared/types/appTag";
 import {
     createEmptyDlcDocument,
+    editedDlcId,
     findDlc,
     hasDlc,
-    normalizeDlcId,
     normalizeProjectDlcs,
     uniqueDlcId,
     uniqueDlcName,
@@ -294,11 +294,10 @@ export class DlcService extends Service<DlcService> implements IDlcService {
         if (!current) {
             return id;
         }
-        const folded = normalizeDlcId(nextId);
-        if (!folded || folded === id) {
+        const unique = editedDlcId(this.list().map(entry => entry.id), id, nextId);
+        if (unique === id) {
             return id;
         }
-        const unique = uniqueDlcId(this.list().filter(entry => entry.id !== id).map(entry => entry.id), folded);
         if (this.offer({ op: "update-dlc", dlcId: id, dlc: { ...current, id: unique } })) {
             // Held under the id it will have, so an edit made under that id before the effect comes
             // back starts from it rather than finding nothing.

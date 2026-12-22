@@ -11,6 +11,7 @@ import {
     normalizeDlcId,
     normalizeProjectDlc,
     normalizeProjectDlcs,
+    editedDlcId,
     uniqueDlcId,
     uniqueDlcName,
     type ProjectDlc,
@@ -54,6 +55,20 @@ describe("uniqueDlcId", () => {
         const next = uniqueDlcId([base], base);
         expect(next.length).toBeLessThanOrEqual(DLC_ID_MAX_LENGTH);
         expect(next.endsWith("_2")).toBe(true);
+    });
+});
+
+describe("editedDlcId", () => {
+    it("is the id the edit would leave, so a filename can be shown before it is committed", () => {
+        expect(editedDlcId(["new_dlc"], "new_dlc", "Extra Story")).toBe("extra_story");
+        // Clear of the other DLC, and never of itself.
+        expect(editedDlcId(["new_dlc", "extra"], "new_dlc", "extra")).toBe("extra_2");
+        expect(editedDlcId(["new_dlc", "extra"], "extra", "extra")).toBe("extra");
+    });
+
+    it("leaves the id alone when nothing usable was typed", () => {
+        expect(editedDlcId(["new_dlc"], "new_dlc", "")).toBe("new_dlc");
+        expect(editedDlcId(["new_dlc"], "new_dlc", "番外")).toBe("new_dlc");
     });
 });
 

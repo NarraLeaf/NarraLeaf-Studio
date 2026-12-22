@@ -162,6 +162,20 @@ export function uniqueDlcId(taken: readonly string[], desired: string): string {
 }
 
 /**
+ * The id a DLC would have after an author typed `typed` over `current`.
+ *
+ * One rule for the write and for the filename shown while typing, so the file an author reads under
+ * the field is the file they get. Text nothing usable can be made of leaves the id as it is.
+ */
+export function editedDlcId(ids: readonly string[], current: string, typed: string): string {
+    const folded = normalizeDlcId(typed);
+    if (!folded || folded === current) {
+        return current;
+    }
+    return uniqueDlcId(ids.filter(id => id !== current), folded);
+}
+
+/**
  * `desired`, or `desired` with a number after it, whichever is free.
  *
  * Case-insensitive for the reason `uniqueAppTagName` is: the names are what an author reads in
