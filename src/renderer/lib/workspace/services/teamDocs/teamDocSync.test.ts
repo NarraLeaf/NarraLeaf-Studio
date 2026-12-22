@@ -63,6 +63,8 @@ class FakeServer {
     readonly files = new Map<string, string>();
     readonly fileWritten = new Map<string, number>();
     lastFileContent: TeamFileContent | null = null;
+    /** Files only the last saved version has: an asset's bytes, once a version holds them. */
+    readonly saved = new Map<string, string>();
     /** The kernel this server runs, and what its `doc.head` says (an older server says nothing). */
     kernel = KERNEL_VERSION;
     headSays: "agreement" | "nothing" = "agreement";
@@ -133,6 +135,12 @@ class FakeServer {
                 const offset = (params.offset as number | undefined) ?? 0;
                 const chunk = bytes.subarray(offset, offset + 32 * 1024);
                 return { ok: true, value: { seq: this.log.length, path, size: bytes.length, offset, chunk: btoa(String.fromCharCode(...chunk)) } };
+            }
+            case "doc.files": {
+                // The last saved version, asked for by path.
+                const text = this.saved.get(params.path as string);
+                if (text === undefined) return { ok: false, problem: { code: "not-found", detail: "that version has no such document" } };
+                return { ok: true, value: { path: params.path, size: text.length, offset: 0, chunk: btoa(text) } };
             }
             case "doc.intent": {
                 this.intentIds.push(params.clientId as string);
@@ -322,6 +330,8 @@ class Window {
     readonly reads: string[] = [];
     readonly collects: Array<{ path: string; transferId: string }> = [];
     reloads = 0;
+    /** What the project's asset records name and its folder lacks. */
+    missing: string[] = [];
     private readonly writes = new Set<(path: string) => void>();
 
     /** With `withUndo`: the window's undo stacks, and the team's undo over them. */
@@ -363,6 +373,7 @@ class Window {
                 this.collects.push({ path, transferId: transfer.transferId });
                 return null;
             },
+            missingAssets: async () => this.missing,
             observe: listener => {
                 this.writes.add(listener);
                 return () => this.writes.delete(listener);
@@ -1957,6 +1968,92 @@ describe("following a team project", () => {
             await new Promise(resolve => setTimeout(resolve, 450));
             for (let i = 0; i < 10; i += 1) await settle();
         };
+
+        describe("a file that did not come down", () => {
+            const ASSET = "assets/content/aa/bb/ccddeeff00112233445566778899";
+            const flushTurns = async () => { for (let i = 0; i < 40; i += 1) await Promise.resolve(); };
+            /** Somebody else's file, sent as a transfer this window cannot collect. */
+            const sendsTransfer = (server: FakeServer, path: string) => {
+                const effect = {
+                    seq: server.log.length + 1, clientId: `bob:${server.log.length}`, by: "bob", document: { doc: "file", path },
+                    op: { op: "put-file", content: { blob: { transferId: "t1", digest: "d", size: 5 } } } as unknown as LiveStoryOp, at: NOW,
+                };
+                server.log.push(effect);
+                server.fileWritten.set(path, effect.seq);
+                for (const listener of server.listeners) listener({ kind: "doc-effect", effect });
+            };
+            beforeEach(() => void vi.useFakeTimers());
+            afterEach(() => void vi.useRealTimers());
+
+            it("is asked for again until it is here, and said once", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                sendsTransfer(server, ASSET);
+                sendsTransfer(server, `${ASSET}2`);
+                await flushTurns();
+                expect(ada.notices.filter(notice => notice.kind === "files-owed")).toHaveLength(1);
+                expect(ada.disk.has(ASSET)).toBe(false);
+                expect(ada.state?.owed).toEqual([ASSET, `${ASSET}2`]);
+
+                // The first is there by the next time it is asked for; the second is not in the project any more.
+                server.files.set(ASSET, "bytes");
+                await vi.advanceTimersByTimeAsync(31_000);
+                await flushTurns();
+                expect(ada.disk.get(ASSET)).toBe("bytes");
+                expect(ada.reloads).toBe(1);
+                expect(ada.state?.owed).toBeUndefined();
+                expect(ada.sync.getView().state).toBe("online");
+            });
+
+            it("is asked for when the project is opened again", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                sendsTransfer(server, ASSET);
+                await flushTurns();
+                ada.sync.stop();
+
+                server.saved.set(ASSET, "bytes");
+                const again = new Window(server, "ada", true);
+                again.state = ada.state;
+                await again.sync.start();
+                await flushTurns();
+                expect(again.disk.get(ASSET)).toBe("bytes");
+                expect(again.notices).toEqual([]);
+            });
+
+            it("is found from the records when nothing remembers it, and one the server lacks is let go", async () => {
+                const server = new FakeServer();
+                server.saved.set(ASSET, "bytes");
+                const ada = new Window(server, "ada", true);
+                ada.missing = [ASSET, `${ASSET}2`];
+                await ada.sync.start();
+                await flushTurns();
+                expect(ada.disk.get(ASSET)).toBe("bytes");
+                expect(ada.disk.has(`${ASSET}2`)).toBe(false);
+                expect(ada.state?.owed).toBeUndefined();
+                expect(ada.notices.filter(notice => notice.kind === "files-owed")).toEqual([]);
+            });
+
+            it("never has this window's own version sent over it, and keeps that as a conflict", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                sendsTransfer(server, SCHEMA);
+                await flushTurns();
+                ada.writeFile(SCHEMA, "ada");
+                await vi.advanceTimersByTimeAsync(5_000);
+                expect(server.files.get(SCHEMA)).toBeUndefined();
+
+                server.files.set(SCHEMA, "bob");
+                await vi.advanceTimersByTimeAsync(31_000);
+                await flushTurns();
+                expect(ada.disk.get(SCHEMA)).toBe("bob");
+                expect(server.files.get(SCHEMA)).toBe("bob");
+                expect(ada.sync.getView().conflicts).toMatchObject([{ kind: "file", path: SCHEMA }]);
+            });
+        });
 
         it("sends a file its editor wrote, and writes it in every other window", async () => {
             const server = new FakeServer();
