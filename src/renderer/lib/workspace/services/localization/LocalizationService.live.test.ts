@@ -337,3 +337,44 @@ describe("the named strings, while a session owns them", () => {
         expect(service.keysIfLoaded()).toEqual({});
     });
 });
+
+describe("an arriving entry under a name every object answers to", () => {
+    it("is filed among the takes as an ordinary key, the way a translation is", async () => {
+        // A take's id is a line's, and those also arrive in a file somebody else wrote. Assigned,
+        // `__proto__` replaced the library's prototype: the take was in no file this window saved.
+        const { service } = await createTakes();
+        const unit = { assetId: "clip-1", sourceHash: "h", status: "approved" } as const;
+        service.applyLiveOp({ op: "set-take", locale: "ja", unitId: "__proto__", unit });
+        service.applyLiveOp({ op: "set-takes", locale: "ja", units: [{ unitId: "constructor", unit }] });
+        service.adoptUnits("ja", Object.fromEntries(["prototype", "toString", "__proto__"].map(unitId => [unitId, { ...unit, assetId: "clip-2" }])));
+        const units = service.unitsOf("ja")!;
+        expect(Object.getOwnPropertyNames(units).sort()).toEqual(["__proto__", "constructor", "prototype", "toString"]);
+        expect(Object.getPrototypeOf(units)).toBe(Object.prototype);
+        // One already held is not adopted over, whatever it is called.
+        expect(Object.getOwnPropertyDescriptor(units, "__proto__")?.value).toEqual(unit);
+        service.applyLiveOp({ op: "set-take", locale: "ja", unitId: "__proto__", unit: null });
+        expect(Object.hasOwn(service.unitsOf("ja")!, "__proto__")).toBe(false);
+    });
+
+    it("files a named string only under a name a string can have, which constructor is", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        try {
+            const { service } = await createTranslations();
+            await service.loadKeys();
+            for (const name of ["__proto__", "", "a b", "../x"]) {
+                service.applyLiveOp({ op: "set-key", name, definition: { sourceText: "polluted" } });
+            }
+            expect(Object.getOwnPropertyNames(service.keysIfLoaded()!)).toEqual([]);
+            service.applyLiveOp({ op: "remove-key", name: "constructor" });
+            expect(service.keysIfLoaded()).toEqual({});
+            service.applyLiveOp({ op: "set-key", name: "constructor", definition: { sourceText: "Builder" } });
+            const keys = service.keysIfLoaded()!;
+            expect(Object.getOwnPropertyDescriptor(keys, "constructor")?.value).toEqual({ sourceText: "Builder" });
+            expect(Object.getPrototypeOf(keys)).toBe(Object.prototype);
+            service.applyLiveOp({ op: "remove-key", name: "constructor" });
+            expect(Object.getOwnPropertyNames(service.keysIfLoaded()!)).toEqual([]);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+});

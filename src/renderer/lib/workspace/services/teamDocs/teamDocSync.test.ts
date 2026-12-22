@@ -318,6 +318,9 @@ class Window {
     /** This window's project folder, for files that travel whole: text by path. */
     readonly disk = new Map<string, string>();
     readonly binary = new Map<string, Uint8Array>();
+    /** Every path this window read from its folder, and every transfer it asked to bring down. */
+    readonly reads: string[] = [];
+    readonly collects: Array<{ path: string; transferId: string }> = [];
     reloads = 0;
     private readonly writes = new Set<(path: string) => void>();
 
@@ -329,7 +332,10 @@ class Window {
         const encoder = new TextEncoder();
         const files: TeamFilePorts = {
             list: async () => [...new Set([...this.disk.keys(), ...this.binary.keys()])].sort(),
-            read: async path => this.binary.get(path) ?? (this.disk.has(path) ? encoder.encode(this.disk.get(path)) : null),
+            read: async path => {
+                this.reads.push(path);
+                return this.binary.get(path) ?? (this.disk.has(path) ? encoder.encode(this.disk.get(path)) : null);
+            },
             write: async (path, bytes) => {
                 this.binary.delete(path);
                 this.disk.set(path, new TextDecoder().decode(bytes));
@@ -353,7 +359,10 @@ class Window {
             },
             digest: async bytes => `d:${new TextDecoder().decode(bytes)}`,
             offer: async () => null,
-            collect: async () => null,
+            collect: async (path, transfer) => {
+                this.collects.push({ path, transferId: transfer.transferId });
+                return null;
+            },
             observe: listener => {
                 this.writes.add(listener);
                 return () => this.writes.delete(listener);
@@ -1710,6 +1719,204 @@ describe("following a team project", () => {
             expect(ada.sync.getView().conflicts).toHaveLength(1);
             expect(new TextDecoder().decode((ada.sync.getView().conflicts[0] as { mine: Uint8Array }).mine)).toBe("author edit");
         });
+        it("reads, writes, removes and fetches nothing for a file whose path no team project shares", async () => {
+            // The path of a file effect is its sender's to choose, and nothing between the message and
+            // the disk asked whether it was a path a team project shares: a file was written, read
+            // back as a conflict or deleted wherever the path said.
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            for (let i = 0; i < 4; i += 1) await settle();
+            const text = { encoding: "utf8", data: "theirs" };
+            const hostile: Array<{ path: string; content: unknown }> = [
+                { path: "../outside.txt", content: text },
+                { path: "scripts/../../outside.txt", content: text },
+                { path: ".nlstudio/team/state.json", content: null },
+                { path: ".NLStudio/dev-mode/scripts/compiled.js", content: text },
+                { path: ".lore/config.toml", content: text },
+                { path: ".Lore./config.toml", content: text },
+                { path: ".git/hooks/pre-commit", content: text },
+                { path: "scripts/node_modules/dep/index.js", content: text },
+                { path: "scripts/main.ts:hidden", content: text },
+                { path: "scripts/nul.ts", content: text },
+                { path: "editor/story/index.json", content: text },
+                { path: "Editor/UI/uidoc.json", content: text },
+                { path: "../outside.bin", content: { blob: { transferId: "t1", digest: "0".repeat(64), size: 1 } } },
+            ];
+            // What is already there, and what the effects would have deleted or read back.
+            ada.disk.set(".nlstudio/team/state.json", "mine");
+            ada.disk.set("../outside.txt", "mine");
+            const before = JSON.stringify([...ada.disk]);
+            ada.reads.length = 0;
+            let seq = ada.sync.getView().seq;
+            for (const { path, content } of hostile) {
+                seq += 1;
+                ada.deliverRaw?.({
+                    kind: "doc-effect",
+                    effect: { seq, clientId: `mallory:${seq}`, by: "mallory", document: { doc: "file", path }, op: { op: "put-file", content }, at: "" },
+                });
+                for (let i = 0; i < 6; i += 1) await settle();
+            }
+
+            expect(JSON.stringify([...ada.disk])).toBe(before);
+            expect(ada.reads).toEqual([]);
+            expect(ada.collects).toEqual([]);
+            expect(ada.sync.getView().conflicts).toEqual([]);
+            expect(ada.notices.filter(notice => notice.kind === "diverged")).toHaveLength(hostile.length);
+            // Each was stepped over, so the file that follows them still lands.
+            expect(ada.sync.getView().seq).toBe(seq);
+            ada.deliverRaw?.({
+                kind: "doc-effect",
+                effect: { seq: seq + 1, clientId: "bob:1", by: "bob", document: { doc: "file", path: SCHEMA }, op: { op: "put-file", content: text }, at: "" },
+            });
+            for (let i = 0; i < 6; i += 1) await settle();
+            expect(ada.disk.get(SCHEMA)).toBe("theirs");
+            expect(ada.sync.getView().seq).toBe(seq + 1);
+        });
+
+        it("asks the server for no file whose path no team project shares when it starts from a version", async () => {
+            // The listing a window starts from is the server's. A path in it that is neither a
+            // document nor a file that travels whole was fetched before it was dropped.
+            class Listing extends FakeServer {
+                readonly fetched: string[] = [];
+                override call(by: string, method: string, params: Record<string, unknown>, link?: string) {
+                    const answer = super.call(by, method, params, link);
+                    if (method !== "doc.base" || !answer.ok) return answer;
+                    if (params.path === undefined) {
+                        const value = answer.value as { files: unknown[] };
+                        const extra = [
+                            { path: "../outside.txt", size: 4 },
+                            { path: ".nlstudio/team/state.json", size: 4 },
+                            { path: ".Lore/config.toml", size: 4 },
+                            { path: "Editor/UI/uidoc.json", size: 4 },
+                            { path: "../big.bin", digest: "d", size: 4, transferId: "t1" },
+                            { path: "scripts/nul.ts", digest: "d", size: 4 },
+                            { path: "scripts/ok.ts", size: 4 },
+                        ];
+                        return { ok: true as const, value: { ...value, files: [...value.files, ...extra] } };
+                    }
+                    this.fetched.push(params.path as string);
+                    if (params.path === BASE_PATH) return answer;
+                    return { ok: true as const, value: { seq: 0, revision: "r0", path: params.path, size: 4, offset: 0, chunk: btoa("good") } };
+                }
+            }
+            const server = new Listing();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            for (let i = 0; i < 6; i += 1) await settle();
+
+            expect(ada.sync.getView().state).toBe("online");
+            expect([...new Set(server.fetched)].sort()).toEqual([BASE_PATH, "scripts/ok.ts"].sort());
+            expect(ada.collects).toEqual([]);
+            expect([...ada.disk.keys()]).toEqual(["scripts/ok.ts"]);
+            expect(ada.disk.get("scripts/ok.ts")).toBe("good");
+        });
+
+        describe("a file the server sends more of than it announced", () => {
+            /**
+             * A server whose listing names one more file, answered a chunk at a time by `answer`.
+             * Each answer is counted, and the server gives up by itself after a few: a window that
+             * goes on asking is the failure, and the test has to end to say so.
+             */
+            class Sending extends FakeServer {
+                asks = 0;
+                constructor(
+                    private readonly entry: Record<string, unknown>,
+                    private readonly answer: (ask: number, offset: number) => { size?: number; chunk: string },
+                ) {
+                    super();
+                }
+                override call(by: string, method: string, params: Record<string, unknown>, link?: string) {
+                    const path = this.entry.path as string;
+                    if (params.path !== path || (method !== "doc.base" && method !== "doc.files" && method !== "doc.file")) {
+                        const answered = super.call(by, method, params, link);
+                        if (!answered.ok || method !== "doc.base" || params.path !== undefined) return answered;
+                        const value = answered.value as { files: unknown[] };
+                        return { ok: true as const, value: { ...value, files: [...value.files, this.entry] } };
+                    }
+                    if (method === "doc.file" && this.entry.digest !== undefined) {
+                        return { ok: true as const, value: { seq: this.log.length, path, revision: "r0", ...this.entry } };
+                    }
+                    this.asks += 1;
+                    const offset = (params.offset as number | undefined) ?? 0;
+                    const part = this.asks > 8 ? { size: offset, chunk: "" } : this.answer(this.asks, offset);
+                    return { ok: true as const, value: { seq: method === "doc.file" ? this.log.length : 0, revision: "r0", path, offset, ...part, chunk: btoa(part.chunk) } };
+                }
+            }
+            const FILE = "scripts/big.ts";
+            const started = async (server: FakeServer) => {
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                for (let i = 0; i < 6; i += 1) await settle();
+                return ada;
+            };
+
+            it("takes a file that arrives in several chunks of the size announced", async () => {
+                const server = new Sending({ path: FILE, size: 10 }, (ask, offset) => ({ size: 10, chunk: "abcdefghij".slice(offset, offset + 4) }));
+                const ada = await started(server);
+                expect(ada.disk.get(FILE)).toBe("abcdefghij");
+                expect(server.asks).toBe(3);
+                expect(ada.sync.getView().state).toBe("online");
+            });
+
+            it("stops reading a file whose size the server keeps raising", async () => {
+                const server = new Sending({ path: FILE, size: 4 }, (ask, offset) => ({ size: offset + 8, chunk: "abcd" }));
+                const ada = await started(server);
+                expect(server.asks).toBe(2);
+                expect(ada.disk.has(FILE)).toBe(false);
+                expect(ada.sync.getView().state).not.toBe("online");
+            });
+
+            it("keeps nothing of a file whose one chunk is longer than the file", async () => {
+                const server = new Sending({ path: FILE, size: 4 }, () => ({ size: 4, chunk: "abcdefghijklmnop" }));
+                const ada = await started(server);
+                expect(server.asks).toBe(1);
+                expect(ada.disk.has(FILE)).toBe(false);
+                expect(ada.sync.getView().state).not.toBe("online");
+            });
+
+            it("reads no more for a note than the note said its file is", async () => {
+                const server = new Sending({ path: FILE, digest: "d", size: 4 }, (ask, offset) => ({ size: 12, chunk: "abcdefghijkl".slice(offset, offset + 6) }));
+                const ada = await started(server);
+                expect(server.asks).toBe(1);
+                expect(ada.disk.has(FILE)).toBe(false);
+                expect(ada.sync.getView().state).not.toBe("online");
+            });
+
+            it("puts nothing back from a file that arrives longer than announced", async () => {
+                const server = new Sending({ path: FILE }, (ask, offset) => (ask === 1 ? { size: 8, chunk: "abcd" } : { size: 8, chunk: "efghijklmnop".slice(0, 12) }));
+                const ada = new Window(server, "ada", true);
+                ada.state = { seq: 0 };
+                await ada.sync.start();
+                for (let i = 0; i < 6; i += 1) await settle();
+                ada.disk.set(FILE, "mine");
+                await (ada.sync as unknown as { putBack(path: string): Promise<void> }).putBack(FILE);
+                for (let i = 0; i < 6; i += 1) await settle();
+                expect(server.asks).toBe(2);
+                expect(ada.disk.get(FILE)).toBe("mine");
+                expect(ada.notices.at(-1)).toMatchObject({ kind: "diverged" });
+            });
+        });
+
+        it("puts nothing back at a path no team project shares", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            for (let i = 0; i < 4; i += 1) await settle();
+            // The server has no such file, so putting it back as the server has it is deleting it.
+            ada.disk.set("../outside.txt", "mine");
+            ada.disk.set(".nlstudio/team/state.json", "mine");
+            ada.reads.length = 0;
+            const putBack = (path: string) => (ada.sync as unknown as { putBack(path: string): Promise<void> }).putBack(path);
+            await putBack("../outside.txt");
+            await putBack(".nlstudio/team/state.json");
+            for (let i = 0; i < 6; i += 1) await settle();
+            expect(ada.disk.get("../outside.txt")).toBe("mine");
+            expect(ada.disk.get(".nlstudio/team/state.json")).toBe("mine");
+            expect(ada.reads).toEqual([]);
+            expect(ada.notices.filter(notice => notice.kind === "diverged")).toHaveLength(2);
+        });
+
         it("writes nothing at a path the project does not share, whatever the server sends", async () => {
             // The fake server checks no path, as a hostile or compromised one would not.
             const server = new FakeServer();

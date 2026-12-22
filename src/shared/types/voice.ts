@@ -17,6 +17,7 @@
  */
 
 import { isValidLocaleCode, type LocaleCode, type LocalizationDocument } from "./localization";
+import { defineEntry } from "../utils/recordKeys";
 
 export { isValidLocaleCode };
 export type { LocaleCode };
@@ -241,13 +242,15 @@ export function normalizeVoiceDocument(value: unknown, locale: LocaleCode): Voic
         if (typeof unit.assetId !== "string" || !unit.assetId) {
             continue;
         }
-        document.units[unitId] = {
+        // Under whatever id the file gives it, as `normalizeLocalizationDocument` keeps a
+        // translation: assigning would lose a take filed under `__proto__`. See `defineEntry`.
+        defineEntry(document.units, unitId, {
             assetId: unit.assetId,
             sourceHash: typeof unit.sourceHash === "string" ? unit.sourceHash : "",
             status: unit.status === "approved" ? "approved" : "linked",
             ...(typeof unit.duration === "number" && Number.isFinite(unit.duration) ? { duration: unit.duration } : {}),
             ...(typeof unit.note === "string" && unit.note ? { note: unit.note } : {}),
-        };
+        });
     }
     return document;
 }

@@ -14,6 +14,7 @@ import { batchRows, documentPieces, fitsOneEdit, splitEdit, splitStoryOp } from 
 import {
     bytesOf,
     changesSince,
+    ChunkedFile,
     contentFor,
     decodeBase64,
     encodeBase64,
@@ -1132,6 +1133,9 @@ export class TeamDocSync {
         let wrote = false;
         const disk = await manifestOf(port, "whole");
         for (const [path, bytes] of wanted) {
+            // Asked where the list was made as well. Asked again here because this is where a path
+            // the server named becomes a file, and the list is not this method's to vouch for.
+            if (!isWholeFilePath(path)) continue;
             const digest = await port.digest(bytes);
             known.set(path, digest);
             if (disk.get(path) !== digest) {
@@ -1152,11 +1156,15 @@ export class TeamDocSync {
 
     /** The bytes a note stands for: a large file read from the saved version, or one still in transfer. */
     private async noteBytes(note: TeamFileNote, revision: string | null): Promise<Uint8Array | null> {
+        // A note is the server's description of a file. One for a path no team project shares
+        // stands for no bytes this window will fetch.
+        if (!isTeamFilePath(note.path)) return null;
         if (note.transferId !== undefined) {
             return (await this.ports.files?.collect(note.path, { transferId: note.transferId, digest: note.digest, size: note.size })) ?? null;
         }
         if (revision === null) return null;
-        return this.readOne("doc.files", { revision }, note.path);
+        // The note said how large the file is; no more than that is read for it.
+        return this.readOne("doc.files", { revision }, note.path, note.size > 0 ? note.size : undefined);
     }
 
     /** The project documents of one saved version, for previewing or comparing it. Null when unreadable. */
@@ -1193,6 +1201,10 @@ export class TeamDocSync {
         for (const entry of entries) {
             const path = readText(entry, "path");
             if (path === undefined) continue;
+            // The listing is the server's. Only what a caller keeps is asked for at all - a document,
+            // or a file that travels whole - so a path that is neither is never sent back to be
+            // read, and never reaches a caller that might forget to ask.
+            if (!isProjectDocumentPath(path) && !isWholeFilePath(path)) continue;
             const digest = readText(entry, "digest");
             if (digest !== undefined) {
                 const transferId = readText(entry, "transferId");
@@ -1203,42 +1215,46 @@ export class TeamDocSync {
         }
         const files = new Map<string, Uint8Array>();
         for (const path of paths) {
-            const chunks: Uint8Array[] = [];
-            let offset = 0;
+            const file = new ChunkedFile();
             for (;;) {
-                const part = await this.ports.call(method, { ...extra, path, offset });
+                const part = await this.ports.call(method, { ...extra, path, offset: file.offset });
                 if (!part.ok) {
                     return null;
                 }
                 if (consistent && (readNumber(part.value, "seq") !== seq || (readText(part.value, "revision") ?? null) !== revision)) {
                     return "moved";
                 }
-                const bytes = decodeBase64(readText(part.value, "chunk") ?? "");
-                chunks.push(bytes);
-                offset += bytes.length;
-                const size = readNumber(part.value, "size") ?? 0;
-                if (offset >= size || bytes.length === 0) {
+                const took = file.take(readNumber(part.value, "size"), decodeBase64(readText(part.value, "chunk") ?? ""));
+                if (took === "refused") {
+                    console.warn("[TeamDocSync] a file came from the server larger than it was announced", JSON.stringify(path));
+                    return null;
+                }
+                if (took === "whole") {
                     break;
                 }
             }
-            files.set(path, concat(chunks));
+            files.set(path, file.bytes());
         }
         return { seq, revision, files, notes };
     }
 
-    /** One file of a listing method, a chunk at a time. Null when it cannot be read. */
-    private async readOne(method: "doc.files" | "doc.file", extra: Record<string, unknown>, path: string): Promise<Uint8Array | null> {
-        const chunks: Uint8Array[] = [];
-        let offset = 0;
+    /**
+     * One file of a listing method, a chunk at a time. Null when it cannot be read, or when more of
+     * it arrives than `limit` (what a note said its size is) or than the server first announced.
+     */
+    private async readOne(method: "doc.files" | "doc.file", extra: Record<string, unknown>, path: string, limit?: number): Promise<Uint8Array | null> {
+        const file = new ChunkedFile(limit);
         for (;;) {
-            const part = await this.ports.call(method, { ...extra, path, offset });
+            const part = await this.ports.call(method, { ...extra, path, offset: file.offset });
             if (!part.ok) return null;
-            const bytes = decodeBase64(readText(part.value, "chunk") ?? "");
-            chunks.push(bytes);
-            offset += bytes.length;
-            if (offset >= (readNumber(part.value, "size") ?? 0) || bytes.length === 0) break;
+            const took = file.take(readNumber(part.value, "size"), decodeBase64(readText(part.value, "chunk") ?? ""));
+            if (took === "refused") {
+                console.warn("[TeamDocSync] a file came from the server larger than it was announced", JSON.stringify(path));
+                return null;
+            }
+            if (took === "whole") break;
         }
-        return concat(chunks);
+        return file.bytes();
     }
 
     /**
@@ -1552,9 +1568,14 @@ export class TeamDocSync {
         const files = this.ports.files!;
         const file = fileOf(effect)!;
         const path = file.document.path;
-        // The path is the server's word. Nothing is read or written at one the project does not
-        // keep: `.git/config`, `.nlstudio/...` and every spelling a disk would resolve to them.
+        // The path is the sender's to choose, and what follows reads, writes and deletes the file it
+        // names. Nothing is read or written at one the project does not keep: `.git/config`,
+        // `.nlstudio/...` and every spelling a disk would resolve to them. The kernel refuses this
+        // very path on the server (`applyPutFile`), so an honest server never publishes it: one that
+        // arrives is a log this window cannot follow, and it is reported as any other effect that
+        // cannot be brought in is. Nothing is fetched for it either - asked before the bytes, not after.
         if (!isTeamFilePath(path)) {
+            console.warn("[TeamDocSync] refused a file effect for a path no team project shares", JSON.stringify(path));
             this.ports.notify({ kind: "diverged", detail: `${JSON.stringify(path)} is not a file this project shares, so it was not written` });
             return false;
         }
@@ -1601,7 +1622,14 @@ export class TeamDocSync {
      */
     private putBack(path: string): Promise<void> {
         const files = this.ports.files;
-        if (files === undefined || !isTeamFilePath(path)) return Promise.resolve();
+        if (files === undefined) return Promise.resolve();
+        if (!isTeamFilePath(path)) {
+            // Every caller today names a file this window listed itself. Asked all the same, for
+            // the reason `applyFile` asks: what follows writes or deletes whatever the path names.
+            console.warn("[TeamDocSync] refused to put back a path no team project shares", JSON.stringify(path));
+            this.ports.notify({ kind: "diverged", detail: `${path} could not be read from the server` });
+            return Promise.resolve();
+        }
         this.fileHolds += 1;
         this.skipThrough.set(path, Number.POSITIVE_INFINITY);
         return this.enqueue(async () => {
@@ -1653,23 +1681,23 @@ export class TeamDocSync {
                 const bytes = await this.noteBytes(note, readText(first.value, "revision") ?? null);
                 return bytes === null ? null : { seq, bytes };
             }
-            const chunks: Uint8Array[] = [decodeBase64(readText(first.value, "chunk") ?? "")];
-            let offset = chunks[0]!.length;
-            const size = readNumber(first.value, "size") ?? 0;
+            const file = new ChunkedFile();
+            let took = file.take(readNumber(first.value, "size"), decodeBase64(readText(first.value, "chunk") ?? ""));
             let moved = false;
-            while (offset < size) {
-                const part = await this.ports.call("doc.file", { path, offset });
+            while (took === "more") {
+                const part = await this.ports.call("doc.file", { path, offset: file.offset });
                 if (!part.ok) return null;
                 if (readNumber(part.value, "seq") !== seq) {
                     moved = true;
                     break;
                 }
-                const bytes = decodeBase64(readText(part.value, "chunk") ?? "");
-                if (bytes.length === 0) break;
-                chunks.push(bytes);
-                offset += bytes.length;
+                took = file.take(readNumber(part.value, "size"), decodeBase64(readText(part.value, "chunk") ?? ""));
             }
-            if (!moved) return { seq, bytes: concat(chunks) };
+            if (took === "refused") {
+                console.warn("[TeamDocSync] a file came from the server larger than it was announced", JSON.stringify(path));
+                return null;
+            }
+            if (!moved) return { seq, bytes: file.bytes() };
         }
         return null;
     }
@@ -2684,14 +2712,3 @@ function readEffects(value: unknown): TeamDocEffect[] {
     return list.map(readEffect).filter((effect): effect is TeamDocEffect => effect !== null);
 }
 
-
-function concat(chunks: readonly Uint8Array[]): Uint8Array {
-    const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-    const out = new Uint8Array(total);
-    let at = 0;
-    for (const chunk of chunks) {
-        out.set(chunk, at);
-        at += chunk.length;
-    }
-    return out;
-}

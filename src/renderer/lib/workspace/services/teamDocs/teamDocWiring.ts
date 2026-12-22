@@ -23,6 +23,7 @@ import {
 } from "@shared/live/ops";
 import type { ProjectOp, TeamStoryLibraryOp } from "@shared/authority/project";
 import type { TeamTransferState } from "@shared/types/teamTransfer";
+import { isTransferId } from "./teamFileSync";
 import { Services, type WorkspaceContext } from "../services";
 import { AppTagService } from "../appTag/AppTagService";
 import { AssetSetService } from "../assets/AssetSetService";
@@ -257,6 +258,12 @@ export class TeamDocWiring {
                 return { ok: true, part: { ...part, size: answered.size, digest: answered.digest } };
             },
             collect: (assetId, part, destination) => {
+                // The id arrived inside an operation and is handed on to name the transfer. Held to
+                // the shape `teamFilePorts` holds a file's to, so nothing downstream meets a path.
+                if (!isTransferId(part.transferId)) {
+                    console.warn("[TeamDocWiring] refused a transfer whose id is not one a transfer can have");
+                    return;
+                }
                 if (this.transfers.has(part.transferId)) return;
                 this.transfers.set(part.transferId, { assetId, bytes: 0, total: part.size, state: "waiting" });
                 void collectTransfer({ remoteOrigin, project, transferId: part.transferId, label: assetId, destination, size: part.size, digest: part.digest });
