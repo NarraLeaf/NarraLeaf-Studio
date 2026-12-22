@@ -731,23 +731,31 @@ export function createPluginApp(
     // Every registration a plugin makes through this app object is recorded
     // so the host can reclaim it on unload, even if the plugin's own cleanup
     // forgets to (or setup() throws halfway through).
-    const disposables: Array<() => void> = [];
+    const disposables = new Set<() => void>();
     const track = (disposer: () => void): void => {
-        disposables.push(disposer);
+        disposables.add(disposer);
     };
     const dispose = (): void => {
-        for (const disposer of disposables.splice(0).reverse()) {
+        for (const disposer of [...disposables].reverse()) {
             try {
                 disposer();
             } catch (error) {
                 console.error(`[plugin:${descriptor.plugin.id}] failed to dispose registration:`, error);
             }
+            disposables.delete(disposer);
         }
     };
-    // Track a disposer in the unload bag and hand it back to the plugin.
+    // Track a disposer in the unload bag and hand it back to the plugin. One the plugin calls
+    // itself leaves the bag: a plugin that registers again each time its words change does so for
+    // as long as the project is open, and nothing should be left of the times before.
     const trackReturn = (disposer: PluginCleanup): PluginCleanup => {
-        track(disposer);
-        return disposer;
+        const once = (): void | Promise<void> => {
+            if (disposables.delete(once)) {
+                return disposer();
+            }
+        };
+        track(once);
+        return once;
     };
     // The row shapes the plugin's nodes hand out. Read off the manifest rather than registered by
     // the plugin, because the running game and the command-line checker need them too and neither

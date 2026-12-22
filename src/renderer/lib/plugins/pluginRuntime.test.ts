@@ -266,6 +266,22 @@ describe("createPluginApp disposal", () => {
         expect(storyActionDisposer).toHaveBeenCalledTimes(1);
     });
 
+    it("undoes a registration once, whether the plugin takes it back or the plugin goes", () => {
+        const { ctx, storyActionDisposer } = createFakeContext();
+        const { app, dispose } = createPluginApp(ctx, descriptor, {} as PluginApp["privileged"]);
+        const action = { id: "test-plugin.a", label: "A", createBlock: vi.fn() } as never;
+        for (let round = 0; round < 50; round += 1) {
+            void app.services.story.actions.register(action)();
+        }
+        const standing = app.services.story.actions.register(action);
+        expect(storyActionDisposer).toHaveBeenCalledTimes(50);
+        // Nothing is left of the fifty to be undone again, over whatever holds their id by now.
+        dispose();
+        expect(storyActionDisposer).toHaveBeenCalledTimes(51);
+        void standing();
+        expect(storyActionDisposer).toHaveBeenCalledTimes(51);
+    });
+
     it("rejects blueprint node registrations not declared in manifest contributes", () => {
         const { ctx, blueprintNodesService } = createFakeContext();
         const { app } = createPluginApp(ctx, descriptor, {} as PluginApp["privileged"]);
