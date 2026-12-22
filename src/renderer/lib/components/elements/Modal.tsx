@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { HelpTrigger, type HelpTopicId } from "@/lib/help";
 import { isTopFloatingLayer, useFloatingLayer, useHostDocument, useWindowOverlayHost } from "@/lib/components/layout";
 import { useTranslation } from "@/lib/i18n";
+import { Badge } from "./Badge";
 import { CONTROL_HEIGHT_CLASS } from "./controlSize";
 import { cn } from "../../utils/cn";
 
@@ -202,15 +203,9 @@ export function Modal({
                             <h2 className="min-w-0 flex-1 text-base font-semibold text-fg">
                                 {title ? <bdi>{title}</bdi> : null}
                                 {owner ? (
-                                    <bdi
-                                        data-dialog-owner=""
-                                        className={cn(
-                                            "inline-block max-w-full truncate rounded border border-edge px-1.5 py-0.5 align-middle text-2xs font-normal text-fg-muted",
-                                            title && "ml-2",
-                                        )}
-                                    >
-                                        {owner}
-                                    </bdi>
+                                    <Badge data-dialog-owner="" className={cn("max-w-full align-middle", title && "ml-2")}>
+                                        <bdi className="truncate">{owner}</bdi>
+                                    </Badge>
                                 ) : null}
                             </h2>
                         )}
