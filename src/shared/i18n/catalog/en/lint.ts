@@ -157,6 +157,7 @@ export const lint = {
             title: "Unplayable format",
             description: "A codec some selected build targets cannot play",
             message: "{asset} does not play on {platform}",
+            messageSomeSafari: "{asset} does not play in some versions of Safari ({platform})",
             help:
                 "An audio or video asset in the Ogg format, judged by its extension and checked against the "
                 + "platforms chosen in Build for distribution for the most recent build. Ogg audio (.ogg, .oga, "

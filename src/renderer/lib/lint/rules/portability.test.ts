@@ -59,7 +59,7 @@ describe("portability/media-format", () => {
         const findings = await runRule("portability/media-format", ctx);
 
         expect(findings).toHaveLength(1);
-        expect(findings[0].messageKey).toBe("lint.rule.portabilityMediaFormat.message");
+        expect(findings[0].messageKey).toBe("lint.rule.portabilityMediaFormat.messageSomeSafari");
         expect(findings[0].messageParams).toEqual({ asset: "theme.ogg", platform: "ios" });
         expect(findings[0].location).toEqual({ kind: "asset", assetId: "bgm", assetName: "theme.ogg" });
     });
@@ -87,8 +87,10 @@ describe("portability/media-format", () => {
 
         const [finding] = await runRule("portability/media-format", ctx);
 
-        expect(render("en", finding)).toBe("theme.ogg does not play on Web, iOS");
-        expect(render("zh", finding)).toBe("theme.ogg 在 Web、iOS 上无法播放");
+        // Only older versions of Safari lack the container, and the sentence says so: "does not play
+        // on Web" sent authors off to fix a web build that most players hear perfectly well.
+        expect(render("en", finding)).toBe("theme.ogg does not play in some versions of Safari (Web, iOS)");
+        expect(render("zh", finding)).toBe("theme.ogg 在部分版本的 Safari 上无法播放（Web、iOS）");
         expect(render("ja", finding)).toContain("Web、iOS");
         expect(render("zh", finding)).not.toMatch(/web|ios/);
     });
@@ -134,6 +136,13 @@ describe("portability/media-format", () => {
         }
 
         expect(reported).toEqual(Object.fromEntries(EVERY_PLATFORM.map(platform => [platform, platform])));
+
+        // No version of any engine decodes the picture, so this one keeps the unqualified sentence.
+        const [finding] = await runRule("portability/media-format", createTestLintContext({
+            assets: [asset("v1", "cut.ogv", { type: AssetType.Video, ext: "ogv" })],
+            buildPlatforms: ["web"],
+        }));
+        expect(render("en", finding)).toBe("cut.ogv does not play on Web");
     });
 
     it("treats .ogm and .ogx as the same container as .ogv", async () => {

@@ -124,6 +124,7 @@ export const lint = {
             title: "无法播放的格式",
             description: "部分已选构建目标无法播放的编码",
             message: "{asset} 在 {platform} 上无法播放",
+            messageSomeSafari: "{asset} 在部分版本的 Safari 上无法播放（{platform}）",
             help:
                 "Ogg 格式的音频或视频资产，按扩展名判断，并对照最近一次构建时在「构建发行包」中选择的平台检查"
                 + "Ogg 音频（.ogg、.oga、.opus）针对 iOS 与 Web 报告，Ogg 视频（.ogv、"

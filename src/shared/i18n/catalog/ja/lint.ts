@@ -152,6 +152,7 @@ export const lint = {
             title: "再生できない形式",
             description: "選んだビルド対象の一部が再生できないコーデック",
             message: "{asset} は {platform} で再生できない",
+            messageSomeSafari: "{asset} は一部のバージョンの Safari で再生できない（{platform}）",
             help:
                 "Ogg 形式の音声または動画のアセット。拡張子で判断し、直近のビルドで「配布用にビルド」"
                 + "で選んだプラットフォームについて確かめる。Ogg の音声（.ogg、.oga、.opus）"
