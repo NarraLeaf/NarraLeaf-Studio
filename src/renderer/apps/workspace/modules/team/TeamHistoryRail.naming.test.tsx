@@ -220,6 +220,8 @@ describe("team history names", () => {
         expect(project.confirm.mock.calls[0]![1]).toBe("Automatic 1");
         expect(String(project.confirm.mock.calls[0]![1])).not.toContain(revisionId.slice(0, 12));
         expect(project.restore).toHaveBeenCalledWith(revisionId);
+        // Everybody's project just changed, and a version is saved for it only once it is quiet.
+        await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Restored “Automatic 1” for everyone"));
     });
 
     it.each([

@@ -237,6 +237,8 @@ export function TeamHistoryRail({
     /** Do something with one version, and say so on its row when it does not come off. */
     const onVersion = (revision: VcsServerRevision, failed: string, act: () => Promise<boolean>) => run(async () => {
         setRowFailed(null);
+        // About whatever was done before this.
+        setSaid(null);
         const done = await act().catch(error => {
             console.warn("[TeamHistory] a version could not be used", error);
             return false;
@@ -252,6 +254,7 @@ export function TeamHistoryRail({
         if (!confirmed) return true;
         const restored = await service.restoreVersion(revision.id);
         history.refresh();
+        if (restored.ok) setSaid({ tone: "done", text: t("workspace.shell.team.docs.restored", { name: label }) });
         return restored.ok;
     });
 

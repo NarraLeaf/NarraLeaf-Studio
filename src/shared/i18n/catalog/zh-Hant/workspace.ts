@@ -791,7 +791,7 @@ export const workspace = {
                     config: "遊戲設定"
                 },
                 areaSeparator: "、",
-                restored: "{by} 已為所有成員恢復一個歷史版本",
+                restored: "已為所有成員恢復「{name}」",
                 diverged: "此視窗與伺服器不一致，將從最近儲存的版本重新開始",
                 filesOwed: "部分檔案未能從 Team 伺服器下載，Studio 會自動重試",
                 kernelMismatch: "此 Studio 與 Team 伺服器的編輯內核版本不同（Studio {ours}，伺服器 {theirs}），修改將保留在本機，直至兩端更新一致",
