@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeAssetSetAxis, type AssetSet, type AssetSetCandidate } from "@shared/types/assetSet";
+import { PUPPET_APPEARANCE_KINDS } from "@shared/utils/characterAppearanceKinds";
+import { createTestLintContext } from "@/lib/lint/testContext";
+import { ASSETS_LINT_RULES } from "@/lib/lint/rules/assets";
+import { collectAssetReferences } from "../assets/assetDeleteGuard";
+import { AssetType } from "../assets/assetTypes";
+import { CharacterProfile } from "../character/CharacterProfile";
 import { ReferenceService } from "./ReferenceService";
 import { Services, type WorkspaceContext } from "../services";
 
@@ -512,6 +518,89 @@ describe("assets a character and a custom command use", () => {
         const service = mount({ customCommandsUnreadable: true });
         await service.ensureReady();
         expect(service.getIndexResult()).toMatchObject({ complete: false, gaps: [{ reason: "documentUnreadable", slice: "story" }] });
+    });
+});
+
+/**
+ * A character drawn by a runtime names one library asset, its model, and nothing else in the project
+ * names it. Read as a layered character it has no layers, so the model looked unused and deletable
+ * while the build packaged it.
+ */
+describe("the model of a character drawn by a runtime", () => {
+    const hiyori = (kind: (typeof PUPPET_APPEARANCE_KINDS)[number], assetId: string | null = "model-1") => {
+        const profile = CharacterProfile.create("c-hiyori", "Hiyori", kind);
+        profile.appearance.setPuppetAsset(assetId);
+        return { profile };
+    };
+    const missingAndUnused = async (service: ReferenceService, libraryIds: readonly string[]) => {
+        const referencedAssetIds = service.getReferencedAssetIds();
+        const ctx = createTestLintContext({
+            assets: libraryIds.map(id => ({ id, type: AssetType.Model, name: id, ext: "", meta: {}, tags: [] })),
+            referencedAssetIds,
+            assetReferences: service.getReferencesForAll([...referencedAssetIds]),
+            assetIndex: service.getIndexResult(),
+            characters: [{ id: "c-hiyori", name: "Hiyori", assetIds: [] }],
+        });
+        const run = async (id: string) => await ASSETS_LINT_RULES.find(rule => rule.id === id)!.run(ctx, {});
+        return { unused: await run("assets/unused"), missing: await run("assets/missing") };
+    };
+
+    it.each(PUPPET_APPEARANCE_KINDS)("counts as used by a %s character, and says where", async kind => {
+        const service = mount({ characters: [hiyori(kind)] });
+        await service.ensureReady();
+        expect(service.getReferences("model-1")).toEqual([{
+            id: "char:c-hiyori:model",
+            assetId: "model-1",
+            kind: "character",
+            label: "Hiyori",
+            detail: "Model",
+            field: "appearance.model",
+            target: { kind: "character", characterId: "c-hiyori" },
+        }]);
+    });
+
+    it("is not listed among the unused assets", async () => {
+        const service = mount({ characters: [hiyori("live2d")] });
+        await service.ensureReady();
+        const { unused, missing } = await missingAndUnused(service, ["model-1", "model-2"]);
+        expect(unused.map(finding => finding.messageParams)).toEqual([{ asset: "model-2" }]);
+        expect(missing).toEqual([]);
+    });
+
+    it("holds back a delete, naming the character", async () => {
+        const service = mount({ characters: [hiyori("live2d")] });
+        const report = await collectAssetReferences(service, ["model-1"], [AssetType.Model]);
+        expect(report.checked).toBe(true);
+        expect(report.references.get("model-1")).toEqual([expect.objectContaining({ label: "Hiyori", detail: "Model" })]);
+    });
+
+    it("is reported missing at the character once its file is gone", async () => {
+        const service = mount({ characters: [hiyori("spine")] });
+        await service.ensureReady();
+        const { missing } = await missingAndUnused(service, []);
+        expect(missing).toEqual([expect.objectContaining({
+            messageParams: { location: "Model › Hiyori (appearance.model)" },
+            location: { kind: "character", characterId: "c-hiyori", characterName: "Hiyori" },
+            target: { kind: "character", characterId: "c-hiyori" },
+        })]);
+    });
+
+    it("names nothing while no model is chosen", async () => {
+        const service = mount({ characters: [hiyori("live2d", null)] });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()]).toEqual([]);
+        expect(service.getIndexResult().complete).toBe(true);
+    });
+
+    it("leaves a set id unexpanded, since the build resolves no set there", async () => {
+        const set = { id: "set-1", name: "Set", type: AssetType.Model, filter: ["hiyori"], createdAt: 0, updatedAt: 0 } as unknown as AssetSet;
+        const service = mount({
+            characters: [hiyori("live2d", "set-1")],
+            sets: [set],
+            assets: [{ id: "model-1", type: AssetType.Model, tags: ["hiyori"] }],
+        });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()]).toEqual(["set-1"]);
     });
 });
 
