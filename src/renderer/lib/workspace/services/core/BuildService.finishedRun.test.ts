@@ -56,6 +56,9 @@ const CLEAN_STORY = { id: "s1", name: "Main", scenes: {} } as unknown as StoryDo
 /** The cast's flush, which runs the work derived from the cast (the dialog avatar bake) first. */
 const characterFlush = vi.fn(async () => undefined);
 
+/** What tells the version surfaces the project stands on a new version. */
+const noteRevisionRecorded = vi.fn();
+
 function mount() {
     const linting: LintingConfiguration = {
         runOnBuild: false,
@@ -121,6 +124,8 @@ function mount() {
                             }),
                             listUnplayable: () => [],
                         };
+                    case Services.VersionControl:
+                        return { noteRevisionRecorded };
                     case Services.Character:
                         return { ...clean, flushPendingChanges: characterFlush };
                     case Services.UIDocument:
@@ -204,6 +209,32 @@ describe("BuildService.getLastFinishedRun", () => {
         const run = service.getLastFinishedRun();
         expect(run?.state.status).toBe("error");
         expect(run?.cancelled).toBe(true);
+    });
+
+    it("passes on the checkpoint a run recorded, once, so the version on screen follows it", async () => {
+        // The main process records it before the build starts. Nothing told the window, so the status
+        // bar went on naming the version before it until the project was reopened.
+        noteRevisionRecorded.mockClear();
+        const { service } = mount();
+        gameBuild.start.mockResolvedValue({ success: true, data: { state: { status: "preparing" } } } as never);
+        await service.start(REQUEST);
+        expect(noteRevisionRecorded).not.toHaveBeenCalled();
+
+        gameBuild.getStatus.mockResolvedValue({
+            success: true, data: { state: { status: "compiling", recordedRevision: "rev-23" } },
+        } as never);
+        await vi.advanceTimersByTimeAsync(3000);
+        gameBuild.getStatus.mockResolvedValue({
+            success: true, data: { state: { status: "done", recordedRevision: "rev-23" } },
+        } as never);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(noteRevisionRecorded).toHaveBeenCalledTimes(1);
+
+        gameBuild.exportPatch.mockResolvedValue({
+            success: true, data: { state: { status: "done", recordedRevision: "rev-24" } },
+        } as never);
+        await service.exportPatch(PATCH_REQUEST);
+        expect(noteRevisionRecorded).toHaveBeenCalledTimes(2);
     });
 
     it("does not record a run this workspace never started", async () => {

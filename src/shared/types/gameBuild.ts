@@ -588,6 +588,14 @@ export type GameBuildStateSnapshot = {
      */
     variant?: string;
     /**
+     * The version control checkpoint this run recorded before it started, when it recorded one.
+     *
+     * The main process records it, so the window has no other way to hear that the project now
+     * stands on a new version - and everything in it that states the version (the status bar, the
+     * version rail) went on naming the old one until the project was reopened.
+     */
+    recordedRevision?: string;
+    /**
      * What this build carried out of the asset library, and what it left behind.
      *
      * Absent until a build has narrowed one, which is every packaging build and no preview. Where a

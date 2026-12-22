@@ -181,6 +181,8 @@ type BuildSession = {
      */
     appTagId?: string;
     appTagName: string;
+    /** The checkpoint this run recorded, once it has; every snapshot after it carries it. */
+    recordedRevision?: string;
     /**
      * What the compile carried out of the asset library, held until the run finishes so the
      * published snapshot can carry it.
@@ -1949,6 +1951,8 @@ export class GameBuildManager {
         try {
             const result = await this.app.getVcsManager().checkpoint(session.projectPath, "build");
             if (result) {
+                session.recordedRevision = result.revision;
+                session.snapshot = this.stampRun(session, session.snapshot);
                 this.emit(session, {
                     level: "info",
                     source: "Build",
@@ -4164,7 +4168,7 @@ export class GameBuildManager {
      * window in which the finished run reads as "there is no report".
      */
     private async finishSession(session: BuildSession, snapshot: GameBuildStateSnapshot): Promise<void> {
-        const stamped = this.stampRunVariant(session, snapshot);
+        const stamped = this.stampRun(session, snapshot);
         if (stamped.status === "done") {
             await this.discardCodecScratch(session);
         }
@@ -4250,15 +4254,19 @@ export class GameBuildManager {
     }
 
     /**
-     * Carry the run's variant onto the snapshot it finishes with.
+     * Carry onto a snapshot what the run learned about itself: its variant and its checkpoint.
      *
-     * Done here rather than at each of the places that assemble a terminal snapshot: the variant is
-     * resolved once per run and recorded on the session, and every terminal snapshot goes through
-     * this or {@link failSession}. A run that never got as far as resolving one says nothing, which
-     * is the truthful answer for a build that failed on its first gate.
+     * Done here rather than at each of the places that assemble a terminal snapshot: each is settled
+     * once per run and recorded on the session, and every terminal snapshot goes through this or
+     * {@link failSession}. A run that never got as far as either says nothing, which is the truthful
+     * answer for a build that failed on its first gate.
      */
-    private stampRunVariant(session: BuildSession, snapshot: GameBuildStateSnapshot): GameBuildStateSnapshot {
-        return session.appTagName ? { ...snapshot, variant: session.appTagName } : snapshot;
+    private stampRun(session: BuildSession, snapshot: GameBuildStateSnapshot): GameBuildStateSnapshot {
+        return {
+            ...snapshot,
+            ...(session.appTagName ? { variant: session.appTagName } : {}),
+            ...(session.recordedRevision ? { recordedRevision: session.recordedRevision } : {}),
+        };
     }
 
     private runRecord(session: BuildSession, snapshot: GameBuildStateSnapshot): LastGameBuildRun {
@@ -4303,7 +4311,7 @@ export class GameBuildManager {
         if (session.snapshot.status === "done") {
             return;
         }
-        session.snapshot = this.stampRunVariant(session, {
+        session.snapshot = this.stampRun(session, {
             status: "error",
             // A run that stopped counts nothing. A fraction left over from the step it stopped in
             // would go on describing a pass that ended when the build did.

@@ -62,6 +62,7 @@ import { describeAssetNameGap } from "../references/assetNameGapText";
 // Type-only, like `LintService` above: the gate needs `getIndexResult()` and nothing else, and a
 // value import would drag every extractor into the build path and its tests.
 import type { ReferenceService } from "../references/ReferenceService";
+import type { VersionControlService } from "./VersionControlService";
 import type { TranslationKey } from "@shared/i18n";
 import { i18nStore, translate, translateN } from "@/lib/i18n";
 import { isProjectTrusted } from "@/lib/workspace/projectTrust";
@@ -248,6 +249,8 @@ export class BuildService extends Service<BuildService> {
     /** Set by the lint gate just before it ends a run, and consumed when that run is recorded. */
     private refusedByChecks = false;
     private finishedRunCount = 0;
+    /** The last checkpoint a run was seen to record, so a poll that repeats it is not news. */
+    private notedRevision: string | null = null;
 
     protected async init(_ctx: WorkspaceContext): Promise<void> {
         return;
@@ -1728,6 +1731,10 @@ export class BuildService extends Service<BuildService> {
             this.refusedByChecks = false;
         }
         this.state = next;
+        if (next.recordedRevision && next.recordedRevision !== this.notedRevision) {
+            this.notedRevision = next.recordedRevision;
+            this.tryGetVersionControl()?.noteRevisionRecorded();
+        }
         const phaseChanged = previous.status !== next.status;
         // Phase transitions and a moved count drive the console progress bar - not every poll tick,
         // which returns an equal snapshot for as long as a step takes.
@@ -1808,6 +1815,14 @@ export class BuildService extends Service<BuildService> {
     private tryGetConsole(): ConsoleService | null {
         try {
             return this.getContext().services.get<ConsoleService>(Services.Console);
+        } catch {
+            return null;
+        }
+    }
+
+    private tryGetVersionControl(): VersionControlService | null {
+        try {
+            return this.getContext().services.get<VersionControlService>(Services.VersionControl);
         } catch {
             return null;
         }
