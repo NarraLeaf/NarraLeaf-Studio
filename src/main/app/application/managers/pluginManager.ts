@@ -91,6 +91,9 @@ const BUILT_IN_DISABLED_BY_DEFAULT: ReadonlySet<string> = new Set([
     // credential they enter. Nothing is sent and no credential is asked for until the author turns
     // it on and opens its panel, so it ships switched off like the two authoring surfaces above.
     "narraleaf.sidechat",
+    // Decoration for the lines of a game that wants it, and a control in every line's text toolbar.
+    // A profile that has already met it keeps it on, and with it every line it draws.
+    "narraleaf.text-effects",
 ]);
 
 /**

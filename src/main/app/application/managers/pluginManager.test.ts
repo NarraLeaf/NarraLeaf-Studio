@@ -323,6 +323,22 @@ describe("PluginManager", () => {
         await expect(manager.listPlugins()).resolves.toMatchObject([{ pluginId: "narraleaf.gallery", enabled: true }]);
     });
 
+    it("ships Text Effects switched off, and leaves it on for a profile that has it on", async () => {
+        const builtInPluginsDir = path.join(tempDir, "dist", "builtin-plugins");
+        const packageDir = path.join(builtInPluginsDir, "text-effects");
+        await writePluginPackage(packageDir, "1.0.0", { studio: "main.js" }, [], undefined, "narraleaf.text-effects");
+        const manager = new PluginManager(tempDir, permissionManager as any, { builtInPluginsDir });
+        await expect(manager.listPlugins()).resolves.toMatchObject([{ enabled: false, status: "disabled" }]);
+
+        // The record an earlier Studio wrote, which had it on without asking: lines in this
+        // author's projects already shake, and an update of Studio must not still them.
+        await manager.setPluginEnabled("narraleaf.text-effects", true);
+        await writePluginPackage(packageDir, "1.0.1", { studio: "main.js" }, [], undefined, "narraleaf.text-effects");
+        const updated = new PluginManager(tempDir, permissionManager as any, { builtInPluginsDir });
+        await updated.refreshBuiltInPlugins();
+        await expect(updated.listPlugins()).resolves.toMatchObject([{ enabled: true }]);
+    });
+
     /**
      * The status word a plugin that failed to load carries, before and after the author acts on it.
      *
