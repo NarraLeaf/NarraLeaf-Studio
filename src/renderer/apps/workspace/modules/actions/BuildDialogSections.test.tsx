@@ -659,12 +659,13 @@ describe("the plugins page", () => {
  */
 describe("OutputSection's artifact prediction", () => {
     const windowsZip = { ...initialDialogState(null, "windows", "x64") };
-    const render = (variant: ProjectAppTag, state = windowsZip) => renderToStaticMarkup(
+    const render = (variant: ProjectAppTag, state = windowsZip, signing = {}) => renderToStaticMarkup(
         <OutputSection
             info={info}
             state={state}
             variant={variant}
             identity={resolveAppTagIdentity(variant, info.baseIdentity)}
+            signing={signing}
             findings={[]}
             onChange={noop}
         />,
@@ -679,6 +680,15 @@ describe("OutputSection's artifact prediction", () => {
 
         const folderOnly = { ...windowsZip, formats: { ...windowsZip.formats, windows: new Set(["dir" as const]) } };
         expect(render(RELEASE_APP_TAG, folderOnly)).not.toContain("SHA256SUMS");
+    });
+
+    it("lists the signatures too, and only for a project that signs its files with GPG", () => {
+        expect(render(RELEASE_APP_TAG)).not.toContain(".asc");
+        // Filed under "linux", and beside a Windows build's files all the same.
+        const signed = render(RELEASE_APP_TAG, windowsZip, { linux: "gpg-credential" });
+        expect(signed).toContain("My-Game-1.0.0-win-x64.zip.asc");
+        expect(signed).toContain("SHA256SUMS.asc");
+        expect(render(RELEASE_APP_TAG, windowsZip, { windows: "certificate" })).not.toContain(".asc");
     });
 
     it("carries the variant's name, even where the variant overrides nothing", () => {

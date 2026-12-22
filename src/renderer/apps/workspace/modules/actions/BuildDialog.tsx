@@ -13,15 +13,14 @@ import { cn } from "@/lib/utils/cn";
 import { basename, join } from "@shared/utils/path";
 import { translate, useTranslation } from "@/lib/i18n";
 import {
-    ARTIFACT_DIGEST_FILE_NAME,
     deriveGameAppId,
     GAME_BUILD_ARCHS_BY_PLATFORM,
     gameBuildArtifactBaseName,
     hostCanBuildFormat,
     hostCanBuildTarget,
     platformFromSystem,
+    predictArtifactCompanions,
     predictGameBuildArtifacts,
-    predictsArtifactDigests,
     type BuildPreflightCode,
     type BuildPreflightFinding,
     type BuildPreflightSection,
@@ -687,6 +686,7 @@ export function BuildDialogContent({
                             state={state}
                             variant={variant}
                             identity={identity}
+                            signing={signing}
                             findings={findings}
                             onChange={update}
                         />
@@ -1642,6 +1642,7 @@ export function OutputSection({
     state,
     variant,
     identity,
+    signing,
     findings,
     onChange,
 }: {
@@ -1649,6 +1650,7 @@ export function OutputSection({
     state: BuildDialogState;
     variant: ProjectAppTag;
     identity: AppTagIdentity;
+    signing: SigningConfiguration;
     findings: BuildPreflightFinding[];
     onChange: (next: BuildDialogState) => void;
 }) {
@@ -1674,6 +1676,9 @@ export function OutputSection({
         version: identity.version.value.trim() || "0.0.0",
         targets: request.targets,
     }), [artifactBaseName, identity.version.value, request.targets]);
+    // The GPG credential is filed under "linux" and signs every platform's files; see
+    // `signablePlatforms`.
+    const companions = predictArtifactCompanions(artifacts, { signed: Boolean(signing.linux) });
 
     const browse = async () => {
         const result = await getInterface().gameBuild.selectOutputDir(state.outputDir || info.defaultOutputDir);
@@ -1711,9 +1716,9 @@ export function OutputSection({
                             </span>
                         ))}
                         {/* No platform's own, so it follows them all, as it does in the report. */}
-                        {predictsArtifactDigests(artifacts) && (
-                            <span className="font-mono text-2xs text-fg-muted">{ARTIFACT_DIGEST_FILE_NAME}</span>
-                        )}
+                        {companions.map(name => (
+                            <span key={name} className="font-mono text-2xs text-fg-muted">{name}</span>
+                        ))}
                     </div>
                 )}
             </div>
