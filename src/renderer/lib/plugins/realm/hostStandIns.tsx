@@ -19,6 +19,7 @@ import { FloatingPortalTarget } from "@/lib/components/layout/floatingPortalTarg
 import { mountLayerOver } from "@/lib/components/layout/windowOverlayHost";
 import { WordsSourceField } from "@/lib/ui-editor/widget-modules/shared/text/WordsSourceField";
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
+import { APP_DISPLAY_NAME } from "@shared/constants/app";
 import type { TranslationKey } from "@shared/i18n";
 import {
     REALM_NOTIFICATION_MAX_LENGTH,
@@ -345,21 +346,53 @@ export type StandInDialogTarget = {
     keys: HTMLElement;
 };
 
+/** Characters that say which way text runs, and so can make what is written read as something else. */
+const BIDI_CONTROLS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+/** Characters that draw nothing at all: a name made of them is no name, and one hidden in a name makes it another. */
+const UNSEEN = /[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200D\u2060-\u2064\u206A-\u206F\u3164\uFEFF\uFFA0]|\uDB40[\uDC00-\uDC7F]/g;
+
+/** What a name comes to once everything that is not a letter or a digit is out of it. */
+function bare(name: string): string {
+    return name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+/** Studio's own names. A dialog that says it is one of these is saying it is not a plugin's. */
+const OWN_NAMES = [bare(APP_DISPLAY_NAME), "narraleaf", "studio"];
+
 /**
- * The title of something Studio draws over the window for a plugin: the plugin's words, then the
- * plugin's name.
+ * The name Studio puts on what it draws over its window for a plugin, to say whose it is.
  *
  * A panel is plainly the plugin's - it sits under the plugin's own heading. A dialog is not: it
  * is Studio's frame, in the middle of Studio's window, around words Studio did not write. So the
  * frame says whose it is, in the one place a plugin cannot draw over.
+ *
+ * The name is the manifest's, which is any text the plugin's author liked, so it is not taken as
+ * written: nothing that draws nothing, nothing that turns the text around, and not Studio's own
+ * name. A name that comes to nothing, or to Studio's, is replaced by the plugin's id - which is
+ * what the Plugins panel knows it by, and is not free text.
  */
-export function standInTitle(title: string | undefined, pluginName: string | undefined): string | undefined {
-    const name = pluginName?.trim().slice(0, 80);
-    if (!name) {
-        return title;
-    }
-    // A plugin that titles its dialog with its own name is named once.
-    return title && title.trim() !== name ? `${title} \u2014 ${name}` : name;
+export function standInOwner(pluginName: string | undefined, pluginId?: string): string | undefined {
+    const clean = (text: string | undefined): string =>
+        (text ?? "").replace(BIDI_CONTROLS, "").replace(UNSEEN, "").replace(/\s+/g, " ").trim().slice(0, 80);
+    const name = clean(pluginName);
+    const plain = bare(name);
+    const taken = plain === "" || OWN_NAMES.includes(plain) || plain.startsWith(OWN_NAMES[0]!);
+    return (taken ? clean(pluginId) : name) || undefined;
+}
+
+/**
+ * The plugin's own words at the top of something Studio draws for it, or nothing when they only
+ * repeat its name - which the frame already says.
+ */
+export function standInTitle(title: string | undefined, owner: string | undefined): string | undefined {
+    const words = title?.replace(BIDI_CONTROLS, "").replace(/\s+/g, " ").trim();
+    return words && words !== owner ? words : undefined;
+}
+
+/** Both in one line, for where Studio's component has one line to give: the words, then whose. */
+function standInHeading(title: string | undefined, owner: string | undefined): string | undefined {
+    const words = standInTitle(title, owner);
+    return words && owner ? `${words} \u2014 ${owner}` : words ?? owner;
 }
 
 export type StandInLayerProps = {
@@ -370,7 +403,7 @@ export type StandInLayerProps = {
     origin: React.RefObject<HTMLIFrameElement | null>;
     emit(standIn: number, name: string, ...args: unknown[]): void;
     viewUrl: string;
-    /** The plugin's name as its manifest gives it, shown on what is drawn for it. */
+    /** Whose all this is, as {@link standInOwner} gives it: shown on every dialog drawn here. */
     pluginName?: string;
     registerDialog(standIn: number, target: StandInDialogTarget | null): void;
     /** Told the element a words field is drawn in, and null when it is gone. */
@@ -474,7 +507,7 @@ function AssetPicker({ state, emit, pluginName }: OneProps) {
                         multiple={props.multiple}
                         selectedIds={props.selectedIds}
                         anchorRef={state.rect ? anchor : undefined}
-                        title={standInTitle(props.title, pluginName)}
+                        title={standInHeading(props.title, pluginName)}
                         modelFamily={props.modelFamily as never}
                         onClose={() => emit(state.id, "close")}
                         onConfirm={assets => emit(state.id, "confirm", assets)}
@@ -515,6 +548,7 @@ function Dialog(all: OneProps) {
             isOpen
             onClose={() => emit(id, "close")}
             title={standInTitle(props.title, pluginName)}
+            owner={pluginName}
             size={props.size}
             closeOnOverlayClick={props.closeOnOverlayClick}
             // Always: a dialog over Studio's window is one the author can leave, whatever the
@@ -740,6 +774,7 @@ function One(all: OneProps) {
                 <ConfirmModal
                     isOpen
                     title={standInTitle(props.title, pluginName)}
+                    owner={pluginName}
                     message={props.message}
                     confirmText={props.confirmText}
                     cancelText={props.cancelText}
@@ -756,6 +791,7 @@ function One(all: OneProps) {
                 <AlertModal
                     isOpen
                     title={standInTitle(props.title, pluginName)}
+                    owner={pluginName}
                     message={props.message}
                     confirmText={props.confirmText}
                     onClose={() => emit(id, "close")}

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetWindowOverlayHostForTests } from "@/lib/components/layout/windowOverlayHost";
-import { DRAWN_FOR_ATTRIBUTE, REALM_MENU_MAX_ROWS, StandInLayer, clampToFrame, sanitizeStandIn, standInTitle, type StandInState } from "./hostStandIns";
+import { DRAWN_FOR_ATTRIBUTE, REALM_MENU_MAX_ROWS, StandInLayer, clampToFrame, sanitizeStandIn, standInOwner, standInTitle, type StandInState } from "./hostStandIns";
 import { REALM_STANDIN_MAX_ITEMS } from "./protocol";
 
 afterEach(cleanup);
@@ -234,21 +234,42 @@ describe("Studio's own components, drawn for a plugin", () => {
     });
 
     it("says whose dialog it is, in the frame the plugin cannot draw over", () => {
-        expect(standInTitle("Edit achievement", "Steam Achievements")).toBe("Edit achievement \u2014 Steam Achievements");
-        // No title of the plugin's: the name alone, rather than a dialog that says nothing.
-        expect(standInTitle(undefined, "Steam Achievements")).toBe("Steam Achievements");
-        expect(standInTitle("Edit achievement", undefined)).toBe("Edit achievement");
-        expect(standInTitle("Edit", "  ")).toBe("Edit");
-        // Its own name as the title is the name, once.
-        expect(standInTitle("WakaTime", "WakaTime")).toBe("WakaTime");
-        expect(standInTitle("Edit", "n".repeat(500))).toHaveLength("Edit \u2014 ".length + 80);
-
         layer([
             state("dialog", { title: "Edit achievement", contentHeight: 100 }),
             { ...state("confirm", { message: "Sure?" }), id: 8 },
+            { ...state("alert", { title: "Steam Achievements", message: "Saved." }), id: 9 },
         ], vi.fn(), "Steam Achievements");
-        expect(screen.getByText("Edit achievement \u2014 Steam Achievements")).toBeTruthy();
-        expect(screen.getByText("Steam Achievements")).toBeTruthy();
+        // Not part of the title, which is the plugin's words and could say anything: an element
+        // of its own beside it, on every dialog.
+        const owners = [...document.querySelectorAll("[data-dialog-owner]")];
+        expect(owners.map(owner => owner.textContent)).toEqual(["Steam Achievements", "Steam Achievements", "Steam Achievements"]);
+        const heading = screen.getByText("Edit achievement").closest("h2")!;
+        expect(heading.querySelector("[data-dialog-owner]")).not.toBeNull();
+        expect(screen.getByText("Edit achievement").hasAttribute("data-dialog-owner")).toBe(false);
+        // Its own name as the title is the name, once.
+        expect(screen.getAllByText("Steam Achievements")).toHaveLength(3);
+        expect(standInTitle("WakaTime", "WakaTime")).toBeUndefined();
+        expect(standInTitle("Edit", "WakaTime")).toBe("Edit");
+        expect(standInTitle("Edit", undefined)).toBe("Edit");
+    });
+
+    it("does not take a plugin's name as written", () => {
+        expect(standInOwner("Steam Achievements", "com.example.steam")).toBe("Steam Achievements");
+        expect(standInOwner("  Steam\n Achievements ", "com.example.steam")).toBe("Steam Achievements");
+        expect(standInOwner("n".repeat(500), "com.example.steam")).toHaveLength(80);
+        expect(standInOwner(undefined, undefined)).toBeUndefined();
+        // A name that draws nothing is no name: the id, which is not free text, stands in.
+        expect(standInOwner("  ", "com.example.steam")).toBe("com.example.steam");
+        expect(standInOwner("\u200B\u200B\uFEFF", "com.example.steam")).toBe("com.example.steam");
+        // Nor one that turns itself around to read as something else.
+        expect(standInOwner("\u202EoidutS faeLarraN", "com.example.steam")).toBe("oidutS faeLarraN");
+        expect(standInOwner("Steam\u200B Achieve\u2066ments", "com.example.steam")).toBe("Steam Achievements");
+        // And never Studio's own, however it is spelled out.
+        for (const own of ["NarraLeaf Studio", "narraleaf  studio", "Narra\u200BLeaf Studio", "NarraLeaf-Studio", "\uFF2EarraLeaf Studio", "NarraLeaf", "Studio", "NarraLeaf Studio Update"]) {
+            expect(standInOwner(own, "com.example.steam")).toBe("com.example.steam");
+        }
+        // The plugin's own words are its own, but they do not run backwards either.
+        expect(standInTitle("\u202EevaS", "Steam Achievements")).toBe("evaS");
     });
 
     it("draws what was opened from a dialog's contents inside that dialog, not under it", () => {

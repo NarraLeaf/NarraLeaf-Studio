@@ -28,6 +28,7 @@ import type { RealmEndpoint, RealmMethod } from "./endpoint";
 import {
     DRAWN_FOR_ATTRIBUTE,
     StandInLayer,
+    standInOwner,
     useGuestLayer,
     clampToFrame,
     sanitizeStandIn,
@@ -550,8 +551,10 @@ function AmbientLayer({ controller }: { controller: ViewController }) {
 export type PluginViewHostOptions = {
     /** In place of Studio's own freeze hook, for where there is no workspace around the view. */
     useFreeze?: () => RealmViewFreeze;
-    /** The plugin's name, shown on the dialogs Studio draws for it. */
+    /** The plugin's name as its manifest gives it; what is shown of it is `standInOwner`'s to say. */
     pluginName?: string;
+    /** The plugin's id, shown in place of a name that cannot be shown. */
+    pluginId?: string;
     /** Told when the author presses, types or chooses something in what this plugin shows. */
     onAuthorAct?: () => void;
     /** In place of what the main process reports for this window. */
@@ -769,7 +772,7 @@ export function createPluginViewHost(
                 dialogs?.delete(standIn);
             }
         },
-        pluginName: options.pluginName,
+        pluginName: standInOwner(options.pluginName, options.pluginId),
         useFreeze: options.useFreeze ?? useWorkspaceFreezeForView,
         freeze: (view, freeze) => {
             if (entries.has(view) && !endpoint.closed) {

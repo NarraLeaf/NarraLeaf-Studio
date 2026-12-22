@@ -54,6 +54,15 @@ export interface ModalProps {
     isOpen: boolean;
     onClose: () => void;
     title?: string;
+    /**
+     * Whose dialog this is, when it is not Studio's own: a plugin's name, for a dialog Studio
+     * draws on the plugin's behalf.
+     *
+     * Shown beside the title as an element of its own, in a form no title can take. The title is
+     * the other party's words - it can say anything, the name of somebody else included - so who
+     * the dialog belongs to is not left for the title to say.
+     */
+    owner?: string;
     children: React.ReactNode;
     size?: "sm" | "md" | "lg" | "xl";
     closeOnOverlayClick?: boolean;
@@ -105,6 +114,7 @@ export function Modal({
     isOpen,
     onClose,
     title,
+    owner,
     children,
     size = "md",
     closeOnOverlayClick = true,
@@ -184,11 +194,26 @@ export function Modal({
                 data-help-topic={helpTopic}
             >
                 {/* Header */}
-                {(title || showCloseButton) && (
+                {(title || owner || showCloseButton) && (
                     <div className="group/help flex items-center justify-between gap-1 px-6 py-4 border-b border-edge">
                         {/* `flex-1` so the two trailing controls sit together on the right rather
                             than being spread apart by the close button's own `ml-auto`. */}
-                        {title && <h2 className="min-w-0 flex-1 text-base font-semibold text-fg">{title}</h2>}
+                        {(title || owner) && (
+                            <h2 className="min-w-0 flex-1 text-base font-semibold text-fg">
+                                {title ? <bdi>{title}</bdi> : null}
+                                {owner ? (
+                                    <bdi
+                                        data-dialog-owner=""
+                                        className={cn(
+                                            "inline-block max-w-full truncate rounded border border-edge px-1.5 py-0.5 align-middle text-2xs font-normal text-fg-muted",
+                                            title && "ml-2",
+                                        )}
+                                    >
+                                        {owner}
+                                    </bdi>
+                                ) : null}
+                            </h2>
+                        )}
                         {helpTopic && <HelpTrigger topic={helpTopic} />}
                         {showCloseButton && (
                             <button
@@ -233,11 +258,14 @@ export function ConfirmModal({
     cancelText,
     variant = "danger",
     isLoading = false,
+    owner,
 }: {
     isOpen: boolean;
     onClose: () => void;
     onConfirm: () => void;
     title?: string;
+    /** See `ModalProps.owner`. */
+    owner?: string;
     message: string;
     confirmText?: string;
     cancelText?: string;
@@ -253,6 +281,7 @@ export function ConfirmModal({
             isOpen={isOpen}
             onClose={onClose}
             title={resolvedTitle}
+            owner={owner}
             size="sm"
             footer={
                 <div className="flex items-center gap-2">
@@ -296,10 +325,13 @@ export function AlertModal({
     title,
     message,
     confirmText,
+    owner,
 }: {
     isOpen: boolean;
     onClose: () => void;
     title?: string;
+    /** See `ModalProps.owner`. */
+    owner?: string;
     message: string;
     confirmText?: string;
 }) {
@@ -311,6 +343,7 @@ export function AlertModal({
             isOpen={isOpen}
             onClose={onClose}
             title={resolvedTitle}
+            owner={owner}
             size="sm"
             footer={
                 <button

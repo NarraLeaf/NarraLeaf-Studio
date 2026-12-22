@@ -217,6 +217,7 @@ export function createPluginRealmHost(
     let actedAt = 0;
     const views = createPluginViewHost(endpoint, options.viewUrl, {
         pluginName: app.plugin.name,
+        pluginId: app.plugin.id,
         // In one of its views, or in what Studio drew for one: the view host saw it.
         onAuthorAct: () => {
             actedAt = Date.now();
