@@ -2513,6 +2513,74 @@ describe("following a team project", () => {
             });
         });
 
+        describe("a second spelling that is this machine's own file", () => {
+            const SHARED = "scripts/intro.ts";
+            const OWN = "scripts/Intro.ts";
+            const mine = (window: Window) => window.sync.getView().conflicts
+                .map(conflict => conflict.kind === "file" && [conflict.path, conflict.mine === null ? null : new TextDecoder().decode(conflict.mine)]);
+            /** A window on a disk that tells the two names apart, with one shared and the other made beside it. */
+            const withBoth = async (server: FakeServer) => {
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                ada.writeFile(SHARED, "shared");
+                await afterScan();
+                ada.writeFile(OWN, "the only copy");
+                await afterScan();
+                expect(Object.fromEntries(server.files)).toEqual({ [SHARED]: "shared" });
+                expect(ada.notices.filter(notice => notice.kind === "unshared")).toHaveLength(1);
+                return ada;
+            };
+
+            it("is left where it is when a version somebody put back replaces the folder", async () => {
+                // It is not sent, so it was in nothing that is kept before a version replaces the
+                // folder - and the version does not have it, so it went with everything the version
+                // lacks. No copy of it was anywhere else.
+                const server = new FakeServer();
+                const ada = await withBoth(server);
+
+                server.restore("carol", new Map([[SHARED, "put back"]]));
+                await afterScan();
+                await afterScan();
+                expect(ada.notices).toContainEqual({ kind: "restored", revision: "r0", by: "carol" });
+                expect(Object.fromEntries(ada.disk)).toEqual({ [SHARED]: "put back", [OWN]: "the only copy" });
+                expect(mine(ada)).toEqual([]);
+                // Still this machine's alone, as it was before.
+                expect(Object.fromEntries(server.files)).toEqual({ [SHARED]: "put back" });
+            });
+
+            it("is kept as a conflict, byte for byte, when the version holds another file under its name", async () => {
+                const server = new FakeServer();
+                const ada = await withBoth(server);
+
+                server.restore("carol", new Map([[OWN, "theirs"]]));
+                await afterScan();
+                await afterScan();
+                expect(Object.fromEntries(ada.disk)).toEqual({ [OWN]: "theirs" });
+                expect(mine(ada)).toEqual([[OWN, "the only copy"]]);
+            });
+
+            it("is left where it is when the version was put back while this window was away", async () => {
+                // A follow sends or keeps every file changed while away before a version replaces the
+                // folder. This one is neither sent nor refused, so the follow kept nothing of it.
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                ada.writeFile(SHARED, "shared");
+                await afterScan();
+                ada.setOnline(false);
+                await settle();
+                ada.writeFile(OWN, "the only copy");
+                server.restore("carol", new Map([[SHARED, "put back"]]));
+
+                ada.setOnline(true);
+                await afterScan();
+                await afterScan();
+                expect(ada.sync.getView().state).toBe("online");
+                expect(Object.fromEntries(ada.disk)).toEqual({ [SHARED]: "put back", [OWN]: "the only copy" });
+                expect(mine(ada)).toEqual([]);
+            });
+        });
+
         describe("a file renamed by its capitals alone", () => {
             const OLD = "scripts/intro.ts";
             const NEW = "scripts/Intro.ts";

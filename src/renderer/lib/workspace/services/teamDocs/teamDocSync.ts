@@ -13,7 +13,6 @@ import { TeamEarlyEdits } from "./teamEarly";
 import { batchRows, documentPieces, fitsOneEdit, splitEdit, splitStoryOp } from "./teamLargeEdits";
 import {
     bytesOf,
-    changesSince,
     ChunkedFile,
     contentFor,
     decodeBase64,
@@ -1087,8 +1086,10 @@ export class TeamDocSync {
             if (first !== undefined && !(await this.keepLocalWork(first.generation, first.link))) {
                 return false;
             }
+            // The last thing before the folder is replaced, in whatever state this window is.
+            const own = await this.keepUnsentFiles();
             await this.ports.story.adoptFiles(documents);
-            await this.writeWholeFiles(wanted);
+            await this.writeWholeFiles(wanted, own);
             this.appliedSeq = read.seq;
             this.diverged = false;
             this.pending.clear();
@@ -1141,10 +1142,7 @@ export class TeamDocSync {
         return JSON.stringify([this.ports.story.snapshot(), manifest]);
     }
 
-    /**
-     * Bring every whole file to the version's, and remove those it does not have - the server is
-     * where the project is, and a window starting from a version holds nothing of its own yet.
-     */
+    /** Every whole file of a version, with the bytes of those the listing only named. Null when one cannot be had. */
     private async wantedWholeFiles(
         files: ReadonlyMap<string, Uint8Array>,
         notes: readonly TeamFileNote[],
@@ -1163,7 +1161,17 @@ export class TeamDocSync {
         return wanted;
     }
 
-    private async writeWholeFiles(wanted: ReadonlyMap<string, Uint8Array>): Promise<void> {
+    /**
+     * Bring every whole file to the version's, and remove those it does not have - the server is
+     * where the project is, and a window starting from a version holds nothing of its own yet.
+     *
+     * ❗ **But for `own`: the files in the folder that are this machine's alone** (see
+     * `TeamFileSurvey.heldBack`). The project never had them, so a version of the project says
+     * nothing about them, and they were sent nowhere: removed here, the only copy was gone. One the
+     * version does not have is left where it is; one whose name the version holds another file
+     * under is kept as a conflict, byte for byte, before the version's file is written over it.
+     */
+    private async writeWholeFiles(wanted: ReadonlyMap<string, Uint8Array>, own: ReadonlySet<string> = new Set()): Promise<void> {
         const port = this.ports.files;
         if (port === undefined) {
             return;
@@ -1176,7 +1184,7 @@ export class TeamDocSync {
         // the folder does (a teammate changed its capitals), and on a disk that ignores case the two
         // names are one file: written before the old name was removed, the new file went with it.
         for (const path of disk.keys()) {
-            if (!wanted.has(path)) {
+            if (!wanted.has(path) && !own.has(path)) {
                 await port.remove(path);
                 wrote = true;
             }
@@ -1201,6 +1209,10 @@ export class TeamDocSync {
             const digest = await port.digest(bytes);
             known.set(path, digest);
             if (disk.get(path) !== digest) {
+                if (own.has(path)) {
+                    const mine = await port.read(path);
+                    if (mine !== null) await this.addConflicts([{ kind: "file", path, mine, reason: "conflict" }]);
+                }
                 await port.write(path, bytes);
                 wrote = true;
             }
@@ -1381,7 +1393,6 @@ export class TeamDocSync {
                     if (first !== undefined && first.seq > this.appliedSeq + 1 && !this.pending.has(this.appliedSeq + 1)) {
                         // The log starts after where this window stands: it was cleared while this
                         // window was away. Start again from the last saved version and read on.
-                        await this.keepUnsentFiles();
                         this.logSkipped = true;
                         if (!(await this.adoptBase())) {
                             return;
@@ -1482,7 +1493,6 @@ export class TeamDocSync {
         if (live) this.install(this.holding);
         let taken = false;
         try {
-            await this.keepUnsentFiles();
             // Every step was about documents that are being replaced.
             this.ports.undo?.reset();
             this.libraries.clear();
@@ -1512,21 +1522,27 @@ export class TeamDocSync {
     }
 
     /**
-     * Before the server's version replaces every file of a window that is online: a whole file written
-     * here that the server has not been sent yet is kept as a conflict, with what the author wrote. (In
-     * a follow such files were sent, or refused and kept, before anything was replaced.)
+     * Before the server's version replaces every file of this window: a whole file written here that
+     * the server has not been sent yet is kept as a conflict, with what the author wrote. That is for
+     * a window that is online; in a follow such files were sent, or refused and kept, before anything
+     * was replaced.
+     *
+     * Answers the files that are neither, in any state: the ones in the folder that are not sent at
+     * all, which {@link writeWholeFiles} leaves where they are.
      */
-    private async keepUnsentFiles(): Promise<void> {
+    private async keepUnsentFiles(): Promise<ReadonlySet<string>> {
         const files = this.ports.files;
-        if (files === undefined || this.view.state !== "online" || !this.knownLoaded || !this.view.mayEdit) return;
+        if (files === undefined || !this.knownLoaded || !this.view.mayEdit) return new Set();
         await files.flush();
+        const survey = await surveySince(files, this.known, "whole");
         const kept: TeamDocConflict[] = [];
-        for (const change of await changesSince(files, this.known, "whole")) {
+        for (const change of this.view.state === "online" ? survey.changes : []) {
             const digest = change.bytes === null ? "" : await files.digest(change.bytes);
             if (this.sentFiles.get(change.path) === digest || isAssetOrderPath(change.path)) continue;
             kept.push({ kind: "file", path: change.path, mine: change.bytes, reason: "conflict" });
         }
         if (kept.length > 0) await this.addConflicts(kept);
+        return new Set(survey.heldBack);
     }
 
     private accept(effect: TeamDocEffect): void {

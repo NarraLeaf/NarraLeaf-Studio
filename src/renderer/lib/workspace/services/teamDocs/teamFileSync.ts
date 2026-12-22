@@ -224,6 +224,16 @@ export type TeamFileSurvey = {
      * window's to compare.
      */
     merged: Map<string, string>;
+    /**
+     * Files of their own in the folder that are not sent: each a second spelling made beside a file
+     * the project shares, on a disk that tells the two apart. Also in {@link unshared}, with the reason.
+     *
+     * ❗ **Not sent is not the same as not there.** Such a file is in no change, so nothing that
+     * keeps "what was written here and has not gone out" keeps it, and it is in the folder, so
+     * whatever brings the folder to a version removes it. It is this machine's only copy: whoever
+     * replaces the folder leaves it where it is.
+     */
+    heldBack: string[];
 };
 
 /**
@@ -311,6 +321,7 @@ export async function surveySince(
 ): Promise<TeamFileSurvey> {
     const { manifest: now, unshared } = await look(ports, scope);
     const merged = new Map<string, string>();
+    const heldBack: string[] = [];
     const removed: string[] = [];
     // A listed spelling that is not agreed, with the agreed path whose file it is: given that name
     // by the author (`renamed`), or the same file under this disk's spelling of a folder (`kept`).
@@ -368,6 +379,7 @@ export async function surveySince(
             const beside = agreed.get(key)?.find(other => now.has(other)) ?? made.get(key);
             if (beside !== undefined) {
                 unshared.push({ path, reason: "respelled", sharedAs: beside });
+                heldBack.push(path);
                 continue;
             }
             made.set(key, path);
@@ -375,7 +387,7 @@ export async function surveySince(
         changes.push({ path, bytes: await ports.read(path) });
     }
     for (const path of removed) changes.push({ path, bytes: null });
-    return { changes, unshared, merged };
+    return { changes, unshared, merged, heldBack };
 }
 
 /**

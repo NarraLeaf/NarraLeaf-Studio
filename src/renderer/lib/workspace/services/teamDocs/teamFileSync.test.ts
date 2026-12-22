@@ -232,6 +232,8 @@ describe("two spellings of one file, in what a look at the folder finds", () => 
         expect(survey.changes).toEqual([]);
         expect([...survey.merged]).toEqual([[SECOND, FIRST]]);
         expect(survey.unshared).toEqual([{ path: SECOND, reason: "respelled", sharedAs: FIRST }]);
+        // No file of its own: nothing here is this machine's alone.
+        expect(survey.heldBack).toEqual([]);
         // Whichever of the two names the folder lists the one file under.
         const other = await surveySince(folder(new Map([[SECOND, "second"]]), true), agreed, "all");
         expect(other.changes).toEqual([]);
@@ -252,11 +254,14 @@ describe("two spellings of one file, in what a look at the folder finds", () => 
         const survey = await surveySince(folder(files, false), new Map([[FIRST, "d:first"]]), "whole");
         expect(survey.changes).toEqual([]);
         expect(survey.unshared).toEqual([{ path: SECOND, reason: "respelled", sharedAs: FIRST }]);
+        // And it is named as a file of this machine's own, for whoever replaces the folder.
+        expect(survey.heldBack).toEqual([SECOND]);
 
         // Two made at once: the first is the file, the other a spelling of it.
         const both = await surveySince(folder(files, false), new Map(), "whole");
         expect(both.changes).toEqual([{ path: FIRST, bytes: text("first") }]);
         expect(both.unshared).toEqual([{ path: SECOND, reason: "respelled", sharedAs: FIRST }]);
+        expect(both.heldBack).toEqual([SECOND]);
 
         // Where both were agreed before, both go on being sent.
         const held = await surveySince(folder(new Map([[FIRST, "first"], [SECOND, "edited"]]), false), new Map([[FIRST, "d:first"], [SECOND, "d:second"]]), "whole");
@@ -319,7 +324,7 @@ describe("a file given another spelling of its name, in what a look at the folde
     it("reads a file under another spelling of a folder as the agreed file, where the disk answers for both", async () => {
         const agreed = new Map([["Scripts/intro.ts", "d:same"], ["Scripts/Deep/a.ts", "d:a"]]);
         const unchanged = await surveySince(folder(new Map([["scripts/intro.ts", "same"], ["scripts/deep/a.ts", "a"]]), true), agreed, "whole");
-        expect(unchanged).toEqual({ changes: [], unshared: [], merged: new Map() });
+        expect(unchanged).toEqual({ changes: [], unshared: [], merged: new Map(), heldBack: [] });
 
         // Edited, it is sent under the path that was agreed.
         const edited = await surveySince(folder(new Map([["scripts/intro.ts", "edited"], ["scripts/deep/a.ts", "a"]]), true), agreed, "whole");
