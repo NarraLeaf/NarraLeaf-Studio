@@ -1,34 +1,66 @@
 import { useState } from "react";
+import { Lock, X } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
+import { useTeamAreaLimit } from "@/lib/workspace/services/teamDocs/teamAreaLimit";
 
 import { useTeamProjectSurface } from "./TeamProjectContext";
 
+const DISMISSED_KEY = "nl.team.roleNotice.dismissed";
+
+function readDismissed(): string | null {
+    try {
+        return globalThis.localStorage?.getItem(DISMISSED_KEY) ?? null;
+    } catch {
+        return null;
+    }
+}
+
 /**
- * Says what a reviewer or a viewer may do here, before they find out from a refused send.
+ * What this account may change here, before anything is tried: nothing for a reviewer or a viewer,
+ * and some parts for an editor the owners keep to some.
  *
- * The server is what enforces it - the version-control server will not open the repository to
- * either role - so this is a sentence, not a lock: it explains the refusal in advance and in the
- * reader's language. Dismissed for the life of the window.
+ * A row of the window rather than a card over it: it stands for the whole time the project is open,
+ * and a card did so on top of the editor tabs. Closed, it stays closed for this project until what
+ * it says changes.
  */
 export function TeamRoleNotice() {
     const { t } = useTranslation();
     const team = useTeamProjectSurface();
-    const [dismissed, setDismissed] = useState(false);
-    const role = team.state.kind === "verified" ? team.state.project.role : undefined;
-    if (dismissed || (role !== "reviewer" && role !== "viewer")) return null;
+    const areas = useTeamAreaLimit();
+    const [dismissed, setDismissed] = useState(readDismissed);
+    if (team.state.kind !== "verified") return null;
+    const role = team.state.project.role;
+    const readOnly = role === "reviewer" || role === "viewer";
+    if (!readOnly && areas === null) return null;
+    const key = `${team.state.project.id}|${readOnly ? role : (areas ?? []).join()}`;
+    if (dismissed === key) return null;
+    const dismiss = () => {
+        setDismissed(key);
+        try {
+            globalThis.localStorage?.setItem(DISMISSED_KEY, key);
+        } catch {
+            // Closed for this window all the same.
+        }
+    };
     return (
-        <div
-            data-team-role-notice={role}
-            className="pointer-events-auto fixed left-1/2 top-12 z-40 flex max-w-[640px] -translate-x-1/2 items-center gap-3 rounded-lg border border-warning/30 bg-surface-overlay px-3 py-2 text-xs text-fg shadow-lg"
-        >
-            <span>{t(role === "reviewer" ? "workspace.shell.team.roleNotice.reviewer" : "workspace.shell.team.roleNotice.viewer")}</span>
+        <div data-team-role-notice={role ?? "editor"} className="flex items-center gap-2 border-b border-edge bg-surface px-3 py-1.5 text-xs">
+            <Lock className="h-3.5 w-3.5 shrink-0 text-fg-subtle" aria-hidden />
+            <span className="flex-1 text-fg-muted">
+                {readOnly
+                    ? t(role === "reviewer" ? "workspace.shell.team.roleNotice.reviewer" : "workspace.shell.team.roleNotice.viewer")
+                    : t("workspace.shell.team.roleNotice.areas", {
+                        areas: (areas ?? []).map(area => t(`workspace.shell.team.docs.areaNames.${area}`)).join(t("workspace.shell.team.docs.areaSeparator")),
+                    })}
+            </span>
             <button
                 type="button"
-                className="shrink-0 rounded-md px-2 py-0.5 text-fg-muted hover:bg-fill hover:text-fg"
-                onClick={() => setDismissed(true)}
+                className="shrink-0 rounded-md p-1 text-fg-subtle hover:bg-fill hover:text-fg"
+                aria-label={t("workspace.shell.team.roleNotice.dismiss")}
+                data-tip={t("workspace.shell.team.roleNotice.dismiss")}
+                onClick={dismiss}
             >
-                {t("workspace.shell.team.roleNotice.dismiss")}
+                <X className="h-3.5 w-3.5" />
             </button>
         </div>
     );

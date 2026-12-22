@@ -10,6 +10,7 @@ import type { WorkspaceFreezeReason } from "@/lib/app/writeFreeze";
 import { Services, type WorkspaceContext } from "../services";
 import { TeamDocumentsService, unsharedNotice } from "./TeamDocumentsService";
 import type { TeamDocSync } from "./teamDocSync";
+import { getTeamAreaLimit, outsideTeamAreas } from "./teamAreaLimit";
 
 const team = vi.hoisted(() => ({
     /** Where the connection stands when the project asks for it. */
@@ -103,6 +104,8 @@ describe("a project opened before its server has answered", () => {
                 applyStoryOpToDocument(world.story, { op: "insert-block", sceneId: Object.keys(world.story.scenes)[0]!, block, target: { parentId: null } } as never, { now: NOW });
             },
         };
+        const said: Record<string, unknown>[] = [];
+        let serverChanged = (): void => undefined;
         const versionControl = {
             setRemote: vi.fn(async () => undefined),
             useServerSession: vi.fn(async (): Promise<unknown> => ({ session: null, available: null, declined: false })),
@@ -114,6 +117,7 @@ describe("a project opened before its server has answered", () => {
                 getRemote: async () => `${REMOTE}/${PROJECT}`,
                 getServerSession: async () => (signedIn ? {} : null),
                 setTeamManaged: () => undefined,
+                onServerChanged: (listener: () => void) => { serverChanged = listener; return () => undefined; },
                 commit: async () => ({ revision: "r1" }),
             },
             [Services.Story]: {
@@ -138,7 +142,7 @@ describe("a project opened before its server has answered", () => {
                 },
             },
             [Services.WorkspaceFreeze]: { getReason: () => null, onChanged: () => () => undefined, thaw: () => undefined },
-            [Services.UI]: { notifications: { warning: () => undefined, info: () => undefined } },
+            [Services.UI]: { notifications: { warning: () => undefined, info: () => undefined, show: (options: Record<string, unknown>) => { said.push(options); return ""; } } },
             [Services.History]: { setManagedScopes: () => undefined },
         };
         const ctx = {
@@ -150,7 +154,7 @@ describe("a project opened before its server has answered", () => {
         const open = () => (service as unknown as { init(ctx: WorkspaceContext, depend: () => Promise<void>): Promise<void> }).init(ctx, async () => undefined);
         /** As the workspace brings a service up, which is what lets it be asked for its context later. */
         const bringUp = () => service.initialize(ctx, async () => undefined);
-        return { world, service, versionControl, signIn: () => { signedIn = true; }, open, bringUp, close: () => service.dispose(ctx) };
+        return { world, service, versionControl, said, signIn: () => { signedIn = true; serverChanged(); }, open, bringUp, close: () => service.dispose(ctx) };
     }
     const followed = () => ({ version: 1, project: PROJECT, state: { seq: 4, files: {} } });
     const sent = () => team.calls.filter(call => call.method === "doc.intent").map(call => call.params.op as { op: string; block?: { id: string } });
@@ -234,6 +238,47 @@ describe("a project opened before its server has answered", () => {
             expect(service.getDetached()).not.toBeNull();
             close();
         });
+    });
+
+    it("begins to follow the project the moment it uses a sign-in, without being opened again", async () => {
+        team.connection = connection("ready");
+        const { service, open, close, signIn } = workspace(followed(), false);
+        await open();
+        await settle();
+        expect(service.isActive()).toBe(false);
+        signIn();
+        await vi.waitFor(() => expect(service.getView()?.state).toBe("online"));
+        close();
+        signIn();
+        await settle();
+        expect(service.isActive()).toBe(false);
+    });
+
+    it("says which parts are the author's when the server keeps them to some, once however often", async () => {
+        team.connection = connection("ready");
+        const { service, said, bringUp: open, close } = workspace(followed());
+        const head = team.answer;
+        team.answer = (method, params) => method === "doc.head"
+            ? { ok: true, value: { kernel: KERNEL_VERSION, compatible: true, session: "link-1", seq: 4, prunedThrough: 0, mayEdit: true, areas: ["story"] } }
+            : head(method, params);
+        await open();
+        await vi.waitFor(() => expect(service.getView()?.state).toBe("online"));
+        expect(getTeamAreaLimit()).toEqual(["story"]);
+        expect(outsideTeamAreas(getTeamAreaLimit(), "editor/ui/ui.json")).toBe(true);
+        expect(outsideTeamAreas(getTeamAreaLimit(), "editor/story/index.json")).toBe(false);
+        expect(outsideTeamAreas(getTeamAreaLimit(), undefined)).toBe(false);
+
+        const notify = (notice: unknown) => (service as unknown as { notify(ctx: unknown, notice: unknown): void }).notify((service as unknown as { getContext(): unknown }).getContext(), notice);
+        notify({ kind: "refused", reason: "refused", detail: "you may not edit the ui of this project" });
+        notify({ kind: "refused", reason: "area", detail: "ui" });
+        notify({ kind: "refused", reason: "refused", detail: "Lin holds asset 1e4a32fa-0000 until 2026-12-22T10:00:00.000Z" });
+        expect(said).toHaveLength(3);
+        expect(said[0]).toEqual(said[1]);
+        expect(JSON.stringify(said)).not.toContain("you may not edit");
+        expect(String(said[2]!.detail)).toContain("Lin");
+        expect(String(said[2]!.detail)).not.toContain("1e4a32fa");
+        close();
+        expect(getTeamAreaLimit()).toBeNull();
     });
 
     it("keeps where the copy stood when the author is not signed in at all, for a session that is", async () => {

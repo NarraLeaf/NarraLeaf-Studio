@@ -918,7 +918,6 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
         <TeamProjectProvider surface={versionSurface}>
         <TeamNotificationsProvider>
             <StoryCommentsTeamSyncMount />
-            <TeamRoleNotice />
             <TeamAssetRequestPrompt />
             <TeamPlaytestFeedbackPrompt />
             <TeamEditingPeers />
@@ -999,6 +998,7 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
 
                 <ExperimentalNotice />
                 <TeamReconnectBar surface={teamDocuments} />
+                <TeamRoleNotice />
                 {teamHistoryCollapsed && (
                     <TeamConflictBar surface={teamDocuments} onOpen={() => setTeamHistoryCollapsed(false)} />
                 )}

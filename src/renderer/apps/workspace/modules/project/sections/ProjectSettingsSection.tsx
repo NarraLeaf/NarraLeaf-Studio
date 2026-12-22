@@ -17,6 +17,7 @@ import { HelpTrigger } from "@/lib/help";
 import { useTranslation } from "@/lib/i18n";
 import type { TranslationKey } from "@shared/i18n/catalog";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import {
     NETWORK_ACCESS_POLICIES,
     NETWORK_POLICY_ALLOWLIST,
@@ -95,7 +96,7 @@ export function ProjectSettingsSection(props: ProjectSectionProps) {
     const { t } = useTranslation();
     // `SettingRow` reads the freeze itself; the dropdowns and number fields sit in bare `SettingStack`
     // and `SettingShell` frames, so they need their own.
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     // Every group reads the panel's config and lays the author's changes still on their way over it
     // (see `useConfigSlice`): nothing on this page greys out, or refuses a second change, because a
     // first one is being written.

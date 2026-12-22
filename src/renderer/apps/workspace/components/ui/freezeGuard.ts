@@ -3,6 +3,7 @@ import { useTranslation } from "@/lib/i18n";
 import type { ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import type { TranslationKey } from "@shared/i18n";
 import { freezeAllowsWrite, type WorkspaceFreezeReason } from "@/lib/app/writeFreeze";
+import { outsideTeamAreas, useTeamAreaLimit } from "@/lib/workspace/services/teamDocs/teamAreaLimit";
 import { useWorkspaceFreeze } from "../../hooks/useWorkspaceFrozen";
 import { useReadOnlyInspection } from "./readOnlyInspection";
 import { agentLockBlocking, useAgentEditorLocks } from "../../modules/agent/useAgentEditorLocks";
@@ -307,8 +308,12 @@ export function useFreezeGuard(scope?: string | readonly string[]): FreezeGuard 
     // from the status bar, which the sentence says.
     const agentLocked = agentLockBlocking(useAgentEditorLocks(), scope);
     const frozenByFreeze = isFreezeBlocking(freeze, scope);
+    // A fourth: a part of a team project this account may not edit, known before anything is tried.
+    const outsideAreas = outsideTeamAreas(useTeamAreaLimit(), scope);
     const reason = inspecting
         ? t("documentDiff.inspector.readOnly")
+        : outsideAreas && !frozenByFreeze
+            ? t("workspace.shell.freeze.unavailableArea")
         : agentLocked && !frozenByFreeze
             ? t(`workspace.agent.editorLock.reason.${agentLocked}`)
             : frozenReason;
@@ -316,6 +321,6 @@ export function useFreezeGuard(scope?: string | readonly string[]): FreezeGuard 
     // a new array on every render, and a guard rebuilt on every render is a new object for every
     // memo downstream to notice.
     const key = scope === undefined ? "" : typeof scope === "string" ? scope : scope.join("\n");
-    const frozen = inspecting || frozenByFreeze || agentLocked !== null;
+    const frozen = inspecting || frozenByFreeze || agentLocked !== null || outsideAreas;
     return useMemo(() => makeFreezeGuard(frozen, reason), [frozen, reason, key]);
 }

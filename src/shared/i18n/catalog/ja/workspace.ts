@@ -799,12 +799,14 @@ export const workspace = {
                 nothingThere: "変更対象がサーバー上に存在しないか、変更による差分がありません",
                 conflict: "他のメンバーが先に変更しました",
                 rejected: "サーバー上の現在の内容には適用できません",
+                role: "このプロジェクトでの権限では変更できません",
+                assetHeld: "{name} が {until} までこのアセットをロックしています",
                 unreachable: "サーバーに接続できませんでした",
             },
-            areaRefused: "プロジェクトのこの部分は変更できません",
+            areaRefused: "この部分は編集できる範囲の外です",
             syncingRefused: "サーバーと同期中のため、編集を一時停止しています",
             syncingRefusedDetail: "この編集は反映されていません。同期が完了してからもう一度行ってください",
-            areaRefusedDetail: "プロジェクトのオーナーが編集を許可している範囲：{areas}",
+            areaRefusedDetail: "編集できる範囲：{areas}",
             areaNames: {
                 story: "ストーリー",
                 characters: "キャラクター",
@@ -813,6 +815,7 @@ export const workspace = {
                 localization: "ローカライズ",
                 config: "ゲーム設定",
             },
+            areaSeparator: "、",
             restored: "{by} が以前のバージョンを全員に復元しました",
             diverged: "このウィンドウはサーバーと食い違ったため、最後に保存されたバージョンからやり直します",
             filesOwed: "一部のファイルを Team サーバーからダウンロードできませんでした。Studio が自動で再試行します",
@@ -983,8 +986,9 @@ export const workspace = {
             none: "いいえ",
         },
         roleNotice: {
-            reviewer: "このプロジェクトではレビュアー：閲覧・コメント・ToDo はできるが、コミットや送信はできない",
-            viewer: "このプロジェクトでは閲覧者：閲覧のみで、コメント・コミット・送信はできない",
+            reviewer: "このアカウントはレビュー担当です。閲覧、コメント、ToDo の受け取りができ、編集はできません",
+            viewer: "このアカウントは読み取り専用です",
+            areas: "このアカウントが編集できる範囲：{areas}",
             dismiss: "了解",
         },
         latency: {
@@ -1325,8 +1329,9 @@ export const workspace = {
             // ライブセッションは自分が持つドキュメントだけを保存してほかを拒否するため、
             // 上のタイトルは作者が実際に入力しているファイルについては偽になる。
             frozenTitleSession: "このファイルは保存されない",
+            frozenTitleTeam: "変更は保存されません",
             frozenDetailSession: "ライブセッション中。保存されるのはセッションが持つドキュメントだけで、ほかを変更するにはセッションから抜ける",
-            frozenDetailTeam: "この内容はチームサーバーで共有されないため、変更しても誰にも届きません。オフライン中はストーリーのみ保存されます。",
+            frozenDetailTeam: "このアカウントはこのプロジェクトで読み取り専用です",
             // マージには「解除」が無い。マージが終わるまで作業ツリーは両側を抱えるので、
             // それを名指しすることだけが役に立つ。
             frozenDetailMerge: "マージが終わっていない。バージョンのパネルで終わらせると保存が再開する",
@@ -1456,7 +1461,8 @@ export const workspace = {
             unavailable: "プロジェクトが凍結している間は使えない。凍結を解除すると使える",
             unavailableLive: "リアルタイムセッション中は使えない。セッションから退出すると使える",
             unavailableRevision: "履歴の閲覧中は使えない。履歴の閲覧をやめると使える",
-            unavailableTeam: "チームサーバーで共有されない内容のため、チームプロジェクトでは編集できません（オフライン中はストーリーのみ編集できます）",
+            unavailableTeam: "このアカウントはこのプロジェクトで読み取り専用です",
+            unavailableArea: "このアカウントが編集できる範囲の外です",
         },
         distrust: {
             unavailable: "このプロジェクトを信頼するまで使えない。ステータスバーの「未信頼」から信頼できる",

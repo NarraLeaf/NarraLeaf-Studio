@@ -20,6 +20,7 @@ import { Copy } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { IconButton, Select, type SelectOption } from "@/lib/components/elements";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import { copyTextToClipboard } from "@shared/utils/copyText";
 import { deriveGameAppId } from "@shared/types/gameBuild";
 import {
@@ -44,7 +45,7 @@ export function ProjectUserDataSection({
     onConfigChange,
 }: ProjectSectionProps) {
     const { t } = useTranslation();
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const stored = useMemo(
         () => normalizeSaveLocationConfiguration(config.app?.saveLocation),
         [config.app?.saveLocation],

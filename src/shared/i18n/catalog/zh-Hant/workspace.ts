@@ -774,20 +774,23 @@ export const workspace = {
                     nothingThere: "修改涉及的內容在伺服器上不存在，或修改沒有帶來任何變化",
                     conflict: "相關內容已被其他成員修改",
                     rejected: "該修改不適用於伺服器上的目前內容",
+                    role: "目前帳號在本專案中的角色不允許該修改",
+                    assetHeld: "{name} 已鎖定該資產，至 {until}",
                     unreachable: "該伺服器沒有回應"
                 },
-                areaRefused: "無權修改專案的該部分",
+                areaRefused: "該部分不在可修改的範圍內",
                 syncingRefused: "正在與伺服器同步，編輯已暫停",
                 syncingRefusedDetail: "該修改未生效，請在同步完成後重新操作",
-                areaRefusedDetail: "專案所有者允許修改的範圍：{areas}",
+                areaRefusedDetail: "可修改：{areas}",
                 areaNames: {
                     story: "故事",
                     characters: "角色",
-                    assets: "素材",
+                    assets: "資產",
                     ui: "介面",
                     localization: "本機化",
                     config: "遊戲設定"
                 },
+                areaSeparator: "、",
                 restored: "{by} 已為所有成員恢復一個歷史版本",
                 diverged: "此視窗與伺服器不一致，將從最近儲存的版本重新開始",
                 filesOwed: "部分檔案未能從 Team 伺服器下載，Studio 會自動重試",
@@ -949,8 +952,9 @@ export const workspace = {
                 none: "不是"
             },
             roleNotice: {
-                reviewer: "目前帳號在本專案中為審閱者：可閱讀、註解和領取待辦，無法提交或發送修改",
-                viewer: "目前帳號在本專案中為唯讀成員：可閱讀，無法註解、提交或發送修改",
+                reviewer: "目前帳號為審閱者，可以閱讀、註解和領取待辦，不能修改",
+                viewer: "目前帳號為唯讀成員，不能修改",
+                areas: "目前帳號可修改：{areas}，其餘部分為唯讀",
                 dismiss: "關閉"
             },
             latency: {
@@ -1229,8 +1233,9 @@ export const workspace = {
             frozenDetailRevision: "目前正在查看版本 {version}，查看期間的改動不會儲存",
             frozenDetailManual: "工作區已凍結，解除凍結後恢復儲存",
             frozenTitleSession: "該檔案不會被儲存",
+            frozenTitleTeam: "修改不會儲存",
             frozenDetailSession: "即時會話進行中，只有會話的故事會儲存；離開會話後可以改動其餘內容",
-            frozenDetailTeam: "該部分內容不經團隊伺服器同步，修改不會發送給其他成員；離線時僅儲存故事",
+            frozenDetailTeam: "目前帳號在本專案中為唯讀角色",
             frozenDetailMerge: "有一次合併尚未完成，在版本面板中完成合併後恢復儲存",
             consoleFrozen: "寫入被拒絕，工作區已凍結（{reason}）：{path}",
             stores: {
@@ -1333,7 +1338,8 @@ export const workspace = {
             unavailable: "專案凍結期間無法使用，解除凍結後恢復使用",
             unavailableLive: "即時會話期間無法使用，離開會話後恢復使用",
             unavailableRevision: "查看歷史版本期間無法使用，結束歷史查看後恢復使用",
-            unavailableTeam: "這部分內容不經團隊伺服器同步，團隊專案裡無法編輯（離線時只能編輯故事）"
+            unavailableTeam: "目前帳號在本專案中為唯讀角色",
+            unavailableArea: "不在目前帳號可修改的範圍內",
         },
         distrust: {
             unavailable: "此專案受信任後方可使用，點擊狀態列的「未受信任」以信任",

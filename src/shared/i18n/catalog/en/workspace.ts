@@ -847,20 +847,23 @@ export const workspace = {
                 nothingThere: "What it changes is not on the server, or it changed nothing",
                 conflict: "Somebody else changed it first",
                 rejected: "It does not apply to the project as the server holds it",
+                role: "Your role in this project does not allow it",
+                assetHeld: "{name} has locked this asset until {until}",
                 unreachable: "The server could not be reached",
             },
-            areaRefused: "You may not change this part of the project",
+            areaRefused: "This part of the project is not yours to edit",
             syncingRefused: "Edits are paused while syncing with the server",
             syncingRefusedDetail: "That edit was not made. Make it again once syncing has finished",
-            areaRefusedDetail: "The project's owners let you edit: {areas}",
+            areaRefusedDetail: "The project owner lets you edit: {areas}",
             areaNames: {
                 story: "story",
                 characters: "characters",
-                assets: "assets",
+                assets: "Assets",
                 ui: "UI",
                 localization: "localization",
                 config: "game config",
             },
+            areaSeparator: ", ",
             restored: "{by} restored an earlier version for everyone",
             diverged: "This window fell out of step with the server and will start again from the last saved version",
             filesOwed: "Some files could not be downloaded from the Team server; Studio will keep trying",
@@ -1054,8 +1057,9 @@ export const workspace = {
             none: "No",
         },
         roleNotice: {
-            reviewer: "Reviewer role in this project: read, comment and take to-dos; committing and sending changes are not allowed.",
-            viewer: "Viewer role in this project: read only; commenting, committing and sending changes are not allowed.",
+            reviewer: "Your account reviews this project: read, comment and take to-dos. Changes are not saved",
+            viewer: "Your account is read-only in this project",
+            areas: "You can edit these parts of the project: {areas}",
             dismiss: "Got it",
         },
         latency: {
@@ -1425,10 +1429,11 @@ export const workspace = {
             // A live session saves the documents it carries and refuses the rest, so the title
             // above would be false about the file the author is most likely typing into.
             frozenTitleSession: "That file is not being saved",
+            frozenTitleTeam: "Changes here are not saved",
             // The documents themselves are named where the author asks what a session takes -
             // `liveFrozenWhat` - rather than here, which is a line under a title in a status bar.
             frozenDetailSession: "A live session is open, and only the documents it carries are saved. Leave the session to change anything else.",
-            frozenDetailTeam: "This is not shared through the team server, so a change here would reach nobody. While offline, only stories are saved.",
+            frozenDetailTeam: "Your account is read-only in this project",
             // A merge has no "unfreeze": the working tree holds two sides at once until the
             // merge is finished, so naming that is the only useful thing this can say.
             frozenDetailMerge: "A merge is unfinished. Finish it from the version panel to resume saving.",
@@ -1576,7 +1581,8 @@ export const workspace = {
             unavailableLive: "Unavailable during a live session. Leave the session to use it.",
             // And for a past version, which is left with `returnToCurrent` - named here as it reads there.
             unavailableRevision: "Unavailable while viewing history. Stop viewing history to use it.",
-            unavailableTeam: "Not shared through the team server, so it cannot be edited in a team project (offline, only stories can be edited)",
+            unavailableTeam: "Your account is read-only in this project",
+            unavailableArea: "Outside the parts of this project you may edit",
         },
         // Hover text on every control switched off because the project is not trusted. One
         // string for all of them, on the same bargain the freeze sentence above makes: the
