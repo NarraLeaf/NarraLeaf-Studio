@@ -111,8 +111,10 @@ const toPosix = file => path.relative(ROOT, file).split(path.sep).join("/");
 /* ----------------------------------------------------------------------------------- checks */
 
 async function runChecks() {
-    // Built somewhere of its own: dist/runtime is what a running `yarn dev` previews games from.
+    // Built somewhere of their own: dist/runtime is what a running `yarn dev` previews games from,
+    // and dist/plugin-frame what its plugins load.
     const runtimeOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "nls-verify-runtime-"));
+    const pluginFrameOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "nls-verify-plugin-frame-"));
     const typecheck = project => ({
         name: `Typecheck ${project}`,
         args: typecheckArgs(project, { compiler: TYPECHECKER }),
@@ -139,6 +141,10 @@ async function runChecks() {
         // The game runtime bundles part of the Studio renderer and refuses the rest in an esbuild
         // plugin, so an import it may not have passes tsc and vitest and breaks every game build.
         { name: "Runtime bundle", args: ["project/build/build-runtime.js", `--out-dir=${runtimeOutDir}`] },
+        // The script a third-party plugin's frame runs is built from a list of files and refuses the
+        // rest the same way: an import added to one of the interface components on that list passes
+        // tsc and vitest and breaks `yarn dev` and the release build.
+        { name: "Plugin frame bundle", args: ["project/build/pluginFrame.js", `--out-dir=${pluginFrameOutDir}`] },
         typecheck("shared"),
         // Counts the hard-coded styling patterns docs/design-system.md is retiring and fails if any
         // count rises above scripts/style-ratchet.baseline.json. A rise is argued for in the change
@@ -181,6 +187,7 @@ async function runChecks() {
         }));
     } finally {
         fs.rmSync(runtimeOutDir, { recursive: true, force: true });
+        fs.rmSync(pluginFrameOutDir, { recursive: true, force: true });
     }
     return { failed, seconds: (performance.now() - started) / 1000 };
 }

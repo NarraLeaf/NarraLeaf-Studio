@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
-import { unpatchedFsPromises as fs } from "../../../../utils/unpatchedFs";
+// The patched module, for the two files of Studio's own this reads: see the comment where it reads.
+import studioArchiveFs from "fs/promises";
 import { AppHost, AppProtocol } from "@shared/types/constants";
 import type { ProtocolHandler, ProtocolResponse, ProtocolScheme } from "./types";
 
@@ -264,18 +265,21 @@ export class PluginFrameHandler implements ProtocolHandler {
                 data: PLUGIN_VIEW_DOCUMENT,
             };
         }
+        // Both files below are read through Electron's patched `fs`, not the main process's usual
+        // unpatched one: they are Studio's own, built into `dist`, which is inside app.asar in a
+        // packaged Studio, and only the patched module can read inside the archive.
         if (url.pathname === PLUGIN_VIEW_STYLE_PATH) {
             return {
                 statusCode: 200,
                 headers: { ...headers, "Content-Type": "text/css; charset=utf-8" },
-                data: await fs.readFile(this.viewStylePath()),
+                data: await studioArchiveFs.readFile(this.viewStylePath()),
             };
         }
         if (url.pathname === PLUGIN_FRAME_SCRIPT_PATH) {
             return {
                 statusCode: 200,
                 headers: { ...headers, "Content-Type": "text/javascript; charset=utf-8" },
-                data: await fs.readFile(this.frameScriptPath()),
+                data: await studioArchiveFs.readFile(this.frameScriptPath()),
             };
         }
         return notFound();
