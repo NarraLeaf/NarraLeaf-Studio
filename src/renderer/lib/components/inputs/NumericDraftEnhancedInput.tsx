@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { EnhancedInput, type EnhancedInputProps } from "./EnhancedInput";
 import { cn } from "@/lib/utils/cn";
+import { useTranslation } from "@/lib/i18n";
+import { useMixedValue, type MixedValue } from "@/lib/components/elements/mixedValue";
 import { arrowKeyStep, beginNumberScrub, evaluateNumericInput, stepNumber } from "./numericExpression";
 
 type Passthrough = Omit<EnhancedInputProps, "value" | "onChange">;
@@ -34,6 +36,8 @@ export interface NumericDraftEnhancedInputProps extends Passthrough {
      * otherwise stand at the committed figure while the box shows the one being typed.
      */
     onDraftNumber?: (n: number) => void;
+    /** Set when what the field edits is held differently by several things. Absent: what the scope says. */
+    mixed?: MixedValue | null;
 }
 
 /**
@@ -46,8 +50,8 @@ export interface NumericDraftEnhancedInputProps extends Passthrough {
  * this one exists for the places that need the shared field's chrome around it.
  */
 export function NumericDraftEnhancedInput({
-    committedDisplay,
-    onFiniteNumber,
+    committedDisplay: ownDisplay,
+    onFiniteNumber: writeNumber,
     onEmpty,
     draftResetKey,
     commitOn = "blur",
@@ -59,8 +63,16 @@ export function NumericDraftEnhancedInput({
     // inspector turned into click-to-open buttons while X and Y stayed fields.
     popoverThreshold = 112,
     type,
+    mixed: ownMixed,
     ...rest
 }: NumericDraftEnhancedInputProps) {
+    const { t } = useTranslation();
+    const mixed = useMixedValue(ownMixed);
+    const committedDisplay = mixed ? "" : ownDisplay;
+    const onFiniteNumber = useCallback((n: number) => {
+        mixed?.touch();
+        writeNumber(n);
+    }, [mixed, writeNumber]);
     const [draft, setDraft] = useState<string | null>(null);
     // Read through a ref rather than a closure: a commit runs from a blur or an Enter, and either
     // can arrive in the same tick as the keystroke that set the draft.
@@ -217,6 +229,7 @@ export function NumericDraftEnhancedInput({
             aria-invalid={draftInvalid || rest["aria-invalid"] || undefined}
             className={cn(rest.className, draftInvalid && "border-danger/70 focus-within:border-danger/70 focus-within:ring-danger/30")}
             onLeftIconPointerDown={rest.leftIcon ? handleScrub : undefined}
+            placeholder={mixed ? t("properties.layout.mixed") : rest.placeholder}
             type={type === "number" ? "text" : type}
             value={shown}
             onChange={handleChange}

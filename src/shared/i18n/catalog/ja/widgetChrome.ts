@@ -21,7 +21,7 @@ export const widgetChrome = {
         linkedSurfaceHint: "リンクされたサーフェス。リンク先アプリのルートツリーを編集する。キャンバスと同じもの",
         layer: "レイヤー",
         dragToReorder: "ドラッグで並べ替え",
-        hideInEditor: "キャンバスで非表示",
+        hideInEditor: "キャンバスでのみ非表示（ゲームには表示）",
         showInEditor: "キャンバスで表示",
         lock: "ロック",
         unlock: "ロック解除",

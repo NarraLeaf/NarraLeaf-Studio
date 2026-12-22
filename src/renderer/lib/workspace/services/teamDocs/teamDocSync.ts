@@ -13,7 +13,6 @@ import { TeamEarlyEdits } from "./teamEarly";
 import { batchRows, documentPieces, fitsOneEdit, splitEdit, splitStoryOp } from "./teamLargeEdits";
 import {
     bytesOf,
-    changesSince,
     ChunkedFile,
     contentFor,
     decodeBase64,
@@ -21,11 +20,16 @@ import {
     isAssetContentPath,
     isAssetOrderPath,
     manifestOf,
+    nameOf,
+    otherSpelling,
     PRESENT,
+    surveySince,
     type TeamFileBytes,
     type TeamFileChange,
     type TeamFilePorts,
 } from "./teamFileSync";
+import { showsInALook, type TeamUnsharedFile } from "./teamFileNames";
+import { foldPath } from "@shared/vcs/workingSet";
 
 /** How long after a write to a project file this looks for whole files to send. */
 const SCAN_DELAY_MS = 400;
@@ -33,8 +37,28 @@ const SCAN_DELAY_MS = 400;
 const SCAN_EVERY_MS = 10_000;
 /** How long until a follow that had to stop, though the server can be reached, is tried again. */
 const FOLLOW_AGAIN_MS = 15_000;
+/** How long until files that could not be brought down are asked for again, by how often they have been. */
+const OWED_AGAIN_MS = [30_000, 2 * 60_000, 10 * 60_000];
 
 type WriteAnswer = "landed" | "refused" | "timeout";
+
+/**
+ * The put that waits on the removal at `index`: the same file under the new spelling of its name.
+ * Undefined for any other change.
+ *
+ * ❗ **While the old spelling stands on the server, the new one is not sent.** The server holds one
+ * spelling of a file and refuses a second, and it refuses before it looks at the edit - which reads
+ * here as a server that could not be reached, so the same put went out on every look after. A
+ * removal that was refused is therefore the end of both steps for this look: the old name is put
+ * back as the server has it, and the next look finds whatever is to be done then. The author's file
+ * is kept with the conflict, under the name they gave it - the one "use mine" can put it back at
+ * once the rename has gone through.
+ */
+function respelledTo(changes: readonly TeamFileChange[], index: number): TeamFileChange | undefined {
+    const change = changes[index];
+    const next = changes[index + 1];
+    return change !== undefined && change.bytes === null && next?.respells === change.path ? next : undefined;
+}
 
 /**
  * One window's half of a team project whose documents live on the Team server.
@@ -156,6 +180,14 @@ export class TeamDocSync {
     private scanTimer: ReturnType<typeof setTimeout> | null = null;
     private scanInterval: ReturnType<typeof setInterval> | null = null;
     private stopObserving: (() => void) | null = null;
+    /** Files the server has and this window could not bring down, asked for again until they are here. */
+    private readonly owed = new Set<string>();
+    private owedTimer: ReturnType<typeof setTimeout> | null = null;
+    private owedTries = 0;
+    /** Whether {@link bringOwed} is running. */
+    private bringing = false;
+    /** Whether the folder has been looked through for asset files its records name and it lacks. */
+    private lookedForMissing = false;
     /**
      * The link session the server agreed this window's kernel on, or null. Nothing from the server is
      * taken and nothing is sent to it without one, and an agreement belongs to one connection: a
@@ -172,6 +204,16 @@ export class TeamDocSync {
     private holdingTold = false;
     /** A kernel mismatch already told to the author, so a reconnecting window does not repeat it. */
     private mismatchTold = false;
+    /**
+     * Files the author has been told are not kept in step, by path: what was said of each, and
+     * whether a look for whole files would find it again. See {@link tellUnshared}.
+     */
+    private readonly unsharedTold = new Map<string, { said: string; whole: boolean }>();
+    /**
+     * Files the server holds that this disk keeps no file of their own for, each with the spelling
+     * the one file is kept under here. See {@link heldUnder}.
+     */
+    private readonly respelled = new Map<string, string>();
     /** This window's edits drawn before the server answered, every document but the story. */
     private readonly early: TeamEarlyEdits | null;
     /** The ids minted while {@link collectSent} runs, innermost last. */
@@ -331,10 +373,15 @@ export class TeamDocSync {
         this.diverged = held !== null && held.seq < 0 && held.offline !== undefined;
         this.known = new Map(Object.entries(held?.files ?? {}));
         this.knownLoaded = held?.files !== undefined;
+        this.owed.clear();
+        for (const path of held?.owed ?? []) this.owed.add(path);
+        this.lookedForMissing = false;
         const files = this.ports.files;
         if (files !== undefined) {
             this.stopObserving = files.observe(path => {
-                if (isWholeFilePath(path)) this.queueScan();
+                // A file that will not be sent for its name is looked at as well: the look is what
+                // says so, and the author hears it now rather than at the next one that comes round.
+                if (showsInALook(path)) this.queueScan();
             });
             this.scanInterval = setInterval(() => this.queueScan(), SCAN_EVERY_MS);
         }
@@ -361,6 +408,8 @@ export class TeamDocSync {
         if (this.scanTimer !== null) clearTimeout(this.scanTimer);
         if (this.scanInterval !== null) clearInterval(this.scanInterval);
         if (this.followAgain !== null) clearTimeout(this.followAgain);
+        if (this.owedTimer !== null) clearTimeout(this.owedTimer);
+        this.owedTimer = null;
         this.followAgain = null;
         this.scanTimer = null;
         this.scanInterval = null;
@@ -406,7 +455,7 @@ export class TeamDocSync {
             return false;
         }
         const answer = conflict.kind === "file"
-            ? await this.sendFile({ path: conflict.path, bytes: conflict.mine }, this.appliedSeq)
+            ? await this.sendMine(conflict)
             : await this.sendStoryOp(conflict.storyId, conflict.op);
         if (answer.kind === "effect") {
             try {
@@ -417,6 +466,33 @@ export class TeamDocSync {
             }
         }
         return false;
+    }
+
+    /**
+     * Send the author's version of a conflicted file over whatever the server has now.
+     *
+     * ❗ **For a file the author renamed by its capitals, that is two steps, old name first.** The
+     * conflict is kept when the removal of the old name is refused, under the new name, and the
+     * old name is put back as the server has it. On a disk that keeps one file for both names the
+     * next look sends the rename again and "use mine" has only the content left to put. On one
+     * that tells them apart the old file now stands beside the renamed one, which is therefore not
+     * sent at all (a second spelling), so nothing ever removes the old name - and the server, which
+     * holds one spelling of a file, turned the put away every time it was tried. The conflict could
+     * neither be applied nor go away. So while the server does not have the file under the new
+     * name, the old one is removed first, as the rename itself would have.
+     */
+    private async sendMine(conflict: Extract<TeamDocConflict, { kind: "file" }>): Promise<TeamDocAnswer> {
+        const from = conflict.renamedFrom;
+        if (from !== undefined && conflict.mine !== null) {
+            const held = await this.ports.call("doc.file", { path: conflict.path });
+            if (!held.ok) return { kind: "refusal", reason: "unreachable", detail: held.problem.detail };
+            if (readBoolean(held.value, "absent") === true) {
+                const removed = await this.sendFile({ path: from, bytes: null }, this.appliedSeq);
+                // "Nothing there" is the old name gone already: by a teammate, or by this rename.
+                if (removed.kind === "refusal" && removed.reason !== "nothing-there") return removed;
+            }
+        }
+        return this.sendFile({ path: conflict.path, bytes: conflict.mine }, this.appliedSeq);
     }
 
     /* -------------------------------------------------------------- connection */
@@ -523,10 +599,14 @@ export class TeamDocSync {
             if (files !== undefined && mayEdit && fileBase >= 0) {
                 // What an editor holds and has not saved yet is a change like any other.
                 await files.flush();
-                if (offline?.files !== undefined) {
-                    fileChanges = await changesSince(files, new Map(Object.entries(offline.files)), "all");
-                } else if (this.knownLoaded) {
-                    fileChanges = await changesSince(files, this.known, "whole");
+                const scope = offline?.files !== undefined ? "all" : "whole";
+                const survey = offline?.files !== undefined
+                    ? await surveySince(files, new Map(Object.entries(offline.files)), scope)
+                    : this.knownLoaded ? await surveySince(files, this.known, scope) : null;
+                if (survey !== null) {
+                    fileChanges = survey.changes;
+                    for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
+                    this.tellUnshared(survey.unshared, scope);
                 }
             }
 
@@ -577,8 +657,11 @@ export class TeamDocSync {
             putBack.push(...resent.refused);
 
             // A refused file is recorded before any server version can replace the author's copy.
-            for (const change of fileChanges) {
+            const unmoved = new Set<string>();
+            for (const [index, change] of fileChanges.entries()) {
                 if (resent.refused.includes(change.path)) continue;
+                // The old spelling of this file still stands on the server: see `respelledTo`.
+                if (change.respells !== undefined && (unmoved.has(change.respells) || resent.refused.includes(change.respells))) continue;
                 // Against everything read just now where nobody else wrote the file: what did was the
                 // author's own, from before this was changed again.
                 const untouched = since !== null && !since.restored && !since.paths.has(change.path);
@@ -589,7 +672,9 @@ export class TeamDocSync {
                     return;
                 }
                 if (answer.kind === "refusal" && answer.reason !== "nothing-there") {
-                    if (!isAssetOrderPath(change.path)) await this.addConflicts([{ kind: "file", path: change.path, mine: change.bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
+                    const renamed = respelledTo(fileChanges, index);
+                    if (renamed !== undefined) unmoved.add(change.path);
+                    if (!isAssetOrderPath(change.path)) await this.addConflicts([{ kind: "file", path: (renamed ?? change).path, mine: (renamed ?? change).bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }), ...(renamed === undefined ? {} : { renamedFrom: change.path }) }]);
                     putBack.push(change.path);
                     this.skipThrough.set(change.path, Number.POSITIVE_INFINITY);
                 } else {
@@ -706,6 +791,8 @@ export class TeamDocSync {
         if (this.lost(generation, link)) return;
         this.install(mayEdit ? this.handler : null);
         this.set({ state: "online", seq: this.appliedSeq });
+        this.owedTries = 0;
+        void this.bringOwed();
     }
 
     /**
@@ -1047,8 +1134,10 @@ export class TeamDocSync {
             if (first !== undefined && !(await this.keepLocalWork(first.generation, first.link))) {
                 return false;
             }
+            // The last thing before the folder is replaced, in whatever state this window is.
+            const own = await this.keepUnsentFiles();
             await this.ports.story.adoptFiles(documents);
-            await this.writeWholeFiles(wanted);
+            await this.writeWholeFiles(wanted, own);
             this.appliedSeq = read.seq;
             this.diverged = false;
             this.pending.clear();
@@ -1101,10 +1190,7 @@ export class TeamDocSync {
         return JSON.stringify([this.ports.story.snapshot(), manifest]);
     }
 
-    /**
-     * Bring every whole file to the version's, and remove those it does not have - the server is
-     * where the project is, and a window starting from a version holds nothing of its own yet.
-     */
+    /** Every whole file of a version, with the bytes of those the listing only named. Null when one cannot be had. */
     private async wantedWholeFiles(
         files: ReadonlyMap<string, Uint8Array>,
         notes: readonly TeamFileNote[],
@@ -1123,7 +1209,17 @@ export class TeamDocSync {
         return wanted;
     }
 
-    private async writeWholeFiles(wanted: ReadonlyMap<string, Uint8Array>): Promise<void> {
+    /**
+     * Bring every whole file to the version's, and remove those it does not have - the server is
+     * where the project is, and a window starting from a version holds nothing of its own yet.
+     *
+     * ❗ **But for `own`: the files in the folder that are this machine's alone** (see
+     * `TeamFileSurvey.heldBack`). The project never had them, so a version of the project says
+     * nothing about them, and they were sent nowhere: removed here, the only copy was gone. One the
+     * version does not have is left where it is; one whose name the version holds another file
+     * under is kept as a conflict, byte for byte, before the version's file is written over it.
+     */
+    private async writeWholeFiles(wanted: ReadonlyMap<string, Uint8Array>, own: ReadonlySet<string> = new Set()): Promise<void> {
         const port = this.ports.files;
         if (port === undefined) {
             return;
@@ -1132,25 +1228,49 @@ export class TeamDocSync {
         const known = new Map<string, string>();
         let wrote = false;
         const disk = await manifestOf(port, "whole");
-        for (const [path, bytes] of wanted) {
-            // Asked where the list was made as well. Asked again here because this is where a path
-            // the server named becomes a file, and the list is not this method's to vouch for.
-            if (!isWholeFilePath(path)) continue;
-            const digest = await port.digest(bytes);
-            known.set(path, digest);
-            if (disk.get(path) !== digest) {
-                await port.write(path, bytes);
+        // What the version does not have goes first. A version can spell a file another way than
+        // the folder does (a teammate changed its capitals), and on a disk that ignores case the two
+        // names are one file: written before the old name was removed, the new file went with it.
+        for (const path of disk.keys()) {
+            if (!wanted.has(path) && !own.has(path)) {
+                await port.remove(path);
                 wrote = true;
             }
         }
-        for (const path of disk.keys()) {
-            if (!wanted.has(path)) {
-                await port.remove(path);
+        // One file for each name the disk tells apart, and the spelling the folder already has
+        // before any other. See `heldUnder`.
+        const held = new Map<string, string>();
+        this.respelled.clear();
+        for (const [path, bytes] of [...wanted].sort(([a], [b]) => Number(disk.has(b)) - Number(disk.has(a)))) {
+            // Asked where the list was made as well. Asked again here because this is where a path
+            // the server named becomes a file, and the list is not this method's to vouch for.
+            if (!isWholeFilePath(path)) continue;
+            const key = foldPath(path);
+            const first = held.get(key);
+            if (first !== undefined && !disk.has(path) && (await port.read(path)) !== null) {
+                // The disk answers for this name with the file just brought to the version's
+                // `first`. Written, it would replace that file's content with this one's.
+                this.respelled.set(path, first);
+                continue;
+            }
+            if (first === undefined) held.set(key, path);
+            const digest = await port.digest(bytes);
+            known.set(path, digest);
+            if (disk.get(path) !== digest) {
+                if (own.has(path)) {
+                    const mine = await port.read(path);
+                    if (mine !== null) await this.addConflicts([{ kind: "file", path, mine, reason: "conflict" }]);
+                }
+                await port.write(path, bytes);
                 wrote = true;
             }
         }
         this.known = known;
         this.knownLoaded = true;
+        for (const path of [...this.owed]) {
+            if (isWholeFilePath(path)) this.owed.delete(path);
+        }
+        this.tellRespelled();
         if (wrote) await port.reload();
     }
 
@@ -1324,7 +1444,6 @@ export class TeamDocSync {
                     if (first !== undefined && first.seq > this.appliedSeq + 1 && !this.pending.has(this.appliedSeq + 1)) {
                         // The log starts after where this window stands: it was cleared while this
                         // window was away. Start again from the last saved version and read on.
-                        await this.keepUnsentFiles();
                         this.logSkipped = true;
                         if (!(await this.adoptBase())) {
                             return;
@@ -1425,7 +1544,6 @@ export class TeamDocSync {
         if (live) this.install(this.holding);
         let taken = false;
         try {
-            await this.keepUnsentFiles();
             // Every step was about documents that are being replaced.
             this.ports.undo?.reset();
             this.libraries.clear();
@@ -1455,21 +1573,27 @@ export class TeamDocSync {
     }
 
     /**
-     * Before the server's version replaces every file of a window that is online: a whole file written
-     * here that the server has not been sent yet is kept as a conflict, with what the author wrote. (In
-     * a follow such files were sent, or refused and kept, before anything was replaced.)
+     * Before the server's version replaces every file of this window: a whole file written here that
+     * the server has not been sent yet is kept as a conflict, with what the author wrote. That is for
+     * a window that is online; in a follow such files were sent, or refused and kept, before anything
+     * was replaced.
+     *
+     * Answers the files that are neither, in any state: the ones in the folder that are not sent at
+     * all, which {@link writeWholeFiles} leaves where they are.
      */
-    private async keepUnsentFiles(): Promise<void> {
+    private async keepUnsentFiles(): Promise<ReadonlySet<string>> {
         const files = this.ports.files;
-        if (files === undefined || this.view.state !== "online" || !this.knownLoaded || !this.view.mayEdit) return;
+        if (files === undefined || !this.knownLoaded || !this.view.mayEdit) return new Set();
         await files.flush();
+        const survey = await surveySince(files, this.known, "whole");
         const kept: TeamDocConflict[] = [];
-        for (const change of await changesSince(files, this.known, "whole")) {
+        for (const change of this.view.state === "online" ? survey.changes : []) {
             const digest = change.bytes === null ? "" : await files.digest(change.bytes);
             if (this.sentFiles.get(change.path) === digest || isAssetOrderPath(change.path)) continue;
             kept.push({ kind: "file", path: change.path, mine: change.bytes, reason: "conflict" });
         }
         if (kept.length > 0) await this.addConflicts(kept);
+        return new Set(survey.heldBack);
     }
 
     private accept(effect: TeamDocEffect): void {
@@ -1530,6 +1654,9 @@ export class TeamDocSync {
                 this.pending.delete(next.seq);
                 this.appliedSeq = next.seq;
             }
+            // Once the batch is through: a spelling set aside by one effect of it and given the
+            // name by the next (a rename that arrives new name first) is nothing to tell.
+            this.tellRespelled();
             if (wrote) await files.reload();
             await this.persist();
             this.set({ seq: this.appliedSeq });
@@ -1584,9 +1711,10 @@ export class TeamDocSync {
         }
         const bytes = await bytesOf(files, path, file.op.content);
         if (bytes === "unavailable") {
-            this.ports.notify({ kind: "diverged", detail: `${path} could not be brought down from the server` });
+            this.owe(path);
             return false;
         }
+        this.owed.delete(path);
         const theirs = bytes === null ? null : await files.digest(bytes);
         if (isAssetContentPath(path)) {
             // Named by its digest: one already here is the same file.
@@ -1596,17 +1724,38 @@ export class TeamDocSync {
             }
             return false;
         }
-        const disk = await files.read(path);
-        const mine = disk === null ? null : await files.digest(disk);
         const whole = isWholeFilePath(path);
+        let disk = await files.read(path);
+        if (whole && bytes === null && disk !== null && this.isOwn(effect.clientId) && (await this.givenAnotherName(files, path))) {
+            // This window's own removal of the name a file had before it was renamed. What the disk
+            // answered with is the renamed file: nothing here is this path's to compare or remove.
+            disk = null;
+        }
+        const mine = disk === null ? null : await files.digest(disk);
         if (whole) {
+            const heldAs = this.isOwn(effect.clientId) ? undefined : await this.heldUnder(files, path, disk);
+            if (heldAs !== undefined) {
+                // Not a file of its own here: what the disk answered with is the file kept as
+                // `heldAs`. Nothing of that file is compared, written or removed for this one.
+                if (bytes === null) {
+                    this.respelled.delete(path);
+                    this.unsharedTold.delete(path);
+                } else {
+                    this.setAside(path, heldAs);
+                }
+                return false;
+            }
             const agreed = this.known.get(path) ?? null;
             if (this.sentFiles.get(path) === (theirs ?? "")) this.sentFiles.delete(path);
             if (mine !== agreed && mine !== theirs && this.sentFiles.get(path) !== mine && !isAssetOrderPath(path)) {
                 await this.addConflicts([{ kind: "file", path, mine: disk, reason: "conflict" }]);
             }
-            if (theirs === null) this.known.delete(path);
-            else this.known.set(path, theirs);
+            if (theirs === null) {
+                this.known.delete(path);
+                this.releaseRespelled(path);
+            } else {
+                this.known.set(path, theirs);
+            }
         }
         if (mine === theirs) {
             return false;
@@ -1619,8 +1768,11 @@ export class TeamDocSync {
     /**
      * Put one file back as the server has it now, and skip whatever effects that already includes.
      * Effects wait meanwhile, so nothing for the file lands between reading it and writing it.
+     *
+     * With `owed`, the file is one that did not come down when it changed: what the author has written
+     * in it since is kept as a conflict first, and one that still cannot be read stays owed.
      */
-    private putBack(path: string): Promise<void> {
+    private putBack(path: string, owed = false): Promise<void> {
         const files = this.ports.files;
         if (files === undefined) return Promise.resolve();
         if (!isTeamFilePath(path)) {
@@ -1638,22 +1790,46 @@ export class TeamDocSync {
                 if (this.held) await this.released();
                 const current = await this.readCurrent(path);
                 if (current === null) {
-                    this.ports.notify({ kind: "diverged", detail: `${path} could not be read from the server` });
+                    if (!owed) this.ports.notify({ kind: "diverged", detail: `${path} could not be read from the server` });
                     return;
                 }
                 at = current.seq;
                 await files.flush();
                 const disk = await files.read(path);
-                const same = disk !== null && current.bytes !== null
+                const heldAs = isWholeFilePath(path) ? await this.heldUnder(files, path, disk) : undefined;
+                if (heldAs !== undefined) {
+                    // As in `applyFile`: the file the disk answers with is another one's. Nor is it
+                    // one still to come: this disk keeps no file of its own for it.
+                    this.owed.delete(path);
+                    if (current.bytes !== null) {
+                        this.setAside(path, heldAs);
+                        this.tellRespelled();
+                    }
+                    return;
+                }
+                // The server has no file here and the disk answers with one the author renamed: that
+                // file is not this path's to remove, and the next look sends it under its new name.
+                const renamed = current.bytes === null && disk !== null && isWholeFilePath(path) && (await this.givenAnotherName(files, path));
+                const same = renamed || (disk !== null && current.bytes !== null
                     ? (await files.digest(disk)) === (await files.digest(current.bytes))
-                    : disk === current.bytes;
+                    : disk === current.bytes);
+                const mine = disk === null ? null : await files.digest(disk);
+                if (owed && !same && mine !== (this.known.get(path) ?? null) && !isAssetOrderPath(path)) {
+                    await this.addConflicts([{ kind: "file", path, mine: disk, reason: "conflict" }]);
+                }
+                this.owed.delete(path);
                 if (!same) {
+                    if (disk !== null && isWholeFilePath(path)) await this.keepDisplaced(files, path, disk);
                     if (current.bytes === null) await files.remove(path);
                     else await files.write(path, current.bytes);
                 }
                 if (isWholeFilePath(path)) {
-                    if (current.bytes === null) this.known.delete(path);
-                    else this.known.set(path, await files.digest(current.bytes));
+                    if (current.bytes === null) {
+                        this.known.delete(path);
+                        this.releaseRespelled(path);
+                    } else {
+                        this.known.set(path, await files.digest(current.bytes));
+                    }
                 }
                 if (!same) await files.reload();
                 await this.persist();
@@ -1665,6 +1841,107 @@ export class TeamDocSync {
                 if (this.pending.size > 0 && this.online && !this.isHeld()) this.catchUpSoon();
             }
         });
+    }
+
+    /* -------------------------------------------------------------- files still to come */
+
+    /** A file did not come down. Said once, however many follow, and asked for again until it is here. */
+    private owe(path: string): void {
+        if (this.owed.size === 0) this.ports.notify({ kind: "files-owed" });
+        this.owed.add(path);
+        this.bringOwedLater();
+    }
+
+    private bringOwedLater(): void {
+        if (this.owedTimer !== null || this.owed.size === 0 || !this.started) return;
+        const wait = OWED_AGAIN_MS[Math.min(this.owedTries, OWED_AGAIN_MS.length - 1)]!;
+        this.owedTimer = setTimeout(() => {
+            this.owedTimer = null;
+            this.owedTries += 1;
+            void this.bringOwed();
+        }, wait);
+    }
+
+    /**
+     * Ask again for every file that did not come down. The first time in a session, that includes
+     * the asset files the project's records name and its folder lacks, however they came to be missing.
+     *
+     * Asset files are fetched beside the file queue rather than in it: nothing else is about them, and a
+     * large one takes minutes.
+     */
+    private async bringOwed(): Promise<void> {
+        const files = this.ports.files;
+        const generation = this.startGeneration;
+        const ready = () => generation === this.startGeneration && this.online && this.view.state === "online" && !this.held;
+        if (files === undefined || this.bringing || !ready()) {
+            this.bringOwedLater();
+            return;
+        }
+        this.bringing = true;
+        const before = this.owed.size;
+        let wrote = false;
+        try {
+            const missing = new Set<string>();
+            if (!this.lookedForMissing && files.missingAssets !== undefined) {
+                for (const path of await files.missingAssets()) missing.add(path);
+                this.lookedForMissing = true;
+            }
+            for (const path of new Set([...this.owed, ...missing])) {
+                if (!ready()) break;
+                if (!isTeamFilePath(path)) {
+                    this.owed.delete(path);
+                } else if (!isAssetContentPath(path)) {
+                    await this.putBack(path, true);
+                } else if ((await files.read(path)) !== null) {
+                    this.owed.delete(path);
+                } else {
+                    const bytes = await this.readAsset(path);
+                    if (bytes === "none") {
+                        this.owed.delete(path);
+                    } else if (bytes === "unavailable") {
+                        this.owed.add(path);
+                    } else if (ready()) {
+                        await this.enqueue(() => files.write(path, bytes));
+                        // A write this workspace turned away (it is frozen, say) reads as nothing there.
+                        if ((await files.read(path)) === null) {
+                            this.owed.add(path);
+                        } else {
+                            this.owed.delete(path);
+                            wrote = true;
+                        }
+                    }
+                }
+            }
+        } catch (error) {
+            console.warn("[TeamDocSync] a file still to come could not be brought down", error);
+        }
+        try {
+            if (wrote) {
+                await this.enqueue(async () => {
+                    await files.flush();
+                    await files.reload();
+                });
+            }
+            if (wrote || this.owed.size !== before) await this.persist();
+        } catch (error) {
+            console.warn("[TeamDocSync] the files brought down could not be shown yet", error);
+        } finally {
+            this.bringing = false;
+            if (generation === this.startGeneration) this.bringOwedLater();
+        }
+    }
+
+    /**
+     * One asset file from the server: as it holds it now, or else out of the last saved version, where
+     * the bytes of an asset are once a version has them. "none" is a file the server does not have.
+     */
+    private async readAsset(path: string): Promise<Uint8Array | "none" | "unavailable"> {
+        const current = await this.readCurrent(path);
+        if (current === null) return "unavailable";
+        if (current.bytes !== null) return current.bytes;
+        const saved = await this.ports.call("doc.files", { revision: "head", path });
+        if (!saved.ok) return saved.problem.code === "not-found" ? "none" : "unavailable";
+        return (await this.readOne("doc.files", { revision: "head" }, path)) ?? "unavailable";
     }
 
     /** One file as the server holds it now, and the seq that is. Null when it cannot be read. */
@@ -1729,7 +2006,24 @@ export class TeamDocSync {
         if (files === undefined || !this.online || !this.view.mayEdit || !this.knownLoaded || this.view.state !== "online") {
             return;
         }
-        for (const change of await changesSince(files, this.known, "whole")) {
+        const survey = await surveySince(files, this.known, "whole");
+        for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
+        this.tellUnshared(survey.unshared, "whole");
+        // Whether what this window and the server agree on moved here, which is what the state on
+        // disk says of whole files. A look that found nothing leaves that file as it is: there is
+        // one every few seconds for as long as the window is open.
+        let agreedMoved = survey.merged.size > 0;
+        const unmoved = new Set<string>();
+        for (const [index, change] of survey.changes.entries()) {
+            if (this.owed.has(change.path)) {
+                // Somebody else's version of it is still to come: sent now, this would go over that.
+                // Where it is the removal of a renamed file's old name, the put under the new one
+                // waits with it, as it does for a removal that was refused: see `respelledTo`.
+                if (respelledTo(survey.changes, index) !== undefined) unmoved.add(change.path);
+                continue;
+            }
+            // The old spelling of this file still stands on the server: see `respelledTo`.
+            if (change.respells !== undefined && unmoved.has(change.respells)) continue;
             const digest = change.bytes === null ? "" : await files.digest(change.bytes);
             if (this.sentFiles.get(change.path) === digest) continue;
             const answer = await this.sendFile(change, this.appliedSeq);
@@ -1741,17 +2035,166 @@ export class TeamDocSync {
                 // The server holds exactly this already.
                 if (change.bytes === null) this.known.delete(change.path);
                 else this.known.set(change.path, digest);
+                agreedMoved = true;
                 continue;
             }
             if (answer.reason === "unreachable") {
+                if (agreedMoved) await this.persist();
                 return;
             }
+            const renamed = respelledTo(survey.changes, index);
+            if (renamed !== undefined) unmoved.add(change.path);
             if (!isAssetOrderPath(change.path)) {
-                await this.addConflicts([{ kind: "file", path: change.path, mine: change.bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
+                await this.addConflicts([{ kind: "file", path: (renamed ?? change).path, mine: (renamed ?? change).bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }), ...(renamed === undefined ? {} : { renamedFrom: change.path }) }]);
             }
             void this.putBack(change.path).catch(error => this.storageFailure(error));
         }
-        await this.persist();
+        if (agreedMoved) await this.persist();
+    }
+
+    /**
+     * Whether what the folder answers for `path` is a file the author has given another spelling of
+     * its name: nothing is listed as `path`, and a file beside where it would be is listed under a
+     * name that differs from it in capitals or in the form of a letter.
+     *
+     * ❗ **Removing `path` then removes that file.** A disk that ignores case reaches `Intro.ts` by the
+     * name `intro.ts`. The removal of the old name is this window's own - it is how a rename by
+     * capitals is sent - and when it came back from the server and was applied like anybody's, the
+     * file the author had just renamed was deleted, with its own removal sent on the next look.
+     *
+     * A file listed under another spelling of a folder on the way, and under the same name of its
+     * own, is not this: that one is the file `path` names, under the disk's own name for the folder
+     * (see `surveySince`), and is removed. It is the file's own name that says it was renamed,
+     * whatever the folders on the way are called.
+     */
+    private async givenAnotherName(files: TeamFilePorts, path: string): Promise<boolean> {
+        const listed = await files.list("whole");
+        if (listed.includes(path)) return false;
+        const under = otherSpelling(listed, path);
+        return under !== undefined && nameOf(under) !== nameOf(path);
+    }
+
+    /**
+     * The spelling this window keeps a whole file under, when `path` is another spelling of that
+     * file and `disk` - what the folder answered for `path` - is therefore that file and not one of
+     * its own. Undefined for a path that is a file of its own here.
+     *
+     * ❗ **A disk that ignores case has one file for two spellings, and every name reaches it.** A
+     * server from before it refused a second spelling of a file can hold `scripts/intro.ts` and
+     * `Scripts/INTRO.ts`. Read by the second name, the folder answers with the first file; written
+     * by it, that file's content is replaced, and the look that follows sends the other file's
+     * bytes to the server as an edit of this one; removed by it, the one file is gone. So a spelling
+     * this window has not agreed, of a file it has agreed under another, for which the disk already
+     * answers, is set aside: nothing is compared, written or removed through it, and the author is
+     * told. On a disk that tells the names apart the folder answers nothing for a file that is not
+     * there yet, and the second file is written as any other.
+     *
+     * ❗ **That the folder answers for `path` does not say the answer is the kept file.** On a disk
+     * that tells the names apart, the author can have made a file of their own under the second
+     * spelling (it is not sent: see `TeamFileSurvey.heldBack`). Taken for the kept file, a teammate's
+     * file arriving under that name was set aside without being compared - and brought down later,
+     * when the kept file was removed, over a file nothing had kept. So the folder's listing is asked:
+     * a file listed under this very name is one of its own - unless the disk also answers for the
+     * kept spelling without listing it, which is the kept file under this disk's name for a folder.
+     */
+    private async heldUnder(files: TeamFilePorts, path: string, disk: TeamFileBytes): Promise<string | undefined> {
+        if (disk === null || this.known.has(path)) return undefined;
+        const kept = otherSpelling(this.known.keys(), path);
+        if (kept === undefined) return undefined;
+        const listed = await files.list("whole");
+        if (!listed.includes(path)) return kept;
+        return listed.includes(kept) || (await files.read(kept)) === null ? undefined : kept;
+    }
+
+    /**
+     * Keep what the folder holds at a whole file that is about to be put back as the server has it,
+     * when that is the author's and nothing has kept it yet.
+     *
+     * ❗ **What was read to be sent is not what is there when the answer comes, and a file put back is
+     * not always one that was sent.** A refused file is kept as a conflict with the bytes that were
+     * read for it; the author can save it again before the server answers, and a spelling set aside
+     * is brought down ({@link releaseRespelled}) over whatever the folder answers with by then. Both
+     * wrote the server's bytes over the author's and kept nothing. So the folder is read again at
+     * the moment of writing, and what is there is kept unless it is nothing of the author's - what
+     * was agreed, what the server already took, or what a conflict already holds.
+     *
+     * Kept under the name the folder lists the file by, which on a disk that keeps one file for two
+     * spellings can be another than the one being put back.
+     */
+    private async keepDisplaced(files: TeamFilePorts, path: string, disk: Uint8Array): Promise<void> {
+        if (isAssetOrderPath(path)) return;
+        const mine = await files.digest(disk);
+        if (this.known.get(path) === mine || this.sentFiles.get(path) === mine) return;
+        const key = foldPath(path);
+        const held = this.view.conflicts.some(conflict => conflict.kind === "file" && conflict.mine !== null && foldPath(conflict.path) === key && sameBytes(conflict.mine, disk));
+        if (held) return;
+        const listed = await files.list("whole");
+        const at = listed.includes(path) ? path : otherSpelling(listed, path) ?? path;
+        await this.addConflicts([{ kind: "file", path: at, mine: disk, reason: "conflict" }]);
+    }
+
+    /** Note a file the server holds as one this disk keeps no file of its own for. Told by {@link tellRespelled}. */
+    private setAside(path: string, heldAs: string): void {
+        this.known.delete(path);
+        this.respelled.set(path, heldAs);
+        const agreed = this.offlineBase?.files;
+        if (this.offlineBase !== null && agreed !== undefined && path in agreed) {
+            const { [path]: _aside, ...rest } = agreed;
+            this.offlineBase = { ...this.offlineBase, files: rest };
+        }
+    }
+
+    /**
+     * The file kept as `heldAs` is gone from the project. A spelling set aside for it has the name
+     * to itself now, and is brought down from the server as any file put back is.
+     */
+    private releaseRespelled(heldAs: string): void {
+        for (const [path, held] of [...this.respelled]) {
+            if (held !== heldAs) continue;
+            this.respelled.delete(path);
+            this.unsharedTold.delete(path);
+            void this.putBack(path).catch(error => this.storageFailure(error));
+        }
+    }
+
+    /** Tell the author of every file set aside as another spelling of one this window keeps. */
+    private tellRespelled(): void {
+        this.tellUnshared([...this.respelled].map(([path, sharedAs]) => ({ path, reason: "respelled" as const, sharedAs })), "aside");
+    }
+
+    /**
+     * Tell the author of files that are not kept in step, and why: one notice for however many a look
+     * at the folder found, and each file once for as long as the same is true of it.
+     *
+     * ❗ **Without this such a file is the one thing a team project keeps quiet about.** It is left out
+     * of what is compared, so it is never sent and never refused; the window says it is live, and a
+     * teammate waits for a file that will not come. The folder is looked at every few seconds, and the
+     * answer for a file stands until it is renamed, so what was said is remembered.
+     *
+     * ❗ **Remembered for as long as it is true, not for the session.** What was said was kept by
+     * path for good, so a file renamed to a name that is sent, and another one made later under the
+     * old name, was never mentioned: the second file inherited the first one's silence. `from` says
+     * where `found` comes from - a look at the folder (`whole` or `all`, its scope), which finds
+     * every such file there is, or the spellings set aside (`aside`), which is only those. After a
+     * look, whatever it did not find is forgotten, to be told again should it come back. Two kinds
+     * are kept: a spelling still set aside, which no look lists, and - after a look for whole
+     * files only - a file only the wider look has ever found, which the narrower one may not walk to.
+     */
+    private tellUnshared(found: readonly TeamUnsharedFile[], from: "whole" | "all" | "aside"): void {
+        const fresh = found.filter(file => {
+            const said = `${file.reason}\n${file.sharedAs ?? ""}`;
+            const told = this.unsharedTold.get(file.path);
+            this.unsharedTold.set(file.path, { said, whole: from !== "all" || told?.whole === true });
+            return told?.said !== said;
+        });
+        if (from !== "aside") {
+            const still = new Set(found.map(file => file.path));
+            for (const [path, told] of this.unsharedTold) {
+                if (still.has(path) || this.respelled.has(path)) continue;
+                if (from === "all" || told.whole) this.unsharedTold.delete(path);
+            }
+        }
+        if (fresh.length > 0) this.ports.notify({ kind: "unshared", files: fresh });
     }
 
     /**
@@ -2288,6 +2731,7 @@ export class TeamDocSync {
             ...(replay === null ? {} : { replay }),
             ...(this.unsettled.size === 0 ? {} : { unsettled: this.unsettledState() }),
             ...(conflicts.length === 0 ? {} : { conflicts: conflicts.map(storeConflict) }),
+            ...(this.owed.size === 0 ? {} : { owed: [...this.owed] }),
         };
     }
 
@@ -2416,6 +2860,12 @@ export type TeamDocConflict =
         mine: TeamFileBytes;
         reason: string;
         detail?: string;
+        /**
+         * For a file the author renamed by its capitals, when it was the removal of the old name
+         * the server would not take: that name. `path` is the one the author gave the file. See
+         * `TeamDocSync.sendMine`.
+         */
+        renamedFrom?: string;
     };
 
 /** A file a listing names without its bytes: held as a note by the server. */
@@ -2505,6 +2955,8 @@ export type TeamDocState = {
     unsettled?: Array<Omit<TeamDocSentEdit, "here">>;
     /** Unresolved conflicts; file bytes are base64 for the JSON store. */
     conflicts?: StoredTeamDocConflict[];
+    /** Files the server has that did not come down: asked for again the next time the project is followed. */
+    owed?: string[];
 };
 
 class TeamDocStateError extends Error {
@@ -2525,6 +2977,10 @@ function loadConflict(conflict: StoredTeamDocConflict): TeamDocConflict {
         : { ...conflict, mine: conflict.mine === null ? null : decodeBase64(conflict.mine) };
 }
 
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+    return left.length === right.length && left.every((byte, index) => byte === right[index]);
+}
+
 function sameConflict(left: TeamDocConflict, right: TeamDocConflict): boolean {
     return JSON.stringify(storeConflict(left)) === JSON.stringify(storeConflict(right));
 }
@@ -2539,12 +2995,16 @@ export type TeamDocNotice =
     | { kind: "version-saved"; revision: string; seq: number; label?: string }
     | { kind: "restored"; revision: string; by?: string }
     | { kind: "diverged"; detail: string }
+    /** Some files did not come down from the server, and are being asked for again. */
+    | { kind: "files-owed" }
     /** The server does not run this window's kernel (or did not say which it runs): nothing is synced. */
     | { kind: "kernel-mismatch"; ours: number; theirs?: number; detail?: string }
     /** The author's copy was recorded in local history before the server's version replaced it. */
     | { kind: "local-kept"; revision: string }
     /** It could not be, so the server's version was not taken. */
-    | { kind: "local-keep-failed"; detail: string };
+    | { kind: "local-keep-failed"; detail: string }
+    /** Files that are not kept in step with the team, each with the reason. A file is named once a session. */
+    | { kind: "unshared"; files: TeamUnsharedFile[] };
 
 /** Everything {@link TeamDocSync} needs from the world. */
 export type TeamDocPorts = {

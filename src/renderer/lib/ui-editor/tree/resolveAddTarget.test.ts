@@ -6,7 +6,7 @@ import {
 } from "@shared/types/ui-editor/contributedWidgets";
 import type { UIElementSelection } from "@shared/types/ui-editor/selection";
 import { resolvePasteTargetAfterSelection } from "@/lib/ui-editor/commands/uiEditorCommands";
-import { resolveNearestInsertParentInSurface } from "./resolveInsertTargetParent";
+import { buildLayoutPatchForNewElementFromSurfaceRect, resolveNearestInsertParentInSurface } from "./resolveInsertTargetParent";
 import { aimAddAtElement, parentTakesAddedElements, resolveNewElementParent, settleAddTarget } from "./resolveAddTarget";
 
 const METER = "probe.parts.meter";
@@ -176,6 +176,13 @@ describe("inserting a new element while one of a widget's parts is selected", ()
         doc.elements.inner = element("inner", "nl.text", "box");
         expect(resolveNewElementParent(doc, "page", "box")).toBe("root");
         expect(resolveNewElementParent(doc, "page", "inner")).toBe("root");
+    });
+});
+
+describe("the frame of an element drawn on the canvas", () => {
+    it("is in whole units, wherever on a zoomed canvas the pointer was", () => {
+        expect(buildLayoutPatchForNewElementFromSurfaceRect(page(), "root", { x: 10.4, y: 20.6, width: 469.21, height: 140.76 }))
+            .toEqual({ x: 10, y: 21, width: 469, height: 141 });
     });
 });
 

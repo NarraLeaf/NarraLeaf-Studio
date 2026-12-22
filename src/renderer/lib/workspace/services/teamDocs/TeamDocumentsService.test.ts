@@ -8,7 +8,7 @@ import type { DocumentSource } from "@shared/documents/documentSource";
 import { pushProjectDocumentSource, readProjectDataFromSource } from "@/lib/app/documentSource";
 import type { WorkspaceFreezeReason } from "@/lib/app/writeFreeze";
 import { Services, type WorkspaceContext } from "../services";
-import { TeamDocumentsService } from "./TeamDocumentsService";
+import { TeamDocumentsService, unsharedNotice } from "./TeamDocumentsService";
 import type { TeamDocSync } from "./teamDocSync";
 
 const team = vi.hoisted(() => ({
@@ -295,5 +295,31 @@ describe("looking at a past version", () => {
         await service.endPreview();
         expect(world.log).toEqual(["held"]);
         expect(service.getPreviewing()).toBe("r1");
+    });
+});
+
+describe("the notice for files that are not synced with the team", () => {
+    it("names one file in the message, with what to do about it underneath", () => {
+        expect(unsharedNotice([{ path: "scripts/notes~1.ts", reason: "short-name", part: "notes~1.ts" }])).toEqual({
+            message: "scripts/notes~1.ts is not synced with the team",
+            detail: "“notes~1.ts” has the form of a Windows short file name. Rename it to sync the file.",
+        });
+        expect(unsharedNotice([{ path: "Scripts/INTRO.ts", reason: "respelled", sharedAs: "scripts/intro.ts" }])).toEqual({
+            message: "Scripts/INTRO.ts is not synced with the team",
+            detail: "Windows and macOS read this file and scripts/intro.ts as one file. Rename one of them to sync both.",
+        });
+    });
+
+    it("counts several files in the message and lists them, each with its own reason", () => {
+        const files = ["a", "b", "c", "d", "e", "f"].map(name => ({ path: `scripts/${name}.`, reason: "trailing" as const, part: `${name}.` }));
+        const said = unsharedNotice([{ path: "Dist/readme.txt", reason: "reserved" }, ...files]);
+        expect(said.message).toBe("7 files are not synced with the team");
+        expect(said.detail.split("\n")).toEqual([
+            "Dist/readme.txt: Windows and macOS read this path as one the project reserves. Rename the file or its folder to sync it.",
+            "scripts/a.: “a.” ends with a dot or a space. Rename it to sync the file.",
+            "scripts/b.: “b.” ends with a dot or a space. Rename it to sync the file.",
+            "scripts/c.: “c.” ends with a dot or a space. Rename it to sync the file.",
+            "and 3 more",
+        ]);
     });
 });

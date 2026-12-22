@@ -158,6 +158,57 @@ describe("a select in a plugin's view", () => {
         vi.restoreAllMocks();
     });
 
+    it("takes focus back when it returns to the view a moment later, and not when it returns long after", async () => {
+        const host = studio();
+        inView(<><Select options={OPTIONS} value="a" ariaLabel="Kind" /><Select options={OPTIONS} value="b" ariaLabel="Other kind" /></>);
+        const [first, second] = [screen.getByRole("button", { name: "Kind" }), screen.getByRole("button", { name: "Other kind" })];
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        // Focus is in Studio's page, where the list is, for as long as this test closes lists.
+        vi.spyOn(document, "hasFocus").mockReturnValue(false);
+        try {
+            // It is still there as the list closes, and comes back to the view after.
+            fireEvent.click(first);
+            await settle();
+            (document.activeElement as HTMLElement | null)?.blur();
+            await host.tell(1, "close");
+            expect(document.activeElement).not.toBe(first);
+            vi.advanceTimersByTime(200);
+            act(() => void window.dispatchEvent(new Event("focus")));
+            expect(document.activeElement).toBe(first);
+
+            // The same, with the author back long after: that focus is for something else.
+            fireEvent.click(second);
+            await settle();
+            (document.activeElement as HTMLElement | null)?.blur();
+            await host.tell(2, "close");
+            vi.advanceTimersByTime(5000);
+            act(() => void window.dispatchEvent(new Event("focus")));
+            expect(document.activeElement).not.toBe(second);
+        } finally {
+            vi.useRealTimers();
+            vi.restoreAllMocks();
+        }
+    });
+
+    it("leaves nothing waiting once the list is gone", async () => {
+        // What waits outlives the view it waits for: a timer that fires after the view's window
+        // was taken down has nothing left to speak to.
+        const host = studio();
+        inView(<Select options={OPTIONS} value="a" ariaLabel="Kind" />);
+        fireEvent.click(screen.getByRole("button", { name: "Kind" }));
+        await settle();
+        (document.activeElement as HTMLElement | null)?.blur();
+        vi.spyOn(document, "hasFocus").mockReturnValue(false);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        try {
+            await host.tell(1, "close");
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            vi.useRealTimers();
+            vi.restoreAllMocks();
+        }
+    });
+
     it("closes when the view scrolls, which would move the trigger from under the list", async () => {
         const host = studio();
         inView(<Select options={OPTIONS} value="a" />);
