@@ -390,6 +390,10 @@ export function AddServerModal({
                 setError("settings.servers.probe.notAServer");
                 break;
             }
+            if (probe.kind === "not-an-address") {
+                setError("settings.servers.probe.notAnAddress");
+                break;
+            }
             if (probe.kind === "untrusted") {
                 // Asked once. A second refusal on the same address is an answer, not a
                 // question to put again.

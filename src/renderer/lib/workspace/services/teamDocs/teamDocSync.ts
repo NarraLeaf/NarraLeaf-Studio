@@ -43,6 +43,19 @@ const OWED_AGAIN_MS = [30_000, 2 * 60_000, 10 * 60_000];
 type WriteAnswer = "landed" | "refused" | "timeout";
 
 /**
+ * Why a whole file was turned away for where it is put: the project has a folder at its path, a
+ * file where one of its folders would be, or another spelling of it. The server compares the path
+ * with every path the project has - documents and assets among them, and files this window has
+ * not been told of yet - and answers before it looks at the edit.
+ *
+ * ❗ **Nothing is wrong with the file, and nothing of the server's is to be put in its place.** So
+ * it is not kept as a conflict and not put back: the server has no file at that path, and putting
+ * that back deletes the author's. It stays where it is, unsent, and the author is told why, as for
+ * a file that is not sent for what it is called (`tellUnshared`).
+ */
+const NAME_TAKEN = "name-taken";
+
+/**
  * The put that waits on the removal at `index`: the same file under the new spelling of its name.
  * Undefined for any other change.
  *
@@ -142,6 +155,12 @@ export class TeamDocSync {
     /** State writes share one order with conflict additions and removals. */
     private stateQueue: Promise<void> = Promise.resolve();
     private persistenceBlocked = false;
+    /**
+     * Whole files the server turned away for where they are put (`NAME_TAKEN`), by what was in each.
+     * A look does not send one again while it holds the same bytes: the answer is the same, and a
+     * large file would go up whole every few seconds to hear it. A follow asks again.
+     */
+    private readonly nameTaken = new Map<string, string>();
     /**
      * Whether this copy is known to differ from the server's: an effect did not apply to it, or an
      * edit could not be taken back out of it. It is written with the state (as seq -1) whatever is
@@ -397,7 +416,21 @@ export class TeamDocSync {
         }
     }
 
-    public stop(): void {
+    /**
+     * Stop following the project. Answers once every write of the state asked before this has
+     * landed - the moment from which whoever stopped it may write the state themselves.
+     *
+     * ❗ **Once stopped, the state on disk is no longer this follow's to write, and neither is the
+     * folder.** Making a personal copy stops the follow and then puts its own record where the
+     * state was. Work that was under way went on regardless: an answer from the server that came
+     * after was kept as a conflict, a file was put back as the server has it, a file that had
+     * arrived was written - each of them saving the state, over that record, so the copy could no
+     * longer go back to the team. So from here nothing asks for a write of the state
+     * ({@link queueState}), file work that has not begun does not begin, and file work under way
+     * asks before it writes ({@link enqueue}). What was asked before is let through: it records
+     * what happened while the project was followed.
+     */
+    public stop(): Promise<void> {
         this.startGeneration += 1;
         this.stopListening?.();
         this.stopConnection?.();
@@ -422,6 +455,7 @@ export class TeamDocSync {
         this.online = false;
         this.agreed = null;
         this.started = false;
+        return this.stateQueue;
     }
 
     /** Save what the project holds now as a history version. */
@@ -596,7 +630,12 @@ export class TeamDocSync {
         this.fileHolds += 1;
         try {
             for (const edit of [...this.unsettled.values()]) this.keepHere(edit);
-            if (files !== undefined && mayEdit && fileBase >= 0) {
+            // Looked for whether or not this account may still edit. One that may not sends none of
+            // them, and each is then treated as the server would treat it: refused, kept with what
+            // the author has, and put back as the project has it. They were not looked for at all,
+            // so a window that came back as a reviewer said nothing of the files it had changed and
+            // went on holding a copy that was not the project's.
+            if (files !== undefined && fileBase >= 0) {
                 // What an editor holds and has not saved yet is a change like any other.
                 await files.flush();
                 const scope = offline?.files !== undefined ? "all" : "whole";
@@ -606,7 +645,8 @@ export class TeamDocSync {
                 if (survey !== null) {
                     fileChanges = survey.changes;
                     for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
-                    this.tellUnshared(survey.unshared, scope);
+                    // Of interest to somebody who sends files, and to nobody else.
+                    if (mayEdit) this.tellUnshared([...survey.unshared, ...this.stillTaken(survey.changes)], scope);
                 }
             }
 
@@ -665,11 +705,18 @@ export class TeamDocSync {
                 // Against everything read just now where nobody else wrote the file: what did was the
                 // author's own, from before this was changed again.
                 const untouched = since !== null && !since.restored && !since.paths.has(change.path);
-                const answer = await this.sendFile(change, untouched ? resent.basedOn : fileBase, fileBase);
+                const answer: TeamDocAnswer = mayEdit
+                    ? await this.sendFile(change, untouched ? resent.basedOn : fileBase, fileBase)
+                    : { kind: "refusal", reason: "refused" };
                 if (answer.kind === "refusal" && answer.reason === "unreachable") {
                     // Not sent at all (the connection went): read again from disk on the next follow.
                     await this.cutShort(generation, link);
                     return;
+                }
+                if (answer.kind === "refusal" && answer.reason === NAME_TAKEN && change.bytes !== null && files !== undefined) {
+                    // The file stays as the author has it, unsent: see `NAME_TAKEN`.
+                    this.keepNameTaken([{ path: change.path, digest: await files.digest(change.bytes) }]);
+                    continue;
                 }
                 if (answer.kind === "refusal" && answer.reason !== "nothing-there") {
                     const renamed = respelledTo(fileChanges, index);
@@ -680,6 +727,7 @@ export class TeamDocSync {
                 } else {
                     // What the log still brings of the file from before this is not somebody else's.
                     if (answer.kind === "effect" && files !== undefined) this.sentFiles.set(change.path, change.bytes === null ? "" : await files.digest(change.bytes));
+                    this.nameTaken.delete(change.path);
                     await this.agreeOffline(change);
                 }
             }
@@ -1576,14 +1624,15 @@ export class TeamDocSync {
      * Before the server's version replaces every file of this window: a whole file written here that
      * the server has not been sent yet is kept as a conflict, with what the author wrote. That is for
      * a window that is online; in a follow such files were sent, or refused and kept, before anything
-     * was replaced.
+     * was replaced. And for an account that may not edit as for one that may: Studio takes no edit
+     * from it, and what something else wrote into its folder is still the author's until it is kept.
      *
      * Answers the files that are neither, in any state: the ones in the folder that are not sent at
      * all, which {@link writeWholeFiles} leaves where they are.
      */
     private async keepUnsentFiles(): Promise<ReadonlySet<string>> {
         const files = this.ports.files;
-        if (files === undefined || !this.knownLoaded || !this.view.mayEdit) return new Set();
+        if (files === undefined || !this.knownLoaded) return new Set();
         await files.flush();
         const survey = await surveySince(files, this.known, "whole");
         const kept: TeamDocConflict[] = [];
@@ -1609,7 +1658,8 @@ export class TeamDocSync {
     }
 
     private drain(): void {
-        if (this.persistenceBlocked || this.isHeld() || this.fileBatch !== null) {
+        // Nothing more is brought in once stopped: see `stop`.
+        if (!this.started || this.persistenceBlocked || this.isHeld() || this.fileBatch !== null) {
             return;
         }
         let moved = false;
@@ -1643,14 +1693,15 @@ export class TeamDocSync {
     /** Apply every file effect that is next in line, one batch: flush first, re-read once after. */
     private runFileBatch(): void {
         const files = this.ports.files!;
-        const batch = this.enqueue(async () => {
+        const batch = this.enqueue(async stopped => {
             if (this.held) return;
             await files.flush();
             let wrote = false;
             for (;;) {
                 const next = this.pending.get(this.appliedSeq + 1);
                 if (next === undefined || fileOf(next) === null || this.held) break;
-                wrote = (await this.applyFile(next)) || wrote;
+                wrote = (await this.applyFile(next, stopped)) || wrote;
+                if (stopped()) return;
                 this.pending.delete(next.seq);
                 this.appliedSeq = next.seq;
             }
@@ -1678,8 +1729,18 @@ export class TeamDocSync {
         }
     }
 
-    private enqueue(task: () => Promise<void>): Promise<void> {
-        const run = this.fileQueue.then(task, task);
+    /**
+     * Do one piece of file work after those asked before it. `stopped` answers whether the follow
+     * that asked for it has stopped since: work that has not begun by then is not begun, and work
+     * under way asks it after everything it waits on from the server, before it writes. None is
+     * taken on once stopped. See {@link stop}.
+     */
+    private enqueue(task: (stopped: () => boolean) => Promise<void>): Promise<void> {
+        if (!this.started) return Promise.resolve();
+        const generation = this.startGeneration;
+        const stopped = () => generation !== this.startGeneration;
+        const begin = () => (stopped() ? Promise.resolve() : task(stopped));
+        const run = this.fileQueue.then(begin, begin);
         this.fileQueue = run.catch(error => {
             console.warn("[TeamDocSync] file work failed", error);
         });
@@ -1691,7 +1752,7 @@ export class TeamDocSync {
      * the author's bytes are kept as a conflict and the server's are written, the same way an
      * offline edit refused is reported. Answers whether anything on disk changed.
      */
-    private async applyFile(effect: TeamDocEffect): Promise<boolean> {
+    private async applyFile(effect: TeamDocEffect, stopped: () => boolean): Promise<boolean> {
         const files = this.ports.files!;
         const file = fileOf(effect)!;
         const path = file.document.path;
@@ -1710,6 +1771,8 @@ export class TeamDocSync {
             return false;
         }
         const bytes = await bytesOf(files, path, file.op.content);
+        // A large file takes a while to come down, and the follow may have stopped meanwhile.
+        if (stopped()) return false;
         if (bytes === "unavailable") {
             this.owe(path);
             return false;
@@ -1732,6 +1795,7 @@ export class TeamDocSync {
             disk = null;
         }
         const mine = disk === null ? null : await files.digest(disk);
+        let savedAgain = false;
         if (whole) {
             const heldAs = this.isOwn(effect.clientId) ? undefined : await this.heldUnder(files, path, disk);
             if (heldAs !== undefined) {
@@ -1747,7 +1811,12 @@ export class TeamDocSync {
             }
             const agreed = this.known.get(path) ?? null;
             if (this.sentFiles.get(path) === (theirs ?? "")) this.sentFiles.delete(path);
-            if (mine !== agreed && mine !== theirs && this.sentFiles.get(path) !== mine && !isAssetOrderPath(path)) {
+            // This window's own save, back from the server, and the file holds neither that nor
+            // what was agreed before it: the author has saved again since. That is the newer of the
+            // two and stays where it is - the next look sends it. Taken for somebody else's, it
+            // was kept as a conflict and the older save written over it.
+            savedAgain = this.isOwn(effect.clientId) && mine !== theirs && mine !== agreed;
+            if (!savedAgain && mine !== agreed && mine !== theirs && this.sentFiles.get(path) !== mine && !isAssetOrderPath(path)) {
                 await this.addConflicts([{ kind: "file", path, mine: disk, reason: "conflict" }]);
             }
             if (theirs === null) {
@@ -1757,7 +1826,7 @@ export class TeamDocSync {
                 this.known.set(path, theirs);
             }
         }
-        if (mine === theirs) {
+        if (mine === theirs || savedAgain) {
             return false;
         }
         if (bytes === null) await files.remove(path);
@@ -1784,11 +1853,12 @@ export class TeamDocSync {
         }
         this.fileHolds += 1;
         this.skipThrough.set(path, Number.POSITIVE_INFINITY);
-        return this.enqueue(async () => {
+        return this.enqueue(async stopped => {
             let at: number | undefined;
             try {
                 if (this.held) await this.released();
                 const current = await this.readCurrent(path);
+                if (stopped()) return;
                 if (current === null) {
                     if (!owed) this.ports.notify({ kind: "diverged", detail: `${path} could not be read from the server` });
                     return;
@@ -1996,19 +2066,20 @@ export class TeamDocSync {
         if (this.scanTimer !== null) return;
         this.scanTimer = setTimeout(() => {
             this.scanTimer = null;
-            void this.enqueue(() => this.scanWhole()).catch(error => this.storageFailure(error));
+            void this.enqueue(stopped => this.scanWhole(stopped)).catch(error => this.storageFailure(error));
         }, SCAN_DELAY_MS);
     }
 
     /** Send every whole file written here since it was last agreed, each against the seq this window is at. */
-    private async scanWhole(): Promise<void> {
+    private async scanWhole(stopped: () => boolean): Promise<void> {
         const files = this.ports.files;
         if (files === undefined || !this.online || !this.view.mayEdit || !this.knownLoaded || this.view.state !== "online") {
             return;
         }
         const survey = await surveySince(files, this.known, "whole");
         for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
-        this.tellUnshared(survey.unshared, "whole");
+        this.tellUnshared([...survey.unshared, ...this.stillTaken(survey.changes)], "whole");
+        const taken: Array<{ path: string; digest: string }> = [];
         // Whether what this window and the server agree on moved here, which is what the state on
         // disk says of whole files. A look that found nothing leaves that file as it is: there is
         // one every few seconds for as long as the window is open.
@@ -2026,21 +2097,33 @@ export class TeamDocSync {
             if (change.respells !== undefined && unmoved.has(change.respells)) continue;
             const digest = change.bytes === null ? "" : await files.digest(change.bytes);
             if (this.sentFiles.get(change.path) === digest) continue;
+            // Turned away for where it is, and as it was then: the answer has not changed.
+            if (change.bytes !== null && this.nameTaken.get(change.path) === digest) continue;
             const answer = await this.sendFile(change, this.appliedSeq);
+            // Nothing is made of an answer that comes once the follow has stopped: see `stop`.
+            if (stopped()) return;
             if (answer.kind === "effect") {
                 this.sentFiles.set(change.path, digest);
+                this.nameTaken.delete(change.path);
                 continue;
             }
             if (answer.reason === "nothing-there") {
                 // The server holds exactly this already.
                 if (change.bytes === null) this.known.delete(change.path);
                 else this.known.set(change.path, digest);
+                this.nameTaken.delete(change.path);
                 agreedMoved = true;
                 continue;
             }
             if (answer.reason === "unreachable") {
+                this.keepNameTaken(taken);
                 if (agreedMoved) await this.persist();
                 return;
+            }
+            if (answer.reason === NAME_TAKEN && change.bytes !== null) {
+                // The file stays as the author has it, unsent, and the look goes on: see `NAME_TAKEN`.
+                taken.push({ path: change.path, digest });
+                continue;
             }
             const renamed = respelledTo(survey.changes, index);
             if (renamed !== undefined) unmoved.add(change.path);
@@ -2049,7 +2132,32 @@ export class TeamDocSync {
             }
             void this.putBack(change.path).catch(error => this.storageFailure(error));
         }
+        this.keepNameTaken(taken);
         if (agreedMoved) await this.persist();
+    }
+
+    /**
+     * Of the files a look found changed, those the server turned away for where they are put and
+     * that are still there, as the notice names them - and forget the ones that are not: removed,
+     * renamed, or agreed since.
+     *
+     * A look hands these to {@link tellUnshared} with what it found itself, which forgets whatever a
+     * look does not name: left out, each would be told again on the next look.
+     */
+    private stillTaken(changes: readonly TeamFileChange[]): TeamUnsharedFile[] {
+        if (this.nameTaken.size === 0) return [];
+        const there = new Set(changes.filter(change => change.bytes !== null).map(change => change.path));
+        for (const path of [...this.nameTaken.keys()]) {
+            if (!there.has(path)) this.nameTaken.delete(path);
+        }
+        return [...this.nameTaken.keys()].map(path => ({ path, reason: "taken" }));
+    }
+
+    /** Remember files the server turned away for where they are put, and tell the author of them once. */
+    private keepNameTaken(files: ReadonlyArray<{ path: string; digest: string }>): void {
+        if (files.length === 0) return;
+        for (const file of files) this.nameTaken.set(file.path, file.digest);
+        this.tellUnshared(files.map(file => ({ path: file.path, reason: "taken" })), "aside");
     }
 
     /**
@@ -2175,7 +2283,8 @@ export class TeamDocSync {
      * path for good, so a file renamed to a name that is sent, and another one made later under the
      * old name, was never mentioned: the second file inherited the first one's silence. `from` says
      * where `found` comes from - a look at the folder (`whole` or `all`, its scope), which finds
-     * every such file there is, or the spellings set aside (`aside`), which is only those. After a
+     * every such file there is, or some of them only (`aside`): the spellings set aside, or files
+     * the server has just turned away for where they are put. After a
      * look, whatever it did not find is forgotten, to be told again should it come back. Two kinds
      * are kept: a spelling still set aside, which no look lists, and - after a look for whole
      * files only - a file only the wider look has ever found, which the narrower one may not walk to.
@@ -2605,9 +2714,16 @@ export class TeamDocSync {
             // behind it for good. `refused` is also how a connection that has not agreed a kernel is
             // answered, so it is only believed while the connection it was asked on still stands. The
             // other codes are conditions a retry outlives: a lapsed sign-in renews, a server comes back.
+            //
+            // A third is about the edit too: `conflict`, which is how a whole file is turned away for
+            // where it is put - see `NAME_TAKEN`. No retry outlives that either, and read as a
+            // server that could not be reached it stopped every file behind it, and every follow.
             const code = answered.problem.code;
             const stands = link !== null && link === this.agreed && link === this.ports.link();
-            const about = code === "bad-params" ? "rejected" : code === "refused" && (stands || document.doc === "ui") ? "refused" : null;
+            const about = code === "bad-params" ? "rejected"
+                : code === "refused" && (stands || document.doc === "ui") ? "refused"
+                : code === "conflict" && document.doc === "file" ? NAME_TAKEN
+                : null;
             return { kind: "refusal", reason: about ?? "unreachable", detail: answered.problem.detail };
         }
         const kind = readText(answered.value, "kind");
@@ -2741,7 +2857,7 @@ export class TeamDocSync {
 
     /** Write the state once for however many edits go out before it is written. */
     private saveSoon(): void {
-        if (this.saveQueued) return;
+        if (this.saveQueued || !this.started) return;
         this.saveQueued = true;
         void this.queueState(() => {
             this.saveQueued = false;
@@ -2757,7 +2873,13 @@ export class TeamDocSync {
         }
     }
 
+    /**
+     * Write the state after the writes asked before this one. Every write of it goes through here.
+     *
+     * Not once stopped: the state on disk is then whoever stopped it's to write. See {@link stop}.
+     */
     private queueState(task: () => Promise<void>): Promise<void> {
+        if (!this.started) return Promise.resolve();
         const result = this.stateQueue.then(task);
         this.stateQueue = result.catch(() => undefined);
         return result;

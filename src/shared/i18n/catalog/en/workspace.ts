@@ -880,6 +880,7 @@ export const workspace = {
                 reserved: "Windows and macOS read this path as one the project reserves. Rename the file or its folder to sync it.",
                 name: "This path does not name the same file on every system. Rename the file to sync it.",
                 respelled: "Windows and macOS read this file and {sharedAs} as one file. Rename one of them to sync both.",
+                taken: "The project already has another file or folder at this path. Rename the file or its folder to sync it.",
             },
             history: "History",
             historyHint: "Edits are saved on the server as they are made. A version is saved automatically when the project is idle; save a version manually to mark a point to restore.",

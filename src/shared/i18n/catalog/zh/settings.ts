@@ -524,6 +524,7 @@ export const settings = {
         probe: {
             unreachable: "该地址没有响应",
             notAServer: "该地址有响应，但不是 NarraLeaf Team 服务器",
+            notAnAddress: "这不是服务器地址，服务器地址以 nlteam:// 开头",
             untrusted: "该地址的服务器未被信任",
             failed: "无法检查该地址",
         },
