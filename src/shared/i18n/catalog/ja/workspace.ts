@@ -1551,7 +1551,7 @@ export const workspace = {
                 checkpointRestore: "復元前のチェックポイント",
                 checkpointLiveSession: "ライブセッション前のチェックポイント",
                 liveSessionMatched: "ライブセッションのバージョンに合わせました",
-                restored: "{version} に戻しました",
+                restored: "{version} を復元しました",
             },
             // バージョン管理は必須ではない。macOS Intel と Windows ARM64 向けのネイティブの実装が
             // 無いので、この 2 つは別のことを言う。作者が手を打てるのは一方だけだから。

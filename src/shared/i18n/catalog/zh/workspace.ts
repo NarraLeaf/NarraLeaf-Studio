@@ -784,7 +784,7 @@ export const workspace = {
             preview: "查看",
             previewing: "正在查看已保存的版本，此处的改动不会保存",
             backToPresent: "回到当前",
-            compare: "与当前对比",
+            compare: "与当前比较",
             comparing: "该版本之后的改动",
             noDifferences: "该版本之后无改动",
             documentAdded: "该版本之后新建",
