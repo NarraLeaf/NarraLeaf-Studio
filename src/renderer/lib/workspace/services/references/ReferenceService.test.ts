@@ -479,15 +479,13 @@ describe("assets a character and a custom command use", () => {
     const row = (id: string, payload: unknown) => ({ id, kind: "action", parentId: null, childrenIds: [], payload });
 
     it("counts every frame of an animated pose and the sounds a behaviour plays", async () => {
-        const profile = {
-            getId: () => "bea",
-            getName: () => "Bea",
-            getBehaviours: () => ({ speakStart: [row("r1", { action: "audio", assetId: "chirp" })] }),
-            appearance: {
-                getKind: () => "preset",
-                getPoses: () => [{ id: "wave", name: "Wave", assetId: "f1", sequence: { frameAssetIds: ["f1", "f2", "f3"], fps: 12, loop: true } }],
-            },
-        };
+        const profile = CharacterProfile.create("bea", "Bea");
+        profile.appearance.adopt({
+            kind: "preset",
+            poses: [{ id: "wave", name: "Wave", assetId: "f1", sequence: { frameAssetIds: ["f1", "f2", "f3"], fps: 12, loop: true } }],
+            defaultPoseId: "wave",
+        });
+        profile.getBehaviours = () => ({ speakStart: [row("r1", { action: "audio", assetId: "chirp" })] }) as never;
         const service = mount({ characters: [{ profile }] });
         await service.ensureReady();
         expect([...service.getReferencedAssetIds()].sort()).toEqual(["chirp", "f1", "f2", "f3"]);
@@ -593,14 +591,76 @@ describe("the model of a character drawn by a runtime", () => {
     });
 
     it("leaves a set id unexpanded, since the build resolves no set there", async () => {
-        const set = { id: "set-1", name: "Set", type: AssetType.Model, filter: ["hiyori"], createdAt: 0, updatedAt: 0 } as unknown as AssetSet;
+        const set: AssetSet = { id: "set-1", name: "Set", type: AssetType.Model, filter: [], axis: makeAssetSetAxis("locale", ["en"]) };
         const service = mount({
             characters: [hiyori("live2d", "set-1")],
             sets: [set],
-            assets: [{ id: "model-1", type: AssetType.Model, tags: ["hiyori"] }],
+            assets: [{ id: "model-1", type: AssetType.Model, tags: ["locale:en"] }],
         });
         await service.ensureReady();
         expect([...service.getReferencedAssetIds()]).toEqual(["set-1"]);
+    });
+});
+
+describe("the dialog avatars a character was given", () => {
+    const sitesOf = (service: ReferenceService, assetId: string) =>
+        service.getReferences(assetId).map(({ id, label, detail, field, target }) => ({ id, label, detail, field, target }));
+
+    it("counts the default avatar, the only one a character drawn by a runtime has", async () => {
+        const profile = CharacterProfile.create("c-hiyori", "Hiyori", "live2d");
+        profile.setDefaultAvatarAssetId("face");
+        const service = mount({ characters: [{ profile }] });
+        await service.ensureReady();
+        expect(sitesOf(service, "face")).toEqual([{
+            id: "char:c-hiyori:avatar",
+            label: "Hiyori",
+            detail: "Default dialog avatar",
+            field: "avatar",
+            target: { kind: "character", characterId: "c-hiyori" },
+        }]);
+    });
+
+    it("counts a pose's own avatar, and never shows the id of a pose that is gone", async () => {
+        const profile = CharacterProfile.create("c-aoi", "Aoi");
+        profile.appearance.adopt({
+            kind: "preset",
+            poses: [{ id: "p1", name: "Smile", assetId: "smile" }],
+            defaultPoseId: "p1",
+            avatars: { p1: { overrideAssetId: "smile-face" }, p2: { overrideAssetId: "old-face" }, p3: { baked: "abc" } },
+        });
+        const service = mount({ characters: [{ profile }] });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()].sort()).toEqual(["old-face", "smile", "smile-face"]);
+        expect(sitesOf(service, "smile-face")[0].detail).toBe("Smile › Dialog avatar");
+        // Still in the document, so a build still carries it.
+        expect(sitesOf(service, "old-face")[0].detail).toBe("Dialog avatar");
+    });
+
+    it("names a layered look by its tags, and counts every file of a set chosen as an avatar", async () => {
+        const profile = CharacterProfile.create("c-mei", "Mei", "layered");
+        profile.appearance.adopt({
+            kind: "layered",
+            canvas: null,
+            axes: [
+                { id: "x1", name: "Face", tags: [{ id: "t1", name: "Happy" }], defaultTagId: "t1" },
+                { id: "x2", name: "Outfit", tags: [{ id: "t2", name: "Coat" }], defaultTagId: "t2" },
+            ],
+            layers: [],
+            snapshots: [],
+            avatars: { "t1+t2": { overrideAssetId: "set-1" } },
+        });
+        const set: AssetSet = { id: "set-1", name: "Set", type: AssetType.Image, filter: [], axis: makeAssetSetAxis("locale", ["en", "ja"]) };
+        const service = mount({
+            characters: [{ profile }],
+            sets: [set],
+            assets: [
+                { id: "mei-en", type: AssetType.Image, tags: ["locale:en"] },
+                { id: "mei-ja", type: AssetType.Image, tags: ["locale:ja"] },
+            ],
+        });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()].sort()).toEqual(["mei-en", "mei-ja"]);
+        expect(sitesOf(service, "mei-ja")[0].detail).toBe("Happy + Coat › Dialog avatar");
     });
 });
 

@@ -8,6 +8,7 @@ import { BlueprintNodeCatalogService } from "../ui-editor/BlueprintNodeCatalogSe
 import { VoiceService } from "../voice/VoiceService";
 import { CharacterService } from "../core/CharacterService";
 import type { CharacterAppearance } from "../character/CharacterAppearance";
+import type { CharacterProfile } from "../character/CharacterProfile";
 import { BrandService } from "../brand/BrandService";
 import { ProjectService } from "../core/ProjectService";
 import { AssetsService } from "../core/AssetsService";
@@ -40,6 +41,7 @@ import {
 } from "./referenceModel";
 import { lookupAssetIdForToken } from "@/lib/workspace/assets/assetUrlTokens";
 import { uiAssetSlotAcceptsSets } from "@shared/build/uiAssetSlots";
+import { characterAvatarKeyLabel } from "@shared/utils/characterAvatar";
 import { BLUEPRINT_SET_LEGAL_PARAM_KEYS } from "@shared/build/blueprintAssetSlots";
 import { parsePluginStore, pluginStoreNamespace } from "@shared/utils/pluginStorage";
 import { FsRejectErrorCode } from "@shared/types/os";
@@ -126,6 +128,31 @@ function listAppearanceAssets(appearance: CharacterAppearance): ReferenceScannab
     }
 }
 
+/**
+ * The pictures an author chose as a character's dialog avatars: the default, which is the only one a
+ * character drawn by a runtime has, and one per look that was given artwork of its own.
+ */
+function listAvatarAssets(profile: CharacterProfile): ReferenceScannableCharacterAsset[] {
+    const { appearance } = profile;
+    const looks = { poses: appearance.getPoses(), axes: appearance.getAxes() };
+    return [
+        {
+            slot: "avatar",
+            detail: translate(CHARACTER_DEFAULT_AVATAR_LABEL),
+            assetId: profile.getDefaultAvatarAssetId(),
+            field: "avatar",
+        },
+        ...Object.entries(appearance.getAvatars()).map(([key, entry]) => ({
+            slot: `avatar:${key}`,
+            detail: [characterAvatarKeyLabel(looks, key), translate(CHARACTER_AVATAR_LABEL)]
+                .filter(Boolean)
+                .join(" › "),
+            assetId: entry.overrideAssetId,
+            field: "avatar",
+        })),
+    ];
+}
+
 const REBUILD_DEBOUNCE_MS = 300;
 
 /**
@@ -142,6 +169,8 @@ const UI_SLICE_LOCATION: TranslationKey = "properties.references.kind.uiElement"
 const CHARACTER_SLICE_LOCATION: TranslationKey = "properties.references.kind.character";
 /** What the character editor calls the row a model is chosen in. */
 const CHARACTER_MODEL_LABEL: TranslationKey = "characters.editor.puppet.stepModel";
+const CHARACTER_DEFAULT_AVATAR_LABEL: TranslationKey = "characters.properties.defaultAvatar";
+const CHARACTER_AVATAR_LABEL: TranslationKey = "characters.editor.avatar";
 /** Project -> Design. One per project, named for the sub-page an author would go to. */
 const DESIGN_SLICE_LOCATION: TranslationKey = "properties.references.defaultFonts";
 /** What a failure to list the plugins names as its place: the panel an author would go to. */
@@ -1040,7 +1069,10 @@ export class ReferenceService extends Service<ReferenceService> {
                 return {
                     id: character.profile.getId(),
                     name: character.profile.getName(),
-                    appearanceAssets: listAppearanceAssets(character.profile.appearance),
+                    appearanceAssets: [
+                        ...listAppearanceAssets(character.profile.appearance),
+                        ...listAvatarAssets(character.profile),
+                    ],
                     behaviours: character.profile.getBehaviours(),
                 };
             });

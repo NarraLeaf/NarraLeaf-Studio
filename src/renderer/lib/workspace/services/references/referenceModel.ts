@@ -1305,10 +1305,10 @@ export interface ReferenceScannableCharacter {
     id: string;
     name: string;
     /**
-     * Every asset the appearance uses, with a slot key that stays stable across renames and a
-     * human-readable detail. Flattened by the caller because the appearance kinds address their
-     * assets differently — a preset character by pose, a layered one by layer and tag, one drawn by
-     * a runtime by its single model — and a reference does not care which.
+     * Every asset the appearance and the dialog avatars use, with a slot key that stays stable
+     * across renames and a human-readable detail. Flattened by the caller because the appearance
+     * kinds address their assets differently — a preset character by pose, a layered one by layer
+     * and tag, one drawn by a runtime by its single model — and a reference does not care which.
      */
     appearanceAssets: readonly ReferenceScannableCharacterAsset[];
     /** The rows its behaviours play, by the event that plays them: a line's speaking pose, its sound. */
@@ -1316,11 +1316,12 @@ export interface ReferenceScannableCharacter {
 }
 
 /**
- * Character slice: every asset the appearance uses, and every asset its behaviours' rows name.
+ * Character slice: every asset the appearance and the dialog avatars use, and every asset its
+ * behaviours' rows name.
  *
- * The profile thumbnail is not one of them. It is a crop Studio writes to the editor's own files,
- * not an asset in the library, so it has no library entry to find and nothing an asset rename or
- * delete could break.
+ * The profile thumbnail and the avatars Studio bakes are not among them. They are crops Studio
+ * writes to files of its own, not assets in the library, so they have no library entry to find and
+ * nothing an asset rename or delete could break.
  */
 export function extractCharacterAssetReferences(
     characters: readonly ReferenceScannableCharacter[],
