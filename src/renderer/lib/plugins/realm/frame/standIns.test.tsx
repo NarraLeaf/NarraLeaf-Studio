@@ -189,6 +189,20 @@ describe("a select in a plugin's view", () => {
         await settle();
         expect(host.last()).toMatchObject({ kind: "combobox", props: { value: "b", filterOptions: false } });
     });
+
+    it("leaves a key an input method is using alone", async () => {
+        const host = studio();
+        inView(<Combobox options={OPTIONS} value="b" filterOptions={false} />);
+        const field = screen.getByRole("textbox") as HTMLInputElement;
+        // Enter confirming a conversion, as Chromium marks it both ways.
+        fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+        fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+        await settle();
+        expect(host.shown).toHaveLength(0);
+        fireEvent.keyDown(field, { key: "Enter" });
+        await settle();
+        expect(host.last()).toMatchObject({ kind: "combobox" });
+    });
 });
 
 describe("a context menu in a plugin's view", () => {
