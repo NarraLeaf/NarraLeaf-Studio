@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { customCommandLibrary } from "@shared/story/customCommands";
+import type { StoryCustomCommand } from "@shared/types/story/customCommands";
 import type { WeatherBakeSpec } from "@shared/weather/model";
 import { Services, type WorkspaceContext } from "../services";
 import { WeatherPrebakeService } from "./WeatherPrebakeService";
@@ -19,6 +21,8 @@ let storyChanged: (() => void) | null = null;
 let libraryChanged: (() => void) | null = null;
 let uiChanged: (() => void) | null = null;
 let configChanged: (() => void) | null = null;
+let commandsChanged: (() => void) | null = null;
+let customCommands: StoryCustomCommand[] = [];
 let documents: Record<string, unknown> = {};
 let loads: string[] = [];
 let stageSize = { width: 1920, height: 1080 };
@@ -80,6 +84,14 @@ async function mount(): Promise<WeatherPrebakeService> {
                                 return document;
                             },
                         };
+                    case Services.StoryCustomCommands:
+                        return {
+                            onCommandsChanged: (handler: () => void) => {
+                                commandsChanged = handler;
+                                return () => { commandsChanged = null; };
+                            },
+                            library: () => customCommandLibrary(customCommands),
+                        };
                     case Services.UIDocument:
                         return {
                             onDocumentChanged: (handler: () => void) => {
@@ -118,6 +130,8 @@ describe("WeatherPrebakeService", () => {
         libraryChanged = null;
         uiChanged = null;
         configChanged = null;
+        commandsChanged = null;
+        customCommands = [];
         documents = {};
         stageSize = { width: 1920, height: 1080 };
         frameRate = 30;
@@ -159,6 +173,22 @@ describe("WeatherPrebakeService", () => {
         expect(loads).toEqual(["story-1", "story-2"]);
         expect(submissions).toHaveLength(1);
         expect(submissions[0].specs.map(spec => spec.ref.seed)).toEqual(["snow", "rain"]);
+
+        service.dispose();
+    });
+
+    it("covers weather a scene asks for through a custom command", async () => {
+        const service = await mount();
+        const call = { ...vfxRow("row-0", "unused"), kind: "action", payload: { action: "customCommand", commandId: "storm", args: {} } };
+        const story = storyWith("story-1", ["unused"]);
+        story.scenes["scene-1"].blocks = { "row-0": call } as unknown as typeof story.scenes["scene-1"]["blocks"];
+        documents["story-1"] = story;
+        customCommands = [{ id: "storm", name: "storm", params: [], rows: [{ block: { ...vfxRow("r", "rain"), kind: "action" }, bindings: [] }] }] as unknown as StoryCustomCommand[];
+
+        commandsChanged?.();
+        await vi.advanceTimersByTimeAsync(6000);
+
+        expect(submissions.at(-1)?.specs.map(spec => spec.ref.seed)).toEqual(["rain"]);
 
         service.dispose();
     });
