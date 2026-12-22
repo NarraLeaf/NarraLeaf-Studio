@@ -231,6 +231,7 @@ export const build = {
         generateKeyTitle: "保存 Player 发行者私钥",
         generateKeyHint: "Studio 先把私钥保存到你选的位置作为备份，再放进本机的凭据库。请妥善保管这份文件：玩家安装过的游戏会认定这把密钥，换掉它，每台设备在下次更新时都会看到警告",
         generateKeyNeedsLabel: "先填写名称",
+        generateKeyInProject: "密钥不能保存在项目文件夹内：获得该项目的人可以用它以你的名义签名。请选择项目以外的位置",
         kind: {
             "windows-pfx": "证书文件",
             "windows-store": "Windows 证书存储",

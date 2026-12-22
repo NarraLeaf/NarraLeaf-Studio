@@ -212,6 +212,7 @@ export const build = {
         generateKeyTitle: "儲存 Player 發行者私鑰",
         generateKeyHint: "Studio 先把私鑰儲存到你選的位置作為備份，再放進本機的憑證庫。請妥善保管這份檔案：玩家安裝過的遊戲會認定這把金鑰，換掉它，每台裝置在下次更新時都會看到警告",
         generateKeyNeedsLabel: "先填寫名稱",
+        generateKeyInProject: "金鑰不能儲存在專案資料夾內：取得該專案的人可以用它以你的名義簽章。請選擇專案以外的位置",
         kind: {
             "windows-pfx": "憑證檔案",
             "windows-store": "Windows 憑證儲存",

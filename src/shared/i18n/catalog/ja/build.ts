@@ -233,6 +233,7 @@ export const build = {
         generateKeyTitle: "Player 発行者の秘密鍵を保存",
         generateKeyHint: "Studio は秘密鍵を選んだ場所にバックアップとして保存してから、このマシンの資格情報庫に追加する。このファイルは大切に保管すること。インストール済みのゲームはこのキーを記憶しており、差し替えると次の更新で全員に警告が表示される",
         generateKeyNeedsLabel: "先に名前を入力",
+        generateKeyInProject: "キーはプロジェクトのフォルダー内には保存できない。プロジェクトを受け取った人があなたの名前で署名できてしまう。別の場所を選ぶ",
         kind: {
             "windows-pfx": "証明書ファイル",
             "windows-store": "Windows の証明書ストア",

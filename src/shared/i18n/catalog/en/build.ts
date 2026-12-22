@@ -252,6 +252,7 @@ export const build = {
         generateKeyTitle: "Save the Player publisher key",
         generateKeyHint: "Studio saves the private key where you choose, as your backup, then adds it to this machine's vault. Keep that file safe: installed copies of your games pin this key, and replacing it shows every player a warning on the next update.",
         generateKeyNeedsLabel: "Enter a name first",
+        generateKeyInProject: "The key cannot be saved inside the project: anyone the project is shared with could sign as you. Choose a folder outside it.",
         kind: {
             "windows-pfx": "Certificate file",
             "windows-store": "Windows certificate store",
