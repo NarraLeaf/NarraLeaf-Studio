@@ -16,6 +16,7 @@ export const assets = {
     history: {
         deleteAsset: "delete {name}",
         deleteGroup: "delete folder {name}",
+        deleteUnused: "delete {count} unused assets",
         // Replace File… on an asset, and converting an asset in place. `name` is the asset's name
         // before the step.
         replaceContent: "replace {name}",

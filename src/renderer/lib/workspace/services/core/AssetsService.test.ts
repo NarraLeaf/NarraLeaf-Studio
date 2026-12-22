@@ -564,6 +564,26 @@ describe("AssetsService deletion undo", () => {
         expect(fakeDisk.get("assets/content/asset-2")).toBe("bytes-of-asset-2");
     });
 
+    it("takes a clean-up's unused assets back in one step, and deletes none of them when one is used", async () => {
+        const a = imageAsset("asset-1");
+        const b = imageAsset("asset-2");
+        seedPayload("asset-1");
+        seedPayload("asset-2");
+        const { service, metadata, history } = createHarness([a, b]);
+
+        expect(await service.deleteUnusedAssets([a, b])).toBe(2);
+        expect(Object.keys(metadata[AssetType.Image])).toEqual([]);
+        expect(history.undo(projectHistoryScope())).toBe(true);
+        await history.settled();
+        expect(history.canUndo(projectHistoryScope())).toBe(false);
+        expect(Object.keys(metadata[AssetType.Image]).sort()).toEqual(["asset-1", "asset-2"]);
+        expect(fakeDisk.get("assets/content/asset-2")).toBe("bytes-of-asset-2");
+
+        const used = createHarness([a, b], { references: { "asset-2": ["First Day"] } });
+        await expect(used.service.deleteUnusedAssets([a, b])).rejects.toThrow();
+        expect(Object.keys(used.metadata[AssetType.Image]).sort()).toEqual(["asset-1", "asset-2"]);
+    });
+
     it("restores a nested folder tree from the inside out", async () => {
         const inner = imageAsset("asset-1", { groupId: "group-child" });
         seedPayload("asset-1");

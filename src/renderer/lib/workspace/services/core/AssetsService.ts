@@ -2583,6 +2583,43 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
     }
 
     /**
+     * Delete assets nothing uses as ONE undo step, and answer how many went.
+     *
+     * Guarded like any other programmatic delete, and all together: one that is used after all stops
+     * the whole call rather than being skipped, since the caller's list is then out of date.
+     */
+    public async deleteUnusedAssets(assets: readonly Asset<AssetType, AssetSource>[]): Promise<number> {
+        if (assets.length === 0) {
+            return 0;
+        }
+        const blocked = await this.findDeleteBlocker(assets);
+        if (blocked) {
+            throw new Error(blocked);
+        }
+        const outer = this.assetDeletionBatch;
+        const batch: AssetRestorePlan[] = [];
+        let deleted = 0;
+        this.assetDeletionBatch = batch;
+        try {
+            await this.transaction(async () => {
+                for (const asset of assets) {
+                    const result = await this.deleteAsset(asset, { allowReferenced: true });
+                    if (result.success) {
+                        deleted += 1;
+                    }
+                }
+            });
+        } finally {
+            this.assetDeletionBatch = outer;
+            this.recordAssetDeletion(batch, {
+                key: "assets.history.deleteUnused" as TranslationKey,
+                params: { count: batch.length },
+            });
+        }
+        return deleted;
+    }
+
+    /**
      * Delete one asset and keep everything needed to bring it back.
      *
      * Shared by {@link deleteAsset} and the group cascade so the two cannot drift: whatever a

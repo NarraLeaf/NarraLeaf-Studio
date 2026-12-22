@@ -1,6 +1,6 @@
 /**
- * Project clean-up: which blueprint nodes count as debris, that formatting settles, and which
- * comments and translations count as orphaned.
+ * Project clean-up: which blueprint nodes count as debris, which comments and translations count as
+ * orphaned, and which assets count as unused.
  *
  * Comments in English per project convention.
  */
@@ -15,7 +15,6 @@ import {
     orphanCommentThreadIds,
     runProjectCleanup,
     scanProjectCleanup,
-    withFormattedLayout,
     withoutDanglingNodes,
 } from "./projectCleanup";
 
@@ -78,21 +77,6 @@ describe("dangling blueprint nodes", () => {
     });
 });
 
-describe("formatting every blueprint", () => {
-    it("moves stacked cards apart, and is settled after one pass", () => {
-        const formatted = withFormattedLayout(blueprint(graph()));
-        expect(formatted).not.toBeNull();
-        const nodes = formatted!.graphs.events.layer.graph!.nodes!;
-        expect(nodes.print.meta?.editorLayout).not.toEqual(nodes.head.meta?.editorLayout);
-        expect(withFormattedLayout(formatted!)).toBeNull();
-    });
-
-    it("leaves a blueprint with only comments untouched", () => {
-        const ir: BlueprintGraphIr = { nodes: { note: { id: "note", type: "blueprint.flow.comment", meta: at(5, 5) } }, edges: [] };
-        expect(withFormattedLayout(blueprint(ir))).toBeNull();
-    });
-});
-
 describe("orphaned comments and translations", () => {
     it("finds threads whose row is gone", () => {
         const thread = (id: string, blockId: string) => ({ id, blockId }) as StoryCommentThread;
@@ -143,7 +127,7 @@ describe("a project with a story that will not open", () => {
                 deleteThreads,
             },
             [Services.UIGraph]: { getDocument: () => ({ blueprintDocument: { blueprints: {} } }) },
-            [Services.Character]: { listCharacter: () => [] },
+            [Services.Assets]: { getAssets: () => ({}) },
             [Services.Build]: { isBuilding: () => false },
             [Services.Preview]: { getStatus: () => "idle" },
             [Services.FileSystem]: { isDirExists: async () => ({ ok: true, data: false }) },
@@ -155,13 +139,12 @@ describe("a project with a story that will not open", () => {
         return { ctx, applyUnitEdits, deleteThreads };
     }
 
-    const selection = { tasks: new Set(["orphanComments", "orphanTranslations"] as const), overwriteAvatars: false };
-    const detect = async () => null;
+    const selection = new Set(["orphanComments", "orphanTranslations"] as const);
 
     it("says which story it is, and deletes neither translations nor comments", async () => {
         const { ctx, applyUnitEdits, deleteThreads } = mount(true);
         expect((await scanProjectCleanup(ctx)).unreadableStories).toEqual(["Side"]);
-        await expect(runProjectCleanup(ctx, selection, detect as never)).rejects.toThrow("Side");
+        await expect(runProjectCleanup(ctx, selection, new Set())).rejects.toThrow("Side");
         expect(applyUnitEdits).not.toHaveBeenCalled();
         expect(deleteThreads).not.toHaveBeenCalled();
     });
@@ -169,8 +152,63 @@ describe("a project with a story that will not open", () => {
     it("deletes only what no story has once every story opens", async () => {
         const { ctx, applyUnitEdits, deleteThreads } = mount(false);
         expect((await scanProjectCleanup(ctx)).unreadableStories).toEqual([]);
-        await runProjectCleanup(ctx, selection, detect as never);
+        await runProjectCleanup(ctx, selection, new Set());
         expect(applyUnitEdits).toHaveBeenCalledWith("ja", { set: {}, remove: ["gone"] });
         expect(deleteThreads).toHaveBeenCalledWith(["t2"]);
+    });
+});
+
+describe("unused assets", () => {
+    function mount() {
+        const asset = (id: string, type: string) => ({ id, type, name: `${id}.file` });
+        const deleteUnusedAssets = vi.fn(async (assets: readonly unknown[]) => assets.length);
+        const services: Partial<Record<Services, unknown>> = {
+            [Services.Story]: {
+                loadAllStories: async () => undefined,
+                listStories: () => [{ id: "one", name: "Main" }],
+                // A field the usage index does not know: the id is written all the same.
+                getLoadedStoryDocument: () => ({ id: "one", scenes: {}, sceneOrder: [], extra: { clip: "img-mentioned" } }),
+            },
+            [Services.Localization]: { loadAllDocuments: async () => [], unitsOf: () => ({}) },
+            [Services.StoryComments]: { listThreads: () => [] },
+            [Services.UIGraph]: { getDocument: () => ({ blueprintDocument: { blueprints: {} } }) },
+            [Services.Assets]: {
+                getAssets: () => ({
+                    image: Object.fromEntries(["img-used", "img-mentioned", "img-loose"].map(id => [id, asset(id, "image")])),
+                    audio: { "aud-loose": asset("aud-loose", "audio") },
+                }),
+                // The sounds are in doubt: a blueprint picks one by a computed name.
+                findAssetReferences: async (_ids: string[], [type]: string[]) => ({
+                    checked: type !== "audio",
+                    references: new Map(type === "image" ? [["img-used", [{}]]] : []),
+                }),
+                deleteUnusedAssets,
+            },
+            [Services.Build]: { isBuilding: () => false },
+            [Services.Preview]: { getStatus: () => "idle" },
+            [Services.FileSystem]: { isDirExists: async () => ({ ok: true, data: false }) },
+        };
+        const ctx = {
+            project: { resolve: (path: unknown) => String(path) },
+            services: { get: (id: Services) => services[id] },
+        } as unknown as WorkspaceContext;
+        return { ctx, deleteUnusedAssets };
+    }
+
+    it("are what the index and the stored text both leave out, less the kinds in doubt", async () => {
+        const { ctx, deleteUnusedAssets } = mount();
+        expect((await scanProjectCleanup(ctx)).unusedAssets).toEqual({
+            assets: [{ id: "img-loose", name: "img-loose.file" }],
+            withheld: true,
+        });
+
+        expect(await runProjectCleanup(ctx, new Set(["unusedAssets"] as const), new Set(["img-loose"]))).toEqual({ unusedAssets: 1 });
+        expect(deleteUnusedAssets.mock.calls[0][0]).toEqual([expect.objectContaining({ id: "img-loose" })]);
+    });
+
+    it("are never deleted beyond the ones that were listed", async () => {
+        const { ctx, deleteUnusedAssets } = mount();
+        await runProjectCleanup(ctx, new Set(["unusedAssets"] as const), new Set());
+        expect(deleteUnusedAssets).toHaveBeenCalledWith([]);
     });
 });
