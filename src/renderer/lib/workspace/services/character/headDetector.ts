@@ -13,7 +13,7 @@ import { createIdleSessionCache } from "./headDetectorSession";
  * The model and the runtime come from `app://windows/ml/`, which the main process answers from
  * Studio's own files (`mlAssets.ts`): nothing here reaches the network. Single-threaded and on this
  * thread: more threads need a cross-origin-isolated window, and a proxy worker would load the whole
- * workspace bundle a second time. A picture takes about a quarter of a second, and a batch yields
+ * workspace bundle a second time. A picture takes a fraction of a second, and a batch yields
  * between pictures (see `avatarAutoFrame.ts`).
  */
 

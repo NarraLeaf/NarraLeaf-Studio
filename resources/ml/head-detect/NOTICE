@@ -1,0 +1,8 @@
+This product includes software and model architecture from Megvii YOLOX.
+
+YOLOX
+Copyright (c) 2021-2022 Megvii Inc. All rights reserved.
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Repository: https://github.com/Megvii-BaseDetection/YOLOX
+Tested commit: 6ddff4824372906469a7fae2dc3206c7aa4bbaee

@@ -139,7 +139,7 @@ async function decodeLayer(assets: AssetsService, assetId: string): Promise<Imag
     return createImageBitmap(new Blob([new Uint8Array((fetched.data as { data: Uint8Array }).data)])).catch(() => null);
 }
 
-/** Let the window paint between pictures: inference holds this thread for a quarter of a second. */
+/** Let the window paint between pictures: inference briefly holds this thread. */
 const yieldToWindow = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 export async function autoFrameAvatars(ctx: WorkspaceContext, options: AutoFrameOptions): Promise<AutoFrameReport> {
