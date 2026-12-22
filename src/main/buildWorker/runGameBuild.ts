@@ -319,6 +319,8 @@ export async function runGameBuild(config: GameBuildWorkerConfig, log: GameBuild
             packagePath,
             manifest: config.player.manifest,
             indexHtml: config.player.indexHtml,
+            playerScript: config.player.playerScript,
+            ...(config.player.extraFiles ? { extraFiles: config.player.extraFiles } : {}),
             ...(config.player.signingKeyFile ? { signingKeyFile: config.player.signingKeyFile } : {}),
         });
         log(

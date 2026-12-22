@@ -107,7 +107,6 @@ describe("packagePlayerGame signing", () => {
         sourceDir = path.join(root, "web");
         await mkdir(sourceDir, { recursive: true });
         await writeFile(path.join(sourceDir, "index.html"), '<!doctype html><script src="./web.js"></script>');
-        await writeFile(path.join(sourceDir, "player.js"), "/* player bridge */");
     });
 
     afterEach(async () => {
@@ -127,6 +126,7 @@ describe("packagePlayerGame signing", () => {
                 allowQuickStart: true,
             }),
             indexHtml: buildPlayerIndexHtml(await readFile(path.join(sourceDir, "index.html"), "utf-8")),
+            playerScript: "/* player bridge */",
             ...(signingKeyFile ? { signingKeyFile } : {}),
         });
         const bytes = await readFile(packagePath);
@@ -163,6 +163,7 @@ describe("packagePlayerGame signing", () => {
                 allowQuickStart: true,
             }),
             indexHtml: buildPlayerIndexHtml(await readFile(path.join(sourceDir, "index.html"), "utf-8")),
+            playerScript: "/* player bridge */",
             signingKeyFile: path.join(root, "gone.pem"),
         })).rejects.toThrow(/could not be read/);
         await expect(readFile(packagePath)).rejects.toThrow();

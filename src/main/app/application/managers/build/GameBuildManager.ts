@@ -6,6 +6,7 @@ import crypto from "crypto";
 import os from "os";
 import { existsSync } from "fs";
 import { unpatchedFsPromises as fs } from "../../../../utils/unpatchedFs";
+import { readFile as readStudioFile } from "fs/promises";
 import path from "path";
 import { app as electronApp, safeStorage, shell, utilityProcess, type UtilityProcess } from "electron";
 import { ASSET_ARCHIVE_FILENAME, ARCHIVE_READER_FILENAME, wrapPackKey } from "@narraleaf/bindings";
@@ -129,13 +130,14 @@ import { getWorkspaceFreeze, workspaceFrozenMessage } from "../../utils/workspac
 import { certificateContainer, certificateExpiry, inspectCertificateFile } from "../security/certificateInspect";
 import { SigningVault, type SecretSealer } from "../security/signingVault";
 import {
+    PLAYER_RUNTIME_FILE,
     type GameRuntimeArtifactCompileResult,
     type GameRuntimePluginSource,
     type OptimizedAssetFile,
 } from "../preview/compiler/gameRuntimeArtifactCompiler";
 import { compileGameRuntimeArtifactInWorker } from "../preview/compiler/compileGameRuntimeArtifactInWorker";
 import { buildWebIndexHtml, WEB_APPLE_TOUCH_FILENAME, WEB_FAVICON_FILENAME } from "../preview/compiler/webShell";
-import { copyPlayerTileImages } from "../../../../buildWorker/packagePlayerGame";
+import { resolvePlayerTileImages } from "../../../../buildWorker/packagePlayerGame";
 import { formatPreviewProcessOutput } from "../preview/PreviewManager";
 import { selectProjectRuntimePlugins, type RuntimePluginPackSelection } from "../preview/selectRuntimePlugins";
 import type {
@@ -2288,23 +2290,22 @@ export class GameBuildManager {
                 .then(() => true)
                 .catch(() => false);
             /**
-             * Tile artwork is project content, not a game asset, so it is copied beside the
-             * compiled site for this package only. The paths in the manifest are package-relative
+             * Tile artwork is project content, not a game asset, so it goes into this package
+             * alone, read from where the project keeps it. The paths in the manifest are package-relative
              * and are what the launcher draws; a missing or unreadable file leaves that tile to the
              * launcher's generated fallback rather than failing an otherwise complete export.
              */
             const icons: { tile?: string; wide?: string; large?: string } = favicon
                 ? { tile: WEB_FAVICON_FILENAME }
                 : {};
-            const tileCopy = await copyPlayerTileImages({
+            const tiles = await resolvePlayerTileImages({
                 projectRoot: projectPath,
-                appDir: webArtifact.appDir,
                 ...(settings.tiles ? { tiles: settings.tiles } : {}),
             });
-            for (const warning of tileCopy.warnings) {
+            for (const warning of tiles.warnings) {
                 this.emit(session, { level: "warning", source: "Build", message: warning });
             }
-            Object.assign(icons, tileCopy.icons);
+            Object.assign(icons, tiles.icons);
             const manifest = buildPlayerManifest({
                 gameId,
                 title: identity.productName,
@@ -2322,6 +2323,9 @@ export class GameBuildManager {
                 fileName: playerExportFileName(identity.artifactBaseName, identity.version),
                 manifest,
                 indexHtml,
+                // Studio's own file, which an installed Studio keeps inside its archive.
+                playerScript: await readStudioFile(path.join(runtimeDistDir, PLAYER_RUNTIME_FILE), "utf-8"),
+                ...(Object.keys(tiles.files).length > 0 ? { extraFiles: tiles.files } : {}),
                 ...(playerSigning ? { signingKeyFile: playerSigning.keyFile } : {}),
             };
             this.emit(session, {
