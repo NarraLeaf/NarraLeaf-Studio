@@ -997,17 +997,19 @@ export const workspace = {
             signedOut: "登录已失效，请重新登录",
         },
         notifications: {
-            label: "通知",
+            label: "团队",
             empty: "没有通知",
             markAllRead: "全部标为已读",
             mention: "{who} 在批注中提及你",
             reply: "{who} 回复你参与的批注",
             assigned: "{who} 向你指派待办",
-            "review-requested": "{who} 请你评审",
-            "review-answered": "{who} 已回复你的评审请求",
+            "review-requested": "{who} 请你审核",
+            "review-answered": "{who} 已回复你的审核请求",
             "access-requested": "{who} 申请权限",
             "access-decided": "{who} 已处理你的权限申请",
             watch: "{who} 更新了你关注的内容",
+            picture: "（图片）",
+            openFailed: "未能在浏览器中打开对应页面",
         },
         projectUnavailableHere: "团队项目中不可用",
         // 版本轨道冻结条上离开会话的出口。按它离开的模式命名，也按离开对本窗口的含义命名。
@@ -1118,7 +1120,8 @@ export const workspace = {
         },
         // 工作区通知（右栏面板与状态栏入口；所有 toast 的环形历史）。
         notifications: {
-            title: "工作区通知",
+            title: "通知",
+            workspace: "工作区",
             clearAll: "清空",
             empty: "还没有消息",
             queued: {
@@ -1235,7 +1238,7 @@ export const workspace = {
                 unsavedChanges: "未保存的更改",
                 wordCount: "故事统计",
                 shortcuts: "快捷键与鼠标操作",
-                notifications: "工作区通知",
+                notifications: "通知",
                 theme: "主题切换",
                 zoom: "缩放比例",
                 version: "版本",

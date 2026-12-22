@@ -21,7 +21,7 @@ export {
 export { TeamAccountAvatar } from "./TeamAccountAvatar";
 export { TeamProjectProvider, useTeamProjectSurface } from "./TeamProjectContext";
 export { StoryCommentsTeamSyncMount } from "./StoryCommentsTeamSync";
-export { TeamNotificationsBell } from "./TeamNotificationsBell";
+export { TeamNotificationList, TeamNotificationsProvider, useTeamNotifications } from "./TeamNotifications";
 export { TeamRoleNotice } from "./TeamRoleNotice";
 export { TeamAssetRequestPrompt } from "./TeamAssetRequestPrompt";
 export { TeamPlaytestFeedbackPrompt } from "./TeamPlaytestFeedbackPrompt";

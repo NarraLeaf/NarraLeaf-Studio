@@ -1006,7 +1006,7 @@ export const workspace = {
             signedOut: "サインインの有効期限が切れました。もう一度サインインしてください",
         },
         notifications: {
-            label: "通知",
+            label: "チーム",
             empty: "通知はない",
             markAllRead: "すべて既読にする",
             mention: "{who} がコメントであなたに言及した",
@@ -1017,6 +1017,8 @@ export const workspace = {
             "access-requested": "{who} が権限を申請しました",
             "access-decided": "{who} があなたの権限申請に回答しました",
             watch: "{who} があなたのウォッチ中の内容を更新しました",
+            picture: "（画像）",
+            openFailed: "ブラウザーでページを開けませんでした",
         },
         projectUnavailableHere: "チームプロジェクトでは使用できない",
         // バージョンレールの凍結ストリップにある、セッションからの出口。抜けるモードの名前で、
@@ -1133,7 +1135,8 @@ export const workspace = {
         },
         // ワークスペース通知（右ドックのパネルとステータスバーの項目。すべてのトーストを一定数まで残す）。
         notifications: {
-            title: "ワークスペース通知",
+            title: "通知",
+            workspace: "ワークスペース",
             clearAll: "消去",
             empty: "まだ何もない",
             queued: {
@@ -1252,7 +1255,7 @@ export const workspace = {
                 unsavedChanges: "未保存の変更",
                 wordCount: "ストーリーの統計",
                 shortcuts: "ショートカットとマウス操作",
-                notifications: "ワークスペース通知",
+                notifications: "通知",
                 theme: "テーマの切り替え",
                 zoom: "拡大率",
                 version: "バージョン",

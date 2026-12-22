@@ -1077,7 +1077,7 @@ export const workspace = {
             signedOut: "This sign-in has expired. Sign in again",
         },
         notifications: {
-            label: "Notifications",
+            label: "Team",
             empty: "No notifications",
             markAllRead: "Mark all read",
             mention: "{who} mentioned you in a comment",
@@ -1088,6 +1088,8 @@ export const workspace = {
             "access-requested": "{who} asked for access",
             "access-decided": "{who} answered your access request",
             watch: "{who} changed something you watch",
+            picture: "(picture)",
+            openFailed: "The page could not be opened in the browser",
         },
         projectUnavailableHere: "Unavailable in a Team project.",
         // The way out of the session, in the version rail's frozen strip. Named after the mode it
@@ -1213,7 +1215,8 @@ export const workspace = {
         },
         // Workspace notifications (right-dock panel and its status-bar entry; ring-buffered history of all toasts).
         notifications: {
-            title: "Workspace Notifications",
+            title: "Notifications",
+            workspace: "Workspace",
             clearAll: "Clear",
             empty: "No messages yet",
             // Under the toast stack when the corner cannot hold every card at once. Read with
@@ -1344,7 +1347,7 @@ export const workspace = {
                 unsavedChanges: "Unsaved changes",
                 wordCount: "Story stats",
                 shortcuts: "Shortcuts and mouse actions",
-                notifications: "Workspace Notifications",
+                notifications: "Notifications",
                 theme: "Theme switcher",
                 zoom: "Zoom level",
                 version: "Version",

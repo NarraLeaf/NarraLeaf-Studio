@@ -16,7 +16,7 @@ import { MENU_BAR_MODE_DEFAULT, MENU_BAR_MODE_KEY, MenuBarMode, resolveMenuBarMo
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { ControlBar } from "./ControlBar";
 import { UpdateIndicator } from "./UpdateIndicator";
-import { StoryCommentsTeamSyncMount, TeamAccountAvatar, TeamNotificationsBell, TeamEditingNotice, TeamAssetLockNotice, TeamProjectProvider, TeamRoleNotice, TeamAssetRequestPrompt, TeamPlaytestFeedbackPrompt } from "../../modules/team";
+import { StoryCommentsTeamSyncMount, TeamAccountAvatar, TeamNotificationsProvider, TeamEditingNotice, TeamAssetLockNotice, TeamProjectProvider, TeamRoleNotice, TeamAssetRequestPrompt, TeamPlaytestFeedbackPrompt } from "../../modules/team";
 import { NotificationContainer } from "../ui/NotificationContainer";
 import { DialogContainer } from "../ui/DialogContainer";
 import { ResizableHandle } from "../ui/ResizableHandle";
@@ -916,6 +916,7 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
 
     return (
         <TeamProjectProvider surface={versionSurface}>
+        <TeamNotificationsProvider>
             <StoryCommentsTeamSyncMount />
             <TeamRoleNotice />
             <TeamAssetRequestPrompt />
@@ -976,8 +977,6 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
                     }
                     controlBar={
                         <>
-                            {/* Team notifications, left of the window's own controls. */}
-                            <TeamNotificationsBell />
                             {/* The software update, directly left of the dock toggles, while there
                                 is one to show. */}
                             <UpdateIndicator />
@@ -1172,6 +1171,7 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
                 <NotificationContainer rightInset={RAIL_SELECTOR_WIDTH} bottomInset={statusBarHeight} />
                 <DialogContainer />
             </div>
+        </TeamNotificationsProvider>
         </TeamProjectProvider>
     );
 }

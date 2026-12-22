@@ -970,17 +970,19 @@ export const workspace = {
                 signedOut: "登入已失效，請重新登入"
             },
             notifications: {
-                label: "通知",
+                label: "團隊",
                 empty: "沒有通知",
                 markAllRead: "全部標為已讀",
                 mention: "{who} 在註解中提及你",
                 reply: "{who} 回覆你參與的註解",
                 assigned: "{who} 向你指派待辦",
-                "review-requested": "{who} 請你評審",
-                "review-answered": "{who} 已回覆你的評審請求",
+                "review-requested": "{who} 請你審核",
+                "review-answered": "{who} 已回覆你的審核請求",
                 "access-requested": "{who} 申請權限",
                 "access-decided": "{who} 已處理你的權限申請",
-                watch: "{who} 更新了你關注的內容"
+                watch: "{who} 更新了你關注的內容",
+                picture: "（圖片）",
+                openFailed: "未能在瀏覽器中開啟對應頁面",
             },
             projectUnavailableHere: "團隊專案中無法使用",
             projectFrozenTitle: "團隊專案：修改由團隊伺服器同步",
@@ -1077,7 +1079,8 @@ export const workspace = {
             }
         },
         notifications: {
-            title: "工作區通知",
+            title: "通知",
+            workspace: "工作區",
             clearAll: "清空",
             empty: "還沒有訊息",
             queued: {
@@ -1177,7 +1180,7 @@ export const workspace = {
                 unsavedChanges: "未儲存的變更",
                 wordCount: "故事統計",
                 shortcuts: "快速鍵與滑鼠操作",
-                notifications: "工作區通知",
+                notifications: "通知",
                 theme: "主題切換",
                 zoom: "縮放比例",
                 version: "版本",
