@@ -44,6 +44,7 @@ const ALLOWED_SOURCE_FILES = new Set([
     'src/renderer/lib/components/elements/Card.tsx',
     'src/renderer/lib/components/elements/DropIndicator.tsx',
     'src/renderer/lib/components/elements/Input.tsx',
+    'src/renderer/lib/components/elements/mixedValue.tsx',
     'src/renderer/lib/components/elements/ModalParts.tsx',
     'src/renderer/lib/components/elements/Progress.tsx',
     'src/renderer/lib/components/elements/SelectTrigger.tsx',

@@ -30,6 +30,15 @@ export function getUiSurfaceEditorTabId(target: { surfaceId?: string; componentI
     return target.surfaceId ? `${SURFACE_TAB_PREFIX}${target.surfaceId}` : null;
 }
 
+/**
+ * Whether the interface editor offers to open in a window of its own.
+ *
+ * Not yet: in a detached window an element can be selected but shows no frame and cannot be dragged or
+ * resized, and its properties stay in the workspace. Turn this on once the canvas works there; both
+ * places that offer it - the canvas toolbar and a page card's menu - read it from here.
+ */
+export const UI_SURFACE_EDITOR_WINDOWS_OFFERED: boolean = false;
+
 export type UiSurfaceEditorDetachTarget = {
     /** A page or Game UI. Absent when a component definition is what is being edited. */
     surfaceId?: UISurfaceId;

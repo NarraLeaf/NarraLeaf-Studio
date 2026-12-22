@@ -21,11 +21,11 @@ export const widgetChrome = {
         linkedSurfaceHint: "關聯介面，正在編輯關聯的應用程式根級樹（與畫布一致）",
         layer: "圖層",
         dragToReorder: "拖曳以重新排序",
-        hideInEditor: "在畫布上隱藏",
+        hideInEditor: "僅在畫布上隱藏（遊戲中仍顯示）",
         showInEditor: "在畫布上顯示",
         lock: "鎖定",
         unlock: "解鎖",
-        hiddenInGame: "遊戲中隱藏",
+        hiddenInGame: "已在遊戲中隱藏",
         draggingCount: "{count} 個圖層",
         cannotMoveHere: "無法將圖層移到此處",
         renameLayer: "圖層名稱"

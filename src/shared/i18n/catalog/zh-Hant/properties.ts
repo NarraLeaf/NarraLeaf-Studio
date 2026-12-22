@@ -13,7 +13,11 @@ export const properties = {
         storyMotion: "故事動效",
         scene: "場景",
         component: "元件",
-        character: "角色"
+        character: "角色",
+        elements: {
+            one: "{count} 個元素",
+            other: "{count} 個元素",
+        },
     },
     scene: {
         title: "介面屬性",
@@ -64,13 +68,13 @@ export const properties = {
         size: "尺寸",
         position: "位置",
         rotation: "旋轉",
-        appearance: "外觀",
         width: "寬度",
         height: "高度",
         lockAspect: "鎖定縱橫比",
         unlockAspect: "解鎖縱橫比",
         resetRotation: "重設旋轉",
-        toggleVisibility: "切換可見性",
+        hideInGame: "在遊戲中隱藏",
+        showInGame: "在遊戲中顯示",
         mixed: "混合",
         opacity: "不透明度",
         animation: "動畫",
@@ -118,6 +122,7 @@ export const properties = {
         none: "未選取音樂",
         keep: "保持目前音樂",
         silent: "無音樂",
+        choose: "選擇",
         choosePage: "選擇頁面音樂",
         chooseScene: "選擇場景音樂",
         missing: "音樂遺失",
@@ -136,7 +141,8 @@ export const properties = {
     linkedComponent: {
         missing: "元件遺失",
         info: "關聯實例，解除關聯前僅可修改參數與位置、大小和旋轉",
-        reveal: "在元件庫中顯示"
+        reveal: "在元件庫中顯示",
+        open: "開啟元件",
     },
     componentParams: {
         title: "參數",

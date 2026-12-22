@@ -1,3 +1,5 @@
+import { useReadMixed } from "@/apps/workspace/modules/properties/framework/selectionValue";
+import { MixedValueScope } from "@/lib/components/elements/mixedValue";
 import { SlidersHorizontal, SlidersVertical } from "lucide-react";
 import { normalizeSliderRange, type UISliderOrientation, type UISliderWidgetProps } from "@shared/types/ui-editor/slider";
 import { defaultContainerWidgetProps } from "@shared/types/ui-editor/container";
@@ -134,43 +136,57 @@ function OrientationButton({
 function SliderValueField(props: CustomFieldProps<UIInspectorData>) {
     const { t } = useTranslation();
     const current = getLiveSliderProps(props.data);
+    const readMixed = useReadMixed();
+    const mixed = (key: keyof typeof current) => readMixed(props.data, d => getLiveSliderProps(d)[key]);
     const range = normalizeSliderRange(current);
     return (
         <CompactModuleCard title={t("widgets.slider.value")}>
             <SliderBlueprintValueField {...props} />
             <div className="mt-2 flex flex-wrap gap-2 min-w-0">
-                <SliderNumberControl
-                    label={t("widgets.slider.min")}
-                    value={range.min}
-                    draftResetKey={`${props.data.element.id}-min`}
-                    onFiniteNumber={min => patchSlider(props.data, { min })}
-                />
-                <SliderNumberControl
-                    label={t("widgets.slider.max")}
-                    value={range.max}
-                    draftResetKey={`${props.data.element.id}-max`}
-                    onFiniteNumber={max => patchSlider(props.data, { max })}
-                />
-                <SliderNumberControl
-                    label={t("widgets.slider.step")}
-                    value={range.step}
-                    min={0}
-                    draftResetKey={`${props.data.element.id}-step`}
-                    onFiniteNumber={step => patchSlider(props.data, { step: Math.max(0, finiteOr(step, 0)) })}
-                />
+                <MixedValueScope value={mixed("min")}>
+                    <SliderNumberControl
+                        label={t("widgets.slider.min")}
+                        value={range.min}
+                        draftResetKey={`${props.data.element.id}-min`}
+                        onFiniteNumber={min => patchSlider(props.data, { min })}
+                    />
+                </MixedValueScope>
+                <MixedValueScope value={mixed("max")}>
+                    <SliderNumberControl
+                        label={t("widgets.slider.max")}
+                        value={range.max}
+                        draftResetKey={`${props.data.element.id}-max`}
+                        onFiniteNumber={max => patchSlider(props.data, { max })}
+                    />
+                </MixedValueScope>
+                <MixedValueScope value={mixed("step")}>
+                    <SliderNumberControl
+                        label={t("widgets.slider.step")}
+                        value={range.step}
+                        min={0}
+                        draftResetKey={`${props.data.element.id}-step`}
+                        onFiniteNumber={step => patchSlider(props.data, { step: Math.max(0, finiteOr(step, 0)) })}
+                    />
+                </MixedValueScope>
             </div>
             <div className="mt-2 flex items-center justify-between gap-2">
                 <FieldLabel>{t("widgets.direction")}</FieldLabel>
                 <div className="flex shrink-0 items-center">
                     <OrientationButton
                         orientation="horizontal"
-                        active={current.orientation === "horizontal"}
-                        onClick={() => patchSlider(props.data, { orientation: "horizontal" })}
+                        active={!mixed("orientation") && current.orientation === "horizontal"}
+                        onClick={() => {
+                            mixed("orientation")?.touch();
+                            patchSlider(props.data, { orientation: "horizontal" });
+                        }}
                     />
                     <OrientationButton
                         orientation="vertical"
-                        active={current.orientation === "vertical"}
-                        onClick={() => patchSlider(props.data, { orientation: "vertical" })}
+                        active={!mixed("orientation") && current.orientation === "vertical"}
+                        onClick={() => {
+                            mixed("orientation")?.touch();
+                            patchSlider(props.data, { orientation: "vertical" });
+                        }}
                     />
                 </div>
             </div>

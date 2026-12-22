@@ -8,7 +8,6 @@ import {
     Position,
     ReactFlow,
     ReactFlowProvider,
-    useNodesInitialized,
     useReactFlow,
     useUpdateNodeInternals,
     type Edge,
@@ -21,7 +20,6 @@ import { useTranslation } from "@/lib/i18n";
 import type { SelectOption } from "@/lib/components/elements";
 import { BLUEPRINT_EXEC_EDGE_COLOR, BLUEPRINT_EDGE_STROKE_WIDTH } from "@/lib/ui-editor/blueprint-graph-edge-style";
 import { widgetModuleRegistry } from "@/lib/ui-editor/widget-modules/registryInstance";
-import type { UIDocumentService } from "@/lib/workspace/services/ui-editor/UIDocumentService";
 import {
     BLUEPRINT_MINIMAP_SIZES,
     DEFAULT_BLUEPRINT_MINIMAP_PREFERENCE,
@@ -41,14 +39,12 @@ import {
     OVERVIEW_HEADER_PIN_Y,
     OVERVIEW_PAGE_W,
     ownHandleId,
-    pageNodeId,
     type OverviewBlock,
     type OverviewNodeSpec,
     type OverviewSize,
 } from "./pageOverviewGraph";
 import { PAGE_EXITS_GROUP_KEY, type OverviewDestination } from "./pageOverviewLayout";
 import type { PageOverview, PageOverviewExit, PageOverviewGroup } from "./pageOverviewModel";
-import type { PageOverviewMode } from "./pageOverviewTabId";
 import { destinationKind, destinationName, destinationNote, type OverviewNames } from "./pageOverviewText";
 
 /** Pins drawn exactly as the blueprint editor draws an exec pin. */
@@ -63,12 +59,13 @@ const OWN_HANDLE_CLASS = "!h-2 !w-2 !border border-edge-strong !bg-surface-overl
  */
 const PAN_BUTTONS_SELECT_TOOL = [0, 1];
 const PAN_BUTTONS_HAND_TOOL = [0, 1];
+/** Room left around the framed page; more at the top, where the toolbar sits over the canvas. */
+const FIT_PADDING = { top: "64px", right: "24px", bottom: "24px", left: "24px" } as const;
 const PREVIEW_W = OVERVIEW_PAGE_W - 16;
 
 /** Everything a node needs that is not its own id: the overview's data and the actions it can take. */
 export type PageOverviewFlowEnv = {
     document: UIDocument;
-    documentService: UIDocumentService | null;
     names: OverviewNames;
     headTitle: (headType: string) => string;
     renderSurface: (surface: UISurface) => ReactNode;
@@ -82,12 +79,12 @@ export type PageOverviewFlowEnv = {
     readOnly: boolean;
     retargetFor: (surfaceId: string, group: PageOverviewGroup | null, overview: PageOverview, exits: readonly PageOverviewExit[]) => { exit: PageOverviewExit; value: string; options: SelectOption[]; onChange: (surfaceId: string) => void } | null;
     onOpenLogic: (surface: UISurface, overview: PageOverview, group: PageOverviewGroup | null, exit?: PageOverviewExit) => void;
-    onMoreProperties: (surfaceId: string, elementId: string) => void;
+    onEditProperties: (surfaceId: string, elementId: string) => void;
     onDestination: (destination: OverviewDestination) => void;
 };
 
 type FlowContextValue = PageOverviewFlowEnv & {
-    blocks: ReadonlyMap<string, OverviewBlock>;
+    block: OverviewBlock;
     onPins: (surfaceId: string, pins: ReadonlyArray<{ elementId: string; y: number }>) => void;
     pins: ReadonlyMap<string, ReadonlyArray<{ elementId: string; y: number }>>;
 };
@@ -102,7 +99,7 @@ function useFlowEnv(): FlowContextValue {
     return value;
 }
 
-/** The key an expanded card is remembered by, unique across pages for "All pages". */
+/** The key an expanded card is remembered by, unique across pages. */
 export function overviewGroupKey(surfaceId: string, groupKey: string): string {
     return `${surfaceId}\u0000${groupKey}`;
 }
@@ -115,7 +112,7 @@ const PageNode = memo(function PageNode({ id, data }: NodeProps<Node<SpecData>>)
     const { t, tn } = useTranslation();
     const updateNodeInternals = useUpdateNodeInternals();
     const spec = data.spec;
-    const block = env.blocks.get(spec.surfaceId);
+    const block = env.block.surfaceId === spec.surfaceId ? env.block : null;
     const surface = env.document.surfaces.find(candidate => candidate.id === spec.surfaceId);
     const pins = env.pins.get(spec.surfaceId) ?? [];
     const elementIds = useMemo(() => block?.overview.groups.map(group => group.elementId) ?? [], [block]);
@@ -183,7 +180,7 @@ const GroupNode = memo(function GroupNode({ data }: NodeProps<Node<SpecData>>) {
     if (spec.kind !== "group") {
         return null;
     }
-    const block = env.blocks.get(spec.surfaceId);
+    const block = env.block.surfaceId === spec.surfaceId ? env.block : null;
     const surface = env.document.surfaces.find(candidate => candidate.id === spec.surfaceId);
     if (!block || !surface) {
         return null;
@@ -215,10 +212,6 @@ const GroupNode = memo(function GroupNode({ data }: NodeProps<Node<SpecData>>) {
             expanded={expanded}
             selected={Boolean(group) && env.selection?.surfaceId === surface.id && env.selection.elementId === group?.elementId}
             onToggle={() => env.onToggle(key, group?.elementId ?? null, surface.id)}
-            element={group ? env.document.elements[group.elementId] : undefined}
-            revision={env.surfaceRevision(surface.id)}
-            surfaceId={surface.id}
-            documentService={env.documentService}
             hasBlueprint={Boolean(group ? group.blueprintId : overview.pageBlueprintId)}
             blueprintId={group ? group.blueprintId : overview.pageBlueprintId}
             preview={env.blueprintPreview}
@@ -226,7 +219,7 @@ const GroupNode = memo(function GroupNode({ data }: NodeProps<Node<SpecData>>) {
             readOnly={env.readOnly}
             retarget={expanded ? env.retargetFor(surface.id, group, overview, exits) : null}
             onOpenLogic={exit => env.onOpenLogic(surface, overview, group, exit)}
-            onMoreProperties={group ? () => env.onMoreProperties(surface.id, group.elementId) : undefined}
+            onEditProperties={group ? () => env.onEditProperties(surface.id, group.elementId) : undefined}
             inHandle={isPage ? undefined : (
                 <Handle type="target" position={Position.Left} id={IN_HANDLE} className={OWN_HANDLE_CLASS} style={{ top: OVERVIEW_HEADER_PIN_Y }} isConnectable={false} />
             )}
@@ -296,12 +289,11 @@ const KIND_TO_TYPE: Record<OverviewNodeSpec["kind"], keyof typeof NODE_TYPES> = 
 };
 
 export type PageOverviewFlowProps = PageOverviewFlowEnv & {
-    blocks: readonly OverviewBlock[];
-    mode: PageOverviewMode;
+    block: OverviewBlock;
     showJumps: boolean;
     showOwnership: boolean;
-    /** Moves to bring a page into view: the page and a counter, so asking twice frames it twice. */
-    focus: { surfaceId: string | null; nonce: number };
+    /** Moves when a page is asked for, so asking for the one already shown frames it again. */
+    focusNonce: number;
     /** Moves to throw away the positions the author dragged nodes to and arrange the canvas again. */
     arrangeNonce: number;
 };
@@ -316,15 +308,16 @@ export function PageOverviewFlow(props: PageOverviewFlowProps) {
 }
 
 function PageOverviewFlowInner(props: PageOverviewFlowProps) {
-    const { blocks, mode, showJumps, showOwnership, focus, arrangeNonce, ...env } = props;
+    const { block, showJumps, showOwnership, focusNonce, arrangeNonce, ...env } = props;
     const { t } = useTranslation();
     const flow = useReactFlow();
     const [sizes, setSizes] = useState<ReadonlyMap<string, OverviewSize>>(() => new Map());
     const [moved, setMoved] = useState<ReadonlyMap<string, { x: number; y: number }>>(() => new Map());
     const [pins, setPins] = useState<ReadonlyMap<string, ReadonlyArray<{ elementId: string; y: number }>>>(() => new Map());
-    // The blueprint editor's own toolbar: which gesture a drag is, the zoom, and the overview.
+    // The blueprint editor's own toolbar: which gesture a drag is, the zoom, and the minimap. The
+    // minimap starts hidden: the page is framed whole, so all it did was cover the cards in its corner.
     const [tool, setTool] = useState<BlueprintCanvasTool>("select");
-    const [minimap, setMinimap] = useState<BlueprintMinimapPreference>(DEFAULT_BLUEPRINT_MINIMAP_PREFERENCE);
+    const [minimap, setMinimap] = useState<BlueprintMinimapPreference>(() => ({ ...DEFAULT_BLUEPRINT_MINIMAP_PREFERENCE, visible: false }));
     /** Clicking the overview goes there, keeping the zoom - as the blueprint editor's does. */
     const jumpToMinimapPoint = useCallback((_event: unknown, position: { x: number; y: number }) => {
         void flow.setCenter(position.x, position.y, { zoom: flow.getViewport().zoom, duration: 220 });
@@ -332,7 +325,7 @@ function PageOverviewFlowInner(props: PageOverviewFlowProps) {
 
     useEffect(() => {
         setMoved(new Map());
-    }, [arrangeNonce, mode]);
+    }, [arrangeNonce]);
 
     const onPins = useCallback((surfaceId: string, next: ReadonlyArray<{ elementId: string; y: number }>) => {
         setPins(previous => {
@@ -346,8 +339,8 @@ function PageOverviewFlowInner(props: PageOverviewFlowProps) {
         });
     }, []);
 
-    const graph = useMemo(() => buildOverviewGraph(blocks, mode), [blocks, mode]);
-    const positions = useMemo(() => layoutOverviewGraph(blocks, mode, sizes), [blocks, mode, sizes]);
+    const graph = useMemo(() => buildOverviewGraph(block), [block]);
+    const positions = useMemo(() => layoutOverviewGraph(block, sizes), [block, sizes]);
 
     const nodes = useMemo<Node<SpecData>[]>(() => graph.nodes.map(spec => ({
         id: spec.id,
@@ -404,35 +397,31 @@ function PageOverviewFlowInner(props: PageOverviewFlowProps) {
         }
     }, [moved, sizes]);
 
-    // Frame the canvas once its nodes have been measured, and again whenever a page is asked for.
-    const initialized = useNodesInitialized();
+    // Frame the page once every one of its nodes has been measured, and again whenever a page is asked
+    // for. Measured by this component's own account rather than React Flow's: after a switch its
+    // "initialized" still speaks for the page before.
+    const measured = graph.nodes.every(spec => sizes.has(spec.id));
     const framed = useRef<string | null>(null);
     useEffect(() => {
-        if (!initialized) {
-            return;
+        const key = `${block.surfaceId}:${focusNonce}`;
+        if (!measured || framed.current === key) {
+            return undefined;
         }
-        const key = `${mode}:${focus.surfaceId ?? ""}:${focus.nonce}:${blocks.length}`;
-        if (framed.current === key) {
-            return;
-        }
-        framed.current = key;
-        const surfaceId = focus.surfaceId && blocks.some(block => block.surfaceId === focus.surfaceId) ? focus.surfaceId : blocks[0]?.surfaceId;
-        if (!surfaceId) {
-            return;
-        }
-        // The page and everything in its block: its own cards and boxes.
-        const ids = graph.nodes.filter(spec => spec.surfaceId === surfaceId).map(spec => ({ id: spec.id }));
-        void flow.fitView({ nodes: ids.length > 0 ? ids : [{ id: pageNodeId(surfaceId) }], padding: 0.12, maxZoom: 1, duration: 0 });
-    }, [blocks, flow, focus, graph, initialized, mode]);
+        const frame = requestAnimationFrame(() => {
+            framed.current = key;
+            void flow.fitView({ padding: FIT_PADDING, maxZoom: 1, duration: 0 });
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [block.surfaceId, flow, focusNonce, measured]);
 
     const contextValue = useMemo<FlowContextValue>(() => ({
         ...env,
-        blocks: new Map(blocks.map(block => [block.surfaceId, block])),
+        block,
         onPins,
         pins,
         // `env` is rebuilt by the parent on every render; the fields that matter are listed.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }), [blocks, onPins, pins, env.document, env.documentService, env.names, env.headTitle, env.renderSurface, env.surfaceRevision, env.selection, env.onSelectFromPreview, env.expanded, env.onToggle, env.edit, env.blueprintPreview, env.readOnly, env.retargetFor, env.onOpenLogic, env.onMoreProperties, env.onDestination]);
+    }), [block, onPins, pins, env.document, env.names, env.headTitle, env.renderSurface, env.surfaceRevision, env.selection, env.onSelectFromPreview, env.expanded, env.onToggle, env.edit, env.blueprintPreview, env.readOnly, env.retargetFor, env.onOpenLogic, env.onEditProperties, env.onDestination]);
 
     return (
         <FlowContext.Provider value={contextValue}>

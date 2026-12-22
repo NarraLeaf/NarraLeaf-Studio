@@ -1,3 +1,5 @@
+import { useReadMixed } from "@/apps/workspace/modules/properties/framework/selectionValue";
+import { MixedValueScope, useMixedValue } from "@/lib/components/elements/mixedValue";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, ChevronUp } from "lucide-react";
@@ -181,12 +183,16 @@ function listPaddingsUniform(current: ListWidgetProps): boolean {
     );
 }
 
+const PADDING_KEYS = ["contentPaddingTop", "contentPaddingRight", "contentPaddingBottom", "contentPaddingLeft"] as const;
+
 function ListContentPaddingEditor({
+    data,
     current,
     draftResetKey,
     onPatch,
     readOnly = false,
 }: {
+    data: UIInspectorData;
     current: ListWidgetProps;
     draftResetKey: string;
     onPatch: (partial: Partial<ListWidgetProps>) => void;
@@ -197,6 +203,9 @@ function ListContentPaddingEditor({
     readOnly?: boolean;
 }) {
     const { t } = useTranslation();
+    const readMixed = useReadMixed();
+    const mixed = (keys: readonly (typeof PADDING_KEYS)[number][]) =>
+        readMixed(data, d => keys.map(key => getLiveListProps(d)[key]));
     const [sidesOpen, setSidesOpen] = useState(false);
     const [popoverPos, setPopoverPos] = useState({ left: 0, top: 0, width: 280 });
     const anchorRef = useRef<HTMLDivElement | null>(null);
@@ -363,6 +372,7 @@ function ListContentPaddingEditor({
                                   <div key={key} className="flex min-w-0 flex-col gap-1">
                                       <span className="text-2xs text-fg-muted">{label}</span>
                                       <NumericDraftEnhancedInput
+                                          mixed={mixed([key])}
                                           committedDisplay={String(current[key])}
                                           draftResetKey={`${draftResetKey}-pad-${key}`}
                                           onFiniteNumber={value => setSidePadding(key, value)}
@@ -392,6 +402,7 @@ function ListContentPaddingEditor({
                 <div className="flex min-w-0 flex-nowrap items-stretch gap-2">
                     <div className="min-w-0 flex-1">
                         <NumericDraftEnhancedInput
+                            mixed={mixed(PADDING_KEYS)}
                             committedDisplay={uniformDisplay}
                             draftResetKey={`${draftResetKey}-pad-u`}
                             onFiniteNumber={setUniformPadding}
@@ -523,19 +534,24 @@ function hasAuthoredScrollbarParts(data: UIInspectorData): boolean {
 
 function ListToggleControl({
     label,
-    checked,
+    checked: ownChecked,
     onChange,
 }: {
     label: string;
     checked: boolean;
     onChange: (checked: boolean) => void;
 }) {
+    const mixed = useMixedValue();
+    const checked = !mixed && ownChecked;
     return (
         <button
             type="button"
             className="flex h-9 w-full items-center justify-between gap-3 rounded-md border border-edge bg-transparent px-2.5 text-left text-xs font-medium text-fg transition hover:bg-fill-subtle focus:outline-none"
-            aria-pressed={checked}
-            onClick={() => onChange(!checked)}
+            aria-pressed={mixed ? "mixed" : checked}
+            onClick={() => {
+                mixed?.touch();
+                onChange(!checked);
+            }}
         >
             <span className="min-w-0 truncate">{label}</span>
             <span
@@ -546,7 +562,7 @@ function ListToggleControl({
             >
                 <span
                     className={`absolute top-1/2 h-4 w-4 -translate-y-1/2 rounded-full bg-fg shadow transition ${
-                        checked ? "left-[17px]" : "left-0.5"
+                        mixed ? "left-[9px]" : checked ? "left-[17px]" : "left-0.5"
                     }`}
                 />
             </span>
@@ -557,6 +573,8 @@ function ListToggleControl({
 function ListLayoutField(props: CustomFieldProps<UIInspectorData>) {
     const { t } = useTranslation();
     const current = getLiveListProps(props.data);
+    const readMixed = useReadMixed();
+    const mixed = (key: keyof typeof current) => readMixed(props.data, d => getLiveListProps(d)[key]);
     const patch = (partial: Partial<ListWidgetProps>) => patchListProps(props.data, partial);
     const draftResetKey = props.data.element.id;
     const directionOptions = [
@@ -568,39 +586,48 @@ function ListLayoutField(props: CustomFieldProps<UIInspectorData>) {
         <div className="space-y-2 min-w-0">
             <CompactModuleCard title={t("widgets.list.flow")}>
                 <div className="flex flex-wrap gap-2 min-w-0">
-                    <ListSelectControl
-                        label={t("widgets.direction")}
-                        value={current.repeatDirection}
-                        options={directionOptions}
-                        onChange={value => patch({ repeatDirection: value as ListDirection })}
-                    />
-                    <ListNumberControl
-                        label={t("widgets.gap")}
-                        value={current.itemGap}
-                        draftResetKey={`${draftResetKey}-item-gap`}
-                        onFiniteNumber={value => patch({ itemGap: clampListSpacingPx(value, 128) })}
-                        max={128}
-                    />
-                    <ListSelectControl
-                        label={t("widgets.typography.writingMode")}
-                        value={current.writingMode}
-                        options={[
-                            { value: "horizontal-tb", label: t("widgets.typography.writingHorizontal") },
-                            { value: "vertical-rl", label: t("widgets.typography.writingVerticalRl") },
-                            { value: "vertical-lr", label: t("widgets.typography.writingVerticalLr") },
-                        ]}
-                        onChange={value => patch({ writingMode: value as TextWritingMode })}
-                    />
+                    <MixedValueScope value={mixed("repeatDirection")}>
+                        <ListSelectControl
+                            label={t("widgets.direction")}
+                            value={current.repeatDirection}
+                            options={directionOptions}
+                            onChange={value => patch({ repeatDirection: value as ListDirection })}
+                        />
+                    </MixedValueScope>
+                    <MixedValueScope value={mixed("itemGap")}>
+                        <ListNumberControl
+                            label={t("widgets.gap")}
+                            value={current.itemGap}
+                            draftResetKey={`${draftResetKey}-item-gap`}
+                            onFiniteNumber={value => patch({ itemGap: clampListSpacingPx(value, 128) })}
+                            max={128}
+                        />
+                    </MixedValueScope>
+                    <MixedValueScope value={mixed("writingMode")}>
+                        <ListSelectControl
+                            label={t("widgets.typography.writingMode")}
+                            value={current.writingMode}
+                            options={[
+                                { value: "horizontal-tb", label: t("widgets.typography.writingHorizontal") },
+                                { value: "vertical-rl", label: t("widgets.typography.writingVerticalRl") },
+                                { value: "vertical-lr", label: t("widgets.typography.writingVerticalLr") },
+                            ]}
+                            onChange={value => patch({ writingMode: value as TextWritingMode })}
+                        />
+                    </MixedValueScope>
                 </div>
                 <div className="mt-2">
-                    <ListToggleControl
-                        label={t("widgets.wrap")}
-                        checked={current.repeatWrap}
-                        onChange={repeatWrap => patch({ repeatWrap })}
-                    />
+                    <MixedValueScope value={mixed("repeatWrap")}>
+                        <ListToggleControl
+                            label={t("widgets.wrap")}
+                            checked={current.repeatWrap}
+                            onChange={repeatWrap => patch({ repeatWrap })}
+                        />
+                    </MixedValueScope>
                 </div>
                 <div className="mt-2">
                     <ListContentPaddingEditor
+                        data={props.data}
                         current={current}
                         draftResetKey={draftResetKey}
                         onPatch={patch}
@@ -608,11 +635,13 @@ function ListLayoutField(props: CustomFieldProps<UIInspectorData>) {
                     />
                 </div>
                 <div className="mt-2">
-                    <ListToggleControl
-                        label={t("widgets.list.dragToScroll")}
-                        checked={current.dragContentScroll}
-                        onChange={dragContentScroll => patch({ dragContentScroll })}
-                    />
+                    <MixedValueScope value={mixed("dragContentScroll")}>
+                        <ListToggleControl
+                            label={t("widgets.list.dragToScroll")}
+                            checked={current.dragContentScroll}
+                            onChange={dragContentScroll => patch({ dragContentScroll })}
+                        />
+                    </MixedValueScope>
                 </div>
             </CompactModuleCard>
         </div>
@@ -622,6 +651,8 @@ function ListLayoutField(props: CustomFieldProps<UIInspectorData>) {
 function ListTemplateField(props: CustomFieldProps<UIInspectorData>) {
     const { t } = useTranslation();
     const current = getLiveListProps(props.data);
+    const readMixed = useReadMixed();
+    const mixed = (key: keyof typeof current) => readMixed(props.data, d => getLiveListProps(d)[key]);
     const patch = (partial: Partial<ListWidgetProps>) => patchListProps(props.data, partial);
     const draftResetKey = props.data.element.id;
     const directionOptions = [
@@ -633,19 +664,23 @@ function ListTemplateField(props: CustomFieldProps<UIInspectorData>) {
         <div className="space-y-2 min-w-0">
             <CompactModuleCard title={t("widgets.list.cellContent")}>
                 <div className="flex flex-wrap gap-2 min-w-0">
-                    <ListSelectControl
-                        label={t("widgets.direction")}
-                        value={current.templateDirection}
-                        options={directionOptions}
-                        onChange={value => patch({ templateDirection: value as ListDirection })}
-                    />
-                    <ListNumberControl
-                        label={t("widgets.gap")}
-                        value={current.templateGap}
-                        draftResetKey={`${draftResetKey}-template-gap`}
-                        onFiniteNumber={value => patch({ templateGap: clampListSpacingPx(value, 128) })}
-                        max={128}
-                    />
+                    <MixedValueScope value={mixed("templateDirection")}>
+                        <ListSelectControl
+                            label={t("widgets.direction")}
+                            value={current.templateDirection}
+                            options={directionOptions}
+                            onChange={value => patch({ templateDirection: value as ListDirection })}
+                        />
+                    </MixedValueScope>
+                    <MixedValueScope value={mixed("templateGap")}>
+                        <ListNumberControl
+                            label={t("widgets.gap")}
+                            value={current.templateGap}
+                            draftResetKey={`${draftResetKey}-template-gap`}
+                            onFiniteNumber={value => patch({ templateGap: clampListSpacingPx(value, 128) })}
+                            max={128}
+                        />
+                    </MixedValueScope>
                 </div>
             </CompactModuleCard>
         </div>
@@ -656,6 +691,8 @@ function ListScrollbarField(props: CustomFieldProps<UIInspectorData>) {
     const { t } = useTranslation();
     const current = getLiveListProps(props.data);
     const scrollbar = current.scrollbar;
+    const readMixed = useReadMixed();
+    const mixed = (key: keyof UIListScrollbarProps) => readMixed(props.data, d => getLiveListProps(d).scrollbar[key]);
     const authored = hasAuthoredScrollbarParts(props.data);
     const patchScrollbar = (partial: Partial<UIListScrollbarProps>) => {
         patchListScrollbarProps(props.data, partial);
@@ -676,46 +713,36 @@ function ListScrollbarField(props: CustomFieldProps<UIInspectorData>) {
     return (
         <div className="space-y-2 min-w-0">
             <CompactModuleCard title={t("widgets.list.behavior")}>
-                <ListToggleControl
-                    label={t("widgets.list.enabled")}
-                    checked={scrollbar.enabled}
-                    onChange={enabled => patchScrollbar({ enabled })}
-                />
+                <MixedValueScope value={mixed("enabled")}>
+                    <ListToggleControl
+                        label={t("widgets.list.enabled")}
+                        checked={scrollbar.enabled}
+                        onChange={enabled => patchScrollbar({ enabled })}
+                    />
+                </MixedValueScope>
                 <div className="mt-2 flex flex-wrap gap-2 min-w-0">
-                    <ListSelectControl
-                        label={t("widgets.list.side")}
-                        value={scrollbar.side}
-                        options={scrollbarSideOptions}
-                        onChange={value => patchScrollbar({ side: value as UIListScrollbarProps["side"] })}
-                    />
-                    <ListSelectControl
-                        label={t("widgets.list.visibility")}
-                        value={scrollbar.visibility}
-                        options={scrollbarVisibilityOptions}
-                        onChange={value => patchScrollbar({ visibility: value as UIListScrollbarProps["visibility"] })}
-                    />
+                    <MixedValueScope value={mixed("side")}>
+                        <ListSelectControl
+                            label={t("widgets.list.side")}
+                            value={scrollbar.side}
+                            options={scrollbarSideOptions}
+                            onChange={value => patchScrollbar({ side: value as UIListScrollbarProps["side"] })}
+                        />
+                    </MixedValueScope>
+                    <MixedValueScope value={mixed("visibility")}>
+                        <ListSelectControl
+                            label={t("widgets.list.visibility")}
+                            value={scrollbar.visibility}
+                            options={scrollbarVisibilityOptions}
+                            onChange={value => patchScrollbar({ visibility: value as UIListScrollbarProps["visibility"] })}
+                        />
+                    </MixedValueScope>
                 </div>
             </CompactModuleCard>
 
             <CompactModuleCard title={authored ? t("widgets.list.contentReserve") : t("widgets.list.defaultMetrics")}>
                 {authored ? (
-                    <ListNumberControl
-                        label={t("widgets.list.inset")}
-                        value={scrollbar.contentInset}
-                        draftResetKey={`${draftResetKey}-scrollbar-inset`}
-                        onFiniteNumber={value => patchScrollbar({ contentInset: clampListSpacingPx(value, 64) })}
-                        max={64}
-                    />
-                ) : (
-                    <div className="flex flex-wrap gap-2 min-w-0">
-                        <ListNumberControl
-                            label={t("widgets.list.thickness")}
-                            value={scrollbar.thickness}
-                            draftResetKey={`${draftResetKey}-scrollbar-thickness`}
-                            onFiniteNumber={value => patchScrollbar({ thickness: clampListMetricPx(value, 2, 64) })}
-                            min={2}
-                            max={64}
-                        />
+                    <MixedValueScope value={mixed("contentInset")}>
                         <ListNumberControl
                             label={t("widgets.list.inset")}
                             value={scrollbar.contentInset}
@@ -723,14 +750,38 @@ function ListScrollbarField(props: CustomFieldProps<UIInspectorData>) {
                             onFiniteNumber={value => patchScrollbar({ contentInset: clampListSpacingPx(value, 64) })}
                             max={64}
                         />
-                        <ListNumberControl
-                            label={t("widgets.list.minThumb")}
-                            value={scrollbar.minThumbLength}
-                            draftResetKey={`${draftResetKey}-scrollbar-min-thumb`}
-                            onFiniteNumber={value => patchScrollbar({ minThumbLength: clampListMetricPx(value, 8, 256) })}
-                            min={8}
-                            max={256}
-                        />
+                    </MixedValueScope>
+                ) : (
+                    <div className="flex flex-wrap gap-2 min-w-0">
+                        <MixedValueScope value={mixed("thickness")}>
+                            <ListNumberControl
+                                label={t("widgets.list.thickness")}
+                                value={scrollbar.thickness}
+                                draftResetKey={`${draftResetKey}-scrollbar-thickness`}
+                                onFiniteNumber={value => patchScrollbar({ thickness: clampListMetricPx(value, 2, 64) })}
+                                min={2}
+                                max={64}
+                            />
+                        </MixedValueScope>
+                        <MixedValueScope value={mixed("contentInset")}>
+                            <ListNumberControl
+                                label={t("widgets.list.inset")}
+                                value={scrollbar.contentInset}
+                                draftResetKey={`${draftResetKey}-scrollbar-inset`}
+                                onFiniteNumber={value => patchScrollbar({ contentInset: clampListSpacingPx(value, 64) })}
+                                max={64}
+                            />
+                        </MixedValueScope>
+                        <MixedValueScope value={mixed("minThumbLength")}>
+                            <ListNumberControl
+                                label={t("widgets.list.minThumb")}
+                                value={scrollbar.minThumbLength}
+                                draftResetKey={`${draftResetKey}-scrollbar-min-thumb`}
+                                onFiniteNumber={value => patchScrollbar({ minThumbLength: clampListMetricPx(value, 8, 256) })}
+                                min={8}
+                                max={256}
+                            />
+                        </MixedValueScope>
                     </div>
                 )}
             </CompactModuleCard>
@@ -1030,6 +1081,7 @@ export function createListInspector(ctx: InspectorContext) {
                                 items: [
                                     {
                                         id: "list.placeholderCountInput",
+                                        read: (d: D) => getLiveListProps(d).placeholderCount,
                                         className: "flex-1 min-w-0",
                                         render: ({ data, onSaving }: InlineRowItemContext<D>) => {
                                             const current = getLiveListProps(data);

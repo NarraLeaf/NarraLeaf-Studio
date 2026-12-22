@@ -11,7 +11,7 @@ import { MeasureLabel, SnapGuidesOverlay } from "@/lib/ui-editor/snapping/SnapGu
 import { isComponentEditorRootElement } from "@/lib/ui-editor/componentEditorRoot";
 import { SELECTABLE_TARGET } from "../constants";
 import { resolvePlainPressTarget } from "../containerDrillSelection";
-import { formatMeasure, measureBetween, unionScreenRects, type MeasureSegment, type ScreenRect } from "./measureGeometry";
+import { drawnRotation, formatMeasure, measureBetween, unionScreenRects, type MeasureSegment, type ScreenRect } from "./measureGeometry";
 import type { FrameSignal } from "./frameSignal";
 
 const ROOT_WIDGET_TYPE = "nl.root";
@@ -47,7 +47,7 @@ type Props = {
 };
 
 /**
- * What the canvas measures over the selection: its size under it, snap guides drawn as far as what
+ * What the canvas measures over the selection: its size and turn under it, snap guides drawn as far as what
  * they line up (with the gap labelled), and, while Alt is held, the distances to the layer under the
  * pointer - or to the selection's container when the pointer is on nothing else.
  *
@@ -99,12 +99,12 @@ export function CanvasMeasureLayer(props: Props) {
         spans = resolveSnapGuideSpans({ guides: props.snapGuides, subject, candidates, designSize: props.designSize });
     }
 
-    let size: { width: number; height: number } | null = null;
+    let size: { width: number; height: number; rotation?: number } | null = null;
     // Not while Alt is measuring: the size is under the selection, right where the distance below it
     // is labelled.
     if (props.showSize && selectionBox && altTarget === undefined) {
         size = props.selectedTargets.length === 1
-            ? layoutSizeOf(props.selectedTargets[0])
+            ? { ...layoutSizeOf(props.selectedTargets[0]), rotation: drawnRotation(props.selectedTargets[0].style.transform) }
             : { width: selectionBox.width / scale, height: selectionBox.height / scale };
     }
 
@@ -131,6 +131,7 @@ export function CanvasMeasureLayer(props: Props) {
                     }}
                 >
                     {formatMeasure(size.width)} × {formatMeasure(size.height)}
+                    {size.rotation ? ` · ${formatMeasure(size.rotation)}°` : null}
                 </div>
             ) : null}
         </>

@@ -1,3 +1,5 @@
+import { useReadMixed } from "@/apps/workspace/modules/properties/framework/selectionValue";
+import { MixedValueScope } from "@/lib/components/elements/mixedValue";
 import { Film, Image as ImageIcon } from "lucide-react";
 import type { UIVideoObjectFit, UIVideoPreload, UIVideoWidgetProps } from "@shared/types/ui-editor/video";
 import type { ColorValue, CustomFieldProps } from "@/apps/workspace/modules/properties/framework/types";
@@ -52,17 +54,21 @@ function VideoAudioTrackField(props: CustomFieldProps<UIInspectorData>) {
     const { t } = useTranslation();
     const tracks = useProjectAudioTracks();
     const current = getLiveVideoProps(props.data);
+    const readMixed = useReadMixed();
+    const mixed = (key: keyof typeof current) => readMixed(props.data, d => getLiveVideoProps(d)[key]);
     return (
         <div className="flex flex-col gap-1">
             <span className="text-2xs text-fg-muted">{t("widgets.video.audioTrack")}</span>
-            <Select
-                size="sm"
-                fullWidth
-                value={current.audioTrackId ?? ""}
-                options={tracks.map(track => ({ value: track.id, label: audioTrackDisplayName(track, t) }))}
-                placeholder={t("widgets.video.audioTrackDefault")}
-                onChange={value => patchVideo(props.data, { audioTrackId: value ? String(value) : null })}
-            />
+            <MixedValueScope value={mixed("audioTrackId")}>
+                <Select
+                    size="sm"
+                    fullWidth
+                    value={current.audioTrackId ?? ""}
+                    options={tracks.map(track => ({ value: track.id, label: audioTrackDisplayName(track, t) }))}
+                    placeholder={t("widgets.video.audioTrackDefault")}
+                    onChange={value => patchVideo(props.data, { audioTrackId: value ? String(value) : null })}
+                />
+            </MixedValueScope>
         </div>
     );
 }
@@ -70,28 +76,34 @@ function VideoAudioTrackField(props: CustomFieldProps<UIInspectorData>) {
 function VideoSourceField(props: CustomFieldProps<UIInspectorData>) {
     const { t } = useTranslation();
     const current = getLiveVideoProps(props.data);
+    const readMixed = useReadMixed();
+    const mixed = (key: keyof typeof current) => readMixed(props.data, d => getLiveVideoProps(d)[key]);
     return (
         <div className="flex flex-col gap-2">
-            <AssetPickerRow
-                label={t("widgets.video.asset")}
-                emptyLabel={t("widgets.video.assetNone")}
-                chooseLabel={t("widgets.video.assetChoose")}
-                missingLabel={t("widgets.video.assetMissing")}
-                icon={Film}
-                assetType={AssetType.Video}
-                assetId={current.assetId}
-                onChange={next => patchVideo(props.data, { assetId: next })}
-            />
-            <AssetPickerRow
-                label={t("widgets.video.poster")}
-                emptyLabel={t("widgets.video.posterNone")}
-                chooseLabel={t("widgets.video.posterChoose")}
-                missingLabel={t("widgets.video.assetMissing")}
-                icon={ImageIcon}
-                assetType={AssetType.Image}
-                assetId={current.posterAssetId}
-                onChange={next => patchVideo(props.data, { posterAssetId: next })}
-            />
+            <MixedValueScope value={mixed("assetId")}>
+                <AssetPickerRow
+                    label={t("widgets.video.asset")}
+                    emptyLabel={t("widgets.video.assetNone")}
+                    chooseLabel={t("widgets.video.assetChoose")}
+                    missingLabel={t("widgets.video.assetMissing")}
+                    icon={Film}
+                    assetType={AssetType.Video}
+                    assetId={current.assetId}
+                    onChange={next => patchVideo(props.data, { assetId: next })}
+                />
+            </MixedValueScope>
+            <MixedValueScope value={mixed("posterAssetId")}>
+                <AssetPickerRow
+                    label={t("widgets.video.poster")}
+                    emptyLabel={t("widgets.video.posterNone")}
+                    chooseLabel={t("widgets.video.posterChoose")}
+                    missingLabel={t("widgets.video.assetMissing")}
+                    icon={ImageIcon}
+                    assetType={AssetType.Image}
+                    assetId={current.posterAssetId}
+                    onChange={next => patchVideo(props.data, { posterAssetId: next })}
+                />
+            </MixedValueScope>
         </div>
     );
 }

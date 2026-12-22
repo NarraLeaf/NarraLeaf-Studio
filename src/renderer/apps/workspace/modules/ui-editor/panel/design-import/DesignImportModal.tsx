@@ -127,15 +127,17 @@ export function DesignImportModal({ source, onClose, documentService, onApplied 
         }
         return out;
     }, [selected, source, targets]);
-    const replacing = useMemo(
-        () => (documentService && slots.length > 0 ? occupiedGameUi(documentService, slots).map(surface => surface.name) : []),
-        [documentService, slots],
-    );
+    const slotLabel = (slot: string) => t(`uiEditor.stageSlot.${slot}` as TranslationKey);
+    // Each by its slot and its name: the rows above and the report afterwards go by the slot, and a
+    // name alone did not say which of them it was.
+    const replacing = (documentService && slots.length > 0 ? occupiedGameUi(documentService, slots) : []).map(surface =>
+        surface.kind === "stageSurface"
+            ? t("uiEditor.designImport.replacedSurface", { slot: slotLabel(surface.mount.slotId), name: surface.name })
+            : surface.name);
     const willAdd = [
         ...(pages > 0 ? [tn("uiEditor.designImport.willAdd", pages, { count: pages })] : []),
         ...(slots.length > 0 ? [tn("uiEditor.designImport.willAddGameUi", slots.length, { count: slots.length })] : []),
     ];
-    const slotLabel = (slot: GameUiSlot) => t(`uiEditor.stageSlot.${slot}` as TranslationKey);
     const footer = result ? (
         <div className="flex w-full items-center justify-end gap-2">
             <button type="button" className={dialogFooterButtonClass({ variant: "primary" })} onClick={onClose}>
@@ -274,11 +276,11 @@ export function DesignImportModal({ source, onClose, documentService, onApplied 
                             {tn("uiEditor.designImport.imagesSkipped", result.imagesSkipped, { count: result.imagesSkipped })}
                         </div>
                     )}
-                    <div>
-                        <SectionTitle density="page">{t("uiEditor.designImport.reportTitle")}</SectionTitle>
-                        {result.notes.length === 0 ? (
-                            <p className="mt-2 text-xs text-fg-subtle">{t("uiEditor.designImport.noNotes")}</p>
-                        ) : (
+                    {result.notes.length === 0 ? (
+                        <p className="text-xs text-fg-subtle">{t("uiEditor.designImport.noNotes")}</p>
+                    ) : (
+                        <div>
+                            <SectionTitle density="page">{t("uiEditor.designImport.reportTitle")}</SectionTitle>
                             <ul className="mt-2 space-y-2" data-design-import-report="">
                                 {result.notes.map(note => (
                                     <li key={note.code} className="min-w-0">
@@ -291,8 +293,8 @@ export function DesignImportModal({ source, onClose, documentService, onApplied 
                                     </li>
                                 ))}
                             </ul>
-                        )}
-                    </div>
+                        </div>
+                    )}
                 </div>
             )}
         </Modal>

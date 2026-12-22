@@ -157,6 +157,8 @@ export type DockerBarContext = {
     documentService: UIDocumentService;
     stateService?: UIEditorStateService;
     surfaceId?: string;
+    /** The size of a picture in the library; null while it is being read (see `imageAssetSize`). */
+    imageSize?: (assetId: string) => { width: number; height: number } | null;
 };
 
 /** Optional element entries for canvas / outline context menus. */

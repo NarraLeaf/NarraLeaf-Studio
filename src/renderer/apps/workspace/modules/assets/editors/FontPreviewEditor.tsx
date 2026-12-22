@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { loadFontFaceFromUrl } from "@/lib/ui-editor/fonts/fontFaceFromUrl";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { EditorComponentProps } from "../../types";
 import { Asset } from "@/lib/workspace/services/assets/types";
@@ -50,13 +51,15 @@ function FontPreviewBody({ tabId, payload }: EditorComponentProps<FontPreviewPay
         }
         // Unique per tab so two previews of different fonts never collide.
         const familyName = `nl-font-preview-${tabId.replace(/[^a-z0-9-]/gi, "-")}`;
-        const face = new FontFace(familyName, `url(${url})`);
+        let face: FontFace | null = null;
         let cancelled = false;
-        face.load()
+        // From its bytes: a `file://` window refuses a font named by a blob URL, whatever the font.
+        loadFontFaceFromUrl(familyName, url)
             .then(loaded => {
                 if (cancelled) {
                     return;
                 }
+                face = loaded;
                 document.fonts.add(loaded);
                 setFamily(familyName);
                 setFontFailure(null);
@@ -71,7 +74,9 @@ function FontPreviewBody({ tabId, payload }: EditorComponentProps<FontPreviewPay
             });
         return () => {
             cancelled = true;
-            document.fonts.delete(face);
+            if (face) {
+                document.fonts.delete(face);
+            }
             setFamily(null);
         };
     }, [url, asset?.id, tabId]);

@@ -37,11 +37,10 @@ const title: OverviewBlock = {
         { id: "quit", exits: [exit("c", { verb: "quitApp", target: { kind: "none" } })] },
     ], [exit("d", { verb: "goBack", target: { kind: "none" } })]),
 };
-const settings: OverviewBlock = { surfaceId: "settings", overview: overview("settings", [{ id: "back", exits: [exit("e", { verb: "goBack", target: { kind: "none" } })] }]) };
 
 describe("buildOverviewGraph", () => {
     it("draws a page node, a node per control and its own events, and a box per destination", () => {
-        const { nodes } = buildOverviewGraph([title], "current");
+        const { nodes } = buildOverviewGraph(title);
         expect(nodes.map(node => node.id)).toEqual([
             pageNodeId("title"),
             groupNodeId("title", "start"),
@@ -56,7 +55,7 @@ describe("buildOverviewGraph", () => {
     });
 
     it("joins each control to the page that holds it, and each exit pin to its destination", () => {
-        const { edges } = buildOverviewGraph([title], "current");
+        const { edges } = buildOverviewGraph(title);
         expect(edges.filter(edge => edge.kind === "own").map(edge => edge.target)).toEqual([
             groupNodeId("title", "start"),
             groupNodeId("title", "options"),
@@ -66,22 +65,16 @@ describe("buildOverviewGraph", () => {
         expect(jump).toMatchObject({ sourceHandle: exitHandleId(toSettings("b")), target: destNodeId("title", "page:settings"), kind: "jump" });
     });
 
-    it("with all pages, lands a line to another page on that page's own node", () => {
-        const { nodes, edges } = buildOverviewGraph([title, settings], "all");
-        expect(nodes.some(node => node.id === destNodeId("title", "page:settings"))).toBe(false);
-        expect(edges.find(edge => edge.source === groupNodeId("title", "options"))?.target).toBe(pageNodeId("settings"));
-    });
-
     it("marks a target that arrives on a wire as dynamic", () => {
         const block: OverviewBlock = { surfaceId: "p", overview: overview("p", [{ id: "x", exits: [exit("w", { verb: "goPage", target: { kind: "dynamic" } })] }]) };
-        expect(buildOverviewGraph([block], "current").edges.find(edge => edge.kind !== "own")?.kind).toBe("dynamic");
+        expect(buildOverviewGraph(block).edges.find(edge => edge.kind !== "own")?.kind).toBe("dynamic");
     });
 });
 
 describe("layoutOverviewGraph", () => {
     it("puts the page, the controls and the destinations in three columns, and stacks the controls", () => {
         const sizes = new Map([[groupNodeId("title", "start"), { width: 300, height: 70 }]]);
-        const positions = layoutOverviewGraph([title], "current", sizes);
+        const positions = layoutOverviewGraph(title, sizes);
         const page = positions.get(pageNodeId("title"))!;
         const start = positions.get(groupNodeId("title", "start"))!;
         const options = positions.get(groupNodeId("title", "options"))!;
@@ -93,17 +86,12 @@ describe("layoutOverviewGraph", () => {
     });
 
     it("never lets two destination boxes overlap", () => {
-        const positions = layoutOverviewGraph([title], "current", new Map());
+        const positions = layoutOverviewGraph(title, new Map());
         const tops = [...positions].filter(([id]) => id.startsWith("dest:")).map(([, at]) => at.y);
         tops.forEach((y, index) => {
             if (index > 0) {
                 expect(y).toBeGreaterThanOrEqual(tops[index - 1] + 60 + 16);
             }
         });
-    });
-
-    it("stacks pages below one another in all pages", () => {
-        const positions = layoutOverviewGraph([title, settings], "all", new Map());
-        expect(positions.get(pageNodeId("settings"))!.y).toBeGreaterThan(positions.get(pageNodeId("title"))!.y + 300);
     });
 });

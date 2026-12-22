@@ -98,7 +98,8 @@ export function EnhancedInput({
         if (roundingPrecision !== null && typeof roundingPrecision === "number") {
             const parsed = Number.parseFloat(value);
             if (Number.isFinite(parsed)) {
-                return parsed.toFixed(roundingPrecision);
+                // Rounded, not padded: "1920.00" cuts the field short where "1920" fits.
+                return String(Number(parsed.toFixed(roundingPrecision)));
             }
         }
         return value;
@@ -369,16 +370,12 @@ export function EnhancedInput({
                             "min-w-0 flex-1 truncate text-left leading-none",
                             hasDisplayText ? "text-fg" : "text-fg-subtle",
                             paddingLeftClass,
-                            paddingRightClass,
+                            "pr-2",
                         )}
                     >
                         {hasDisplayText ? displayValue : rest.placeholder ?? t("dialogs.input.editValue")}
                     </span>
-                    {unit && hasDisplayText && (
-                        <span className="absolute right-2 text-xs text-fg-subtle pointer-events-none select-none">
-                            {unit}
-                        </span>
-                    )}
+                    {/* No unit here: the field collapsed for want of room, and the number needs it more. */}
                 </button>
                 {popoverContent}
             </>
