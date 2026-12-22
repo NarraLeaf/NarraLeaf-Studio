@@ -1239,8 +1239,8 @@ export const help = {
                 + "- While a team project is open, its server cannot be changed or signed out of. Once it is "
                 + "closed, convert it to a personal project from the launcher, or sign out of the server in "
                 + "Settings.\n"
-                + "- After signing out of a server, the team projects that use it cannot be opened; they can only "
-                + "be deleted or converted to personal projects.",
+                + "- After signing out of a server, opening a team project that uses it asks to sign in first. It "
+                + "can also be opened without signing in, and changes are then saved on this machine only.",
         },
         teamProject: {
             title: "Team projects",
@@ -1258,9 +1258,9 @@ export const help = {
                 + "applied are listed in the version history, and each one can be applied by choice.\n"
                 + "- The project's owners decide which parts each member may edit. A read-only role edits "
                 + "nothing.\n"
-                + "- A local project cannot be uploaded as a team project from the workspace. Export it as a "
-                + "project package with File › Export Project, then upload the package with Import a project "
-                + "package on the Projects page of the Team console.\n"
+                + "- Upload to…, in the launcher menu of a project on this machine, sends the project and its "
+                + "version history to the server that is signed in, and makes it a team project. Members are "
+                + "added in the web console.\n"
                 + "- Convert to personal project, in the launcher, keeps a copy consistent with the server. "
                 + "Reconnect to the team project later sends the changes back and lists anything the team also "
                 + "changed to choose from.",

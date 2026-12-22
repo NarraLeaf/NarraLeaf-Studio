@@ -223,10 +223,9 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                     </div>
 
                     <div className="-mx-2 flex flex-col border-t border-edge pt-2">
-                        {/* Nothing here makes a personal project a team project: that is done on the
-                            Team side, from an exported project package. Once a project is one, which
-                            server it works with is changed from outside it: the launcher converts it,
-                            and Settings signs out. */}
+                        {/* Nothing here makes a personal project a team project, or a team project a
+                            personal one: which server a project works with is changed from outside it.
+                            The launcher uploads and converts, and Settings signs out. */}
                         {remote !== null && !followed && (
                             <TeamAction
                                 label={t("workspace.shell.versionControl.server.check")}
