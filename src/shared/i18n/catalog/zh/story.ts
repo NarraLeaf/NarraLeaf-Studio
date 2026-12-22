@@ -517,6 +517,7 @@ export const story = {
         valueFallback: "值",
         expressionEvent: "表情切换",
         soundEvent: "音效",
+        textEffect: "效果：{name}",
     },
     inlineEvent: {
         title: "行内事件",

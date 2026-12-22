@@ -547,6 +547,7 @@ export const story = {
         valueFallback: "値",
         expressionEvent: "表情の変更",
         soundEvent: "効果音",
+        textEffect: "エフェクト：{name}",
     },
     inlineEvent: {
         title: "行の中のイベント",

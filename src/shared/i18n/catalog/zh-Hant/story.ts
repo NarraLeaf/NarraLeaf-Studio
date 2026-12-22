@@ -497,7 +497,8 @@ export const story = {
         insertedValue: "已插入的值：{name}",
         valueFallback: "值",
         expressionEvent: "表情切換",
-        soundEvent: "音效"
+        soundEvent: "音效",
+        textEffect: "效果：{name}"
     },
     inlineEvent: {
         title: "行內事件",

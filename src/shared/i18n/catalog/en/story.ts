@@ -606,6 +606,7 @@ export const story = {
         valueFallback: "value",
         expressionEvent: "Expression change",
         soundEvent: "Sound effect",
+        textEffect: "Effect: {name}",
     },
     inlineEvent: {
         title: "Inline event",
