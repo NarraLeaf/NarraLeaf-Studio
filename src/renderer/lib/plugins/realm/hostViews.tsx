@@ -17,6 +17,8 @@
 import React from "react";
 import { Puzzle } from "lucide-react";
 import { WorkspacePanelErrorBoundary } from "@/apps/workspace/components/WorkspacePanelErrorBoundary";
+import { ErrorBoundary } from "@/lib/app/errorHandling/ErrorBoundary";
+import { reportRendererError } from "@/lib/app/errorHandling/crashRecovery";
 import { createPortal } from "react-dom";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { TOOLTIP_BUBBLE_CLASS, getTooltipDelay, onTooltipDelayChange, placeTooltip } from "@/lib/tooltip";
@@ -84,6 +86,24 @@ function ambientChanged(): void {
     }
 }
 
+function Nothing(): null {
+    return null;
+}
+
+/**
+ * Around what Studio draws for a plugin in a place that is not a panel's: the icon on a rail or a
+ * bar, the dialogs opened from no view. Those places sit outside every panel's own boundary, so a
+ * failure there would otherwise replace the whole window with the crash screen - and, coming from
+ * something registered as the plugin loads, do it again each time the project is opened. Here the
+ * one thing that failed is left out and the failure is recorded.
+ */
+function PluginDrawnBoundary({ label, children }: { label: string; children: React.ReactNode }) {
+    const onError = React.useCallback((error: Error, info: { componentStack: string }): void => {
+        reportRendererError({ source: "panel", label, error, componentStack: info.componentStack });
+    }, [label]);
+    return <ErrorBoundary fallback={Nothing} onError={onError}>{children}</ErrorBoundary>;
+}
+
 /** Mounted once in the workspace. Draws nothing until a plugin opens a dialog from an action. */
 export function PluginAmbientLayers() {
     const layers = React.useSyncExternalStore(
@@ -95,7 +115,12 @@ export function PluginAmbientLayers() {
     );
     return (
         <>
-            {layers.map(([key, Layer], index) => <Layer key={ambientKeys.get(key) ?? index} />)}
+            {layers.map(([key, Layer], index) => (
+                // One around each, so a plugin whose dialog failed takes down no other plugin's.
+                <PluginDrawnBoundary key={ambientKeys.get(key) ?? index} label="plugin dialogs">
+                    <Layer />
+                </PluginDrawnBoundary>
+            ))}
         </>
     );
 }
@@ -394,11 +419,24 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
     );
 }
 
-function PluginIcon({ svg }: { svg: string }) {
+/**
+ * The image a plugin's icon is drawn through, or null for text that cannot be written as an
+ * address. Worked out where the icon is accepted, not where it is drawn: text can be a string and
+ * still not be encodable - half of a surrogate pair is enough - and finding that out while
+ * drawing would fail the bar or the rail the icon sits on.
+ */
+function iconMask(svg: string): string | null {
+    try {
+        return `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`;
+    } catch {
+        return null;
+    }
+}
+
+function PluginIcon({ image }: { image: string }) {
     // As a mask, so the icon takes the colour of the text around it the way Studio's own icons
     // do - and as an image, which neither runs script nor loads anything, rather than as markup
     // in Studio's page.
-    const image = `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`;
     return (
         <span
             aria-hidden="true"
@@ -630,7 +668,15 @@ export function createPluginViewHost(
         if (typeof svg !== "string" || svg.length > REALM_ICON_MAX_LENGTH || !/^<svg[\s>]/.test(svg)) {
             return undefined;
         }
-        return <PluginIcon svg={svg} />;
+        const image = iconMask(svg);
+        if (image === null) {
+            return undefined;
+        }
+        return (
+            <PluginDrawnBoundary label="plugin icon">
+                <PluginIcon image={image} />
+            </PluginDrawnBoundary>
+        );
     };
 
     /**
