@@ -104,6 +104,7 @@ import { PATCH_DIRECTORY_NAME, resolvePatchDeliveryPath } from "@shared/utils/pa
 import { dlcForAppTag, findDlc, type ProjectDlc } from "@shared/types/dlc";
 import { readProjectDlcFromDir } from "../../utils/dlcFile";
 import { openPayload, patchCarriesEntry } from "./patchPayload";
+import { describeSealedPatch, describeUnreadSaveStory } from "./patchReport";
 import { readBuildPayloadInWorker } from "./readBuildPayloadInWorker";
 import { readProjectConfigFromDir } from "../../utils/projectConfigFile";
 import { getMainLocale, getMainTranslator } from "../../i18n";
@@ -1668,14 +1669,14 @@ export class GameBuildManager {
                     + `those saves will load, and what they remembered about these is dropped without a word (${describe(diff.loadsWithHazard)})`,
             });
         }
-        if (diff.incomplete) {
+        for (const unread of diff.unread) {
             this.emit(session, {
                 level: "warning",
                 source: "Build",
-                message: "a story could not be compiled while checking saves, so the two counts above are partial",
+                message: describeUnreadSaveStory(unread),
             });
         }
-        if (diff.refusesToLoad.length === 0 && diff.loadsWithHazard.length === 0 && !diff.incomplete) {
+        if (diff.refusesToLoad.length === 0 && diff.loadsWithHazard.length === 0 && diff.unread.length === 0) {
             this.emit(session, {
                 level: "info",
                 source: "Build",
@@ -1846,12 +1847,17 @@ export class GameBuildManager {
              * gets the whole pack, exactly as it always did.
              */
             const composesDeltas = (baselinePack?.addOns?.packDeltaVersion ?? 0) >= PACK_DELTA_VERSION;
+            // Counted for the last line beside the files, because a patch that rewrites a line of
+            // dialogue carries only these and one that swaps a picture carries only files. Null for
+            // a patch that carries its content as a file like any other.
+            let contentChanges: number | null = null;
             if (baselinePack && composesDeltas) {
                 const delta = diffPack(baselinePack, payload.pack);
                 await writer.add(
                     GAME_RUNTIME_BUNDLE_PACK_DELTA_ENTRY,
                     Buffer.from(JSON.stringify(delta), "utf-8"),
                 );
+                contentChanges = delta.ops.length;
                 this.emit(session, {
                     level: "info",
                     source: "Build",
@@ -1870,7 +1876,6 @@ export class GameBuildManager {
 
             let carried = 0;
             let skipped = 0;
-            let bytes = 0;
             for (const name of payload.names) {
                 if (name === OVERLAY_DESCRIPTOR_ENTRY || name === GAME_RUNTIME_BUNDLE_PACK_DELTA_ENTRY) {
                     // A payload cannot carry either name, but a future one that did
@@ -1892,9 +1897,9 @@ export class GameBuildManager {
                 }
                 await writer.add(name, data);
                 carried++;
-                bytes += data.byteLength;
             }
             await writer.finalize();
+            const { size: bytes } = await fs.stat(outputFile);
 
             // Entries the baseline had and this compile does not are left where
             // they are: a patch adds and shadows, it never removes. Harmless -
@@ -1910,9 +1915,8 @@ export class GameBuildManager {
                         message: `${dropped} entr${dropped === 1 ? "y" : "ies"} the build no longer uses stay in the installed copy; a patch adds, it does not remove`,
                     });
                 }
-                return `${carried} changed, ${skipped} unchanged, ${formatBytes(bytes)}`;
             }
-            return `${carried} entr${carried === 1 ? "y" : "ies"}, ${formatBytes(bytes)}`;
+            return describeSealedPatch({ contentChanges, carried, skipped: baseline ? skipped : null, bytes });
         } finally {
             await payload.close().catch(() => undefined);
         }
@@ -4518,7 +4522,7 @@ const SAVE_ANCHOR_PLACES_SHOWN = 4;
 type SaveAnchorDiff = {
     refusesToLoad: { anchor: string; where: string }[];
     loadsWithHazard: { anchor: string; where: string }[];
-    incomplete: boolean;
+    unread: { story: string; message: string; build: "previous" | "new" }[];
 };
 
 /**
