@@ -16,7 +16,7 @@ import { MENU_BAR_MODE_DEFAULT, MENU_BAR_MODE_KEY, MenuBarMode, resolveMenuBarMo
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { ControlBar } from "./ControlBar";
 import { UpdateIndicator } from "./UpdateIndicator";
-import { StoryCommentsTeamSyncMount, TeamAccountAvatar, TeamNotificationsProvider, TeamEditingNotice, TeamAssetLockNotice, TeamProjectProvider, TeamRoleNotice, TeamAssetRequestPrompt, TeamPlaytestFeedbackPrompt } from "../../modules/team";
+import { StoryCommentsTeamSyncMount, TeamAccountAvatar, TeamNotificationsProvider, TeamEditingPeers, TeamAssetLockNotice, TeamProjectProvider, TeamRoleNotice, TeamAssetRequestPrompt, TeamPlaytestFeedbackPrompt } from "../../modules/team";
 import { NotificationContainer } from "../ui/NotificationContainer";
 import { DialogContainer } from "../ui/DialogContainer";
 import { ResizableHandle } from "../ui/ResizableHandle";
@@ -921,7 +921,7 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
             <TeamRoleNotice />
             <TeamAssetRequestPrompt />
             <TeamPlaytestFeedbackPrompt />
-            <TeamEditingNotice />
+            <TeamEditingPeers />
             <TeamAssetLockNotice />
             <div
                 {...windowRootProps}

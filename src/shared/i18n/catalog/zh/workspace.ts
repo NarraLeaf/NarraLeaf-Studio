@@ -925,11 +925,8 @@ export const workspace = {
             title: "我的待办",
             failed: "待办未能更新",
         },
-        editingNotice: {
-            here: "{name} 也在编辑此处（{since}）",
-            justNow: "刚刚打开",
-            minutes: "已打开 {minutes} 分钟",
-            dismiss: "关闭",
+        editing: {
+            here: "{name} 正在编辑",
         },
         assetLock: {
             theirs: "{name} 锁定了这个资源，到 {until}。在那之前，其他人对它的修改都会被服务器拒绝",

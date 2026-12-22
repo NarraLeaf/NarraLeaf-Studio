@@ -933,11 +933,8 @@ export const workspace = {
             title: "自分の ToDo",
             failed: "ToDo を更新できませんでした",
         },
-        editingNotice: {
-            here: "{name} もここを編集しています（{since}）。",
-            justNow: "開いたばかり",
-            minutes: "{minutes} 分前から",
-            dismiss: "OK",
+        editing: {
+            here: "{name} が編集中",
         },
         assetLock: {
             theirs: "{name} がこのアセットを {until} までロックしています。それまで他の人の変更はサーバーに拒否されます。",

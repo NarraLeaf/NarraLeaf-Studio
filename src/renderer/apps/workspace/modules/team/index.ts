@@ -26,5 +26,5 @@ export { TeamRoleNotice } from "./TeamRoleNotice";
 export { TeamAssetRequestPrompt } from "./TeamAssetRequestPrompt";
 export { TeamPlaytestFeedbackPrompt } from "./TeamPlaytestFeedbackPrompt";
 export { TeamBuildUploadButton } from "./TeamBuildUploadButton";
-export { TeamEditingNotice } from "./TeamEditingNotice";
+export { TeamEditingPeers, TeamTabPeers } from "./TeamEditingPeers";
 export { TeamAssetLockNotice } from "./TeamAssetLockNotice";

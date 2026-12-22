@@ -1004,11 +1004,8 @@ export const workspace = {
             title: "My to-dos",
             failed: "The to-do was not updated",
         },
-        editingNotice: {
-            here: "{name} is editing this too ({since}).",
-            justNow: "just opened",
-            minutes: "for {minutes} min",
-            dismiss: "Got it",
+        editing: {
+            here: "{name} is editing here",
         },
         assetLock: {
             theirs: "{name} has locked this asset until {until}. Until then the server refuses changes to it from anybody else.",

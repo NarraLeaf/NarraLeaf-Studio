@@ -899,11 +899,8 @@ export const workspace = {
                 title: "我的待辦",
                 failed: "待辦未能更新",
             },
-            editingNotice: {
-                here: "{name} 也在編輯此處（{since}）",
-                justNow: "剛剛開啟",
-                minutes: "已開啟 {minutes} 分鐘",
-                dismiss: "關閉"
+            editing: {
+                here: "{name} 正在編輯",
             },
             assetLock: {
                 theirs: "{name} 鎖定了該資源，到 {until}。在那之前，其他人對它的修改都會被伺服器拒絕",

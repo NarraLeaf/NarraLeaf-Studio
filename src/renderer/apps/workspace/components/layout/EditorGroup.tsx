@@ -14,6 +14,7 @@ import { HostVisibility } from "@/lib/components/layout";
 import { hasClosedTabs, reopenLastClosedTab } from "../../session/workspaceClosedTabsStore";
 import { useEditorGroupDrop } from "./useEditorGroupDrop";
 import { EditorGroupDropOverlay } from "./EditorGroupDropOverlay";
+import { TeamTabPeers } from "../../modules/team/TeamEditingPeers";
 import { tabStripRevealScrollLeft } from "./tabStripReveal";
 import { tabStripOverflow, type StripOverflow } from "./tabStripOverflow";
 import {
@@ -630,6 +631,8 @@ export function EditorGroup({ group }: EditorGroupProps) {
                                         >
                                             {String(tab.title)}
                                         </span>
+                                        {/* Who else on the team has this document open. */}
+                                        <TeamTabPeers tab={tab} />
 
                                         {/* One slot for the unsaved dot and the close button, the
                                             two things a tab says about itself after its name. They
