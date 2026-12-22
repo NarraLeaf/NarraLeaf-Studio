@@ -68,13 +68,13 @@ export function storyDiffToOps(base: StoryDocument, mine: StoryDocument): LiveSt
             continue;
         }
         const fields = sceneFields(scene);
-        if (!same(sceneFields(was), fields)) {
+        if (!sameJson(sceneFields(was), fields)) {
             ops.push({ op: "update-scene", sceneId: scene.id, fields });
         }
-        if (!same(was.sceneSnapshots ?? [], scene.sceneSnapshots ?? [])) {
+        if (!sameJson(was.sceneSnapshots ?? [], scene.sceneSnapshots ?? [])) {
             ops.push({ op: "set-scene-snapshots", sceneId: scene.id, snapshots: copy(scene.sceneSnapshots ?? []) });
         }
-        if (!same(was.layers ?? [], scene.layers ?? [])) {
+        if (!sameJson(was.layers ?? [], scene.layers ?? [])) {
             ops.push({ op: "set-scene-layers", sceneId: scene.id, layers: copy(scene.layers ?? []) });
         }
         ops.push(...rowOps(scene.id, was, scene));
@@ -87,7 +87,7 @@ export function storyDiffToOps(base: StoryDocument, mine: StoryDocument): LiveSt
     // this is for the chapters both sides have, when their order changed.
     const keptBase = base.chapters.map(chapter => chapter.id).filter(id => mineChapters.has(id));
     const keptMine = mine.chapters.map(chapter => chapter.id).filter(id => baseChapters.has(id));
-    if (!same(keptBase, keptMine)) {
+    if (!sameJson(keptBase, keptMine)) {
         ops.push({ op: "reorder-chapters", chapterIds: mine.chapters.map(chapter => chapter.id) });
     }
 
@@ -194,7 +194,7 @@ function rowOps(sceneId: StorySceneId, was: StoryScene, now: StoryScene): LiveSt
         if (previous === undefined || current === undefined) {
             continue;
         }
-        if (!earlyUpdates.has(id) && !same(previous.payload, current.payload)) {
+        if (!earlyUpdates.has(id) && !sameJson(previous.payload, current.payload)) {
             ops.push({ op: "update-block", sceneId, blockId: id, payload: copy(current.payload) });
         }
         if ((previous.disabled === true) !== (current.disabled === true)) {
@@ -213,7 +213,7 @@ function sceneOrderOps(base: StoryDocument, mine: StoryDocument): LiveStoryOp[] 
         const kept = chapter.sceneIds.filter(id => mine.scenes[id] !== undefined);
         const wasOrder = (wasChapter?.sceneIds ?? []).filter(id => kept.includes(id));
         // A new scene was created at the end of this chapter, so it is out of place unless it is last.
-        const settled = same(wasOrder, kept) && kept.every(id => base.scenes[id] !== undefined);
+        const settled = sameJson(wasOrder, kept) && kept.every(id => base.scenes[id] !== undefined);
         if (settled) {
             continue;
         }
@@ -256,7 +256,7 @@ function copy<T>(value: T): T {
 }
 
 /** Structural equality over JSON values, insensitive to key order. */
-function same(left: unknown, right: unknown): boolean {
+export function sameJson(left: unknown, right: unknown): boolean {
     if (left === right) {
         return true;
     }
@@ -268,13 +268,13 @@ function same(left: unknown, right: unknown): boolean {
     }
     if (Array.isArray(left)) {
         const other = right as unknown[];
-        return left.length === other.length && left.every((item, index) => same(item, other[index]));
+        return left.length === other.length && left.every((item, index) => sameJson(item, other[index]));
     }
     const a = left as Record<string, unknown>;
     const b = right as Record<string, unknown>;
     const keys = new Set([...Object.keys(a), ...Object.keys(b)].filter(key => a[key] !== undefined || b[key] !== undefined));
     for (const key of keys) {
-        if (!same(a[key], b[key])) {
+        if (!sameJson(a[key], b[key])) {
             return false;
         }
     }

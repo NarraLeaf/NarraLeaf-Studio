@@ -245,6 +245,115 @@ describe("StoryService structural operations", () => {
 });
 
 /**
+ * The outline's undo runs from the project's stack while the author goes on writing in other scenes,
+ * whose rows are on other stacks. Taking a deletion or a move back must not take that writing back.
+ */
+describe("undoing an outline edit after writing somewhere else", () => {
+    async function seeded() {
+        const { service, history } = createHarness();
+        const story = await seedStory(service, history);
+        const one = service.createChapter(story.id, "One");
+        const two = service.createChapter(story.id, "Two");
+        const a = service.createScene(story.id, { chapterId: one.id, name: "A" });
+        const b = service.createScene(story.id, { chapterId: one.id, name: "B" });
+        const c = service.createScene(story.id, { chapterId: two.id, name: "C" });
+        addRows(service, story.id, a.id, ["a1", "a2"]);
+        addRows(service, story.id, b.id, ["b1"]);
+        addRows(service, story.id, c.id, ["c1"]);
+        history.clearScope(projectHistoryScope());
+        const outline = () => service.getStoryDocument(story.id).chapters.map(chapter => chapter.sceneIds);
+        return { service, history, story, one, two, a, b, c, outline, project: projectHistoryScope() };
+    }
+
+    it("keeps rows written in another scene since a scene was deleted, both ways", async () => {
+        const { service, history, story, a, b, c, outline, project } = await seeded();
+        service.deleteScene(story.id, a.id);
+        addRows(service, story.id, b.id, ["b2"]);
+
+        expect(history.undo(project)).toBe(true);
+        expect(rootIds(service, story.id, a.id)).toEqual(["a1", "a2"]);
+        expect(rootIds(service, story.id, b.id)).toEqual(["b1", "b2"]);
+        expect(outline()).toEqual([[a.id, b.id], [c.id]]);
+        expect(service.getStoryDocument(story.id).entrySceneId).toBe(a.id);
+
+        addRows(service, story.id, b.id, ["b3"]);
+        addRows(service, story.id, a.id, ["a3"]);
+        expect(history.redo(project)).toBe(true);
+        expect(service.getStoryDocument(story.id).scenes[a.id]).toBeUndefined();
+        expect(rootIds(service, story.id, b.id)).toEqual(["b1", "b2", "b3"]);
+        // What was written into the scene between the two presses comes back with it.
+        expect(history.undo(project)).toBe(true);
+        expect(rootIds(service, story.id, a.id)).toEqual(["a1", "a2", "a3"]);
+    });
+
+    it("keeps rows and scenes made since a chapter was deleted", async () => {
+        const { service, history, story, one, two, a, b, c, outline, project } = await seeded();
+        service.deleteChapter(story.id, one.id);
+        addRows(service, story.id, c.id, ["c2"]);
+        const d = service.createScene(story.id, { chapterId: two.id, name: "D" });
+        addRows(service, story.id, d.id, ["d1"]);
+
+        expect(history.undo(project)).toBe(true);
+        expect(outline()).toEqual([[a.id, b.id], [c.id, d.id]]);
+        expect(rootIds(service, story.id, c.id)).toEqual(["c1", "c2"]);
+        expect(rootIds(service, story.id, d.id)).toEqual(["d1"]);
+
+        // Redo takes the chapter away again, and not a scene filed in it since.
+        const e = service.createScene(story.id, { chapterId: one.id, name: "E" });
+        expect(history.redo(project)).toBe(true);
+        expect(outline()).toEqual([[e.id], [c.id, d.id]]);
+        expect(service.getStoryDocument(story.id).scenes[e.id]).toBeDefined();
+    });
+
+    it("keeps rows written since a scene or a chapter was moved", async () => {
+        const { service, history, story, one, two, a, b, c, outline, project } = await seeded();
+        service.moveScene(story.id, a.id, { chapterId: two.id });
+        service.moveChapter(story.id, two.id, one.id);
+        addRows(service, story.id, a.id, ["a3"]);
+        addRows(service, story.id, b.id, ["b2"]);
+        const d = service.createScene(story.id, { chapterId: one.id, name: "D" });
+
+        expect(history.undo(project)).toBe(true);
+        expect(history.undo(project)).toBe(true);
+        expect(outline()).toEqual([[a.id, b.id, d.id], [c.id]]);
+        expect(rootIds(service, story.id, a.id)).toEqual(["a1", "a2", "a3"]);
+        expect(rootIds(service, story.id, b.id)).toEqual(["b1", "b2"]);
+        expect(history.redo(project)).toBe(true);
+        expect(outline()).toEqual([[b.id, d.id], [c.id, a.id]]);
+    });
+
+    it("brings what was written into the second half back with a split", async () => {
+        const { service, history, story, a, b } = await seeded();
+        const scope = storySceneHistoryScope(story.id, a.id);
+        const split = service.splitScene(story.id, a.id, "a2", "A 2", { scopeId: scope })!;
+        addRows(service, story.id, split.sceneId, ["n1"]);
+        service.updateBlock(story.id, split.sceneId, "a2", narration("a2", "rewritten").payload);
+        addRows(service, story.id, b.id, ["b2"]);
+
+        expect(history.undo(scope)).toBe(true);
+        const document = service.getStoryDocument(story.id);
+        expect(document.scenes[split.sceneId]).toBeUndefined();
+        expect(rootIds(service, story.id, a.id)).toEqual(["a1", "a2", "n1"]);
+        expect(document.scenes[a.id].blocks.a2.payload).toMatchObject({ text: { value: "rewritten" } });
+        expect(rootIds(service, story.id, b.id)).toEqual(["b1", "b2"]);
+
+        expect(history.redo(scope)).toBe(true);
+        expect(rootIds(service, story.id, split.sceneId)).toEqual(["a2", "n1"]);
+    });
+
+    it("keeps rows added to the scene some rows were moved to", async () => {
+        const { service, history, story, a, b } = await seeded();
+        const scope = storySceneHistoryScope(story.id, a.id);
+        service.moveBlocksToScene(story.id, a.id, b.id, ["a2"], { parentId: null, beforeBlockId: null }, { scopeId: scope });
+        addRows(service, story.id, b.id, ["b2"]);
+
+        expect(history.undo(scope)).toBe(true);
+        expect(rootIds(service, story.id, a.id)).toEqual(["a1", "a2"]);
+        expect(rootIds(service, story.id, b.id)).toEqual(["b1", "b2"]);
+    });
+});
+
+/**
  * Steps recorded while a team project was offline, taken after it reconnected. The server owns the
  * stories by then: the step must go back as operations, through it - never as this window's own
  * write, and never as a structure snapshot that would also take back what other authors did since.
