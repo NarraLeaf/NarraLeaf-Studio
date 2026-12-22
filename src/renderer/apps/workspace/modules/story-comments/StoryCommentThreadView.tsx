@@ -17,8 +17,10 @@ import { ToolbarButton } from "@/lib/components/elements/ToolbarButton";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils/cn";
 import { isImeKeyEvent } from "@/lib/utils/imeComposition";
+import { splitTeamAttachments, teamAttachmentMarker } from "@shared/types/team";
 import type { StoryComment, StoryCommentAuthor, StoryCommentThread } from "@shared/types/storyComments";
 import type { StoryCommentEditOptions, StoryCommentsService } from "@/lib/workspace/services/storyComments/StoryCommentsService";
+import { CommentPicture } from "./CommentPicture";
 import { useStoryCommentAuthor } from "./storyCommentsState";
 
 const TEXTAREA_CLASS = "block min-h-0 w-full resize-none rounded-md border border-edge bg-surface px-2 py-1.5 text-xs text-fg outline-none placeholder:text-fg-subtle focus:border-primary";
@@ -96,10 +98,13 @@ function CommentItem(props: {
 }) {
     const { t } = useTranslation();
     const [editing, setEditing] = useState(false);
-    const [draft, setDraft] = useState(props.comment.body);
     const { comment } = props;
+    // A picture is written in the body as a marker. It is drawn as the picture, and put back as it
+    // was when the words around it are edited.
+    const written = splitTeamAttachments(comment.body);
+    const [draft, setDraft] = useState(written.text);
     const save = () => {
-        props.onEdit(draft);
+        props.onEdit([draft.trim(), ...written.attachments.map(teamAttachmentMarker)].filter(Boolean).join("\n\n"));
         setEditing(false);
     };
     return (
@@ -117,7 +122,7 @@ function CommentItem(props: {
                             aria-label={t("storyComments.edit")}
                             data-tip={t("storyComments.edit")}
                             onClick={() => {
-                                setDraft(comment.body);
+                                setDraft(written.text);
                                 setEditing(true);
                             }}
                         >
@@ -145,12 +150,13 @@ function CommentItem(props: {
                     />
                     <div className="flex justify-end gap-1.5">
                         <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>{t("storyComments.cancel")}</Button>
-                        <Button size="sm" variant="primary" disabled={!draft.trim()} onClick={save}>{t("storyComments.save")}</Button>
+                        <Button size="sm" variant="primary" disabled={!draft.trim() && written.attachments.length === 0} onClick={save}>{t("storyComments.save")}</Button>
                     </div>
                 </div>
-            ) : (
-                <p className="mt-0.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-fg-muted">{comment.body}</p>
-            )}
+            ) : written.text ? (
+                <p className="mt-0.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-fg-muted">{written.text}</p>
+            ) : null}
+            {written.attachments.map(id => <CommentPicture key={id} id={id} />)}
         </li>
     );
 }
