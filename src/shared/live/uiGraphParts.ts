@@ -1,6 +1,7 @@
 import { encodeCanonicalJson } from "@shared/documents/canonicalJson";
 import { fnv1a64BytesHex } from "@shared/utils/contentHash";
 import { pruneUndefined } from "./digestValue";
+import { isForbiddenRecordKey, ownEntry } from "@shared/utils/recordKeys";
 import type {
     Blueprint,
     BlueprintDocument,
@@ -125,7 +126,7 @@ export function diffUIGraphParts(before: UIGraphDocument, after: UIGraphDocument
 
     const graphs: Record<string, LiveBlueprintGraphsDelta> = {};
     for (const [blueprintId, blueprint] of Object.entries(after.blueprintDocument?.blueprints ?? {})) {
-        const previous = before.blueprintDocument?.blueprints?.[blueprintId];
+        const previous = ownEntry(before.blueprintDocument?.blueprints, blueprintId);
         const delta = diffGraphs(previous, blueprint);
         if (delta) {
             graphs[blueprintId] = delta;
@@ -171,7 +172,7 @@ function diffSlots(
     const delta: Record<string, LiveGraphSlotDelta | null> = {};
     let changed = false;
     for (const [graphId, slot] of Object.entries(after)) {
-        const previous = before[graphId];
+        const previous = ownEntry(before, graphId);
         const slotDelta = diffSlot(previous, slot);
         if (slotDelta) {
             delta[graphId] = slotDelta;
@@ -239,13 +240,18 @@ export function applyUIGraphParts(document: UIGraphDocument, parts: LiveUIGraphP
                 delete blueprintDocument.blueprints[blueprintId];
                 continue;
             }
-            const previous = blueprintDocument.blueprints[blueprintId];
+            // The ids throughout a delta are the sender's. A record under one that nothing is filed
+            // under is left out and the rest of the delta is written: see `recordKeys.ts`.
+            if (isForbiddenRecordKey(blueprintId)) {
+                continue;
+            }
+            const previous = ownEntry(blueprintDocument.blueprints, blueprintId);
             blueprintDocument.blueprints[blueprintId] = mergeShell(previous, shell);
         }
     }
     if (parts.graphs) {
         for (const [blueprintId, delta] of Object.entries(parts.graphs)) {
-            const blueprint = blueprintDocument.blueprints[blueprintId];
+            const blueprint = ownEntry(blueprintDocument.blueprints, blueprintId);
             if (!blueprint) {
                 // A delta naming a blueprint nobody has is applied as far as it can be rather than
                 // thrown: an applier that threw would leave every machine holding half a message.
@@ -259,7 +265,7 @@ export function applyUIGraphParts(document: UIGraphDocument, parts: LiveUIGraphP
         for (const [ownerKey, record] of Object.entries(parts.owners)) {
             if (record === null) {
                 delete blueprintDocument.ownerRecords[ownerKey];
-            } else {
+            } else if (!isForbiddenRecordKey(ownerKey)) {
                 blueprintDocument.ownerRecords[ownerKey] = record;
             }
         }
@@ -279,7 +285,10 @@ function applySlots(
             delete slots[graphId];
             continue;
         }
-        const existing = slots[graphId];
+        if (isForbiddenRecordKey(graphId)) {
+            continue;
+        }
+        const existing = ownEntry(slots, graphId);
         const slot: BlueprintLayer = existing
             ? { ...existing, ...(slotDelta.slot ?? {}) }
             : { ...(slotDelta.slot ?? { id: graphId }) };
@@ -289,7 +298,7 @@ function applySlots(
             for (const [nodeId, node] of Object.entries(slotDelta.nodes)) {
                 if (node === null) {
                     delete nodes[nodeId];
-                } else {
+                } else if (!isForbiddenRecordKey(nodeId)) {
                     nodes[nodeId] = node;
                 }
             }
@@ -369,12 +378,12 @@ export function uiGraphPartsUpdates(before: UIGraphDocument, parts: LiveUIGraphP
     const held = before.blueprintDocument?.blueprints ?? {};
     const updates = new Set<string>();
     for (const [blueprintId, shell] of Object.entries(parts.blueprints ?? {})) {
-        if (shell !== null && held[blueprintId]) {
+        if (shell !== null && ownEntry(held, blueprintId)) {
             updates.add(blueprintId);
         }
     }
     for (const blueprintId of Object.keys(parts.graphs ?? {})) {
-        if (held[blueprintId]) {
+        if (ownEntry(held, blueprintId)) {
             updates.add(blueprintId);
         }
     }
@@ -395,14 +404,14 @@ export function uiGraphPartsBefore(document: UIGraphDocument, parts: LiveUIGraph
     if (parts.blueprints) {
         const blueprints: Record<string, LiveBlueprintShell | null> = {};
         for (const blueprintId of Object.keys(parts.blueprints)) {
-            const blueprint = held[blueprintId];
-            blueprints[blueprintId] = blueprint ? copy(shellOfBlueprint(blueprint)) : null;
+            const blueprint = ownEntry(held, blueprintId);
+            capture(blueprints, blueprintId, blueprint ? copy(shellOfBlueprint(blueprint)) : null);
         }
         before.blueprints = blueprints;
     }
     const graphs: Record<string, LiveBlueprintGraphsDelta> = {};
     for (const [blueprintId, delta] of Object.entries(parts.graphs ?? {})) {
-        const blueprint = held[blueprintId];
+        const blueprint = ownEntry(held, blueprintId);
         const index = blueprint?.graphs;
         const captured: LiveBlueprintGraphsDelta = {};
         if (delta.events) {
@@ -411,7 +420,7 @@ export function uiGraphPartsBefore(document: UIGraphDocument, parts: LiveUIGraph
         if (delta.functions) {
             captured.functions = slotsBefore(index?.functions ?? {}, delta.functions);
         }
-        graphs[blueprintId] = captured;
+        capture(graphs, blueprintId, captured);
     }
     // ⚠ **A blueprint the delta is removing is captured whole, every graph in it.** A shell travels
     // without its graphs - that is the whole point of it - so an inverse built from the shell alone
@@ -419,10 +428,14 @@ export function uiGraphPartsBefore(document: UIGraphDocument, parts: LiveUIGraph
     // a delta never names the graphs of a blueprint it is removing: saying so would be a second
     // statement of the same removal.
     for (const [blueprintId, shell] of Object.entries(parts.blueprints ?? {})) {
-        if (shell !== null || graphs[blueprintId]) {
+        if (shell !== null || ownEntry(graphs, blueprintId)) {
             continue;
         }
-        const blueprint = held[blueprintId];
+        const blueprint = ownEntry(held, blueprintId);
+        if (!blueprint) {
+            // Removing a blueprint that is not here leaves nothing to put back.
+            continue;
+        }
         const captured: LiveBlueprintGraphsDelta = {};
         const events = wholeSlots(blueprint.graphs.events ?? {});
         const functions = wholeSlots(blueprint.graphs.functions ?? {});
@@ -433,7 +446,7 @@ export function uiGraphPartsBefore(document: UIGraphDocument, parts: LiveUIGraph
             captured.functions = functions;
         }
         if (captured.events || captured.functions) {
-            graphs[blueprintId] = captured;
+            capture(graphs, blueprintId, captured);
         }
     }
     if (Object.keys(graphs).length > 0) {
@@ -442,7 +455,7 @@ export function uiGraphPartsBefore(document: UIGraphDocument, parts: LiveUIGraph
     if (parts.owners) {
         const owners: Record<string, BlueprintPrivateOwnerRecord | null> = {};
         for (const ownerKey of Object.keys(parts.owners)) {
-            owners[ownerKey] = copy(document.blueprintDocument?.ownerRecords?.[ownerKey] ?? null);
+            capture(owners, ownerKey, copy(ownEntry(document.blueprintDocument?.ownerRecords, ownerKey) ?? null));
         }
         before.owners = owners;
     }
@@ -455,7 +468,7 @@ function wholeSlots(
 ): Record<string, LiveGraphSlotDelta | null> {
     const captured: Record<string, LiveGraphSlotDelta | null> = {};
     for (const graphId of Object.keys(held)) {
-        captured[graphId] = null;
+        capture(captured, graphId, null);
     }
     // Asked for as removals, then answered as the whole slot: `slotsBefore` reads a `null` in the
     // forward delta as "this slot is going" and keeps everything that was in it, which is exactly
@@ -469,7 +482,10 @@ function slotsBefore(
 ): Record<string, LiveGraphSlotDelta | null> {
     const captured: Record<string, LiveGraphSlotDelta | null> = {};
     for (const [graphId, slotDelta] of Object.entries(delta)) {
-        const slot = held[graphId];
+        if (isForbiddenRecordKey(graphId)) {
+            continue;
+        }
+        const slot = ownEntry(held, graphId);
         if (!slot) {
             captured[graphId] = null;
             continue;
@@ -479,7 +495,7 @@ function slotsBefore(
             // The whole slot is going. Everything in it has to come back, so everything is kept.
             const nodes: Record<string, BlueprintGraphNode | null> = {};
             for (const [nodeId, node] of Object.entries(ir.nodes ?? {})) {
-                nodes[nodeId] = copy(node);
+                capture(nodes, nodeId, copy(node));
             }
             // ⚠ `variables` and `meta` only where the slot had them. Writing an empty table into a
             // graph that had none would put a record back that is not the record that was there -
@@ -501,7 +517,7 @@ function slotsBefore(
         if (slotDelta.nodes) {
             const nodes: Record<string, BlueprintGraphNode | null> = {};
             for (const nodeId of Object.keys(slotDelta.nodes)) {
-                nodes[nodeId] = copy(ir.nodes?.[nodeId] ?? null);
+                capture(nodes, nodeId, copy(ownEntry(ir.nodes, nodeId) ?? null));
             }
             capturedSlot.nodes = nodes;
         }
@@ -542,13 +558,24 @@ export function uiGraphPartsRestored(parts: LiveUIGraphParts): readonly string[]
     return [...restored];
 }
 
+/**
+ * Note one record of a "before" under the id a delta names it by. Nothing is noted under an id
+ * nothing is filed under (see `recordKeys.ts`): the applier leaves such a record out, so there is
+ * nothing of it to put back, and noting it would be a write to the very key that rule is about.
+ */
+function capture<T>(target: Record<string, T>, id: string, value: T): void {
+    if (!isForbiddenRecordKey(id)) {
+        target[id] = value;
+    }
+}
+
 function copy<T>(value: T): T {
     return value === null || value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T);
 }
 
 /** Whether one blueprint is in the document a delta would be applied to. What the host asks. */
 export function uiHasBlueprint(document: UIGraphDocument | null, blueprintId: string): boolean {
-    return Boolean(document?.blueprintDocument?.blueprints?.[blueprintId]);
+    return Boolean(ownEntry(document?.blueprintDocument?.blueprints, blueprintId));
 }
 
 /* --------------------------------------------------------------------- digests */
@@ -582,7 +609,7 @@ export function uiGraphPartsTouched(
  * caught rather than excused.
  */
 export function uiBlueprintDigest(document: UIGraphDocument | null, blueprintId: string): string {
-    const blueprint = document?.blueprintDocument?.blueprints?.[blueprintId] ?? null;
+    const blueprint = ownEntry(document?.blueprintDocument?.blueprints, blueprintId) ?? null;
     return hash(blueprint === null ? { absent: true } : { blueprint: pruneUndefined(blueprint) });
 }
 
@@ -630,13 +657,14 @@ function diffRecordMap<T>(
     const delta: Record<string, T | null> = {};
     let changed = false;
     for (const [id, record] of Object.entries(after)) {
-        if (!sameJsonValue(before[id], record)) {
+        // Not stated, because nothing receiving it would file it: see `applyUIGraphParts`.
+        if (!isForbiddenRecordKey(id) && !sameJsonValue(ownEntry(before, id), record)) {
             delta[id] = record;
             changed = true;
         }
     }
     for (const id of Object.keys(before)) {
-        if (!Object.prototype.hasOwnProperty.call(after, id)) {
+        if (!isForbiddenRecordKey(id) && !Object.hasOwn(after, id)) {
             delta[id] = null;
             changed = true;
         }

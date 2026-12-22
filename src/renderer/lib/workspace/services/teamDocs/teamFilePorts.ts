@@ -32,6 +32,12 @@ export function teamScratchPath(box: "inbox" | "outbox", transferId: string): st
 /**
  * The disk of one workspace, as {@link TeamFilePorts}: the project folder, the editors' savers and
  * re-reading, and the server's blob store for files too large to travel inline.
+ *
+ * ⚠ **The paths handed to this are another machine's to choose**, and this is the last thing
+ * between one of them and the disk. Whoever calls asks `isTeamFilePath` first and reports a path
+ * that fails it; `write` and `remove` ask again and throw, so a caller that forgot writes nothing.
+ * `read` answers that nothing is there for a path outside the working set, which is where a path
+ * that climbs out of the project is too.
  */
 export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigin: string; project: string }): TeamFilePorts {
     const root = ctx.project.getConfig().projectPath.replace(/[\\/]+$/, "");
@@ -79,6 +85,9 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
             return found.sort();
         },
         read: async path => {
+            // What `list` above would never have named: a path with `..` in it, or one into the
+            // folders the working set leaves out - Studio's own state among them.
+            if (!isVersioned(path)) return null;
             const read = await BaseFileSystemService.readRaw(absolute(path));
             if (read.ok) return read.data;
             if (read.error.code === FsRejectErrorCode.NOT_FOUND) return null;

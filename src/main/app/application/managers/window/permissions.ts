@@ -136,9 +136,9 @@ export const windowPermissionDeclarations: { [T in WindowAppType]: WindowPermiss
     [WindowAppType.Workspace]: { fs: projectFileSystemAccess, api: noElevatedAccess, capabilities: workspaceDefaultCapabilities, runtimeGrants: workspaceImportGrants },
     [WindowAppType.DevMode]: { fs: projectFileSystemAccess, api: noElevatedAccess, capabilities: noDefaultCapabilities },
     [WindowAppType.PluginPermissionPrompt]: { fs: noFileSystemAccess, api: pluginPermissionElevatedAccess, capabilities: noDefaultCapabilities },
-    // Nothing elevated: the one thing this window does with a yes is `vcs.trustAuthority`,
-    // which is open to any window and checks the certificate against Studio's own directory
-    // rather than trusting whoever named it.
+    // Nothing elevated: the one thing this window does with a yes is `vcs.trustAuthority`, which
+    // is answered to this kind of window alone and installs only the certificate the main
+    // process raised this particular window on - see `authorityTrustRequests.ts`.
     [WindowAppType.ServerTrustPrompt]: { fs: noFileSystemAccess, api: noElevatedAccess, capabilities: noDefaultCapabilities },
     // One question about one project, answered by closing the window: no file, no elevated call.
     [WindowAppType.ProjectTrustPrompt]: { fs: noFileSystemAccess, api: noElevatedAccess, capabilities: noDefaultCapabilities },

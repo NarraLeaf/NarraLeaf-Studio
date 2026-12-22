@@ -134,16 +134,26 @@ export class GroupAssetsManager {
 
         const groupIds = new Set<string>([groupId]);
         if (recursive) {
-            const candidates = Object.values(this.assetsGroups[category]);
-            // Group nesting has no depth bound, so descend until no new child appears.
-            let grew = true;
-            while (grew) {
-                grew = false;
-                for (const group of candidates) {
-                    if (group.parentGroupId && groupIds.has(group.parentGroupId) && !groupIds.has(group.id)) {
-                        groupIds.add(group.id);
-                        grew = true;
+            // Group nesting has no depth bound, so descend until no new child appears: the folders
+            // inside each folder, read once, then walked down from this one. Looking through every
+            // folder again for each level found cost the square of the folder count on a deep
+            // chain, and in a team project the chain is another member's to build.
+            const inside = new Map<string, string[]>();
+            for (const group of Object.values(this.assetsGroups[category])) {
+                if (group.parentGroupId) {
+                    const children = inside.get(group.parentGroupId);
+                    if (children === undefined) {
+                        inside.set(group.parentGroupId, [group.id]);
+                    } else {
+                        children.push(group.id);
                     }
+                }
+            }
+            for (const id of groupIds) {
+                // A set hands out what is added to it while it is being read, and adds nothing
+                // twice, so this reaches every level and a cycle ends.
+                for (const child of inside.get(id) ?? []) {
+                    groupIds.add(child);
                 }
             }
         }

@@ -36,6 +36,23 @@ export const PUPPET_RUNTIMES_PROJECT_DIR = ["runtimes", "puppet"] as const;
  */
 export const PUPPET_RUNTIME_ENTRY_FILE = "index.js";
 
+/**
+ * Whether a string can name a backend: one folder under `runtimes/puppet/`.
+ *
+ * ⚠ **A backend name is read out of documents - a character, a widget - and joined into the path of
+ * a module that is then imported.** In a team project those documents are written by other people,
+ * and trusting the project is trusting its folder, so a name with a separator in it (`../../x`)
+ * would have the editor import an `index.js` from anywhere the window can read, as this project's
+ * own code. Every place that turns a name into a path asks this first.
+ *
+ * The rule is the one the installer has always held a folder name to, so every runtime Studio
+ * installed passes: a letter or digit, then letters, digits, dots, dashes and underscores. It cannot
+ * be `.` or `..`, and it cannot hold a separator, a drive or a space.
+ */
+export function isPuppetBackendName(value: unknown): value is string {
+    return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value);
+}
+
 /** A runtime Studio can name. Not an exhaustive list of what an author may install. */
 export type KnownPuppetRuntimeId = "live2d" | "spine";
 

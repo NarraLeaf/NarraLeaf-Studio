@@ -3,6 +3,7 @@ import path from "path";
 import { IPCMessageType } from "@shared/types/ipc";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
 import { IPCEvents, IPCEventType, RequestStatus } from "@shared/types/ipcEvents";
+import { WindowAppType } from "@shared/types/window";
 import type {
     RevisionId,
     VcsAvailability,
@@ -36,6 +37,7 @@ import type {
     VcsWorkingTreeDiffResult,
 } from "@shared/types/vcs";
 import { readLocalRepository, readRemoteOrigin } from "../../vcs/localRepositories";
+import { requireServerManagementWindow, requireServerSetupWindow, ServerSetupRefusedError } from "../../vcs/serverSetupWindows";
 import { requireIdleRecentProject } from "../recentProjectGuard";
 import { WorkingFileRefusedError } from "../../vcs/workingFile";
 import {
@@ -556,11 +558,15 @@ export class VcsGetServerSessionHandler extends IPCHandler<IPCEventType.vcsGetSe
 /**
  * Put a server's certificate authority into this account's trust store.
  *
- * The only handler here that changes anything outside a project, and the manager checks
- * the path against Studio's own directory before running anything - see
- * `VcsManager.trustAuthority`. A refusal by the operating system comes back as
- * `installed: false` with whatever it printed, because those refusals say something
- * specific and a bare failure would leave the author with "it did not work".
+ * The only handler here that changes anything outside a project. A refusal by the operating
+ * system comes back as `installed: false` with whatever it printed, because those refusals say
+ * something specific and a bare failure would leave the author with "it did not work".
+ *
+ * ⚠ **Answered to the trust window and to nothing else.** The press that agrees is made in that
+ * window, so that is the only kind of window that sends this; and the manager installs only for
+ * the one this process opened for a request it recorded itself, and only that request's
+ * certificate - see `VcsManager.trustAuthority`. Any other window asking is a window installing a
+ * root certificate nobody was asked about.
  */
 export class VcsTrustAuthorityHandler extends IPCHandler<IPCEventType.vcsTrustAuthority> {
     readonly name = IPCEventType.vcsTrustAuthority;
@@ -570,7 +576,12 @@ export class VcsTrustAuthorityHandler extends IPCHandler<IPCEventType.vcsTrustAu
         window: AppWindow,
         { certificatePath }: IPCEvents[IPCEventType.vcsTrustAuthority]["data"],
     ): Promise<RequestStatus<{ installed: boolean; output: string }>> {
-        return this.tryUse(() => window.app.getVcsManager().trustAuthority(certificatePath));
+        return this.tryUse(() => {
+            if (window.getWindowType() !== WindowAppType.ServerTrustPrompt) {
+                throw new ServerSetupRefusedError("vcs.trustAuthority");
+            }
+            return window.app.getVcsManager().trustAuthority(certificatePath, window);
+        });
     }
 }
 
@@ -605,6 +616,13 @@ export class VcsSignOutHandler extends IPCHandler<IPCEventType.vcsSignOut> {
  * A server that cannot be reached is a successful call carrying that, not a failed one. All
  * four answers are things the wizard draws, and a rejection would leave it with a sentence
  * where it needs to know which of the four it is looking at.
+ *
+ * Answered only to a window that adds servers (`serverSetupWindows.ts`): the address is the
+ * caller's to choose, and reaching it makes this machine connect to that host.
+ *
+ * The window is handed to the manager with the address, because an untrusted answer is what
+ * raises a trust request and a request belongs to the window whose probe found it - see
+ * `authorityTrustRequests.ts`.
  */
 export class VcsProbeServerHandler extends IPCHandler<IPCEventType.vcsProbeServer> {
     readonly name = IPCEventType.vcsProbeServer;
@@ -614,7 +632,10 @@ export class VcsProbeServerHandler extends IPCHandler<IPCEventType.vcsProbeServe
         window: AppWindow,
         { address }: IPCEvents[IPCEventType.vcsProbeServer]["data"],
     ): Promise<RequestStatus<VcsServerProbe>> {
-        return this.tryUse(() => window.app.getVcsManager().probeServer(address));
+        return this.tryUse(() => {
+            requireServerSetupWindow(window, "vcs.probeServer");
+            return window.app.getVcsManager().probeServer(address, window);
+        });
     }
 }
 
@@ -646,6 +667,8 @@ export class VcsListServersHandler extends IPCHandler<IPCEventType.vcsListServer
  * is what creates one. Everything after it is the sign-in that already existed.
  *
  * **The password crosses this boundary once and is kept by nothing on either side of it.**
+ *
+ * Answered only to a window that adds servers (`serverSetupWindows.ts`), like every sign-in below.
  */
 export class VcsSignInWithPasswordHandler extends IPCHandler<IPCEventType.vcsSignInWithPassword> {
     readonly name = IPCEventType.vcsSignInWithPassword;
@@ -655,14 +678,19 @@ export class VcsSignInWithPasswordHandler extends IPCHandler<IPCEventType.vcsSig
         window: AppWindow,
         { authUrl, username, password, code }: IPCEvents[IPCEventType.vcsSignInWithPassword]["data"],
     ): Promise<RequestStatus<VcsPasswordSignInOutcome>> {
-        return this.tryUse(async () =>
-            window.app.getVcsManager().signInWithPassword(authUrl, username, password, code));
+        return this.tryUse(async () => {
+            requireServerSetupWindow(window, "vcs.signInWithPassword");
+            return window.app.getVcsManager().signInWithPassword(authUrl, username, password, code);
+        });
     }
 }
 
 /**
  * Sign in through the system browser. See `vcs/serverOAuth.ts`: nothing crosses this
  * boundary but the endpoint going in and a token coming out.
+ *
+ * The endpoint is the caller's to name and a page of it is opened in the browser, so this is
+ * answered only to a window that adds servers; what may be opened is bounded in the flow itself.
  */
 export class VcsSignInWithBrowserHandler extends IPCHandler<IPCEventType.vcsSignInWithBrowser> {
     readonly name = IPCEventType.vcsSignInWithBrowser;
@@ -672,7 +700,10 @@ export class VcsSignInWithBrowserHandler extends IPCHandler<IPCEventType.vcsSign
         window: AppWindow,
         { authUrl }: IPCEvents[IPCEventType.vcsSignInWithBrowser]["data"],
     ): Promise<RequestStatus<VcsBrowserSignInOutcome>> {
-        return this.tryUse(async () => window.app.getVcsManager().signInWithBrowser(authUrl));
+        return this.tryUse(async () => {
+            requireServerSetupWindow(window, "vcs.signInWithBrowser");
+            return window.app.getVcsManager().signInWithBrowser(authUrl);
+        });
     }
 }
 
@@ -685,11 +716,23 @@ export class VcsCompleteBrowserSignInHandler extends IPCHandler<IPCEventType.vcs
         window: AppWindow,
         { callbackUrl }: IPCEvents[IPCEventType.vcsCompleteBrowserSignIn]["data"],
     ): Promise<RequestStatus<{ outcome: VcsBrowserCallbackOutcome }>> {
-        return this.tryUse(async () => ({ outcome: window.app.getVcsManager().completeBrowserSignIn(callbackUrl) }));
+        return this.tryUse(async () => {
+            requireServerSetupWindow(window, "vcs.completeBrowserSignIn");
+            return { outcome: window.app.getVcsManager().completeBrowserSignIn(callbackUrl) };
+        });
     }
 }
 
-/** Begin a device sign-in: answers the code to show, and opens the page to type it on. */
+/**
+ * Begin a device sign-in: answers the code to show, and opens the page to type it on.
+ *
+ * The page is one the server names, which is why the flow holds it to the server's own pages
+ * before anything is shown or opened - see `signInPageAt`. Answered only to a window that adds
+ * servers.
+ *
+ * The window is handed to the manager with the address: the sign-in belongs to the window that
+ * began it, and the two channels below are held to that window, not just to its kind.
+ */
 export class VcsStartDeviceSignInHandler extends IPCHandler<IPCEventType.vcsStartDeviceSignIn> {
     readonly name = IPCEventType.vcsStartDeviceSignIn;
     readonly type = IPCMessageType.request;
@@ -698,28 +741,40 @@ export class VcsStartDeviceSignInHandler extends IPCHandler<IPCEventType.vcsStar
         window: AppWindow,
         { authUrl }: IPCEvents[IPCEventType.vcsStartDeviceSignIn]["data"],
     ): Promise<RequestStatus<VcsDeviceSignInStart>> {
-        return this.tryUse(async () => window.app.getVcsManager().startDeviceSignIn(authUrl));
+        return this.tryUse(async () => {
+            requireServerSetupWindow(window, "vcs.startDeviceSignIn");
+            return window.app.getVcsManager().startDeviceSignIn(authUrl, window);
+        });
     }
 }
 
-/** Wait for the device sign-in under way to be approved, refused or run out. */
+/**
+ * Wait for the device sign-in under way to be approved, refused or run out.
+ *
+ * What comes back is the token, so this is held to the same windows as starting one - and, by the
+ * manager, to the one window that started it. Any other is answered as though none were under way.
+ */
 export class VcsFinishDeviceSignInHandler extends IPCHandler<IPCEventType.vcsFinishDeviceSignIn> {
     readonly name = IPCEventType.vcsFinishDeviceSignIn;
     readonly type = IPCMessageType.request;
 
     public async handle(window: AppWindow): Promise<RequestStatus<VcsBrowserSignInOutcome>> {
-        return this.tryUse(async () => window.app.getVcsManager().finishDeviceSignIn());
+        return this.tryUse(async () => {
+            requireServerSetupWindow(window, "vcs.finishDeviceSignIn");
+            return window.app.getVcsManager().finishDeviceSignIn(window);
+        });
     }
 }
 
-/** Stop waiting for the device sign-in under way. */
+/** Stop waiting for the device sign-in this window began. Another window's is left alone. */
 export class VcsCancelDeviceSignInHandler extends IPCHandler<IPCEventType.vcsCancelDeviceSignIn> {
     readonly name = IPCEventType.vcsCancelDeviceSignIn;
     readonly type = IPCMessageType.request;
 
     public async handle(window: AppWindow): Promise<RequestStatus<Record<string, never>>> {
         return this.tryUse(async () => {
-            window.app.getVcsManager().cancelDeviceSignIn();
+            requireServerSetupWindow(window, "vcs.cancelDeviceSignIn");
+            window.app.getVcsManager().cancelDeviceSignIn(window);
             return {};
         });
     }
@@ -823,6 +878,9 @@ export class VcsPublishProjectHandler extends IPCHandler<IPCEventType.vcsPublish
  *
  * From a project's window, the sign-in is also that project's answer to the sign-in question, so
  * the window's own project - never a payload field - is recorded as using it.
+ *
+ * Answered only to a window that adds servers (`serverSetupWindows.ts`): this writes the record
+ * every later request to that server is sent by.
  */
 export class VcsAddServerHandler extends IPCHandler<IPCEventType.vcsAddServer> {
     readonly name = IPCEventType.vcsAddServer;
@@ -833,6 +891,9 @@ export class VcsAddServerHandler extends IPCHandler<IPCEventType.vcsAddServer> {
         { authUrl, remoteUrl, token, description }: IPCEvents[IPCEventType.vcsAddServer]["data"],
     ): Promise<RequestStatus<VcsAddServerOutcome>> {
         return this.tryUse(async () => {
+            // Outside the try, so that a refusal stays a failed call carrying its code rather than
+            // one more thing the catch below has to tell from a sign-in problem.
+            requireServerSetupWindow(window, "vcs.addServer");
             try {
                 // Signing in from inside a project is that project's answer to the sign-in question,
                 // so the window's own project - never one the payload names - uses it from now on.
@@ -863,6 +924,10 @@ export class VcsAddServerHandler extends IPCHandler<IPCEventType.vcsAddServer> {
  * in hand: what it writes is the server's own account of itself, never the account or the
  * addresses. A server that does not answer leaves its record as it was, so this is safe to
  * offer against a machine that may be off.
+ *
+ * Answered only to a window that manages servers - the launcher and Settings
+ * (`serverSetupWindows.ts`). It makes this machine go and ask a server, and no window that renders
+ * a project has a list of servers to bring up to date.
  */
 export class VcsRefreshServerHandler extends IPCHandler<IPCEventType.vcsRefreshServer> {
     readonly name = IPCEventType.vcsRefreshServer;
@@ -872,13 +937,21 @@ export class VcsRefreshServerHandler extends IPCHandler<IPCEventType.vcsRefreshS
         window: AppWindow,
         { remoteOrigin }: IPCEvents[IPCEventType.vcsRefreshServer]["data"],
     ): Promise<RequestStatus<{ servers: VcsServerSession[] }>> {
-        return this.tryUse(async () => ({
-            servers: await window.app.getVcsManager().refreshServer(remoteOrigin),
-        }));
+        return this.tryUse(async () => {
+            requireServerManagementWindow(window, "vcs.refreshServer");
+            return { servers: await window.app.getVcsManager().refreshServer(remoteOrigin) };
+        });
     }
 }
 
-/** Take a server off this machine. */
+/**
+ * Take a server off this machine.
+ *
+ * Answered only to a window that manages servers - the launcher and Settings
+ * (`serverSetupWindows.ts`). The sign-in goes, the session with the server ends and every project's
+ * answer about it is dropped, so this is not something a window rendering a project may ask for,
+ * and the refusal comes before any of it happens.
+ */
 export class VcsForgetServerHandler extends IPCHandler<IPCEventType.vcsForgetServer> {
     readonly name = IPCEventType.vcsForgetServer;
     readonly type = IPCMessageType.request;
@@ -888,6 +961,7 @@ export class VcsForgetServerHandler extends IPCHandler<IPCEventType.vcsForgetSer
         { remoteOrigin }: IPCEvents[IPCEventType.vcsForgetServer]["data"],
     ): Promise<RequestStatus<{ servers: VcsServerSession[] }>> {
         return this.tryUse(async () => {
+            requireServerManagementWindow(window, "vcs.forgetServer");
             // Not while a project that works with this server is open. Signing out underneath a
             // team project left it open and still reading as one, with nothing behind it; the
             // server's settings change between projects, not inside one.

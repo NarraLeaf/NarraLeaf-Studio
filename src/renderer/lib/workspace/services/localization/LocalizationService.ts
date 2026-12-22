@@ -898,10 +898,16 @@ export class LocalizationService extends Service<LocalizationService> implements
         }
         switch (op.op) {
             case "set-key":
+                if (!isValidLocalizationKeyName(op.name)) {
+                    // The rule `setKey` holds a name to before it sends one, asked again of a name
+                    // that arrived: the Team server's applier files no other, so neither does this.
+                    console.warn("[LocalizationService] that is not a name a key can have; effect not applied");
+                    return;
+                }
                 this.writeKey(document, op.name, op.definition);
                 return;
             case "remove-key":
-                if (op.name in document.keys) {
+                if (Object.hasOwn(document.keys, op.name)) {
                     this.dropKey(document, op.name);
                 }
                 return;
