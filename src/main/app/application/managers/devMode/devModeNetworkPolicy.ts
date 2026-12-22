@@ -1,4 +1,4 @@
-import { session as electronSession, type Session } from "electron";
+import { session as electronSession, type Session, type WebFrameMain } from "electron";
 import { unpatchedFsPromises as fs } from "../../../../utils/unpatchedFs";
 import path from "path";
 import { decodeProjectConfig, findProjectConfigFileName, type ProjectConfigData } from "@shared/utils/nlproj";
@@ -10,6 +10,8 @@ import {
     normalizeNetworkAllowlistEntries,
     type NetworkAllowlist,
 } from "@shared/types/networkAllowlist";
+import { AppProtocol } from "@shared/types/constants";
+import { decidePluginFrameRequest, isPluginFrameHost } from "../protocol/pluginFrame";
 
 /**
  * Remote URL schemes a preview game must never reach when HTTP is disallowed.
@@ -48,6 +50,19 @@ const LOCAL_ONLY_CSP = [
     "form-action 'none'",
 ].join("; ");
 
+/**
+ * Studio's own protocol. Only requests a plugin frame makes are ever refused on it (see
+ * `guardPluginFrames`); it is in the listener's filter because that is the one place Electron
+ * lets a request be refused by who is asking rather than by what is asked for.
+ */
+const APP_URL_PATTERN = `${AppProtocol}://*/*`;
+
+/** How far up from a requesting frame to look for a plugin frame; nesting is refused well before. */
+const MAX_FRAME_DEPTH = 8;
+
+/** The plugin a frame host belongs to, when it is one whose frame is live. */
+export type PluginFrameResolver = (hostname: string) => string | null;
+
 export type PreviewNetworkPolicy = {
     allowHttp: boolean;
     /**
@@ -70,8 +85,11 @@ export type PreviewNetworkPolicy = {
  */
 class DevModeNetworkPolicyManager {
     private readonly installedSessions = new WeakSet<Session>();
+    /** Sessions whose request listener also sees `app://`; see {@link guardPluginFrames}. */
+    private readonly appAwareSessions = new WeakSet<Session>();
     private readonly policies = new Map<number, PreviewNetworkPolicy>();
     private readonly confined = new Set<number>();
+    private readonly pluginFrameHosts = new Map<number, PluginFrameResolver>();
 
     /**
      * Register (or refresh) the policy for a Dev Mode window and ensure the
@@ -116,6 +134,67 @@ class DevModeNetworkPolicyManager {
         this.confined.delete(webContentsId);
     }
 
+    /**
+     * Hold every plugin frame in a window to the handful of `app://` addresses it is made of.
+     *
+     * A plugin frame is a different origin from the workspace page, which keeps it out of the
+     * page - but `app://` is a privileged scheme, and a frame on it can import, fetch and embed
+     * any other `app://` host regardless of CORS: Studio's own bundles, the project's files. The
+     * frame's Content-Security-Policy refuses those; this refuses them again from the main
+     * process, by which frame is asking, so that neither is the only thing in the way.
+     *
+     * On this manager for the reason `confine` is: one `onBeforeRequest` listener per session.
+     */
+    public guardPluginFrames(webContentsId: number, resolve: PluginFrameResolver): void {
+        this.pluginFrameHosts.set(webContentsId, resolve);
+        this.install(electronSession.defaultSession);
+        // Only now does the listener need to see Studio's own protocol. Until a window hosts
+        // plugin frames it is registered for remote addresses alone, so every asset an editor or
+        // a preview loads stays off this path entirely.
+        this.listenForRequests(electronSession.defaultSession, true);
+    }
+
+    /** The window is gone. */
+    public releasePluginFrames(webContentsId: number): void {
+        this.pluginFrameHosts.delete(webContentsId);
+    }
+
+    /**
+     * Whether a request comes from a plugin frame that may not make it.
+     *
+     * The asking frame is found by walking up from the one that made the request: a blank child
+     * frame a plugin creates has its parent's origin, and is the plugin for every purpose here.
+     * The window's own page is never a plugin frame, whatever it loads.
+     */
+    private isRefusedForPluginFrame(
+        webContentsId: number | undefined,
+        frame: WebFrameMain | null | undefined,
+        url: string,
+    ): boolean {
+        if (webContentsId === undefined) {
+            return false;
+        }
+        const resolve = this.pluginFrameHosts.get(webContentsId);
+        if (!resolve) {
+            return false;
+        }
+        let current = frame ?? null;
+        for (let depth = 0; current && depth < MAX_FRAME_DEPTH; depth += 1) {
+            if (!current.parent) {
+                // The top frame: Studio's page.
+                return false;
+            }
+            const host = frameOriginHost(current);
+            if (host && isPluginFrameHost(host)) {
+                const pluginId = resolve(host);
+                // A frame on a plugin host that names no live plugin is refused everything.
+                return pluginId === null || !decidePluginFrameRequest({ pluginId, url });
+            }
+            current = current.parent;
+        }
+        return false;
+    }
+
     /** A preview confined to the app protocol: no remote request of any kind leaves it. */
     private isBlocked(webContentsId: number | undefined): boolean {
         if (webContentsId === undefined) {
@@ -151,20 +230,7 @@ class DevModeNetworkPolicyManager {
             return;
         }
         this.installedSessions.add(session);
-
-        // Layer 1 - main-process request block. Cancels any remote request that
-        // originates from a locked-down Dev Mode webContents, in any form
-        // (fetch / XHR / WebSocket / <img> / <script> / <link> / media / ...).
-        session.webRequest.onBeforeRequest(
-            { urls: BLOCKED_REMOTE_URL_PATTERNS },
-            (details, callback) => {
-                if (this.isBlocked(details.webContentsId)) {
-                    callback({ cancel: true });
-                    return;
-                }
-                callback({ cancel: this.isRefused(details.webContentsId, details.url) });
-            },
-        );
+        this.listenForRequests(session, false);
 
         // Layer 2 - CSP. Constrains the Dev Mode document to the app protocol.
         // Defense in depth over Layer 1, and it surfaces a clear "refused by
@@ -185,6 +251,48 @@ class DevModeNetworkPolicyManager {
             }
             callback({});
         });
+    }
+
+    /**
+     * Layer 1 - main-process request block. Cancels any remote request that originates from a
+     * locked-down webContents, in any form (fetch / XHR / WebSocket / <img> / <script> / <link> /
+     * media / ...), and - once a window hosts plugin frames - whatever a plugin frame may not ask
+     * for on Studio's own protocol.
+     *
+     * Registering again replaces the listener, which is how the filter is widened: there is one
+     * listener per session, and this is the only place that sets it.
+     */
+    private listenForRequests(session: Session, includeAppProtocol: boolean): void {
+        if (includeAppProtocol) {
+            if (this.appAwareSessions.has(session)) {
+                return;
+            }
+            this.appAwareSessions.add(session);
+        }
+        const seesApp = this.appAwareSessions.has(session);
+        session.webRequest.onBeforeRequest(
+            { urls: seesApp ? [...BLOCKED_REMOTE_URL_PATTERNS, APP_URL_PATTERN] : BLOCKED_REMOTE_URL_PATTERNS },
+            (details, callback) => {
+                // Asked first, and for remote addresses too: a plugin frame is refused them by
+                // this before the window's own policy is consulted, so what a frame may reach
+                // never depends on how the window around it is configured.
+                if (this.pluginFrameHosts.size > 0
+                    && this.isRefusedForPluginFrame(details.webContentsId, details.frame, details.url)) {
+                    callback({ cancel: true });
+                    return;
+                }
+                if (details.url.startsWith(`${AppProtocol}:`)) {
+                    // Studio's own protocol is not the network; nothing below applies to it.
+                    callback({});
+                    return;
+                }
+                if (this.isBlocked(details.webContentsId)) {
+                    callback({ cancel: true });
+                    return;
+                }
+                callback({ cancel: this.isRefused(details.webContentsId, details.url) });
+            },
+        );
     }
 
     /**
@@ -226,6 +334,15 @@ class DevModeNetworkPolicyManager {
         }
         headers["Content-Security-Policy"] = [csp];
         return headers;
+    }
+}
+
+/** The host of a frame's origin, or null when it has none to speak of (opaque, destroyed). */
+function frameOriginHost(frame: WebFrameMain): string | null {
+    try {
+        return new URL(frame.origin).hostname || null;
+    } catch {
+        return null;
     }
 }
 
