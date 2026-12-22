@@ -160,8 +160,14 @@ export function getCommandLineDraftReason(source: string, context: StoryCommandC
         return live;
     }
     const line = parseCommandLine(source);
-    if (line.kind !== "command" || !line.def) {
+    if (line.kind !== "command") {
         return null;
+    }
+    // A committed line is not on its way to anything, so its command word needs no space after it to
+    // be judged.
+    if (!line.def) {
+        const unknown = line.issues.find(issue => issue.code === "unknownCommand");
+        return unknown ? parserReason(line, unknown) : null;
     }
     const missing = missingCoreParams(line);
     if (missing.length === 0) {

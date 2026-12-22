@@ -1008,7 +1008,7 @@ export const story = {
         noCandidates: "一致するものがない",
         setBackground: "背景を決める",
         transform: "変形",
-        invalidHint: "確定できない",
+        draftReady: "この行は現在有効。クリックして Enter で確定",
         // 行に出るのは短いほう。文になっているのはツールチップのほう。
         cutPoint: "他のビルドには無い",
         cutPointTitle: "{name} のビルドはこの行で終わる。他のどのビルドにもこの行は入らない",

@@ -358,7 +358,8 @@ function RowSection(props: { command: StoryCustomCommand; onChange: (rows: Story
         setError(null);
         setEditing(null);
     };
-    const commitLine = (line: string): boolean => {
+    /** `next` opens the line after this one, as Enter does in the story editor; leaving the field does not. */
+    const commitLine = (line: string, next: boolean): boolean => {
         const rowId = editing?.rowId ?? undefined;
         const known = customCommandParamsOf(props.command.rows.filter(row => row.block.id !== rowId), props.command.params);
         const result = buildCustomCommandRow(line, commandContext, { rowId, known });
@@ -370,7 +371,11 @@ function RowSection(props: { command: StoryCustomCommand; onChange: (rows: Story
             ? props.command.rows.map(row => (row.block.id === rowId ? result.row : row))
             : [...props.command.rows, result.row];
         props.onChange(rows, result.params);
-        close();
+        if (next && !rowId) {
+            open(null, trigger);
+        } else {
+            close();
+        }
         return true;
     };
     const move = (rowId: string, delta: number) => {
@@ -433,6 +438,7 @@ function RowSection(props: { command: StoryCustomCommand; onChange: (rows: Story
                 {editing && editing.rowId === null ? (
                     <>
                         <CommandLineInput
+                            key={editing.token}
                             editing={editing}
                             characters={characters}
                             commandContext={commandContext}
@@ -563,7 +569,7 @@ function CommandLineInput(props: {
     commandContext: StoryCommandContext;
     slashAtAlias: boolean;
     scope: { commandIds: ReadonlySet<string> };
-    onCommit: (line: string) => boolean;
+    onCommit: (line: string, next: boolean) => boolean;
     onClose: () => void;
 }) {
     const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -586,13 +592,13 @@ function CommandLineInput(props: {
         draftRef.current = value;
         setMode({ kind: "insert", slot: { afterBlockId: null, focusToken: Date.now() }, initialValue: value });
     };
-    const resolve = () => {
+    const resolve = (next: boolean) => {
         const line = draftRef.current.trim();
         if (!line || line === "/" || line === "@") {
             props.onClose();
             return;
         }
-        props.onCommit(line);
+        props.onCommit(line, next);
     };
     return (
         <InsertRow
@@ -608,15 +614,15 @@ function CommandLineInput(props: {
                     setMode(current => ({ ...current, chooserDismissed: false }));
                 }
             }}
-            onCommitNarration={() => resolve()}
+            onCommitNarration={() => resolve(false)}
             onDismissChooser={() => setMode(current => ({ ...current, chooserDismissed: true }))}
             onDiscardSlot={() => props.onClose()}
-            onResolveLine={resolve}
-            onCommitInvalid={resolve}
+            onResolveLine={() => resolve(true)}
+            onCommitInvalid={() => resolve(true)}
             onChooseCommand={commandId => {
                 const spec = getCommandSpec(commandId);
                 const token = spec ? (customCommandLayer().commandBySpecId.get(commandId)?.name ?? spec.token) : null;
-                if (token && !props.onCommit(`/${token}`)) {
+                if (token && !props.onCommit(`/${token}`, true)) {
                     reseed(`/${token} `);
                 }
             }}

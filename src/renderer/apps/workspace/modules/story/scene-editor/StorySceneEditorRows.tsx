@@ -2775,9 +2775,11 @@ export function InsertRow(props: {
                         setInputMethodLine(null);
                         // `@@` on a speaker's line asks for every command, not just theirs. Only the
                         // "@" alias doubles: with "/" as the trigger, `//` is already the note command.
-                        if (slotScopeName !== null && !scopeWidened && props.slashAtAlias && value === ALT_ACTION_TRIGGER
+                        // In a slot that holds commands only and opens with the trigger on the line, a
+                        // second one is the author typing the trigger they were told to: it stays one.
+                        if ((props.commandScope || (slotScopeName !== null && !scopeWidened)) && props.slashAtAlias && value === ALT_ACTION_TRIGGER
                             && (typed === ALT_ACTION_TRIGGER + ALT_ACTION_TRIGGER || typed === ALT_ACTION_TRIGGER + "＠")) {
-                            setScopeWidened(true);
+                            setScopeWidened(!props.commandScope);
                             replaceLine(ALT_ACTION_TRIGGER);
                             return;
                         }
@@ -4587,7 +4589,8 @@ function DraftRowPreview(props: { source: string; commandContext: StoryCommandCo
         ? t(reason.key, reason.paramHintKey
             ? { ...storyCommandReasonParams(reason, t), slot: ct(reason.paramHintKey) }
             : storyCommandReasonParams(reason, t))
-        : t("story.rows.invalidHint");
+        // Nothing wrong with the line as it stands: what it names has changed since it was committed.
+        : t("story.rows.draftReady");
     return (
         // `data-story-row-text`, so the row opens from a single click with the caret where the pointer
         // was - the line is raw text the author is in the middle of writing, and reaching a character

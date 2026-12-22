@@ -136,7 +136,7 @@ export const story = {
             blueprintCondition: "該條件由藍圖判定",
             blueprintInterpolation: "正文中有一處取值由藍圖計算",
             inlineEvent: "正文中帶有逐字顯示過程中觸發的事件",
-            invalidRow: "該行的命令無法解析，按原樣寫出",
+            invalidRow: "該行的指令無法解析，按原樣寫出",
             customTransform: "該動作逐影格設定，或帶有腳本未命名的屬性",
             customTransition: "該轉場帶有腳本未命名的屬性",
             effectProps: "該效果帶有腳本未命名的屬性",
@@ -903,7 +903,7 @@ export const story = {
         noCandidates: "無相符項",
         setBackground: "設定背景",
         transform: "變換",
-        invalidHint: "無法建置",
+        draftReady: "該行現已完整，點擊後按 Enter 寫入",
         cutPoint: "其他變體沒有此行",
         cutPointTitle: "{name} 的劇情在此行結束；其他變體均不含此行",
         cutPointInactive: "變體已刪除",
@@ -1242,16 +1242,16 @@ export const story = {
         missing: "這條自訂指令已被刪除",
         name: "名稱",
         description: "說明",
-        descriptionPlaceholder: "在命令選單中顯示",
+        descriptionPlaceholder: "在指令選單中顯示",
         noDescription: "暫無說明",
         nameProblem: {
             empty: "名稱無法為空",
             invalid: "名稱無法包含空格或 / @ # < > = 引號，也無法以數字開頭",
             taken: "專案中已有同名指令",
-            builtin: "該名稱已是內建命令"
+            builtin: "該名稱已是內建指令"
         },
         params: "參數",
-        paramsEmpty: "在命令的值的位置寫 <參數名> 即可聲明參數，例如 xoffset=<力度>",
+        paramsEmpty: "在指令的值的位置寫 <參數名> 即可聲明參數，例如 xoffset=<力度>",
         paramDefault: "預設 {value}",
         paramRequired: "必填",
         clearDefault: "清除預設值",
@@ -1264,13 +1264,13 @@ export const story = {
             text: "文字",
             unknown: "未知"
         },
-        rows: "命令",
+        rows: "指令",
         moveUp: "上移",
         moveDown: "下移",
         deleteRow: "刪除這一行",
         rowProblem: {
-            incomplete: "這一行還不是完整的命令",
-            notAllowed: "自訂指令中無法使用該命令",
+            incomplete: "這一行還不是完整的指令",
+            notAllowed: "自訂指令中無法使用該指令",
             placement: "參數 {name} 必須單獨佔據一個值的位置",
             unsupported: "參數 {name} 所在的位置無法作為參數",
             noEffect: "參數 {name} 所在的位置無法按參數回放",
@@ -1280,8 +1280,8 @@ export const story = {
         copied: "已複製到剪貼簿",
         copyFailed: "無法寫入剪貼簿",
         pasteFailed: "無法讀取剪貼簿",
-        extractNothing: "沒有可儲存的命令",
-        extractNothingDetail: "自訂指令只能包含舞台、聲音、等待和變數類命令",
+        extractNothing: "沒有可儲存的指令",
+        extractNothingDetail: "自訂指令只能包含舞台、聲音、等待和變數類指令",
         extractSkipped: {
             other: "已略過 {count} 行無法放進自訂指令的內容"
         }

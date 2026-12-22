@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Character } from "@/lib/workspace/services/character/Character";
@@ -37,7 +37,7 @@ afterEach(cleanup);
 const ALICE = Character.fromJSON({ profile: CharacterProfile.create("char-alice", "Alice Hartley").toJSON() });
 const context = buildStoryCommandContext({ assets: undefined, characters: [ALICE], document: null, sceneId: null, scene: null });
 
-function renderSlot(initialValue: string, commandScope?: { commandIds: ReadonlySet<string> }) {
+function renderSlot(initialValue: string, commandScope?: { commandIds: ReadonlySet<string> }, slashAtAlias = false) {
     const noop = () => {};
     const mode: Extract<EditorMode, { kind: "insert" }> = { kind: "insert", slot: { afterBlockId: null, focusToken: 1 }, initialValue };
     return render(
@@ -58,7 +58,7 @@ function renderSlot(initialValue: string, commandScope?: { commandIds: ReadonlyS
             onChooseCharacter={noop}
             onChooseTempSpeaker={noop}
             onBackspaceEmpty={noop}
-            slashAtAlias={false}
+            slashAtAlias={slashAtAlias}
             {...(commandScope ? { commandScope } : {})}
         />,
     );
@@ -71,6 +71,12 @@ describe("a command-only slot", () => {
         expect(renderSlot("#").baseElement.textContent).toContain("Alice Hartley");
         cleanup();
         expect(renderSlot("#", SCOPE).baseElement.textContent).not.toContain("Alice Hartley");
+    });
+
+    it("keeps one @ when the author types the trigger it opened with", () => {
+        const field = renderSlot("@", SCOPE, true).container.querySelector("textarea")!;
+        fireEvent.change(field, { target: { value: "@@" } });
+        expect(field.value).toBe("@");
     });
 
     it("offers only the commands in its scope", () => {
