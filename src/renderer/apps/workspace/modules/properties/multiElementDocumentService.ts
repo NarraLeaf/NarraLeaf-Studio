@@ -6,7 +6,7 @@ import {
     type UIPageAnimationSettings,
 } from "@shared/types/ui-editor/pageAnimation";
 import type { UIDocumentService } from "@/lib/workspace/services/ui-editor/UIDocumentService";
-import { applyChange, patchForOtherElement } from "./selectionWrite";
+import { applyChange, beforeTouched, patchForOtherElement, type SelectionTouch } from "./selectionWrite";
 
 /**
  * A document service for editing several elements of one widget type through one inspector.
@@ -21,14 +21,16 @@ import { applyChange, patchForOtherElement } from "./selectionWrite";
  * happened to carry (see `selectionWrite`): changing one font size leaves each element its own colour,
  * states and pictures.
  *
- * The fields show the primary element's values; a field whose value differs across the selection
- * shows the primary's until it is changed, and from then on they all hold the new one.
+ * A field whose value differs across the selection says so instead of showing the primary's (see
+ * `useReadMixed`), and names itself through `touch` before it writes: what is chosen there goes to
+ * every element, whichever of them had it already.
  */
 export function createMultiElementDocumentService(
     base: UIDocumentService,
     elementIds: readonly string[],
     primaryId: string,
     surfaceId: string,
+    touch?: SelectionTouch,
 ): UIDocumentService {
     const others = elementIds.filter(id => id !== primaryId);
     const elementOf = (id: string): UIElement | undefined => base.getDocument().elements[id];
@@ -42,6 +44,7 @@ export function createMultiElementDocumentService(
             const primary = elementOf(primaryId);
             const before = primary && structuredClone(primary);
             const partIds = descendantIds(base, primaryId);
+            const touched = touch?.current() ?? null;
             writePrimary();
             if (!before) {
                 return;
@@ -49,7 +52,7 @@ export function createMultiElementDocumentService(
             for (const id of others) {
                 const other = elementOf(id);
                 if (other) {
-                    writeOther(other, before, partIds);
+                    writeOther(other, touched === null ? before : beforeTouched(before, other, touched), partIds);
                 }
             }
         });

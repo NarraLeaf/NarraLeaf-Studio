@@ -47,6 +47,44 @@ describe("ProjectAppTagsSection", () => {
         expect(renameTag).not.toHaveBeenCalled();
     });
 
+    it("counts again once an edit elsewhere has settled", async () => {
+        // The panel stays mounted behind the tab the cut point is written in. It counted when the
+        // variants changed and never again, so it went on saying 0.
+        const tag = { id: "demo", name: "Demo", overrides: {} };
+        const story: { rows: { appTagId: string }[] } = { rows: [] };
+        const listeners = new Set<() => void>();
+        const loadStory = vi.fn(async () => story);
+        const services = {
+            [Services.AppTags]: { listTags: () => [tag], onTagsChanged: () => () => undefined, getProjectEndingSurfaceId: () => "" },
+            [Services.AssetSets]: { listSets: () => [] },
+            [Services.UIGraph]: { getDocument: () => ({ blueprintDocument: {} }), onGraphsChanged: () => () => undefined },
+            [Services.UIDocument]: { getDocument: () => ({ surfaces: [] }), onDocumentChanged: () => () => undefined },
+            [Services.Story]: {
+                listStories: () => [{ id: "s1" }], getLibraryIndex: () => ({ stories: [] }), loadStory,
+                onLibraryChanged: () => () => undefined,
+                onDocumentChanged: (listener: () => void) => {
+                    listeners.add(listener);
+                    return () => listeners.delete(listener);
+                },
+            },
+        } as Record<string, unknown>;
+        mocks.context = { services: { get: (id: string) => services[id] } };
+        const view = render(<ProjectAppTagsSection {...({ config: { metadata: {} }, uiService: null } as unknown as ProjectSectionProps)} />);
+
+        fireEvent.click(await screen.findByRole("button", { name: "Demo" }));
+        await screen.findByText("project.appTags.usedBy:0");
+        const counted = loadStory.mock.calls.length;
+        story.rows.push({ appTagId: "demo" });
+        act(() => { for (let edit = 0; edit < 5; edit += 1) listeners.forEach(listener => listener()); });
+
+        await screen.findByText("project.appTags.usedBy:1");
+        // Five edits in a row are one count.
+        expect(loadStory.mock.calls.length).toBe(counted + 1);
+
+        view.unmount();
+        expect(listeners.size).toBe(0);
+    });
+
     it("counts current references before confirming variant deletion", async () => {
         const tag = { id: "demo", name: "Demo", overrides: {} };
         const graph: { appTagId?: string } = {};

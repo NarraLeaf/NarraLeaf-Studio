@@ -9,6 +9,7 @@ import { Button } from "./Button";
 import { InspectOnlyButton } from "./InspectOnlyButton";
 import { type ControlSize } from "./controlSize";
 import { cn } from "../../utils/cn";
+import { useMixedValue, type MixedValue } from "./mixedValue";
 import { useHostWindow } from "../layout/hostWindow";
 import {
     ComboboxChevron,
@@ -100,6 +101,8 @@ export interface SelectProps {
      * all and whose rows therefore stay live.
      */
     readOnly?: boolean;
+    /** Set when what this chooses is held differently by several things. Absent: what the scope says. */
+    mixed?: MixedValue | null;
     /**
      * Start with the list showing. For a select that is put on screen *because* its list was asked
      * for - the one Studio draws over a plugin's view while the plugin's own closed select is
@@ -181,9 +184,10 @@ function measureNaturalWidth(node: HTMLElement): number {
 export function Select({
     id,
     options,
-    value,
+    value: ownValue,
     onChange,
-    placeholder,
+    placeholder: ownPlaceholder,
+    mixed: ownMixed,
     disabled = false,
     size = "md",
     variant = "default",
@@ -210,6 +214,9 @@ export function Select({
     const hostWindow = useHostWindow();
     const portalTarget = useFloatingPortalTarget(hostWindow.document);
     const { t } = useTranslation();
+    const mixed = useMixedValue(ownMixed);
+    const value = mixed ? undefined : ownValue;
+    const placeholder = mixed ? t("properties.layout.mixed") : ownPlaceholder;
     const resolvedPlaceholder = placeholder ?? t("dialogs.select.placeholder");
     const optionLabel = (o: SelectOption) => (o.labelKey ? t(o.labelKey) : o.label ?? "");
     const [isOpen, setIsOpen] = useState(defaultOpen);
@@ -424,6 +431,7 @@ export function Select({
             // For now, treating as single select
         }
 
+        mixed?.touch();
         onChange?.(option.value);
         setIsOpen(false);
     };

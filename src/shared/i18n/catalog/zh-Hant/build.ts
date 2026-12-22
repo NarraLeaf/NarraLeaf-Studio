@@ -119,6 +119,20 @@ export const build = {
             off: "打包出的遊戲會拒絕所有 HTTP 與 HTTPS 請求",
             allowlist: "打包後的遊戲僅能請求專案白名單中的位址",
             any: "打包出的遊戲可以通過 HTTP 或 HTTPS 請求任意位址"
+        },
+        mediaGap: {
+            someSafari: {
+                one: "{names} 在部分版本的 Safari 上無法播放（{platforms}）",
+                other: "{count} 個檔案在部分版本的 Safari 上無法播放（{platforms}）：{names}"
+            },
+            never: {
+                one: "{names} 在 {platforms} 上無法播放",
+                other: "{count} 個檔案在 {platforms} 上無法播放：{names}"
+            }
+        },
+        opaqueOverlay: {
+            one: "{names} 在 Safari 上失去透明效果，會蓋住舞台（{platforms}）",
+            other: "{count} 個疊層素材在 Safari 上失去透明效果，會蓋住舞台（{platforms}）：{names}"
         }
     },
     pluginConfig: {

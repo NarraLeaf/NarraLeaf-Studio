@@ -19,6 +19,12 @@ describe("resolveWorkspaceUndoScope", () => {
             .toBe("story-scene:s:1");
     });
 
+    it("takes the scope of the editor in front while the focus is on its tab", () => {
+        const strip = { area: FocusArea.EditorTabs, targetId: "main" };
+        expect(resolveWorkspaceUndoScope(historyWithActiveScope("ui-surface:page-1"), strip)).toBe("ui-surface:page-1");
+        expect(resolveWorkspaceUndoScope(historyWithActiveScope(null), strip)).toBe(projectHistoryScope());
+    });
+
     it("falls back to the project scope for an editor that has no history of its own", () => {
         const history = historyWithActiveScope(null);
         expect(resolveWorkspaceUndoScope(history, { area: FocusArea.Editor, targetId: "tab" }))

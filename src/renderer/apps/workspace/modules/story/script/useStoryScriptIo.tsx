@@ -3,15 +3,14 @@ import { listSceneIdsInDocumentOrder, type StoryDocument, type StoryId, type Sto
 import { appPrivilegedFacade } from "@/lib/app/privilegedFacade";
 import { getProjectWriteFreeze } from "@/lib/app/writeFreeze";
 import { useTranslation } from "@/lib/i18n";
+import { freezeUnavailableKey } from "@/apps/workspace/components/ui/freezeGuard";
 import { exportStoryScript, parseStoryScript, planStoryScriptImport } from "@/lib/story/script/storyScriptCodec";
 import type { StoryScriptExportMode, StoryScriptImportPlan } from "@/lib/story/script/storyScriptTypes";
-import type { AssetsService } from "@/lib/workspace/services/core/AssetsService";
 import type { CharacterService } from "@/lib/workspace/services/core/CharacterService";
 import type { FileSystemService } from "@/lib/workspace/services/core/FileSystem";
 import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { UuidService } from "@/lib/workspace/services/core/UuidService";
 import type { StoryService } from "@/lib/workspace/services/story/StoryService";
-import type { LocalBlueprintService } from "@/lib/workspace/services/ui-editor/LocalBlueprintService";
 import { Services } from "@/lib/workspace/services/services";
 import type { TranslationKey } from "@shared/i18n";
 import { useWorkspace } from "../../../context";
@@ -29,6 +28,7 @@ import {
     createStoryScriptSpeakerResolver,
     storyScriptFileName,
 } from "./storyScriptIo";
+import { storyFileRowLookups } from "./storyFileRowLookups";
 
 /** What an export was asked to write: one scene, or the whole story when `sceneIds` is null. */
 export type StoryScriptExportTarget = {
@@ -79,21 +79,6 @@ export function useStoryScriptIo(): StoryScriptIo {
         context.services.get<UIService>(Services.UI).showError(error instanceof Error ? error : String(error));
     }, [context]);
 
-    /** `assetId → name`, across every asset type: a background row stores an id and reads as one. */
-    const resolveAssetName = useCallback((assetId: string): string | null => {
-        const table = context?.services.get<AssetsService>(Services.Assets).getAssets();
-        if (!table) {
-            return null;
-        }
-        for (const byId of Object.values(table)) {
-            const asset = (byId as Record<string, { name?: string }> | undefined)?.[assetId];
-            if (asset?.name) {
-                return asset.name;
-            }
-        }
-        return null;
-    }, [context]);
-
     const runExport = useCallback(async (mode: StoryScriptExportMode) => {
         if (!context || !exportTarget) {
             return;
@@ -102,23 +87,13 @@ export function useStoryScriptIo(): StoryScriptIo {
         try {
             const storyService = context.services.get<StoryService>(Services.Story);
             const characterService = context.services.get<CharacterService>(Services.Character);
-            const blueprintService = context.services.get<LocalBlueprintService>(Services.LocalBlueprint);
             const document: StoryDocument = await storyService.loadStory(exportTarget.storyId);
             const sceneIds = exportTarget.sceneIds ?? listSceneIdsInDocumentOrder(document);
             const characters = characterService.listCharacter();
-            const motions = new Map(storyService.listAnimationAssets().map(entry => [entry.id, entry.name]));
 
             const text = exportStoryScript(document, sceneIds, {
                 mode,
-                label: createStoryScriptLabeller(
-                    document,
-                    characters,
-                    resolveAssetName,
-                    animationId => motions.get(animationId) ?? null,
-                    // Read at export time rather than held in state: an export is a one-shot command,
-                    // so the freshest registry is simply the one on disk when the author asked.
-                    [...blueprintService.listSavedVariables(), ...blueprintService.listPersistentVariables()],
-                ),
+                label: createStoryScriptLabeller(storyFileRowLookups(context.services, document, t)),
                 speaker: createStoryScriptSpeakerLabeller(characters),
             });
 
@@ -160,7 +135,7 @@ export function useStoryScriptIo(): StoryScriptIo {
         } finally {
             setBusy(false);
         }
-    }, [context, exportTarget, report, resolveAssetName, t]);
+    }, [context, exportTarget, report, t]);
 
     const beginImport = useCallback(async (storyId: StoryId) => {
         if (!context) {
@@ -222,8 +197,9 @@ export function useStoryScriptIo(): StoryScriptIo {
         if (!context || !importRequest) {
             return;
         }
-        if (getProjectWriteFreeze() !== null) {
-            report(t("workspace.shell.freeze.unavailable"));
+        const frozen = getProjectWriteFreeze();
+        if (frozen !== null) {
+            report(t(freezeUnavailableKey(frozen.reason)));
             setImportRequest(null);
             return;
         }

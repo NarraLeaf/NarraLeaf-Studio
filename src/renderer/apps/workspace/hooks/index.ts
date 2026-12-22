@@ -29,6 +29,7 @@ export {
 
 // Focus management hooks
 export { useFocus, useIsFocused, type UseFocusResult } from "./useFocus";
+export { useCanvasDeleteKeys } from "./useCanvasDeleteKeys";
 
 // Undo/redo: bind an editor to its stack in HistoryService
 export { useHistoryScope } from "./useHistoryScope";

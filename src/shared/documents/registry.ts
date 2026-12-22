@@ -169,6 +169,8 @@ export interface DocumentSpecDefinition<T> {
      * nothing anywhere reporting that the implementation they wrote was never called.
      */
     diff?(base: T, head: T, options: {limit: number}): DocumentDiff;
+    /** Optional. See {@link DocumentSpec.sameToAuthor}: which differences are only Studio's stamps. */
+    sameToAuthor?(base: T, head: T): boolean;
     /**
      * Optional three-way merge. See {@link DocumentSpec.merge3} for the contract - `base`
      * absent is add/add, an open conflict holds base, decisions carry `DocumentChange` paths -
@@ -207,6 +209,7 @@ export function defineDocumentSpec<T>(definition: DocumentSpecDefinition<T>): Do
         serialize: serialize ? document => serialize(document) : document => encodeCanonicalJson(document),
         summarize: definition.summarize,
         ...(definition.diff ? {diff: definition.diff} : {}),
+        ...(definition.sameToAuthor ? {sameToAuthor: definition.sameToAuthor} : {}),
         ...(definition.merge3 ? {merge3: definition.merge3} : {}),
     };
 }

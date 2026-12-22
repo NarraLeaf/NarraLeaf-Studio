@@ -73,7 +73,7 @@ export const dashboard = {
             added: "{date} · 新增 {words}",
             removed: "{date} · 刪減 {words}",
             unchanged: "{date} · 無變化",
-            start: "{date} · 統計自當天開始，無可對比的基準",
+            start: "{date} · 統計自當天開始，無可比較的基準",
             rebased: "{date} · 字數統計口徑於當天變更，與前一天不可比",
             untracked: "{date} · 早於統計開始時間"
         }

@@ -178,6 +178,7 @@ export type LintRuleId =
     | "blueprint/dlc-entrance-unguarded"
     | "blueprint/unknown-node"
     | "blueprint/assembled-asset-name"
+    | "blueprint/value-text-untranslated"
     | "ui/page-unreachable"
     | "ui/empty-behavior"
     | "ui/unknown-widget"

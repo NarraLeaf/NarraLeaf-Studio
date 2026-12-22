@@ -15,6 +15,7 @@ import { translate } from "@/lib/i18n";
 import { AssetsService } from "../../core/AssetsService";
 import { reconcileAssetOrder } from "../assetOrder";
 import { reportWorkspaceAnomaly } from "@/lib/workspace/recovery/anomalyLog";
+import { getProjectWriteFreeze, isProjectWriteWithheld } from "@/lib/app/writeFreeze";
 
 /**
  * A metadata shard that is on disk and could not be read.
@@ -376,12 +377,22 @@ export class AssetsMetadataManager {
         return candidate;
     }
 
-    private async initAssetsMetadata(): Promise<void> {
+    /**
+     * Create the shards this project does not have yet, and answer the types it could not do that for
+     * because the project may not be written at the moment.
+     *
+     * Not attempted for those, rather than attempted and refused: the library is read again every
+     * time a past version is opened, and seven refused writes were reported to an author who had
+     * only clicked a row in the history as changes of theirs that would not be saved.
+     */
+    private async initAssetsMetadata(): Promise<ReadonlySet<AssetType>> {
         const filesystemService = this.getContext().services.get<FileSystemService>(Services.FileSystem);
-        const files = Object.values(AssetType).map(type => ({
+        const shards = Object.values(AssetType).map(type => ({
             type,
             path: this.getContext().project.resolve(ProjectNameConvention.AssetsMetadataShard(type)),
         }));
+        const files = shards.filter(shard => !isProjectWriteWithheld(shard.path));
+        const withheld = new Set(shards.filter(shard => !files.includes(shard)).map(shard => shard.type));
 
         // Reported by the throw below, which becomes the workspace's startup error: the project does
         // not open, so a notice about the file would sit over a screen that already says so.
@@ -412,11 +423,15 @@ export class AssetsMetadataManager {
                 );
             }
         }
+        return withheld;
     }
 
     private async fetchAssetsMetadata(): Promise<AssetsMap> {
         // Initialize assets metadata
-        await this.initAssetsMetadata();
+        const withheld = await this.initAssetsMetadata();
+        // A recovery shell is the exception: it exists to say what a damaged project is missing.
+        const mayBeAbsent = (type: AssetType) =>
+            withheld.has(type) && getProjectWriteFreeze()?.reason.kind !== "recovery";
 
         const filesystemService = this.getContext().services.get<FileSystemService>(Services.FileSystem);
         const data: AssetsMap = {
@@ -458,13 +473,17 @@ export class AssetsMetadataManager {
                     this.assignValidAssets(data[type], parsed, type, shardPath);
                 } else if (rawResult.ok) {
                     await this.setAsideUnreadableShard(type, shardPath, rawResult.data, parseError ?? shardResult.error);
+                } else if (rawResult.error.code === FsRejectErrorCode.NOT_FOUND && mayBeAbsent(type)) {
+                    // What the open would have created as `{}` had the project been writable: a
+                    // version recorded before Studio had this type of asset. It holds none, which is
+                    // what the record already says.
                 } else if (rawResult.error.code === FsRejectErrorCode.NOT_FOUND) {
                     // No file at all, which is not the same as a file that will not parse.
                     // `initAssetsMetadata` creates a missing shard as `{}` before this loop runs, so
-                    // the only way to be here is that creation having been refused - a frozen
-                    // workspace, or a revision being shown. Recorded, because the library still
-                    // comes up short of what the project holds, but not latched read-only: there
-                    // are no bytes for a later write to destroy.
+                    // the ways to be here are a recovery shell, which writes nothing, and a file
+                    // that went away in between. Recorded, because the library still comes up short
+                    // of what the project holds, but not latched read-only: there are no bytes for a
+                    // later write to destroy.
                     reportWorkspaceAnomaly({
                         source: "assets",
                         operationKey: "workspace.recovery.operations.assetsShardRead",

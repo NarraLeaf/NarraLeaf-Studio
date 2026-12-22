@@ -1,8 +1,11 @@
+import { createElement } from "react";
 import type { CustomFieldProps } from "@/apps/workspace/modules/properties/framework/types";
 import {
     AlignHorizontalJustifyCenter,
     AlignHorizontalJustifyEnd,
     AlignHorizontalJustifyStart,
+    AlignHorizontalSpaceAround,
+    AlignHorizontalSpaceBetween,
     AlignVerticalJustifyCenter,
     AlignVerticalJustifyEnd,
     AlignVerticalJustifyStart,
@@ -59,9 +62,30 @@ function hiddenOutsideStack(data: D): boolean {
     return getContainerProps(data.element).layoutKind !== "stack";
 }
 
+/** The alignment icons for each axis of the canvas; which one a stack's main axis is follows its direction. */
+const AXIS_ICONS = {
+    x: {
+        start: AlignHorizontalJustifyStart,
+        center: AlignHorizontalJustifyCenter,
+        end: AlignHorizontalJustifyEnd,
+        "space-between": AlignHorizontalSpaceBetween,
+        "space-around": AlignHorizontalSpaceAround,
+    },
+    y: {
+        start: AlignVerticalJustifyStart,
+        center: AlignVerticalJustifyCenter,
+        end: AlignVerticalJustifyEnd,
+        "space-between": AlignVerticalSpaceBetween,
+        "space-around": AlignVerticalSpaceAround,
+    },
+} as const;
+
 export function buildContainerLayoutLeadingFields(ctx: InspectorContext): unknown[] {
     const { t } = i18nStore.getTranslator();
     const { element, documentService } = ctx;
+    const horizontal = getContainerProps(element).stackDirection === "horizontal";
+    const mainIcons = horizontal ? AXIS_ICONS.x : AXIS_ICONS.y;
+    const crossIcons = horizontal ? AXIS_ICONS.y : AXIS_ICONS.x;
 
     const patch = (partial: Partial<ContainerWidgetProps>) => {
         documentService.updateElementProps(element.id, partial);
@@ -137,9 +161,9 @@ export function buildContainerLayoutLeadingFields(ctx: InspectorContext): unknow
                     showLabels: false,
                     hidden: hiddenOutsideStack,
                     options: [
-                        { id: "start", icon: <AlignHorizontalJustifyStart className="w-4 h-4" />, label: t("widgets.container.start") },
-                        { id: "center", icon: <AlignHorizontalJustifyCenter className="w-4 h-4" />, label: t("widgets.container.center") },
-                        { id: "end", icon: <AlignHorizontalJustifyEnd className="w-4 h-4" />, label: t("widgets.container.end") },
+                        { id: "start", icon: <crossIcons.start className="w-4 h-4" />, label: t("widgets.container.start") },
+                        { id: "center", icon: <crossIcons.center className="w-4 h-4" />, label: t("widgets.container.center") },
+                        { id: "end", icon: <crossIcons.end className="w-4 h-4" />, label: t("widgets.container.end") },
                     ],
                     getValue: (d: D) => getContainerProps(d.element).stackAlignItems,
                     setValue: (_d: D, value: IconButtonSelection) => {
@@ -155,11 +179,11 @@ export function buildContainerLayoutLeadingFields(ctx: InspectorContext): unknow
                     showLabels: false,
                     hidden: hiddenOutsideStack,
                     options: [
-                        { id: "start", icon: <AlignVerticalJustifyStart className="w-4 h-4" />, label: t("widgets.container.start") },
-                        { id: "center", icon: <AlignVerticalJustifyCenter className="w-4 h-4" />, label: t("widgets.container.center") },
-                        { id: "end", icon: <AlignVerticalJustifyEnd className="w-4 h-4" />, label: t("widgets.container.end") },
-                        { id: "space-between", icon: <AlignVerticalSpaceBetween className="w-4 h-4" />, label: t("widgets.container.spaceBetween") },
-                        { id: "space-around", icon: <AlignVerticalSpaceAround className="w-4 h-4" />, label: t("widgets.container.spaceAround") },
+                        { id: "start", icon: <mainIcons.start className="w-4 h-4" />, label: t("widgets.container.start") },
+                        { id: "center", icon: <mainIcons.center className="w-4 h-4" />, label: t("widgets.container.center") },
+                        { id: "end", icon: <mainIcons.end className="w-4 h-4" />, label: t("widgets.container.end") },
+                        { id: "space-between", icon: createElement(mainIcons["space-between"], { className: "w-4 h-4" }), label: t("widgets.container.spaceBetween") },
+                        { id: "space-around", icon: createElement(mainIcons["space-around"], { className: "w-4 h-4" }), label: t("widgets.container.spaceAround") },
                     ],
                     getValue: (d: D) => getContainerProps(d.element).stackJustifyContent,
                     setValue: (_d: D, value: IconButtonSelection) => {
@@ -177,6 +201,7 @@ export function buildContainerLayoutLeadingFields(ctx: InspectorContext): unknow
                     items: [
                         {
                             id: "container.stackGap",
+                            read: (d: D) => getContainerProps(d.element).stackGap,
                             className: "flex-1 min-w-0",
                             render: ({ data, onSaving }: InlineRowItemContext<D>) => {
                                 const current = getContainerProps(data.element);
@@ -214,6 +239,7 @@ export function buildContainerLayoutLeadingFields(ctx: InspectorContext): unknow
                                 const current = getContainerProps(data.element);
                                 return (
                                     <ContainerStackPaddingEditor
+                                        data={data}
                                         current={current}
                                         draftResetKey={element.id}
                                         onSaving={onSaving}

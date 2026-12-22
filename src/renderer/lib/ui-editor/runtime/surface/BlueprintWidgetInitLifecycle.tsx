@@ -83,6 +83,10 @@ export const BlueprintWidgetInitLifecycle = memo(function BlueprintWidgetInitLif
     // even when nothing about the instance did. Effects below key off this signature instead: two
     // renders that resolve to the same values must not re-run an init dispatch or re-subscribe.
     const componentParamsSig = componentParams ? JSON.stringify(componentParams) : "";
+    // Where a list row sits, and out of how many. A row keeps its drawing when the list around it
+    // changes, so what its Init worked out from its index or the count has to be worked out again.
+    // Init only: the row itself stays, so nothing about it is unmounted.
+    const listItemScopeSig = listItemScope ? `${listItemScope.index}:${listItemScope.count}:${listItemScope.key}` : "";
     const beforeSurfaceExitVersion = surfaceLifecycleSignals?.beforeSurfaceExit ?? 0;
     const afterSurfaceEnterVersion = surfaceLifecycleSignals?.afterSurfaceEnter ?? 0;
     const seenBeforeSurfaceExitVersionRef = useRef(beforeSurfaceExitVersion);
@@ -194,6 +198,7 @@ export const BlueprintWidgetInitLifecycle = memo(function BlueprintWidgetInitLif
             componentId ?? "",
             instanceKey ?? "",
             componentParamsSig,
+            listItemScopeSig,
             initSig,
         ].join("|");
         if (dispatchedInitKeyRef.current === initDispatchKey) {
@@ -215,7 +220,7 @@ export const BlueprintWidgetInitLifecycle = memo(function BlueprintWidgetInitLif
         return () => {
             cancelled = true;
         };
-    }, [componentId, componentParamsSig, elementId, initSig, instanceKey, listItemScope, rt, runtimeScopeId]);
+    }, [componentId, componentParamsSig, elementId, initSig, instanceKey, listItemScope, listItemScopeSig, rt, runtimeScopeId]);
 
     useEffect(() => {
         if (!rt || beforeSurfaceExitVersion <= seenBeforeSurfaceExitVersionRef.current) {

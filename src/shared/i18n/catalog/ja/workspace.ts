@@ -73,7 +73,7 @@ export const workspace = {
             localeMismatchDetail: "ファイルが何と宣言していても、翻訳は選んだ言語に読み込まれる",
         },
         table: {
-            storyLabel: "原文",
+            storyLabel: "内容",
             sourceUi: "画面のテキスト",
             sourceKeys: "翻訳キー",
             modeTranslate: "翻訳",
@@ -743,10 +743,24 @@ export const workspace = {
             },
             restored: "{by} が以前のバージョンを全員に復元しました",
             diverged: "このウィンドウはサーバーと食い違ったため、最後に保存されたバージョンからやり直します",
+            filesOwed: "一部のファイルを Team サーバーからダウンロードできませんでした。Studio が自動で再試行します",
             kernelMismatch: "この Studio と Team サーバーの編集カーネルが異なります（Studio {ours}、サーバー {theirs}）。両方を更新するまで編集はこの端末に残ります。",
             localKeptCommit: "チームのバージョンを取り込む前の手元の作業",
             localKept: "チームのバージョンを取り込む前に、手元の作業をこのプロジェクトのローカル履歴に保存しました。",
             localKeepFailed: "手元の作業を先に保存できなかったため、チームのバージョンは取り込んでいません。オフラインで作業中です。",
+            unshared: "{path} はチームと同期されていません",
+            unsharedMany: "{count} 個のファイルがチームと同期されていません",
+            unsharedLine: "{path}：{reason}",
+            unsharedMore: "ほか {count} 個",
+            unsharedReasons: {
+                shortName: "「{name}」は Windows の短いファイル名と同じ形式です。名前を変更すると同期されます。",
+                deviceName: "「{name}」は Windows が予約しているデバイス名です。名前を変更すると同期されます。",
+                trailing: "「{name}」の末尾がピリオドまたはスペースです。名前を変更すると同期されます。",
+                characters: "「{name}」にコロン、バックスラッシュ、または制御文字が含まれています。名前を変更すると同期されます。",
+                reserved: "このパスは Windows と macOS でプロジェクトの予約済みパスと同じものとして扱われます。ファイルまたはフォルダーの名前を変更すると同期されます。",
+                name: "このパスはすべてのシステムで同じファイルを指すとは限りません。名前を変更すると同期されます。",
+                respelled: "このファイルと {sharedAs} は Windows と macOS で同じファイルとして扱われます。どちらかの名前を変更すると両方が同期されます。",
+            },
             history: "履歴",
             historyHint: "全員の編集はその場でサーバーに保存されます。プロジェクトが落ち着くと自動でバージョンが保存されます。戻ってこられる地点を残したいときは手動で保存してください。",
             saveVersion: "バージョンを保存",
@@ -1357,6 +1371,7 @@ export const workspace = {
             // 読まされる必要はない。隠さず無効にしてあるのは、まさにここに出す先を残すため。
             unavailable: "プロジェクトが凍結している間は使えない。凍結を解除すると使える",
             unavailableLive: "リアルタイムセッション中は使えない。セッションから退出すると使える",
+            unavailableRevision: "履歴の閲覧中は使えない。履歴の閲覧をやめると使える",
             unavailableTeam: "チームサーバーで共有されない内容のため、チームプロジェクトでは編集できません（オフライン中はストーリーのみ編集できます）",
         },
         distrust: {
@@ -1537,7 +1552,7 @@ export const workspace = {
                 checkpointRestore: "復元前のチェックポイント",
                 checkpointLiveSession: "ライブセッション前のチェックポイント",
                 liveSessionMatched: "ライブセッションのバージョンに合わせました",
-                restored: "{version} に戻しました",
+                restored: "{version} を復元しました",
             },
             // バージョン管理は必須ではない。macOS Intel と Windows ARM64 向けのネイティブの実装が
             // 無いので、この 2 つは別のことを言う。作者が手を打てるのは一方だけだから。

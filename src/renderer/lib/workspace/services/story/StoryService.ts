@@ -66,6 +66,13 @@ import { StoryDocumentJsonCache } from "./storyDocumentJson";
 import { applyStoryOpToDocument, storyOpSceneReach } from "@shared/story/applyStoryOp";
 import type { TeamStoryLibraryOp } from "@shared/authority/project";
 import { storyDiffToOps } from "@shared/story/storyDiffToOps";
+import {
+    applyStoryStructureStep,
+    captureStoryStructureState,
+    touchedSceneIds,
+    type StoryStructureState,
+    type StoryStructureStep,
+} from "@shared/story/storyStructureStep";
 import { sameRecord } from "@/lib/live/recordRestore";
 import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
 import {
@@ -200,14 +207,6 @@ export type StoryOpSink = {
      * verb and a session leaves this absent - which keeps the ordinary behaviour.
      */
     library?(storyId: StoryId, op: TeamStoryLibraryOp): boolean;
-};
-
-/** See {@link StoryService.captureStoryStructure}. */
-type StoryStructureSnapshot = {
-    chapters: StoryChapter[];
-    scenes: Record<StorySceneId, StoryScene>;
-    entrySceneId?: StorySceneId;
-    unassignedSceneIds?: StorySceneId[];
 };
 
 /**
@@ -1336,7 +1335,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
             // outline back over everybody else's work with nothing on any screen reporting it.
             return true;
         }
-        const before = this.captureStoryStructure(storyId);
+        const before = captureStoryStructureState(this.getStoryDocument(storyId));
         const name = this.getStoryDocument(storyId).chapters.find(c => c.id === chapterId)?.name ?? "";
         const changed = this.applyChapterDelete(storyId, chapterId);
         if (changed) {
@@ -1363,7 +1362,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
                 return true;
             }
         }
-        const before = this.captureStoryStructure(storyId);
+        const before = captureStoryStructureState(this.getStoryDocument(storyId));
         const name = this.getStoryDocument(storyId).chapters.find(chapter => chapter.id === chapterId)?.name ?? "";
         const changed = this.applyChapterMove(storyId, chapterId, beforeChapterId);
         if (changed) {
@@ -1483,9 +1482,8 @@ export class StoryService extends Service<StoryService> implements IStoryService
      * removed with scenes in it, or a scene removed, is not something this step can put back, and no
      * agent tool runs one inside it.
      *
-     * A command over those records rather than {@link recordStructuralChange}'s whole-structure
-     * snapshot: that restores every scene's rows too, so undoing it later would take back whatever
-     * the author - or the agent - wrote in any scene since. Undo holds each added scene as it stands
+     * A command over those records rather than {@link recordStructuralChange}'s two sides, because an
+     * undo of this has to hold what was written into the added scenes meanwhile. Undo holds each added scene as it stands
      * then - rows the agent wrote into it afterwards included - so redo puts it back whole, where it
      * was. A chapter it added is removed only while no other scene is in it, and a chapter it removed
      * is removed again on redo only while it is still empty.
@@ -2086,7 +2084,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
             // machine's outline back over everybody else's work with nothing reporting it.
             return true;
         }
-        const before = this.captureStoryStructure(storyId);
+        const before = captureStoryStructureState(this.getStoryDocument(storyId));
         const name = this.getStoryDocument(storyId).scenes[sceneId]?.name ?? "";
         const changed = this.applySceneDelete(storyId, sceneId);
         if (changed) {
@@ -2115,7 +2113,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
             // machine's outline back over everybody else's work with nothing on screen saying so.
             return true;
         }
-        const before = this.captureStoryStructure(storyId);
+        const before = captureStoryStructureState(this.getStoryDocument(storyId));
         const name = this.getStoryDocument(storyId).scenes[sceneId]?.name ?? "";
         const changed = this.applySceneMove(storyId, sceneId, target.chapterId, beforeSceneId);
         if (changed) {
@@ -2613,7 +2611,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
             return this.sendDocumentEditThroughSink(storyId, draft =>
                 moveBlocksToScene(draft, sourceSceneId, targetSceneId, blockIds, placement));
         }
-        const before = this.captureStoryStructure(storyId);
+        const before = captureStoryStructureState(this.getStoryDocument(storyId));
         let moved = 0;
         this.mutateDocument(storyId, document => {
             moved = moveBlocksToScene(document, sourceSceneId, targetSceneId, blockIds, placement);
@@ -2708,7 +2706,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
             this.sendDocumentEditThroughSink(storyId, split);
             return { sceneId: created.id, movedRowCount, jumpAdded: Boolean(jumpBlock) };
         }
-        const before = this.captureStoryStructure(storyId);
+        const before = captureStoryStructureState(this.getStoryDocument(storyId));
         this.mutateDocument(storyId, split);
         this.recordStructuralChange(
             storyId,
@@ -2742,7 +2740,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
             this.sendDocumentEditThroughSink(storyId, draft => applySceneMerge(draft, plan));
             return plan;
         }
-        const before = this.captureStoryStructure(storyId);
+        const before = captureStoryStructureState(this.getStoryDocument(storyId));
         this.mutateDocument(storyId, document => {
             applySceneMerge(document, plan);
         });
@@ -3676,43 +3674,6 @@ export class StoryService extends Service<StoryService> implements IStoryService
     }
 
     /**
-     * Everything a structural deletion inside one story can destroy.
-     *
-     * Whole-shape rather than a hand-written list of what each deletion touches. Deleting a chapter
-     * removes the chapter, every scene in it, that scene's id from the chapter's list, and re-points
-     * `entrySceneId` if it happened to name one of them - four consequences from one call, and a
-     * restore that enumerates them is a restore that will be wrong the first time a fifth is added.
-     * Deletions are rare enough that the clone costs nothing worth measuring.
-     */
-    private captureStoryStructure(storyId: StoryId): StoryStructureSnapshot {
-        const document = this.getStoryDocument(storyId);
-        return JSON.parse(JSON.stringify({
-            chapters: document.chapters,
-            scenes: document.scenes,
-            entrySceneId: document.entrySceneId,
-            unassignedSceneIds: document.unassignedSceneIds,
-        })) as StoryStructureSnapshot;
-    }
-
-    private applyStoryStructure(storyId: StoryId, snapshot: StoryStructureSnapshot): void {
-        this.mutateDocument(storyId, document => {
-            const restored = JSON.parse(JSON.stringify(snapshot)) as StoryStructureSnapshot;
-            document.chapters = restored.chapters;
-            document.scenes = restored.scenes;
-            if (restored.entrySceneId === undefined) {
-                delete document.entrySceneId;
-            } else {
-                document.entrySceneId = restored.entrySceneId;
-            }
-            if (restored.unassignedSceneIds === undefined) {
-                delete document.unassignedSceneIds;
-            } else {
-                document.unassignedSceneIds = restored.unassignedSceneIds;
-            }
-        });
-    }
-
-    /**
      * Record an edit to the outline - a deletion, a scene or chapter changing places, a split or a
      * merge - as one undo step.
      *
@@ -3722,24 +3683,47 @@ export class StoryService extends Service<StoryService> implements IStoryService
      * to another scene runs from the scene editor, so it has to land on the stack that editor's
      * Ctrl+Z reads, or the keystroke undoes the author's previous edit and leaves the split standing.
      *
-     * `before` is captured by the caller ahead of the mutation; `after` is taken here, so undo and
-     * redo are the same operation in opposite directions and neither has to re-derive what changed.
+     * `before` is captured by the caller ahead of the mutation, whole, because what a deletion takes
+     * with it is only known once it has run. Only the scenes that came out different are held from
+     * then on, and undo puts back those and the outline (`applyStoryStructureStep`): the author goes
+     * on writing in the other scenes, on other stacks, and an undo of this must not take that back.
+     * Each application holds what it replaced, so the opposite direction restores it as it stood.
      */
     private recordStructuralChange(
         storyId: StoryId,
         label: HistoryLabel,
-        before: StoryStructureSnapshot,
+        before: StoryStructureState,
         scopeId: HistoryScopeId = projectHistoryScope(),
     ): void {
-        const after = this.captureStoryStructure(storyId);
+        const after = captureStoryStructureState(this.getStoryDocument(storyId));
+        const sceneIds = touchedSceneIds(before, after);
+        const only = (state: StoryStructureState): StoryStructureState => ({
+            ...state,
+            scenes: Object.fromEntries(sceneIds.flatMap(id => state.scenes[id] ? [[id, state.scenes[id]]] : [])),
+        });
+        let undoStep: StoryStructureStep = { from: only(after), to: only(before) };
+        let redoStep: StoryStructureStep = { from: undoStep.to, to: undoStep.from };
+        const take = (step: StoryStructureStep): StoryStructureStep => {
+            const replaced = captureStoryStructureState(this.getStoryDocument(storyId), sceneIds);
+            this.mutateDocument(storyId, document => applyStoryStructureStep(document, step));
+            return { from: captureStoryStructureState(this.getStoryDocument(storyId), sceneIds), to: replaced };
+        };
         this.getHistoryService().pushCommand(scopeId, {
             label,
-            undo: () => this.opSink
-                ? this.restoreStructureThroughSink(storyId, after, before, "undo", "outline")
-                : this.applyStoryStructure(storyId, before),
-            redo: () => this.opSink
-                ? this.restoreStructureThroughSink(storyId, before, after, "redo", "outline")
-                : this.applyStoryStructure(storyId, after),
+            undo: () => {
+                if (this.opSink) {
+                    this.restoreStructureThroughSink(storyId, undoStep.from, undoStep.to, "undo", "outline");
+                } else {
+                    redoStep = take(undoStep);
+                }
+            },
+            redo: () => {
+                if (this.opSink) {
+                    this.restoreStructureThroughSink(storyId, redoStep.from, redoStep.to, "redo", "outline");
+                } else {
+                    undoStep = take(redoStep);
+                }
+            },
         });
     }
 
@@ -3757,8 +3741,8 @@ export class StoryService extends Service<StoryService> implements IStoryService
      */
     private restoreStructureThroughSink(
         storyId: StoryId,
-        expected: Partial<StoryStructureSnapshot>,
-        target: Partial<StoryStructureSnapshot>,
+        expected: Partial<StoryStructureState>,
+        target: Partial<StoryStructureState>,
         direction: "undo" | "redo",
         reach: "outline" | "scenes",
     ): void {
@@ -3781,7 +3765,7 @@ export class StoryService extends Service<StoryService> implements IStoryService
             }
         }
         if (reach === "outline") {
-            const outline = (document: Partial<StoryStructureSnapshot>) => ({
+            const outline = (document: Partial<StoryStructureState>) => ({
                 chapters: document.chapters ?? [],
                 entrySceneId: document.entrySceneId ?? null,
                 unassignedSceneIds: document.unassignedSceneIds ?? [],

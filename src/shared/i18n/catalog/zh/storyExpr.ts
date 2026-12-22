@@ -31,8 +31,8 @@ export const storyExpr = {
         video: "视频",
     },
     reason: {
-        unknownCommand: "不存在 /{token} 命令",
-        unknownCommandNear: "不存在 /{token} 命令，最接近的是 /{suggestion}",
+        unknownCommand: "不存在 /{token} 指令",
+        unknownCommandNear: "不存在 /{token} 指令，最接近的是 /{suggestion}",
         unknownParam: "/{token} 没有名为「{key}」的参数",
         duplicateParam: "「{key}」重复给出了两次",
         extraPositional: "「{value}」多出了一个参数",

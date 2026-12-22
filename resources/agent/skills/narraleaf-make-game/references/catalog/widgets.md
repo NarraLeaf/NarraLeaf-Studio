@@ -76,7 +76,7 @@ Every widget the interface editor can insert: the tabs and fields of its propert
   - 文本 · Text
 - **排版 · Typography**
   - 字体 · Font
-  - 字重 · Weight（选项 · options：常规 / 半粗 / 粗体 · Regular / Semibold / Bold）
+  - 字重 · Weight
   - 换行 · Line wrap（选项 · options：按词 / 按字符 / 不换行 · Words / Characters / No wrap）
   - 自动缩小 · Auto fit：文本超出控件尺寸时缩小字号，下限为最小字号；仍然超出的部分被裁切 · Reduces the font size when the text exceeds the widget's size, down to Smallest size. Text that still exceeds it is clipped.
   - 最小字号 · Smallest size
@@ -222,7 +222,7 @@ Every widget the interface editor can insert: the tabs and fields of its propert
     - 文本 · Text
   - **排版 · Typography**
     - 字体 · Font
-    - 字重 · Weight（选项 · options：常规 / 半粗 / 粗体 · Regular / Semibold / Bold）
+    - 字重 · Weight
     - 换行 · Line wrap（选项 · options：按词 / 按字符 / 不换行 · Words / Characters / No wrap）
     - 对齐 · Alignment（选项 · options：左对齐 / 水平居中 / 右对齐 · Align left / Align center / Align right）
     - 垂直对齐 · Vertical alignment（选项 · options：顶端对齐 / 垂直居中 / 底端对齐 · Align top / Align middle / Align bottom）
@@ -290,7 +290,7 @@ Every widget the interface editor can insert: the tabs and fields of its propert
   - 禁用 · Disabled
 - **排版 · Typography**
   - 字体 · Font
-  - 字重 · Weight（选项 · options：常规 / 半粗 / 粗体 · Regular / Semibold / Bold）
+  - 字重 · Weight
   - 对齐 · Alignment（选项 · options：左对齐 / 水平居中 / 右对齐 · Align left / Align center / Align right）
   - 颜色 · Color
 - **外观 · Appearance**

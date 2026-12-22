@@ -158,6 +158,7 @@ import {
 import {
     resolveAppearanceDisplayableOpacity,
     resolveImageDisplayableOpacityKeys,
+    resolveImageRectangleLike,
 } from "@/lib/ui-editor/runtime/appearance/AppearanceResolver";
 import {
     createInitialButtonAppearance,
@@ -1874,6 +1875,28 @@ function readAppearanceOpacity(
     });
 }
 
+/**
+ * How strongly an image element draws its picture in one state, which is the part of its fade its
+ * Displayable's opacity does not carry (see `resolveImageRectangleLike`). 1 for every other element.
+ */
+function imageFillStrength(
+    document: UIDocument,
+    widgetRuntimeStore: WidgetRuntimeStateStore,
+    scopedKey: string,
+    elementId: string,
+    variantId: string | null,
+): number {
+    const element = readDocumentElement(document, elementId);
+    if (element?.type !== "nl.image") {
+        return 1;
+    }
+    const resolved = resolveImageRectangleLike(element, readAppearanceModel(document, elementId), {
+        variantOverrideId: variantId,
+        signals: widgetRuntimeStore.getSignalsForElement(scopedKey, false) ?? DEFAULT_SYSTEM_INTERACTION_SIGNALS,
+    });
+    return resolved.fillType === "image" ? resolved.fillOpacity : 1;
+}
+
 function variantDisplayableOpacityTransition(
     document: UIDocument,
     elementId: string,
@@ -3469,6 +3492,14 @@ export function createDevModeBlueprintHostApi(options: CreateBlueprintHostApiRun
                 const targetOpacity =
                     readAppearanceOpacity(document, widgetRuntimeStore, scopedKey, elementId, variantId) ??
                     readDisplayableProperties(document, elementId).opacity;
+                // Changing the state moves an image's fade between the picture and the Displayable at
+                // once, and only the Displayable's half is animated: it starts from what was on screen.
+                const strengthOf = (id: string | null) =>
+                    imageFillStrength(document, widgetRuntimeStore, scopedKey, elementId, id);
+                const strengthAfter = strengthOf(variantId);
+                const startOpacity = strengthAfter > 0
+                    ? Math.min(1, (before.opacity * strengthOf(previous ?? null)) / strengthAfter)
+                    : before.opacity;
                 widgetRuntimeStore.setVariantOverride(scopedKey, variantId);
                 const previousPatch = runtimePatches.get(elementId) ?? {};
                 if (hasRuntimeOpacityPatch(previousPatch)) {
@@ -3481,9 +3512,9 @@ export function createDevModeBlueprintHostApi(options: CreateBlueprintHostApiRun
                     emitWidgetPatch(elementId, nextPatch);
                 }
                 const opacityTransition = variantDisplayableOpacityTransition(document, elementId, targetVariant);
-                if (opacityTransition && before.opacity !== targetOpacity) {
+                if (opacityTransition && startOpacity !== targetOpacity) {
                     widgetRuntimeStore.setDisplayableMotion(scopedKey, {
-                        target: { opacity: [before.opacity, targetOpacity] },
+                        target: { opacity: [startOpacity, targetOpacity] },
                         transition: toDisplayableTransition(opacityTransition),
                         resetOnComplete: true,
                     });

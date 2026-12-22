@@ -40,9 +40,9 @@ export const manuscript = {
     historyLabel: "Import script document",
     defaultSceneName: "Imported Scene",
 
-    exportCommand: "Export Readable Script…",
-    exportSceneCommand: "Export Scene as Readable Script…",
-    exportTitle: "Export Readable Script",
+    exportCommand: "Export Script Document (PDF, Word)…",
+    exportSceneCommand: "Export Scene as Script Document (PDF, Word)…",
+    exportTitle: "Export Script Document",
     format: {
         label: "Format",
         pdf: "PDF",

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
     ArchiveRestore,
     ChevronDown,
@@ -54,6 +54,7 @@ import {
     historyDayKey,
     historyDayLabel,
     historyRowHeadline,
+    isCheckpoint,
     isCommitFormPresent,
     isVersionSurfaceVisible,
     revisionLabel,
@@ -1152,6 +1153,37 @@ function EnableVersionControl({ surface }: { surface: VersionSurface }) {
 }
 
 /**
+ * Publish the history header's height to the list as `--nl-history-header`, for the day separators
+ * that stick beneath it.
+ *
+ * Measured, because the header has no one height: it is a line of its own, plus a filter once the
+ * list is long enough to want one, plus a line for the version being compared against. A separator
+ * stuck at the height of the first of those was drawn entirely behind the header in the other cases,
+ * so scrolling a long list left nothing saying which day was on screen.
+ *
+ * A property on the element rather than state, so a header that grows does not redraw every row.
+ */
+function useStickyHeaderHeight(list: RefObject<HTMLElement | null>, header: RefObject<HTMLElement | null>): void {
+    useLayoutEffect(() => {
+        const listElement = list.current;
+        const headerElement = header.current;
+        if (!listElement || !headerElement) {
+            return undefined;
+        }
+        const publish = () => {
+            // Rounded down: a separator a fraction of a pixel under the header is hidden by it, and
+            // one a fraction below it leaves a line of the rows showing between the two.
+            const height = Math.floor(headerElement.getBoundingClientRect().height);
+            listElement.style.setProperty("--nl-history-header", `${height}px`);
+        };
+        publish();
+        const observer = new ResizeObserver(publish);
+        observer.observe(headerElement);
+        return () => observer.disconnect();
+    }, [list, header]);
+}
+
+/**
  * The linear history: one row per revision, newest first, click to show it in the editors.
  *
  * Linear by flattening the DAG on first parent, which is a VIEW decision and lives in
@@ -1173,8 +1205,10 @@ function EnableVersionControl({ surface }: { surface: VersionSurface }) {
  * The header is sticky because the collapse control lives in it: a project with fifty checkpoints
  * pushes "Hide checkpoints" off the top of the same scroller the rows are in, and that control is
  * the way to make the list short again.
+ *
+ * Exported for `VersionRailHistory.test.tsx`; nothing else mounts it on its own.
  */
-function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows: FlatHistoryEntry[] }) {
+export function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows: FlatHistoryEntry[] }) {
     const { t, tn, locale } = useTranslation();
     const { context } = useWorkspace();
     const { state, compareBase: base } = surface;
@@ -1198,9 +1232,12 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
     // query is in it - taking the box away because the query emptied the list is how a filter
     // becomes a trap.
     const filterable = allRows.length >= HISTORY_FILTER_THRESHOLD || query !== "";
+    const listRef = useRef<HTMLDivElement>(null);
+    const headerRef = useRef<HTMLDivElement>(null);
+    useStickyHeaderHeight(listRef, headerRef);
 
     return (
-        <div data-vcs-seam="history-list">
+        <div ref={listRef} data-vcs-seam="history-list">
             {/* Opaque, not ruled: the rows slide under it because it carries the panel's own
                 background, and a line under a sticky header is a border that appears from nowhere
                 the moment the list is scrolled.
@@ -1209,12 +1246,14 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
                 reachable while the list is scrolled: the collapse, the filter, and the way to drop a
                 comparison base. Each of the three can leave the list looking empty, so each of them
                 has to be visible from wherever the author ended up. */}
-            <div className="nl-frame-sticky sticky top-0 z-10 bg-surface-sunken px-3 pb-1 pt-2">
+            <div ref={headerRef} className="nl-frame-sticky sticky top-0 z-10 bg-surface-sunken px-3 pb-1 pt-2">
                 <div className="flex items-center justify-between gap-2">
                     <span className="text-2xs text-fg-muted">
                         {t("workspace.shell.versionControl.history")}
                     </span>
-                    {(surface.hiddenCheckpoints > 0 || surface.showCheckpoints) && (
+                    {/* Hiding is offered only while there is a checkpoint to hide: a new project
+                        opens with them shown and has none yet. */}
+                    {(surface.hiddenCheckpoints > 0 || (surface.showCheckpoints && allRows.some(isCheckpoint))) && (
                         <button
                             type="button"
                             onClick={() => surface.setShowCheckpoints(!surface.showCheckpoints)}
@@ -1324,9 +1363,10 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
                         it on Tuesday" - and every row already carried a full timestamp that had to
                         be read one at a time to find the boundary. The separator makes the boundary
                         the thing the eye lands on. Sticky under the header so the day the author is
-                        reading stays named while they scroll through it. */}
+                        reading stays named while they scroll through it - under it at whatever
+                        height it has, see `useStickyHeaderHeight`. */}
                     {day && (
-                        <div className="nl-frame-sticky sticky top-7 z-[5] bg-surface-sunken px-3 pb-0.5 pt-1.5 text-2xs text-fg-subtle">
+                        <div className="nl-frame-sticky sticky top-[var(--nl-history-header)] z-[5] bg-surface-sunken px-3 pb-0.5 pt-1.5 text-2xs text-fg-subtle">
                             {day}
                         </div>
                     )}
@@ -1415,7 +1455,10 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
                                 "nl-frame-sticky absolute right-2 top-1 z-10 rounded-md bg-surface-sunken",
                                 "opacity-0 transition-opacity",
                                 "pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100",
-                                "focus-within:pointer-events-auto focus-within:opacity-100",
+                                // The keyboard only, as the ring on the two buttons: a pressed one
+                                // keeps the focus, and `focus-within` left the chip on that row after
+                                // the pointer had gone.
+                                "has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
                             )}>
                             <div className={cn(
                                 "flex items-center gap-0.5 rounded-md p-0.5",
