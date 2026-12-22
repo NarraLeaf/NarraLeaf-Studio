@@ -506,7 +506,7 @@ Dev Mode can start at the current row instead of at the beginning of the scene. 
 
 「场景历史」面板列出当前场景的内容快照；快照保存在本机，不进入版本控制，也不随游戏发布
 
-- 自动快照：编辑期间按设置中的间隔，为有改动的场景各保存一份
+- 自动快照：编辑期间每 10 分钟为有改动的场景各保存一份
 - 手动快照：点击「保存快照」立即保存当前内容，不会被自动清理
 - 较早的自动快照每天保留一份，保留两周
 - 「与当前比较」列出修改、新增与删除的行
@@ -520,7 +520,7 @@ Dev Mode can start at the current row instead of at the beginning of the scene. 
 
 The Scene History panel lists content snapshots of the current scene. Snapshots are kept on this computer, outside version control, and are not part of the finished game.
 
-- Automatic snapshots: while editing, one per changed scene at the interval set in Settings.
+- Automatic snapshots: while editing, one per changed scene every 10 minutes.
 - Manual snapshots: Save snapshot keeps the current content now. They are never removed automatically.
 - Older automatic snapshots are thinned to one a day and kept for two weeks.
 - Compare with current lists changed, added and removed lines.
@@ -835,13 +835,13 @@ A build stops while any such file remains in the project, and lists them in the 
 角色包含名称、颜色和一组外观；外观是角色在舞台上的形象，故事行按名称在外观之间切换
 
 - 对白旁的头像由立绘生成；由运行时绘制的角色显示角色属性中的「默认对白头像」
-- 面板中的「自动截取全部对白头像」按检测模型找到的头部放置每个头像的取景；头像取景旁的「自动截取头像」只处理该头像；在角色编辑器中添加或更换立绘后，画面变化的头像自动截取，手动调整过的取景保持不变；取景之后仍可调整
+- 面板中的「自动截取全部对白头像」按检测模型找到的头部放置每个头像的取景；角色编辑器中头像下方的「自动取景」只处理该头像；在角色编辑器中添加或更换立绘后，画面变化的头像自动截取，手动调整过的取景保持不变；取景之后仍可调整
 - 角色不在舞台上时也可以发言
 
 A character has a name, a color and a set of appearances. An appearance is the character's form on stage, and story rows switch between appearances by name.
 
 - The portrait beside dialogue is generated from a sprite. A character drawn by a runtime shows the Default dialog avatar from its properties.
-- Auto-frame all dialog avatars, in the panel, places each avatar's framing on the head a detection model finds. Auto-frame avatar, beside a portrait's framing, does the same for one portrait. Adding or replacing art in the character editor frames the avatars whose pictures changed; a framing adjusted by hand is kept. The framing stays adjustable.
+- Auto-frame all dialog avatars, in the panel, places each avatar's framing on the head a detection model finds. Auto-frame, under the avatar in the character editor, does the same for one portrait. Adding or replacing art in the character editor frames the avatars whose pictures changed; a framing adjusted by hand is kept. The framing stays adjustable.
 - A character can speak without being on stage.
 
 相关主题 · Related：角色外观 · Character appearances、资产 · Assets、场景与行 · Scenes and rows
@@ -886,7 +886,7 @@ When a command written above a line sets the same property of the same character
 - 分层立绘：图层由差分轴上的标签控制开关，服装与表情可以独立变化
 - 由运行时绘制：Live2D Cubism、Spine 或自定义运行时绘制的模型，运行时安装在本项目中。故事行用「动作」「外观」「皮肤」「参数」设置模型的状态；「动作」循环播放，直到另一行更改，不能设为只播放一次
 
-成品立绘可批量添加姿态：「批量添加姿态」从资源库选择多张图片；「自动添加姿态」选择资源库中的一个文件夹，列出其中（含子文件夹）名称以角色前缀开头的图片，例如角色 Miki 对应 Miki_Seifuku_Frown.png。姿态名由文件名去掉前缀、按分隔符拆分后用连接符拼接得到，Miki_Seifuku_Frown 即为「Seifuku Frown」；前缀、分隔符与连接符可在对话框中修改，与所选文件夹一起按角色记住。该角色已在使用的图片默认不勾选，整次添加可一步撤销
+「姿态」旁的「从图片添加姿态」可批量添加：选择资产库中的一个文件夹，列出其中（含子文件夹）名称以角色前缀开头的图片，例如角色 Miki 对应 Miki_Seifuku_Frown.png；也可点击「选择图片」逐张挑选，不限名称。姿态名由文件名去掉前缀、按分隔符拆分后用连接符拼接得到，Miki_Seifuku_Frown 即为「Seifuku_Frown」；前缀、分隔符与连接符可在对话框中修改，与所选文件夹一起按角色记住。该角色已在使用的图片默认不勾选，整次添加可一步撤销
 
 成品立绘与分层立绘的对白头像由绘制结果生成，默认随每条差分轴变化，在轴上关闭「头像随此轴变化」后不随该轴变化；没有差分给出头像时，对白显示角色属性中的「默认对白头像」
 
@@ -898,7 +898,7 @@ A character is drawn one of three ways, chosen when the character is created. It
 - Layered sprite: layers switched by tags on axes, so a costume and an expression change independently.
 - Drawn by a runtime: a model drawn by Live2D Cubism, Spine or a custom runtime installed in this project. Story rows set its state with Motion, Appearance, Skin and Parameter; a motion loops until another row changes it and cannot be set to play once.
 
-Preset poses can be added in bulk. Add poses from images picks several images from the library; Add poses from a folder lists the images in a library folder you choose, subfolders included, whose names start with one of the character's prefixes, such as Miki_Seifuku_Frown.png for Miki. A pose is named after its file name with the prefix taken off, cut at the separators and joined again: Miki_Seifuku_Frown becomes Seifuku Frown. Prefixes, separators and the joiner can be changed in the dialog and are remembered per character, along with the folder. Images the character already uses start unticked, and the whole addition is one step of undo.
+Preset poses can be added in bulk with Add poses from images, beside Poses. It lists the images in a library folder you choose, subfolders included, whose names start with one of the character's prefixes, such as Miki_Seifuku_Frown.png for Miki. Choose images picks them one by one instead, whatever their names. A pose is named after its file name with the prefix taken off, cut at the separators and joined again: Miki_Seifuku_Frown becomes Seifuku_Frown. Prefixes, separators and the joiner can be changed in the dialog and are remembered per character, along with the folder. Images the character already uses start unticked, and the whole addition is one step of undo.
 
 For preset and layered sprites, the dialog avatar is generated from the drawn result and by default changes with every axis; an axis with Avatar varies with this axis switched off leaves it unchanged. Where no differential gives one, dialogue shows the Default dialog avatar from the character's properties.
 
@@ -1606,27 +1606,25 @@ A test runs the game and reports whether a condition held: that an ending can be
 
 ### 整理项目 · Cleaning up a project
 
-运行菜单中的「整理项目」一次对整个项目执行多项整理。每一项右侧显示将处理的数量，无需处理的项不可勾选
+运行菜单中的「整理项目」用于清理项目中积累的、不再使用的内容。每一项右侧显示将处理的数量，无需处理的项不可勾选
 
-- 自动截取对白头像：按检测到的头部截取头像，与角色面板中「自动截取全部对白头像」相同。已有取景的差分保持不变，勾选「覆盖已有取景」后一并重新截取
-- 清除项目缓存：删除资源缩略图以及构建、预览留在项目中的文件，需要时重新生成。预览的存档保留
-- 格式化全部蓝图：按画布上「格式化蓝图」的方式排列每张图
+- 清除项目缓存：删除资产缩略图以及构建、预览留在项目中的文件，需要时重新生成。预览的存档保留
+- 删除未使用的资产：删除故事、界面、蓝图、角色与设置均未使用的资产，勾选后列出名称。蓝图可能在运行时选取的资产单独列出，默认不勾选
 - 删除未连线的蓝图节点：删除没有任何连线且无法单独运行的节点。事件、函数入口与注释保留
 - 删除失效批注：删除对应的行已不在任何故事中的批注线程
 - 删除孤立译文：删除对应的行已不在任何故事中的译文。已停用的行的译文保留
 
-蓝图的改动在各自的蓝图编辑器中撤销，删除的批注可一步撤销。删除的译文无法恢复
+蓝图的改动在各自的蓝图编辑器中撤销，删除的资产与批注各自可一步撤销。删除的译文无法恢复
 
-Clean Up Project in the Run menu runs several tidying tasks over the whole project at once. Each row shows how much it would change; a row with nothing to change is greyed
+Clean Up Project in the Run menu takes away what has piled up in the project and nothing uses. Each row shows how much it would change; a row with nothing to change is greyed
 
-- Auto-frame dialog avatars frames avatars on the head the detector finds, as Auto-frame all in the Characters panel does. Differentials that already have a framing keep it unless Replace existing framings is ticked
 - Clear project cache deletes asset thumbnails and the files builds and previews leave in the project. They are made again when needed. Preview saves are kept
-- Format all blueprints arranges every graph as Format graph does on the canvas
+- Delete unused assets removes the assets no story, page, blueprint, character or setting uses, and lists their names when ticked. Those a blueprint may pick while the game runs are listed apart and start unticked
 - Delete unwired blueprint nodes removes nodes with no wire in or out that cannot run on their own. Event heads, function entries and comments stay
 - Delete orphaned comments removes comment threads whose row is in no story
 - Delete orphaned translations removes translations of lines that are in no story. Translations of disabled lines stay
 
-Blueprint changes undo in each blueprint's editor, and deleted comments return with one undo. Deleted translations cannot be restored
+Blueprint changes undo in each blueprint's editor, and deleted assets and comments return with one undo each. Deleted translations cannot be restored
 
 相关主题 · Related：蓝图 · Blueprints、故事行批注 · Comments on story rows、语言 · Languages、项目检查 · Project checks
 
@@ -1826,16 +1824,16 @@ A build produces the files delivered to players. Choose the target platforms and
 
 ### NarraLeaf Player 导出 · NarraLeaf Player exports
 
-NarraLeaf Player 是运行多个游戏的启动器；Player 构建把 Web 导出包进一个 .nlgame 文件
+NarraLeaf Player 是运行多个游戏的启动器；Player 构建产出一个 .nlgame 文件。玩家需先安装 NarraLeaf Player，再用它打开该文件；资产加密与网络策略对该文件不生效，也不含 DLC
 
-- 发行者 ID 与游戏的 identifier 组成 gameId，格式为 @发行者/游戏；存档绑定它，发布后不要修改
+- 发行者 ID 与项目的标识符组成游戏 ID，格式为 @发行者/游戏；存档绑定它，发布后不要修改
 - 宽图或大图会替代启动器自动生成的磁贴；都留空时使用项目图标
 - 快速开始会跳过标题页，直接进入「开始游戏」指向的位置；标题页需要做初始化时请关闭
 - 在「项目 ▸ 设置 ▸ 签名」为 Player 指定发行者密钥后，游戏包会带上签名；Player 首次安装时记住这把密钥，之后的更新换了密钥或没有签名都会警告玩家。请备份密钥文件，并公布它的指纹供玩家核对
 
-NarraLeaf Player is a launcher that runs many games. A Player build wraps the web export in one .nlgame file.
+NarraLeaf Player is a launcher that runs many games. A Player build is one .nlgame file. Players install NarraLeaf Player first, then open the file in it. Asset encryption and the network policy do not apply to the file, and it carries no DLC.
 
-- The publisher ID and the game's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.
+- The publisher ID and the project's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.
 - A wide or large tile image replaces the generated tile in the launcher. Leave both empty to use the project icon.
 - Quick start skips the title screen and enters the Start Game target. Turn it off when the title screen does setup the story needs.
 - Point the Player row in Project ▸ Settings ▸ Signing at a publisher key and the package is signed. The Player remembers that key on first install and warns players when a later update is signed by another key or not at all. Back up the key file, and publish its fingerprint so players can compare.
