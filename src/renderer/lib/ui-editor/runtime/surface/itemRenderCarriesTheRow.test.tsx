@@ -142,6 +142,25 @@ describe("a list's Item Render", () => {
 });
 
 describe("a list row's lifecycle", () => {
+    it("sends Init again to a row whose place in the list, or whose list's length, has changed", async () => {
+        const dispatched: Dispatched[] = [];
+        const view = mount(dispatched);
+        const inits = () => dispatched
+            .filter(event => event.elementId === "tile" && event.eventName === "init")
+            .map(event => [event.options?.listItemScope?.key, event.options?.listItemScope?.index, event.options?.listItemScope?.count]);
+        await waitFor(() => expect(inits()).toEqual([["cg-1", 0, 2], ["cg-2", 1, 2]]));
+
+        view.showItems([{ id: "cg-2" }, { id: "cg-1" }]);
+        await waitFor(() => expect(inits().slice(2)).toEqual([["cg-2", 0, 2], ["cg-1", 1, 2]]));
+        view.showItems([{ id: "cg-2" }]);
+        await waitFor(() => expect(inits().slice(4)).toEqual([["cg-2", 0, 1]]));
+
+        // The same rows drawn again are the same rows.
+        view.showItems([{ id: "cg-2" }]);
+        await Promise.resolve();
+        expect(inits()).toHaveLength(5);
+    });
+
     it("sends Unmount only for the row removed after a reorder", async () => {
         const dispatched: Dispatched[] = [];
         const view = mount(dispatched);
@@ -149,7 +168,8 @@ describe("a list row's lifecycle", () => {
 
         view.showItems([{ id: "cg-2" }, { id: "cg-1" }, { id: "cg-3" }]);
         expect(dispatched.filter(event => event.elementId === "tile" && event.eventName === "unmount")).toEqual([]);
-        await waitFor(() => expect(dispatched.filter(event => event.elementId === "tile" && event.eventName === "init")).toHaveLength(3));
+        // Init goes to the new row and to the two whose place or count is no longer what it read.
+        await waitFor(() => expect(dispatched.filter(event => event.elementId === "tile" && event.eventName === "init")).toHaveLength(5));
 
         view.showItems([{ id: "cg-2" }, { id: "cg-3" }]);
         const unmounts = dispatched.filter(event => event.elementId === "tile" && event.eventName === "unmount");
