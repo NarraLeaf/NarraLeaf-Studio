@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { Select } from "@/lib/components/elements/Select";
 import { DropdownGroupFieldDefinition } from "../types";
 import { FieldLayout } from "./FieldLayout";
+import { useReadMixed } from "../selectionValue";
 
 interface DropdownGroupFieldProps<TData> {
     field: DropdownGroupFieldDefinition<TData>;
@@ -30,6 +31,7 @@ export function DropdownGroupField<TData>({
         [data, field, onSaving]
     );
 
+    const readMixed = useReadMixed();
     const gap = field.gap ?? 8;
     const shouldWrap = field.wrap ?? true;
 
@@ -41,6 +43,7 @@ export function DropdownGroupField<TData>({
             >
                 {field.dropdowns.map((dropdown) => {
                     const currentValue = dropdown.getValue(data);
+                    const mixed = readMixed(data, dropdown.getValue);
                     return (
                         <div key={dropdown.id} className={`flex-1 min-w-[120px] ${dropdown.className ?? ""}`}>
                             {dropdown.label && (
@@ -55,6 +58,7 @@ export function DropdownGroupField<TData>({
                                 placeholder={dropdown.placeholder}
                                 disabled={field.disabled || dropdown.disabled}
                                 className="mt-1"
+                                mixed={mixed}
                             />
                         </div>
                     );

@@ -1,3 +1,5 @@
+import { useReadMixed } from "@/apps/workspace/modules/properties/framework/selectionValue";
+import { MixedValueScope } from "@/lib/components/elements/mixedValue";
 import type { UISwitchWidgetProps } from "@shared/types/ui-editor/switch";
 import { createPropertyEditorSchema, defineField } from "@/apps/workspace/modules/properties/framework";
 import type { CustomFieldProps } from "@/apps/workspace/modules/properties/framework/types";
@@ -105,15 +107,19 @@ const SwitchCheckedBlueprintValueField = createBlueprintValueField({
 function SwitchStateField(props: CustomFieldProps<UIInspectorData>) {
     const { t } = useTranslation();
     const current = getLiveSwitchProps(props.data);
+    const readMixed = useReadMixed();
+    const mixed = (key: keyof typeof current) => readMixed(props.data, d => getLiveSwitchProps(d)[key]);
     return (
         <CompactModuleCard title={t("widgets.switch.state")}>
             <SwitchCheckedBlueprintValueField {...props} />
-            <ToggleRow
-                label={t("widgets.switch.interactionDisabled")}
-                checked={current.interactionDisabled}
-                disabled={props.readOnly}
-                onChange={interactionDisabled => patchSwitch(props.data, { interactionDisabled })}
-            />
+            <MixedValueScope value={mixed("interactionDisabled")}>
+                <ToggleRow
+                    label={t("widgets.switch.interactionDisabled")}
+                    checked={current.interactionDisabled}
+                    disabled={props.readOnly}
+                    onChange={interactionDisabled => patchSwitch(props.data, { interactionDisabled })}
+                />
+            </MixedValueScope>
         </CompactModuleCard>
     );
 }

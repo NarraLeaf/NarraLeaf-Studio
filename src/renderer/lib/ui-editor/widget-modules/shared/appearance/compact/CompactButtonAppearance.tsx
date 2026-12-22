@@ -1,5 +1,7 @@
 import { useEffect } from "react";
 import { useTranslation } from "@/lib/i18n";
+import { useReadMixedRows } from "../appearanceSelection";
+import { MixedValueScope } from "@/lib/components/elements/mixedValue";
 import { Switch } from "@/lib/components/elements";
 import type { ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import { serializeColorValue } from "@/apps/workspace/modules/properties/framework/utils/colorUtils";
@@ -73,6 +75,7 @@ export function CompactButtonAppearance({
     motionFieldsConfigured,
 }: Props) {
     const { t } = useTranslation();
+    const mixed = useReadMixedRows();
     const positionInLayout = useAppearancePositionInLayout();
     const typographyMode = buttonModuleModes.typography;
     const backgroundMode = buttonModuleModes.background;
@@ -166,6 +169,7 @@ export function CompactButtonAppearance({
                 id: `border-align-${option.value}`,
                 label: t(option.labelKey),
                 onClick: () => {
+                    mixed("strokeAlign", borderMode)?.touch();
                     patchBorder("strokeAlign", String(option.value) as RectangleLikeProps["strokeAlign"]);
                 },
             })),
@@ -178,6 +182,7 @@ export function CompactButtonAppearance({
                 id: `border-join-${option.value}`,
                 label: t(option.labelKey),
                 onClick: () => {
+                    mixed("borderJoin", borderMode)?.touch();
                     patchBorder("borderJoin", option.value as StrokeJoin);
                 },
             })),
@@ -218,12 +223,13 @@ export function CompactButtonAppearance({
                     />
                 }
             >
-                <FontAssetField field={fontField} data={inspectorData} onSaving={onSaving} />
+                <FontAssetField mixed={mixed("fontAssetId", typographyMode)} field={fontField} data={inspectorData} onSaving={onSaving} />
 
                 <div className="flex flex-wrap gap-2 min-w-0">
                     <div className="flex-1 min-w-[6rem]">
                         <div className="flex items-center gap-1 min-w-0">
                             <NumericDraftEnhancedInput
+                                mixed={mixed("fontSize", typographyMode)}
                                 committedDisplay={String(readFiniteNumber(getTypography("fontSize"), 16))}
                                 draftResetKey={`${draftResetKey}-buttonFontSize`}
                                 onFiniteNumber={v => patchTypography("fontSize", Math.min(256, Math.max(8, v)))}
@@ -249,6 +255,7 @@ export function CompactButtonAppearance({
                     <div className="flex-1 min-w-[6rem]">
                         <div className="flex items-center gap-1 min-w-0">
                             <NumericDraftEnhancedInput
+                                mixed={mixed("lineHeight", typographyMode)}
                                 committedDisplay={String(readFiniteNumber(getTypography("lineHeight"), 1.4))}
                                 draftResetKey={`${draftResetKey}-buttonLineHeight`}
                                 onFiniteNumber={v => {
@@ -284,6 +291,7 @@ export function CompactButtonAppearance({
                             {t("widgetAppearance.typography.weight")}
                         </span>
                         <Select
+                            mixed={mixed("fontWeight", typographyMode)}
                             value={labelWeight}
                             options={[
                                 { value: "normal", label: t("widgetAppearance.typography.weightRegular") },
@@ -296,6 +304,7 @@ export function CompactButtonAppearance({
                     </div>
                     <div className="flex items-center gap-1">
                         <ColorPickerTrigger
+                            mixed={mixed("color", typographyMode)}
                             value={labelColor}
                             displayMode="icon"
                             brandPalette
@@ -354,6 +363,7 @@ export function CompactButtonAppearance({
                     <div className="flex-1 min-w-[6rem]">
                         <div className="flex items-center gap-1 min-w-0">
                             <NumericDraftEnhancedInput
+                                mixed={mixed("borderRadius", borderMode)}
                                 committedDisplay={String(readFiniteNumber(getBorder("borderRadius"), 0))}
                                 draftResetKey={`${draftResetKey}-br`}
                                 onFiniteNumber={v => {
@@ -381,6 +391,7 @@ export function CompactButtonAppearance({
                 </div>
                 <div className="pt-2 space-y-1 min-w-0">
                     <BorderStrokeCompactRows
+                        mixed={key => mixed(key, borderMode)}
                         elementId={inspectorData.element.id}
                         draftResetKey={draftResetKey}
                         variant={variant}
@@ -425,6 +436,7 @@ export function CompactButtonAppearance({
                     <div className="flex-1 min-w-[6rem]">
                         <div className="flex items-center gap-1 min-w-0">
                             <NumericDraftEnhancedInput
+                                mixed={mixed("paddingX", spacingMode)}
                                 committedDisplay={String(readFiniteNumber(getSpacing("paddingX"), 0))}
                                 draftResetKey={`${draftResetKey}-px`}
                                 onFiniteNumber={v => {
@@ -452,6 +464,7 @@ export function CompactButtonAppearance({
                     <div className="flex-1 min-w-[6rem]">
                         <div className="flex items-center gap-1 min-w-0">
                             <NumericDraftEnhancedInput
+                                mixed={mixed("paddingY", spacingMode)}
                                 committedDisplay={String(readFiniteNumber(getSpacing("paddingY"), 0))}
                                 draftResetKey={`${draftResetKey}-py`}
                                 onFiniteNumber={v => {
@@ -478,18 +491,22 @@ export function CompactButtonAppearance({
                     </div>
                 </div>
                 <div className="flex items-center gap-2 pt-1 text-xs text-fg-muted">
-                    <Switch
-                        size="sm"
-                        checked={Boolean(getSpacing("clipContent"))}
-                        onCheckedChange={next => patchSpacing("clipContent", next)}
-                        aria-label={t("widgetAppearance.spacing.clipContent")}
-                    />
+                    <MixedValueScope value={mixed("clipContent", spacingMode)}>
+                        <Switch
+                            size="sm"
+                            checked={Boolean(getSpacing("clipContent"))}
+                            onCheckedChange={next => patchSpacing("clipContent", next)}
+                            aria-label={t("widgetAppearance.spacing.clipContent")}
+                        />
+                    </MixedValueScope>
                     {t("widgetAppearance.spacing.clipContent")}
                 </div>
             </CompactModuleCard>
 
             <CompactModuleCard title={t("widgetAppearance.mouse.title")}>
-                <ButtonCursorSelect value={cursorValue} onChange={patchCursor} />
+                <MixedValueScope value={mixed("cursor", "default")}>
+                    <ButtonCursorSelect value={cursorValue} onChange={patchCursor} />
+                </MixedValueScope>
             </CompactModuleCard>
 
             <CompactModuleCard
@@ -517,6 +534,7 @@ export function CompactButtonAppearance({
                             <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.xOffset")}</span>
                             <div className="flex items-center gap-1 min-w-0">
                                 <NumericDraftEnhancedInput
+                                    mixed={mixed("transformOffsetX", transformMode)}
                                     committedDisplay={String(readFiniteNumber(getTransform("transformOffsetX"), 0))}
                                     draftResetKey={`${draftResetKey}-tox`}
                                     onFiniteNumber={v => patchTransform("transformOffsetX", v)}
@@ -541,6 +559,7 @@ export function CompactButtonAppearance({
                             <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.yOffset")}</span>
                             <div className="flex items-center gap-1 min-w-0">
                                 <NumericDraftEnhancedInput
+                                    mixed={mixed("transformOffsetY", transformMode)}
                                     committedDisplay={String(readFiniteNumber(getTransform("transformOffsetY"), 0))}
                                     draftResetKey={`${draftResetKey}-toy`}
                                     onFiniteNumber={v => patchTransform("transformOffsetY", v)}
@@ -568,6 +587,7 @@ export function CompactButtonAppearance({
                     <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.zoom")}</span>
                     <div className="flex items-center gap-1 min-w-0">
                         <NumericDraftEnhancedInput
+                            mixed={mixed("transformScale", transformMode)}
                             committedDisplay={formatPercentDisplay(readFiniteNumber(getTransform("transformScale"), 1))}
                             draftResetKey={`${draftResetKey}-ts`}
                             onFiniteNumber={value => {
@@ -597,6 +617,7 @@ export function CompactButtonAppearance({
                     <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.rotation")}</span>
                     <div className="flex items-center gap-1 min-w-0">
                         <NumericDraftEnhancedInput
+                            mixed={mixed("transformRotation", transformMode)}
                             committedDisplay={String(readFiniteNumber(getTransform("transformRotation"), 0))}
                             draftResetKey={`${draftResetKey}-tr`}
                             onFiniteNumber={v => patchTransform("transformRotation", v)}
@@ -621,6 +642,7 @@ export function CompactButtonAppearance({
                     <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.opacity")}</span>
                     <div className="flex items-center gap-1 min-w-0">
                         <NumericDraftEnhancedInput
+                            mixed={mixed("transformOpacity", transformMode)}
                             committedDisplay={formatPercentDisplay(
                                 readFiniteNumber(getTransform("transformOpacity"), 1)
                             )}

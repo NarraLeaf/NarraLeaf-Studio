@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from "react";
+import { useMixedValue, type MixedValue } from "@/lib/components/elements/mixedValue";
 import type {
     IconButtonGroupOption,
     IconButtonSelection,
@@ -34,6 +35,8 @@ export type IconButtonSegGroupProps = {
      * the longest; they still shrink, and wrap, when the row is narrower than all of them.
      */
     segmentWidth?: "equal" | "content";
+    /** Set when what this chooses is held differently by several things. Absent: what the scope says. */
+    mixed?: MixedValue | null;
 };
 
 export type { IconButtonSegGroupDensity };
@@ -58,7 +61,7 @@ function nextExclusivePrimarySelection(current: string[], clickedId: string, exc
 export function IconButtonSegGroup({
     options,
     mode,
-    value,
+    value: ownValue,
     onChange,
     showLabels = true,
     disabled = false,
@@ -66,7 +69,11 @@ export function IconButtonSegGroup({
     exclusivePrimaryId,
     density = "default",
     segmentWidth = "equal",
+    mixed: ownMixed,
 }: IconButtonSegGroupProps) {
+    // Held differently by several things: no segment is lit, and pressing one starts from none.
+    const mixed = useMixedValue(ownMixed);
+    const value = mixed ? null : ownValue;
     const resolvedMode = mode;
     /*
      * Compact segments are `px-1`, not `px-2`, because `flex-1` makes the padding the icon's
@@ -120,9 +127,10 @@ export function IconButtonSegGroup({
                 nextValue = optionId;
             }
 
+            mixed?.touch();
             await onChange(nextValue);
         },
-        [disabled, exclusivePrimaryId, onChange, resolvedMode, value]
+        [disabled, exclusivePrimaryId, mixed, onChange, resolvedMode, value]
     );
 
     return (

@@ -177,6 +177,7 @@ export function buildContainerLayoutLeadingFields(ctx: InspectorContext): unknow
                     items: [
                         {
                             id: "container.stackGap",
+                            read: (d: D) => getContainerProps(d.element).stackGap,
                             className: "flex-1 min-w-0",
                             render: ({ data, onSaving }: InlineRowItemContext<D>) => {
                                 const current = getContainerProps(data.element);
@@ -214,6 +215,7 @@ export function buildContainerLayoutLeadingFields(ctx: InspectorContext): unknow
                                 const current = getContainerProps(data.element);
                                 return (
                                     <ContainerStackPaddingEditor
+                                        data={data}
                                         current={current}
                                         draftResetKey={element.id}
                                         onSaving={onSaving}
