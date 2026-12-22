@@ -352,7 +352,7 @@ export const uiEditor = {
         surfaceNotAdded: "このインターフェースを貼り付けられなかった",
     },
     designImport: {
-        open: "デザインを読み込む",
+        open: "デザインを読み込む（Figma の書き出しファイル、PSD、画像）",
         pickerTitle: "デザインファイルまたは画像を選択",
         title: "Figma デザインの読み込み",
         titlePsd: "PSD の読み込み",
@@ -372,6 +372,7 @@ export const uiEditor = {
             other: "{count} 個のゲーム UI を読み込む",
         },
         willReplace: "プロジェクトの既存のゲーム UI を置き換える：{names}",
+        replacedSurface: "{slot}（「{name}」）",
         target: {
             label: "読み込み先",
             gameUi: "ゲーム UI",

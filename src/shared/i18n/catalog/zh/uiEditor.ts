@@ -346,7 +346,7 @@ export const uiEditor = {
         surfaceNotAdded: "无法粘贴该界面",
     },
     designImport: {
-        open: "导入设计稿",
+        open: "导入设计稿（Figma 导出文件、PSD 或图片）",
         pickerTitle: "选择设计稿或图片",
         title: "导入 Figma 设计稿",
         titlePsd: "导入 PSD",
@@ -366,6 +366,7 @@ export const uiEditor = {
             other: "将导入 {count} 个游戏界面",
         },
         willReplace: "将替换项目中现有的游戏界面：{names}",
+        replacedSurface: "{slot}（“{name}”）",
         target: {
             label: "导入为",
             gameUi: "游戏界面",

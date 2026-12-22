@@ -386,7 +386,7 @@ export const uiEditor = {
         surfaceNotAdded: "The interface could not be pasted",
     },
     designImport: {
-        open: "Import design",
+        open: "Import design (Figma export, PSD or images)",
         pickerTitle: "Choose a design file or images",
         title: "Import Figma design",
         titlePsd: "Import PSD",
@@ -408,6 +408,7 @@ export const uiEditor = {
             other: "Imports {count} Game UI.",
         },
         willReplace: "Replaces the project's Game UI: {names}.",
+        replacedSurface: "{slot} (“{name}”)",
         target: {
             label: "Import as",
             gameUi: "Game UI",

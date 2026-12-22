@@ -344,7 +344,7 @@ export const uiEditor = {
         surfaceNotAdded: "無法貼上該介面"
     },
     designImport: {
-        open: "匯入設計稿",
+        open: "匯入設計稿（Figma 匯出檔案、PSD 或圖片）",
         pickerTitle: "選擇設計稿或圖片",
         title: "匯入 Figma 設計稿",
         titlePsd: "匯入 PSD",
@@ -364,6 +364,7 @@ export const uiEditor = {
             other: "將匯入 {count} 個遊戲介面"
         },
         willReplace: "將取代專案中現有的遊戲介面：{names}",
+        replacedSurface: "{slot}（「{name}」）",
         target: {
             label: "匯入為",
             gameUi: "遊戲介面",
