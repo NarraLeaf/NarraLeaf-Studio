@@ -103,6 +103,16 @@ export type DevModeLaunchOptions = {
     client?: string;
 };
 
+/** What an agent asks for that would move the author's own game: every act, and settling a line, which may click. */
+function actsOnGame(action: DevModeAgentAction): boolean {
+    return action.kind === "advance" || action.kind === "pointer" || action.kind === "key"
+        || (action.kind === "state" && action.settle === true);
+}
+
+function authorsSessionError(): DevModeAgentError {
+    return new DevModeAgentError("The author is playing the game in Dev Mode themselves.", DevModeAgentErrorCode.authorSession);
+}
+
 export class DevModeManager {
     /**
      * Upper bound on how long the main process holds the Dev Mode window's close open while the
@@ -224,7 +234,7 @@ export class DevModeManager {
 
     /**
      * Show this project's Dev Mode window and bring it forward. The author's way to watch a session an
-     * agent holds, whose window opens hidden; it stays held, so the page still takes no input.
+     * agent holds after they closed its window; it stays held, so the page still takes no input.
      */
     public reveal(projectPath: string): boolean {
         const window = this.sessions.get(this.projectKey(projectPath))?.window;
@@ -256,6 +266,9 @@ export class DevModeManager {
         const window = session?.window;
         if (!session || !window || window.isClosed()) {
             throw new DevModeAgentError("Dev Mode is not running for this project.", DevModeAgentErrorCode.notRunning);
+        }
+        if (!session.agentHold && actsOnGame(action)) {
+            throw authorsSessionError();
         }
         // Every call counts as activity, a refused one included: an agent polling a window that is
         // still loading is not idle.
@@ -314,22 +327,28 @@ export class DevModeManager {
             return Promise.reject(new Error(refusal));
         }
         const requestedAt = Date.now();
-        const agent = options.agent === true;
-        const client = agent ? options.client : undefined;
+        const agent = options.agent === true ? { client: options.client } : null;
         const key = this.projectKey(projectPath);
         const generation = this.stopGenerations.get(key) ?? 0;
         return this.enqueue(projectPath, () => {
             if ((this.stopGenerations.get(key) ?? 0) !== generation) {
                 return Promise.resolve("idle");
             }
-            return this.launchNow(projectPath, entry, requestedAt, agent, client);
+            return this.launchNow(projectPath, entry, requestedAt, agent);
         });
     }
 
-    public stop(projectPath: string): Promise<DevModeStatus> {
+    /** With `agent`, only a session an agent holds is stopped; the author's own is refused. */
+    public stop(projectPath: string, options: { agent?: boolean } = {}): Promise<DevModeStatus> {
         const key = this.projectKey(projectPath);
-        this.stopGenerations.set(key, (this.stopGenerations.get(key) ?? 0) + 1);
+        if (!options.agent) {
+            // An agent's stop does not call off a launch waiting its turn: that one is the author's.
+            this.stopGenerations.set(key, (this.stopGenerations.get(key) ?? 0) + 1);
+        }
         return this.enqueue(projectPath, async () => {
+            if (options.agent && this.isAuthorPlaying(projectPath)) {
+                throw authorsSessionError();
+            }
             const session = this.sessions.get(key);
             if (!session) {
                 return "idle";
@@ -394,14 +413,31 @@ export class DevModeManager {
         });
     }
 
-    private async launchNow(projectPath: string, entry: DevModeEntry, requestedAt: number, agent: boolean, client?: string): Promise<DevModeStatus> {
+    /**
+     * Whether the author has a Dev Mode window of their own open: nothing an agent may take, restart
+     * or close. One an agent holds is not theirs, and a session whose window is gone is nobody's.
+     */
+    private isAuthorPlaying(projectPath: string): boolean {
+        const session = this.sessions.get(this.projectKey(projectPath));
+        return Boolean(session && !session.agentHold && session.window && !session.window.isClosed());
+    }
+
+    private async launchNow(
+        projectPath: string,
+        entry: DevModeEntry,
+        requestedAt: number,
+        agent: { client?: string } | null,
+    ): Promise<DevModeStatus> {
+        if (agent && this.isAuthorPlaying(projectPath)) {
+            throw authorsSessionError();
+        }
         const key = this.projectKey(projectPath);
         // Only this project's session is replaced; other projects keep running.
         const previous = this.sessions.get(key);
         if (previous && entry.kind === "story" && previous.window && !previous.window.isClosed()) {
-            // Before the window is focused: an agent's launch leaves a hidden window hidden, and the
-            // author's launch takes the session back and shows it.
-            this.setAgentHold(previous, agent, client);
+            // Before the window is focused: an agent's launch leaves a window the author put away
+            // where it is, and the author's launch takes the session back and shows it.
+            this.setAgentHold(previous, agent !== null, agent?.client);
             return this.relaunchInPlace(previous, entry);
         }
         if (previous) {
@@ -410,7 +446,7 @@ export class DevModeManager {
 
         const session = this.createSession(projectPath, entry, requestedAt);
         this.sessions.set(key, session);
-        this.setAgentHold(session, agent, client);
+        this.setAgentHold(session, agent !== null, agent?.client);
 
         try {
             this.emitVerbose(session, `launch requested: ${this.describeEntry(entry)}`);
@@ -640,7 +676,7 @@ export class DevModeManager {
     private async startOrFocusWindow(session: DevModeSession): Promise<void> {
         if (session.window && !session.window.isClosed()) {
             if (session.agentHold) {
-                // Left where it is: hidden if the agent opened it, on screen if the author has it open.
+                // Left where it is: put away if the author closed it, on screen if they did not.
                 return;
             }
             this.emitVerbose(session, "focusing existing Dev Mode window");
@@ -1162,6 +1198,8 @@ export class DevModeManager {
                 this.stopGenerations.delete(key);
             }
         });
+        // A refused operation is the caller's to hear, through `next`; this copy only keeps the order.
+        tracked.catch(() => undefined);
         this.operations.set(key, tracked);
         return next;
     }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Services, type WorkspaceContext } from "../services";
-import { DevModeService } from "./DevModeService";
+import { DevModeAuthorSessionError, DevModeService } from "./DevModeService";
 
 /**
  * The author is asked before they stop a Dev Mode session an agent's play-test holds; the agent is
@@ -10,13 +10,17 @@ import { DevModeService } from "./DevModeService";
 const bridge = vi.hoisted(() => ({
     agentHeld: true,
     stops: 0,
+    authorPlaying: false,
 }));
 
 vi.mock("@/lib/app/bridge", () => ({
     getInterface: () => ({
         devMode: {
             getStatus: async () => ({ success: true, data: { status: "running", agentHeld: bridge.agentHeld } }),
-            stop: async () => {
+            stop: async (_project: string, options?: { agent?: boolean }) => {
+                if (options?.agent && bridge.authorPlaying) {
+                    return { success: false, error: "playing", code: "devmode_author_session" };
+                }
                 bridge.stops += 1;
                 return { success: true, data: { status: "idle" } };
             },
@@ -33,6 +37,7 @@ let ctx: WorkspaceContext;
 beforeEach(() => {
     bridge.agentHeld = true;
     bridge.stops = 0;
+    bridge.authorPlaying = false;
     confirmAnswer = false;
     confirmations = 0;
     ctx = {
@@ -92,6 +97,16 @@ describe("stopping a Dev Mode session an agent holds", () => {
 
         expect(confirmations).toBe(0);
         expect(bridge.stops).toBe(1);
+    });
+
+    it("tells an agent that stopped the author's own session it was refused, and keeps the status", async () => {
+        bridge.agentHeld = false;
+        bridge.authorPlaying = true;
+        await service.refreshStatus();
+
+        await expect(service.stop({ agent: true })).rejects.toBeInstanceOf(DevModeAuthorSessionError);
+
+        expect(service.getStatus()).toBe("running");
     });
 
     it("does not ask once the agent has let go", async () => {

@@ -815,7 +815,7 @@ export interface RendererPreloadedInterface {
         /** Show the project's Dev Mode window and bring it forward. */
         reveal(projectPath: string): Promise<RequestStatus<{ revealed: boolean }>>;
         /** Dev Mode is per-project; these name the project rather than acting on "whatever runs". */
-        stop(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus }>>;
+        stop(projectPath: string, options?: { agent?: boolean }): Promise<RequestStatus<{ status: DevModeStatus }>>;
         reload(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus }>>;
         getStatus(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus; agentHeld: boolean }>>;
         /**

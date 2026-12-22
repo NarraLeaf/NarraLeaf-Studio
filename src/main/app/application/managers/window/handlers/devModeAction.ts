@@ -145,7 +145,7 @@ export class DevModeStopHandler extends IPCHandler<IPCEventType.devModeStop> {
 
     public async handle(
         window: AppWindow,
-        { projectPath }: IPCEvents[IPCEventType.devModeStop]["data"],
+        { projectPath, agent }: IPCEvents[IPCEventType.devModeStop]["data"],
     ): Promise<RequestStatus<{ status: IPCEvents[IPCEventType.devModeStop]["response"]["status"] }>> {
         // The window's project, not the payload's. Both windows that stop a session - the workspace
         // and the Dev Mode window itself - are opened on the project they are stopping, so the
@@ -153,7 +153,7 @@ export class DevModeStopHandler extends IPCHandler<IPCEventType.devModeStop> {
         // message away.
         return this.tryUse(async () => ({
             status: await window.getApp().getDevModeManager()
-                .stop(requireWindowProject(window, projectPath)),
+                .stop(requireWindowProject(window, projectPath), ...(agent === true ? [{ agent: true }] : [])),
         }));
     }
 }

@@ -52,7 +52,8 @@ without, it starts as a player would, on the splash and title.
 
 The Dev Mode window you open is yours while it runs. It opens hidden; the status bar tells the author
 an agent is using Dev Mode, and they can show the window to watch, but not click or type in it, and
-closing it only hides it. They are asked before stopping it. Studio stops it after **5 minutes
+closing it only hides it. They are asked before stopping it. When the author has a Dev Mode window of their own open, `playtest_start`, `playtest_stop` and
+every act on the game are refused: ask them to close it, and do not work around it. Studio stops yours after **5 minutes
 without a playtest call**: when a call says Dev Mode is not running, `playtest_start` again. The
 author starting Dev Mode themselves takes it back.
 

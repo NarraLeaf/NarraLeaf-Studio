@@ -3253,9 +3253,11 @@ export type IPCDevModeEvents = {
             entry: DevModeEntry;
             /**
              * Launched by an agent's `playtest_start`. The session is then held by the agent: its
-             * window opens hidden, takes no input from the author, hides rather than closes when the
-             * author closes it, and is stopped after {@link DEV_MODE_AGENT_IDLE_MS} without a
-             * play-test call. A launch without it hands the session back to the author.
+             * window opens hidden, takes no input from the author, hides rather than
+             * closes when the author closes it, and is stopped after {@link DEV_MODE_AGENT_IDLE_MS}
+             * without a play-test call. Refused (`DevModeAgentErrorCode.authorSession`) while the author
+             * has a Dev Mode window of their own open. A launch without it hands the session back to
+             * the author.
              */
             agent?: boolean;
             /** The agent's client as it introduced itself (`clientInfo.name`), for the window's notice. */
@@ -3275,6 +3277,8 @@ export type IPCDevModeEvents = {
         consumer: IPCType.Host,
         data: {
             projectPath: string;
+            /** Stopped by an agent's `playtest_stop`: refused for a session the author started. */
+            agent?: boolean;
         },
         response: {
             status: DevModeStatus;
