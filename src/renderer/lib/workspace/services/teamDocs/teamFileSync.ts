@@ -7,6 +7,7 @@ import {
 } from "@shared/authority/project";
 import { REMOTE_ASSET_MAX_BYTES } from "@shared/constants/remoteAsset";
 import { TEAM_DOC_INTENT_LIMIT } from "@shared/types/team";
+import { unsharedName, type TeamUnsharedFile } from "./teamFileNames";
 
 /**
  * The files of a team project that have no finer operations, kept in step with the server whole.
@@ -173,18 +174,41 @@ export function isReplayedWhole(path: string): boolean {
  * {@link PRESENT} without being read: their name is their digest.
  */
 export async function manifestOf(ports: TeamFilePorts, scope: "whole" | "all"): Promise<Map<string, string>> {
-    const out = new Map<string, string>();
+    return (await look(ports, scope)).manifest;
+}
+
+/**
+ * One walk of the project folder: the digest of every file `scope` admits, and every file it found
+ * that is not shared because of what it is called (see `unsharedName`).
+ */
+async function look(ports: TeamFilePorts, scope: "whole" | "all"): Promise<{ manifest: Map<string, string>; unshared: TeamUnsharedFile[] }> {
+    const manifest = new Map<string, string>();
+    const unshared: TeamUnsharedFile[] = [];
     for (const path of await ports.list(scope)) {
-        if (scope === "whole" ? !isWholeFilePath(path) : !isReplayedWhole(path)) continue;
+        if (scope === "whole" ? !isWholeFilePath(path) : !isReplayedWhole(path)) {
+            // Left out of what is compared, and so never sent. Most of what is left out travels
+            // another way; a file left out for its name travels no way at all, which is said.
+            const fault = unsharedName(path);
+            if (fault !== null) unshared.push({ path, ...fault });
+            continue;
+        }
         if (isAssetContentPath(path)) {
-            out.set(path, PRESENT);
+            manifest.set(path, PRESENT);
             continue;
         }
         const bytes = await ports.read(path);
-        if (bytes !== null) out.set(path, await ports.digest(bytes));
+        if (bytes !== null) manifest.set(path, await ports.digest(bytes));
     }
-    return out;
+    return { manifest, unshared };
 }
+
+/** What one look at the project folder found, held against what was agreed. */
+export type TeamFileSurvey = {
+    /** What differs from what was agreed, in the order it is to be sent. */
+    changes: TeamFileChange[];
+    /** Files that are in the folder and are not sent, each with the reason. */
+    unshared: TeamUnsharedFile[];
+};
 
 /**
  * What differs between `reference` (what was agreed) and the disk now: files written, made, or
@@ -196,7 +220,20 @@ export async function changesSince(
     reference: ReadonlyMap<string, string>,
     scope: "whole" | "all",
 ): Promise<TeamFileChange[]> {
-    const now = await manifestOf(ports, scope);
+    return (await surveySince(ports, reference, scope)).changes;
+}
+
+/**
+ * {@link changesSince}, with what the same walk of the folder found that will not be sent at all.
+ * Whoever sends the changes is who can tell the author about the rest: it is the only place the
+ * folder is read with the question "what of this goes to the team" in hand.
+ */
+export async function surveySince(
+    ports: TeamFilePorts,
+    reference: ReadonlyMap<string, string>,
+    scope: "whole" | "all",
+): Promise<TeamFileSurvey> {
+    const { manifest: now, unshared } = await look(ports, scope);
     const changes: TeamFileChange[] = [];
     for (const [path, digest] of now) {
         if (reference.get(path) === digest) continue;
@@ -212,7 +249,7 @@ export async function changesSince(
         if (scope === "whole" ? !isWholeFilePath(path) : !isReplayedWhole(path)) continue;
         changes.push({ path, bytes: null });
     }
-    return changes;
+    return { changes, unshared };
 }
 
 /**

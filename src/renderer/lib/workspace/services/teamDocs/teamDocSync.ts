@@ -22,10 +22,12 @@ import {
     isAssetOrderPath,
     manifestOf,
     PRESENT,
+    surveySince,
     type TeamFileBytes,
     type TeamFileChange,
     type TeamFilePorts,
 } from "./teamFileSync";
+import { unsharedName, type TeamUnsharedFile } from "./teamFileNames";
 
 /** How long after a write to a project file this looks for whole files to send. */
 const SCAN_DELAY_MS = 400;
@@ -172,6 +174,8 @@ export class TeamDocSync {
     private holdingTold = false;
     /** A kernel mismatch already told to the author, so a reconnecting window does not repeat it. */
     private mismatchTold = false;
+    /** Files the author has been told are not kept in step, by path, with what was said of each. See {@link tellUnshared}. */
+    private readonly unsharedTold = new Map<string, string>();
     /** This window's edits drawn before the server answered, every document but the story. */
     private readonly early: TeamEarlyEdits | null;
     /** The ids minted while {@link collectSent} runs, innermost last. */
@@ -334,7 +338,9 @@ export class TeamDocSync {
         const files = this.ports.files;
         if (files !== undefined) {
             this.stopObserving = files.observe(path => {
-                if (isWholeFilePath(path)) this.queueScan();
+                // A file that will not be sent for its name is looked at as well: the look is what
+                // says so, and the author hears it now rather than at the next one that comes round.
+                if (isWholeFilePath(path) || unsharedName(path) !== null) this.queueScan();
             });
             this.scanInterval = setInterval(() => this.queueScan(), SCAN_EVERY_MS);
         }
@@ -523,10 +529,12 @@ export class TeamDocSync {
             if (files !== undefined && mayEdit && fileBase >= 0) {
                 // What an editor holds and has not saved yet is a change like any other.
                 await files.flush();
-                if (offline?.files !== undefined) {
-                    fileChanges = await changesSince(files, new Map(Object.entries(offline.files)), "all");
-                } else if (this.knownLoaded) {
-                    fileChanges = await changesSince(files, this.known, "whole");
+                const survey = offline?.files !== undefined
+                    ? await surveySince(files, new Map(Object.entries(offline.files)), "all")
+                    : this.knownLoaded ? await surveySince(files, this.known, "whole") : null;
+                if (survey !== null) {
+                    fileChanges = survey.changes;
+                    this.tellUnshared(survey.unshared);
                 }
             }
 
@@ -1729,7 +1737,9 @@ export class TeamDocSync {
         if (files === undefined || !this.online || !this.view.mayEdit || !this.knownLoaded || this.view.state !== "online") {
             return;
         }
-        for (const change of await changesSince(files, this.known, "whole")) {
+        const survey = await surveySince(files, this.known, "whole");
+        this.tellUnshared(survey.unshared);
+        for (const change of survey.changes) {
             const digest = change.bytes === null ? "" : await files.digest(change.bytes);
             if (this.sentFiles.get(change.path) === digest) continue;
             const answer = await this.sendFile(change, this.appliedSeq);
@@ -1752,6 +1762,25 @@ export class TeamDocSync {
             void this.putBack(change.path).catch(error => this.storageFailure(error));
         }
         await this.persist();
+    }
+
+    /**
+     * Tell the author of files that are not kept in step, and why: one notice for however many a look
+     * at the folder found, and each file once for as long as the same is true of it.
+     *
+     * ❗ **Without this such a file is the one thing a team project keeps quiet about.** It is left out
+     * of what is compared, so it is never sent and never refused; the window says it is live, and a
+     * teammate waits for a file that will not come. The folder is looked at every few seconds, and the
+     * answer for a file stands until it is renamed, so what was said is remembered for the session.
+     */
+    private tellUnshared(found: readonly TeamUnsharedFile[]): void {
+        const fresh = found.filter(file => {
+            const said = `${file.reason}\n${file.sharedAs ?? ""}`;
+            if (this.unsharedTold.get(file.path) === said) return false;
+            this.unsharedTold.set(file.path, said);
+            return true;
+        });
+        if (fresh.length > 0) this.ports.notify({ kind: "unshared", files: fresh });
     }
 
     /**
@@ -2536,7 +2565,9 @@ export type TeamDocNotice =
     /** The author's copy was recorded in local history before the server's version replaced it. */
     | { kind: "local-kept"; revision: string }
     /** It could not be, so the server's version was not taken. */
-    | { kind: "local-keep-failed"; detail: string };
+    | { kind: "local-keep-failed"; detail: string }
+    /** Files that are not kept in step with the team, each with the reason. A file is named once a session. */
+    | { kind: "unshared"; files: TeamUnsharedFile[] };
 
 /** Everything {@link TeamDocSync} needs from the world. */
 export type TeamDocPorts = {

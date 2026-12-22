@@ -2233,6 +2233,67 @@ describe("following a team project", () => {
             expect(server.files.get(SCHEMA)).toBe("personal");
             expect(again.sync.getView().conflicts).toEqual([]);
         });
+
+        describe("a file that is not sent for what it is called", () => {
+            const unshared = (window: Window) => window.notices.filter(notice => notice.kind === "unshared");
+
+            it("is named to the author once, with the reason, and the rest goes on being sent", async () => {
+                // It was left out of what is compared, so nothing sent it and nothing refused it:
+                // the window said it was live, and the teammate waited for a file that never came.
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                const bob = new Window(server, "bob", true);
+                await ada.sync.start();
+                await bob.sync.start();
+
+                ada.writeFile("scripts/notes~1.ts", "kept back");
+                ada.writeFile("scripts/intro.ts", "shared");
+                await afterScan();
+                expect(server.files.get("scripts/intro.ts")).toBe("shared");
+                expect(bob.disk.get("scripts/intro.ts")).toBe("shared");
+                expect(server.files.has("scripts/notes~1.ts")).toBe(false);
+                expect(bob.disk.has("scripts/notes~1.ts")).toBe(false);
+                expect(ada.disk.get("scripts/notes~1.ts")).toBe("kept back");
+                expect(unshared(ada)).toEqual([
+                    { kind: "unshared", files: [{ path: "scripts/notes~1.ts", reason: "short-name", part: "notes~1.ts" }] },
+                ]);
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+
+                // The folder is looked at again on every write. The same file is not said again.
+                ada.writeFile("scripts/intro.ts", "shared, again");
+                await afterScan();
+                expect(server.files.get("scripts/intro.ts")).toBe("shared, again");
+                expect(unshared(ada)).toHaveLength(1);
+
+                // Another one is, by itself - and writing it is enough to have the folder looked at.
+                ada.writeFile("scripts/aux.ts", "kept back");
+                await afterScan();
+                expect(unshared(ada)).toHaveLength(2);
+                expect(unshared(ada)[1]).toEqual({ kind: "unshared", files: [{ path: "scripts/aux.ts", reason: "device-name", part: "aux.ts" }] });
+                expect(unshared(bob)).toEqual([]);
+            });
+
+            it("is named when the project is opened with it already there, every such file in one notice", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                ada.state = { seq: 0, files: {} };
+                ada.disk.set("scripts/draft.", "kept back");
+                ada.disk.set("Dist/readme.txt", "kept back");
+                ada.disk.set("scripts/intro.ts", "shared");
+                await ada.sync.start();
+                await afterScan();
+
+                expect(server.files.get("scripts/intro.ts")).toBe("shared");
+                expect([...server.files.keys()]).toEqual(["scripts/intro.ts"]);
+                expect(unshared(ada)).toEqual([{
+                    kind: "unshared",
+                    files: [
+                        { path: "Dist/readme.txt", reason: "reserved" },
+                        { path: "scripts/draft.", reason: "trailing", part: "draft." },
+                    ],
+                }]);
+            });
+        });
     });
 });
 

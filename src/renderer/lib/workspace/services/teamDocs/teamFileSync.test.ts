@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { bytesOf, changesSince, ChunkedFile, contentFor, PRESENT, TEAM_FILE_READ_LIMIT, type TeamFilePorts } from "./teamFileSync";
+import { bytesOf, changesSince, ChunkedFile, contentFor, PRESENT, surveySince, TEAM_FILE_READ_LIMIT, type TeamFilePorts } from "./teamFileSync";
 
 describe("a file read from the server a chunk at a time", () => {
     const text = (value: string) => new TextEncoder().encode(value);
@@ -165,5 +165,48 @@ describe("Team whole-file content", () => {
             { path: "new.txt", bytes: text("created") },
             { path: "removed.txt", bytes: null },
         ]);
+    });
+});
+
+describe("files the project folder holds that are not sent", () => {
+    const text = (value: string) => new TextEncoder().encode(value);
+    const folder = (files: ReadonlyMap<string, string>) => ({
+        list: async () => [...files.keys()],
+        read: async (path: string) => (files.has(path) ? text(files.get(path)!) : null),
+        digest: async (bytes: Uint8Array) => `d:${new TextDecoder().decode(bytes)}`,
+    } as unknown as TeamFilePorts);
+
+    it("reports a file left out for its name, with the reason, and sends the rest", async () => {
+        const files = new Map([
+            ["scripts/intro.ts", "new"],
+            ["scripts/notes~1.ts", "kept back"],
+            ["scripts/aux.ts", "kept back"],
+            ["Dist/readme.txt", "kept back"],
+        ]);
+        const survey = await surveySince(folder(files), new Map(), "whole");
+
+        expect(survey.changes).toEqual([{ path: "scripts/intro.ts", bytes: text("new") }]);
+        expect(survey.unshared).toEqual([
+            { path: "scripts/notes~1.ts", reason: "short-name", part: "notes~1.ts" },
+            { path: "scripts/aux.ts", reason: "device-name", part: "aux.ts" },
+            { path: "Dist/readme.txt", reason: "reserved" },
+        ]);
+        // The same answer when every file of the project is looked at, as after working offline.
+        expect((await surveySince(folder(files), new Map(), "all")).unshared).toEqual(survey.unshared);
+    });
+
+    it("reports nothing that travels another way", async () => {
+        // Documents travel as operations, stories as rows, comments as the server's threads; the
+        // ignore file is each machine's own. None of them is sent whole, and none is kept back.
+        const files = new Map([
+            ["editor/story/index.json", "{}"],
+            ["editor/story/stories/00000000-0000-4000-8000-000000000001/storydoc.json", "{}"],
+            ["editor/story-comments.json", "{}"],
+            ["editor/services/character.json", "{}"],
+            ["assets/content/0123abcd", "bytes"],
+            [".loreignore", ""],
+        ]);
+        expect((await surveySince(folder(files), new Map(), "whole")).unshared).toEqual([]);
+        expect((await surveySince(folder(files), new Map(), "all")).unshared).toEqual([]);
     });
 });
