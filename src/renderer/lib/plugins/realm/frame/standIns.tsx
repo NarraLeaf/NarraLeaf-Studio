@@ -25,6 +25,7 @@ import {
     selectTriggerClass,
 } from "@/lib/components/elements/SelectTrigger";
 import { cn } from "@/lib/utils/cn";
+import { isImeKeyEvent } from "@/lib/utils/imeComposition";
 import type {
     ContextMenuDef,
     ContextMenuItemDef,
@@ -449,6 +450,9 @@ export function Combobox({
                     // here when the list closes and would open it again.
                     onClick={() => !disabled && setOpen(true)}
                     onKeyDown={event => {
+                        if (isImeKeyEvent(event)) {
+                            return;
+                        }
                         if (!disabled && (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter")) {
                             event.preventDefault();
                             setOpen(true);
