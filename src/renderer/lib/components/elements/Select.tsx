@@ -212,7 +212,7 @@ export function Select({
     // Menus, outside-click and viewport measurements all belong to the window this control is
     // drawn in, which is a detached editor's when the control sits inside one.
     const hostWindow = useHostWindow();
-    const portalTarget = useFloatingPortalTarget(hostWindow.document);
+    const portalTarget = useFloatingPortalTarget();
     const { t } = useTranslation();
     const mixed = useMixedValue(ownMixed);
     const value = mixed ? undefined : ownValue;
@@ -611,7 +611,7 @@ export function Select({
             )}
 
             {dropdownPanel &&
-                (portalMenu ? createPortal(dropdownPanel, portalTarget) : dropdownPanel)}
+                (portalMenu ? createPortal(dropdownPanel, portalTarget ?? hostWindow.document.body) : dropdownPanel)}
         </div>
     );
 }

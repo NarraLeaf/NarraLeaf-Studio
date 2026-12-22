@@ -11,7 +11,11 @@ import { createContext, useContext } from "react";
  */
 export const FloatingPortalTarget = createContext<HTMLElement | null>(null);
 
-/** The element a floating menu or list portals into, in the document it is drawn in. */
-export function useFloatingPortalTarget(doc: Document): HTMLElement {
-    return useContext(FloatingPortalTarget) ?? doc.body;
+/**
+ * The element a floating menu or list was told to portal into, or null for the body of the document
+ * it is drawn in. The body is the caller's to read, once there is something to put in it: a control
+ * is also rendered to a string, with no document to ask.
+ */
+export function useFloatingPortalTarget(): HTMLElement | null {
+    return useContext(FloatingPortalTarget);
 }
