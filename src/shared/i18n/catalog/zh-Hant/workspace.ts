@@ -909,7 +909,6 @@ export const workspace = {
                 theirs: "{name} 已鎖定該資產，至 {until}，期間為唯讀",
                 mine: "已鎖定該資產，至 {until}，期間其他成員不能修改",
                 release: "解鎖",
-                dismiss: "知道了"
             },
             requests: {
                 assignLanguage: "分配給成員…",
@@ -930,26 +929,27 @@ export const workspace = {
             buildUpload: {
                 upload: "上傳到 Team",
                 retry: "重試",
-                tip: "把該建置放到團隊伺服器上，團隊成員可以下載試玩",
+                tip: "將該建置上傳到 Team 伺服器，供團隊成員下載試玩",
                 sending: "正在上傳 {percent}%",
                 done: "已上傳",
                 failed: "上傳失敗：{reason}"
             },
             playtest: {
                 title: "試玩回饋",
-                atRow: "回饋會掛在當時正在播放的那一行台詞旁邊",
-                noRow: "當時沒有在播放劇情，回饋會掛在專案上",
-                placeholder: "此處出了什麼問題？（⌘/Ctrl+Enter 發送）",
-                unavailable: "該專案不在支援圖片和註解的團隊伺服器上，無法發送回饋",
+                atRow: "作為註解加到目前播放的台詞行",
+                noRow: "目前沒有播放台詞，回饋會列在網頁控制台的註解中",
+                placeholder: "描述問題（Ctrl/⌘+Enter 傳送）",
+                unavailable: "該專案的 Team 伺服器不支援圖片和註解",
                 cancel: "取消",
                 send: "發送",
-                sending: "正在發送…",
-                failed: "回饋沒能發送"
+                sending: "正在傳送…",
+                failed: "未能傳送回饋"
             },
             assetRequest: {
-                title: "“{name}”是在回應某個素材請求嗎？",
-                detail: "選一個請求，這份素材會連結過去，請求隨之完成",
-                none: "不是"
+                title: "將「{name}」關聯到資產請求",
+                detail: "所選請求會標為已完成",
+                none: "不關聯",
+                failed: "未能更新該請求",
             },
             roleNotice: {
                 reviewer: "目前帳號為審閱者，可以閱讀、註解和領取待辦，不能修改",
