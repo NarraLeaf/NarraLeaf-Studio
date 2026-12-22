@@ -54,6 +54,7 @@ import {
     historyDayKey,
     historyDayLabel,
     historyRowHeadline,
+    isCheckpoint,
     isCommitFormPresent,
     isVersionSurfaceVisible,
     revisionLabel,
@@ -1250,7 +1251,9 @@ export function HistoryList({ surface, rows: allRows }: { surface: VersionSurfac
                     <span className="text-2xs text-fg-muted">
                         {t("workspace.shell.versionControl.history")}
                     </span>
-                    {(surface.hiddenCheckpoints > 0 || surface.showCheckpoints) && (
+                    {/* Hiding is offered only while there is a checkpoint to hide: a new project
+                        opens with them shown and has none yet. */}
+                    {(surface.hiddenCheckpoints > 0 || (surface.showCheckpoints && allRows.some(isCheckpoint))) && (
                         <button
                             type="button"
                             onClick={() => surface.setShowCheckpoints(!surface.showCheckpoints)}
