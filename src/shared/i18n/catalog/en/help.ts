@@ -1278,7 +1278,8 @@ export const help = {
                 "Restoring replaces the files in the project with that version's contents. It is the only action "
                 + "in the version rail that modifies what is on disk.\n"
                 + "\n"
-                + "- The current state is recorded as a checkpoint first, so a restore can itself be undone.\n"
+                + "- If anything has not been committed, the current state is recorded as a checkpoint first. To "
+                + "return to it, restore that checkpoint.\n"
                 + "- No version is removed. The restored state is appended as a new one.",
         },
         freeze: {

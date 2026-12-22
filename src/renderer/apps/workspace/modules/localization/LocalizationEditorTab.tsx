@@ -30,7 +30,7 @@ import {
 import type { EditorComponentProps } from "../types";
 import { EmptyState, Select, type SelectOption } from "@/lib/components/elements";
 import { ToolbarButton } from "@/lib/components/elements/ToolbarButton";
-import { isFreezeBlocking, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { freezeUnavailableKey, isFreezeBlocking, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { getProjectWriteFreeze } from "@/lib/app/writeFreeze";
 import { useWorkspace } from "../../context";
 import { useKeybinding, whenEditorFocused } from "@/apps/workspace/hooks";
@@ -979,7 +979,7 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
             }
             uiService.showNotification(guard.frozen
                 ? guard.reason
-                : t(reason?.kind === "live-session" ? "workspace.shell.freeze.unavailableLive" : "workspace.shell.freeze.unavailable"), "warning");
+                : t(freezeUnavailableKey(reason)), "warning");
             return true;
         };
         if (blocked()) {

@@ -183,7 +183,7 @@ export const documentDiff = {
     /**
      * 某一种语言的译文库：整份文档的内容就是文字本身。
      *
-     * 前三条由版本对比和三方合并共用。这里没有一条会点名具体是哪一条译文，也点不了：
+     * 前三条由版本比较和三方合并共用。这里没有一条会点名具体是哪一条译文，也点不了：
      * 单元 id 是故事文本 id，或者 `key:`／`char:`／`scene:` 这样的句柄，都不是作者写下的字。
      * 认出一行靠的是译文本身，它作为值对画在标签旁边；所以 changed 只说这行重译过，
      * 改动前后的两段文字交给值对。
@@ -206,7 +206,7 @@ export const documentDiff = {
     /**
      * 只有第二层用得到：开发者自己命名的那些字符串。
      *
-     * 只有三个词而不是对比那一套，因为这些是「选边」的行：合并问的是保留哪一侧的定义，
+     * 只有三个词而不是比较那一套，因为这些是「选边」的行：合并问的是保留哪一侧的定义，
      * 而键本身——项目里唯一一张键是人打出来的表——就是这一行的标识。
      */
     localizationKeys: {
@@ -301,7 +301,7 @@ export const documentDiff = {
         renamed: "改名",
         content: "文件内容已替换",
         field: "{field} 改动",
-        /** 资产内容文件，本次对比里没有任何资产记录指向它。文件名是 id 的分片，说不出别的。 */
+        /** 资产内容文件，本次比较里没有任何资产记录指向它。文件名是 id 的分片，说不出别的。 */
         orphanContent: "没有对应资产记录的文件",
         fields: {
             group: "分组",
@@ -577,15 +577,15 @@ export const documentDiff = {
         showing: "已显示 {shown} / {total}",
     },
     rail: {
-        compareWithPrevious: "与上一个版本对比",
+        compareWithPrevious: "与上一个版本比较",
     },
     /** 某一种格式自己的详情面板所加的词（`renderer/lib/vcs/presenters`）。变更本身怎么读仍在上面的分档键里。 */
     presenter: {
-        /** 两个版本的称呼，所有格式共用一份，避免同一个词在一次对比里出现两种写法。 */
+        /** 两个版本的称呼，所有格式共用一份，避免同一个词在一次比较里出现两种写法。 */
         before: "更改前",
         after: "更改后",
         image: {
-            modeLabel: "对比方式",
+            modeLabel: "比较方式",
             sideBySide: "并排",
             swipe: "滑动分割",
             difference: "差异",
@@ -688,7 +688,7 @@ export const documentDiff = {
         settings: "项目",
         other: "其他",
     },
-    /** 对比的两栏：左边是变更文件索引，右边是其中一个文件的改动。 */
+    /** 比较的两栏：左边是变更文件索引，右边是其中一个文件的改动。 */
     shell: {
         fileList: "变更文件",
         resize: "调整文件列表宽度",
@@ -714,13 +714,13 @@ export const documentDiff = {
     tab: {
         workingTree: "改动",
         between: "{from} → {to}",
-        comparingWorkingTree: "当前项目与 {version} 对比",
-        comparingWorkingTreeUnknown: "当前项目与上一个版本对比",
-        comparingRevisions: "{from} 与 {to} 对比",
+        comparingWorkingTree: "当前项目与 {version} 比较",
+        comparingWorkingTreeUnknown: "当前项目与上一个版本比较",
+        comparingRevisions: "{from} 与 {to} 比较",
         refresh: "重新读取",
         empty: "两个版本之间没有差异",
         emptyWorkingTree: "自上一个版本以来没有改动",
-        readFailure: "无法读取本次对比：{error}",
+        readFailure: "无法读取本次比较：{error}",
         incomplete: "{total} 份变更文档中比较了 {shown} 份",
         documentsOmitted: {
             other: "另有 {count} 份文档没有列出",

@@ -6,6 +6,7 @@ import { getInterface } from "@/lib/app/bridge";
 import { appPrivilegedFacade } from "@/lib/app/privilegedFacade";
 import { getProjectWriteFreeze } from "@/lib/app/writeFreeze";
 import { useTranslation } from "@/lib/i18n";
+import { freezeUnavailableKey } from "@/apps/workspace/components/ui/freezeGuard";
 import { materializePastedRows, speakerMemoryKey } from "@/lib/story/paste/storyPasteModel";
 import type { PastePlan, SpeakerMappingTarget } from "@/lib/story/paste/storyPasteTypes";
 import { buildManuscript, listManuscriptSpeakers, manuscriptText, type ManuscriptLabels } from "@/lib/story/manuscript/manuscriptModel";
@@ -181,8 +182,9 @@ export function useManuscriptIo(): ManuscriptIo {
         if (!context || !request) {
             return;
         }
-        if (getProjectWriteFreeze() !== null) {
-            report(t("workspace.shell.freeze.unavailable"));
+        const frozen = getProjectWriteFreeze();
+        if (frozen !== null) {
+            report(t(freezeUnavailableKey(frozen.reason)));
             setImportRequest(null);
             return;
         }
@@ -192,8 +194,9 @@ export function useManuscriptIo(): ManuscriptIo {
             const characterService = context.services.get<CharacterService>(Services.Character);
             const uuidService = context.services.get<UuidService>(Services.Uuid);
             await storyService.loadStory(request.storyId);
-            if (getProjectWriteFreeze() !== null) {
-                report(t("workspace.shell.freeze.unavailable"));
+            const frozenSince = getProjectWriteFreeze();
+            if (frozenSince !== null) {
+                report(t(freezeUnavailableKey(frozenSince.reason)));
                 setImportRequest(null);
                 return;
             }

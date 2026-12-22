@@ -6,7 +6,7 @@ import {
 import type {DocumentChangeLabel, DocumentMerge3, DocumentMergeDecision} from "../diff";
 import {defineDocumentSpec} from "../registry";
 import type {DocumentParseContext} from "../types";
-import {authoredName} from "./diffHelpers";
+import {authoredName, sameJsonValue} from "./diffHelpers";
 import {
     byKey,
     countConflicts,
@@ -17,6 +17,7 @@ import {
     mergeKeyed,
     mergeMeta,
     pickStamp,
+    RECORD_STAMP_KEYS,
     stripFields,
 } from "./mergeHelpers";
 import {isJsonObject, rejectNewerSchema, requireDocumentObject} from "./parseHelpers";
@@ -66,6 +67,7 @@ export const storyIndexSpec = defineDocumentSpec<StoryLibraryIndex>({
         title: "",
         counts: [{key: "stories", value: Array.isArray(document.stories) ? document.stories.length : 0}],
     }),
+    sameToAuthor: sameStoryLibrary,
     merge3: merge3StoryIndex,
 });
 
@@ -131,7 +133,31 @@ const DOCUMENT_SKIP = new Set(["stories", "schemaVersion", "meta"]);
  * any other choice would leave the library claiming the document was saved at a time the merged
  * document says it was not.
  */
-const ENTRY_SKIP = new Set(["id", "updatedAt"]);
+const ENTRY_STAMPS: ReadonlySet<string> = new Set(["updatedAt"]);
+const ENTRY_SKIP: ReadonlySet<string> = new Set(["id", ...ENTRY_STAMPS]);
+
+/**
+ * Whether two libraries say the same thing about every story, whatever their stamps read.
+ *
+ * The comparison's half of the rule {@link ENTRY_SKIP} states for a merge, and it uses the same
+ * stamps so the two cannot come apart. Saving any scene moves its story's `updatedAt` copy here, so
+ * without this every edit to a story was drawn as two changed files, and the one the author never
+ * touched came first.
+ *
+ * Everything else counts, the order of the list included: nothing in Studio reorders it, so an order
+ * that changed is not something this can call a stamp.
+ */
+export function sameStoryLibrary(base: StoryLibraryIndex, head: StoryLibraryIndex): boolean {
+    return sameJsonValue(withoutStamps(base), withoutStamps(head));
+}
+
+function withoutStamps(index: StoryLibraryIndex): Record<string, unknown> {
+    return {
+        ...stripFields(index, new Set(["stories", "meta"])),
+        stories: (Array.isArray(index.stories) ? index.stories : []).map(entry => stripFields(entry, ENTRY_STAMPS)),
+        meta: stripFields(index.meta, RECORD_STAMP_KEYS),
+    };
+}
 
 /**
  * Three-way merge of the story library - one decision per story, addressed by the story's id.

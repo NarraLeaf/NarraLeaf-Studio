@@ -74,6 +74,42 @@ function contextFor(text: string): DocumentParseContext {
     };
 }
 
+describe("what counts as a change to the story library", () => {
+    const same = (base: StoryLibraryIndex, head: StoryLibraryIndex): boolean => {
+        const compare = storyIndexSpec.sameToAuthor;
+        if (!compare) {
+            throw new Error("the story index spec does not say which of its fields are stamps");
+        }
+        return compare(base, head);
+    };
+
+    it("is not a save time, the library's own or the copy of a story's", () => {
+        // What saving any scene does to this file, and the whole of what it does.
+        const base = index([story("a"), story("b")], {meta: {createdAt: NOW, updatedAt: NOW}});
+        const head = index([story("a", {updatedAt: LATER}), story("b")], {meta: {createdAt: NOW, updatedAt: LATER}});
+
+        expect(same(base, head)).toBe(true);
+        expect(same(index([story("a")]), index([story("a")], {meta: {createdAt: NOW, updatedAt: LATER}}))).toBe(true);
+    });
+
+    it("is anything else about a story or the list", () => {
+        const base = index([story("a"), story("b")], {defaultStoryId: "a"});
+        const changed: StoryLibraryIndex[] = [
+            index([story("a", {name: "Harbour", updatedAt: LATER}), story("b")], {defaultStoryId: "a"}),
+            index([story("a", {dlcId: "side"}), story("b")], {defaultStoryId: "a"}),
+            index([story("a", {createdAt: LATER}), story("b")], {defaultStoryId: "a"}),
+            index([story("a")], {defaultStoryId: "a"}),
+            index([story("a"), story("b"), story("c")], {defaultStoryId: "a"}),
+            index([story("b"), story("a")], {defaultStoryId: "a"}),
+            index([story("a"), story("b")], {defaultStoryId: "b"}),
+            // A field this build does not know: a change, because nothing here can say it is not.
+            {...base, future: true} as unknown as StoryLibraryIndex,
+        ];
+
+        expect(changed.map(head => same(base, head))).toEqual(changed.map(() => false));
+    });
+});
+
 describe("the story library merges", () => {
     it("keeps both stories when two authors each made one", () => {
         // The acceptance case. Two people, two new stories, no overlap - and before this spec the

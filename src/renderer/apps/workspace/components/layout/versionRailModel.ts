@@ -9,6 +9,7 @@ import type {
 import { VCS_DEFAULT_BRANCH } from "@shared/types/vcs";
 import type { TranslationKey, Translator } from "@shared/i18n";
 import { recogniseSystemRevisionMessage } from "@shared/vcs/systemRevisionMessage";
+import { revisionAuthorLabel } from "@/lib/vcs/identifierDisplay";
 import { RAIL_SELECTOR_WIDTH } from "./dockLayoutModel";
 
 /**
@@ -602,7 +603,8 @@ export interface ChangeListView {
     /** Sorted rows the cap left out. Zero when the list is complete; never hidden from the author. */
     hidden: number;
     /**
-     * Files in the scan, directories excluded - the one number this surface shows.
+     * Files in the scan, directories and Studio's own stamps excluded - the one number this surface
+     * shows.
      *
      * Deliberately NOT `VcsStatus.counts`. Those are the backend's own totals and they COUNT
      * DIRECTORIES (one new folder with one file in it is two), so the two disagree on purpose
@@ -619,6 +621,11 @@ export interface ChangeListView {
  * rows an author actually sees: leaving them in would let a deep new folder spend the whole budget on
  * entries that name nothing the author wrote (`VcsFileChange.directory`).
  *
+ * A file that differs only in what Studio stamps for itself (`VcsFileChange.stampsOnly`) is dropped
+ * for the same reason, and the comparison leaves it out too - unless it is all there is. It is still
+ * a file the next version would record and a sync would ask to have submitted first, so a list that
+ * said "no changes" over it would leave the author refused for work they cannot see or submit.
+ *
  * Sorting happens BEFORE the cap, which is the whole reason the two live in one function. Capping a
  * scan-ordered list and sorting the survivors would be a list that can hide the conflict that is
  * blocking the commit.
@@ -627,7 +634,9 @@ export function buildChangeList(
     files: readonly VcsFileChange[],
     limit: number = VERSION_CHANGE_LIST_LIMIT,
 ): ChangeListView {
-    const sorted = sortFileChanges(files.filter(file => !file.directory));
+    const changed = files.filter(file => !file.directory);
+    const authored = changed.filter(file => !file.stampsOnly);
+    const sorted = sortFileChanges(authored.length > 0 ? authored : changed);
     const rows = sorted.slice(0, Math.max(0, limit));
     return { rows, hidden: sorted.length - rows.length, total: sorted.length };
 }
@@ -723,7 +732,8 @@ export function filterHistoryRows(
         return [
             headline.text,
             headline.original,
-            row.author,
+            // As the rail draws it: a name nobody can see on the row must not be what matched it.
+            revisionAuthorLabel(row.author),
             revisionLabel(row.number),
         ].some(field => field?.toLowerCase().includes(needle));
     });
