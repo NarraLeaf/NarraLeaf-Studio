@@ -346,7 +346,7 @@ export const characters = {
         thumbnailAlt: "缩略图",
         color: "颜色",
         aliases: "别名",
-        aliasesTip: "通过命令行工具或智能体写入剧情时，说话人写作别名的台词归属于该角色。故事编辑器中只识别角色名称，游戏中始终显示角色名称",
+        aliasesTip: "说话人写作别名的台词归属于该角色，游戏中始终显示角色名称",
         addAliasPlaceholder: "添加别名…",
         aliasIsName: "“{alias}”与该角色的名称相同",
         aliasTakenByName: "“{alias}”是 {names} 的名称，说话人为“{alias}”的台词将归属于 {names}",

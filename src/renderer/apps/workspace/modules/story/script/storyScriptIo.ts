@@ -7,6 +7,7 @@ import type {
     StoryScriptSpeakerResolver,
 } from "@/lib/story/script/storyScriptTypes";
 import type { Character } from "@/lib/workspace/services/character/Character";
+import { speakerNamed } from "@/lib/story/characterNaming";
 import { characterRowLookup } from "../scene-editor/storySceneBlockUtils";
 
 /**
@@ -76,20 +77,15 @@ export function createStoryScriptSpeakerLabeller(characters: Character[]): Story
  * about labels the author *changed* (see `speakerLabel` on `StoryScriptPlanInput`). Answering it for
  * an untouched label would rebind every line of the second twin to the first.
  *
+ * An alias counts where nobody is called that, and only when one character has it.
+ *
  * The fallback is a bare `speakerName`, which is a valid line rather than an error - NarraLeaf's
  * dialogue box displays whatever name it is handed.
  */
 export function createStoryScriptSpeakerResolver(characters: Character[]): StoryScriptSpeakerResolver {
-    const byName = new Map<string, string>();
-    for (const character of characters) {
-        const name = character.profile.getName().trim().toLowerCase();
-        if (name && !byName.has(name)) {
-            byName.set(name, character.profile.getId());
-        }
-    }
     return label => {
-        const characterId = byName.get(label.trim().toLowerCase());
-        return characterId ? { characterId } : { speakerName: label };
+        const character = speakerNamed(characters, label);
+        return character ? { characterId: character.profile.getId() } : { speakerName: label };
     };
 }
 
