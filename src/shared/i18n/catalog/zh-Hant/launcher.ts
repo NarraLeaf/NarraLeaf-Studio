@@ -49,14 +49,15 @@ export const launcher = {
         team: {
             label: "團隊專案",
             on: "{server} 上的團隊專案",
-            signedOut: "已中斷連線與 {server} 的連線",
+            signedOut: "未登入 {server}",
             listFailed: "無法讀取團隊專案：{reason}",
             gate: {
-                title: "無法開啟團隊專案",
-                message: "本機已中斷連線與 {server} 的連線，無法開啟此團隊專案",
-                note: "轉為個人專案會保留全部內容與版本歷史，此後不再與伺服器同步；刪除會將專案資料夾移到{trash}",
+                title: "未登入 {server}",
+                message: "該專案儲存在伺服器上。不登入時仍可開啟，修改僅儲存在本機",
+                note: "轉為個人專案會保留全部內容與版本歷史，此後不再與伺服器同步",
+                openAnyway: "不登入，直接開啟",
+                signIn: "登入",
                 detach: "轉為個人專案",
-                delete: "刪除"
             },
             detachConfirm: {
                 title: "轉為個人專案",

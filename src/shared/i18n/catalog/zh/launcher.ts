@@ -62,14 +62,15 @@ export const launcher = {
         team: {
             label: "团队项目",
             on: "{server} 上的团队项目",
-            signedOut: "已断开与 {server} 的连接",
+            signedOut: "未登录 {server}",
             listFailed: "无法读取团队项目：{reason}",
             gate: {
-                title: "无法打开团队项目",
-                message: "本机已断开与 {server} 的连接，无法打开此团队项目",
-                note: "转为个人项目会保留全部内容与版本历史，此后不再与服务器同步；删除会将项目文件夹移到{trash}",
+                title: "未登录 {server}",
+                message: "该项目保存在服务器上。不登录时仍可打开，修改仅保存在本机",
+                note: "转为个人项目会保留全部内容与版本历史，此后不再与服务器同步",
+                openAnyway: "不登录，直接打开",
+                signIn: "登录",
                 detach: "转为个人项目",
-                delete: "删除",
             },
             detachConfirm: {
                 title: "转为个人项目",

@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VcsLocalRepository, VcsServerProject, VcsServerSession } from "@shared/types/vcs";
 
 /**
- * A team project in the launcher's list: marked as one, and refused at the door once this machine
- * is disconnected from its server - with converting and deleting offered in place of opening.
+ * A team project in the launcher's list: marked as one, and asked about at the door while this
+ * machine is not signed in to its server.
  */
 
 vi.mock("@/lib/i18n", async importOriginal => ({
@@ -29,6 +29,8 @@ const bridge = vi.hoisted(() => ({
     launch: vi.fn(() => Promise.resolve()),
     detach: vi.fn(() => Promise.resolve({ success: true, data: undefined })),
     trash: vi.fn(() => Promise.resolve({ success: true, data: undefined })),
+    publish: vi.fn<(...args: unknown[]) => Promise<unknown>>(() => Promise.resolve({ success: true, data: { ok: true } })),
+    updated: vi.fn(),
     serverProjects: [] as VcsServerProject[],
     listServerProjects: vi.fn((_remoteOrigin: string) => Promise.resolve()),
     launchProjectWizard: vi.fn<(props: unknown) => Promise<unknown>>(() => Promise.resolve({ success: true, data: null })),
@@ -48,6 +50,7 @@ vi.mock("@/lib/app/bridge", () => ({
             listServers: () => Promise.resolve({ success: true, data: { servers: bridge.servers } }),
             listLocalRepositories: () => Promise.resolve({ success: true, data: { repositories: bridge.repositories } }),
             detachRecentProject: bridge.detach,
+            publishProject: bridge.publish,
         },
         app: { trashRecentProject: bridge.trash, launchProjectWizard: bridge.launchProjectWizard },
         workspace: { launch: bridge.launch },
@@ -64,7 +67,8 @@ vi.mock("@/lib/app/bridge", () => ({
                 bridge.connectionListeners.push(listener);
                 return { cancel: () => { bridge.connectionListeners = bridge.connectionListeners.filter(entry => entry !== listener); } };
             },
-            call: async (remoteOrigin: string, method: string) => {
+            call: async (remoteOrigin: string, method: string, params?: unknown) => {
+                if (method === "projects.update") bridge.updated(params);
                 if (method !== "projects.list") return { success: true, data: { ok: false, problem: { kind: "unsupported" } } };
                 await bridge.listServerProjects(remoteOrigin);
                 if (bridge.listFailures > 0) {
@@ -95,6 +99,8 @@ beforeEach(() => {
     bridge.launch.mockClear();
     bridge.detach.mockClear();
     bridge.trash.mockClear();
+    bridge.publish.mockClear();
+    bridge.updated.mockClear();
     bridge.serverProjects = [];
     bridge.listServerProjects.mockClear();
     bridge.launchProjectWizard.mockClear();
@@ -127,25 +133,43 @@ describe("a team project in the launcher", () => {
         await waitFor(() => expect(bridge.launch).toHaveBeenCalledWith({ projectPath: PROJECT.path }, true));
     });
 
-    it("does not open once disconnected, and offers converting or deleting instead", async () => {
+    it("asks before opening once disconnected, and makes it personal from there", async () => {
         render(<ProjectsTab />);
         await waitFor(() => expect(document.querySelector("[data-recent-team='disconnected']")).not.toBeNull());
         expect(screen.getByText("launcher.projects.team.signedOut(team.example.lan:41337)")).toBeTruthy();
 
         fireEvent.click(row());
-        await screen.findByText("launcher.projects.team.gate.title");
+        await screen.findByText("launcher.projects.team.gate.title(team.example.lan:41337)");
         expect(bridge.launch).not.toHaveBeenCalled();
 
         fireEvent.click(screen.getByText("launcher.projects.team.gate.detach"));
         await waitFor(() => expect(bridge.detach).toHaveBeenCalledWith(PROJECT.path));
     });
 
+    it("opens without signing in when that is what was asked for", async () => {
+        // The only way in for a project on a Lore server that is not a Team server.
+        render(<ProjectsTab />);
+        await waitFor(() => expect(document.querySelector("[data-recent-team='disconnected']")).not.toBeNull());
+        fireEvent.click(row());
+        fireEvent.click(await screen.findByText("launcher.projects.team.gate.openAnyway"));
+        await waitFor(() => expect(bridge.launch).toHaveBeenCalledWith({ projectPath: PROJECT.path }, true));
+    });
+
+    it("starts signing in at the machine the project is on", async () => {
+        render(<ProjectsTab />);
+        await waitFor(() => expect(document.querySelector("[data-recent-team='disconnected']")).not.toBeNull());
+        fireEvent.click(row());
+        fireEvent.click(await screen.findByText("launcher.projects.team.gate.signIn"));
+        await waitFor(() => expect(document.querySelector<HTMLInputElement>("[data-servers-seam='field-address']")?.value).toBe("team.example.lan"));
+        expect(bridge.launch).not.toHaveBeenCalled();
+    });
+
     it("asks again before moving the folder to the trash", async () => {
         render(<ProjectsTab />);
         await waitFor(() => expect(document.querySelector("[data-recent-team='disconnected']")).not.toBeNull());
 
-        fireEvent.click(row());
-        fireEvent.click(await screen.findByText("launcher.projects.team.gate.delete"));
+        fireEvent.contextMenu(row());
+        fireEvent.click(await screen.findByText("launcher.projects.team.deleteConfirm.title"));
         expect(bridge.trash).not.toHaveBeenCalled();
 
         fireEvent.click(await screen.findByText("launcher.projects.team.deleteConfirm.confirm"));

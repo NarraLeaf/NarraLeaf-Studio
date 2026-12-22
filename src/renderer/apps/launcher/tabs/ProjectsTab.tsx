@@ -6,7 +6,7 @@ import type { ContextMenuDef } from "@/lib/components/elements";
 import { cn } from "@/lib/utils/cn";
 import { useTranslation } from "@/lib/i18n";
 import { AlertTriangle, CloudDownload, FolderOpen, Loader2, MoreVertical, Plus, Search, Users, X } from "lucide-react";
-import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { collapseHomePath, normalizeProjectPath } from "@shared/utils/recentProject";
 import { isMacPlatform, revealInFileManagerKey } from "@/lib/app/platform";
 import { useHomeDir } from "@/lib/app/hooks/useHomeDir";
@@ -20,6 +20,7 @@ import { projectTitle } from "@/lib/team";
 import { useActiveSignIn } from "@/lib/team/TeamAccountMenu";
 import { forgetServerProject, serverCan, serverDisplayName, useServers } from "@/lib/vcs/servers";
 import type { VcsServerProject, VcsServerSession } from "@shared/types/vcs";
+import { AddServerModal } from "@/apps/settings/panels";
 import { localCopyOf } from "./localCopy";
 import { ServerProjectDetailView } from "./ServerProjectDetail";
 import {
@@ -75,6 +76,9 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
     const [deleteTarget, setDeleteTarget] = useState<RecentlyOpenedProject | null>(null);
     const [teamError, setTeamError] = useState<string | null>(null);
     const [teamBusy, setTeamBusy] = useState(false);
+    // The team project whose server is being signed in to, which opens once that is done.
+    const [signingIn, setSigningIn] = useState<{ project: RecentlyOpenedProject; team: TeamProjectFacts } | null>(null);
+    const signedInTo = useRef(false);
 
     // The Team server the account menu shows, and - under `team.projectsPlacement = "projects"`,
     // the default - the projects on it that this disk has no copy of yet, listed after the ones
@@ -187,6 +191,20 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
         setAddMenu({ x: Math.max(8, rect.right - ADD_MENU_WIDTH), y: rect.bottom + 4 });
     };
 
+    /** Open a remembered project, with nothing left to ask about it. */
+    const openRecent = async (project: RecentlyOpenedProject) => {
+        setIsOpening(true);
+        setOpeningPath(project.path);
+        setOperationError(null);
+        try {
+            const error = await launchProject({ projectPath: project.path });
+            if (error !== null) setOperationError(error || t("launcher.projects.errorOpenFolder"));
+        } finally {
+            setIsOpening(false);
+            setOpeningPath(null);
+        }
+    };
+
     const handleOpenRecentProject = async (project: RecentlyOpenedProject) => {
         if (isBusy) return;
 
@@ -202,9 +220,9 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
         setOpeningPath(project.path);
         setOperationError(null);
         try {
-            // A team project opens only while this machine is connected to its server. Read afresh
-            // rather than from the marks on screen: signing out happens in another window, and a
-            // project with nothing behind it would open into a team workspace that cannot work.
+            // Asked about before a project opens whose server this machine is not signed in to: what
+            // is changed in it then stays here. Read afresh rather than from the marks on screen,
+            // because signing out happens in another window.
             const team = (await reloadTeamProjects()).get(normalizeProjectPath(project.path));
             if (team && !team.connected) {
                 setTeamError(null);
@@ -351,6 +369,13 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
                 onClick: () => {
                     setTeamError(null);
                     setDetachTarget({ project, team });
+                },
+            }, {
+                id: "delete",
+                label: t("launcher.projects.team.deleteConfirm.title"),
+                onClick: () => {
+                    setTeamError(null);
+                    setDeleteTarget(project);
                 },
             }] : []),
             { id: "sep", separator: true as const },
@@ -735,16 +760,37 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
                 <TeamProjectGateDialog
                     project={teamGate.project}
                     server={teamGate.team.server}
-                    trashName={trashName}
                     error={teamError}
                     busy={teamBusy}
+                    onSignIn={() => setSigningIn(teamGate)}
+                    onOpenAnyway={() => {
+                        const { project } = teamGate;
+                        setTeamGate(null);
+                        void openRecent(project);
+                    }}
                     onDetach={async () => {
                         if (await handleDetach(teamGate.project)) setTeamGate(null);
                     }}
-                    onDelete={() => {
-                        setDeleteTarget(teamGate.project);
-                    }}
                     onClose={() => setTeamGate(null)}
+                />
+            )}
+
+            {signingIn && (
+                <AddServerModal
+                    // The machine is known and its Team port is not: versions are kept on another one.
+                    initialAddress={hostNameOf(signingIn.team.remoteOrigin)}
+                    onAdded={session => {
+                        if (session.remoteOrigin === signingIn.team.remoteOrigin) signedInTo.current = true;
+                    }}
+                    onClose={() => {
+                        const { project } = signingIn;
+                        setSigningIn(null);
+                        void reloadTeamProjects();
+                        if (!signedInTo.current) return;
+                        signedInTo.current = false;
+                        setTeamGate(null);
+                        void openRecent(project);
+                    }}
                 />
             )}
 
@@ -831,6 +877,7 @@ function UnclonedGroup({
             {projects.map(project => {
                 const version = lastVersionLine(project, session.account, t, formatDate);
                 const empty = isEmptyOnServer(project);
+                const title = projectTitle(project);
                 return (
                     <div key={project.id} className="relative group">
                         <button
@@ -900,7 +947,6 @@ function UnclonedGroup({
 function ServerProjectDetailModal({
     session,
     project,
-                const title = projectTitle(project);
     local,
     onClone,
     onOpen,
@@ -1129,31 +1175,39 @@ function MissingProjectDialog({
 
 
 
+/** The machine an origin is on, without its port. */
+function hostNameOf(remoteOrigin: string): string {
+    try {
+        return new URL(remoteOrigin).hostname;
+    } catch {
+        return "";
+    }
+}
+
 /**
- * What opening a team project answers once this machine is disconnected from its server.
+ * What opening a project on a server answers while this machine is not signed in to that server.
  *
- * It does not open: a team workspace with no server behind it can neither sync nor say who is
- * editing, and the server's settings are not changed from inside a project. So the two ways out
- * are offered here instead. Converting leads, because it keeps everything; deleting is the plain
- * secondary, and asks again before it moves anything.
+ * Signing in leads, because that is what brings the project back to its team. Opening it as it is
+ * comes next, and is the only way for a project on a Lore server that is not a Team server, which
+ * nothing signs in to: what is changed is kept here, and goes to the server once signed in.
  */
 function TeamProjectGateDialog({
     project,
     server,
-    trashName,
     error,
     busy,
+    onSignIn,
+    onOpenAnyway,
     onDetach,
-    onDelete,
     onClose,
 }: {
     project: RecentlyOpenedProject;
     server: string;
-    trashName: string;
     error: string | null;
     busy: boolean;
+    onSignIn: () => void;
+    onOpenAnyway: () => void;
     onDetach: () => Promise<void>;
-    onDelete: () => void;
     onClose: () => void;
 }) {
     const { t } = useTranslation();
@@ -1162,35 +1216,46 @@ function TeamProjectGateDialog({
         <Modal
             isOpen
             onClose={onClose}
-            title={t("launcher.projects.team.gate.title")}
-            size="sm"
+            title={t("launcher.projects.team.gate.title", { server })}
+            size="md"
             footer={
                 <div className="flex items-center gap-2">
                     <button
                         type="button"
                         className={dialogFooterButtonClass({ variant: "secondary", disabled: busy })}
-                        onClick={onDelete}
+                        onClick={() => void onDetach()}
                         disabled={busy}
+                        data-team-gate="detach"
                     >
-                        {t("launcher.projects.team.gate.delete")}
+                        {t("launcher.projects.team.gate.detach")}
+                    </button>
+                    <button
+                        type="button"
+                        className={dialogFooterButtonClass({ variant: "secondary", disabled: busy })}
+                        onClick={onOpenAnyway}
+                        disabled={busy}
+                        data-team-gate="open"
+                    >
+                        {t("launcher.projects.team.gate.openAnyway")}
                     </button>
                     <button
                         type="button"
                         className={dialogFooterButtonClass({ variant: "primary", disabled: busy })}
-                        onClick={() => void onDetach()}
+                        onClick={onSignIn}
                         disabled={busy}
+                        data-team-gate="sign-in"
                     >
-                        {t("launcher.projects.team.gate.detach")}
+                        {t("launcher.projects.team.gate.signIn")}
                     </button>
                 </div>
             }
         >
-            <p className="text-sm text-fg">{t("launcher.projects.team.gate.message", { server })}</p>
+            <p className="text-sm text-fg">{t("launcher.projects.team.gate.message")}</p>
             <div className="my-3 rounded-md bg-fill-subtle px-3 py-2">
                 <div className="text-sm text-fg truncate">{project.name}</div>
                 <div className="text-xs text-fg-subtle break-all">{project.path}</div>
             </div>
-            <p className="text-sm text-fg-muted">{t("launcher.projects.team.gate.note", { trash: trashName })}</p>
+            <p className="text-sm text-fg-muted">{t("launcher.projects.team.gate.note")}</p>
             {error && (
                 <div className="mt-3 rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-sm text-danger">
                     {error}

@@ -72,14 +72,15 @@ export const launcher = {
         team: {
             label: "Team project",
             on: "Team project on {server}",
-            signedOut: "Disconnected from {server}",
+            signedOut: "Not signed in to {server}",
             listFailed: "Couldn't read team projects: {reason}",
             gate: {
-                title: "Can't open team project",
-                message: "This machine is disconnected from {server}, so this team project can't be opened.",
-                note: "Converting keeps all content and version history and stops syncing with the server. Deleting moves the project folder to the {trash}.",
+                title: "Not signed in to {server}",
+                message: "This project is kept on a server. Without signing in, it opens with changes saved on this machine only",
+                note: "Converting to a personal project keeps all content and version history, and stops syncing with the server",
+                openAnyway: "Open without signing in",
+                signIn: "Sign in",
                 detach: "Convert to personal project",
-                delete: "Delete",
             },
             detachConfirm: {
                 title: "Convert to personal project",
