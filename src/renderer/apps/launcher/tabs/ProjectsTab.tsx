@@ -18,7 +18,7 @@ import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
 import { TEAM_PROJECTS_PLACEMENT_KEY, resolveTeamProjectsPlacement } from "@/lib/settings/teamProjectsPlacement";
 import { projectTitle } from "@/lib/team";
 import { useActiveSignIn } from "@/lib/team/TeamAccountMenu";
-import { forgetServerProject, serverCan, serverDisplayName, useServers } from "@/lib/vcs/servers";
+import { forgetServerProject, serverCan, serverDisplayName, serverMachine, signInWithBrowser, signInWithPassword, useServers } from "@/lib/vcs/servers";
 import type { VcsServerProject, VcsServerSession } from "@shared/types/vcs";
 import { AddServerModal } from "@/apps/settings/panels";
 import { localCopyOf } from "./localCopy";
@@ -788,7 +788,9 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
             {signingIn && (
                 <AddServerModal
                     // The machine is known and its Team port is not: versions are kept on another one.
-                    initialAddress={hostNameOf(signingIn.team.remoteOrigin)}
+                    initialAddress={serverMachine(signingIn.team.remoteOrigin)}
+                    signInWithPassword={signInWithPassword}
+                    signInWithBrowser={signInWithBrowser}
                     onAdded={session => {
                         if (session.remoteOrigin === signingIn.team.remoteOrigin) signedInTo.current = true;
                     }}
@@ -1197,15 +1199,6 @@ function MissingProjectDialog({
 }
 
 
-
-/** The machine an origin is on, without its port. */
-function hostNameOf(remoteOrigin: string): string {
-    try {
-        return new URL(remoteOrigin).hostname;
-    } catch {
-        return "";
-    }
-}
 
 /**
  * What opening a project on a server answers while this machine is not signed in to that server.

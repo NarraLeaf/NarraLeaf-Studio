@@ -5,7 +5,7 @@ import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
 import { resolveOnByDefault, TEAM_LATENCY_VISIBLE_KEY } from "@/lib/settings/teamAvatarOptions";
 import { teamLatencyTone, useTeamLatency } from "@/lib/team/useTeamLatency";
 import { cn } from "@/lib/utils/cn";
-import { serverDisplayName, serverHost } from "@/lib/vcs/servers";
+import { serverDisplayName, serverMachine } from "@/lib/vcs/servers";
 import { StatusEntry, useStatusBarWashed } from "../status-bar/StatusEntry";
 import { useVersionSurface } from "../../hooks/useVersionSurface";
 import { isVersionSurfaceVisible } from "../../components/layout/versionRailModel";
@@ -93,7 +93,7 @@ export function TeamStatusEntry() {
     const known = serverSession ?? surface.availableSession;
     const name = remote === null
         ? null
-        : known ? serverDisplayName(known) : serverHost(remote);
+        : known ? serverDisplayName(known) : serverMachine(remote);
     // What the server itself answered wins over what the last local check left behind: the
     // sentence a reader needs is the one about the thing that is actually wrong, and "that server
     // does not hold this project" outranks anything a sync state can say about a branch.

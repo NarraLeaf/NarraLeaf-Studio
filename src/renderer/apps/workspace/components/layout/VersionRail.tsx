@@ -41,7 +41,7 @@ import { readableStoragePath, revisionAuthorLabel } from "@/lib/vcs/identifierDi
 import { useDocumentNames } from "@/lib/vcs/nameSources";
 import type { ComparisonSides } from "@/lib/vcs/presenters/comparisonSide";
 import { Input, TextArea } from "@/lib/components/elements/Input";
-import { serverAddress, serverDisplayName, serverHost } from "@/lib/vcs/servers";
+import { serverAddress, serverDisplayName, serverMachine } from "@/lib/vcs/servers";
 import { useWorkspace } from "../../context";
 import { openVcsChangesTab } from "../../modules/vcs-changes/openVcsChangesTab";
 import type { VersionSurface } from "../../hooks/useVersionSurface";
@@ -979,7 +979,7 @@ export function ServerSection({ surface }: { surface: VersionSurface }) {
     // somebody sent, or one that was signed out of - is the single case with no name to read: its
     // address is then all there is to call it by.
     const known = surface.serverSession ?? surface.availableSession;
-    const name = known ? serverDisplayName(known) : serverHost(remote);
+    const name = known ? serverDisplayName(known) : serverMachine(remote);
 
     return (
         <div data-vcs-seam="server" data-help-topic="versionServer" className="border-b border-edge px-3 py-2">

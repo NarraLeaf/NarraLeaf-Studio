@@ -5,7 +5,7 @@ import { getInterface } from "@/lib/app/bridge";
 import { cn } from "@/lib/utils/cn";
 import { FieldLabel } from "@/lib/components/elements/FieldLabel";
 import { Modal } from "@/lib/components/elements/Modal";
-import { serverAddress, serverDisplayName, serverHost, signInWithBrowser, signInWithPassword } from "@/lib/vcs/servers";
+import { serverAddress, serverDisplayName, serverMachine, signInWithBrowser, signInWithPassword } from "@/lib/vcs/servers";
 import { AddServerModal } from "@/apps/settings/panels";
 import { SERVERS_PANEL_SETTING_KEY } from "@shared/constants/servers";
 import type { VersionSurface } from "../../hooks/useVersionSurface";
@@ -105,7 +105,7 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
     const known = serverSession ?? availableSession;
     const name = remote === null
         ? null
-        : known ? serverDisplayName(known) : serverHost(remote);
+        : known ? serverDisplayName(known) : serverMachine(remote);
     const manageServers = () => {
         void getInterface().app.launchSettings({ highlight: SERVERS_PANEL_SETTING_KEY });
         onClose();

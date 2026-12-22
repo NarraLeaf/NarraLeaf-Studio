@@ -176,7 +176,7 @@ describe("what the Team panel holds", () => {
     it("falls back to the address for a server that gave no name", () => {
         panel({ serverSession: null });
 
-        expect(seam("server-name")?.textContent).toBe("one.example.lan:41337");
+        expect(seam("server-name")?.textContent).toBe("one.example.lan");
     });
 
     it("says where the last check left things, without asking on its own", () => {

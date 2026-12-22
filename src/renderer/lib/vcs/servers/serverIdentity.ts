@@ -50,6 +50,18 @@ export function serverAddress(session: VcsServerSession): string {
 }
 
 /**
+ * The machine an origin is on. What to call a server this installation is not signed in to: the
+ * port in its origin is where versions are kept, and is not one anybody adds a server by.
+ */
+export function serverMachine(remoteOrigin: string): string {
+    try {
+        return new URL(remoteOrigin).hostname || serverHost(remoteOrigin);
+    } catch {
+        return serverHost(remoteOrigin);
+    }
+}
+
+/**
  * What to call a server on screen.
  *
  * The name it gave when it was added, and the address when it gave none - which is every

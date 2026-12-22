@@ -91,6 +91,21 @@ vi.mock("@/lib/app/hooks/useRecentProjects", () => ({
 
 vi.mock("@/lib/app/hooks/useHomeDir", () => ({ useHomeDir: () => undefined }));
 
+/** What Add Server was mounted with, on the way through to the real one. */
+const modalProps = vi.hoisted(() => ({ last: null as Record<string, unknown> | null }));
+vi.mock("@/apps/settings/panels", async importOriginal => {
+    const real = await importOriginal<typeof import("@/apps/settings/panels")>();
+    const React = await import("react");
+    return {
+        ...real,
+        AddServerModal: (props: Parameters<typeof real.AddServerModal>[0]) => {
+            modalProps.last = props as unknown as Record<string, unknown>;
+            return React.createElement(real.AddServerModal, props);
+        },
+    };
+});
+
+import { signInWithBrowser, signInWithPassword } from "@/lib/vcs/servers";
 import { ProjectsTab } from "./ProjectsTab";
 
 beforeEach(() => {
@@ -136,10 +151,10 @@ describe("a team project in the launcher", () => {
     it("asks before opening once disconnected, and makes it personal from there", async () => {
         render(<ProjectsTab />);
         await waitFor(() => expect(document.querySelector("[data-recent-team='disconnected']")).not.toBeNull());
-        expect(screen.getByText("launcher.projects.team.signedOut(team.example.lan:41337)")).toBeTruthy();
+        expect(screen.getByText("launcher.projects.team.signedOut(team.example.lan)")).toBeTruthy();
 
         fireEvent.click(row());
-        await screen.findByText("launcher.projects.team.gate.title(team.example.lan:41337)");
+        await screen.findByText("launcher.projects.team.gate.title(team.example.lan)");
         expect(bridge.launch).not.toHaveBeenCalled();
 
         fireEvent.click(screen.getByText("launcher.projects.team.gate.detach"));
@@ -161,6 +176,8 @@ describe("a team project in the launcher", () => {
         fireEvent.click(row());
         fireEvent.click(await screen.findByText("launcher.projects.team.gate.signIn"));
         await waitFor(() => expect(document.querySelector<HTMLInputElement>("[data-servers-seam='field-address']")?.value).toBe("team.example.lan"));
+        // Without these the dialog opens and no way of signing in from it works.
+        expect(modalProps.last).toMatchObject({ signInWithBrowser, signInWithPassword });
         expect(bridge.launch).not.toHaveBeenCalled();
     });
 

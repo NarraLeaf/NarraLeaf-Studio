@@ -222,7 +222,7 @@ describe("the rail's server section", () => {
     it("falls back to the address for a server that gave no name", () => {
         section();
 
-        expect(seam("server-name").textContent).toBe("one.example.lan:41337");
+        expect(seam("server-name").textContent).toBe("one.example.lan");
     });
 
     it("says where things stand beside the name, with the sentence behind it", () => {
