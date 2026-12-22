@@ -72,6 +72,9 @@ const HEADER_WIDTH_CLAMP = "min-w-0 [&>button]:min-w-0 [&>button>span]:min-w-0";
  */
 type AppTagReferenceCount = { total: number; story: number };
 
+/** How long edits have to pause before the references are counted again. */
+const REFERENCE_RECOUNT_DELAY_MS = 400;
+
 /** One scene a declaration can name. Flat, because a declaration crosses stories. */
 type DeclarableScene = { storyId: string; sceneId: string; label: string };
 
@@ -286,9 +289,11 @@ export function ProjectAppTagsSection({ config, uiService }: ProjectSectionProps
         [tagService, tags],
     );
 
-    // Recomputed when the id set changes rather than on every keystroke: renaming a variant or
-    // editing one of its overrides cannot change how many things point at it, and re-reading every
-    // story document per character typed would be a scan per frame.
+    // Counted when the id set changes, and again once an edit to anything that can name a variant has
+    // settled: the panel stays mounted behind the tab where the cut point gets written, so a count
+    // taken once went on saying 0 about a variant the script had come to use. Never per keystroke -
+    // that would be a sweep of every document per character - and not for a variant's own name or
+    // overrides, which cannot change how many things point at it.
     // JSON rather than a delimiter join: an id is only trimmed, not restricted, so any separator
     // could in principle appear inside one and split a single tag into two.
     const tagIdKey = JSON.stringify(tags.map(tag => tag.id));
@@ -296,14 +301,32 @@ export function ProjectAppTagsSection({ config, uiService }: ProjectSectionProps
         if (!context || !isInitialized) {
             return;
         }
-        let active = true;
-        void (async () => {
-            const counts = await countReferences(context, JSON.parse(tagIdKey) as string[]);
-            if (active) {
-                setReferences(counts);
+        const tagIds = JSON.parse(tagIdKey) as string[];
+        let latest = 0;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const recount = () => {
+            const run = latest += 1;
+            void countReferences(context, tagIds).then(counts => {
+                // A count overtaken by a later one, or by the panel closing, is not written.
+                if (run === latest) {
+                    setReferences(counts);
+                }
+            });
+        };
+        const unsubscribe = onReferencingDocumentChanged(context, () => {
+            if (timer !== null) {
+                clearTimeout(timer);
             }
-        })();
-        return () => { active = false; };
+            timer = setTimeout(recount, REFERENCE_RECOUNT_DELAY_MS);
+        });
+        recount();
+        return () => {
+            latest = -1;
+            unsubscribe();
+            if (timer !== null) {
+                clearTimeout(timer);
+            }
+        };
     }, [context, isInitialized, tagIdKey]);
 
     // Filtered rather than pruned in an effect: a deleted variant's id would otherwise sit in the
@@ -996,6 +1019,27 @@ function CommittedInput({
             }}
         />
     );
+}
+
+/**
+ * Hear about edits to any document {@link countReferences} reads: the stories, the graphs, the pages.
+ *
+ * Each in its own guard for the reason the count's are: a service this context does not have is one
+ * whose documents contribute nothing to the count either.
+ */
+function onReferencingDocumentChanged(context: WorkspaceContext, listener: () => void): () => void {
+    const stops: (() => void)[] = [];
+    const watch = (subscribe: () => () => void) => {
+        try {
+            stops.push(subscribe());
+        } catch { /* not in this context */ }
+    };
+    watch(() => context.services.get<StoryService>(Services.Story).onDocumentChanged(listener));
+    // A story added, removed or imported whole arrives as a library change.
+    watch(() => context.services.get<StoryService>(Services.Story).onLibraryChanged(listener));
+    watch(() => context.services.get<UIGraphService>(Services.UIGraph).onGraphsChanged(listener));
+    watch(() => context.services.get<UIDocumentService>(Services.UIDocument).onDocumentChanged(listener));
+    return () => stops.forEach(stop => stop());
 }
 
 /**
