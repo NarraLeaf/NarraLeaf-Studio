@@ -65,6 +65,9 @@ export function customCommandLibrary(commands: readonly StoryCustomCommand[] | n
 /**
  * The file, read defensively: a command that cannot be read is dropped on its own rather than taking
  * the list with it, and a row or binding that cannot be read is dropped from its command.
+ *
+ * Two commands under one name are both kept, the later under a numbered name. Calls name a command
+ * by id, so its rows go on playing; dropping it here would take it out of the file at the next save.
  */
 export function normalizeStoryCustomCommandDocument(raw: unknown): StoryCustomCommandDocument {
     const record = isRecord(raw) ? raw : {};
@@ -73,8 +76,12 @@ export function normalizeStoryCustomCommandDocument(raw: unknown): StoryCustomCo
     const names = new Set<string>();
     for (const entry of Array.isArray(record.commands) ? record.commands : []) {
         const command = normalizeCommand(entry);
-        if (!command || ids.has(command.id) || names.has(foldCustomCommandName(command.name))) {
+        if (!command || ids.has(command.id)) {
             continue;
+        }
+        const written = command.name;
+        for (let number = 2; names.has(foldCustomCommandName(command.name)); number += 1) {
+            command.name = `${written}${number}`;
         }
         ids.add(command.id);
         names.add(foldCustomCommandName(command.name));

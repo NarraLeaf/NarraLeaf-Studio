@@ -123,10 +123,19 @@ describe("custom command file", () => {
     it("drops what it cannot read, one command at a time", () => {
         const document = normalizeStoryCustomCommandDocument({
             schemaVersion: 1,
-            commands: [shake, { id: "x" }, { ...shake, id: "dup-name" }, "junk"],
+            commands: [shake, { id: "x" }, { ...shake, name: "again" }, "junk"],
         });
         expect(document.commands.map(command => command.id)).toEqual(["cmd-shake"]);
         expect(document.commands[0].rows).toHaveLength(2);
+    });
+
+    it("keeps two commands that share a name, numbering the later one", () => {
+        const document = normalizeStoryCustomCommandDocument({
+            schemaVersion: 1,
+            commands: [shake, { ...shake, id: "second" }, { ...shake, id: "third" }],
+        });
+        expect(document.commands.map(command => [command.id, command.name]))
+            .toEqual([["cmd-shake", "左右摇晃"], ["second", "左右摇晃2"], ["third", "左右摇晃3"]]);
     });
 
     it("refuses names the command line cannot read back", () => {
