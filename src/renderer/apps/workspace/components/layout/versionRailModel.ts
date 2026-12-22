@@ -9,6 +9,7 @@ import type {
 import { VCS_DEFAULT_BRANCH } from "@shared/types/vcs";
 import type { TranslationKey, Translator } from "@shared/i18n";
 import { recogniseSystemRevisionMessage } from "@shared/vcs/systemRevisionMessage";
+import { revisionAuthorLabel } from "@/lib/vcs/identifierDisplay";
 import { RAIL_SELECTOR_WIDTH } from "./dockLayoutModel";
 
 /**
@@ -731,7 +732,8 @@ export function filterHistoryRows(
         return [
             headline.text,
             headline.original,
-            row.author,
+            // As the rail draws it: a name nobody can see on the row must not be what matched it.
+            revisionAuthorLabel(row.author),
             revisionLabel(row.number),
         ].some(field => field?.toLowerCase().includes(needle));
     });

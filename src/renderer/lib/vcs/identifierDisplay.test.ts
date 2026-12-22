@@ -1,3 +1,4 @@
+import { UNCONFIGURED_IDENTITY } from "@shared/vcs/unconfiguredIdentity";
 import { describe, expect, it } from "vitest";
 import {
     containsGeneratedIdentifier,
@@ -43,6 +44,12 @@ describe("who a version is by", () => {
         expect(revisionAuthorLabel(ACCOUNT.userId, null)).toBeNull();
         expect(revisionAuthorLabel(undefined, ACCOUNT)).toBeNull();
         expect(revisionAuthorLabel("   ", ACCOUNT)).toBeNull();
+    });
+
+    it("draws nobody for a version recorded before a name was given", () => {
+        // What the main process writes in the author's place, and not a person to credit.
+        expect(revisionAuthorLabel(UNCONFIGURED_IDENTITY, null)).toBeNull();
+        expect(revisionAuthorLabel(UNCONFIGURED_IDENTITY, ACCOUNT)).toBeNull();
     });
 });
 

@@ -12,7 +12,8 @@ import {
     stage,
 } from "./lore/verbs";
 import { initRepository, NothingToCommitError, readRevisionKind } from "./repository";
-import { UNCONFIGURED_IDENTITY, VcsManager } from "./VcsManager";
+import { UNCONFIGURED_IDENTITY } from "@shared/vcs/unconfiguredIdentity";
+import { VcsManager } from "./VcsManager";
 
 /**
  * The commit pipeline against the real library and a real repository.

@@ -127,6 +127,7 @@ import {
 } from "./serverSessionScope";
 import { projectDistrustedRefusal } from "../../utils/projectTrustGate";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
+import { UNCONFIGURED_IDENTITY } from "@shared/vcs/unconfiguredIdentity";
 
 /**
  * Owns Lore state for open projects.
@@ -332,16 +333,6 @@ const RESTORE_MESSAGE_HASH_LENGTH = 12;
  * larger has to be asked for by path.
  */
 const DEFAULT_REVISION_DOCUMENT_MAX_BYTES = 8 * 1024 * 1024;
-
-/**
- * What a project with no configured author name records.
- *
- * Deliberately not the OS account name. The identity is written into revisions that
- * outlive the machine and travel to collaborators once there is a remote, and quietly
- * publishing the author's login as their name is not a decision Studio gets to make on
- * their behalf. Naming the tool is honest about what is known: nobody said.
- */
-export const UNCONFIGURED_IDENTITY = "NarraLeaf Studio";
 
 /**
  * "Nothing changed" told apart from a genuine failure.

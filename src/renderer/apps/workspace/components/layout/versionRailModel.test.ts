@@ -41,6 +41,7 @@ import {
     type VersionSurfaceInputs,
     type VersionSurfaceState,
 } from "./versionRailModel";
+import { UNCONFIGURED_IDENTITY } from "@shared/vcs/unconfiguredIdentity";
 
 const inputs = (overrides: Partial<VersionSurfaceInputs> = {}): VersionSurfaceInputs => ({
     availability: { available: true },
@@ -881,6 +882,11 @@ describe("filterHistoryRows", () => {
 
     it("matches the author", () => {
         expect(filterHistoryRows(rows, "kai", t).map(row => row.revision)).toEqual(["ccc3333"]);
+    });
+
+    it("does not match the name recorded when no author was set, which no row shows", () => {
+        const unsigned = rows.map(row => ({ ...row, author: UNCONFIGURED_IDENTITY }));
+        expect(filterHistoryRows(unsigned, "narraleaf", t)).toEqual([]);
     });
 
     it("matches the number, with or without the hash the row prints", () => {
