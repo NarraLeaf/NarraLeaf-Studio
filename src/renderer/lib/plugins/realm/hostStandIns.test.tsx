@@ -2,7 +2,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { StandInLayer, clampToFrame, sanitizeStandIn, standInTitle, type StandInState } from "./hostStandIns";
+import { resetWindowOverlayHostForTests } from "@/lib/components/layout/windowOverlayHost";
+import { DRAWN_FOR_ATTRIBUTE, REALM_MENU_MAX_ROWS, StandInLayer, clampToFrame, sanitizeStandIn, standInTitle, type StandInState } from "./hostStandIns";
 import { REALM_STANDIN_MAX_ITEMS } from "./protocol";
 
 afterEach(cleanup);
@@ -94,6 +95,14 @@ describe("what a plugin asks Studio to draw, checked", () => {
             nested = { id: `level${depth}`, label: "level", submenu: [nested] };
         }
         expect(() => sanitizeStandIn(ask("contextMenu", { position: { x: 0, y: 0 }, items: [nested] }), noIcon)).toThrow(/nests deeper/);
+        // A menu is something to choose from at a glance: fewer rows than a list has options, and
+        // rows of a length that fits one.
+        const flat = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `r${index}`, label: "w".repeat(400) }));
+        expect(() => sanitizeStandIn(ask("contextMenu", { position: { x: 0, y: 0 }, items: flat(REALM_MENU_MAX_ROWS + 1) }), noIcon)).toThrow(/more rows/);
+        const menu = sanitizeStandIn(ask("contextMenu", { position: { x: 0, y: 0 }, items: flat(REALM_MENU_MAX_ROWS) }), noIcon).state;
+        expect((menu.props as { items: Array<{ label: string }> }).items[0]!.label).toHaveLength(120);
+        const options = sanitizeStandIn(ask("select", { options: [{ value: 1, label: "w".repeat(400), secondaryLabel: "s".repeat(400) }] }), noIcon).state;
+        expect((options.props as { options: Array<{ label: string; secondaryLabel: string }> }).options[0]).toMatchObject({ label: "w".repeat(120), secondaryLabel: "s".repeat(120) });
         // Words are cut to a length, and a place to a number Studio can lay out.
         const { state } = sanitizeStandIn(
             { ...ask("confirm", { message: "m".repeat(100_000), title: "t".repeat(5000) }), rect: { x: Infinity, y: NaN, width: -5, height: 1e12 } },
@@ -250,5 +259,86 @@ describe("Studio's own components, drawn for a plugin", () => {
         const dialogView = document.querySelector("iframe")?.parentElement;
         expect(dialogView?.querySelector("div[style*='absolute']")).not.toBeNull();
         expect(container.querySelector("div[style*='absolute']")).toBeNull();
+    });
+});
+
+describe("where what floats over the window for a plugin is drawn", () => {
+    afterEach(() => resetWindowOverlayHostForTests());
+
+    /** A window: its root, a panel in it, and in the panel a plugin's view with what it asked for. */
+    function windowed(standIns: StandInState[], size = { width: 300, height: 200 }) {
+        const frame = document.createElement("iframe");
+        Object.defineProperty(frame, "clientWidth", { value: size.width });
+        Object.defineProperty(frame, "clientHeight", { value: size.height });
+        const origin = { current: frame };
+        const utils = render(
+            <div data-nl-window-root="">
+                <div data-testid="panel" style={{ position: "relative" }}>
+                    <StandInLayer standIns={standIns} origin={origin} emit={vi.fn()} viewUrl={VIEW_URL} registerDialog={vi.fn()} drawnFor="plugin-7" />
+                </div>
+            </div>,
+        );
+        return { ...utils, root: utils.container.firstElementChild as HTMLElement };
+    }
+    const state = (kind: string, props: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+        sanitizeStandIn(ask(kind, props, more), noIcon).state;
+    const MENU = { position: { x: 5, y: 5 }, items: [{ id: "rename", label: "Rename", submenu: [{ id: "deep", label: "Deeper" }] }] };
+
+    it("puts a menu and a list in a layer inside the window, ranked under Studio's dialogs and title bar", () => {
+        const { root } = windowed([
+            state("contextMenu", MENU),
+            { ...state("select", { value: "a", options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }] }), id: 8 },
+        ]);
+        const menu = document.querySelector<HTMLElement>("[data-context-menu='true']")!;
+        const list = screen.getByText("Beta");
+        for (const floating of [menu, list]) {
+            const guest = floating.closest<HTMLElement>(".nl-guest-layer");
+            // Not on the body, which is above everything in the window - title bar and dialogs
+            // included - and is where Studio's own menus go.
+            expect(guest).not.toBeNull();
+            expect(guest!.parentElement).toBe(root);
+            // A box of no size with a rank of its own: whatever z-index is inside stays inside.
+            expect(guest!.style.position).toBe("fixed");
+            expect(guest!.style.width).toBe("0px");
+            expect(Number(guest!.style.zIndex)).toBeLessThan(50);
+            expect(guest!.getAttribute(DRAWN_FOR_ATTRIBUTE)).toBe("plugin-7");
+        }
+        expect(document.querySelector("body > [data-context-menu='true']")).toBeNull();
+        // A submenu is a menu like any other, and lands in the same place.
+        fireEvent.mouseEnter(screen.getByText("Rename"));
+        fireEvent.click(screen.getByText("Rename"));
+        const deeper = screen.queryByText("Deeper");
+        if (deeper) {
+            expect(deeper.closest(".nl-guest-layer")).not.toBeNull();
+        }
+    });
+
+    it("puts what was opened from inside a dialog straight after that dialog, at the dialog's rank", () => {
+        windowed([
+            state("dialog", { title: "Edit achievement", contentHeight: 100 }),
+            { ...state("select", { options: [{ value: "x", label: "Inside the dialog" }] }, { within: 7 }), id: 8 },
+        ]);
+        const guest = screen.getByText("Inside the dialog").closest<HTMLElement>(".nl-guest-layer")!;
+        const dialog = document.querySelector("iframe[name^='nls-plugin-dialog-']")!.closest(".nl-window-content-layer")!;
+        // Above the dialog it belongs to; a dialog opened after this one is mounted after both.
+        expect(guest.previousElementSibling).toBe(dialog);
+        expect(guest.parentElement).toBe(dialog.parentElement);
+        expect(guest.style.zIndex).toBe("50");
+    });
+
+    it("takes the layer away with what was drawn in it", () => {
+        const { unmount } = windowed([state("contextMenu", MENU)]);
+        expect(document.querySelectorAll(".nl-guest-layer")).toHaveLength(1);
+        unmount();
+        expect(document.querySelectorAll(".nl-guest-layer")).toHaveLength(0);
+    });
+
+    it("holds the rectangle a menu opens beside to the view, as it holds the point it opens at", () => {
+        // A menu is placed against its anchor - to the anchor's left when there is no room on the
+        // right - so an anchor anywhere in the window would be the menu anywhere in the window.
+        windowed([state("contextMenu", { ...MENU, anchorRect: { left: 5000, top: 5000, width: 10, height: 10 } })]);
+        const menu = document.querySelector<HTMLElement>("[data-context-menu='true']")!;
+        expect(parseFloat(menu.style.left)).toBeLessThanOrEqual(300);
+        expect(parseFloat(menu.style.top)).toBeLessThanOrEqual(200);
     });
 });

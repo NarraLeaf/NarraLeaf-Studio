@@ -215,10 +215,18 @@ export function createPluginRealmHost(
     // Set only from what Studio saw for itself - its own components being used, and the input
     // the main process reports - and never from anything the plugin's frame sends.
     let actedAt = 0;
+    const views = createPluginViewHost(endpoint, options.viewUrl, {
+        pluginName: app.plugin.name,
+        // In one of its views, or in what Studio drew for one: the view host saw it.
+        onAuthorAct: () => {
+            actedAt = Date.now();
+        },
+    });
+    // Outside any view - an action, a key, a rail button of the plugin's, used in Studio's page.
     const acted = (): void => {
         actedAt = Date.now();
+        views.authorActed();
     };
-    const views = createPluginViewHost(endpoint, options.viewUrl, { pluginName: app.plugin.name, onAuthorAct: acted });
     /** Tabs this plugin opened. Their contents are drawn by the plugin, so they close with it. */
     const openedTabs = new Set<string>();
     /** Close a tab of this plugin's, in whichever group it is by now. */

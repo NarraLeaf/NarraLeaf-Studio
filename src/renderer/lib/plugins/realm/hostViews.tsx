@@ -23,8 +23,10 @@ import { createPortal } from "react-dom";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { TOOLTIP_BUBBLE_CLASS, getTooltipDelay, onTooltipDelayChange, placeTooltip } from "@/lib/tooltip";
 import { windowAuthorInput, type AuthorInput } from "./authorInput";
+import { createStandInBudget } from "./standInBudget";
 import type { RealmEndpoint, RealmMethod } from "./endpoint";
 import {
+    DRAWN_FOR_ATTRIBUTE,
     StandInLayer,
     clampToFrame,
     sanitizeStandIn,
@@ -80,6 +82,12 @@ export type PluginViewHost = {
     icon(raw: unknown): React.ReactNode;
     /** What a panel shows on the rail when its plugin gave it no icon that could be drawn. */
     fallbackIcon(): React.ReactNode;
+    /**
+     * The author used something of this plugin's that is not in a view: an action, a key, a rail
+     * button of its own - Studio's own control, pressed in Studio's page. What that lets the
+     * plugin open over the window is counted here.
+     */
+    authorActed(): void;
     methods: Record<string, RealmMethod>;
     dispose(): void;
 };
@@ -171,8 +179,8 @@ type ViewController = {
     /** A hook: whether writing controls are off where the view is drawn, and the sentence for it. */
     useFreeze(): RealmViewFreeze;
     freeze(view: number, freeze: RealmViewFreeze): void;
-    /** Studio itself put focus back in one of the plugin's frames, where the author had it. */
-    focusReturned(frame: HTMLIFrameElement): void;
+    /** Marks what Studio draws in its page for this plugin; see `DRAWN_FOR_ATTRIBUTE`. */
+    readonly drawnFor: string;
     detach(view: number): void;
 };
 
@@ -371,7 +379,6 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
         const doc = frame.ownerDocument;
         if (doc.activeElement === null || doc.activeElement === doc.body) {
             frame.focus();
-            controller.focusReturned(frame);
         }
     }, [controller, standIns]);
 
@@ -426,6 +433,7 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
                 pluginName={controller.pluginName}
                 registerDialog={registerDialog}
                 registerBox={registerBox}
+                drawnFor={controller.drawnFor}
             />
             {tip?.frame.isConnected ? <ViewTipBubble tip={tip} onGone={hideTip} /> : null}
         </div>
@@ -520,6 +528,7 @@ function AmbientLayer({ controller }: { controller: ViewController }) {
                 viewUrl={controller.viewUrl}
                 pluginName={controller.pluginName}
                 registerDialog={registerDialog}
+                drawnFor={controller.drawnFor}
             />
         </>
     );
@@ -546,6 +555,21 @@ const AUTHOR_CHOICES: ReadonlySet<string> = new Set(["change", "item", "confirm"
 
 /** A frame of a plugin's that the author can press and type in: a view's, or a dialog's contents. */
 type AuthorTarget = StandInDialogTarget & { dialog: boolean };
+
+/**
+ * What opens in answer to something the author did, and so only just after they did it: a list,
+ * a menu, a picker. A dialog is not among them - a plugin may have something to say unasked -
+ * and neither is a words field, which is part of the view for as long as the view shows it.
+ */
+const POPUP_KINDS: ReadonlySet<string> = new Set(["select", "combobox", "contextMenu", "assetSelector"]);
+/**
+ * How long a list or a menu asked for with no press heard of waits for one. The press reaches
+ * Studio from the main process and the asking from the plugin's frame, by different roads; the
+ * press is nearly always first, and this is for when it is not.
+ */
+const POPUP_WAITS_MS = 300;
+
+let nextDrawnFor = 1;
 
 /** How long a key the main process saw stays to be asked for by the frame it was pressed in. */
 const SEEN_KEY_MS = 1000;
@@ -598,6 +622,16 @@ export function createPluginViewHost(
     viewUrl: string,
     options: PluginViewHostOptions = {},
 ): PluginViewHost {
+    const drawnFor = `plugin-${nextDrawnFor++}`;
+    const budget = createStandInBudget();
+    /** Lists and menus asked for with no press or key heard of yet; see {@link POPUP_WAITS_MS}. */
+    const parked = new Map<number, { raw: unknown; timer: ReturnType<typeof setTimeout> }>();
+    /** The author used something of the plugin's, as Studio saw for itself. */
+    const credit = (): void => {
+        budget.acted();
+        options.onAuthorAct?.();
+        showParked();
+    };
     const entries = new Map<number, ViewAttachment & {
         standIns: Map<number, StandInState>;
         dialogs: Map<number, StandInDialogTarget>;
@@ -673,7 +707,7 @@ export function createPluginViewHost(
             // Only what they chose in a component that is there to be chosen from. A words field
             // reports every change to what it holds, its own tidying of it included.
             if (AUTHOR_CHOICES.has(name) && entries.get(view)?.standIns.get(standIn)?.kind !== "wordsField") {
-                options.onAuthorAct?.();
+                credit();
             }
             endpoint.send(REALM_STANDIN_EVENT, standIn, name, args);
             // Closing is Studio's to do, and it is done now: the plugin is told, not asked.
@@ -705,9 +739,7 @@ export function createPluginViewHost(
                 endpoint.send(REALM_VIEW_FREEZE, view, freeze);
             }
         },
-        focusReturned: frame => {
-            focusGivenTo = frame;
-        },
+        drawnFor,
         loaded: (view, frameName, component, props, freeze) => {
             const entry = entries.get(view);
             if (!entry || endpoint.closed) {
@@ -784,13 +816,27 @@ export function createPluginViewHost(
     const input = options.input ?? windowAuthorInput();
     // A press inside a frame never reaches this page; the main process says there was one, and
     // which frame the pointer is in is this page's own to know.
+    /** Whether the pointer is on something Studio drew in its own page for this plugin. */
+    const pointerIsOnOwnDrawing = (): boolean => {
+        const doc = authorTargets()[0]?.frame.ownerDocument;
+        return doc !== undefined
+            && [...doc.querySelectorAll(`[${DRAWN_FOR_ATTRIBUTE}="${drawnFor}"]`)].some(drawn => drawn.matches(":hover"));
+    };
     const stopPresses = input.onPress(() => {
-        const pressed = disposed ? undefined : authorTargets().find(target => isUnderPointer(target.frame));
-        focusGivenTo = pressed?.frame ?? null;
-        if (!pressed) {
+        if (disposed) {
             return;
         }
-        options.onAuthorAct?.();
+        const pressed = authorTargets().find(target => isUnderPointer(target.frame));
+        if (!pressed) {
+            // The author has gone to work somewhere else - unless what they pressed is the list
+            // or the menu Studio drew for the frame they were in, which is still them using it.
+            if (!pointerIsOnOwnDrawing()) {
+                focusGivenTo = null;
+            }
+            return;
+        }
+        focusGivenTo = pressed.frame;
+        credit();
         // A menu or a popover left open in this page would stay open over the frame. Repeat the
         // press on the frame itself, where everything that closes on a press elsewhere is
         // listening.
@@ -854,7 +900,7 @@ export function createPluginViewHost(
             return;
         }
         if (typedIn.frame === focusGivenTo) {
-            options.onAuthorAct?.();
+            credit();
         }
         seenKeys.push({ frame: typedIn.frame, key, at: Date.now() });
         settleKeys();
@@ -870,6 +916,73 @@ export function createPluginViewHost(
     ambientKeys.set(controller, nextAmbientKey++);
     ambientLayers.set(controller, Ambient);
     ambientChanged();
+
+    /** Take a stand-in that was not drawn off the plugin's hands: it is told it closed. */
+    const turnAway = (entry: { closed: Set<number> }, standIn: number): void => {
+        entry.closed.add(standIn);
+        if (!endpoint.closed) {
+            endpoint.send(REALM_STANDIN_EVENT, standIn, "close", []);
+        }
+    };
+    function showParked(): void {
+        for (const [standIn, waiting] of [...parked]) {
+            clearTimeout(waiting.timer);
+            parked.delete(standIn);
+            try {
+                show(waiting.raw, true);
+            } catch {
+                // Said once already, when it was first asked for.
+            }
+        }
+    }
+    function show(raw: unknown, waited: boolean): void {
+        const { view, state } = sanitizeStandIn(raw, icon);
+        const entry = entries.get(view);
+        if (disposed || !entry || entry.closed.has(state.id)) {
+            return;
+        }
+        // From no view there is no place in the window that is the plugin's to draw at.
+        if (view === REALM_AMBIENT_VIEW && state.within === undefined && !REALM_AMBIENT_KINDS.includes(state.kind)) {
+            throw new Error("Outside a view a plugin can only open a dialog");
+        }
+        const up = entry.standIns.get(state.id);
+        if (up && up.kind !== state.kind) {
+            // What is counted, and what the author was shown, is the kind it was opened as.
+            throw new Error("A component Studio is drawing for a plugin cannot become another kind of component");
+        }
+        if (!up) {
+            const fields = state.kind === "wordsField";
+            const count = [...entry.standIns.values()].filter(other => (other.kind === "wordsField") === fields).length;
+            if (count >= (fields ? REALM_WORDS_FIELDS_PER_VIEW : REALM_STANDINS_PER_VIEW)) {
+                throw new Error("A view has more components open over the window than Studio draws for a plugin");
+            }
+            if (POPUP_KINDS.has(state.kind) && !budget.takePopup()) {
+                if (!waited && !parked.has(state.id) && parked.size < REALM_STANDINS_PER_VIEW) {
+                    // The press that asked for it may be on its way here by the other road.
+                    parked.set(state.id, {
+                        raw,
+                        timer: setTimeout(() => {
+                            parked.delete(state.id);
+                            const still = entries.get(view);
+                            if (still) {
+                                turnAway(still, state.id);
+                            }
+                        }, POPUP_WAITS_MS),
+                    });
+                    return;
+                }
+                turnAway(entry, state.id);
+                throw new Error("A list, a menu or a picker opens only just after the author pressed or typed something of the plugin's");
+            }
+        }
+        const origin = state.within === undefined ? entry.frame : entry.dialogs.get(state.within)?.frame;
+        entry.standIns.set(state.id, state.kind === "wordsField"
+            // It sits where the view says, scrolled half out of the frame included; what
+            // is held to the frame is the part of it that is drawn.
+            ? { ...state, clip: clampToFrame(state.clip ?? state.rect, origin) ?? undefined }
+            : { ...state, rect: clampToFrame(state.rect, origin) });
+        entry.showStandIns([...entry.standIns.values()]);
+    }
 
     return {
         component: (ref, label, place) => {
@@ -917,6 +1030,10 @@ export function createPluginViewHost(
         },
         icon,
         fallbackIcon: () => <Puzzle className="w-4 h-4" />,
+        authorActed: () => {
+            budget.acted();
+            showParked();
+        },
         methods: {
             [REALM_VIEW_FAILED]: (view: unknown, message: unknown) => {
                 const text = String(message ?? "").slice(0, REALM_NOTIFICATION_MAX_LENGTH);
@@ -955,35 +1072,16 @@ export function createPluginViewHost(
                 askedKeys.push({ ...target, key, at: Date.now() });
                 settleKeys();
             },
-            [REALM_STANDIN_SHOW]: (raw: unknown) => {
-                const { view, state } = sanitizeStandIn(raw, icon);
-                const entry = entries.get(view);
-                if (!entry || entry.closed.has(state.id)) {
-                    return;
-                }
-                // From no view there is no place in the window that is the plugin's to draw at.
-                if (view === REALM_AMBIENT_VIEW && state.within === undefined && !REALM_AMBIENT_KINDS.includes(state.kind)) {
-                    throw new Error("Outside a view a plugin can only open a dialog");
-                }
-                if (!entry.standIns.has(state.id)) {
-                    const fields = state.kind === "wordsField";
-                    const up = [...entry.standIns.values()].filter(other => (other.kind === "wordsField") === fields).length;
-                    if (up >= (fields ? REALM_WORDS_FIELDS_PER_VIEW : REALM_STANDINS_PER_VIEW)) {
-                        throw new Error("A view has more components open over the window than Studio draws for a plugin");
-                    }
-                }
-                const origin = state.within === undefined ? entry.frame : entry.dialogs.get(state.within)?.frame;
-                entry.standIns.set(state.id, state.kind === "wordsField"
-                    // It sits where the view says, scrolled half out of the frame included; what
-                    // is held to the frame is the part of it that is drawn.
-                    ? { ...state, clip: clampToFrame(state.clip ?? state.rect, origin) ?? undefined }
-                    : { ...state, rect: clampToFrame(state.rect, origin) });
-                entry.showStandIns([...entry.standIns.values()]);
-            },
+            [REALM_STANDIN_SHOW]: (raw: unknown) => show(raw, false),
             [REALM_STANDIN_HIDE]: (view: unknown, standIn: unknown) => {
                 const entry = entries.get(view as number);
                 if (!entry || typeof standIn !== "number") {
                     return;
+                }
+                const waiting = parked.get(standIn);
+                if (waiting) {
+                    clearTimeout(waiting.timer);
+                    parked.delete(standIn);
                 }
                 // A words field goes when the view stops showing it - scrolled away, its row
                 // folded. Words being typed in it at that moment are handed over first, the way
@@ -1012,6 +1110,10 @@ export function createPluginViewHost(
             focusGivenTo = null;
             seenKeys = [];
             askedKeys = [];
+            for (const waiting of parked.values()) {
+                clearTimeout(waiting.timer);
+            }
+            parked.clear();
             for (const entry of entries.values()) {
                 entry.showTip(null);
             }

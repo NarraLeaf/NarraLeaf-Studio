@@ -15,6 +15,8 @@ import React from "react";
 import { ContextMenu, type ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import { AlertModal, ConfirmModal, Modal } from "@/lib/components/elements/Modal";
 import { Combobox, Select, type SelectOption } from "@/lib/components/elements/Select";
+import { FloatingPortalTarget } from "@/lib/components/layout/floatingPortalTarget";
+import { mountLayerOver } from "@/lib/components/layout/windowOverlayHost";
 import { WordsSourceField } from "@/lib/ui-editor/widget-modules/shared/text/WordsSourceField";
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import type { TranslationKey } from "@shared/i18n";
@@ -154,9 +156,9 @@ function selectProps(raw: Record<string, unknown>, icon: IconReader): SelectStan
             }
             return {
                 value: option.value,
-                label: text(option.label),
+                label: text(option.label, ROW_TEXT),
                 labelKey: text(option.labelKey) as TranslationKey | undefined,
-                secondaryLabel: text(option.secondaryLabel),
+                secondaryLabel: text(option.secondaryLabel, ROW_TEXT),
                 disabled: option.disabled === true,
                 icon: icon(option.icon),
             };
@@ -174,6 +176,13 @@ function selectProps(raw: Record<string, unknown>, icon: IconReader): SelectStan
         filterOptions: raw.filterOptions !== false,
     };
 }
+
+/** How many rows a plugin's context menu has, its submenus' included. */
+export const REALM_MENU_MAX_ROWS = 500;
+/** How long the words of one row are, and of one option of a list. */
+const ROW_TEXT = 120;
+/** The widest a plugin's list opens, in pixels, when its options are wider than its control. */
+const LIST_MAX_WIDTH_PX = 480;
 
 function menuRows(raw: unknown, icon: IconReader, depth: number, budget: { left: number }): MenuRow[] {
     if (depth > MENU_DEPTH) {
@@ -194,7 +203,7 @@ function menuRows(raw: unknown, icon: IconReader, depth: number, budget: { left:
         }
         return {
             id,
-            label: text(row.label) ?? "",
+            label: text(row.label, ROW_TEXT) ?? "",
             disabled: row.disabled === true,
             tooltip: text(row.tooltip),
             shortcut: text(row.shortcut, 40),
@@ -209,7 +218,7 @@ function menuProps(raw: Record<string, unknown>, icon: IconReader): MenuStandInP
     const position = record(raw.position, "A context menu's position");
     const anchor = raw.anchorRect === undefined || raw.anchorRect === null ? null : record(raw.anchorRect, "A context menu's anchor");
     return {
-        items: menuRows(raw.items, icon, 1, { left: REALM_STANDIN_MAX_ITEMS }),
+        items: menuRows(raw.items, icon, 1, { left: REALM_MENU_MAX_ROWS }),
         position: { x: number(position.x), y: number(position.y) },
         anchorRect: anchor
             ? { left: number(anchor.left), top: number(anchor.top), width: Math.max(0, number(anchor.width)), height: Math.max(0, number(anchor.height)) }
@@ -364,19 +373,62 @@ export type StandInLayerProps = {
     registerDialog(standIn: number, target: StandInDialogTarget | null): void;
     /** Told the element a words field is drawn in, and null when it is gone. */
     registerBox?(standIn: number, element: HTMLElement | null): void;
+    /**
+     * Marks everything drawn here as drawn for one plugin ({@link DRAWN_FOR_ATTRIBUTE}), so that
+     * Studio can tell a press on it from a press anywhere else in the window.
+     */
+    drawnFor?: string;
 };
+
+/** On whatever Studio draws in its own page for a plugin, with a token that says which plugin. */
+export const DRAWN_FOR_ATTRIBUTE = "data-nl-drawn-for";
+
+/**
+ * The layer a plugin's menus and lists are drawn in: inside the window, under Studio's dialogs
+ * and title bar - see `mountLayerOver`. Null for the first pass, before there is a frame to be
+ * over; nothing that floats is drawn until there is somewhere of its own for it to go.
+ */
+function useGuestLayer(origin: React.RefObject<HTMLElement | null>, drawnFor: string | undefined): HTMLElement | null {
+    const [layer, setLayer] = React.useState<HTMLElement | null>(null);
+    React.useLayoutEffect(() => {
+        const frame = origin.current;
+        if (!frame) {
+            return undefined;
+        }
+        const element = frame.ownerDocument.createElement("div");
+        element.className = "nl-guest-layer";
+        if (drawnFor !== undefined) {
+            element.setAttribute(DRAWN_FOR_ATTRIBUTE, drawnFor);
+        }
+        mountLayerOver(frame, element);
+        setLayer(element);
+        return () => {
+            element.remove();
+            setLayer(null);
+        };
+    }, [origin, drawnFor]);
+    return layer;
+}
+
+/** Draws its children with every menu and list among them landing in the plugin's own layer. */
+function InGuestLayer({ origin, drawnFor, children }: { origin: React.RefObject<HTMLElement | null>; drawnFor?: string; children: React.ReactNode }) {
+    const layer = useGuestLayer(origin, drawnFor);
+    return layer ? <FloatingPortalTarget.Provider value={layer}>{children}</FloatingPortalTarget.Provider> : null;
+}
 
 type BoxProps = {
     rect: RealmRect;
     boxRef?: React.Ref<HTMLDivElement>;
+    drawnFor?: string;
     children?: React.ReactNode;
 };
 
 /** The place in the view a stand-in covers, positioned against the frame it is a sibling of. */
-function Box({ rect, boxRef, children }: BoxProps) {
+function Box({ rect, boxRef, drawnFor, children }: BoxProps) {
     return (
         <div
             ref={boxRef}
+            {...(drawnFor === undefined ? {} : { [DRAWN_FOR_ATTRIBUTE]: drawnFor })}
             style={{ position: "absolute", left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
         >
             {children}
@@ -574,7 +626,7 @@ function WordsBox({ state, emit, registerBox }: OneProps) {
 }
 
 function One(all: OneProps) {
-    const { state, origin, emit, pluginName } = all;
+    const { state, origin, emit, pluginName, drawnFor } = all;
     const id = state.id;
     switch (state.kind) {
         case "select": {
@@ -583,7 +635,8 @@ function One(all: OneProps) {
                 return null;
             }
             return (
-                <Box rect={state.rect}>
+                <InGuestLayer origin={origin} drawnFor={drawnFor}>
+                <Box rect={state.rect} drawnFor={drawnFor}>
                     <Select
                         options={props.options}
                         value={props.value}
@@ -598,8 +651,9 @@ function One(all: OneProps) {
                         readOnly={props.readOnly}
                         fullWidth
                         // Out of whatever clips the panel the view sits in, like any select that
-                        // opens near a panel's edge.
+                        // opens near a panel's edge - into the plugin's layer, not the window's.
                         portalMenu
+                        portalMenuMaxWidth={LIST_MAX_WIDTH_PX}
                         defaultOpen
                         onChange={value => emit(id, "change", value)}
                         onOpenChange={open => {
@@ -609,6 +663,7 @@ function One(all: OneProps) {
                         }}
                     />
                 </Box>
+                </InGuestLayer>
             );
         }
         case "combobox": {
@@ -617,7 +672,7 @@ function One(all: OneProps) {
                 return null;
             }
             return (
-                <Box rect={state.rect}>
+                <Box rect={state.rect} drawnFor={drawnFor}>
                     <Combobox
                         options={props.options}
                         value={props.value}
@@ -647,8 +702,15 @@ function One(all: OneProps) {
             // A point inside the view: the menu opens from the plugin's own rectangle.
             const x = Math.max(0, Math.min(props.position.x, frame?.clientWidth ?? props.position.x));
             const y = Math.max(0, Math.min(props.position.y, frame?.clientHeight ?? props.position.y));
-            const anchor = props.anchorRect;
+            // And what it opens beside is a rectangle inside the view too. The menu is placed
+            // against it - to its left when there is no room on the right - so a rectangle
+            // anywhere in the window would be the menu anywhere in the window.
+            const held = props.anchorRect
+                ? clampToFrame({ x: props.anchorRect.left, y: props.anchorRect.top, width: props.anchorRect.width, height: props.anchorRect.height }, frame)
+                : null;
+            const anchor = held && { left: held.x, top: held.y, width: held.width, height: held.height };
             return (
+                <InGuestLayer origin={origin} drawnFor={drawnFor}>
                 <ContextMenu
                     items={hostMenu(props.items, row => emit(id, "item", row))}
                     position={{ x: left + x, y: top + y }}
@@ -665,6 +727,7 @@ function One(all: OneProps) {
                     iconsEnabled={props.iconsEnabled}
                     onClose={() => emit(id, "close")}
                 />
+                </InGuestLayer>
             );
         }
         case "assetSelector":
