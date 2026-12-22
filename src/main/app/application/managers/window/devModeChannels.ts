@@ -35,8 +35,8 @@ export const DEV_MODE_CHANNELS: ReadonlySet<IPCEventType> = new Set<IPCEventType
     IPCEventType.appTerminate,                      // a page that cannot start, or cannot draw its crash screen
     IPCEventType.appReportRendererError,            // crash recovery: the failure goes to main.log
     IPCEventType.appExportDiagnostics,              // crash screen: "save a report", through a dialog
-    IPCEventType.appGlobalStateGet,                 // the settings a preview shows
-    IPCEventType.appGlobalStateSet,                 // the project's breakpoints
+    IPCEventType.appGlobalStateGet,                 // the settings a preview shows; see `windowStateReach.ts`
+    IPCEventType.appGlobalStateSet,                 // the project's breakpoints; see `windowStateReach.ts`
 
     // --- Loading the game. ---
     IPCEventType.devModeResolveAllAssetUrls,        // the story compile, in one pass

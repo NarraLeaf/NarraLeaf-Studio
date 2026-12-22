@@ -26,6 +26,7 @@ import { ONBOARDING_STATE_KEY, onboardingMarkerMovesBack } from "@shared/constan
 import { getMainLocale } from "../../../i18n";
 import { collectLogArchiveFiles, encodeLogArchive } from "../../../logging/logArchive";
 import { windowProjectPath } from "../../../utils/windowProject";
+import { stateValueAsWritten, windowReadsStateKey, windowWritesStateKey } from "../../../utils/windowStateReach";
 import { findRecentProjectMissingReason, requireIdleRecentProject } from "../recentProjectGuard";
 import { THIRD_PARTY_NOTICES_FILENAME } from "../../build/thirdPartyNotices";
 import { studioFetch } from "../../downloadProxy";
@@ -327,6 +328,11 @@ export class AppGlobalStateGetHandler extends IPCHandler<IPCEventType.appGlobalS
         if (isMainOnlyStateKey(data.key)) {
             return this.success({ value: undefined as never });
         }
+        // The same answer for a setting this kind of window is not told: a preview's page runs
+        // the game, and reads the handful of settings its frame is drawn from.
+        if (!windowReadsStateKey(window, data.key)) {
+            return this.success({ value: undefined as never });
+        }
         return this.success({ value: window.app.globalState.get(data.key) });
     }
 }
@@ -343,6 +349,10 @@ export class AppGlobalStateSetHandler extends IPCHandler<IPCEventType.appGlobalS
             window.app.logger.warn(`[State] Refused a renderer write to ${data.key}, which only the main process writes`);
             return this.failed(new Error(`${data.key} is written by Studio itself and cannot be set from a window`));
         }
+        // A preview keeps its project's breakpoints here and sets nothing else.
+        if (!windowWritesStateKey(window, data.key)) {
+            return this.failed(new Error(`A ${window.getWindowType()} window does not set this`));
+        }
         // A window may record that first-run setup is over, never that it is not.
         if (data.key === ONBOARDING_STATE_KEY && onboardingMarkerMovesBack(window.app.globalState.get(ONBOARDING_STATE_KEY), data.value)) {
             window.app.logger.warn(`[State] Refused a renderer write that moves ${data.key} back`);
@@ -351,7 +361,7 @@ export class AppGlobalStateSetHandler extends IPCHandler<IPCEventType.appGlobalS
         // Persists, fans the change out to every open window so live views (e.g. the
         // i18n locale) stay in sync without a reload, and runs the per-key
         // main-process side effects.
-        window.app.setGlobalStateAndBroadcast(data.key, data.value);
+        window.app.setGlobalStateAndBroadcast(data.key, stateValueAsWritten(window, data.value) as typeof data.value);
 
         return this.success(void 0);
     }

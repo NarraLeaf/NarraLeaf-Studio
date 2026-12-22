@@ -68,6 +68,26 @@ export const MAIN_ONLY_STATE_KEYS: readonly string[] = [
     "versionControl.serverRefreshTokens",
 ];
 
+/**
+ * The settings a Dev Mode window is told: how Studio's frame around the game is drawn and worded.
+ *
+ * A preview's page runs the game as well as that frame, so it is told these and no others (see
+ * `windowStateReach.ts` in the main process, which also lets it at its own project's breakpoints).
+ * Each one has a reader in the Dev Mode bundle: the language and the command language
+ * (`i18n/bootstrap`), developer mode (`developer/developerMode`), the zoom (`zoom`), and the
+ * accent, interface font, reduced motion and tooltip delay (`appearance`).
+ */
+export const PREVIEW_READABLE_STATE_KEYS: readonly string[] = [
+    "app.language",
+    "app.developerMode",
+    "editor.localizedCommands",
+    "ui.zoomPercent",
+    "ui.accentColor",
+    "ui.fontFamily",
+    "ui.reduceMotion",
+    "ui.tooltipDelay",
+];
+
 export function isMainOwnedStateKey(key: string): boolean {
     return MAIN_OWNED_STATE_KEYS.includes(key);
 }
