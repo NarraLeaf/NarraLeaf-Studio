@@ -1449,6 +1449,7 @@ export const lint = {
         channelDescription: "项目检查及其发现的问题",
         started: "开始检查",
         finishedCounts: "{errors}，{warnings}，用时 {duration}",
+        durationSeconds: "{seconds} 秒",
         // 先位置、再哪里不对、最后是哪条规则说的——编译器那种一行，也是读的人扫视的顺序。
         // 不再留严重级别的位：控制台每一行左边本来就有一列级别，写在句子里是重复。
         finding: "{location} {message}（{rule}）",

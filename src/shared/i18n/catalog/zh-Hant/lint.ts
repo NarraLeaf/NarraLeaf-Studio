@@ -672,6 +672,7 @@ export const lint = {
         channelDescription: "專案檢查及其發現的問題",
         started: "開始檢查",
         finishedCounts: "{errors}，{warnings}，用時 {duration}",
+        durationSeconds: "{seconds} 秒",
         finding: "{location} {message}（{rule}）",
         byRule: "按規則統計",
         ruleCount: "{rule}：{count}"
