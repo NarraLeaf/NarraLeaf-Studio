@@ -47,7 +47,7 @@ function fakeHostApp() {
                         return frameSubscription;
                     },
                 },
-                tools: { onApproval: () => ({ cancel: vi.fn() }) },
+                tools: { onAwaitingApproval: () => ({ cancel: vi.fn() }) },
             },
         },
         services: {
