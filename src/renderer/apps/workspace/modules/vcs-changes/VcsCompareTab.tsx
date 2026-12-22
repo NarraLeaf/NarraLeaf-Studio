@@ -12,6 +12,7 @@ import { useStoryScript } from "@/lib/vcs/compare/useStoryScript";
 import type { ComparisonSides } from "@/lib/vcs/presenters/comparisonSide";
 import { useDocumentDiff, type DocumentDiffRequest } from "@/lib/vcs/useDocumentDiff";
 import { revisionLabel } from "../../components/layout/versionRailModel";
+import { useRereadWithDisk } from "./useRereadWithDisk";
 import { vcsCompareTabId, type VcsComparePayload } from "./vcsCompareIds";
 
 /**
@@ -48,6 +49,7 @@ export function VcsCompareTab({ payload }: { payload?: VcsComparePayload }) {
         [payload],
     );
     const diff = useDocumentDiff(request, { enabled: payload !== undefined });
+    useRereadWithDisk(diff.reload, payload?.comparison.mode === "working-tree");
     const entry = diff.result?.documents.find(document => document.path === payload?.path) ?? null;
 
     /**

@@ -21,6 +21,8 @@ export function createVcsCompareTab(payload: VcsComparePayload): EditorTabDefini
         icon: <Columns2 className="h-4 w-4" />,
         component: VcsCompareTab,
         closable: true,
+        // Reads its own two sides, like the comparison it was opened from.
+        survivesReload: true,
         payload,
     };
 }

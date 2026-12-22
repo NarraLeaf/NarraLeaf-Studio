@@ -28,6 +28,7 @@ import { Services } from "@/lib/workspace/services/services";
 import { useWorkspace } from "@/apps/workspace/context";
 import { revisionLabel } from "../../components/layout/versionRailModel";
 import { openVcsCompareTab } from "./openVcsCompareTab";
+import { useRereadWithDisk } from "./useRereadWithDisk";
 import { VcsResolvePanel } from "./VcsResolvePanel";
 import type { VcsChangesPayload } from "./vcsChangesIds";
 
@@ -58,8 +59,14 @@ import type { VcsChangesPayload } from "./vcsChangesIds";
  *
  * **Never re-reads on its own.** The working-tree comparison scans, and a scan records newly
  * discovered directories into staged state (docs §4.17), so it re-reads only when asked: the button in
- * the header, or a press of a way into it while it is already open (`readRequest` on the payload).
+ * the header, or a press of a way into it while it is already open (`readRequest` on the payload) -
+ * and when the project files under it have just been replaced (`useRereadWithDisk`).
  * A revision pair is immutable and cached in the main process, so it has no button at all.
+ *
+ * **Keeps the author's place while they look at a version.** Opening one re-reads the project and
+ * mounts every other tab again; this one stays (`survivesReload`), because looking a version up is
+ * what an author does in the middle of reading a comparison, and coming back to the first file of the
+ * list is losing their place in it.
  */
 
 /**
@@ -101,6 +108,7 @@ function DocumentComparison({ mode }: { mode: Exclude<VcsChangesPayload, { mode:
         ],
     );
     const diff = useDocumentDiff(request, { enabled: true });
+    useRereadWithDisk(diff.reload, mode.mode === "working-tree");
     const result = diff.result;
 
     /**

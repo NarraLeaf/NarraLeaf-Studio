@@ -11,7 +11,8 @@ import type { WorkspaceReloadService } from "@/lib/workspace/services/core/Works
  * workspace was frozen never reached disk, so it is gone the moment the tree is re-read, and its tab
  * is still open. Remounting the tab makes it re-run the load it already has and land in the "not
  * found" state it already renders, which is far cheaper and far harder to get wrong than teaching one
- * resolver about every tab kind.
+ * resolver about every tab kind. A tab that looks nothing up in the workspace is left mounted
+ * (`EditorTabDefinition.survivesReload`).
  *
  * Returns 0 when there is no reload service to ask (an unmounted-from-context render path); a
  * constant key is exactly right in that case, because nothing has been reloaded.

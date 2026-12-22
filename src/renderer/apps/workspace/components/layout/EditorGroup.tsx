@@ -74,7 +74,8 @@ export function EditorGroup({ group }: EditorGroupProps) {
     const maxActiveEditors = useMaxActiveEditors();
     // Part of every mounted tab's key. A working-tree reload replaces the documents under these tabs,
     // so a tab whose scene/graph/asset is gone has to re-resolve rather than keep rendering what it
-    // loaded before; see useWorkspaceReloadGeneration.
+    // loaded before; see useWorkspaceReloadGeneration. A tab that reads its own subject is left out of
+    // it (`survivesReload`).
     const reloadGeneration = useWorkspaceReloadGeneration(context);
 
     // Keep-alive: keep up to `maxActiveEditors` most-recently-active tabs mounted (hidden with
@@ -714,7 +715,7 @@ export function EditorGroup({ group }: EditorGroupProps) {
                     const isActive = tab.id === group.focus;
                     return (
                         <div
-                            key={`${tab.id}:${reloadGeneration}`}
+                            key={tab.survivesReload ? tab.id : `${tab.id}:${reloadGeneration}`}
                             className="h-full w-full"
                             style={{ display: isActive ? undefined : "none" }}
                             aria-hidden={isActive ? undefined : true}

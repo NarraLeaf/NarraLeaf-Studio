@@ -24,6 +24,9 @@ export function createVcsChangesTab(payload: VcsChangesPayload): EditorTabDefini
             : <GitCompare className="h-4 w-4" />,
         component: VcsChangesTab,
         closable: true,
+        // A comparison reads its own two sides, so opening a version beside it changes nothing in it.
+        // The merge is a view of the project in this window and is read again with it.
+        survivesReload: payload.mode !== "resolve",
         payload,
     };
 }
