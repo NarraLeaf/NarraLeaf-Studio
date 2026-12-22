@@ -101,6 +101,16 @@ const DOCUMENT_SERVICES: readonly Services[] = [
     Services.VariableRegistry,
 ];
 
+/** How an attempt to put a personal copy back on its team project ended. */
+export type TeamReconnectOutcome =
+    | "connected"
+    /** This Studio holds no sign-in for the server. */
+    | "signed-out"
+    /** It holds one, and the author did not let this project use it. */
+    | "sign-in-unused"
+    | "unreachable"
+    | "failed";
+
 /** The id the partial freeze is armed under, so it can be told from a live session's. */
 const TEAM_FREEZE_SESSION = "team-documents";
 
@@ -419,24 +429,33 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
      * Put a personal copy back on the team project it came from. Everything changed since the copy
      * was made is sent as an offline replay is: the stories row by row, every other file whole,
      * each against what the copy and the server last agreed. Collisions come back as conflicts.
+     *
+     * **It asks for the sign-in before it changes anything.** Making the copy took this project's
+     * answer about the server's account with it, so reconnecting always starts from a project that
+     * has not said it uses one. Left to the first request that needed it, the question came up in
+     * the middle, and an author who closed it was left with an address, no sign-in and nothing
+     * said. Asked first, "no" leaves the copy as it was. Until the project is followed again it
+     * stays a personal copy, so the way back is there for another try.
      */
-    public async reconnect(): Promise<boolean> {
+    public async reconnect(): Promise<TeamReconnectOutcome> {
         const ctx = this.getContext();
         const detached = this.detached;
-        if (detached === null || this.sync !== null) return false;
+        if (detached === null || this.sync !== null) return "failed";
         const version = ctx.services.get<VersionControlService>(Services.VersionControl);
-        const stores = ctx.services.get<ServiceAssetsService>(Services.ServiceAssets);
-        const read = await stores.readStore<TeamDocStore>(STORE);
-        if (!read.ok || !read.data || read.data.version !== 1) return false;
+        const origin = parseVcsRemoteUrl(detached.remote)?.origin;
+        if (origin === undefined) return "failed";
+        const standing = await version.useServerSession(origin);
+        if (standing.session === null) {
+            return standing.available === null ? "signed-out" : "sign-in-unused";
+        }
         await ctx.services.get<StoryService>(Services.Story).flushPendingChanges();
         await version.commit({ message: "Back to the team project" }).catch(() => undefined);
         await version.setRemote(detached.remote);
-        const { detached: _gone, ...rest } = read.data;
-        await stores.writeStore(STORE, rest, storeWrite("workspace.shell.save.stores.teamDocs", "notRetried"));
+        await this.begin(ctx);
+        if (this.sync === null) return "unreachable";
         this.detached = null;
         this.emit();
-        await this.begin(ctx);
-        return this.sync !== null;
+        return "connected";
     }
 
     private async readDetached(ctx: WorkspaceContext): Promise<void> {

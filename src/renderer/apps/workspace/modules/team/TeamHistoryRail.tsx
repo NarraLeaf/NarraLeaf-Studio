@@ -10,11 +10,11 @@ import { useDocumentNames } from "@/lib/vcs/nameSources";
 import { listProjectHistory } from "@/lib/team/teamCall";
 import { useTeamConnection, useTeamTopics } from "@/lib/team/useTeam";
 import { Services, type WorkspaceContext } from "@/lib/workspace/services/services";
-import type { TeamDocumentsService, TeamVersionComparison } from "@/lib/workspace/services/teamDocs/TeamDocumentsService";
+import type { TeamDocumentsService, TeamReconnectOutcome, TeamVersionComparison } from "@/lib/workspace/services/teamDocs/TeamDocumentsService";
 import type { TeamDocConflict, TeamDocView } from "@/lib/workspace/services/teamDocs/teamDocSync";
 import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { StoryService } from "@/lib/workspace/services/story/StoryService";
-import type { Translator } from "@shared/i18n";
+import type { TranslationKey, Translator } from "@shared/i18n";
 import { liveDocumentPath } from "@shared/live/sharedDocuments";
 import { teamProjectDocTopic } from "@shared/types/team";
 import type { VcsServerRevision } from "@shared/types/vcs";
@@ -543,17 +543,35 @@ export function TeamReconnectBar({ surface }: { surface: TeamDocumentsSurface })
     const reconnect = async () => {
         setBusy(true);
         try {
-            await service.reconnect();
+            const outcome = await service.reconnect();
+            if (outcome !== "connected") setFailure(t(RECONNECT_FAILURE[outcome]));
+        } catch (error) {
+            console.warn("[TeamHistory] could not reconnect to the team project", error);
+            setFailure(t("workspace.shell.team.docs.reconnectFailed"));
         } finally {
             setBusy(false);
         }
     };
     return (
         <div data-team-reconnect className="flex items-center gap-3 px-3 py-1.5 border-b border-edge bg-surface text-xs">
-            <span className="flex-1 text-fg-muted">{t("workspace.shell.team.docs.detachedHint")}</span>
+            <div className="flex-1">
+                <span className="text-fg-muted">{t("workspace.shell.team.docs.detachedHint")}</span>
+                {/* The question goes up in a window of its own, and the button waits on it. */}
+                {busy && <p role="status" className="text-fg">{t("workspace.shell.team.docs.reconnecting")}</p>}
+                {failure !== null && <p role="alert" className="text-danger">{failure}</p>}
+            </div>
             <Button size="sm" variant="primary" disabled={busy} onClick={() => void reconnect()}>
                 {t("workspace.shell.team.docs.reconnect")}
             </Button>
         </div>
     );
 }
+const RECONNECT_FAILURE: Readonly<Record<Exclude<TeamReconnectOutcome, "connected">, TranslationKey>> = {
+    "signed-out": "workspace.shell.team.docs.reconnectSignedOut",
+    "sign-in-unused": "workspace.shell.team.docs.reconnectUnused",
+    unreachable: "workspace.shell.team.docs.reconnectUnreachable",
+    failed: "workspace.shell.team.docs.reconnectFailed",
+};
+
+    const [failure, setFailure] = useState<string | null>(null);
+        setFailure(null);

@@ -945,6 +945,11 @@ export const workspace = {
         // The project is pointed at a server this machine has no account on. Said as a state,
         // with the row that fixes it directly underneath.
         noAccountHere: "This machine has no account on that server.",
+            reconnecting: "Reconnecting. If a window asks whether this project uses your sign-in, answer it to continue",
+            reconnectSignedOut: "Not reconnected: Studio is not signed in to this server",
+            reconnectUnused: "Not reconnected: this project does not use the sign-in for this server",
+            reconnectUnreachable: "Not reconnected: the server is not answering",
+            reconnectFailed: "Not reconnected. Check the connection to the server and try again",
         // The machine has an account on that server and this project does not use it: never asked,
         // or answered no. Said as a state, with the row that changes it underneath.
         signInUnused: "This project does not use the sign-in for that server.",

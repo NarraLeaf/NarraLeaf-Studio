@@ -103,13 +103,17 @@ describe("a project opened before its server has answered", () => {
                 applyStoryOpToDocument(world.story, { op: "insert-block", sceneId: Object.keys(world.story.scenes)[0]!, block, target: { parentId: null } } as never, { now: NOW });
             },
         };
+        const versionControl = {
+            setRemote: vi.fn(async () => undefined),
+            useServerSession: vi.fn(async (): Promise<unknown> => ({ session: null, available: null, declined: false })),
+        };
         const services: Partial<Record<Services, unknown>> = {
             [Services.VersionControl]: {
+                ...versionControl,
                 getInfo: async () => ({ repositoryId: PROJECT }),
                 getRemote: async () => `${REMOTE}/${PROJECT}`,
                 getServerSession: async () => (signedIn ? {} : null),
                 setTeamManaged: () => undefined,
-                setRemote: async () => undefined,
                 commit: async () => ({ revision: "r1" }),
             },
             [Services.Story]: {
@@ -146,7 +150,7 @@ describe("a project opened before its server has answered", () => {
         const open = () => (service as unknown as { init(ctx: WorkspaceContext, depend: () => Promise<void>): Promise<void> }).init(ctx, async () => undefined);
         /** As the workspace brings a service up, which is what lets it be asked for its context later. */
         const bringUp = () => service.initialize(ctx, async () => undefined);
-        return { world, service, open, bringUp, close: () => service.dispose(ctx) };
+        return { world, service, versionControl, signIn: () => { signedIn = true; }, open, bringUp, close: () => service.dispose(ctx) };
     }
     const followed = () => ({ version: 1, project: PROJECT, state: { seq: 4, files: {} } });
     const sent = () => team.calls.filter(call => call.method === "doc.intent").map(call => call.params.op as { op: string; block?: { id: string } });
@@ -188,6 +192,48 @@ describe("a project opened before its server has answered", () => {
 
         expect(world.store).toMatchObject({ project: PROJECT, detached: { remote: `${REMOTE}/${PROJECT}` } });
         expect(service.getDetached()).toEqual({ remote: `${REMOTE}/${PROJECT}`, project: PROJECT });
+    });
+
+    describe("putting a personal copy back", () => {
+        const copy = () => ({ ...followed(), detached: { remote: `${REMOTE}/${PROJECT}` } });
+
+        it("asks for the sign-in first, and leaves the copy as it was when the author says no", async () => {
+            team.connection = connection("ready");
+            const { service, versionControl, bringUp, close } = workspace(copy(), false);
+            await bringUp();
+            await vi.waitFor(() => expect(service.getDetached()).not.toBeNull());
+            versionControl.useServerSession.mockResolvedValue({ session: null, available: {}, declined: true });
+            expect(await service.reconnect()).toBe("sign-in-unused");
+            expect(versionControl.useServerSession).toHaveBeenCalledWith(REMOTE);
+            expect(versionControl.setRemote).not.toHaveBeenCalled();
+            expect(service.getDetached()).not.toBeNull();
+            versionControl.useServerSession.mockResolvedValue({ session: null, available: null, declined: false });
+            expect(await service.reconnect()).toBe("signed-out");
+            close();
+        });
+
+        it("follows the project again once they say yes", async () => {
+            team.connection = connection("ready");
+            const { service, versionControl, bringUp, close, signIn } = workspace(copy(), false);
+            await bringUp();
+            await vi.waitFor(() => expect(service.getDetached()).not.toBeNull());
+            versionControl.useServerSession.mockImplementation(async () => { signIn(); return { session: {}, available: null, declined: false }; });
+            expect(await service.reconnect()).toBe("connected");
+            expect(service.getDetached()).toBeNull();
+            expect(service.isActive()).toBe(true);
+            close();
+        });
+
+        it("stays a personal copy, to be tried again, when the server cannot be followed", async () => {
+            team.connection = connection("ready", ["projects"]);
+            const { service, versionControl, bringUp, close, signIn } = workspace(copy(), false);
+            await bringUp();
+            await vi.waitFor(() => expect(service.getDetached()).not.toBeNull());
+            versionControl.useServerSession.mockImplementation(async () => { signIn(); return { session: {}, available: null, declined: false }; });
+            expect(await service.reconnect()).toBe("unreachable");
+            expect(service.getDetached()).not.toBeNull();
+            close();
+        });
     });
 
     it("keeps where the copy stood when the author is not signed in at all, for a session that is", async () => {

@@ -852,7 +852,12 @@ export const workspace = {
                 close: "關閉",
                 conflictFile: "{path}：團隊同時修改過該檔案，目前開啟的是伺服器版本",
                 detachedHint: "本專案為團隊專案的個人副本，重新連線後會將本機修改發回團隊專案，團隊同時修改過的內容會列出以供選擇",
-                reconnect: "重新連線到團隊專案"
+                reconnect: "重新連線到團隊專案",
+                reconnecting: "正在重新連線，如彈出「伺服器登入」視窗，請在其中選擇後繼續",
+                reconnectSignedOut: "未能重新連線：尚未登入該伺服器",
+                reconnectUnused: "未能重新連線：未選擇在該專案中使用此伺服器的登入",
+                reconnectUnreachable: "未能重新連線：該伺服器沒有回應",
+                reconnectFailed: "未能重新連線，請檢查與伺服器的連線後重試",
             },
             title: "NarraLeaf Team",
             command: {
