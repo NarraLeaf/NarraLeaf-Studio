@@ -128,6 +128,8 @@ export const launcher = {
         newProject: "New Project",
         loading: "Reading the project list",
         noProjects: "This server holds no projects.",
+        linkNotFound: "{server} has no such project, or this account cannot see it",
+        linkEmpty: "{name} has no content on the server yet",
         // The two views of one server, named on the tab strip that switches between them.
         // The roster's own name is `people.title`, which is the same word in both places.
         tabs: {

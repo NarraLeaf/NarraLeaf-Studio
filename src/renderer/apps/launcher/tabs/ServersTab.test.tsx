@@ -927,6 +927,51 @@ describe("which server is being read", () => {
     });
 });
 
+describe("a link to a project", () => {
+    const link = (project: string, server = "https://team.example.lan:54080") =>
+        ({ link: { kind: "open" as const, server, project }, at: 1 });
+    const local = { path: "D:/games/moonlit", name: "Moonlit", repositoryId: REPOSITORY, remoteOrigin: ORIGIN };
+    const show = (props: Parameters<typeof ServersTab>[0], repositories: VcsLocalRepository[] = [], projects = [project()]) => {
+        bridge.repositories = repositories;
+        bridge.listServerProjects.mockResolvedValue({ success: true, data: { ok: true, projects } });
+        return render(<ServersTab {...props} />);
+    };
+
+    it("opens the copy that is here", async () => {
+        bridge.servers = [session(ORIGIN, "Blackwood")];
+        show({ deepLink: link(REPOSITORY) }, [local]);
+        await waitFor(() => expect(bridge.launchWorkspace).toHaveBeenCalledWith({ projectPath: local.path }, true));
+    });
+
+    it("asks to clone one that is not", async () => {
+        bridge.servers = [session(ORIGIN, "Blackwood")];
+        show({ deepLink: link(REPOSITORY) });
+        await waitFor(() => expect(document.body.textContent).toContain("launcher.projects.team.clone.title"));
+        expect(bridge.launchWorkspace).not.toHaveBeenCalled();
+    });
+
+    it("says so when the account sees no such project", async () => {
+        bridge.servers = [session(ORIGIN, "Blackwood")];
+        show({ deepLink: link("somebodyelses") });
+        await waitFor(() => expect(document.querySelector("[role='alert']")?.textContent).toContain("launcher.servers.linkNotFound"));
+    });
+
+    it("asks to sign in to a server it does not hold, with the address filled in, and opens the project after", async () => {
+        bridge.servers = [session(OTHER, "Other")];
+        show({ deepLink: link(REPOSITORY, "https://new.example.lan:54080") }, [{ ...local, remoteOrigin: "lore://new.example.lan:41337" }],
+            [project({ remote: "lore://new.example.lan:41337/moonlit" })]);
+        const field = await find("[data-servers-seam='field-address']") as HTMLInputElement;
+        expect(field.value).toBe("nlteam://new.example.lan:54080");
+        expect(bridge.launchWorkspace).not.toHaveBeenCalled();
+
+        const added = { ...session("lore://new.example.lan:41337", "New"), authUrl: "https://new.example.lan:54080" };
+        modal.added = added;
+        bridge.servers = [...bridge.servers, added];
+        fireEvent.click(await find("[data-test='server-stored']"));
+        await waitFor(() => expect(bridge.launchWorkspace).toHaveBeenCalledWith({ projectPath: local.path }, true));
+    });
+});
+
 /**
  * Making a project for a server.
  *

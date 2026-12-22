@@ -119,13 +119,33 @@ export type ForgetServerProject = (
 export interface ServersTabProps {
     /**
      * A `narraleaf://` link to act on, and when it arrived (so the same link twice is two
-     * requests). `connect` opens Add Server with the address filled in; `open` picks out a
-     * server this installation already holds and does nothing for one it does not.
+     * requests). `connect` opens Add Server with the address filled in; `open` opens the copy of
+     * that project here, or asks to clone it - after Add Server, when its server is not one this
+     * installation is signed in to.
      */
     deepLink?: { link: TeamDeepLink; at: number } | null;
     onForget?: ForgetServerProject;
     /** When the add-server dialog was last asked for from outside this tab, or null. */
     addRequest?: number | null;
+}
+
+/** The server signed in to at one `host[:port]`, by where its tokens go. */
+function heldAt(servers: readonly VcsServerSession[], host: string): VcsServerSession | undefined {
+    return servers.find(server => deepLinkServerHost(server.authUrl) === host);
+}
+
+/**
+ * A link's server, in the form Add Server takes. A link from the web console names the `https`
+ * listener, which is the one an `nlteam://` address does; its port is written out because the two
+ * assume different ones.
+ */
+function linkedServerAddress(server: string): string {
+    try {
+        const url = new URL(server);
+        return url.protocol === "https:" ? `nlteam://${url.hostname}:${url.port || "443"}` : server;
+    } catch {
+        return server;
+    }
 }
 
 export function ServersTab({ onForget, deepLink, addRequest }: ServersTabProps = {}) {
@@ -316,25 +336,27 @@ export function ServersTab({ onForget, deepLink, addRequest }: ServersTabProps =
     const [adding, setAdding] = useState(false);
     const [prefill, setPrefill] = useState<string | undefined>(undefined);
 
+    /** The project an `open` link asked for, until it has been found or given up on. */
+    const [linked, setLinked] = useState<{ host: string; project: string } | null>(null);
+
     useEffect(() => {
         if (deepLink == null || loading) return;
         const { link } = deepLink;
+        setOperationError(null);
         if (link.kind === "connect") {
-            setPrefill(link.server);
+            setPrefill(linkedServerAddress(link.server));
             setAdding(true);
             return;
         }
-        // Only a server already held. A link that names any other is a link anybody could
-        // write, and it gets no further than this.
-        const wanted = deepLinkServerHost(link.server);
-        const held = wanted === undefined ? undefined : servers.find(server => {
-            try {
-                return new URL(server.authUrl).host.toLowerCase() === wanted;
-            } catch {
-                return false;
-            }
-        });
-        if (held !== undefined) pickServer(held.remoteOrigin);
+        const host = deepLinkServerHost(link.server);
+        if (host === undefined) return;
+        setLinked({ host, project: link.project });
+        // Signed in to nothing there: the link says where the project is and no more, so the
+        // address is filled in and signing in stays the author's to do. The project opens after.
+        if (heldAt(servers, host) === undefined) {
+            setPrefill(linkedServerAddress(link.server));
+            setAdding(true);
+        }
     // Acted on once per link: `at` changes with each one, the server list does not need to.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [deepLink?.at, loading]);
@@ -384,6 +406,41 @@ export function ServersTab({ onForget, deepLink, addRequest }: ServersTabProps =
         setCloning(project);
     }, [repositories, openProject]);
 
+    // Open the project a link named, once its server is one this installation is signed in to.
+    const following = useRef(false);
+    useEffect(() => {
+        if (linked === null || following.current) return;
+        const held = heldAt(servers, linked.host);
+        if (held === undefined) return;
+        following.current = true;
+        pickServer(held.remoteOrigin);
+        void (async () => {
+            const [listed, local] = await Promise.all([
+                listProjects(held.remoteOrigin),
+                getInterface().vcs.listLocalRepositories().catch(() => null),
+            ]);
+            following.current = false;
+            setLinked(null);
+            if (!listed.ok) {
+                setOperationError(t(SERVER_PROBLEM_KEYS[serverProblemFromTeam(listed.problem).kind]));
+                return;
+            }
+            const found = listed.value.projects.find(entry => entry.id.toLowerCase() === linked.project.toLowerCase());
+            if (found === undefined) {
+                setOperationError(t("launcher.servers.linkNotFound", { server: serverDisplayName(held) }));
+                return;
+            }
+            const copy = localCopyOf(found, local?.success ? local.data.repositories : []);
+            if (copy !== null) {
+                openProject(copy.path);
+                return;
+            }
+            const [titled] = await withProjectTitles(held.remoteOrigin, [found]);
+            if (isEmptyOnServer(found)) setOperationError(t("launcher.servers.linkEmpty", { name: projectTitle(titled ?? found) }));
+            else setCloning(titled ?? found);
+        })();
+    }, [linked, servers, pickServer, openProject, t]);
+
     const newProject = useCallback(async () => {
         if (session !== null) await makeProject(session);
     }, [session, makeProject]);
@@ -417,7 +474,16 @@ export function ServersTab({ onForget, deepLink, addRequest }: ServersTabProps =
     const addModal = adding ? (
         <AddServerModal
             onAdded={serverAdded}
-            onClose={() => { setAdding(false); setPrefill(undefined); }}
+            onClose={() => {
+                setAdding(false);
+                setPrefill(undefined);
+                // Closed without signing in to the server the link is for: the link is let go. Closed
+                // on its last step, the server is on the list by now and the link is being followed.
+                if (linked !== null && heldAt(servers, linked.host) === undefined) setLinked(null);
+            }}
+            initialAddress={prefill}
+            signInWithPassword={signInWithPassword}
+            signInWithBrowser={signInWithBrowser}
         />
     ) : null;
 

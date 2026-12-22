@@ -100,6 +100,8 @@ export const launcher = {
         newProject: "新建專案",
         loading: "正在讀取專案清單",
         noProjects: "該伺服器上暫無專案",
+        linkNotFound: "{server} 上沒有連結中的專案，或目前帳號無權檢視",
+        linkEmpty: "{name} 在伺服器上尚無內容",
         tabs: {
             projects: "專案",
             todos: "我的待辦",

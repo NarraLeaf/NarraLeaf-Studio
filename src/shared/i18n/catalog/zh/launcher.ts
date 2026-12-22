@@ -120,6 +120,8 @@ export const launcher = {
         newProject: "新建项目",
         loading: "正在读取项目列表",
         noProjects: "该服务器上暂无项目",
+        linkNotFound: "{server} 上没有链接中的项目，或当前账号无权查看",
+        linkEmpty: "{name} 在服务器上尚无内容",
         // 同一台服务器的两个视图，名字写在切换它们的标签条上。
         // 成员那一栏用的还是 people.title，两处是同一个词。
         tabs: {

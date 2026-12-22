@@ -113,6 +113,8 @@ export const launcher = {
         newProject: "新しいプロジェクト",
         loading: "プロジェクトの一覧を読んでいる",
         noProjects: "このサーバーにプロジェクトはない",
+        linkNotFound: "{server} にリンク先のプロジェクトがないか、このアカウントでは表示できません",
+        linkEmpty: "{name} にはまだサーバー上の内容がありません",
         // ひとつのサーバーのふたつの見方。切り替えるタブに名前が出る。
         // メンバー側は people.title のまま。どちらも同じ言葉。
         tabs: {
