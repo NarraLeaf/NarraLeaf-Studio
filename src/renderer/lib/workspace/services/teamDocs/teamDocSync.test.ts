@@ -1763,7 +1763,10 @@ describe("following a team project", () => {
         });
     });
 
-    describe("files that travel whole", () => {
+    // Each scenario here waits on real timers, most of them several looks long: half a second a look
+    // where a timer fires on time, and noticeably more on a busy Windows host, where the longest of
+    // them have run past the five seconds a test is given.
+    describe("files that travel whole", { timeout: 20_000 }, () => {
         const SCHEMA = "editor/save-schema.json";
         const VARIABLES = "editor/variables.json";
 
