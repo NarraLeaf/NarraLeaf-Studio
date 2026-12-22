@@ -333,6 +333,61 @@ describe("a team project's documents", () => {
             expect(isTeamFilePath(".loreignore")).toBe(false);
         });
 
+        it("refuses a path that is a kept-out file under another spelling", () => {
+            // Each of these is the file on its right on Windows or macOS, and whoever applies a put
+            // writes where it says.
+            for (const path of [
+                ".GIT/config",
+                ".git./config",
+                "GIT~1/config",
+                ".git::$INDEX_ALLOCATION/config",
+                ".NLSTUDIO/build/last-run.json",
+                ".LORE/config.toml",
+                ".LoreIgnore",
+                "Editor/Story/index.json",
+                "editor/Story-Comments.json",
+                STORY_PATH.toUpperCase(),
+                "editor//variables.json",
+                "editor\\variables.json",
+                "/editor/variables.json",
+            ]) {
+                expect(isTeamFilePath(path), path).toBe(false);
+                expect(isWholeFilePath(path), path).toBe(false);
+            }
+        });
+
+        it("refuses a spelling a disk would resolve to a file that is handled another way", () => {
+            // Each is a document or an asset's bytes on Windows and macOS, and spelled like this it
+            // would be put as a plain file: written raw, past the document's own checks.
+            for (const path of [
+                "Editor/localization/ja.json",
+                "editor/Localization/ja.json",
+                "Editor/variables.json",
+                "editor/Variables.json",
+                "Assets/content/aa/bb/cc",
+                "assets/Content/aa/bb/cc",
+            ]) {
+                expect(isTeamFilePath(path), path).toBe(false);
+                expect(isWholeFilePath(path), path).toBe(false);
+            }
+            const put = (path: string) => applyProjectOp(memory({}), { doc: "file", path }, { op: "put-file", content: { encoding: "utf8", data: "not json" } }, { now: NOW });
+            expect(() => put("Editor/variables.json")).toThrow(/not a file/);
+            expect(() => put("Editor/localization/ja.json")).toThrow(/not a file/);
+            // Where a name is free to take capitals it still may: both spellings are handled alike.
+            expect(isProjectDocumentPath("editor/localization/zh-CN.json")).toBe(true);
+            expect(isTeamFilePath("editor/localization/zh-CN.json")).toBe(true);
+            expect(isTeamFilePath("Notes/Read Me.md")).toBe(true);
+            expect(isWholeFilePath("Notes/Read Me.md")).toBe(true);
+        });
+
+        it("reads a path's area without regard to case", () => {
+            expect(projectAreaOf("editor/ui/x.json")).toBe("ui");
+            expect(projectAreaOf("Editor/UI/x.json")).toBe("ui");
+            expect(projectAreaOf("Assets/content/aa/bb/cc")).toBe("assets");
+            expect(projectAreaOf("EDITOR/story/animations/a.json")).toBe("story");
+            expect(projectAreaOf("editor/save-schema.json")).toBe("config");
+        });
+
         it("puts, replaces and removes a file, and says when nothing changed", () => {
             const view = memory({});
             const doc = { doc: "file", path: "editor/save-schema.json" } as const;

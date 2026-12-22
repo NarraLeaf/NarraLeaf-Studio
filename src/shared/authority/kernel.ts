@@ -27,8 +27,9 @@ export { opClaimKeys } from "@shared/live/ops";
  * 5: an operation that names `__proto__`, `constructor` or `prototype` as an id finds and files
  * nothing; a whole file's bytes belong to the path the edit addressed and to no path its transfer
  * names; an asset that does not say where its bytes come from is not filed; and a path is a team
- * file only if every machine reads it as the same file, so a few paths that travelled under 4 no
- * longer do. A kernel at 4 applies some of what this one refuses.
+ * file only if every machine reads it as the same file and handles it the same way - a document, an
+ * asset's bytes or a plain file - so a few paths that travelled under 4 no longer do. A kernel at 4
+ * applies some of what this one refuses.
  */
 export const KERNEL_VERSION = 5;
 

@@ -72,6 +72,7 @@ export const actions = {
         },
         nothing: "無需處理",
         cacheBusy: "建置或預覽正在使用",
+        storyUnreadable: "故事“{story}”無法讀取",
         noUndo: "無法復原",
         run: "整理",
         failed: "整理未完成：{message}",

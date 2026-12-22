@@ -90,6 +90,7 @@ export const actions = {
         },
         nothing: "Nothing to do",
         cacheBusy: "In use by a build or preview",
+        storyUnreadable: "“{story}” could not be read",
         noUndo: "Cannot be undone",
         run: "Clean Up",
         failed: "Clean-up stopped: {message}",

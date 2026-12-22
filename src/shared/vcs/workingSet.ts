@@ -143,43 +143,104 @@ export function renderWorkingSetIgnoreFile(): string {
  * Accepts either separator; callers on Windows have both spellings in hand.
  */
 export function isVersioned(repositoryRelativePath: string): boolean {
-    const segments = splitRelative(repositoryRelativePath);
+    return versioned(splitRelative(repositoryRelativePath), EXCLUDED_NAMES, ROOT_EXCLUDED_DIRECTORIES);
+}
+
+function versioned(segments: readonly string[], names: ReadonlySet<string>, roots: readonly string[]): boolean {
     if (segments.length === 0) return false;
-    if (segments.some((segment) => segment === ".." || EXCLUDED_NAMES.has(segment))) return false;
+    if (segments.some((segment) => segment === ".." || names.has(segment))) return false;
 
     const relative = segments.join("/");
     if (ATOMIC_WRITE_TEMP_PATTERN.test(relative)) return false;
 
-    return !ROOT_EXCLUDED_DIRECTORIES.some(
-        (directory) => relative === directory || relative.startsWith(`${directory}/`),
-    );
-}
-
-/** Path to segments, tolerating either separator, a leading `./`, and trailing slashes. */
-function splitRelative(repositoryRelativePath: string): string[] {
-    return repositoryRelativePath
-        .split(/[\\/]+/)
-        .filter((segment) => segment.length > 0 && segment !== ".");
+    return !roots.some((directory) => relative === directory || relative.startsWith(`${directory}/`));
 }
 
 /**
- * Whether a path names one file of the working set, and the same one, on every machine.
+ * Characters HFS+ leaves out when it compares names: `.g\u200cit` is `.git` there. The list git guards
+ * `.git` with.
+ */
+const IGNORED_BY_HFS = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+
+/**
+ * One segment as a filesystem that ignores case and form compares it.
  *
- * {@link isVersioned} answers for a path this machine found on its own disk, where the filesystem
- * has already decided what the path means. This answers for a path that **arrived** - from a Team
- * server, or from a teammate through one - and will be written on machines whose filesystems read
- * it differently from the one that sent it. Windows and macOS fold case, so `.NLStudio/x` is
- * Studio's own state and `.GIT/hooks/x` is the repository's hooks; Windows drops trailing dots and
- * spaces (`.lore./x`), answers to a folder's short name (`NLSTUD~1`), reads `a:b` as a stream of
- * the file `a`, and keeps `CON`, `NUL` and their kin for devices whatever extension follows. A path
- * that is ordinary where it was written and one of those where it lands is how a file the working
- * set excludes gets written from outside.
+ * Lower, upper, lower rather than one pass: some letters are not their pair's inverse. U+0131
+ * (dotless i) and U+017F (long s) upper-case to `I` and `S`, and U+212A (the Kelvin sign)
+ * lower-cases to `k`, so each of them names the plain letter's file on a disk that folds case.
  *
- * So this is stricter in two ways. It takes **one spelling only** - forward slashes, no empty, `.`
- * or `..` segment, nothing absolute - so that two strings cannot name one file. And it refuses any
- * path one of those machines would read as something else: a segment with a colon or a control
- * character, ending in a dot or a space, holding `~` before a digit, or named for a device; and
- * any path that {@link isVersioned} excludes once its case is folded.
+ * ⚠ **Wider than any one filesystem's table, on purpose.** A letter whose other case is several
+ * letters becomes them - `ß` is `ss`, the `ﬁ` ligature is `fi` - which NTFS and HFS+ keep apart.
+ * What is asked of the result is whether a path could be one of the names kept out or one of the
+ * paths reserved for a document, and a spelling refused too many costs one file that does not
+ * travel. Every letter a one-to-one table brings to ASCII this brings there too (checked over the
+ * whole of Unicode when the two were made one). Trailing dots and spaces go as Windows drops them.
+ */
+function foldSegment(segment: string): string {
+    return segment
+        .replace(IGNORED_BY_HFS, "")
+        .normalize("NFC")
+        .toLowerCase()
+        .toUpperCase()
+        .toLowerCase()
+        .replace(/[. ]+$/, "");
+}
+
+/**
+ * A path as a filesystem that ignores case and form compares it. Rules that go by path ask of this
+ * too: what a path that arrived is compared in, against the names the working set excludes and
+ * against any path that is reserved for something.
+ */
+export function foldPath(repositoryRelativePath: string): string {
+    return splitRelative(repositoryRelativePath).map(foldSegment).join("/");
+}
+
+/**
+ * The shape of an NTFS short name: at most eight characters ending in `~` and digits, and at most
+ * three of extension. Windows answers `GIT~1` for `.git` and `NLSTUD~1` for `.nlstudio`, and after
+ * four clashes a hashed form (`NL1A2B~1`) nobody can list ahead of time - so the shape is refused,
+ * not a table of names.
+ */
+function isShortNameShape(segment: string): boolean {
+    const dot = segment.indexOf(".");
+    const base = dot < 0 ? segment : segment.slice(0, dot);
+    const extension = dot < 0 ? "" : segment.slice(dot + 1);
+    return base.length <= 8 && /^[^~]+~\d+$/.test(base) && extension.length <= 3 && !extension.includes(".");
+}
+
+/** Reserved on Windows whatever follows the first dot: `nul`, `NUL.txt`, `aux.tar.gz`. */
+const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9\u00b9\u00b2\u00b3])$/i;
+
+/**
+ * Whether Windows would open something other than what the segment spells: it drops trailing dots
+ * and spaces (`.git.` is `.git`), reads a colon as a stream of the name before it
+ * (`.git::$INDEX_ALLOCATION` is the directory `.git`), answers to short names, and keeps `CON`,
+ * `NUL` and their kin for devices whatever extension follows. A control character is no part of
+ * a name there at all.
+ */
+function isRespelledSegment(segment: string): boolean {
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f-\u009f:]/.test(segment) || /[. ]$/.test(segment)) return true;
+    return isShortNameShape(segment) || WINDOWS_DEVICE_NAME.test(segment.split(".")[0].replace(/ +$/, ""));
+}
+
+const FOLDED_EXCLUDED_NAMES: ReadonlySet<string> = new Set([...EXCLUDED_NAMES].map(foldSegment));
+const FOLDED_ROOT_EXCLUDED_DIRECTORIES: readonly string[] = ROOT_EXCLUDED_DIRECTORIES.map(foldPath);
+
+/**
+ * Whether a path **that arrived from somewhere else** names a versioned file on every filesystem.
+ *
+ * {@link isVersioned} is asked about paths read off this machine's disk, where a name is already
+ * what the filesystem made of it. A path a teammate or a server sends is a spelling this machine
+ * has yet to resolve, and Windows and macOS resolve many spellings to one file: `.GIT/config`,
+ * `.git./config`, `GIT~1/config` and `.git::$INDEX_ALLOCATION/config` are all the repository's own
+ * configuration there, and every one of them passes a rule that compares names exactly. A file
+ * written to such a path lands in the directory the rule exists to keep out - and `.git/config`
+ * runs a command the next time git touches the folder.
+ *
+ * So a path from elsewhere has to be spelled one way only - forward slashes, no empty, `.` or `..`
+ * segment, nothing Windows would respell - and has to be versioned both as written and as a
+ * filesystem that ignores case and form compares it.
  *
  * ⚠ **Not a replacement for {@link isVersioned}, and deliberately not folded into it.** That
  * predicate decides what a local repository commits and must agree with the ignore file line for
@@ -187,63 +248,21 @@ function splitRelative(repositoryRelativePath: string): string[] {
  * called `aux.ts` has them in its history; tightening the predicate would take them out of every
  * later commit without a word. Such a file stays versioned here and simply does not travel.
  */
-export function isPortableWorkingPath(relativePath: string): boolean {
-    if (typeof relativePath !== "string" || relativePath.length === 0) return false;
-    if (!relativePath.split("/").every(isPortableSegment)) return false;
-    return isVersioned(relativePath) && !isExcludedOnceFolded(foldWorkingPath(relativePath));
+export function isPortableVersionedPath(repositoryRelativePath: string): boolean {
+    // Asked of what arrived, before anything is known of it: not a string is not a path.
+    if (typeof repositoryRelativePath !== "string") return false;
+    const segments = splitRelative(repositoryRelativePath);
+    if (segments.join("/") !== repositoryRelativePath || segments.some(isRespelledSegment)) return false;
+    if (!versioned(segments, EXCLUDED_NAMES, ROOT_EXCLUDED_DIRECTORIES)) return false;
+
+    const folded = segments.map(foldSegment);
+    if (folded.some((segment) => segment === "" || segment === ".")) return false;
+    return versioned(folded, FOLDED_EXCLUDED_NAMES, FOLDED_ROOT_EXCLUDED_DIRECTORIES);
 }
 
-/** {@link isVersioned}'s three tests, asked of a folded path against the same tables, folded. */
-function isExcludedOnceFolded(folded: string): boolean {
-    const excluded = new Set([...EXCLUDED_NAMES].map(foldSegment));
-    if (folded.split("/").some((segment) => excluded.has(segment))) return true;
-    if (ATOMIC_WRITE_TEMP_PATTERN.test(folded)) return true;
-    return ROOT_EXCLUDED_DIRECTORIES.map(foldWorkingPath).some(
-        (directory) => folded === directory || folded.startsWith(`${directory}/`),
-    );
-}
-
-/**
- * A path in the form two spellings of one file share on a filesystem that folds case: what a path
- * that arrived is compared in, against the names the working set excludes and against any path
- * that is reserved for something.
- *
- * Folded the way those filesystems fold - one character to one character, so `ß` stays `ß` - and
- * without the characters macOS leaves out of a comparison altogether, which is how `.g\u200cit` was
- * once `.git`. Trailing dots and spaces go as Windows drops them.
- */
-export function foldWorkingPath(relativePath: string): string {
-    return relativePath.split("/").map(foldSegment).join("/");
-}
-
-/** Left out of a file name comparison by HFS+ and its successors. The list git guards `.git` with. */
-const IGNORED_IN_COMPARISON = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
-
-function foldSegment(segment: string): string {
-    let folded = "";
-    for (const character of segment.normalize("NFC").replace(IGNORED_IN_COMPARISON, "")) {
-        // Up and back down, because that is the direction the tables go: `ſ` and the Kelvin sign
-        // are `S` and `K` to them. A character whose other case is several characters has no
-        // entry there and stays itself.
-        const upper = character.toUpperCase();
-        const one = [...upper].length === 1 ? upper : character;
-        const lower = one.toLowerCase();
-        folded += [...lower].length === 1 ? lower : one;
-    }
-    return folded.replace(/[. ]+$/, "");
-}
-
-/** Reserved on Windows whatever follows the first dot: `nul`, `NUL.txt`, `aux.tar.gz`. */
-const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[1-9\u00b9\u00b2\u00b3])$/i;
-
-function isPortableSegment(segment: string): boolean {
-    if (segment === "" || segment === "." || segment === "..") return false;
-    // A backslash is a separator on one of the machines; a colon opens a stream or a drive there.
-    if (/[\\:]/.test(segment)) return false;
-    if (/[\u0000-\u001f\u007f-\u009f]/.test(segment)) return false;
-    if (/[. ]$/.test(segment)) return false;
-    // A short name: `NLSTUD~1` is `.nlstudio` to a volume that generates them.
-    if (/~\d/.test(segment)) return false;
-    const stem = segment.split(".")[0].replace(/ +$/, "");
-    return !WINDOWS_DEVICE_NAME.test(stem);
+/** Path to segments, tolerating either separator, a leading `./`, and trailing slashes. */
+function splitRelative(repositoryRelativePath: string): string[] {
+    return repositoryRelativePath
+        .split(/[\\/]+/)
+        .filter((segment) => segment.length > 0 && segment !== ".");
 }

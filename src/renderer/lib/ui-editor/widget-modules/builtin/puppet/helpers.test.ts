@@ -36,13 +36,13 @@ describe("puppet widget helpers", () => {
     });
 
     it("keeps chrome props a patch does not mention", () => {
-        // The chrome (fill, radius, stroke) lives in the same flat props bag, so a patch that dropped
-        // unknown keys would silently reset the box every time the author picked a motion.
-        const patched = patchPuppetProps(
-            element({ assetId: "m", backend: "b", borderRadius: 12, fillVisible: false }),
-            { motion: "idle" },
-        );
-        expect(patched).toMatchObject({
+        // The chrome (fill, radius, stroke) lives in the same flat props bag, which the document
+        // merges a patch into. So the patch is the edit alone: it leaves the box as it is, and an
+        // edit made to several puppets at once does not carry this one's model and box to the others.
+        const before = element({ assetId: "m", backend: "b", borderRadius: 12, fillVisible: false });
+        const patch = patchPuppetProps(before, { motion: "idle" });
+        expect(patch).toEqual({ motion: "idle" });
+        expect({ ...before.props, ...patch }).toEqual({
             borderRadius: 12,
             fillVisible: false,
             assetId: "m",

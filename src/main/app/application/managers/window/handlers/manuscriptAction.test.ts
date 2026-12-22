@@ -31,4 +31,15 @@ describe("manuscript archives", () => {
         expect(readOfficeArchive(Buffer.from("not a zip"))).toEqual({ ok: false, reason: "notOffice" });
         expect(readOfficeArchive(await zipDocxParts([{ name: "a.txt", content: "x" }]))).toEqual({ ok: false, reason: "notOffice" });
     });
+
+    it("reports a sheet that asks for more cells than an import holds as too large", async () => {
+        const rows = Array.from({ length: 500 }, (_unused, index) => `<row r="${index + 1}"><c r="XFD${index + 1}"><v>1</v></c></row>`).join("");
+        const bytes = await zipDocxParts([
+            { name: "xl/workbook.xml", content: "<workbook><sheets><sheet name=\"A\" r:id=\"rId1\"/></sheets></workbook>" },
+            { name: "xl/_rels/workbook.xml.rels", content: "<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>" },
+            { name: "xl/worksheets/sheet1.xml", content: `<worksheet><sheetData>${rows}</sheetData></worksheet>` },
+        ]);
+        expect(bytes.length).toBeLessThan(8 * 1024);
+        expect(readOfficeArchive(bytes)).toEqual({ ok: false, reason: "tooLarge" });
+    });
 });

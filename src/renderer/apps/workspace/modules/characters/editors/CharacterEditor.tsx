@@ -427,7 +427,7 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
         if (entrance && JSON.stringify(character.profile.getEntranceTransform() ?? null) === started) {
             character.profile.setEntranceTransform(entrance);
         }
-        // The dialog avatars the new pictures changed, framed on the head the model finds - the
+        // The dialog avatars the new pictures changed, framed on the head the detector finds - the
         // Auto-frame button's run, limited to those differentials. A framing the author placed stays.
         if (before) {
             await autoFrameAfterArtChange(context, character, before.avatars, loadHeadDetector).catch(() => null);

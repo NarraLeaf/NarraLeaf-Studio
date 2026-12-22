@@ -55,8 +55,17 @@
       }
     }
   </script>
+<% if (moduleScript) { -%>
   <!-- A module, so the bundle can load its chunks with import(); modules are deferred already. -->
   <script type="module" src="<%= script %>"></script>
+<% } else { -%>
+  <!--
+    A classic script on purpose: this window also runs code Studio did not write, and a module
+    could be imported by it (see SINGLE_FILE_APPS in project/build/rendererChunks.js). Deferred, so
+    it runs when a module would.
+  -->
+  <script defer src="<%= script %>"></script>
+<% } -%>
   <link href="<%= style %>" rel="stylesheet">
 </head>
 

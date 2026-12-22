@@ -9,11 +9,10 @@ name: Mirror to GitCode
 # Only release files are copied - installers, blockmaps, update feeds and their signatures - never
 # code. The GitCode repository holds a README and nothing else.
 #
-# A feed is copied only once its signature (latest.yml.sig) is on the GitHub release: Studio refuses
-# an unsigned feed, wherever it is served from. The signatures are made offline and attached by hand
-# after release.yml has published the release, so the copy release.yml starts usually finds none yet
-# and leaves the feeds out with a warning. Run this again once they are attached, or leave it to the
-# nightly run.
+# A feed is copied only with its signature (latest.yml.sig): Studio refuses an unsigned feed,
+# wherever it is served from. release.yml publishes a release only once both feeds are signed, so
+# the copy it starts finds the signatures there. One published by hand without them, or an old tag
+# from before signing, has its feeds left out with a warning.
 #
 # Called by release.yml once the GitHub release is published, and runnable by hand for a tag whose
 # copy failed or never happened (Actions > Mirror to GitCode > Run workflow). Re-running skips the
@@ -101,7 +100,7 @@ jobs:
         run: |
           gh release download "$TAG" --repo "$REPO" --dir release-files \
             -p '*.exe' -p '*.dmg' -p '*.zip' -p '*.blockmap' -p 'latest*.yml'
-          # On their own, because a release that is not signed yet has none, and asking for a
+          # On their own, because a release from before signing has none, and asking for a
           # pattern nothing matches must not fail the files above. The script leaves out any feed
           # whose signature did not arrive.
           gh release download "$TAG" --repo "$REPO" --dir release-files -p 'latest*.yml.sig' \

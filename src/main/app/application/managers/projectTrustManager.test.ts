@@ -111,6 +111,32 @@ describe("ProjectTrustManager", () => {
         expect(manager.isTrusted("D:/games/waiting")).toBe(false);
     });
 
+    it("does not hand a package or a clone the trust of whatever stood at its path before", () => {
+        // The author's own project, vouched for by Studio and so not on the settings list...
+        manager.recordArrival("D:/games/MyGame", "created", T1);
+        expect(manager.isTrusted("D:/games/MyGame")).toBe(true);
+        // ...deleted, and somebody else's package imported to the same name. Both importers record
+        // only into a folder they have just found empty.
+        expect(manager.recordArrival("D:/games/MyGame", "package", T2)).toBe(true);
+        expect(manager.isTrusted("D:/games/MyGame")).toBe(false);
+        expect(manager.getRecord("D:/games/MyGame")).toMatchObject({ origin: "package", seenAt: T2, trustedAt: null, vouchedBy: null });
+        expect(manager.listDistrusted().map(record => record.path)).toContain(manager.getRecord("D:/games/MyGame")!.path);
+
+        // The same for a clone over a project the author had trusted by hand.
+        manager.recordArrival("D:/games/Theirs", "opened", T1);
+        manager.grantTrust("D:/games/Theirs", T1);
+        expect(manager.isTrusted("D:/games/Theirs")).toBe(true);
+        manager.recordArrival("D:/games/Theirs", "remote", T2);
+        expect(manager.isTrusted("D:/games/Theirs")).toBe(false);
+        expect(manager.getRecord("D:/games/Theirs")).toMatchObject({ origin: "remote", trustedAt: null });
+
+        // Opening the folder again afterwards is meeting the same arrival, and keeps what it says.
+        expect(manager.recordArrival("D:/games/Theirs", "opened", T2)).toBe(false);
+        manager.grantTrust("D:/games/Theirs", T2);
+        expect(manager.recordArrival("D:/games/Theirs", "opened", T2)).toBe(false);
+        expect(manager.isTrusted("D:/games/Theirs")).toBe(true);
+    });
+
     it("keeps the more specific origin", () => {
         // A package that was opened later is still a package; a folder that later turns out to
         // have been an import is now known to be one.

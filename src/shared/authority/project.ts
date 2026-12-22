@@ -59,7 +59,7 @@ import type { StoryDocument, StoryId, StoryLibraryEntry, StoryLibraryIndex } fro
 import { applyStoryOpToDocument, storyOpSceneReach } from "@shared/story/applyStoryOp";
 import { createEmptyStoryLibraryIndex } from "@shared/story/storyModel";
 import { applyStoryOpToLibrary } from "./storyFiles";
-import { foldWorkingPath, isPortableWorkingPath } from "@shared/vcs/workingSet";
+import { foldPath, isPortableVersionedPath } from "@shared/vcs/workingSet";
 import { defineEntry, isForbiddenRecordKey, ownEntry } from "@shared/utils/recordKeys";
 import { isValidLocalizationKeyName } from "@shared/types/localization";
 import { STORY_COMMENTS_DOCUMENT_PATH } from "@shared/documents/specs/storyComments";
@@ -178,7 +178,7 @@ const PATTERNS: ReadonlyArray<{ pattern: DocumentPathPattern; spec: ProjectSpec 
  * {@link reservedKinds}. A parameter keeps its place and loses only the case of its name.
  */
 const FOLDED_PATTERNS: ReadonlyArray<{ pattern: DocumentPathPattern; spec: ProjectSpec }> = PROJECT_SPECS.flatMap(spec =>
-    spec.paths.map(path => ({ pattern: compileDocumentPathPattern(foldWorkingPath(path)), spec })),
+    spec.paths.map(path => ({ pattern: compileDocumentPathPattern(foldPath(path)), spec })),
 );
 
 /** Every spec whose pattern a path matches. None for a string that is not a path at all. */
@@ -212,7 +212,7 @@ function specFor(path: string): ProjectSpec | undefined {
  */
 function reservedKinds(path: string): string[] {
     const exact = new Set(specsMatching(PATTERNS, path));
-    return specsMatching(FOLDED_PATTERNS, foldWorkingPath(path)).filter(spec => !exact.has(spec)).map(spec => spec.kind);
+    return specsMatching(FOLDED_PATTERNS, foldPath(path)).filter(spec => !exact.has(spec)).map(spec => spec.kind);
 }
 
 /**
@@ -267,7 +267,7 @@ export function projectAreaOf(path: string): ProjectArea {
             return byKind;
         }
     }
-    const folded = foldWorkingPath(path);
+    const folded = foldPath(path);
     if (folded.startsWith("editor/story/") || folded === "editor/transform-presets.json") {
         return "story";
     }
@@ -293,25 +293,54 @@ export const ASSET_CONTENT_ROOT = "assets/content";
  *
  * ⚠ **Asked of a path that arrived, and answered for every machine it will be written on.** The
  * path is a member's or a server's to choose and a Studio writes the file it names, so this is the
- * stricter of the working set's two questions (`isPortableWorkingPath`): one spelling, and nothing
+ * stricter of the working set's two questions (`isPortableVersionedPath`): one spelling, and nothing
  * Windows or macOS would read as a different file. The exceptions above are compared the way those
  * filesystems compare, for the same reason - `.LoreIgnore` is the ignore file there - and a path
  * that is a document to them and not as spelled is refused with them (see `reservedKinds`).
  */
 export function isTeamFilePath(path: string): boolean {
-    if (!isPortableWorkingPath(path)) {
+    // A put names a path somebody else chose, and whoever applies it writes there: it has to be the
+    // same file on every disk (see isPortableVersionedPath), and it may not be one of the paths
+    // below under another spelling either - `Editor/Story/index.json` is the story library on
+    // Windows and macOS.
+    if (!isPortableVersionedPath(path) || !travelsAsFile(path)) {
         return false;
     }
-    const folded = foldWorkingPath(path);
+    // Asked again of the path as a disk that folds case reads it, against every document's
+    // pattern folded the same way: so the answer does not rest on a pattern being written in
+    // lower case, and a path that is one document as spelled and another once folded is refused
+    // with the rest (see `reservedKinds`).
+    const folded = foldPath(path);
     if (NEVER_PUT_WHOLE.has(folded) || reservedKinds(path).length > 0) {
+        return false;
+    }
+    // What is done with a put goes by its path as well: a document is parsed by its spec before it
+    // is kept, and an asset's bytes are a file named by their digest. Those rules read the spelling,
+    // so `Editor/localization/ja.json` would be written raw over a document nobody parsed, and
+    // `Assets/content/...` reconciled as an ordinary file. A path is shared only when it is handled
+    // the same way under both spellings.
+    return folded === path || (travelsAsFile(folded) && handlingOf(folded) === handlingOf(path));
+}
+
+/** How a put at a path is handled: as a document of one kind, as an asset's bytes, or as a plain file. */
+function handlingOf(path: string): string {
+    const kind = specFor(path)?.kind;
+    if (kind !== undefined) {
+        return `document:${kind}`;
+    }
+    return path === ASSET_CONTENT_ROOT || path.startsWith(`${ASSET_CONTENT_ROOT}/`) ? "asset-content" : "file";
+}
+
+function travelsAsFile(path: string): boolean {
+    if (path === ".loreignore" || path === STORY_COMMENTS_DOCUMENT_PATH || path === STORY_LIBRARY_FILE) {
         return false;
     }
     return specFor(path)?.kind !== "story";
 }
 
-/** The three files no whole-file put may address, in the form {@link foldWorkingPath} gives. */
+/** The three files no whole-file put may address, in the form {@link foldPath} gives. */
 const NEVER_PUT_WHOLE: ReadonlySet<string> = new Set(
-    [".loreignore", STORY_COMMENTS_DOCUMENT_PATH, STORY_LIBRARY_FILE].map(foldWorkingPath),
+    [".loreignore", STORY_COMMENTS_DOCUMENT_PATH, STORY_LIBRARY_FILE].map(foldPath),
 );
 
 /**
