@@ -23,6 +23,12 @@
  * holds an address, a length, a fingerprint and a path, and no content - so it is small, and losing
  * it costs a transfer that starts again rather than a file that is wrong.
  *
+ * **A file is asked about every time it is touched.** The window that names a file is held to the
+ * two places a transfer may keep one, where its request arrives. That is one look, and a transfer
+ * goes back to the file on every attempt, for as long as it takes - so each transfer keeps the
+ * project folder it was allowed for, in the journal too, and each time asks again and opens by a
+ * handle proved to be that file. See `transferBoundary.ts`.
+ *
  * ## What is deliberately not here
  *
  * No pacing figure, no chunk size, no fairness rule. Those existed when bytes and sentences shared
@@ -30,6 +36,7 @@
  * operating system is better at deciding whose packet goes first than a constant is.
  */
 import { createHash } from "node:crypto";
+import type { FileHandle } from "node:fs/promises";
 import { unpatchedFs, unpatchedFsPromises as fs } from "../../../../utils/unpatchedFs";
 import path from "node:path";
 import { Transform } from "node:stream";
@@ -56,6 +63,9 @@ import {
     sentenceIn,
     type BlobTarget,
 } from "./blobRequest";
+import { openTransferFile, partial, sameFolder, transferFileStands } from "./transferBoundary";
+
+export { partial };
 
 /** Where the transfers in flight are written down, under the user data directory. */
 export const JOURNAL = "live-transfers.json";
@@ -102,6 +112,8 @@ interface Entry {
     readonly direction: TeamTransferDirection;
     /** The file on this disk: what is being sent, or where what is arriving belongs. */
     readonly localPath: string;
+    /** The project folder that file was allowed for. See `TransferFile.root`. */
+    root: string;
     readonly size: number;
     readonly digest: string;
     bytes: number;
@@ -122,9 +134,17 @@ interface JournalLine {
     label: string;
     direction: TeamTransferDirection;
     localPath: string;
+    /** Empty in a line a Studio from before this wrote: see {@link TeamTransfers.resume}. */
+    root: string;
     size: number;
     digest: string;
 }
+
+/** What is said of a file a transfer may no longer touch. Not retried: the next look answers the same. */
+const MOVED: TeamTransferProblem = {
+    kind: "unavailable",
+    detail: "that file is no longer where the project lets a transfer keep one",
+};
 
 function keyOf(remoteOrigin: string, project: string, transferId: string): string {
     // None of the three can hold a newline: two are ids and one is a URL.
@@ -140,17 +160,22 @@ export class TeamTransfers {
 
     /* --------------------------------------------------------------------- what a window asks */
 
-    public async handle(request: TeamTransferRequest): Promise<TeamTransferOutcome> {
+    /**
+     * `projectPath` is the project the asking window has open, which is what its file was held to.
+     * Given by the main process, never read from the request.
+     */
+    public async handle(request: TeamTransferRequest, projectPath?: string): Promise<TeamTransferOutcome> {
         await this.load();
+        const root = projectPath ?? "";
         switch (request.action) {
             case "offer":
-                return this.offer(request);
+                return this.offer(request, root);
             case "collect":
-                return this.collect(request);
+                return this.collect(request, root);
             case "abandon":
                 return this.abandon(request);
             case "resume":
-                return this.resume(request);
+                return this.resume(request, root);
             case "status":
                 return { ok: true, kind: "transfers", transfers: this.views() };
         }
@@ -193,6 +218,7 @@ export class TeamTransfers {
      */
     private async offer(
         request: Extract<TeamTransferRequest, { action: "offer" }>,
+        root: string,
     ): Promise<TeamTransferOutcome> {
         const target = this.targetFor(request.remoteOrigin, request.project, request.transferId);
         if ("problem" in target) {
@@ -201,7 +227,15 @@ export class TeamTransfers {
 
         let measured: { size: number; digest: string };
         try {
-            measured = await measure(request.source);
+            const held = await openTransferFile(
+                { root, direction: "out", transferId: request.transferId, localPath: request.source },
+                "file",
+                "read",
+            );
+            if (held === null) {
+                return { ok: false, problem: MOVED };
+            }
+            measured = await measureHeld(held);
         } catch (cause) {
             return {
                 ok: false,
@@ -232,6 +266,7 @@ export class TeamTransfers {
             label: request.label,
             direction: "out",
             localPath: request.source,
+            root,
             size: measured.size,
             digest: measured.digest,
         });
@@ -248,9 +283,14 @@ export class TeamTransfers {
      */
     private collect(
         request: Extract<TeamTransferRequest, { action: "collect" }>,
+        root: string,
     ): TeamTransferOutcome {
         if (!Number.isSafeInteger(request.size) || request.size < 0) {
             return { ok: false, problem: { kind: "refused", detail: "that file was announced with no usable length" } };
+        }
+        if (root === "") {
+            // Nothing says where it may be written. A window with a project always gives one.
+            return { ok: false, problem: MOVED };
         }
         this.begin({
             remoteOrigin: request.remoteOrigin,
@@ -259,6 +299,7 @@ export class TeamTransfers {
             label: request.label,
             direction: "in",
             localPath: request.destination,
+            root,
             size: request.size,
             digest: request.digest,
         });
@@ -288,8 +329,8 @@ export class TeamTransfers {
                 this.entries.delete(key);
                 count += 1;
                 // Half a file, beside where the whole one belongs. Taken out here rather than left
-                // for a later run to wonder about.
-                if (entry.direction === "in") {
+                // for a later run to wonder about - where it is still this transfer's to take out.
+                if (entry.direction === "in" && (await transferFileStands(entry))) {
                     await fs.rm(partial(entry.localPath), { force: true });
                 }
             }
@@ -307,16 +348,34 @@ export class TeamTransfers {
         return { ok: true, kind: "accepted", count };
     }
 
-    /** Pick up whatever this project left unfinished, in this run or in an earlier one. */
-    private resume(
+    /**
+     * Pick up whatever this project left unfinished, in this run or in an earlier one.
+     *
+     * ⚠ **Only what belongs to the folder the asking window has open.** A project is named by its
+     * id, and two folders on one disk may hold the same project: a second clone, a copy. What was
+     * left unfinished in one is not the other's to pick up - its files are in a folder that window
+     * was never held to. A line from before the folder was written down has none: it is taken by
+     * the first window whose project its file is in, and by no other.
+     */
+    private async resume(
         request: Extract<TeamTransferRequest, { action: "resume" }>,
-    ): TeamTransferOutcome {
+        root: string,
+    ): Promise<TeamTransferOutcome> {
         let count = 0;
-        for (const entry of this.entries.values()) {
-            if (entry.remoteOrigin !== request.remoteOrigin || entry.project !== request.project) {
+        for (const entry of [...this.entries.values()]) {
+            if (entry.remoteOrigin !== request.remoteOrigin || entry.project !== request.project || root === "") {
                 continue;
             }
             if (entry.state === "done" || entry.running) {
+                continue;
+            }
+            if (entry.root === "") {
+                if (!(await transferFileStands({ ...entry, root }))) {
+                    continue;
+                }
+                entry.root = root;
+                this.save();
+            } else if (!sameFolder(entry.root, root)) {
                 continue;
             }
             entry.attempt = 0;
@@ -393,6 +452,12 @@ export class TeamTransfers {
         entry.timer.unref?.();
     }
 
+    /** Stop a transfer whose file is no longer one it may touch, and say which. */
+    private refuse(entry: Entry): void {
+        this.deps.log(`[Team] stopped carrying ${entry.transferId}: its file is no longer where a transfer may keep one`);
+        this.stop(entry, MOVED);
+    }
+
     /** Stop for good, without waiting to be asked again. */
     private stop(entry: Entry, problem: TeamTransferProblem): void {
         entry.problem = problem;
@@ -432,7 +497,13 @@ export class TeamTransfers {
             return;
         }
 
-        const source = unpatchedFs.createReadStream(entry.localPath, { start: known.received });
+        // Asked about and opened anew on every attempt: see `transferBoundary.ts`.
+        const held = await openTransferFile(entry, "file", "read");
+        if (held === null) {
+            this.refuse(entry);
+            return;
+        }
+        const source = held.createReadStream({ start: known.received });
         const answer = await sendBlob(target.target, {
             source: this.deps.slow() ? source.pipe(slowly(SLOW_BYTES_PER_SECOND)) : source,
             offset: known.received,
@@ -477,12 +548,30 @@ export class TeamTransfers {
         }
 
         const staging = partial(entry.localPath);
+        // Asked before a folder is made for it, and again by the open: see `transferBoundary.ts`.
+        if (!(await transferFileStands(entry))) {
+            this.refuse(entry);
+            return;
+        }
         await fs.mkdir(path.dirname(staging), { recursive: true });
-        const already = await sizeOf(staging);
+        const landing = await openTransferFile(entry, "partial", "append");
+        if (landing === null) {
+            this.refuse(entry);
+            return;
+        }
+        let already: number;
+        try {
+            already = (await landing.stat()).size;
+        } catch (cause) {
+            await landing.close().catch(() => undefined);
+            throw cause;
+        }
         entry.bytes = already;
 
-        if (already < entry.size) {
-            const sink = unpatchedFs.createWriteStream(staging, { flags: "a" });
+        if (already >= entry.size) {
+            await landing.close();
+        } else {
+            const sink = landing.createWriteStream();
             let outcome: { status: number; wrote: number } | "overrun";
             try {
                 outcome = await receiveBlob(target.target, {
@@ -532,7 +621,13 @@ export class TeamTransfers {
             return;
         }
 
-        const measured = await measure(staging);
+        // Read back through a handle of its own, proved the same way as the one it was written by.
+        const landed = await openTransferFile(entry, "partial", "read");
+        if (landed === null) {
+            this.refuse(entry);
+            return;
+        }
+        const measured = await measureHeld(landed);
         if (measured.digest !== entry.digest || measured.size !== entry.size) {
             // Checked rather than assumed. A file put together from an interrupted transfer with a
             // gap in it is a file that looks fine until somebody opens it.
@@ -541,6 +636,12 @@ export class TeamTransfers {
             return;
         }
 
+        // The last look before the name is given to what landed. What follows goes by the name,
+        // which is the one thing that cannot be done by a handle.
+        if (!(await transferFileStands(entry))) {
+            this.refuse(entry);
+            return;
+        }
         await fs.mkdir(path.dirname(entry.localPath), { recursive: true });
         // Removed first: on Windows a rename will not replace a file that is already there, and a
         // replacement is exactly what this is when an asset's content is being changed.
@@ -658,6 +759,7 @@ export class TeamTransfers {
                     label: entry.label,
                     direction: entry.direction,
                     localPath: entry.localPath,
+                    root: entry.root,
                     size: entry.size,
                     digest: entry.digest,
                 }));
@@ -678,11 +780,6 @@ export class TeamTransfers {
 
 /* ----------------------------------------------------------------------------------- helpers */
 
-/** Where a file being collected is written until every byte of it is there. */
-export function partial(destination: string): string {
-    return `${destination}.nlpart`;
-}
-
 /**
  * How long a file is and what it hashes to, without reading it into anything.
  *
@@ -691,9 +788,18 @@ export function partial(destination: string): string {
  * the one thing standing between an interrupted transfer and an asset that opens as nonsense.
  */
 export async function measure(file: string): Promise<{ size: number; digest: string }> {
+    return measureStream(unpatchedFs.createReadStream(file));
+}
+
+/** {@link measure}, of a file that is held open. Closes it. */
+async function measureHeld(held: FileHandle): Promise<{ size: number; digest: string }> {
+    return measureStream(held.createReadStream({ start: 0 }));
+}
+
+async function measureStream(stream: AsyncIterable<unknown>): Promise<{ size: number; digest: string }> {
     const hash = createHash("sha256");
     let size = 0;
-    for await (const chunk of unpatchedFs.createReadStream(file)) {
+    for await (const chunk of stream) {
         const bytes = chunk as Buffer;
         size += bytes.length;
         hash.update(bytes);
@@ -761,6 +867,7 @@ function readLine(value: unknown): JournalLine | null {
         label: text("label") ?? transferId,
         direction,
         localPath,
+        root: text("root") ?? "",
         size,
         digest,
     };

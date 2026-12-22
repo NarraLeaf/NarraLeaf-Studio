@@ -55,6 +55,7 @@ import type { StageCaptureRequest } from "@shared/utils/stageCapture";
 import type { SaveCompatibilityStamp } from "@shared/types/saveCompatibility";
 import type { PreviewStudioBlueprintOpenPayload } from "@shared/types/previewStudioBlueprintOpen";
 import type { PluginPermissionDecision, PluginPermissionRequest } from "@shared/types/pluginPermissions";
+import type { FrameInputNotice } from "@shared/types/frameInput";
 import type { ServerTrustPromptProps } from "@shared/types/serverTrust";
 import type { PrivilegedActor, PrivilegedWriteBatchEntry } from "@shared/types/privileged";
 import type {
@@ -1158,6 +1159,8 @@ export const IPCInterface: RendererPreloadedInterface = {
             ipcClient.invoke(IPCEventType.pluginLocaleList, {}),
         onLocalesChanged: (handler: (change: { version: number }) => void) =>
             ipcClient.onMessage(IPCEventType.pluginLocalesChanged, handler),
+        onFrameInput: (handler: (notice: FrameInputNotice) => void) =>
+            ipcClient.onMessage(IPCEventType.pluginFrameInput, handler),
         registryFetch: () =>
             ipcClient.invoke(IPCEventType.pluginRegistryFetch, {}),
         registryIcon: (pluginId: string) =>

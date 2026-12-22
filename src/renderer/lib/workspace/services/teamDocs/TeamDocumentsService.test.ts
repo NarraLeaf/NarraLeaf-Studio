@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { TeamConnection } from "@shared/types/team";
+import { teamProjectDocTopic, type TeamConnection } from "@shared/types/team";
 import { KERNEL_VERSION } from "@shared/authority/kernel";
 import { createEmptyStoryDocument } from "@shared/story/storyModel";
 import { applyStoryOpToDocument } from "@shared/story/applyStoryOp";
@@ -15,6 +15,8 @@ const team = vi.hoisted(() => ({
     /** Where the connection stands when the project asks for it. */
     connection: null as unknown,
     connected: new Set<(message: unknown) => void>(),
+    /** Whoever listens for what the server publishes. */
+    events: new Set<(message: unknown) => void>(),
     calls: [] as Array<{ method: string; params: Record<string, unknown> }>,
     answer: (_method: string, _params: Record<string, unknown>): unknown => ({ ok: false, problem: { kind: "offline" } }),
 }));
@@ -29,7 +31,10 @@ vi.mock("@/lib/app/bridge", () => ({
             },
             subscribe: async () => ({ success: true }),
             unsubscribe: async () => ({ success: true }),
-            onEvent: () => ({ cancel: () => undefined }),
+            onEvent: (listener: (message: unknown) => void) => {
+                team.events.add(listener);
+                return { cancel: () => team.events.delete(listener) };
+            },
         },
     }),
 }));
@@ -75,6 +80,7 @@ describe("a project opened before its server has answered", () => {
 
     beforeEach(() => {
         team.connected.clear();
+        team.events.clear();
         team.calls.length = 0;
         team.answer = (method, params) => {
             if (method === "doc.head") return { ok: true, value: { kernel: KERNEL_VERSION, compatible: true, session: "link-1", seq: 4, prunedThrough: 0, mayEdit: true } };
@@ -89,6 +95,8 @@ describe("a project opened before its server has answered", () => {
         let next = 100;
         const world = {
             store,
+            /** Held, the next write of the follow's state waits for it before it lands. */
+            slow: null as Promise<void> | null,
             story: createEmptyStoryDocument({ id: STORY, name: "Story", now: NOW, generateId: () => `00000000-0000-4000-8000-${(++next).toString(16).padStart(12, "0")}` }) as StoryDocument,
             write(id: string) {
                 const block = { id, kind: "nodeAction", parentId: null, childrenIds: [], payload: { action: "narration", text: { textId: `t-${id}`, role: "narration", value: id } } } as unknown as StoryBlock;
@@ -101,6 +109,7 @@ describe("a project opened before its server has answered", () => {
                 getRemote: async () => `${REMOTE}/${PROJECT}`,
                 getServerSession: async () => (signedIn ? {} : null),
                 setTeamManaged: () => undefined,
+                setRemote: async () => undefined,
                 commit: async () => ({ revision: "r1" }),
             },
             [Services.Story]: {
@@ -110,10 +119,19 @@ describe("a project opened before its server has answered", () => {
                 listStories: () => [{ id: STORY, name: "Story" }],
                 flushPendingChanges: async () => undefined,
             },
-            [Services.ServiceAssets]: { readStore: async () => ({ ok: true, data: structuredClone(world.store) }) },
+            [Services.ServiceAssets]: {
+                readStore: async () => ({ ok: true, data: structuredClone(world.store) }),
+                writeStore: async (_name: string, written: unknown) => { world.store = structuredClone(written); return { ok: true }; },
+            },
             [Services.FileSystem]: {
                 createDir: async () => ({ ok: true }),
-                write: async (_path: string, text: string) => { world.store = JSON.parse(text); return { ok: true }; },
+                write: async (_path: string, text: string) => {
+                    const slow = world.slow;
+                    world.slow = null;
+                    await slow;
+                    world.store = JSON.parse(text);
+                    return { ok: true };
+                },
             },
             [Services.WorkspaceFreeze]: { getReason: () => null, onChanged: () => () => undefined, thaw: () => undefined },
             [Services.UI]: { notifications: { warning: () => undefined, info: () => undefined } },
@@ -126,7 +144,9 @@ describe("a project opened before its server has answered", () => {
         } as unknown as WorkspaceContext;
         const service = new TeamDocumentsService();
         const open = () => (service as unknown as { init(ctx: WorkspaceContext, depend: () => Promise<void>): Promise<void> }).init(ctx, async () => undefined);
-        return { world, service, open, close: () => service.dispose(ctx) };
+        /** As the workspace brings a service up, which is what lets it be asked for its context later. */
+        const bringUp = () => service.initialize(ctx, async () => undefined);
+        return { world, service, open, bringUp, close: () => service.dispose(ctx) };
     }
     const followed = () => ({ version: 1, project: PROJECT, state: { seq: 4, files: {} } });
     const sent = () => team.calls.filter(call => call.method === "doc.intent").map(call => call.params.op as { op: string; block?: { id: string } });
@@ -143,6 +163,31 @@ describe("a project opened before its server has answered", () => {
         await vi.waitFor(() => expect(service.getView()?.state).toBe("online"));
         expect(sent().map(op => op.block?.id).sort()).toEqual(["early", "later"]);
         close();
+    });
+
+    it("keeps where a personal copy came from when the follow was still saving its state as the copy was made", async () => {
+        // That write was on its way to disk. It landed after the record of where the copy came
+        // from, and replaced it: the copy could no longer be put back on the team project.
+        team.connection = connection("ready");
+        const { world, service, bringUp } = workspace(followed());
+        await bringUp();
+        await vi.waitFor(() => expect(service.getView()?.state).toBe("online"));
+        let land!: () => void;
+        world.slow = new Promise<void>(resolve => (land = resolve));
+        // A teammate's edit arrives, and this window saves where it stands.
+        const block = { id: "theirs", kind: "nodeAction", parentId: null, childrenIds: [], payload: { action: "narration", text: { textId: "t-theirs", role: "narration", value: "theirs" } } };
+        const effect = { seq: 5, clientId: "bob:1", by: "bob", at: NOW, document: { doc: "story", storyId: STORY }, op: { op: "insert-block", sceneId: Object.keys(world.story.scenes)[0]!, block, target: { parentId: null } } };
+        for (const listener of [...team.events]) listener({ remoteOrigin: REMOTE, topic: teamProjectDocTopic(PROJECT), payload: { kind: "doc-effect", effect } });
+        await vi.waitFor(() => expect(world.slow).toBeNull());
+
+        const made = service.detach();
+        await settle();
+        land();
+        await made;
+        await settle();
+
+        expect(world.store).toMatchObject({ project: PROJECT, detached: { remote: `${REMOTE}/${PROJECT}` } });
+        expect(service.getDetached()).toEqual({ remote: `${REMOTE}/${PROJECT}`, project: PROJECT });
     });
 
     it("keeps where the copy stood when the author is not signed in at all, for a session that is", async () => {

@@ -599,6 +599,12 @@ describe("a plugin app across a realm boundary", () => {
         // Nothing pressed: a plugin cannot put something on the clipboard by itself.
         await expect(realmEndpoint.call(REALM_CLIPBOARD_WRITE, "unasked")).rejects.toThrow(/only just after the author/);
         expect(written).toEqual([]);
+        // Nor by saying the author pressed or typed something: what a frame says of its own
+        // views is not what Studio goes by. The view that stands for no view is on every plugin.
+        await realmEndpoint.call("ui.views.pressed", 0).catch(() => undefined);
+        await realmEndpoint.call("ui.views.key", 0, { key: "c", code: "KeyC", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false, repeat: false });
+        await expect(realmEndpoint.call(REALM_CLIPBOARD_WRITE, "unasked")).rejects.toThrow(/only just after the author/);
+        expect(written).toEqual([]);
 
         const copied: unknown[] = [];
         app.services.ui.actions.register({
@@ -826,6 +832,15 @@ describe("a plugin app across a realm boundary", () => {
                 await expect(realmEndpoint.call("ui.editors.open", { id: "studio.story", title: "Mine now", component: 1 }))
                     .rejects.toThrow(/already open under the id "studio.story", and it is not this plugin's/);
                 expect(store.getEditorTabs()).toEqual([before]);
+
+                // Asked to close it outright, it is refused: a plugin closes the tabs it opened.
+                await expect(realmEndpoint.call("ui.editors.close", "studio.story"))
+                    .rejects.toThrow(/was not opened by this plugin/);
+                await expect(realmEndpoint.call("ui.editors.close", "studio.story", "main"))
+                    .rejects.toThrow(/was not opened by this plugin/);
+                expect(store.getEditorTabs()).toEqual([before]);
+                // A tab that is not there at all is one already closed, and nothing is wrong.
+                await realmEndpoint.call("ui.editors.close", "com.example.demo.never-opened");
 
                 // Its own tab it may open again, which is how a tab's payload is updated.
                 await realmEndpoint.call("ui.editors.open", { id: "com.example.demo.t", title: "T", component: 1, payload: { n: 1 } });

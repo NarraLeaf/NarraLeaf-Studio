@@ -121,6 +121,7 @@ import type {
     PluginStorageWriteResult,
 } from "./pluginCapabilities";
 import { AppEventToken } from "./app";
+import type { FrameInputNotice } from "./frameInput";
 import type { LocaleContribution } from "@shared/i18n";
 import type { VcsServerProbe } from "./vcs";
 import type {
@@ -1635,6 +1636,11 @@ export interface RendererPreloadedInterface {
         reportLoadError(pluginId: string, error: string | null): Promise<RequestStatus<PluginListItem>>;
         getLocaleContributions(): Promise<RequestStatus<{ contributions: LocaleContribution[] }>>;
         onLocalesChanged(handler: (change: { version: number }) => void): AppEventToken;
+        /**
+         * Input the page cannot see, because it landed inside a frame of another origin: told by
+         * the main process, which sees it before any page or frame does. See `FrameInputNotice`.
+         */
+        onFrameInput(handler: (notice: FrameInputNotice) => void): AppEventToken;
         registryFetch(): Promise<RequestStatus<PluginRegistryFetchResult>>;
         /** A store thumbnail as a `data:` URL, fetched and cached by main. Null when there is none. */
         registryIcon(pluginId: string): Promise<RequestStatus<{ icon: string | null }>>;

@@ -518,6 +518,7 @@ export const settings = {
         probe: {
             unreachable: "該位址沒有回應",
             notAServer: "該位址有回應，但不是 NarraLeaf Team 伺服器",
+            notAnAddress: "這不是伺服器位址，伺服器位址以 nlteam:// 開頭",
             untrusted: "該位址的伺服器未被信任",
             failed: "無法檢查該位址"
         },

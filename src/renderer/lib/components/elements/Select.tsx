@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { useFloatingLayer } from "../layout/floatingLayer";
+import { useFloatingPortalTarget } from "../layout/floatingPortalTarget";
 import { Check } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import type { TranslationKey } from "@shared/i18n";
@@ -54,6 +55,11 @@ export interface SelectProps {
     menuDataAttributes?: Record<`data-${string}`, string | undefined>;
     /** Optional z-index override for the dropdown menu panel. */
     menuZIndex?: number;
+    /**
+     * The widest a portaled menu grows to fit its options, in pixels. The trigger's own width is
+     * still the least it is; options wider than this truncate. Unset, the window is the bound.
+     */
+    portalMenuMaxWidth?: number;
     /**
      * Accessible name for the trigger.
      *
@@ -193,6 +199,7 @@ export function Select({
     menuClassName = "",
     menuDataAttributes,
     menuZIndex,
+    portalMenuMaxWidth,
     inspectOnly = false,
     readOnly = false,
     ariaLabel,
@@ -205,6 +212,7 @@ export function Select({
     // Menus, outside-click and viewport measurements all belong to the window this control is
     // drawn in, which is a detached editor's when the control sits inside one.
     const hostWindow = useHostWindow();
+    const portalTarget = useFloatingPortalTarget();
     const { t } = useTranslation();
     const mixed = useMixedValue(ownMixed);
     const value = mixed ? undefined : ownValue;
@@ -369,7 +377,7 @@ export function Select({
             // needs it. A portaled menu is clipped by nothing but the viewport, so that is the only
             // bound here, and it slides along the edge rather than shrinking when it runs out.
             if (naturalMenuWidthRef.current === null) {
-                naturalMenuWidthRef.current = measureNaturalWidth(menuEl);
+                naturalMenuWidthRef.current = Math.min(measureNaturalWidth(menuEl), portalMenuMaxWidth ?? Number.POSITIVE_INFINITY);
             }
             const roomRight = hostWindow.innerWidth - trigger.left - SELECT_MENU_GAP_PX;
             const roomLeft = trigger.right - SELECT_MENU_GAP_PX;
@@ -405,7 +413,7 @@ export function Select({
             hostWindow.removeEventListener("resize", positionPortalMenu);
             hostWindow.removeEventListener("scroll", positionPortalMenu, true);
         };
-    }, [isOpen, portalMenu, menuPlacement, menuZIndex, options.length, value]);
+    }, [isOpen, portalMenu, menuPlacement, menuZIndex, portalMenuMaxWidth, options.length, value]);
 
     const selectedOption = options.find(option => option.value === value);
 
@@ -603,7 +611,7 @@ export function Select({
             )}
 
             {dropdownPanel &&
-                (portalMenu ? createPortal(dropdownPanel, hostWindow.document.body) : dropdownPanel)}
+                (portalMenu ? createPortal(dropdownPanel, portalTarget ?? hostWindow.document.body) : dropdownPanel)}
         </div>
     );
 }

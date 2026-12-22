@@ -187,8 +187,8 @@ export class TeamManager {
      * Separate from {@link call} because it is separate in kind: a call is a named method with JSON
      * on either side, and this is a stream that runs for minutes. See `@shared/types/teamTransfer`.
      */
-    transfer(request: TeamTransferRequest): Promise<TeamTransferOutcome> {
-        return this.files.handle(request);
+    transfer(request: TeamTransferRequest, projectPath?: string): Promise<TeamTransferOutcome> {
+        return this.files.handle(request, projectPath);
     }
 
     /* ------------------------------------------------------------ what a screen sees */

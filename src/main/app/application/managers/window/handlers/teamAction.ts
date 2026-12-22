@@ -46,7 +46,7 @@ import type { TeamTransferOutcome, TeamTransferRequest } from "@shared/types/tea
 import { WindowAppType } from "@shared/types/window";
 
 import type { TrustedBuildOutput } from "../../build/trustedBuildOutput";
-import { partial } from "../../team/TeamTransfers";
+import { fileIsInAssetContent, fileIsOwnScratch, partial } from "../../team/transferBoundary";
 import { requireTeamReach, TeamReachRefusedError } from "../../team/teamWindowReach";
 import type { OpenBuildFile } from "../../team/uploadRequest";
 import { AppWindow } from "../appWindow";
@@ -212,7 +212,9 @@ export class TeamTransferHandler extends IPCHandler<IPCEventType.teamTransfer> {
                     },
                 } satisfies TeamTransferOutcome;
             }
-            return window.app.getTeamManager().transfer(request);
+            // With the project it was allowed for: the transfer asks again each time it goes back
+            // to the file, which is long after this answer. See `transferBoundary.ts`.
+            return window.app.getTeamManager().transfer(request, projectPathOf(window));
         });
     }
 }
@@ -229,94 +231,6 @@ export function fileNamedBy(request: TeamTransferRequest): string | null {
 }
 
 /**
- * Whether a path names a file below a project's asset content store (`assets/content`).
- *
- * ⚠ **Resolved on both sides before comparing, and compared at a separator.** `…/lantern-house`
- * must not read as inside `…/lantern`, and `…/content/../../scripts` must not read as inside the
- * store either - this is the only check standing between a window and a file the main process
- * would otherwise happily read or write on its behalf.
- *
- * ⚠ **And compared again through the links on disk.** A project is a folder somebody else may
- * have made, and a link inside it - `assets`, the store itself, a shard directory, or the file -
- * would take the read or the write wherever it points while the path still spells the store. So the
- * part of each path that exists is resolved to where it really is before the second comparison; the
- * part that does not exist yet is created fresh by the transfer and cannot be a link.
- *
- * ⚠ **The second comparison starts at the project folder, not at the store.** Resolving the store
- * and comparing against that follows a link at `assets` or `assets/content` on both sides at once,
- * and every file below it then reads as inside. An author may keep a project behind a link of their
- * own; below the project, the store has to be where it is spelled.
- *
- * The store itself is not a file in it. Undefined for a window with no project: a launcher has no
- * store to be inside, so nothing is.
- */
-export async function fileIsInAssetContent(projectPath: string | undefined, file: string): Promise<boolean> {
-    if (projectPath === undefined || projectPath === "") {
-        return false;
-    }
-    const store = path.resolve(projectPath, "assets", "content");
-    if (!isStrictlyBelow(store, path.resolve(file))) {
-        return false;
-    }
-    const [realProject, realFile] = await Promise.all([realpathOfExisting(projectPath), realpathOfExisting(file)]);
-    return isStrictlyBelow(path.join(realProject, "assets", "content"), realFile);
-}
-
-/** What a transfer's own copy may be called: its id, a UUID as `crypto.randomUUID()` spells one. */
-const SCRATCH_NAME = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-
-/**
- * Whether the file a request names is its own copy in the project's scratch folder: exactly
- * `.nlstudio/team/outbox/<transfer id>` for a file going up, and `.nlstudio/team/inbox/<transfer id>`
- * for one coming down.
- *
- * One file per request rather than a folder to be inside of, so nothing else under `.nlstudio` is
- * reachable, nor a second transfer's file. Compared letter for letter, on a disk that folds case as
- * on one that does not: the renderer spells these names itself, so another spelling is not its own.
- * And compared again through the links on disk, for {@link fileIsInAssetContent}'s reason: for a
- * file coming down, the name its bytes are written under until all of them are there as well.
- */
-export async function fileIsOwnScratch(projectPath: string | undefined, request: TeamTransferRequest): Promise<boolean> {
-    if (projectPath === undefined || projectPath === "" || (request.action !== "offer" && request.action !== "collect")) {
-        return false;
-    }
-    if (!SCRATCH_NAME.test(request.transferId)) {
-        return false;
-    }
-    const own = [".nlstudio", "team", request.action === "offer" ? "outbox" : "inbox", request.transferId];
-    const file = request.action === "offer" ? request.source : request.destination;
-    if (!path.isAbsolute(file) || path.resolve(file) !== path.resolve(projectPath, ...own)) {
-        return false;
-    }
-    const realProject = await realpathOfExisting(projectPath);
-    const written = path.join(realProject, ...own);
-    return await realpathOfExisting(written) === written
-        && (request.action === "offer" || await realpathOfExisting(partial(written)) === partial(written));
-}
-
-function isStrictlyBelow(directory: string, file: string): boolean {
-    return file.startsWith(directory.endsWith(path.sep) ? directory : directory + path.sep);
-}
-
-/** A path with its longest existing prefix replaced by where that prefix really is. */
-async function realpathOfExisting(target: string): Promise<string> {
-    let existing = path.resolve(target);
-    const rest: string[] = [];
-    for (;;) {
-        try {
-            return path.join(await fs.realpath(existing), ...rest);
-        } catch {
-            const parent = path.dirname(existing);
-            if (parent === existing) {
-                return path.resolve(target);
-            }
-            rest.unshift(path.basename(existing));
-            existing = parent;
-        }
-    }
-}
-
-/**
  * Whether a file is in the asset content store of the project this window has open.
  *
  * For one that is `arriving`, the name its bytes are written under until all of them are there
@@ -325,14 +239,25 @@ async function realpathOfExisting(target: string): Promise<string> {
  * that comes down, appended wherever it points, before anything compared a digest.
  */
 async function withinAssetContent(window: AppWindow, file: string, arriving: boolean): Promise<boolean> {
-    const projectPath = (window.getProps() as { projectPath?: string } | undefined)?.projectPath;
+    const projectPath = projectPathOf(window);
     return (await fileIsInAssetContent(projectPath, file))
         && (!arriving || (await fileIsInAssetContent(projectPath, partial(file))));
 }
 
 async function isOwnScratch(window: AppWindow, request: TeamTransferRequest): Promise<boolean> {
-    const props = window.getProps() as { projectPath?: string } | undefined;
-    return fileIsOwnScratch(props?.projectPath, request);
+    return fileIsOwnScratch(projectPathOf(window), request);
+}
+
+/** The project a window has open, or undefined for one with none. */
+function projectPathOf(window: AppWindow): string | undefined {
+    return (window.getProps() as { projectPath?: string } | undefined)?.projectPath;
+}
+
+// Where they were before `transferBoundary.ts`, for what reads them from here.
+export { fileIsInAssetContent, fileIsOwnScratch };
+
+function isStrictlyBelow(directory: string, file: string): boolean {
+    return file.startsWith(directory.endsWith(path.sep) ? directory : directory + path.sep);
 }
 
 /**

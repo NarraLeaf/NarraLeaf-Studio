@@ -177,7 +177,7 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         }
         this.connectionToken?.cancel();
         this.connectionToken = null;
-        this.sync?.stop();
+        void this.sync?.stop();
         this.sync = null;
         this.target = null;
         this.emit();
@@ -384,9 +384,12 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         this.stopFreezeWatch = null;
         this.connectionToken?.cancel();
         this.connectionToken = null;
-        this.sync?.stop();
+        // The follow wrote its state into the store this ends by writing. Stopped, it asks for no
+        // more writes of it; the ones it had asked for land before anything below is written.
+        const stopped = this.sync?.stop();
         this.sync = null;
         this.target = null;
+        await stopped;
         const reason = freeze.getReason();
         if (reason?.kind === "live-session" && reason.session === TEAM_FREEZE_SESSION) {
             freeze.thaw();
@@ -822,6 +825,7 @@ const UNSHARED_REASON_KEYS: Readonly<Record<TeamUnsharedReason, TranslationKey>>
     reserved: "workspace.shell.team.docs.unsharedReasons.reserved" as TranslationKey,
     name: "workspace.shell.team.docs.unsharedReasons.name" as TranslationKey,
     respelled: "workspace.shell.team.docs.unsharedReasons.respelled" as TranslationKey,
+    taken: "workspace.shell.team.docs.unsharedReasons.taken" as TranslationKey,
 };
 
 /** How many files a notice about several lists by name; the rest are counted. */

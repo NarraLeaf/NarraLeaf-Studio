@@ -212,11 +212,22 @@ export function createPluginRealmHost(
 
     // When the author last pressed, typed or chose something of this plugin's: in one of its
     // views, in what Studio draws for them, or an action, a key or a rail button of its own.
+    // Set only from what Studio saw for itself - its own components being used, and the input
+    // the main process reports - and never from anything the plugin's frame sends.
     let actedAt = 0;
+    const views = createPluginViewHost(endpoint, options.viewUrl, {
+        pluginName: app.plugin.name,
+        pluginId: app.plugin.id,
+        // In one of its views, or in what Studio drew for one: the view host saw it.
+        onAuthorAct: () => {
+            actedAt = Date.now();
+        },
+    });
+    // Outside any view - an action, a key, a rail button of the plugin's, used in Studio's page.
     const acted = (): void => {
         actedAt = Date.now();
+        views.authorActed();
     };
-    const views = createPluginViewHost(endpoint, options.viewUrl, { pluginName: app.plugin.name, onAuthorAct: acted });
     /** Tabs this plugin opened. Their contents are drawn by the plugin, so they close with it. */
     const openedTabs = new Set<string>();
     /** Close a tab of this plugin's, in whichever group it is by now. */
@@ -835,14 +846,17 @@ export function createPluginRealmHost(
             if (typeof tabId !== "string") {
                 throw new TypeError("A tab is closed by its id");
             }
-            const group = typeof groupId === "string" ? groupId : undefined;
-            // Its own tab is closed wherever the author has moved it to. Any other is looked for
-            // where it always was: in the group named, or the first.
-            if (openedTabs.delete(tabId)) {
-                closeOwnTab(tabId, group);
-            } else {
-                services.ui.editors.close(tabId, group);
+            // A tab this plugin opened, and no other: the rest are Studio's and other plugins',
+            // with the author's work in them. Its own is closed wherever the author has moved it.
+            if (!openedTabs.delete(tabId)) {
+                // Nothing open under that id is a tab already gone - closed twice, or closed by
+                // the author first - and nothing is wrong.
+                if (options.tabs && !options.tabs.isOpen(tabId)) {
+                    return;
+                }
+                throw new Error(`The editor tab "${tabId}" was not opened by this plugin, and a plugin closes only the tabs it opened`);
             }
+            closeOwnTab(tabId, typeof groupId === "string" ? groupId : undefined);
         },
         ...views.methods,
 

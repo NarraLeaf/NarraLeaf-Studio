@@ -1083,6 +1083,18 @@ input[type="radio"]:focus {
     }
 
     /**
+     * What Studio draws over the window for a plugin (`mountLayerOver`). The menu is Studio's own
+     * component, sized for Studio's own rows; a plugin's rows are whatever it sent, so here the
+     * menu has a width it stops at and long words break instead of widening it.
+     */
+    .nl-guest-layer [data-context-menu="true"] {
+        max-width: 22.5rem;
+        /* Over the menu's own inline bound, which is the height of the window. */
+        max-height: min(calc(100vh - 16px), 32rem) !important;
+        overflow-wrap: anywhere;
+    }
+
+    /**
      * The titlebar paints at z-[20000], above every overlay layer, so a modal's full-window
      * backdrop slides underneath it and leaves the strip bright. While any `.nl-modal-backdrop` is
      * mounted the titlebar lays the same dim over itself instead. `pointer-events: none` keeps the

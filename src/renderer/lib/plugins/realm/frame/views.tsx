@@ -25,9 +25,10 @@ import {
     REALM_VIEW_FAILED,
     REALM_VIEW_FREEZE,
     REALM_AMBIENT_VIEW,
+    REALM_MENU_KEYS,
     REALM_VIEW_KEY,
+    isStudioKey,
     REALM_VIEW_MOUNT,
-    REALM_VIEW_PRESSED,
     REALM_VIEW_TIP,
     REALM_VIEW_UNMOUNT,
     REALM_VIEW_UPDATE,
@@ -112,21 +113,6 @@ function readFreeze(raw: RealmViewFreeze | undefined): RealmViewFreeze {
     return raw && raw.frozen === true ? { frozen: true, reason: String(raw.reason ?? "") } : NOT_FROZEN;
 }
 
-const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta"]);
-/** The keys that walk a menu and choose from it. */
-const MENU_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Home", "End"]);
-
-/**
- * The keys Studio is told about: Escape, the function keys, and anything pressed with Ctrl, Alt
- * or the command key - what a shortcut or a dismissal is made of. Plain typing stays in the view.
- */
-function isStudioKey(event: KeyboardEvent): boolean {
-    if (MODIFIER_KEYS.has(event.key)) {
-        return false;
-    }
-    return event.key === "Escape" || /^F\d{1,2}$/.test(event.key) || event.ctrlKey || event.metaKey || event.altKey;
-}
-
 function applyAppearance(doc: Document, appearance: RealmViewAppearance): void {
     const root = doc.documentElement;
     root.className = appearance.className;
@@ -151,15 +137,14 @@ export function createRealmViews(
 
     /**
      * Start drawing in a document Studio put on screen. Studio's page hears nothing of what
-     * happens inside a frame, so two things are passed on from here: a press, which is what
-     * closes a menu left open outside, and the keys Studio may want.
+     * happens inside a frame, so the keys Studio may want are passed on from here. A press is
+     * not: Studio learns of one from the main process, which saw it, and takes nobody's word.
      */
     const adopt = (doc: Document, view: number, standIn?: number): (() => void) => {
         documents.add(doc);
         if (appearance) {
             applyAppearance(doc, appearance);
         }
-        const onPress = (): void => endpoint.send(REALM_VIEW_PRESSED, view, standIn);
         const onKey = (event: KeyboardEvent): void => {
             // After the plugin's own handlers, which may have answered the key themselves.
             if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
@@ -167,7 +152,7 @@ export function createRealmViews(
             }
             // A context menu that is up is walked with the arrows, as Studio's menus are - and
             // those keys then do nothing else here: no caret moves, no button is pressed.
-            const forMenu = contextMenuIsOpen() && MENU_KEYS.has(event.key);
+            const forMenu = contextMenuIsOpen() && REALM_MENU_KEYS.has(event.key);
             if (forMenu) {
                 event.preventDefault();
             } else if (!isStudioKey(event)) {
@@ -184,7 +169,6 @@ export function createRealmViews(
             };
             endpoint.send(REALM_VIEW_KEY, view, key, standIn);
         };
-        doc.addEventListener("pointerdown", onPress, true);
         doc.addEventListener("keydown", onKey);
         // Tooltips: which control, and when, is decided here, by the code Studio's own window
         // runs; the bubble is Studio's to draw, since nothing drawn here can leave the view.
@@ -208,7 +192,6 @@ export function createRealmViews(
         return () => {
             stopTips();
             documents.delete(doc);
-            doc.removeEventListener("pointerdown", onPress, true);
             doc.removeEventListener("keydown", onKey);
         };
     };

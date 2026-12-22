@@ -29,7 +29,13 @@ export type TeamUnsharedReason =
     /** No file of its own on every disk, for a reason none of the above names. */
     | "name"
     /** Another spelling of a file the project already shares. See `surveySince`. */
-    | "respelled";
+    | "respelled"
+    /**
+     * The server would not take the file for where it is: the project has a folder at its path, a
+     * file where one of its folders would be, or another spelling of it that this window has not
+     * been told of. Only the server knows every path the project has, so this one is its answer.
+     */
+    | "taken";
 
 /** One file that is not kept in step, and why. */
 export type TeamUnsharedFile = {
@@ -71,7 +77,7 @@ function isCarriedOtherwise(path: string): boolean {
  *
  * Asked of a path as the disk lists it: versioned, forward slashes.
  */
-export function unsharedName(path: string): { reason: Exclude<TeamUnsharedReason, "respelled">; part?: string } | null {
+export function unsharedName(path: string): { reason: Exclude<TeamUnsharedReason, "respelled" | "taken">; part?: string } | null {
     if (isTeamFilePath(path)) {
         return null;
     }

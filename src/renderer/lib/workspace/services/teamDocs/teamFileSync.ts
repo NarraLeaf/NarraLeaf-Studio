@@ -429,8 +429,18 @@ export async function surveySince(
         }
         changes.push({ path, bytes: await ports.read(path) });
     }
-    for (const path of removed) changes.push({ path, bytes: null });
-    return { changes, unshared, merged, heldBack };
+    // What was removed goes after what was put, so a file that was moved is never missing from the
+    // project between the two. Except a removal that a put here waits on: a file made where a
+    // folder was, or a folder where a file was. The server turns such a put away for as long as
+    // the old path stands, so those go first.
+    const put = changes.filter(change => change.bytes !== null).map(change => `${foldPath(change.path)}/`);
+    const first: TeamFileChange[] = [];
+    for (const path of removed) {
+        const gone = `${foldPath(path)}/`;
+        const inTheWay = put.some(made => made.startsWith(gone) || gone.startsWith(made));
+        (inTheWay ? first : changes).push({ path, bytes: null });
+    }
+    return { changes: [...first, ...changes], unshared, merged, heldBack };
 }
 
 /**

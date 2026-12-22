@@ -93,6 +93,57 @@ export function useWindowOverlayHost(): HTMLElement {
     return current;
 }
 
+/**
+ * The rank, among the window root's children, of what floats over the window's content without
+ * being Studio's own: above every panel, seam and sash, below a dialog (`z-50`) and the title bar.
+ */
+const GUEST_LAYER_RANK = 40;
+
+/**
+ * Mount `layer` where something that floats over `origin` on somebody else's behalf belongs.
+ *
+ * Studio's own menus and popovers go to the body, above the whole window. What Studio draws for a
+ * plugin - a menu, a list, a tooltip - is the plugin's doing in every way that matters to what it
+ * may cover, so it goes here instead: a box of no size that is its own stacking context, which
+ * caps whatever z-index the things inside it carry.
+ *
+ *  - `origin` in the window's content (a panel, an editor tab): under the window root, ranked
+ *    above the content and below every dialog and the title bar. A dialog of Studio's that opens
+ *    while a plugin's menu is up covers the menu.
+ *  - `origin` inside a dialog: straight after that dialog in the overlay layer, at the dialog's
+ *    own rank. Above the dialog it belongs to, and below any dialog opened after that one.
+ *
+ * `layer` is the caller's element, re-homed as the overlay host is: by identity, so nothing drawn
+ * in it is remounted. A window with no marked root (a detached editor, a test) keeps it on the
+ * body, where the rank still applies.
+ */
+export function mountLayerOver(origin: Element, layer: HTMLElement): void {
+    const doc = origin.ownerDocument;
+    layer.style.position = "fixed";
+    layer.style.top = "0";
+    layer.style.left = "0";
+    layer.style.width = "0";
+    layer.style.height = "0";
+    const host = overlayHosts.get(doc);
+    if (host?.contains(origin)) {
+        let dialog: Element = origin;
+        while (dialog.parentElement && dialog.parentElement !== host) {
+            dialog = dialog.parentElement;
+        }
+        const rank = doc.defaultView?.getComputedStyle(dialog).zIndex ?? "";
+        layer.style.zIndex = /^-?\d+$/.test(rank) ? rank : "50";
+        if (layer.parentElement !== host || layer.previousElementSibling !== dialog) {
+            host.insertBefore(layer, dialog.nextSibling);
+        }
+        return;
+    }
+    const parent = doc.querySelector<HTMLElement>(`[${WINDOW_ROOT_ATTRIBUTE}]`) ?? doc.body;
+    layer.style.zIndex = String(GUEST_LAYER_RANK);
+    if (layer.parentElement !== parent) {
+        parent.appendChild(layer);
+    }
+}
+
 /** Test seam: forget the window's host so each case starts from an empty document. */
 export function resetWindowOverlayHostForTests(): void {
     const host = overlayHosts.get(document);

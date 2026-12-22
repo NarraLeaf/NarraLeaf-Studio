@@ -897,7 +897,14 @@ export type VcsServerProbe =
     /** Nothing answered at that address. */
     | { kind: "unreachable"; detail: string }
     /** Something answered and it was not a NarraLeaf Team server. */
-    | { kind: "not-a-server"; detail: string };
+    | { kind: "not-a-server"; detail: string }
+    /**
+     * What was typed is not a server address, and no machine was asked anything: another scheme
+     * (a browser's `https://`), no scheme, or a path after the host. Told apart from
+     * `not-a-server` because what the author corrects is different - the address, where that one
+     * says the address reached the wrong thing.
+     */
+    | { kind: "not-an-address" };
 
 /**
  * A signed-in session, as Studio holds it.
