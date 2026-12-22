@@ -739,9 +739,11 @@ export function createPluginRealmHost(
      */
     const ownAsset = (raw: unknown): Asset => {
         const named = requireRecord(raw, "An asset");
-        const found = typeof named.id === "string"
-            ? services.assets.get(named.type as AssetType, named.id)
-            : undefined;
+        // Both are the plugin's own text, so they are looked up among what the catalogue holds and
+        // not among what any object answers to.
+        const catalogue = services.assets.getMap() as unknown as Record<string, Record<string, Asset>>;
+        const ofType = typeof named.type === "string" && Object.hasOwn(catalogue, named.type) ? catalogue[named.type] : undefined;
+        const found = ofType && typeof named.id === "string" && Object.hasOwn(ofType, named.id) ? ofType[named.id] : undefined;
         if (!found) {
             throw new Error("No such asset in this project");
         }

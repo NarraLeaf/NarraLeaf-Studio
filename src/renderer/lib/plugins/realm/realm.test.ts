@@ -314,6 +314,14 @@ describe("a plugin app across a realm boundary", () => {
         await vi.waitFor(() => expect(app.services.assets.getMap()).toEqual({ image: {} }));
     });
 
+    it("looks an asset up among the project's, whatever its type and id are spelt like", async () => {
+        const { app, fake } = await connect();
+        for (const [type, id] of [["constructor", "prototype"], ["__proto__", "toString"], ["image", "constructor"]]) {
+            await expect(app.services.assets.fetch({ type, id } as never)).rejects.toThrow(/No such asset/);
+        }
+        expect(fake.fetched).toEqual([]);
+    });
+
     it("hands the frame the enums its copy of the plugin module exports", async () => {
         const { realmEndpoint } = await connect();
         const init = await realmEndpoint.call<{ constants: Record<string, Record<string, string>> }>("init");
