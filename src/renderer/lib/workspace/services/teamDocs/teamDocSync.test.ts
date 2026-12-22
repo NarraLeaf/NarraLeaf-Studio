@@ -2595,8 +2595,6 @@ describe("following a team project", () => {
                 ada.disk.delete(FIRST);
                 ada.writeFile(RENAMED, "edited");
                 await afterScan();
-                await afterScan();
-                await afterScan();
 
                 const kept = ada.sync.getView().conflicts.map(conflict => conflict.kind === "file" && [conflict.path, new TextDecoder().decode(conflict.mine!)]);
                 expect(kept).toEqual([[RENAMED, "edited"]]);
@@ -2604,7 +2602,6 @@ describe("following a team project", () => {
                 expect(Object.fromEntries(ada.disk)).toEqual({ [RENAMED]: "same" });
                 // The look after sends the rename, so "use mine" has somewhere to put the edit.
                 ada.writeFile(RENAMED, "same");
-                await afterScan();
                 await afterScan();
                 expect(Object.fromEntries(server.files)).toEqual({ [RENAMED]: "same" });
                 expect(server.respellingsRefused).toEqual([RENAMED]);
@@ -3017,7 +3014,8 @@ describe("following a team project", () => {
                 bob.writeFile(OTHER, "other, edited");
                 await afterScan();
                 expect(Object.fromEntries(ada.disk)).toEqual({ [OTHER]: "other, edited" });
-            });
+                // Eight looks, and a look is over half a second where a timer has a coarse tick.
+            }, 15_000);
 
             it("sends a file renamed under it by the folder the project has, so a file that names it still finds it", async () => {
                 // The file's own name changed, and so did the file that imports it, in one look.
