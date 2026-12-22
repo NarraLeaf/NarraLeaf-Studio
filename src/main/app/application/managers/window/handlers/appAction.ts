@@ -99,6 +99,13 @@ export class AppTerminateHandler extends IPCHandler<IPCEventType.appTerminate> {
 
     public handle(window: AppWindow, data: IPCEvents[IPCEventType.appTerminate]["data"]) {
         if (!data.err) {
+            // A preview's page runs the game, and what ends there is the preview. Studio's own
+            // code in that window never asks without an error, so the only caller this answers
+            // is one that should not be able to close every project the author has open.
+            if (window.getWindowType() === WindowAppType.DevMode) {
+                window.forceClose();
+                return this.success(void 0 as never);
+            }
             window.app.quit();
             return this.success(void 0 as never);
         }

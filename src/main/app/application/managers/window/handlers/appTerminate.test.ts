@@ -102,4 +102,15 @@ describe("AppTerminateHandler", () => {
 
         expect(calls).toEqual(["quit"]);
     });
+
+    it("closes a preview that asks to end without an error, and leaves Studio running", () => {
+        // The page of a Dev Mode window runs the game; a game ending is not Studio ending.
+        const { addWindow, calls } = makeApp();
+        addWindow(WindowAppType.Workspace);
+        const preview = addWindow(WindowAppType.DevMode);
+
+        handler.handle(preview, { err: null });
+
+        expect(calls).toEqual(["close:dev-mode"]);
+    });
 });
