@@ -27,6 +27,7 @@ import {
     REALM_VIEW_KEY,
     REALM_VIEW_MOUNT,
     REALM_VIEW_PRESSED,
+    REALM_VIEW_TIP,
     REALM_VIEW_UNMOUNT,
     REALM_VIEW_UPDATE,
     type RealmComponentRef,
@@ -35,8 +36,10 @@ import {
     type RealmViewFreeze,
     type RealmViewKey,
     type RealmViewMount,
+    type RealmViewTip,
 } from "../protocol";
 import type { RealmViewRegistry } from "../realmApp";
+import { setTooltipDelay, startTooltipTracking } from "@/lib/tooltip/tooltipController";
 import { NOT_FROZEN, RealmFreezeContext } from "./freeze";
 import { RealmViewContext, connectStandIns, contextMenuIsOpen, type RealmViewContextValue } from "./standIns";
 
@@ -182,7 +185,27 @@ export function createRealmViews(
         };
         doc.addEventListener("pointerdown", onPress, true);
         doc.addEventListener("keydown", onKey);
+        // Tooltips: which control, and when, is decided here, by the code Studio's own window
+        // runs; the bubble is Studio's to draw, since nothing drawn here can leave the view.
+        const stopTips = startTooltipTracking(doc, target => {
+            if (endpoint.closed) {
+                return;
+            }
+            if (!target) {
+                endpoint.send(REALM_VIEW_TIP, view, null, standIn);
+                return;
+            }
+            const box = target.anchor.getBoundingClientRect();
+            const tip: RealmViewTip = {
+                rect: { x: box.left, y: box.top, width: box.width, height: box.height },
+                text: target.text,
+                side: target.side,
+                ...(target.shortcut ? { shortcut: target.shortcut } : {}),
+            };
+            endpoint.send(REALM_VIEW_TIP, view, tip, standIn);
+        });
         return () => {
+            stopTips();
             documents.delete(doc);
             doc.removeEventListener("pointerdown", onPress, true);
             doc.removeEventListener("keydown", onKey);
@@ -232,6 +255,7 @@ export function createRealmViews(
                 throw new Error("The view's frame cannot be reached from the plugin's frame");
             }
             appearance = request.appearance;
+            setTooltipDelay(appearance.tipDelay);
             const view: MountedView = {
                 root: createRoot(container),
                 document: doc,
@@ -261,6 +285,7 @@ export function createRealmViews(
         [REALM_VIEW_UNMOUNT]: (id: number) => unmount(id),
         [REALM_VIEW_APPEARANCE]: (next: RealmViewAppearance) => {
             appearance = next;
+            setTooltipDelay(next.tipDelay);
             for (const doc of documents) {
                 applyAppearance(doc, next);
             }

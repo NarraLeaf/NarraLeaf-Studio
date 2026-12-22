@@ -116,6 +116,11 @@ export const PRIVILEGED_SUBSCRIPTIONS: readonly string[] = ["agent.network.onFra
  *  - `ui.views.pressed`: a pointer went down inside the view. Studio's page sees nothing of what
  *    happens in a frame, so this is what closes a menu left open outside it.
  *  - `ui.views.key`: see the stand-ins, below.
+ *  - `ui.views.tip`: the pointer has come to rest on a control in the view that has a tooltip
+ *    (`data-tip`), or has left it. The view works out which control and when, with the same
+ *    code Studio's window uses; Studio draws the bubble, in its page, beside that control. A
+ *    view's document is clipped to its rectangle, so a bubble drawn inside it would be cut off
+ *    at the panel's edge - and would not be Studio's.
  */
 export const REALM_VIEW_MOUNT = "realm.view.mount";
 export const REALM_VIEW_UPDATE = "realm.view.update";
@@ -123,6 +128,7 @@ export const REALM_VIEW_UNMOUNT = "realm.view.unmount";
 export const REALM_VIEW_APPEARANCE = "realm.view.appearance";
 export const REALM_VIEW_FAILED = "ui.views.failed";
 export const REALM_VIEW_PRESSED = "ui.views.pressed";
+export const REALM_VIEW_TIP = "ui.views.tip";
 
 /**
  * Stand-ins: what a plugin's view cannot draw, because it ends at its own edge.
@@ -212,7 +218,20 @@ export type RealmViewAppearance = {
     className: string;
     style: string;
     lang: string;
+    /** How long the pointer rests on a control before its tooltip shows, in milliseconds. */
+    tipDelay: number;
 };
+
+/** A tooltip to draw: the words, and the control they belong to, in the view's coordinates. */
+export type RealmViewTip = {
+    rect: RealmRect;
+    text: string;
+    side: "top" | "bottom" | "left" | "right";
+    /** The key that does what the control does, already formatted. */
+    shortcut?: string;
+};
+/** The longest tooltip drawn; the rest is cut. */
+export const REALM_TIP_MAX_LENGTH = 500;
 
 /**
  * Whether the controls in a view that write project data are switched off right now, and the one

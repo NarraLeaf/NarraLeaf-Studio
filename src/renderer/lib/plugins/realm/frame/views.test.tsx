@@ -10,6 +10,7 @@ import {
     REALM_VIEW_KEY,
     REALM_VIEW_MOUNT,
     REALM_VIEW_PRESSED,
+    REALM_VIEW_TIP,
     REALM_VIEW_UNMOUNT,
     REALM_VIEW_UPDATE,
     type RealmViewMount,
@@ -22,7 +23,7 @@ import { createRealmViews } from "./views";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const open: RealmEndpoint[] = [];
-const APPEARANCE = { className: "nl-studio", style: "--nl-primary: 1 2 3;", lang: "ja" };
+const APPEARANCE = { className: "nl-studio", style: "--nl-primary: 1 2 3;", lang: "ja", tipDelay: 0 };
 
 /** A view frame as the plugin's frame sees it: a window with a document that has a root and no script. */
 function viewFrame() {
@@ -41,6 +42,7 @@ function connect() {
         [REALM_VIEW_FAILED]: (view: number, message: string) => void heard.push(["failed", view, message]),
         [REALM_VIEW_PRESSED]: (view: number) => void heard.push(["pressed", view]),
         [REALM_VIEW_KEY]: (view: number, key: unknown) => void heard.push(["key", view, key]),
+        [REALM_VIEW_TIP]: (view: number, tip: unknown) => void heard.push(["tip", view, tip]),
     });
     const frames = new Map<string, Window>();
     const registry = createRealmViews(frameEndpoint, { findFrame: name => frames.get(name) ?? null, document });
@@ -170,7 +172,7 @@ describe("drawing a plugin's component into a view", () => {
         const ref = registry.component(Greeting);
         await mount({ view: 1, frame: "a", component: ref });
         await mount({ view: 2, frame: "b", component: ref });
-        await hostEndpoint.call(REALM_VIEW_APPEARANCE, { className: "nl-studio nl-reduce-motion", style: "--nl-primary: 9 9 9;", lang: "en" });
+        await hostEndpoint.call(REALM_VIEW_APPEARANCE, { className: "nl-studio nl-reduce-motion", style: "--nl-primary: 9 9 9;", lang: "en", tipDelay: 0 });
         for (const view of [a, b]) {
             expect(view.doc.documentElement.className).toBe("nl-studio nl-reduce-motion");
             expect(view.doc.documentElement.style.getPropertyValue("--nl-primary")).toBe("9 9 9");
@@ -291,6 +293,57 @@ describe("keys pressed inside a view", () => {
         });
         await settle();
         expect(heard.filter(entry => entry[0] === "key")).toEqual([]);
+    });
+});
+
+describe("a control in a view that has a tooltip", () => {
+    const Toolbar = () => (
+        <div>
+            <button id="save" data-tip="Save the list" data-tip-shortcut="Ctrl+S" data-tip-side="bottom">Save</button>
+            <button id="plain">Plain</button>
+        </div>
+    );
+    const over = (element: Element | null | undefined): void => {
+        element?.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 5, clientY: 5 }));
+    };
+    const tips = (heard: Array<[string, ...unknown[]]>) => heard.filter(entry => entry[0] === "tip");
+    const settle = () => new Promise(resolve => setTimeout(resolve, 30));
+
+    it("asks Studio for the bubble once the pointer has rested on it, and to take it down after", async () => {
+        const { registry, frames, mount, heard } = connect();
+        const view = viewFrame();
+        frames.set("v1", view.window);
+        await mount({ view: 6, frame: "v1", component: registry.component(Toolbar) });
+        over(view.doc.getElementById("save"));
+        await vi.waitFor(() => expect(tips(heard)).toHaveLength(1));
+        expect(tips(heard)[0]).toEqual(["tip", 6, {
+            rect: { x: 0, y: 0, width: 0, height: 0 },
+            text: "Save the list",
+            side: "bottom",
+            shortcut: "Ctrl+S",
+        }]);
+        // Nothing is drawn in the view itself: it would be cut off at the view's edge.
+        expect(view.doc.querySelector("[role='tooltip']")).toBeNull();
+        view.doc.getElementById("save")?.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+        await vi.waitFor(() => expect(tips(heard).at(-1)).toEqual(["tip", 6, null]));
+    });
+
+    it("says nothing for a control without one, or once the view is gone", async () => {
+        const { registry, frames, mount, heard, hostEndpoint } = connect();
+        const view = viewFrame();
+        frames.set("v1", view.window);
+        await mount({ view: 6, frame: "v1", component: registry.component(Toolbar) });
+        over(view.doc.getElementById("plain"));
+        await settle();
+        expect(tips(heard)).toEqual([]);
+        const save = view.doc.getElementById("save");
+        await act(async () => {
+            await hostEndpoint.call(REALM_VIEW_UNMOUNT, 6);
+        });
+        over(save);
+        over(view.doc.body);
+        await settle();
+        expect(tips(heard)).toEqual([]);
     });
 });
 

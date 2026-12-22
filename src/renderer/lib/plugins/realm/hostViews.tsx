@@ -17,7 +17,9 @@
 import React from "react";
 import { Puzzle } from "lucide-react";
 import { WorkspacePanelErrorBoundary } from "@/apps/workspace/components/WorkspacePanelErrorBoundary";
+import { createPortal } from "react-dom";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { TOOLTIP_BUBBLE_CLASS, getTooltipDelay, onTooltipDelayChange, placeTooltip } from "@/lib/tooltip";
 import type { RealmEndpoint, RealmMethod } from "./endpoint";
 import {
     StandInLayer,
@@ -29,6 +31,7 @@ import {
 import {
     REALM_ICON_MAX_LENGTH,
     REALM_NOTIFICATION_MAX_LENGTH,
+    REALM_TIP_MAX_LENGTH,
     REALM_STANDINS_PER_VIEW,
     REALM_STANDIN_EVENT,
     REALM_STANDIN_HIDE,
@@ -39,12 +42,14 @@ import {
     REALM_VIEW_KEY,
     REALM_VIEW_MOUNT,
     REALM_VIEW_PRESSED,
+    REALM_VIEW_TIP,
     REALM_VIEW_UNMOUNT,
     REALM_VIEW_UPDATE,
     type RealmComponentRef,
     type RealmViewAppearance,
     type RealmViewFreeze,
     type RealmViewMount,
+    type RealmViewTip,
 } from "./protocol";
 
 /** Whatever props Studio gives the panel, tab or preview; they are passed to the plugin as they are. */
@@ -72,7 +77,12 @@ type ViewAttachment = {
     fail(message: string): void;
     /** Called with the view's stand-ins whenever they change. */
     showStandIns(standIns: StandInState[]): void;
+    /** Called with the tooltip to draw beside the view, or null to take it down. */
+    showTip(tip: ViewTip | null): void;
 };
+
+/** A tooltip, and the frame whose coordinates its rectangle is in. */
+type ViewTip = RealmViewTip & { frame: HTMLIFrameElement };
 
 type ViewController = {
     readonly viewUrl: string;
@@ -94,7 +104,86 @@ type ViewController = {
 
 function readAppearance(doc: Document): RealmViewAppearance {
     const root = doc.documentElement;
-    return { className: root.className, style: root.style.cssText, lang: root.lang };
+    return { className: root.className, style: root.style.cssText, lang: root.lang, tipDelay: getTooltipDelay() };
+}
+
+const TIP_SIDES = ["top", "bottom", "left", "right"] as const;
+
+/** What a frame sent as a tooltip, as something safe to draw - or null when it is not one. */
+export function sanitizeTip(raw: unknown): RealmViewTip | null {
+    if (typeof raw !== "object" || raw === null) {
+        return null;
+    }
+    const tip = raw as Record<string, unknown>;
+    const rect = tip.rect as Record<string, unknown> | null | undefined;
+    const text = typeof tip.text === "string" ? tip.text.slice(0, REALM_TIP_MAX_LENGTH) : "";
+    const numbers = [rect?.x, rect?.y, rect?.width, rect?.height];
+    if (!text.trim() || !numbers.every(value => typeof value === "number" && Number.isFinite(value))) {
+        return null;
+    }
+    const [x, y, width, height] = numbers as number[];
+    const shortcut = typeof tip.shortcut === "string" ? tip.shortcut.slice(0, 40) : "";
+    return {
+        rect: { x, y, width: Math.max(0, width), height: Math.max(0, height) },
+        text,
+        side: TIP_SIDES.find(side => side === tip.side) ?? "top",
+        ...(shortcut ? { shortcut } : {}),
+    };
+}
+
+/**
+ * The tooltip of a control inside a view, drawn by Studio: its own bubble, in its own page, placed
+ * the way every other tooltip in the window is. The control's rectangle is held to the frame's, so
+ * the bubble is always beside the view it speaks for and nowhere else in the window.
+ */
+function ViewTipBubble({ tip, onGone }: { tip: ViewTip; onGone(): void }) {
+    const doc = tip.frame.ownerDocument;
+    const bubbleRef = React.useRef<HTMLDivElement | null>(null);
+    const [style, setStyle] = React.useState<React.CSSProperties | null>(null);
+
+    React.useLayoutEffect(() => {
+        const bubble = bubbleRef.current;
+        const view = doc.defaultView;
+        const rect = clampToFrame(tip.rect, tip.frame);
+        if (!bubble || !view || !rect) {
+            return;
+        }
+        const frame = tip.frame.getBoundingClientRect();
+        const left = frame.left + rect.x;
+        const top = frame.top + rect.y;
+        const anchor = { left, top, right: left + rect.width, bottom: top + rect.height, width: rect.width, height: rect.height };
+        const placed = placeTooltip(tip.side, anchor, bubble.getBoundingClientRect(), view.innerWidth, view.innerHeight);
+        setStyle({ position: "fixed", top: Math.round(placed.top), left: Math.round(placed.left) });
+    }, [doc, tip]);
+
+    // The view says when its tooltip goes. This is for when it does not: the pointer moving over
+    // Studio's own page is the pointer no longer in the frame, whatever the frame goes on saying -
+    // and a press, a key or a turn of the wheel there takes a tooltip down as it does Studio's own.
+    React.useEffect(() => {
+        doc.addEventListener("pointermove", onGone, { passive: true });
+        doc.addEventListener("pointerdown", onGone, { passive: true, capture: true });
+        doc.addEventListener("keydown", onGone, { passive: true, capture: true });
+        doc.addEventListener("wheel", onGone, { passive: true, capture: true });
+        return () => {
+            doc.removeEventListener("pointermove", onGone);
+            doc.removeEventListener("pointerdown", onGone, true);
+            doc.removeEventListener("keydown", onGone, true);
+            doc.removeEventListener("wheel", onGone, true);
+        };
+    }, [doc, onGone]);
+
+    return createPortal(
+        <div
+            ref={bubbleRef}
+            role="tooltip"
+            style={style ?? { position: "fixed", top: 0, left: 0, visibility: "hidden" }}
+            className={TOOLTIP_BUBBLE_CLASS}
+        >
+            {tip.text}
+            {tip.shortcut ? <span className="ml-2 whitespace-nowrap text-fg-subtle tabular-nums">{tip.shortcut}</span> : null}
+        </div>,
+        doc.body,
+    );
 }
 
 /** Props are plain data by the time they reach a view, so their text is their identity. */
@@ -119,6 +208,8 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
     const frameRef = React.useRef<HTMLIFrameElement | null>(null);
     const keysRef = React.useRef<HTMLSpanElement | null>(null);
     const [standIns, setStandIns] = React.useState<StandInState[]>([]);
+    const [tip, setTip] = React.useState<ViewTip | null>(null);
+    const hideTip = React.useCallback(() => setTip(null), []);
     const viewRef = React.useRef<number | null>(null);
     const mountedRef = React.useRef(false);
     const propsRef = React.useRef(viewProps);
@@ -139,7 +230,7 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
         if (!frame || !keys || controller.disposed) {
             return undefined;
         }
-        const view = controller.attach({ frame, keys, fail: setFailure, showStandIns: setStandIns });
+        const view = controller.attach({ frame, keys, fail: setFailure, showStandIns: setStandIns, showTip: setTip });
         viewRef.current = view;
         // Every load, not only the first: a frame that React moved in the document loads again,
         // and the plugin has to render into the new document.
@@ -154,6 +245,7 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
             frame.removeEventListener("load", onLoad);
             mountedRef.current = false;
             viewRef.current = null;
+            setTip(null);
             controller.detach(view);
         };
     }, [controller, component, name]);
@@ -190,6 +282,15 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
             frame.focus();
         }
     }, [controller, standIns]);
+
+    // A tooltip of a control inside a dialog's contents goes with the dialog: the document that
+    // would have said the pointer left is gone, so nothing else will take the bubble down. Checked
+    // after every draw, which is when a dialog's frame has just left the page.
+    React.useEffect(() => {
+        if (tip && !tip.frame.isConnected) {
+            setTip(null);
+        }
+    });
 
     const emit = React.useCallback((standIn: number, name: string, ...args: unknown[]): void => {
         if (viewRef.current !== null) {
@@ -233,6 +334,7 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
                 pluginName={controller.pluginName}
                 registerDialog={registerDialog}
             />
+            {tip?.frame.isConnected ? <ViewTipBubble tip={tip} onGone={hideTip} /> : null}
         </div>
     );
 }
@@ -309,9 +411,17 @@ export function createPluginViewHost(
     let nextView = 1;
     let disposed = false;
     let observer: MutationObserver | null = null;
+    let appearanceOf: Document | null = null;
+    // The delay is a preference Studio's own tooltips read from memory; a frame has to be told.
+    const stopFollowingDelay = onTooltipDelayChange(() => {
+        if (appearanceOf && !endpoint.closed) {
+            endpoint.send(REALM_VIEW_APPEARANCE, readAppearance(appearanceOf));
+        }
+    });
 
     /** Accent, font, motion preference and language all land on the root element; follow it. */
     const followAppearance = (doc: Document): void => {
+        appearanceOf = doc;
         if (observer || typeof MutationObserver === "undefined") {
             return;
         }
@@ -458,6 +568,31 @@ export function createPluginViewHost(
                     frame.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
                 }
                 frame.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+                // And a click, for the view's own frame: it is by a click inside it that a dock or
+                // an editor group learns the author is working there - which is what `focus.area`
+                // answers in a `when`, and what decides which shortcuts are live. Without it a
+                // plugin's panel could be typed in and never be the focused one.
+                if (typeof standIn !== "number") {
+                    frame.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+                }
+            },
+            [REALM_VIEW_TIP]: (view: unknown, raw: unknown, standIn?: unknown) => {
+                const entry = entries.get(view as number);
+                if (!entry) {
+                    return;
+                }
+                const frame = typeof standIn === "number" ? entry.dialogs.get(standIn)?.frame : entry.frame;
+                const tip = sanitizeTip(raw);
+                // Whether the pointer really is over the view is not something this page can
+                // check: it hears nothing of a pointer inside a frame, not even that it went in.
+                // So the view is taken at its word, and what bounds a bubble is the rest: it is
+                // drawn only for a view that is on screen, beside that view and nowhere else, in
+                // words alone, and it goes the moment the pointer moves over Studio's own page.
+                if (!tip || !frame?.isConnected || frame.getClientRects().length === 0) {
+                    entry.showTip(null);
+                    return;
+                }
+                entry.showTip({ ...tip, frame });
             },
             [REALM_VIEW_KEY]: (view: unknown, raw: unknown, standIn?: unknown) => {
                 // A key pressed inside a frame never reaches this page either. Repeated here it
@@ -512,6 +647,11 @@ export function createPluginViewHost(
             disposed = true;
             observer?.disconnect();
             observer = null;
+            appearanceOf = null;
+            stopFollowingDelay();
+            for (const entry of entries.values()) {
+                entry.showTip(null);
+            }
             entries.clear();
         },
     };

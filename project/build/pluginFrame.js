@@ -39,6 +39,8 @@ const ALLOWED_SOURCE_FILES = new Set([
     'src/renderer/lib/components/elements/SelectTrigger.tsx',
     'src/renderer/lib/components/elements/Switch.tsx',
     'src/renderer/lib/components/elements/controlSize.ts',
+    'src/renderer/lib/settings/tooltipOptions.ts',
+    'src/renderer/lib/tooltip/tooltipController.ts',
     'src/renderer/lib/utils/cn.ts',
     'src/renderer/lib/utils/imeComposition.ts',
 ]);
