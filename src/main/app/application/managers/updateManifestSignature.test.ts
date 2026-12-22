@@ -3,7 +3,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { pathToFileURL } from "url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UPDATE_MANIFEST_PUBLIC_KEYS } from "./updateManifestKeys";
 import {
     UpdateSignatureError,
@@ -16,6 +16,7 @@ import { createTestManifestSigner } from "./updateManifestTestSigner";
 
 const SCRIPT = path.resolve(__dirname, "../../../../../scripts/sign-update-manifest.mjs");
 const KEYS_FILE = path.resolve(__dirname, "updateManifestKeys.ts");
+const RELEASE_WORKFLOW = path.resolve(__dirname, "../../../../../.github/workflows/release.yml");
 const URL_OF_MANIFEST = "https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v2.1.0/latest.yml";
 
 const MANIFEST = [
@@ -198,7 +199,7 @@ describe("scripts/sign-update-manifest.mjs", () => {
     it("writes a signature Studio accepts, beside the manifest and nowhere else", () => {
         const macManifest = path.join(dir, "latest-mac.yml");
         fs.writeFileSync(macManifest, MANIFEST.replace(/Setup-2\.1\.0-x64\.exe/g, "2.1.0-arm64-mac.zip"));
-        const result = run("sign", "--key", keyFile, "--public-key", release.publicKey, manifestFile, macManifest);
+        const result = run("sign", "--without-provenance", "--key", keyFile, "--public-key", release.publicKey, manifestFile, macManifest);
 
         expect(result.status, result.output).toBe(0);
         expect(fs.readdirSync(dir).sort()).toEqual(["latest-mac.yml", "latest-mac.yml.sig", "latest.yml", "latest.yml.sig", "release-key.pem"]);
@@ -213,12 +214,14 @@ describe("scripts/sign-update-manifest.mjs", () => {
         const secret = pem(release).split("\n")[1];
         expect(result.output).not.toContain(secret);
         expect(fs.readFileSync(`${manifestFile}.sig`, "utf8")).not.toContain(secret);
+        // Signing with no provenance check is allowed only when asked for, and says what it skipped.
+        expect(result.stderr).toContain("Signed without checking where the file was built");
     });
 
     it("signs with two keys at once, for the release that carries a key over to its successor", () => {
         const nextKeyFile = path.join(dir, "next-key.pem");
         fs.writeFileSync(nextKeyFile, pem(stranger));
-        const result = run("sign", "--key", keyFile, "--key", nextKeyFile, "--public-key", release.publicKey, manifestFile);
+        const result = run("sign", "--without-provenance", "--key", keyFile, "--key", nextKeyFile, "--public-key", release.publicKey, manifestFile);
 
         expect(result.status, result.output).toBe(0);
         const signature = fs.readFileSync(`${manifestFile}.sig`, "utf8");
@@ -228,10 +231,154 @@ describe("scripts/sign-update-manifest.mjs", () => {
     });
 
     it("refuses to sign with a key Studio does not trust, and writes nothing", () => {
-        const result = run("sign", "--key", keyFile, "--public-key", stranger.publicKey, manifestFile);
+        const result = run("sign", "--without-provenance", "--key", keyFile, "--public-key", stranger.publicKey, manifestFile);
         expect(result.status).toBe(1);
         expect(result.stderr).toContain("Studio does not trust this key");
         expect(fs.existsSync(`${manifestFile}.sig`)).toBe(false);
+    });
+
+    describe("the provenance of a release's manifests", () => {
+        type GhResult = { status: number | null; stderr: string; error?: NodeJS.ErrnoException };
+        type Gh = (args: string[]) => GhResult;
+        interface Script {
+            main: (argv: string[], gh: Gh) => Promise<void>;
+            checkProvenance: (files: string[], tag: string, gh: Gh) => { file: string; ok: boolean; reason?: string }[];
+            provenanceArguments: (file: string, tag: string) => string[];
+        }
+        // A computed specifier: the script is plain JavaScript outside the TypeScript projects.
+        const loadScript = async () => await import(pathToFileURL(SCRIPT).href) as Script;
+        const vouched: GhResult = { status: 0, stderr: "" };
+        const unknown: GhResult = { status: 1, stderr: "Error: HTTP 404: Not Found\n" };
+        let macManifest = "";
+        let said: string[] = [];
+
+        beforeEach(() => {
+            macManifest = path.join(dir, "latest-mac.yml");
+            fs.writeFileSync(macManifest, MANIFEST.replace(/Setup-2\.1\.0-x64\.exe/g, "2.1.0-arm64-mac.zip"));
+            said = [];
+            vi.spyOn(console, "log").mockImplementation((line: string) => void said.push(line));
+            vi.spyOn(console, "error").mockImplementation((line: string) => void said.push(line));
+        });
+
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
+        it("asks GitHub about every manifest, pinned to this repository's release workflow and the tag", async () => {
+            const script = await loadScript();
+            expect(script.provenanceArguments(manifestFile, "v2.1.0")).toEqual([
+                "attestation", "verify", manifestFile,
+                "--repo", "NarraLeaf/NarraLeaf-Studio",
+                "--signer-workflow", "NarraLeaf/NarraLeaf-Studio/.github/workflows/release.yml",
+                "--source-ref", "refs/tags/v2.1.0",
+                "--deny-self-hosted-runners",
+            ]);
+
+            const asked: string[][] = [];
+            const verdicts = script.checkProvenance([manifestFile, macManifest], "v2.1.0-Beta", args => (asked.push(args), vouched));
+            expect(verdicts).toEqual([{ file: manifestFile, ok: true }, { file: macManifest, ok: true }]);
+            expect(asked).toEqual([
+                script.provenanceArguments(manifestFile, "v2.1.0-Beta"),
+                script.provenanceArguments(macManifest, "v2.1.0-Beta"),
+            ]);
+        });
+
+        it("signs a release's manifests once GitHub vouches for each of them", async () => {
+            const script = await loadScript();
+            const asked: string[][] = [];
+            await script.main(
+                ["sign", "--tag", "v2.1.0", "--key", keyFile, "--public-key", release.publicKey, manifestFile, macManifest],
+                args => (asked.push(args), vouched),
+            );
+
+            expect(asked.map(args => args[2])).toEqual([manifestFile, macManifest]);
+            for (const file of [manifestFile, macManifest]) {
+                expect(reasonOf(() => verifyUpdateManifest(fs.readFileSync(file), fs.readFileSync(`${file}.sig`, "utf8"), URL_OF_MANIFEST, [release.publicKey]))).toBeNull();
+            }
+            expect(said.join("\n")).not.toContain("Signed without checking");
+        });
+
+        it("signs none of them when GitHub does not vouch for one, and never opens the key", async () => {
+            const script = await loadScript();
+            // A key that is not there: had the check not come first, this would fail on reading it.
+            const missingKey = path.join(dir, "no-such-key.pem");
+            const signing = script.main(
+                ["sign", "--tag", "v2.1.0", "--key", missingKey, "--public-key", release.publicKey, manifestFile, macManifest],
+                args => (args[2] === macManifest ? unknown : vouched),
+            );
+
+            await expect(signing).rejects.toThrow("Nothing was signed");
+            expect(fs.readdirSync(dir).filter(name => name.endsWith(".sig"))).toEqual([]);
+            const refusal = said.find(line => line.includes("REFUSED")) ?? "";
+            expect(refusal).toContain("latest-mac.yml");
+            expect(refusal).toContain("HTTP 404");
+            expect(said.join("\n")).not.toContain("private key");
+        });
+
+        it("takes a check that could not be made as a refusal", async () => {
+            const script = await loadScript();
+            const noGh = Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" });
+            const [missing] = script.checkProvenance([manifestFile], "v2.1.0", () => ({ status: null, stderr: "", error: noGh }));
+            expect(missing.ok).toBe(false);
+            expect(missing.reason).toContain("GitHub CLI (gh) is not installed");
+
+            const [silent] = script.checkProvenance([manifestFile], "v2.1.0", () => ({ status: 1, stderr: "" }));
+            expect(silent.ok).toBe(false);
+            const [killed] = script.checkProvenance([manifestFile], "v2.1.0", () => ({ status: null, stderr: "" }));
+            expect(killed.ok).toBe(false);
+        });
+
+        it("takes only a release's tag", async () => {
+            const script = await loadScript();
+            for (const tag of ["main", "2.1.0", "v2.1", "refs/tags/v2.1.0", "v2.1.0 --repo evil/fork", ""]) {
+                expect(() => script.checkProvenance([manifestFile], tag, () => vouched), tag).toThrow("--tag takes the release's tag");
+            }
+        });
+
+        it("has to be told what it is signing: a release's manifest, or not one", () => {
+            const neither = run("sign", "--key", keyFile, "--public-key", release.publicKey, manifestFile);
+            expect(neither.status).toBe(1);
+            expect(neither.stderr).toContain("--tag");
+            const both = run("sign", "--tag", "v2.1.0", "--without-provenance", "--key", keyFile, "--public-key", release.publicKey, manifestFile);
+            expect(both.status).toBe(1);
+            expect(fs.existsSync(`${manifestFile}.sig`)).toBe(false);
+        });
+
+        it("signs nothing where there is no GitHub CLI to ask with", () => {
+            // The real script, started with a PATH that holds no programs at all.
+            const empty = fs.mkdtempSync(path.join(os.tmpdir(), "nls-no-gh-"));
+            try {
+                const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PATH"));
+                env.PATH = empty;
+                for (const command of [
+                    ["sign", "--tag", "v2.1.0", "--key", keyFile, "--public-key", release.publicKey, manifestFile],
+                    ["provenance", "--tag", "v2.1.0", manifestFile],
+                ]) {
+                    const result = spawnSync(process.execPath, [SCRIPT, ...command], { encoding: "utf8", cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+                    expect(result.status, command[0]).toBe(1);
+                    expect(result.stderr, command[0]).toContain("GitHub CLI (gh) is not installed");
+                }
+                expect(fs.existsSync(`${manifestFile}.sig`)).toBe(false);
+            } finally {
+                fs.rmSync(empty, { recursive: true, force: true });
+            }
+        });
+
+        it("is the question release.yml asks again before it publishes, of feeds its own build attested", async () => {
+            const script = await loadScript();
+            const workflow = fs.readFileSync(RELEASE_WORKFLOW, "utf8");
+            // The script's pins, as the workflow spells them: its REPO is this repository, its TAG the ref.
+            const pins = script.provenanceArguments("feed", "TAG").slice(3)
+                .map(arg => arg.replace("NarraLeaf/NarraLeaf-Studio", "$REPO").replace("refs/tags/TAG", "refs/tags/$TAG"))
+                .map(arg => (arg.startsWith("--") ? arg : `"${arg}"`))
+                .join(" ");
+            const asks = workflow.split(/\r?\n/).filter(line => line.includes("gh attestation verify"));
+            expect(asks).toHaveLength(1);
+            expect(asks[0]).toContain(`gh attestation verify "$feed" ${pins};`);
+
+            // Without this step in the build there is nothing for either check to find.
+            expect(workflow).toMatch(/uses: actions\/attest@v\d+\s+with:\s+subject-path: build\/latest\*\.yml/);
+        });
     });
 
     it("verifies as Studio does: yes to what it signed, no once the manifest or the signature changes", () => {
@@ -253,7 +400,7 @@ describe("scripts/sign-update-manifest.mjs", () => {
 
     it("asks for a passphrase only on a terminal, and says so when there is none", () => {
         fs.writeFileSync(keyFile, pem(release, "correct horse"));
-        const result = run("sign", "--key", keyFile, "--public-key", release.publicKey, manifestFile);
+        const result = run("sign", "--without-provenance", "--key", keyFile, "--public-key", release.publicKey, manifestFile);
         expect(result.status).toBe(1);
         expect(result.stderr).toContain("no terminal to ask for its passphrase");
         expect(fs.existsSync(`${manifestFile}.sig`)).toBe(false);
