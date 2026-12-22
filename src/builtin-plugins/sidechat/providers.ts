@@ -555,7 +555,12 @@ export function createRelay(
  * says it does not know it. The author types the model and the address, so Studio cannot know in
  * advance which of these a given endpoint accepts.
  */
-type OptionalFeature = { id: string; markers: readonly string[] };
+type OptionalFeature = {
+    id: string;
+    markers: readonly string[];
+    /** How many times the field is changed or dropped before the refusal is the author's to read. Once, unless said. */
+    steps?: number;
+};
 
 /** How many times a feature was dropped for one scope, which is what the ladders read. */
 const dropped = new Map<string, Map<string, number>>();
@@ -569,6 +574,11 @@ function droppedFor(scope: string): Map<string, number> {
 /** For tests: forget what was learned about every endpoint. */
 export function resetLearnedFeatures(): void {
     dropped.clear();
+}
+
+/** Where a ladder stands after so many refusals. */
+function stepOf<T>(ladder: readonly T[], refusals: number | undefined): T {
+    return ladder[Math.min(refusals ?? 0, ladder.length - 1)];
 }
 
 function mentions(error: unknown, markers: readonly string[]): boolean {
@@ -595,7 +605,7 @@ async function withOptionalFeatures<T>(
             if (hasEmitted()) {
                 throw error;
             }
-            const feature = features.find(candidate => !counts.has(candidate.id) && mentions(error, candidate.markers));
+            const feature = features.find(candidate => (counts.get(candidate.id) ?? 0) < (candidate.steps ?? 1) && mentions(error, candidate.markers));
             if (!feature) {
                 throw error;
             }
@@ -725,6 +735,7 @@ function parseModelRecord(raw: unknown): SidechatModelListing | null {
     const topProvider = asRecord(record.top_provider);
     const architecture = asRecord(record.architecture);
     const contextLength = firstPositiveNumber(
+        record.max_input_tokens,
         record.context_length,
         record.contextLength,
         record.context_window,
@@ -738,6 +749,8 @@ function parseModelRecord(raw: unknown): SidechatModelListing | null {
         topProvider?.context_length,
     );
     const maxOutputTokens = firstPositiveNumber(
+        // Anthropic's own list gives both limits, in these two names; elsewhere `max_tokens` can be anything.
+        record.max_input_tokens !== undefined ? record.max_tokens : undefined,
         record.max_output_tokens,
         record.maxOutputTokens,
         record.max_completion_tokens,
@@ -768,6 +781,7 @@ function parseModelRecord(raw: unknown): SidechatModelListing | null {
         record.supports_reasoning,
         record.reasoning,
         record.thinking,
+        asRecord(capabilities?.thinking)?.supported,
         capabilities?.thinking,
         capabilities?.reasoning,
         capabilities?.supports_thinking,
@@ -780,6 +794,7 @@ function parseModelRecord(raw: unknown): SidechatModelListing | null {
         record.vision,
         record.image_input,
         capabilities?.vision,
+        asRecord(capabilities?.image_input)?.supported,
         capabilities?.image_input,
         capabilities?.image,
     ) ?? (modalities.length > 0 ? modalities.some(item => /image|vision/i.test(item)) : undefined);
@@ -931,17 +946,9 @@ function parseToolArgs(json: string, name: string): Record<string, unknown> {
 /** Output ceilings tried in turn when a model says the first is too large. */
 const ANTHROPIC_MAX_TOKENS = [32000, 8192, 4096];
 
-/**
- * Tokens the model may spend thinking before it answers.
- *
- * Kept below the smallest output ceiling above, because the API requires the ceiling to leave
- * room for the answer after the thinking budget. A model that refuses thinking loses it through
- * the feature ladder and answers without.
- */
-const ANTHROPIC_THINKING_BUDGET = 2048;
-
 type AnthropicEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
+/** What each level is on a model that takes a number of tokens instead of an effort. */
 const ANTHROPIC_THINKING_BUDGETS: Record<Exclude<SidechatReasoningLevel, "none">, number> = {
     minimal: 1024,
     low: 1024,
@@ -960,12 +967,48 @@ const ANTHROPIC_EFFORTS: Record<Exclude<SidechatReasoningLevel, "none">, Anthrop
     max: "max",
 };
 
+type AnthropicThinking = { thinking: Anthropic.ThinkingConfigParam; effort: readonly (AnthropicEffort | null)[] } | null;
+
+/** The efforts tried for one level. The two highest came later than the rest, so a model may stop at high. */
+function anthropicEffortLadder(level: Exclude<SidechatReasoningLevel, "none">): readonly (AnthropicEffort | null)[] {
+    const effort = ANTHROPIC_EFFORTS[level];
+    return effort === "xhigh" || effort === "max" ? [effort, "high", null] : [effort, null];
+}
+
+/**
+ * How a level is asked for, in the order tried. Which of these a model takes depends on its age, and
+ * the author types the model, so it is learned from the refusals:
+ *
+ * - a current model thinks as much as it finds useful and is steered by effort; it refuses a budget
+ * - an older one takes only a budget
+ * - a current one that cannot stop thinking refuses that too, and is asked for as little as it does
+ *
+ * The last step is always to say nothing about it.
+ */
+function anthropicThinkingLadder(level: SidechatReasoningLevel | null, maxTokens: number): readonly AnthropicThinking[] {
+    const adaptive = { type: "adaptive", display: "summarized" } as const;
+    if (level === null) {
+        return [{ thinking: adaptive, effort: [null] }, { thinking: { type: "enabled", budget_tokens: ANTHROPIC_THINKING_BUDGETS.medium }, effort: [null] }, null];
+    }
+    if (level === "none") {
+        return [{ thinking: { type: "disabled" }, effort: [null] }, { thinking: adaptive, effort: ["low", null] }, null];
+    }
+    // The answer is written inside the same ceiling as the thinking; under this there is no room for both.
+    const budget = Math.min(ANTHROPIC_THINKING_BUDGETS[level], maxTokens - 1024);
+    if (budget < 1024) {
+        return [null];
+    }
+    const effort = anthropicEffortLadder(level);
+    return [{ thinking: adaptive, effort }, { thinking: { type: "enabled", budget_tokens: budget }, effort }, null];
+}
+
 const ANTHROPIC_FEATURES: readonly OptionalFeature[] = [
     { id: "fallbacks", markers: ["fallbacks", "server-side-fallback", "anthropic-beta"] },
     { id: "cache", markers: ["cache_control"] },
     { id: "max_tokens", markers: ["max_tokens", "max output tokens"] },
-    { id: "effort", markers: ["output_config", "effort"] },
-    { id: "thinking", markers: ["thinking", "budget_tokens"] },
+    // Before effort: the refusal of a budget names effort as what to use instead.
+    { id: "thinking", markers: ["thinking", "budget_tokens"], steps: 2 },
+    { id: "effort", markers: ["output_config", "effort"], steps: 2 },
 ];
 
 /**
@@ -1091,7 +1134,6 @@ function createAnthropicProvider(
         maxRetries: 0,
         dangerouslyAllowBrowser: true,
     });
-    const scope = `anthropic ${baseUrl} ${model}`;
     const configured = options !== undefined;
     const configuredMaxOutput = positiveInteger(options?.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS);
     const maxTokensLadder = configured
@@ -1107,6 +1149,8 @@ function createAnthropicProvider(
                 ? DEFAULT_REASONING_LEVEL
                 : reasoningLevels[0] ?? null
         : null;
+    // What was refused at one level says nothing about another.
+    const scope = `anthropic ${baseUrl} ${model} ${reasoningLevel ?? ""}`;
 
     return {
         async stream(request, onEvent, signal): Promise<SidechatTurn> {
@@ -1127,28 +1171,17 @@ function createAnthropicProvider(
                     Object.assign(tools[tools.length - 1], cache);
                 }
                 const maxTokens = maxTokensLadder[Math.min(counts.get("max_tokens") ?? 0, maxTokensLadder.length - 1)];
-                let thinking: { type: "enabled"; budget_tokens: number } | null = null;
-                let effort: AnthropicEffort | null = null;
-                if (!counts.has("thinking") && supportsThinking) {
-                    if (!configured) {
-                        thinking = { type: "enabled", budget_tokens: ANTHROPIC_THINKING_BUDGET };
-                    } else if (reasoningLevel && reasoningLevel !== "none") {
-                        const budget = Math.min(ANTHROPIC_THINKING_BUDGETS[reasoningLevel], maxTokens - 1024);
-                        if (budget >= 1024) {
-                            thinking = { type: "enabled", budget_tokens: budget };
-                            if (!counts.has("effort")) {
-                                effort = ANTHROPIC_EFFORTS[reasoningLevel];
-                            }
-                        }
-                    }
-                }
+                const asked = supportsThinking
+                    ? stepOf(anthropicThinkingLadder(reasoningLevel, maxTokens), counts.get("thinking"))
+                    : null;
+                const effort = asked ? stepOf(asked.effort, counts.get("effort")) : null;
                 const params: Anthropic.MessageCreateParamsStreaming = {
                     model,
                     max_tokens: maxTokens,
                     system: [{ type: "text", text: request.system, ...cache }],
                     messages: anthropicMessages(messages),
                     ...(tools.length > 0 ? { tools } : {}),
-                    ...(thinking ? { thinking } : {}),
+                    ...(asked ? { thinking: asked.thinking } : {}),
                     ...(effort ? { output_config: { effort } } : {}),
                     stream: true,
                 };
@@ -1243,6 +1276,21 @@ function createAnthropicProvider(
  */
 const OPENAI_REASONING_EFFORT = "high";
 
+/**
+ * The efforts tried for one level, ending with none being named. The levels at either end are known
+ * to some models only, so the nearest one every reasoning model has comes before giving up: a model
+ * left to its own default would otherwise think more than an author who chose the least asked for.
+ */
+const OPENAI_EFFORT_LADDERS: Record<SidechatReasoningLevel, readonly (SidechatReasoningLevel | null)[]> = {
+    none: ["none", "low", null],
+    minimal: ["minimal", "low", null],
+    low: ["low", null],
+    medium: ["medium", null],
+    high: ["high", null],
+    xhigh: ["xhigh", "high", null],
+    max: ["max", "xhigh", "high", null],
+};
+
 const OPENAI_FEATURES: readonly OptionalFeature[] = [
     { id: "reasoning", markers: ["reasoning_effort", "reasoning"] },
     { id: "max_output", markers: ["max_completion_tokens", "max_tokens", "max output tokens"] },
@@ -1333,7 +1381,6 @@ function createOpenaiProvider(
         maxRetries: 0,
         dangerouslyAllowBrowser: true,
     });
-    const scope = `openai ${baseUrl} ${model}`;
     const configured = options !== undefined;
     const configuredMaxOutput = configured
         ? positiveInteger(options?.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS)
@@ -1349,7 +1396,10 @@ function createOpenaiProvider(
                     : reasoningLevels[0] ?? null
             : null
         : OPENAI_REASONING_EFFORT;
-    const reasoningEffort = reasoning && reasoning !== "none" ? reasoning : null;
+    const effortLadder = reasoning ? OPENAI_EFFORT_LADDERS[reasoning] : [null];
+    const features = OPENAI_FEATURES.map(feature => feature.id === "reasoning" ? { ...feature, steps: effortLadder.length - 1 } : feature);
+    // What was refused at one level says nothing about another.
+    const scope = `openai ${baseUrl} ${model} ${reasoning ?? ""}`;
 
     return {
         async stream(request, onEvent, signal): Promise<SidechatTurn> {
@@ -1368,12 +1418,13 @@ function createOpenaiProvider(
                     : configuredMaxOutput !== null && counts.get("max_output") === 1
                         ? { max_tokens: configuredMaxOutput }
                         : {};
+                const reasoningEffort = stepOf(effortLadder, counts.get("reasoning"));
                 const stream = await client.chat.completions.create({
                     model,
                     messages: openaiMessages(request.system, request.messages),
                     ...(tools.length > 0 ? { tools, tool_choice: "auto" } : {}),
                     ...(!counts.has("parallel") && tools.length > 0 ? { parallel_tool_calls: true } : {}),
-                    ...(reasoningEffort && !counts.has("reasoning") ? { reasoning_effort: reasoningEffort } : {}),
+                    ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
                     ...maxOutput,
                     ...(!counts.has("usage") ? { stream_options: { include_usage: true } } : {}),
                     stream: true,
@@ -1463,7 +1514,7 @@ function createOpenaiProvider(
                 return { parts, raw, stop, usage };
             };
             try {
-                return await withOptionalFeatures(scope, OPENAI_FEATURES, () => emitted, send);
+                return await withOptionalFeatures(scope, features, () => emitted, send);
             } catch (error) {
                 throw classifyProviderError(error);
             }

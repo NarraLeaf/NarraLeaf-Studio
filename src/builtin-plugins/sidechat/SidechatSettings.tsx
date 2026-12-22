@@ -117,8 +117,8 @@ function newModelDraft(overrides: Partial<SidechatModelConfig> = {}): DraftModel
 }
 
 function modelFromListing(listing: SidechatModelListing, protocol: SidechatProtocol): DraftModel {
-    // Anthropic's model list carries no capability metadata, while its chat models accept images
-    // and (for current models) extended thinking. Unknown OpenAI-compatible models stay conservative
+    // An Anthropic-compatible list may say nothing of what a model takes, while Claude models accept
+    // images and thinking. Unknown OpenAI-compatible models stay conservative
     // so a text-only endpoint is never sent screenshots until the author turns image input on.
     const anthropic = protocol === "anthropic";
     const supportsThinking = listing.supportsThinking ?? anthropic;
