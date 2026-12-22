@@ -73,7 +73,7 @@ export const workspace = {
             localeMismatchDetail: "ファイルが何と宣言していても、翻訳は選んだ言語に読み込まれる",
         },
         table: {
-            storyLabel: "原文",
+            storyLabel: "内容",
             sourceUi: "画面のテキスト",
             sourceKeys: "翻訳キー",
             modeTranslate: "翻訳",

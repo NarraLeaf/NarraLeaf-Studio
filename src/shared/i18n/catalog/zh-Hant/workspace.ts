@@ -69,7 +69,7 @@ export const workspace = {
             localeMismatchDetail: "譯文寫入所選語言，與檔案中的標注無關"
         },
         table: {
-            storyLabel: "範圍",
+            storyLabel: "內容",
             sourceUi: "介面文字",
             sourceKeys: "翻譯鍵",
             modeTranslate: "翻譯",

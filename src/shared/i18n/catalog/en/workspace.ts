@@ -84,7 +84,7 @@ export const workspace = {
             localeMismatchDetail: "The translations are imported into the selected language regardless of what the file declares.",
         },
         table: {
-            storyLabel: "Source",
+            storyLabel: "Content",
             sourceUi: "Interface text",
             sourceKeys: "Translation keys",
             modeTranslate: "Translate",

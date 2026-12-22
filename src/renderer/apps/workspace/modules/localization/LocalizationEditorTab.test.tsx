@@ -21,6 +21,8 @@ const updateUnit = vi.fn();
 const showError = vi.fn();
 /** The languages the project lists; a case removes one to act out a removal from elsewhere. */
 let listedLocales = [{ code: "ja", displayName: "Japanese" }];
+/** The table's own subscription to the language document, so a case can hand it an edited one. */
+const documentListeners = new Set<(event: { locale: string; document: LocalizationDocument }) => void>();
 /** What the project's manifest subscribers are, so a case can announce a changed manifest. */
 const manifestListeners = new Set<() => void>();
 /** Keybindings the tab registered, so a test can fire one without a live KeybindingService. */
@@ -78,7 +80,10 @@ const services = {
         extractRows: () => ROWS,
         getConfiguration: () => ({ locales: listedLocales }),
         loadDocument: () => Promise.resolve(document_),
-        onDocumentChanged: () => () => undefined,
+        onDocumentChanged: (listener: (event: { locale: string; document: LocalizationDocument }) => void) => {
+            documentListeners.add(listener);
+            return () => documentListeners.delete(listener);
+        },
         getKeysIfLoaded: () => null,
         loadKeys: () => Promise.resolve(null),
         onKeysChanged: () => () => undefined,
@@ -220,6 +225,37 @@ describe("LocalizationEditorTab on a long story", () => {
         });
 
         expect(updateUnit).toHaveBeenCalledWith("ja", "u-0", "Line 0.", { target: "訳文" });
+    });
+});
+
+describe("LocalizationEditorTab under a filter", () => {
+    it("keeps the row being typed into, whose state the first keystroke changes", async () => {
+        const { getByText, container } = await renderTab();
+        const pickFilter = async (label: RegExp) => {
+            const trigger = [...container.querySelectorAll<HTMLElement>("button, [role='combobox']")]
+                .find(node => /\(\d+\)/.test(node.textContent ?? ""))!;
+            await act(async () => trigger.click());
+            const option = [...window.document.querySelectorAll<HTMLElement>("[role='option']")].find(node => label.test(node.textContent ?? ""))!;
+            await act(async () => option.click());
+        };
+        await pickFilter(/^Untranslated/);
+        expect(getByText("Line 0.")).toBeTruthy();
+
+        await act(async () => window.document.querySelector("textarea")!.focus());
+        await act(async () => {
+            for (const listener of documentListeners) {
+                listener({
+                    locale: "ja",
+                    document: { locale: "ja", units: { "u-0": { source: "Line 0.", target: "訳", state: "translated" } } } as unknown as LocalizationDocument,
+                });
+            }
+        });
+        expect(getByText("Line 0.")).toBeTruthy();
+
+        // Choosing a filter is what sorts it out.
+        await pickFilter(/^All/);
+        await pickFilter(/^Untranslated/);
+        expect([...container.querySelectorAll("*")].some(node => node.textContent === "Line 0.")).toBe(false);
     });
 });
 
