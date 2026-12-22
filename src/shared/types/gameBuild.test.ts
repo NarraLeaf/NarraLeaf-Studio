@@ -23,7 +23,7 @@ import {
     normalizeGameBuildArch,
     normalizeIosBundleId,
     predictGameBuildArtifacts,
-    predictsArtifactDigests,
+    predictArtifactCompanions,
     webExportZipName,
     type GameBuildPlatform,
 } from "./gameBuild";
@@ -45,21 +45,30 @@ describe("deriveGameAppId", () => {
  * pinned against electron-builder's actual macro expansion (macroExpander.ts +
  * builder-util's getArtifactArchName) rather than against what looks plausible.
  */
-describe("predictsArtifactDigests", () => {
-    const predict = (formats: ("dir" | "zip")[]) => predictsArtifactDigests(predictGameBuildArtifacts({
+describe("predictArtifactCompanions", () => {
+    const predict = (formats: ("dir" | "zip" | "nsis")[], signed = false) => predictArtifactCompanions(predictGameBuildArtifacts({
         artifactBaseName: "MyGame",
         version: "1.2.0",
         targets: [{ platform: "windows", formats }],
-    }));
+    }), { signed });
 
     it("expects the checksum file wherever the build writes a file to check", () => {
-        expect(predict(["zip"])).toBe(true);
-        expect(predict(["dir", "zip"])).toBe(true);
+        expect(predict(["zip"])).toEqual(["SHA256SUMS"]);
+        expect(predict(["dir", "zip"])).toEqual(["SHA256SUMS"]);
+    });
+
+    it("expects a signature for every file, the checksum file included, when the project signs with GPG", () => {
+        expect(predict(["dir", "zip", "nsis"], true)).toEqual([
+            "SHA256SUMS",
+            "MyGame-1.2.0-win-x64.zip.asc",
+            "MyGame-1.2.0-win-x64.exe.asc",
+            "SHA256SUMS.asc",
+        ]);
     });
 
     it("expects none from a build of folders alone, or of nothing", () => {
-        expect(predict(["dir"])).toBe(false);
-        expect(predict([])).toBe(false);
+        expect(predict(["dir"], true)).toEqual([]);
+        expect(predict([], true)).toEqual([]);
     });
 });
 

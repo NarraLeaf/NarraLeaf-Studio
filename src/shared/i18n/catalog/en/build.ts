@@ -146,6 +146,11 @@ export const build = {
                 other: "{count} files do not play on {platforms}: {names}",
             },
         },
+        // Overlay clips (/vfx) whose transparency a platform ticked on Targets does not draw.
+        opaqueOverlay: {
+            one: "{names} loses its transparency in Safari and covers the stage ({platforms}).",
+            other: "{count} overlay clips lose their transparency in Safari and cover the stage ({platforms}): {names}",
+        },
     },
     /**
      * The plugins page. Field labels and descriptions come from the plugin's manifest, so the only

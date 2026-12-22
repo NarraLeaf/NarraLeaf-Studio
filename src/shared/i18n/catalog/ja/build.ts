@@ -141,6 +141,10 @@ export const build = {
                 other: "{count} 件のファイルは {platforms} で再生できない：{names}",
             },
         },
+        opaqueOverlay: {
+            one: "{names} は Safari で透過を失い、ステージを覆う（{platforms}）",
+            other: "{count} 件のオーバーレイ素材は Safari で透過を失い、ステージを覆う（{platforms}）：{names}",
+        },
     },
     /**
      * プラグインのページ。フィールドのラベルと説明はプラグインのマニフェストから来るので、

@@ -1064,13 +1064,28 @@ export function predictGameBuildArtifacts(input: {
 /** The checksum file a build writes over the files it produced. */
 export const ARTIFACT_DIGEST_FILE_NAME = "SHA256SUMS";
 
+/** What the detached signature of a file is called: the file's whole name, and this. */
+export const DETACHED_SIGNATURE_SUFFIX = ".asc";
+
 /**
- * Whether a build producing `artifacts` writes a {@link ARTIFACT_DIGEST_FILE_NAME} beside them.
+ * The files a build writes over its artifacts once they are made, in the order its report lists
+ * them: the checksum file, then - where the project signs with GPG - a signature for each of the
+ * others, the checksum file included.
  *
- * It lists files, so a build that produces only folders has nothing to put in one and writes none.
+ * All of them are about files, so a build that produces only folders writes none.
  */
-export function predictsArtifactDigests(artifacts: readonly PredictedGameBuildArtifact[]): boolean {
-    return artifacts.some(artifact => artifact.kind === "file");
+export function predictArtifactCompanions(
+    artifacts: readonly PredictedGameBuildArtifact[],
+    options: { signed: boolean },
+): string[] {
+    const files = artifacts.filter(artifact => artifact.kind === "file").map(artifact => artifact.name);
+    if (files.length === 0) {
+        return [];
+    }
+    const signatures = options.signed
+        ? [...files, ARTIFACT_DIGEST_FILE_NAME].map(name => `${name}${DETACHED_SIGNATURE_SUFFIX}`)
+        : [];
+    return [ARTIFACT_DIGEST_FILE_NAME, ...signatures];
 }
 
 /** The platform value describing the machine Studio itself runs on. */
