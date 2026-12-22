@@ -306,14 +306,14 @@ The Actions panel beside the editor lists every command, the values each one acc
 
 ### 自定义指令 · Custom commands
 
-自定义指令把几行命令保存为一条带名字的命令，在故事编辑器中像内置命令一样输入，例如 @左右摇晃 Anyo 力度=10
+自定义指令把几行指令保存为一条带名字的指令，在故事编辑器中像内置指令一样输入，例如 @左右摇晃 Anyo 力度=10
 
 - 在左侧栏「…」菜单的「自定义指令」页中新建，或在故事编辑器中选中几行，右键选择「保存为自定义指令」
-- 在命令的值的位置写 <参数名> 声明参数，例如 xoffset=<力度>；写 -<力度> 使用相反数，写 <力度=5> 设置默认值
+- 在指令的值的位置写 <参数名> 声明参数，例如 xoffset=<力度>；写 -<力度> 使用相反数，写 <力度=5> 设置默认值
 - 参数的类型与所在位置相同：数字带同样的单位和范围，选项提供同样的候选，角色位置只接受角色
 - 没有默认值的参数必须填写，漏写时该行显示为草稿
 - 修改指令后，所有调用它的行都按新内容播放；重命名不影响已有的行
-- 指令中可以使用舞台、声音、等待和变量类命令，也可以调用其他自定义指令；不能使用对白、跳转和流程命令
+- 指令中可以使用舞台、声音、等待和变量类指令，也可以调用其他自定义指令；不能使用对白、跳转和流程指令
 
 「复制为文本」和「导出到文件」会连同它调用的其他指令一起导出；在另一个项目中从剪贴板或文件导入，重名时自动编号
 
@@ -458,7 +458,7 @@ Pasting several lines into the story editor opens Paste as Rows first. It splits
 
 ### 剧本文档 · Script documents
 
-用 Word、Fountain 或电子表格写成的剧本可以导入为场景，故事也可以导出为 PDF 或 Word 格式的可读剧本
+用 Word、Fountain 或电子表格写成的剧本可以导入为场景，故事也可以导出为 PDF 或 Word 格式的剧本文档
 
 导入时先读取文件，再打开粘贴向导确定每个说话人。Word 中的标题、Fountain 中的场景标题或场景列的变化会开始一个新场景
 
@@ -470,7 +470,7 @@ Pasting several lines into the story editor opens Paste as Rows first. It splits
 
 - 行 ID 与配音录音稿中的 ID 相同
 
-Scripts written in Word, Fountain or a spreadsheet can be imported as scenes, and a story can be exported as a readable script in PDF or Word.
+Scripts written in Word, Fountain or a spreadsheet can be imported as scenes, and a story can be exported as a script document in PDF or Word.
 
 Import reads the file, then opens the paste wizard to decide who each speaker is. A heading in Word, a scene heading in Fountain or a change in the scene column starts a new scene.
 
@@ -848,19 +848,19 @@ A character has a name, a color and a set of appearances. An appearance is the c
 
 ### 角色行为 · Character behaviours
 
-角色行为是角色在开始说话或停止说话时自动执行的命令，在角色属性的「角色行为」中设置，写法与故事编辑器的命令相同
+角色行为是角色在开始说话或停止说话时自动执行的指令，在角色属性的「角色行为」中设置，写法与故事编辑器的指令相同
 
 - 每句对白把在场角色分为说话与未说话两种状态：说话人进入说话状态，执行「开始说话时」；其他在场角色进入未说话状态，执行「停止说话时」。已处于该状态的角色不重复执行，因此同一角色连续说话只执行一次，刚登场还未说话的角色在别人说话时也会执行「停止说话时」
 - 旁白视为无人说话，所有在场角色进入未说话状态
 - 只有在舞台上的角色执行行为；角色登场前和退场后不执行
-- 行为中的命令与对白同时开始，不延迟文字显示；作用于同一对象的命令依次执行
-- 只能使用舞台类命令：变换、表情与外观、置于最前、镜头和音效；不能登场、退场、更换音乐或跳转
+- 行为中的指令与对白同时开始，不延迟文字显示；作用于同一对象的指令依次执行
+- 只能使用舞台类指令：变换、表情与外观、置于最前、镜头和音效；不能登场、退场、更换音乐或跳转
 
-「应用预设」写入常用的成对命令，例如不说话时变暗、说话时放大；数值以该角色的登场默认值为基准，写入后可以像普通命令一样修改，再次应用同类预设会替换原有命令；「应用到所有角色」为每个角色按各自的登场默认值写入，可一次撤销
+「应用预设」写入常用的成对指令，例如不说话时变暗、说话时放大；数值以该角色的登场默认值为基准，写入后可以像普通指令一样修改，再次应用同类预设会替换原有指令；「应用到所有角色」为每个角色按各自的登场默认值写入，可一次撤销
 
 在对白或旁白的属性中关闭「触发角色行为」后，该句不执行任何行为，说话人视为未变化
 
-对白上方手写的命令与行为设置同一角色的同一属性时，以手写的命令为准，项目检查在该行显示警告
+对白上方手写的指令与行为设置同一角色的同一属性时，以手写的指令为准，项目检查在该行显示警告
 
 Behaviours are commands a character runs automatically when it starts or stops speaking. They are set under Behaviours in the character's properties and written like commands in the story editor.
 
@@ -1032,6 +1032,7 @@ A voice language holds one clip per line of narration and dialogue. The panel li
 - 导出和导入位于语言行的「更多」菜单中，以及该语言翻译表的工具栏上
 - 导出的文件中，翻译键所在的行列出用到该键的页面与组件
 - 界面控件上直接输入的文字与对白一样翻译，每个控件自身的文字在翻译表中各占一行；仅由数字和符号组成的文字与示例文字除外
+- 写在蓝图中的文字在翻译表中没有对应的行；蓝图中需要随语言变化的文字从「翻译键文本」取得
 - 翻译键是多个控件共用的同一句话；用到它的控件都显示它的文字，与项目是否设置了源语言无关，翻译时只翻一次
 - 移除翻译键，或粘贴、导入使用了本项目没有的键的控件时，这些控件的文字来源改为「直接输入」，保留该键的文字与译文
 - 游戏进行中切换语言会重启游戏，并回到切换时所在的那一行；项目设置中另有两种选择：重启但不保留进度，或下次启动时再应用
@@ -1043,6 +1044,7 @@ Every line can carry a translation per language. A translation is in one of four
 - Export and import are in the language row's More menu and on the toolbar of the language's translation table.
 - In an exported file, a translation key's row names the pages and components that use the key.
 - Words written directly on an interface widget are translated like a line: each widget's own words have a row in the translation table, except words made only of digits and symbols, and sample text.
+- Words typed into a blueprint have no row in the table. A blueprint takes words that follow the language from Translation Key Text
 - A translation key is words shared by every widget that names it. They show its words whether or not the project has a source language, and the key is translated once.
 - Removing a key, or bringing in widgets that use a key the project does not have, gives those widgets the key's words and translations as their own.
 - Changing language during a game restarts it and returns the player to the line they were on. Project settings offer two alternatives: restart without keeping the playthrough, or apply the next time the game is started.
@@ -3043,6 +3045,24 @@ The node does not run in the game, and a chain that reaches it stops there.
 
 - Install or enable the plugin in the plugins panel. Project ▸ App ▸ Dependencies lists the plugins this project uses and the state of each.
 - Delete the node if the plugin is no longer used.
+
+相关主题 · Related：项目检查 · Project checks
+
+### 蓝图值中不会翻译的文字 · Untranslated text in a value blueprint
+
+项目有第二种语言时，文本或按钮的文字来自蓝图值，而写在该蓝图中的文字会到达「返回值」：写在「字符串」节点中，或写在「拼接」「格式化」等节点的卡片上。这些文字在翻译表中没有对应的行。每个蓝图只报告一次，并给出其中第一段文字
+
+控件在所有语言中都按原文显示这些文字
+
+- 文字需要随语言变化时，添加翻译键，并用「翻译键文本」取得它的文字；「格式化」可把值填入翻译过的句子
+- 文字在所有语言中都相同时，在「项目 ▸ 项目 ▸ 项目检查」中将该规则设为「关闭」
+
+In a project with a second language, a text or button takes its words from a value blueprint, and words typed into that blueprint reach its Return Value: in a String node, or on the card of a node such as Concat or Format. Those words have no row in the translation table. Each blueprint is reported once, with the first such words.
+
+The widget shows the words as written, in every language.
+
+- For words that should follow the language, add a translation key and read it with Translation Key Text. Format fills a value into a translated sentence.
+- For words that read the same in every language, set this rule to Off in Project ▸ Project ▸ Project check.
 
 相关主题 · Related：项目检查 · Project checks
 
