@@ -31,7 +31,7 @@ export const uiEditor = {
         dialog: "会話と地の文の主役になるインターフェース",
         notification: "実行中の短いメッセージと通知",
         choice: "プレイヤーの選択肢のメニューと確認",
-        nvl: "全画面のノベルモードの履歴",
+        nvl: "全画面のノベルモードのパネル。セリフが積み重なる",
     },
     panel: {
         interfaces: "インターフェース",

@@ -1303,7 +1303,7 @@ export const story = {
         },
         nvl: {
             label: "NVL",
-            detail: "切換堆疊對白面板"
+            detail: "區塊內台詞逐句累積在全螢幕面板上"
         },
         show: {
             label: "顯示",

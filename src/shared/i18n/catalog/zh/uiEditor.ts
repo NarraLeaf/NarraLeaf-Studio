@@ -28,7 +28,7 @@ export const uiEditor = {
         dialog: "主要的对话或旁白界面",
         notification: "运行时的简短消息与提示",
         choice: "玩家的选项菜单与决策提示",
-        nvl: "全屏小说模式的对白历史",
+        nvl: "全屏小说模式的面板，台词逐句累积",
     },
     panel: {
         interfaces: "界面",

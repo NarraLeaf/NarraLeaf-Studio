@@ -1524,7 +1524,7 @@ export const story = {
         background: { label: "Background", detail: "Set the scene background image or color" },
         jump: { label: "Jump", detail: "Go to another scene, unloading this one unless Return is set" },
         wait: { label: "Wait", detail: "Pause for seconds, or for a click" },
-        nvl: { label: "NVL", detail: "Toggle the stacked dialogue panel" },
+        nvl: { label: "NVL", detail: "Lines inside stack up on a full-screen panel" },
         show: { label: "Show", detail: "Show a character, a stage object, or an image from the asset library" },
         hide: { label: "Hide", detail: "Hide a character or a stage object" },
         face: { label: "Appearance", detail: "Change which of a character's looks is showing" },

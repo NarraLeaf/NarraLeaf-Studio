@@ -2664,10 +2664,14 @@ export function InsertRow(props: {
      * Taking a command from the menu completes the line rather than committing it — but only for a
      * command that has arguments to go on and fill. A command with no grammar has nothing more to say,
      * so it commits exactly as it does today; `/note` and `/imageCreate` keep their behaviour.
+     *
+     * So does one whose slots are all keys (`/nvl`): the word alone is the whole command, and its
+     * keys only tune it. Completing it left a line that looked unfinished, with a list of keys open
+     * and nothing in it to pick.
      */
     const chooseCommandCandidate = (commandId: string) => {
         const def = getCommandDef(commandId);
-        if (def && def.params.length > 0) {
+        if (def && def.params.some(param => param.positional)) {
             // Rebuild the whole line, keeping the trigger the author is using (`trigger`, resolved
             // above) so "@" does not flip to "/" mid-completion. The commit path canonicalizes either way.
             // The word the menu is SHOWING, not the canonical token: a pick that displayed 显示 and

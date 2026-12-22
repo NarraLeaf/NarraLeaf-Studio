@@ -36,7 +36,7 @@ export const uiEditor = {
         dialog: "The main conversation or narration interface.",
         notification: "Short runtime messages and prompts.",
         choice: "Player choice menus and decision prompts.",
-        nvl: "Full-screen novel-mode dialog history.",
+        nvl: "Full-screen novel mode: lines stack up on one panel.",
     },
     panel: {
         // The rail's first section: every page and Game UI in the project. Named for what it holds,

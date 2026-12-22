@@ -1414,7 +1414,7 @@ export const story = {
         background: { label: "背景", detail: "シーンの背景画像か背景色を決める" },
         jump: { label: "ジャンプ", detail: "別のシーンへ移る。「戻り」がなければいまのシーンは解放される" },
         wait: { label: "待機", detail: "指定した秒数、またはクリックまで待つ" },
-        nvl: { label: "NVL", detail: "積み上げ式のダイアログパネルを切り替える" },
+        nvl: { label: "NVL", detail: "中のセリフを全画面のパネルに積み重ねる" },
         show: { label: "表示", detail: "キャラクター、舞台のオブジェクト、アセットライブラリの画像を表示する" },
         hide: { label: "非表示", detail: "キャラクターや舞台のオブジェクトを隠す" },
         face: { label: "見た目", detail: "キャラクターのどの見た目を表示するかを切り替える" },
