@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import React from "react";
 import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createAuthorInput } from "./authorInput";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
 import { PluginAmbientLayers, createPluginViewHost, sanitizeTip } from "./hostViews";
 import { TOOLTIP_BUBBLE_CLASS, setTooltipDelay } from "@/lib/tooltip";
@@ -19,7 +20,6 @@ import {
     REALM_VIEW_FREEZE,
     REALM_VIEW_KEY,
     REALM_VIEW_MOUNT,
-    REALM_VIEW_PRESSED,
     REALM_TIP_MAX_LENGTH,
     REALM_VIEW_TIP,
     REALM_VIEW_UNMOUNT,
@@ -54,10 +54,13 @@ function connect(options: { refuseMount?: string } = {}) {
         [REALM_STANDIN_EVENT]: (standIn: number, name: string, args: unknown[]) => void told.push(["event", standIn, name, args]),
         [REALM_VIEW_FREEZE]: (view: number, next: unknown) => void told.push(["freeze", view, next]),
     });
-    const views = createPluginViewHost(hostEndpoint, VIEW_URL, { useFreeze: () => freeze });
+    // What the main process would report of the author's input, said here by the test.
+    const input = createAuthorInput();
+    const acts = { count: 0 };
+    const views = createPluginViewHost(hostEndpoint, VIEW_URL, { useFreeze: () => freeze, input, onAuthorAct: () => void (acts.count += 1) });
     hostEndpoint.expose(views.methods);
     const heard = (kind: string) => told.filter(entry => entry[0] === kind);
-    return { views, hostEndpoint, frameEndpoint, told, heard };
+    return { views, hostEndpoint, frameEndpoint, told, heard, input, acts };
 }
 
 /**
@@ -133,7 +136,8 @@ describe("the frame Studio puts where a framed plugin's component goes", () => {
         rerender(<View tabId="t" active={false} />);
         await vi.waitFor(() => expect(heard("update")).toHaveLength(1));
         expect(heard("update")[0]).toEqual(["update", view, { tabId: "t", active: false }]);
-        await frameEndpoint.call(REALM_VIEW_PRESSED, -1);
+        // A round trip, so anything else on its way has arrived.
+        await frameEndpoint.call(REALM_VIEW_TIP, -1, null);
         expect(heard("update")).toHaveLength(1);
     });
 
@@ -190,21 +194,29 @@ describe("the frame Studio puts where a framed plugin's component goes", () => {
         expect(container.textContent).toContain("Achievements");
     });
 
+    /** jsdom has no pointer: which frame it is in, is said here. */
+    const pointerIn = (frame: Element | null) => {
+        vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+            return selector === ":hover" ? this === frame : false;
+        });
+    };
+
     it("repeats a press inside a view on the frame, so what closes on a press elsewhere closes", async () => {
-        const { views, heard, frameEndpoint } = connect();
+        const { views, heard, input } = connect();
         const View = standIn(views, 1, "Tab");
         const { container } = render(<View tabId="t" />);
         fireEvent.load(frameOf(container));
         await vi.waitFor(() => expect(heard("mount")).toHaveLength(1));
-        const view = (heard("mount")[0][1] as RealmViewMount).view;
         const presses: EventTarget[] = [];
         const onPress = (event: Event): void => void presses.push(event.target as EventTarget);
         document.addEventListener("mousedown", onPress);
         try {
-            await frameEndpoint.call(REALM_VIEW_PRESSED, view);
+            pointerIn(frameOf(container));
+            input.tell({ kind: "press" });
             expect(presses).toEqual([frameOf(container)]);
-            // A number that names no view of this plugin does nothing.
-            await frameEndpoint.call(REALM_VIEW_PRESSED, view + 100);
+            // A press with the pointer somewhere else in the window is not one in this view.
+            pointerIn(document.body);
+            input.tell({ kind: "press" });
             expect(presses).toHaveLength(1);
         } finally {
             document.removeEventListener("mousedown", onPress);
@@ -212,7 +224,7 @@ describe("the frame Studio puts where a framed plugin's component goes", () => {
     });
 
     it("counts a press inside a view as a click on it, so the panel around it becomes the one in focus", async () => {
-        const { views, heard, frameEndpoint } = connect();
+        const { views, heard, frameEndpoint, input } = connect();
         const View = standIn(views, 1, "Panel");
         const clicked = vi.fn();
         // As a dock does: it learns the author is working in a panel from a click inside it.
@@ -220,14 +232,20 @@ describe("the frame Studio puts where a framed plugin's component goes", () => {
         fireEvent.load(frameOf(container));
         await vi.waitFor(() => expect(heard("mount")).toHaveLength(1));
         const view = (heard("mount")[0]![1] as RealmViewMount).view;
-        await act(async () => {
-            await frameEndpoint.call(REALM_VIEW_PRESSED, view);
-        });
+        pointerIn(frameOf(container));
+        act(() => input.tell({ kind: "press" }));
         expect(clicked).toHaveBeenCalledTimes(1);
         // A press inside a dialog's contents is not a click on the panel underneath.
         await act(async () => {
-            await frameEndpoint.call(REALM_VIEW_PRESSED, view, 9);
+            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 9, kind: "dialog", rect: null, props: { title: "Edit" } });
         });
+        const contents = document.querySelector<HTMLIFrameElement>("iframe[name^='nls-plugin-dialog-']");
+        expect(contents).not.toBeNull();
+        const pressedInDialog = vi.fn();
+        contents!.addEventListener("mousedown", pressedInDialog);
+        pointerIn(contents);
+        act(() => input.tell({ kind: "press" }));
+        expect(pressedInDialog).toHaveBeenCalledTimes(1);
         expect(clicked).toHaveBeenCalledTimes(1);
     });
 
@@ -341,6 +359,8 @@ describe("what a plugin's view asks Studio to draw over it", () => {
         fireEvent.load(frame);
         await waitFor(() => expect(connection.heard("mount")).toHaveLength(1));
         const view = (connection.heard("mount")[0]![1] as RealmViewMount).view;
+        // A list is asked for because the author pressed the plugin's own control for it.
+        connection.views.authorActed();
         return { ...connection, container, frame, view };
     }
     const select = (view: number, standInId: number, label = "Beta") => ({
@@ -405,6 +425,14 @@ describe("what a plugin's view asks Studio to draw over it", () => {
                 // A dialog that asks to have no way out.
                 props: { title: "Stay", closeOnEscape: false, showCloseButton: false, closeOnOverlayClick: false },
             });
+        });
+        // Asked for from inside a dialog that is not up, there is no frame to say where it goes.
+        await expect(frameEndpoint.call(REALM_STANDIN_SHOW, {
+            view, standIn: 60, kind: "select", within: 77, rect: { x: 0, y: 0, width: 80, height: 28 },
+            props: { options: [{ value: "x", label: "Nowhere" }] },
+        })).rejects.toThrow(/only while that dialog is up/);
+        expect(screen.queryByText("Nowhere")).toBeNull();
+        await act(async () => {
             await frameEndpoint.call(REALM_STANDIN_SHOW, {
                 view,
                 standIn: 6,
@@ -450,11 +478,17 @@ describe("what a plugin's view asks Studio to draw over it", () => {
         });
         expect(screen.queryByText("Beta")).toBeNull();
         expect(screen.getByText("Gamma")).toBeTruthy();
+        // As many as one thing the author did can open: the dialogs, and the lists.
         await act(async () => {
-            for (let id = 2; id <= REALM_STANDINS_PER_VIEW; id++) {
+            for (let id = 2; id <= 5; id++) {
                 await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: id, kind: "alert", rect: null, props: { message: `m${id}` } });
             }
+            for (let id = 6; id <= REALM_STANDINS_PER_VIEW; id++) {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, select(view, id, `List ${id}`));
+            }
         });
+        expect(screen.getByText("m5")).toBeTruthy();
+        expect(screen.getByText(`List ${REALM_STANDINS_PER_VIEW}`)).toBeTruthy();
         await expect(frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 99, kind: "alert", rect: null, props: { message: "one too many" } }))
             .rejects.toThrow(/more components open/);
         // For a view that is not there, nothing is drawn and nothing is wrong.
@@ -510,8 +544,11 @@ describe("what a plugin's view asks Studio to draw over it", () => {
     it("counts words fields apart from what opens over the window", async () => {
         const { frameEndpoint, view } = await mounted();
         await act(async () => {
-            for (let id = 1; id <= REALM_STANDINS_PER_VIEW; id++) {
+            for (let id = 1; id <= 4; id++) {
                 await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: id, kind: "alert", rect: null, props: { message: `m${id}` } });
+            }
+            for (let id = 5; id <= REALM_STANDINS_PER_VIEW; id++) {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, select(view, id, `List ${id}`));
             }
             // A list of rows, each with its words: more of them than anything opens at once.
             for (let id = 100; id < 100 + REALM_WORDS_FIELDS_PER_VIEW; id++) {
@@ -544,7 +581,9 @@ describe("what a plugin's view asks Studio to draw over it", () => {
         const ambient = (kind: string, standInId: number, props: Record<string, unknown>) => ({ view: REALM_AMBIENT_VIEW, standIn: standInId, kind, rect: null, props });
 
         it("draws a dialog an action opened, once the workspace has somewhere for it, and tells the plugin how it ended", async () => {
-            const { frameEndpoint, heard } = connect();
+            const { frameEndpoint, heard, views } = connect();
+            // The author used an action of the plugin's, in Studio's own page.
+            views.authorActed();
             // Nowhere to draw yet: asked for and not shown, and nothing is wrong.
             await frameEndpoint.call(REALM_STANDIN_SHOW, ambient("confirm", 1, { title: "Early", message: "Too early" }));
             expect(screen.queryByText("Too early")).toBeNull();
@@ -580,7 +619,8 @@ describe("what a plugin's view asks Studio to draw over it", () => {
                     throw new Error("could not be drawn");
                 },
             });
-            const { frameEndpoint } = connect();
+            const { frameEndpoint, views } = connect();
+            views.authorActed();
             // Not the crash screen: the layers around the one that failed are drawn.
             expect(() => render(<PluginAmbientLayers />)).not.toThrow();
             await act(async () => {
@@ -633,8 +673,17 @@ describe("the tooltip of a control inside a view", () => {
     const onScreen = (frame: HTMLIFrameElement, yes = true) => {
         vi.spyOn(frame, "getClientRects").mockReturnValue((yes ? [{}] : []) as unknown as DOMRectList);
     };
-    const authorIsIn = onScreen;
-    const bubble = () => document.body.querySelector<HTMLElement>(":scope > [role='tooltip']");
+    /** Where the pointer is, which jsdom has no way to say: only Studio's page can ask it of a frame. */
+    const pointerIn = (frame: HTMLIFrameElement | null) => {
+        vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+            return selector === ":hover" ? this === frame : false;
+        });
+    };
+    const authorIsIn = (frame: HTMLIFrameElement) => {
+        onScreen(frame);
+        pointerIn(frame);
+    };
+    const bubble = () => document.querySelector<HTMLElement>(".nl-guest-layer > [role='tooltip']");
 
     it("is drawn by Studio, in Studio's page, as its own tooltips are", async () => {
         const { frameEndpoint, frame, view } = await mounted();
@@ -664,6 +713,30 @@ describe("the tooltip of a control inside a view", () => {
         expect(bubble()).toBeNull();
     });
 
+    it("is drawn only for the view the pointer is really in, in the layer a plugin's menus are", async () => {
+        const { frameEndpoint, frame, view } = await mounted();
+        // On screen, and the pointer nowhere near it: the view asking is not the author hovering.
+        onScreen(frame);
+        pointerIn(null);
+        await act(async () => {
+            await frameEndpoint.call(REALM_VIEW_TIP, view, TIP);
+        });
+        expect(document.querySelector("[role='tooltip']")).toBeNull();
+
+        pointerIn(frame);
+        await act(async () => {
+            await frameEndpoint.call(REALM_VIEW_TIP, view, TIP);
+        });
+        const shown = bubble();
+        expect(shown).not.toBeNull();
+        // Under Studio's dialogs and title bar, which the body is above.
+        expect(document.querySelector("body > [role='tooltip']")).toBeNull();
+        expect(Number(shown!.parentElement!.style.zIndex)).toBeLessThan(50);
+        // And to a height: what does not fit is cut.
+        expect(shown!.style.maxHeight).not.toBe("");
+        expect(shown!.style.overflow).toBe("hidden");
+    });
+
     it("goes when the pointer moves over Studio's own page, whatever the view goes on saying", async () => {
         const { frameEndpoint, frame, view } = await mounted();
         authorIsIn(frame);
@@ -678,7 +751,7 @@ describe("the tooltip of a control inside a view", () => {
     });
 
     it("goes on a key pressed in Studio's page, and with the dialog whose contents it was in", async () => {
-        const { frameEndpoint, frame, view } = await mounted();
+        const { frameEndpoint, frame, view, views } = await mounted();
         authorIsIn(frame);
         await act(async () => {
             await frameEndpoint.call(REALM_VIEW_TIP, view, TIP);
@@ -689,12 +762,13 @@ describe("the tooltip of a control inside a view", () => {
         });
         expect(bubble()).toBeNull();
 
+        views.authorActed();
         await act(async () => {
             await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 5, kind: "dialog", rect: null, props: { title: "Edit" } });
         });
         const contents = document.querySelector<HTMLIFrameElement>("iframe[name^='nls-plugin-dialog-']");
         expect(contents).not.toBeNull();
-        onScreen(contents!);
+        authorIsIn(contents!);
         await act(async () => {
             await frameEndpoint.call(REALM_VIEW_TIP, view, TIP, 5);
         });
@@ -724,6 +798,10 @@ describe("the tooltip of a control inside a view", () => {
         expect(sanitizeTip({ ...TIP, text: 5 })).toBeNull();
         expect(sanitizeTip({ ...TIP, rect: { x: 0, y: 0, width: Number.NaN, height: 1 } })).toBeNull();
         expect(sanitizeTip({ ...TIP, rect: null })).toBeNull();
+        // One paragraph, however many lines were sent.
+        expect(sanitizeTip({ ...TIP, text: "  Save\n\n\nthe\r\n\tproject  " })?.text).toBe("Save the project");
+        expect(sanitizeTip({ ...TIP, text: "\n".repeat(400) })).toBeNull();
+        expect(sanitizeTip({ ...TIP, text: "a\n".repeat(400) })?.text).not.toContain("\n");
         const long = sanitizeTip({ ...TIP, text: "x".repeat(5000), side: "sideways", shortcut: "k".repeat(500), extra: "<img>" });
         expect(long).toEqual({ rect: TIP.rect, text: "x".repeat(REALM_TIP_MAX_LENGTH), side: "top", shortcut: "k".repeat(40) });
         expect(sanitizeTip({ ...TIP, rect: { x: 1, y: 2, width: -5, height: -5 }, shortcut: undefined }))
@@ -736,6 +814,399 @@ describe("the tooltip of a control inside a view", () => {
         });
         expect(bubble()!.querySelector("b")).toBeNull();
         expect(bubble()!.textContent).toContain("<b>Bold</b>");
+    });
+});
+
+describe("when Studio opens a list or a menu over its window for a plugin", () => {
+    async function mounted() {
+        const connection = connect();
+        const View = standIn(connection.views, 3, "Achievements");
+        const { container } = render(<View panelId="p" />);
+        const frame = frameOf(container);
+        fireEvent.load(frame);
+        await waitFor(() => expect(connection.heard("mount")).toHaveLength(1));
+        const view = (connection.heard("mount")[0]![1] as RealmViewMount).view;
+        return { ...connection, frame, view };
+    }
+    const menu = (view: number, id: number, label = "Rename") => ({
+        view, standIn: id, kind: "contextMenu", rect: null,
+        props: { position: { x: 5, y: 5 }, items: [{ id: "a", label }] },
+    });
+    const list = (view: number, id: number, label = "Beta") => ({
+        view, standIn: id, kind: "select", rect: { x: 0, y: 0, width: 100, height: 28 },
+        props: { value: "a", options: [{ value: "a", label: "Alpha" }, { value: "b", label }] },
+    });
+    const pointerIn = (frame: HTMLIFrameElement | null) => {
+        vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+            return selector === ":hover" ? this === frame : false;
+        });
+    };
+    const closed = (heard: (kind: string) => unknown[][], id: number) =>
+        heard("event").some(entry => entry[1] === id && entry[2] === "close");
+
+    it("opens none with nobody having pressed or typed anything of the plugin's, and tells the plugin it closed", async () => {
+        const { frameEndpoint, heard, view } = await mounted();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, menu(view, 1));
+            await frameEndpoint.call(REALM_STANDIN_SHOW, list(view, 2));
+        });
+        // Held for a moment, in case the press that asked for it is still on its way.
+        expect(screen.queryByText("Rename")).toBeNull();
+        expect(screen.queryByText("Beta")).toBeNull();
+        // The plugin's own control is not left thinking its list is open.
+        await waitFor(() => expect(closed(heard, 1) && closed(heard, 2)).toBe(true), { timeout: 2000 });
+        expect(screen.queryByText("Rename")).toBeNull();
+        expect(screen.queryByText("Beta")).toBeNull();
+        // And that opening is over: the same request again draws nothing.
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, menu(view, 1));
+        });
+        expect(screen.queryByText("Rename")).toBeNull();
+    });
+
+    it("opens one the author's press asked for, whichever of the two is heard of first", async () => {
+        const { frameEndpoint, input, frame, view } = await mounted();
+        pointerIn(frame);
+        // The press first, as it nearly always is.
+        act(() => input.tell({ kind: "press" }));
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, menu(view, 1));
+        });
+        expect(screen.getByText("Rename")).toBeTruthy();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_HIDE, view, 1);
+        });
+        // The asking first: it waits, and the press that arrives lets it through.
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            // Long after that first press: it no longer speaks for anything.
+            vi.setSystemTime(Date.now() + 60_000);
+            await act(async () => {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, menu(view, 2, "Remove"));
+            });
+            expect(screen.queryByText("Remove")).toBeNull();
+            act(() => input.tell({ kind: "press" }));
+            expect(screen.getByText("Remove")).toBeTruthy();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("opens a few for one thing the author did, so a menu that comes back each time it is closed stops", async () => {
+        const { frameEndpoint, heard, views, view } = await mounted();
+        // An action of the plugin's, used in Studio's own page, counts as a press in its view does.
+        views.authorActed();
+        let id = 0;
+        const reopen = async () => {
+            id += 1;
+            await act(async () => {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, menu(view, id, `Menu ${id}`)).catch(() => undefined);
+            });
+            const up = screen.queryByText(`Menu ${id}`) !== null;
+            await act(async () => {
+                await frameEndpoint.call(REALM_STANDIN_HIDE, view, id);
+            });
+            return up;
+        };
+        const opened: boolean[] = [];
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+            opened.push(await reopen());
+        }
+        expect(opened).toEqual([true, true, true, true, false, false]);
+        // Left asking, it is told the list is not up.
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, menu(view, 50, "Once more")).catch(() => undefined);
+        });
+        await waitFor(() => expect(closed(heard, 50)).toBe(true), { timeout: 2000 });
+        expect(screen.queryByText("Once more")).toBeNull();
+        // They do something else of the plugin's: it may answer that too.
+        views.authorActed();
+        expect(await reopen()).toBe(true);
+    });
+
+    it("does not let something drawn as one kind become another", async () => {
+        const { frameEndpoint, view } = await mounted();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 4, kind: "wordsField", rect: { x: 0, y: 0, width: 100, height: 28 }, props: { text: "File", key: null } });
+        });
+        // A words field is part of the view and counted as one; a dialog is not, and is not
+        // opened under a field's number.
+        await expect(frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 4, kind: "alert", rect: null, props: { message: "Unasked" } }))
+            .rejects.toThrow(/cannot become another kind/);
+        expect(screen.queryByText("Unasked")).toBeNull();
+    });
+});
+
+describe("when a plugin opens a dialog over Studio's window", () => {
+    async function mounted() {
+        const connection = connect();
+        const View = standIn(connection.views, 3, "Achievements");
+        const { container } = render(<View panelId="p" />);
+        fireEvent.load(frameOf(container));
+        await waitFor(() => expect(connection.heard("mount")).toHaveLength(1));
+        const view = (connection.heard("mount")[0]![1] as RealmViewMount).view;
+        return { ...connection, view };
+    }
+    const alert = (view: number, id: number, message: string) => ({ view, standIn: id, kind: "alert", rect: null, props: { message, confirmText: `OK ${id}` } });
+    const closed = (heard: (kind: string) => unknown[][], id: number) =>
+        heard("event").some(entry => entry[1] === id && entry[2] === "close");
+
+    it("opens what the author asked for at once", async () => {
+        const { frameEndpoint, views, view } = await mounted();
+        views.authorActed();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 1, "Saved."));
+            await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 2, "And exported."));
+        });
+        expect(screen.getByText("Saved.")).toBeTruthy();
+        expect(screen.getByText("And exported.")).toBeTruthy();
+    });
+
+    it("opens what nobody asked for one at a time, and later each time the author closes one", async () => {
+        const { frameEndpoint, heard, view } = await mounted();
+        // Nobody pressed anything: it waits a moment for a press that may be on its way, then
+        // opens as the plugin's own idea.
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 1, "Steam is not running."));
+        });
+        expect(screen.queryByText("Steam is not running.")).toBeNull();
+        expect(await screen.findByText("Steam is not running.", {}, { timeout: 2000 })).toBeTruthy();
+        // A second while the first is up is not drawn, and the plugin is told so.
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 2, "And another thing."));
+        });
+        await waitFor(() => expect(closed(heard, 2)).toBe(true), { timeout: 2000 });
+        expect(screen.queryByText("And another thing.")).toBeNull();
+
+        // The author closes it. One that comes straight back is turned away...
+        fireEvent.click(screen.getByRole("button", { name: "OK 1" }));
+        await waitFor(() => expect(closed(heard, 1)).toBe(true));
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 3, "Steam is still not running."));
+        });
+        await waitFor(() => expect(closed(heard, 3)).toBe(true), { timeout: 2000 });
+        expect(screen.queryByText("Steam is still not running.")).toBeNull();
+
+        // ...and one that comes back after the wait is shown.
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            vi.setSystemTime(Date.now() + 2500);
+            await act(async () => {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 4, "Steam is running again."));
+            });
+            expect(await screen.findByText("Steam is running again.", {}, { timeout: 2000 })).toBeTruthy();
+            // Closed again: the wait is longer now, and what was long enough before is not.
+            fireEvent.click(screen.getByRole("button", { name: "OK 4" }));
+            await waitFor(() => expect(closed(heard, 4)).toBe(true));
+            vi.setSystemTime(Date.now() + 2500);
+            await act(async () => {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 5, "Too soon."));
+            });
+            await waitFor(() => expect(closed(heard, 5)).toBe(true), { timeout: 2000 });
+            expect(screen.queryByText("Too soon.")).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("has no more than a few dialogs of one plugin up at once, whichever views they were opened from", async () => {
+        const { frameEndpoint, views, view } = await mounted();
+        render(<PluginAmbientLayers />);
+        views.authorActed();
+        await act(async () => {
+            for (let id = 1; id <= 3; id++) {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, id, `In the view ${id}`));
+            }
+            await frameEndpoint.call(REALM_STANDIN_SHOW, alert(REALM_AMBIENT_VIEW, 4, "From no view"));
+        });
+        expect(screen.getByText("From no view")).toBeTruthy();
+        // The author does something else of the plugin's: that buys no fifth.
+        views.authorActed();
+        await expect(frameEndpoint.call(REALM_STANDIN_SHOW, alert(REALM_AMBIENT_VIEW, 5, "One too many")))
+            .rejects.toThrow(/more dialogs open/);
+        expect(screen.queryByText("One too many")).toBeNull();
+    });
+});
+
+describe("whether the author did something in what a plugin shows", () => {
+    async function mounted() {
+        const connection = connect();
+        const View = standIn(connection.views, 3, "Achievements");
+        const { container } = render(<View panelId="p" />);
+        const frame = frameOf(container);
+        fireEvent.load(frame);
+        await waitFor(() => expect(connection.heard("mount")).toHaveLength(1));
+        const view = (connection.heard("mount")[0]![1] as RealmViewMount).view;
+        const seen: string[] = [];
+        for (const name of ["pointerdown", "mousedown", "click"]) {
+            frame.addEventListener(name, () => void seen.push(name));
+        }
+        return { ...connection, frame, view, seen };
+    }
+    /** jsdom has no pointer: where it is, is said here. Only Studio's page can ask this of a frame. */
+    const pointerIn = (frame: HTMLIFrameElement | null) => {
+        vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+            return selector === ":hover" ? this === frame : false;
+        });
+    };
+    const focusIn = (frame: HTMLIFrameElement | null) => {
+        vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        vi.spyOn(document, "activeElement", "get").mockReturnValue(frame ?? document.body);
+    };
+    const KEY = { kind: "key" as const, key: "c", code: "KeyC", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false, repeat: false };
+
+    it("takes a press for the author's when the main process saw one and the pointer is in the view", async () => {
+        const { input, acts, frame, seen } = await mounted();
+        // A press somewhere else in the window: not in this plugin's view, nothing of its.
+        pointerIn(null);
+        input.tell({ kind: "press" });
+        expect(acts.count).toBe(0);
+        expect(seen).toEqual([]);
+
+        pointerIn(frame);
+        input.tell({ kind: "press" });
+        expect(acts.count).toBe(1);
+        // Repeated on the frame, where what closes on a press elsewhere is listening.
+        expect(seen).toEqual(["pointerdown", "mousedown", "click"]);
+    });
+
+    it("takes nothing the plugin's frame says for a press", async () => {
+        const { frameEndpoint, acts, frame, view, seen } = await mounted();
+        pointerIn(frame);
+        focusIn(frame);
+        // What a frame used to send to say the author had pressed in it. Nobody is listening.
+        await expect(frameEndpoint.call("ui.views.pressed", view)).rejects.toThrow();
+        // And a key it says was pressed is, at most, a key: not the author using the plugin.
+        await frameEndpoint.call(REALM_VIEW_KEY, view, { key: "c", code: "KeyC", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false, repeat: false });
+        expect(acts.count).toBe(0);
+        expect(seen).toEqual([]);
+    });
+
+    it("takes a key for the author's only in a frame they put focus in themselves", async () => {
+        const { input, acts, frame } = await mounted();
+        // Focus is in the view, and nobody pressed there: a frame can take focus for itself.
+        focusIn(frame);
+        pointerIn(null);
+        input.tell(KEY);
+        expect(acts.count).toBe(0);
+
+        // They pressed in it: what is typed there now is typed at the plugin.
+        pointerIn(frame);
+        input.tell({ kind: "press" });
+        expect(acts.count).toBe(1);
+        input.tell(KEY);
+        expect(acts.count).toBe(2);
+
+        // They pressed somewhere else in Studio; the frame has focus again, by its own doing.
+        pointerIn(null);
+        input.tell({ kind: "press" });
+        input.tell(KEY);
+        expect(acts.count).toBe(2);
+
+        // Tab brought them in: the keyboard's way of doing what a press does.
+        input.tabbed();
+        input.tell(KEY);
+        expect(acts.count).toBe(3);
+
+        // A key typed while focus is in Studio's own page is not told at all; one told while it
+        // is in none of this plugin's frames is somebody else's.
+        focusIn(null);
+        input.tell(KEY);
+        expect(acts.count).toBe(3);
+    });
+
+    it("keeps the frame the author's while they choose from what Studio drew for it, and gives nothing back unasked", async () => {
+        const { frameEndpoint, input, acts, frame, view, views } = await mounted();
+        const list = (id: number) => ({
+            view, standIn: id, kind: "select", rect: { x: 0, y: 0, width: 100, height: 28 },
+            props: { value: "a", options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }] },
+        });
+        // An action of the plugin's opens a list and the plugin takes it away again; Studio puts
+        // focus back in the view. Nobody pressed or typed in the view: a key typed there now is
+        // not the author using the plugin.
+        views.authorActed();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, list(1));
+        });
+        // The list held focus and went with it: the window is left with focus on nothing.
+        focusIn(null);
+        const handedBack = vi.spyOn(frame, "focus");
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_HIDE, view, 1);
+        });
+        expect(handedBack).toHaveBeenCalled();
+        focusIn(frame);
+        input.tell(KEY);
+        expect(acts.count).toBe(0);
+
+        // They press in the view, the list opens, and they press an option in it: in Studio's
+        // page, and still theirs. Focus goes back to the view, and a key there counts.
+        pointerIn(frame);
+        input.tell({ kind: "press" });
+        expect(acts.count).toBe(1);
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, list(2));
+        });
+        const drawn = screen.getByText("Beta").closest<HTMLElement>("[data-nl-drawn-for]");
+        expect(drawn).not.toBeNull();
+        vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+            return selector === ":hover" ? this === drawn : false;
+        });
+        input.tell({ kind: "press" });
+        input.tell(KEY);
+        expect(acts.count).toBe(2);
+    });
+
+    it("never takes what is shown from no view for something the author pressed", async () => {
+        const { input, acts } = connect();
+        render(<PluginAmbientLayers />);
+        const hidden = document.querySelector<HTMLIFrameElement>("iframe[hidden]");
+        expect(hidden).not.toBeNull();
+        pointerIn(hidden);
+        focusIn(hidden);
+        input.tell({ kind: "press" });
+        input.tabbed();
+        input.tell(KEY);
+        expect(acts.count).toBe(0);
+    });
+
+    it("takes a choice in what Studio drew for the plugin, and not its closing", async () => {
+        const { frameEndpoint, acts, view, heard, views } = await mounted();
+        const ask = (id: number) => act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: id, kind: "confirm", rect: null, props: { message: `Delete ${id}?`, confirmText: `Delete ${id}` } });
+        });
+        // The author used something of the plugin's, and it asks them a question.
+        views.authorActed();
+        await ask(5);
+        // Closed with nothing chosen - which a plugin can bring about by itself.
+        fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
+        await waitFor(() => expect(heard("event").some(entry => entry[1] === 5 && entry[2] === "close")).toBe(true));
+        expect(acts.count).toBe(0);
+
+        await ask(6);
+        fireEvent.click(screen.getByRole("button", { name: "Delete 6" }));
+        await waitFor(() => expect(heard("event").some(entry => entry[1] === 6 && entry[2] === "confirm")).toBe(true));
+        expect(acts.count).toBe(1);
+    });
+
+    it("takes nothing chosen in a dialog nobody asked for", async () => {
+        // It opens under whatever the author was doing - a key meant for something else lands on
+        // its button - so answering it is not the author using the plugin.
+        const { frameEndpoint, acts, view, heard } = await mounted();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 5, kind: "confirm", rect: null, props: { message: "Delete it?", confirmText: "Delete" } });
+        });
+        fireEvent.click(await screen.findByRole("button", { name: "Delete" }, { timeout: 2000 }));
+        await waitFor(() => expect(heard("event").some(entry => entry[1] === 5 && entry[2] === "confirm")).toBe(true));
+        expect(acts.count).toBe(0);
+    });
+
+    it("stops listening when the plugin is gone", async () => {
+        const { input, acts, frame, views } = await mounted();
+        pointerIn(frame);
+        act(() => views.dispose());
+        input.tell({ kind: "press" });
+        expect(acts.count).toBe(0);
     });
 });
 
@@ -759,9 +1230,14 @@ describe("a key pressed inside a plugin's view", () => {
         vi.spyOn(document, "activeElement", "get").mockReturnValue(frame);
     };
 
-    it("is repeated in Studio's page as a key typed into a text field, while the author is in that view", async () => {
-        const { frameEndpoint, frame, view, keys, stop } = await mounted();
+    const SEEN = { kind: "key" as const, ...KEY };
+
+    it("is repeated in Studio's page as a key typed into a text field, when the main process saw it pressed there", async () => {
+        const { frameEndpoint, input, frame, view, keys, stop } = await mounted();
         focusOn(frame);
+        input.tell(SEEN);
+        // Seen, and not asked for: the plugin may have answered the key itself.
+        expect(keys).toHaveLength(0);
         await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
         stop();
         expect(keys).toHaveLength(1);
@@ -774,20 +1250,101 @@ describe("a key pressed inside a plugin's view", () => {
         expect(frame.parentElement?.contains(target)).toBe(true);
     });
 
-    it("is dropped when the author is somewhere else, and when it is not a key at all", async () => {
-        const { frameEndpoint, frame, view, keys, stop } = await mounted();
-        // Focus is elsewhere in Studio: a plugin cannot press Studio's shortcuts on its own.
-        vi.spyOn(document, "hasFocus").mockReturnValue(true);
-        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
-        // The window is not the one the author is using.
-        vi.spyOn(document, "activeElement", "get").mockReturnValue(frame);
-        vi.spyOn(document, "hasFocus").mockReturnValue(false);
-        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+    it("is not repeated on the frame's word alone, and not twice for one press", async () => {
+        const { frameEndpoint, input, frame, view, keys, stop } = await mounted();
         focusOn(frame);
+        // Nobody pressed anything: a plugin cannot press Studio's shortcuts by saying one was.
+        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+        await frameEndpoint.call(REALM_VIEW_KEY, view, { ...KEY, key: "F5", code: "F5", ctrlKey: false });
+        expect(keys).toHaveLength(0);
+
+        // One press is one key in Studio's page, however often the frame asks.
+        input.tell(SEEN);
+        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+        expect(keys).toHaveLength(1);
+
+        // And it is the key that was pressed, not another the frame would rather have had.
+        input.tell({ ...SEEN, key: "a", code: "KeyA", ctrlKey: false });
+        await frameEndpoint.call(REALM_VIEW_KEY, view, { ...KEY, key: "F5", code: "F5", ctrlKey: false });
+        await frameEndpoint.call(REALM_VIEW_KEY, view, { ...KEY, shiftKey: true });
+        stop();
+        expect(keys).toHaveLength(1);
+    });
+
+    it("is repeated when the frame's asking arrives before the main process's word, and not long after either", async () => {
+        const { frameEndpoint, input, frame, view, keys, stop } = await mounted();
+        focusOn(frame);
+        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+        expect(keys).toHaveLength(0);
+        input.tell(SEEN);
+        expect(keys).toHaveLength(1);
+
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            // Asked for, and nothing seen in time: the asking is forgotten.
+            await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+            vi.setSystemTime(Date.now() + 2000);
+            input.tell(SEEN);
+            expect(keys).toHaveLength(1);
+            // Seen (just now), and asked for long after: that press is over.
+            vi.setSystemTime(Date.now() + 5000);
+            await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+            expect(keys).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+            stop();
+        }
+    });
+
+    it("is dropped when it is no key of Studio's, when focus is elsewhere, and when it is not a key at all", async () => {
+        const { frameEndpoint, input, frame, view, keys, stop } = await mounted();
+        focusOn(frame);
+        // Plain typing stays in the view, whether or not the frame's own filter was run.
+        input.tell({ ...SEEN, key: "a", code: "KeyA", ctrlKey: false });
+        await frameEndpoint.call(REALM_VIEW_KEY, view, { ...KEY, key: "a", code: "KeyA", ctrlKey: false });
+        // The keys that walk a menu cross only while a menu of the plugin's is up.
+        input.tell({ ...SEEN, key: "Enter", code: "Enter", ctrlKey: false });
+        await frameEndpoint.call(REALM_VIEW_KEY, view, { ...KEY, key: "Enter", code: "Enter", ctrlKey: false });
+        expect(keys).toHaveLength(0);
+
+        input.tell(SEEN);
         await frameEndpoint.call(REALM_VIEW_KEY, view, { ...KEY, key: 7 });
         await frameEndpoint.call(REALM_VIEW_KEY, view, "Escape");
         await frameEndpoint.call(REALM_VIEW_KEY, view + 50, KEY);
+        // What is shown from no view has no frame a key could have been pressed in.
+        await frameEndpoint.call(REALM_VIEW_KEY, REALM_AMBIENT_VIEW, KEY);
+        expect(keys).toHaveLength(0);
+
+        // Seen in the view; by the time the frame asks, focus is somewhere else in Studio.
+        vi.spyOn(document, "activeElement", "get").mockReturnValue(document.body);
+        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
         stop();
+        expect(keys).toHaveLength(0);
+    });
+
+    it("lets the keys that walk a menu through while a menu of the plugin's is up", async () => {
+        const { frameEndpoint, input, frame, view, keys, stop, views } = await mounted();
+        focusOn(frame);
+        views.authorActed();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, {
+                view, standIn: 4, kind: "contextMenu", rect: null,
+                props: { items: [{ id: "a", label: "Alpha" }], position: { x: 5, y: 5 } },
+            });
+        });
+        // The menu takes the key for itself before anything else in the page hears it, so it is
+        // listened for on the way down.
+        const walked: string[] = [];
+        const onWay = (event: KeyboardEvent) => void walked.push(event.key);
+        window.addEventListener("keydown", onWay, true);
+        const down = { ...KEY, key: "ArrowDown", code: "ArrowDown", ctrlKey: false };
+        input.tell({ kind: "key", ...down });
+        await frameEndpoint.call(REALM_VIEW_KEY, view, down);
+        window.removeEventListener("keydown", onWay, true);
+        stop();
+        expect(walked).toEqual(["ArrowDown"]);
         expect(keys).toHaveLength(0);
     });
 });

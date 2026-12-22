@@ -15,8 +15,12 @@ import React from "react";
 import { ContextMenu, type ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import { AlertModal, ConfirmModal, Modal } from "@/lib/components/elements/Modal";
 import { Combobox, Select, type SelectOption } from "@/lib/components/elements/Select";
+import { FloatingPortalTarget } from "@/lib/components/layout/floatingPortalTarget";
+import { mountLayerOver } from "@/lib/components/layout/windowOverlayHost";
 import { WordsSourceField } from "@/lib/ui-editor/widget-modules/shared/text/WordsSourceField";
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
+import { APP_DISPLAY_NAME } from "@shared/constants/app";
+import { MODEL_FAMILIES, type ModelFamily } from "@shared/utils/modelImportScan";
 import type { TranslationKey } from "@shared/i18n";
 import {
     REALM_NOTIFICATION_MAX_LENGTH,
@@ -66,7 +70,7 @@ type AssetStandInProps = {
     multiple: boolean;
     selectedIds: string[];
     title?: string;
-    modelFamily?: string;
+    modelFamily?: ModelFamily;
 };
 
 type MessageStandInProps = {
@@ -154,9 +158,9 @@ function selectProps(raw: Record<string, unknown>, icon: IconReader): SelectStan
             }
             return {
                 value: option.value,
-                label: text(option.label),
+                label: text(option.label, ROW_TEXT),
                 labelKey: text(option.labelKey) as TranslationKey | undefined,
-                secondaryLabel: text(option.secondaryLabel),
+                secondaryLabel: text(option.secondaryLabel, ROW_TEXT),
                 disabled: option.disabled === true,
                 icon: icon(option.icon),
             };
@@ -174,6 +178,13 @@ function selectProps(raw: Record<string, unknown>, icon: IconReader): SelectStan
         filterOptions: raw.filterOptions !== false,
     };
 }
+
+/** How many rows a plugin's context menu has, its submenus' included. */
+export const REALM_MENU_MAX_ROWS = 500;
+/** How long the words of one row are, and of one option of a list. */
+const ROW_TEXT = 120;
+/** The widest a plugin's list opens, in pixels, when its options are wider than its control. */
+const LIST_MAX_WIDTH_PX = 480;
 
 function menuRows(raw: unknown, icon: IconReader, depth: number, budget: { left: number }): MenuRow[] {
     if (depth > MENU_DEPTH) {
@@ -194,9 +205,11 @@ function menuRows(raw: unknown, icon: IconReader, depth: number, budget: { left:
         }
         return {
             id,
-            label: text(row.label) ?? "",
+            label: text(row.label, ROW_TEXT) ?? "",
             disabled: row.disabled === true,
-            tooltip: text(row.tooltip),
+            // One paragraph: Studio's tooltips keep the line breaks of their text, and a row's
+            // tooltip is not somewhere for a plugin to stack lines up the window.
+            tooltip: text(row.tooltip)?.replace(/\s+/g, " "),
             shortcut: text(row.shortcut, 40),
             icon: icon(row.icon),
             submenuIconsEnabled: row.submenuIconsEnabled === true,
@@ -209,7 +222,7 @@ function menuProps(raw: Record<string, unknown>, icon: IconReader): MenuStandInP
     const position = record(raw.position, "A context menu's position");
     const anchor = raw.anchorRect === undefined || raw.anchorRect === null ? null : record(raw.anchorRect, "A context menu's anchor");
     return {
-        items: menuRows(raw.items, icon, 1, { left: REALM_STANDIN_MAX_ITEMS }),
+        items: menuRows(raw.items, icon, 1, { left: REALM_MENU_MAX_ROWS }),
         position: { x: number(position.x), y: number(position.y) },
         anchorRect: anchor
             ? { left: number(anchor.left), top: number(anchor.top), width: Math.max(0, number(anchor.width)), height: Math.max(0, number(anchor.height)) }
@@ -230,7 +243,8 @@ function assetProps(raw: Record<string, unknown>): AssetStandInProps {
             ? []
             : list(raw.selectedIds, "The selected assets").filter((id): id is string => typeof id === "string"),
         title: text(raw.title),
-        modelFamily: text(raw.modelFamily, 80),
+        // One of the families Studio has, or none: the picker is told which, and acts on it.
+        modelFamily: MODEL_FAMILIES.find(family => family === raw.modelFamily),
     };
 }
 
@@ -314,10 +328,14 @@ export function sanitizeStandIn(raw: unknown, icon: IconReader): { view: number;
     };
 }
 
-/** Keeps a stand-in's box inside the frame it is anchored in: what Studio draws starts there. */
+/**
+ * Keeps a stand-in's box inside the frame it is anchored in: what Studio draws starts there.
+ * With no frame to hold it to there is no place for it at all - a rectangle that cannot be
+ * checked against anything is not passed on as it came.
+ */
 export function clampToFrame(rect: RealmRect | null, frame: HTMLElement | null | undefined): RealmRect | null {
     if (!rect || !frame) {
-        return rect;
+        return null;
     }
     const width = frame.clientWidth;
     const height = frame.clientHeight;
@@ -334,21 +352,53 @@ export type StandInDialogTarget = {
     keys: HTMLElement;
 };
 
+/** Characters that say which way text runs, and so can make what is written read as something else. */
+const BIDI_CONTROLS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+/** Characters that draw nothing at all: a name made of them is no name, and one hidden in a name makes it another. */
+const UNSEEN = /[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200D\u2060-\u2064\u206A-\u206F\u3164\uFEFF\uFFA0]|\uDB40[\uDC00-\uDC7F]/g;
+
+/** What a name comes to once everything that is not a letter or a digit is out of it. */
+function bare(name: string): string {
+    return name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+/** Studio's own names. A dialog that says it is one of these is saying it is not a plugin's. */
+const OWN_NAMES = [bare(APP_DISPLAY_NAME), "narraleaf", "studio"];
+
 /**
- * The title of something Studio draws over the window for a plugin: the plugin's words, then the
- * plugin's name.
+ * The name Studio puts on what it draws over its window for a plugin, to say whose it is.
  *
  * A panel is plainly the plugin's - it sits under the plugin's own heading. A dialog is not: it
  * is Studio's frame, in the middle of Studio's window, around words Studio did not write. So the
  * frame says whose it is, in the one place a plugin cannot draw over.
+ *
+ * The name is the manifest's, which is any text the plugin's author liked, so it is not taken as
+ * written: nothing that draws nothing, nothing that turns the text around, and not Studio's own
+ * name. A name that comes to nothing, or to Studio's, is replaced by the plugin's id - which is
+ * what the Plugins panel knows it by, and is not free text.
  */
-export function standInTitle(title: string | undefined, pluginName: string | undefined): string | undefined {
-    const name = pluginName?.trim().slice(0, 80);
-    if (!name) {
-        return title;
-    }
-    // A plugin that titles its dialog with its own name is named once.
-    return title && title.trim() !== name ? `${title} \u2014 ${name}` : name;
+export function standInOwner(pluginName: string | undefined, pluginId?: string): string | undefined {
+    const clean = (text: string | undefined): string =>
+        (text ?? "").replace(BIDI_CONTROLS, "").replace(UNSEEN, "").replace(/\s+/g, " ").trim().slice(0, 80);
+    const name = clean(pluginName);
+    const plain = bare(name);
+    const taken = plain === "" || OWN_NAMES.includes(plain) || plain.startsWith(OWN_NAMES[0]!);
+    return (taken ? clean(pluginId) : name) || undefined;
+}
+
+/**
+ * The plugin's own words at the top of something Studio draws for it, or nothing when they only
+ * repeat its name - which the frame already says.
+ */
+export function standInTitle(title: string | undefined, owner: string | undefined): string | undefined {
+    const words = title?.replace(BIDI_CONTROLS, "").replace(/\s+/g, " ").trim();
+    return words && words !== owner ? words : undefined;
+}
+
+/** Both in one line, for where Studio's component has one line to give: the words, then whose. */
+function standInHeading(title: string | undefined, owner: string | undefined): string | undefined {
+    const words = standInTitle(title, owner);
+    return words && owner ? `${words} \u2014 ${owner}` : words ?? owner;
 }
 
 export type StandInLayerProps = {
@@ -359,25 +409,68 @@ export type StandInLayerProps = {
     origin: React.RefObject<HTMLIFrameElement | null>;
     emit(standIn: number, name: string, ...args: unknown[]): void;
     viewUrl: string;
-    /** The plugin's name as its manifest gives it, shown on what is drawn for it. */
+    /** Whose all this is, as {@link standInOwner} gives it: shown on every dialog drawn here. */
     pluginName?: string;
     registerDialog(standIn: number, target: StandInDialogTarget | null): void;
     /** Told the element a words field is drawn in, and null when it is gone. */
     registerBox?(standIn: number, element: HTMLElement | null): void;
+    /**
+     * Marks everything drawn here as drawn for one plugin ({@link DRAWN_FOR_ATTRIBUTE}), so that
+     * Studio can tell a press on it from a press anywhere else in the window.
+     */
+    drawnFor?: string;
 };
+
+/** On whatever Studio draws in its own page for a plugin, with a token that says which plugin. */
+export const DRAWN_FOR_ATTRIBUTE = "data-nl-drawn-for";
+
+/**
+ * The layer a plugin's menus and lists are drawn in: inside the window, under Studio's dialogs
+ * and title bar - see `mountLayerOver`. Null for the first pass, before there is a frame to be
+ * over; nothing that floats is drawn until there is somewhere of its own for it to go.
+ */
+export function useGuestLayer(origin: React.RefObject<HTMLElement | null> | HTMLElement, drawnFor?: string): HTMLElement | null {
+    const [layer, setLayer] = React.useState<HTMLElement | null>(null);
+    React.useLayoutEffect(() => {
+        const frame = "current" in origin ? origin.current : origin;
+        if (!frame) {
+            return undefined;
+        }
+        const element = frame.ownerDocument.createElement("div");
+        element.className = "nl-guest-layer";
+        if (drawnFor !== undefined) {
+            element.setAttribute(DRAWN_FOR_ATTRIBUTE, drawnFor);
+        }
+        mountLayerOver(frame, element);
+        setLayer(element);
+        return () => {
+            element.remove();
+            setLayer(null);
+        };
+    }, [origin, drawnFor]);
+    return layer;
+}
+
+/** Draws its children with every menu and list among them landing in the plugin's own layer. */
+function InGuestLayer({ origin, drawnFor, children }: { origin: React.RefObject<HTMLElement | null>; drawnFor?: string; children: React.ReactNode }) {
+    const layer = useGuestLayer(origin, drawnFor);
+    return layer ? <FloatingPortalTarget.Provider value={layer}>{children}</FloatingPortalTarget.Provider> : null;
+}
 
 type BoxProps = {
     rect: RealmRect;
     boxRef?: React.Ref<HTMLDivElement>;
+    drawnFor?: string;
     children?: React.ReactNode;
 };
 
 /** The place in the view a stand-in covers, positioned against the frame it is a sibling of. */
-function Box({ rect, boxRef, children }: BoxProps) {
+function Box({ rect, boxRef, drawnFor, children }: BoxProps) {
     return (
         <div
             ref={boxRef}
-            style={{ position: "absolute", left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
+            {...(drawnFor === undefined ? {} : { [DRAWN_FOR_ATTRIBUTE]: drawnFor })}
+            style={{ position: "absolute", left: rect.x, top: rect.y, width: rect.width, height: rect.height, pointerEvents: "auto" }}
         >
             {children}
         </div>
@@ -420,8 +513,8 @@ function AssetPicker({ state, emit, pluginName }: OneProps) {
                         multiple={props.multiple}
                         selectedIds={props.selectedIds}
                         anchorRef={state.rect ? anchor : undefined}
-                        title={standInTitle(props.title, pluginName)}
-                        modelFamily={props.modelFamily as never}
+                        title={standInHeading(props.title, pluginName)}
+                        modelFamily={props.modelFamily}
                         onClose={() => emit(state.id, "close")}
                         onConfirm={assets => emit(state.id, "confirm", assets)}
                     />
@@ -461,6 +554,7 @@ function Dialog(all: OneProps) {
             isOpen
             onClose={() => emit(id, "close")}
             title={standInTitle(props.title, pluginName)}
+            owner={pluginName}
             size={props.size}
             closeOnOverlayClick={props.closeOnOverlayClick}
             // Always: a dialog over Studio's window is one the author can leave, whatever the
@@ -545,6 +639,7 @@ function WordsBox({ state, emit, registerBox }: OneProps) {
                 left: rect.x,
                 top: rect.y,
                 width: rect.width,
+                pointerEvents: "auto",
                 // Kept in the page while out of sight, so words being typed are not lost to a scroll.
                 visibility: hidden ? "hidden" : undefined,
                 clipPath: hidden || !clip
@@ -574,7 +669,7 @@ function WordsBox({ state, emit, registerBox }: OneProps) {
 }
 
 function One(all: OneProps) {
-    const { state, origin, emit, pluginName } = all;
+    const { state, origin, emit, pluginName, drawnFor } = all;
     const id = state.id;
     switch (state.kind) {
         case "select": {
@@ -583,7 +678,8 @@ function One(all: OneProps) {
                 return null;
             }
             return (
-                <Box rect={state.rect}>
+                <InGuestLayer origin={origin} drawnFor={drawnFor}>
+                <Box rect={state.rect} drawnFor={drawnFor}>
                     <Select
                         options={props.options}
                         value={props.value}
@@ -598,8 +694,9 @@ function One(all: OneProps) {
                         readOnly={props.readOnly}
                         fullWidth
                         // Out of whatever clips the panel the view sits in, like any select that
-                        // opens near a panel's edge.
+                        // opens near a panel's edge - into the plugin's layer, not the window's.
                         portalMenu
+                        portalMenuMaxWidth={LIST_MAX_WIDTH_PX}
                         defaultOpen
                         onChange={value => emit(id, "change", value)}
                         onOpenChange={open => {
@@ -609,6 +706,7 @@ function One(all: OneProps) {
                         }}
                     />
                 </Box>
+                </InGuestLayer>
             );
         }
         case "combobox": {
@@ -617,7 +715,7 @@ function One(all: OneProps) {
                 return null;
             }
             return (
-                <Box rect={state.rect}>
+                <Box rect={state.rect} drawnFor={drawnFor}>
                     <Combobox
                         options={props.options}
                         value={props.value}
@@ -647,8 +745,15 @@ function One(all: OneProps) {
             // A point inside the view: the menu opens from the plugin's own rectangle.
             const x = Math.max(0, Math.min(props.position.x, frame?.clientWidth ?? props.position.x));
             const y = Math.max(0, Math.min(props.position.y, frame?.clientHeight ?? props.position.y));
-            const anchor = props.anchorRect;
+            // And what it opens beside is a rectangle inside the view too. The menu is placed
+            // against it - to its left when there is no room on the right - so a rectangle
+            // anywhere in the window would be the menu anywhere in the window.
+            const held = props.anchorRect
+                ? clampToFrame({ x: props.anchorRect.left, y: props.anchorRect.top, width: props.anchorRect.width, height: props.anchorRect.height }, frame)
+                : null;
+            const anchor = held && { left: held.x, top: held.y, width: held.width, height: held.height };
             return (
+                <InGuestLayer origin={origin} drawnFor={drawnFor}>
                 <ContextMenu
                     items={hostMenu(props.items, row => emit(id, "item", row))}
                     position={{ x: left + x, y: top + y }}
@@ -665,6 +770,7 @@ function One(all: OneProps) {
                     iconsEnabled={props.iconsEnabled}
                     onClose={() => emit(id, "close")}
                 />
+                </InGuestLayer>
             );
         }
         case "assetSelector":
@@ -675,6 +781,7 @@ function One(all: OneProps) {
                 <ConfirmModal
                     isOpen
                     title={standInTitle(props.title, pluginName)}
+                    owner={pluginName}
                     message={props.message}
                     confirmText={props.confirmText}
                     cancelText={props.cancelText}
@@ -691,6 +798,7 @@ function One(all: OneProps) {
                 <AlertModal
                     isOpen
                     title={standInTitle(props.title, pluginName)}
+                    owner={pluginName}
                     message={props.message}
                     confirmText={props.confirmText}
                     onClose={() => emit(id, "close")}
@@ -706,12 +814,28 @@ function One(all: OneProps) {
     }
 }
 
+/** What is drawn in the view's own rectangle, over the place the plugin named for it. */
+const BOXED_KINDS: ReadonlySet<RealmStandInKind> = new Set(["select", "combobox", "assetSelector", "wordsField"]);
+
 export function StandInLayer(props: StandInLayerProps) {
     const { standIns, within, ...rest } = props;
+    const here = standIns.filter(state => state.within === within);
+    const boxed = here.filter(state => BOXED_KINDS.has(state.kind));
     return (
         <>
-            {standIns
-                .filter(state => state.within === within)
+            {/* The frame's rectangle, and nothing drawn in it leaves it. A box is put where the
+                plugin said, and that place is held to the frame - but what Studio draws in the
+                box is as tall as Studio's control is, whatever height the plugin gave: a field
+                on the frame's last pixel would otherwise hang below the view, over whatever
+                is under it. A list that opens out of a box goes to the plugin's layer instead.
+                Only there when there is something to hold, and never in the way of the frame. */}
+            {boxed.length > 0 ? (
+                <div data-nl-standin-boxes="" style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none" }}>
+                    {boxed.map(state => <One key={state.id} {...rest} standIns={standIns} state={state} />)}
+                </div>
+            ) : null}
+            {here
+                .filter(state => !BOXED_KINDS.has(state.kind))
                 .map(state => <One key={state.id} {...rest} standIns={standIns} state={state} />)}
         </>
     );

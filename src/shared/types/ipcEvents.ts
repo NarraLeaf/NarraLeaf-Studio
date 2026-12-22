@@ -47,6 +47,7 @@ import type {
 import type { SaveCompatibilityStamp } from "./saveCompatibility";
 import type { PreviewStudioBlueprintOpenPayload } from "./previewStudioBlueprintOpen";
 import type { PluginPermissionGrantPayload, PluginPermissionGrantResult, PluginPermissionPromptResult } from "./pluginPermissions";
+import type { FrameInputNotice } from "./frameInput";
 import type {
     PluginApproveResult,
     PluginInstallResult,
@@ -474,6 +475,7 @@ export enum IPCEventType {
     pluginReportLoadError = "plugin.reportLoadError",
     pluginLocaleList = "plugin.localeList",
     pluginLocalesChanged = "plugin.localesChanged",
+    pluginFrameInput = "plugin.frameInput",
     pluginRegistryFetch = "plugin.registryFetch",
     pluginRegistryIcon = "plugin.registryIcon",
     pluginInstallFromRegistry = "plugin.installFromRegistry",
@@ -4482,6 +4484,13 @@ export type IPCPluginManagerEvents = {
         data: {
             version: number;
         },
+        response: never;
+    };
+    // Host -> workspace page: input the page cannot see, because it landed inside a frame.
+    [IPCEventType.pluginFrameInput]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Client,
+        data: FrameInputNotice;
         response: never;
     };
     // Store: fetch the registry index (configured URL, else the official default).

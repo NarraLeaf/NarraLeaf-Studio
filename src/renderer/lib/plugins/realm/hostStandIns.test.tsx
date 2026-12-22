@@ -2,7 +2,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { StandInLayer, clampToFrame, sanitizeStandIn, standInTitle, type StandInState } from "./hostStandIns";
+import { resetWindowOverlayHostForTests } from "@/lib/components/layout/windowOverlayHost";
+import { DRAWN_FOR_ATTRIBUTE, REALM_MENU_MAX_ROWS, StandInLayer, clampToFrame, sanitizeStandIn, standInOwner, standInTitle, type StandInState } from "./hostStandIns";
 import { REALM_STANDIN_MAX_ITEMS } from "./protocol";
 
 afterEach(cleanup);
@@ -94,6 +95,17 @@ describe("what a plugin asks Studio to draw, checked", () => {
             nested = { id: `level${depth}`, label: "level", submenu: [nested] };
         }
         expect(() => sanitizeStandIn(ask("contextMenu", { position: { x: 0, y: 0 }, items: [nested] }), noIcon)).toThrow(/nests deeper/);
+        // A menu is something to choose from at a glance: fewer rows than a list has options, and
+        // rows of a length that fits one.
+        const flat = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `r${index}`, label: "w".repeat(400) }));
+        expect(() => sanitizeStandIn(ask("contextMenu", { position: { x: 0, y: 0 }, items: flat(REALM_MENU_MAX_ROWS + 1) }), noIcon)).toThrow(/more rows/);
+        const menu = sanitizeStandIn(ask("contextMenu", { position: { x: 0, y: 0 }, items: flat(REALM_MENU_MAX_ROWS) }), noIcon).state;
+        expect((menu.props as { items: Array<{ label: string }> }).items[0]!.label).toHaveLength(120);
+        // A row's tooltip is one paragraph: Studio's tooltips keep the line breaks they are given.
+        const tipped = sanitizeStandIn(ask("contextMenu", { position: { x: 0, y: 0 }, items: [{ id: "a", label: "A", tooltip: "one\n\n\ntwo\r\nthree" }] }), noIcon).state;
+        expect((tipped.props as { items: Array<{ tooltip: string }> }).items[0]!.tooltip).toBe("one two three");
+        const options = sanitizeStandIn(ask("select", { options: [{ value: 1, label: "w".repeat(400), secondaryLabel: "s".repeat(400) }] }), noIcon).state;
+        expect((options.props as { options: Array<{ label: string; secondaryLabel: string }> }).options[0]).toMatchObject({ label: "w".repeat(120), secondaryLabel: "s".repeat(120) });
         // Words are cut to a length, and a place to a number Studio can lay out.
         const { state } = sanitizeStandIn(
             { ...ask("confirm", { message: "m".repeat(100_000), title: "t".repeat(5000) }), rect: { x: Infinity, y: NaN, width: -5, height: 1e12 } },
@@ -110,6 +122,18 @@ describe("what a plugin asks Studio to draw, checked", () => {
         expect(clampToFrame({ x: 250, y: 190, width: 120, height: 28 }, frame)).toEqual({ x: 250, y: 190, width: 50, height: 10 });
         expect(clampToFrame({ x: -40, y: 900, width: 120, height: 28 }, frame)).toEqual({ x: 0, y: 200, width: 120, height: 0 });
         expect(clampToFrame(null, frame)).toBeNull();
+        // With no frame to hold it to, a rectangle is not passed on as it came.
+        expect(clampToFrame({ x: 250, y: 190, width: 120, height: 28 }, undefined)).toBeNull();
+        expect(clampToFrame({ x: 250, y: 190, width: 120, height: 28 }, null)).toBeNull();
+    });
+
+    it("tells the asset picker a family of model Studio has, or none", () => {
+        const family = (value: unknown) =>
+            (sanitizeStandIn(ask("assetSelector", { assetType: "image", modelFamily: value }), noIcon).state.props as { modelFamily?: string }).modelFamily;
+        expect(family("live2d")).toBe("live2d");
+        expect(family("spine")).toBe("spine");
+        expect(family("anything at all")).toBeUndefined();
+        expect(family({ toString: () => "live2d" })).toBeUndefined();
     });
 });
 
@@ -132,7 +156,7 @@ describe("Studio's own components, drawn for a plugin", () => {
             value: "a",
             options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }],
         })]);
-        const box = container.querySelector<HTMLElement>("div[style*='absolute']");
+        const box = container.querySelector<HTMLElement>("div[style*='left:']");
         expect(box?.style.left).toBe("10px");
         expect(box?.style.top).toBe("20px");
         expect(box?.style.width).toBe("120px");
@@ -147,7 +171,7 @@ describe("Studio's own components, drawn for a plugin", () => {
             rect: { x: 10, y: 100, width: 200, height: 68 },
             clip: { x: 10, y: 120, width: 200, height: 48 },
         })]);
-        const box = container.querySelector<HTMLElement>("div[style*='absolute']")!;
+        const box = container.querySelector<HTMLElement>("div[style*='left:']")!;
         expect(box.style.left).toBe("10px");
         expect(box.style.top).toBe("100px");
         expect(box.style.width).toBe("200px");
@@ -170,9 +194,33 @@ describe("Studio's own components, drawn for a plugin", () => {
             rect: { x: 10, y: -400, width: 200, height: 68 },
             clip: { x: 10, y: 0, width: 200, height: 0 },
         })]);
-        const box = container.querySelector<HTMLElement>("div[style*='absolute']")!;
+        const box = container.querySelector<HTMLElement>("div[style*='left:']")!;
         expect(box.style.visibility).toBe("hidden");
         expect(screen.getByDisplayValue("File")).toBeTruthy();
+    });
+
+    it("keeps what it draws in a box inside the frame's rectangle, and out of the frame's way", () => {
+        // A field on the frame's last pixel: its place is inside the frame, and the field Studio
+        // draws there is as tall as Studio's field is.
+        const { container } = layer([
+            state("wordsField", { text: "File", key: null }, { rect: { x: 10, y: 399, width: 200, height: 0 } }),
+            { ...state("select", { value: "a", options: [{ value: "a", label: "Alpha" }] }, { rect: { x: 0, y: 399, width: 100, height: 0 } }), id: 8 },
+            { ...state("alert", { message: "Saved." }), id: 9 },
+        ]);
+        const holder = container.querySelector<HTMLElement>("[data-nl-standin-boxes]")!;
+        expect(holder.style.position).toBe("absolute");
+        expect(holder.style.inset).toBe("0px");
+        expect(holder.style.overflow).toBe("hidden");
+        // Both boxes are inside it...
+        expect(holder.contains(screen.getByDisplayValue("File"))).toBe(true);
+        expect(holder.querySelectorAll(":scope > div")).toHaveLength(2);
+        // ...and it takes no press meant for the view under it, while the boxes take their own.
+        expect(holder.style.pointerEvents).toBe("none");
+        for (const box of holder.querySelectorAll<HTMLElement>(":scope > div")) {
+            expect(box.style.pointerEvents).toBe("auto");
+        }
+        // A dialog is not drawn in the view's rectangle, and is not held to it.
+        expect(holder.contains(screen.getByText("Saved."))).toBe(false);
     });
 
     it("draws a context menu and reports the chosen row by its id, submenus included", () => {
@@ -222,21 +270,42 @@ describe("Studio's own components, drawn for a plugin", () => {
     });
 
     it("says whose dialog it is, in the frame the plugin cannot draw over", () => {
-        expect(standInTitle("Edit achievement", "Steam Achievements")).toBe("Edit achievement \u2014 Steam Achievements");
-        // No title of the plugin's: the name alone, rather than a dialog that says nothing.
-        expect(standInTitle(undefined, "Steam Achievements")).toBe("Steam Achievements");
-        expect(standInTitle("Edit achievement", undefined)).toBe("Edit achievement");
-        expect(standInTitle("Edit", "  ")).toBe("Edit");
-        // Its own name as the title is the name, once.
-        expect(standInTitle("WakaTime", "WakaTime")).toBe("WakaTime");
-        expect(standInTitle("Edit", "n".repeat(500))).toHaveLength("Edit \u2014 ".length + 80);
-
         layer([
             state("dialog", { title: "Edit achievement", contentHeight: 100 }),
             { ...state("confirm", { message: "Sure?" }), id: 8 },
+            { ...state("alert", { title: "Steam Achievements", message: "Saved." }), id: 9 },
         ], vi.fn(), "Steam Achievements");
-        expect(screen.getByText("Edit achievement \u2014 Steam Achievements")).toBeTruthy();
-        expect(screen.getByText("Steam Achievements")).toBeTruthy();
+        // Not part of the title, which is the plugin's words and could say anything: an element
+        // of its own beside it, on every dialog.
+        const owners = [...document.querySelectorAll("[data-dialog-owner]")];
+        expect(owners.map(owner => owner.textContent)).toEqual(["Steam Achievements", "Steam Achievements", "Steam Achievements"]);
+        const heading = screen.getByText("Edit achievement").closest("h2")!;
+        expect(heading.querySelector("[data-dialog-owner]")).not.toBeNull();
+        expect(screen.getByText("Edit achievement").hasAttribute("data-dialog-owner")).toBe(false);
+        // Its own name as the title is the name, once.
+        expect(screen.getAllByText("Steam Achievements")).toHaveLength(3);
+        expect(standInTitle("WakaTime", "WakaTime")).toBeUndefined();
+        expect(standInTitle("Edit", "WakaTime")).toBe("Edit");
+        expect(standInTitle("Edit", undefined)).toBe("Edit");
+    });
+
+    it("does not take a plugin's name as written", () => {
+        expect(standInOwner("Steam Achievements", "com.example.steam")).toBe("Steam Achievements");
+        expect(standInOwner("  Steam\n Achievements ", "com.example.steam")).toBe("Steam Achievements");
+        expect(standInOwner("n".repeat(500), "com.example.steam")).toHaveLength(80);
+        expect(standInOwner(undefined, undefined)).toBeUndefined();
+        // A name that draws nothing is no name: the id, which is not free text, stands in.
+        expect(standInOwner("  ", "com.example.steam")).toBe("com.example.steam");
+        expect(standInOwner("\u200B\u200B\uFEFF", "com.example.steam")).toBe("com.example.steam");
+        // Nor one that turns itself around to read as something else.
+        expect(standInOwner("\u202EoidutS faeLarraN", "com.example.steam")).toBe("oidutS faeLarraN");
+        expect(standInOwner("Steam\u200B Achieve\u2066ments", "com.example.steam")).toBe("Steam Achievements");
+        // And never Studio's own, however it is spelled out.
+        for (const own of ["NarraLeaf Studio", "narraleaf  studio", "Narra\u200BLeaf Studio", "NarraLeaf-Studio", "\uFF2EarraLeaf Studio", "NarraLeaf", "Studio", "NarraLeaf Studio Update"]) {
+            expect(standInOwner(own, "com.example.steam")).toBe("com.example.steam");
+        }
+        // The plugin's own words are its own, but they do not run backwards either.
+        expect(standInTitle("\u202EevaS", "Steam Achievements")).toBe("evaS");
     });
 
     it("draws what was opened from a dialog's contents inside that dialog, not under it", () => {
@@ -250,5 +319,86 @@ describe("Studio's own components, drawn for a plugin", () => {
         const dialogView = document.querySelector("iframe")?.parentElement;
         expect(dialogView?.querySelector("div[style*='absolute']")).not.toBeNull();
         expect(container.querySelector("div[style*='absolute']")).toBeNull();
+    });
+});
+
+describe("where what floats over the window for a plugin is drawn", () => {
+    afterEach(() => resetWindowOverlayHostForTests());
+
+    /** A window: its root, a panel in it, and in the panel a plugin's view with what it asked for. */
+    function windowed(standIns: StandInState[], size = { width: 300, height: 200 }) {
+        const frame = document.createElement("iframe");
+        Object.defineProperty(frame, "clientWidth", { value: size.width });
+        Object.defineProperty(frame, "clientHeight", { value: size.height });
+        const origin = { current: frame };
+        const utils = render(
+            <div data-nl-window-root="">
+                <div data-testid="panel" style={{ position: "relative" }}>
+                    <StandInLayer standIns={standIns} origin={origin} emit={vi.fn()} viewUrl={VIEW_URL} registerDialog={vi.fn()} drawnFor="plugin-7" />
+                </div>
+            </div>,
+        );
+        return { ...utils, root: utils.container.firstElementChild as HTMLElement };
+    }
+    const state = (kind: string, props: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+        sanitizeStandIn(ask(kind, props, more), noIcon).state;
+    const MENU = { position: { x: 5, y: 5 }, items: [{ id: "rename", label: "Rename", submenu: [{ id: "deep", label: "Deeper" }] }] };
+
+    it("puts a menu and a list in a layer inside the window, ranked under Studio's dialogs and title bar", () => {
+        const { root } = windowed([
+            state("contextMenu", MENU),
+            { ...state("select", { value: "a", options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }] }), id: 8 },
+        ]);
+        const menu = document.querySelector<HTMLElement>("[data-context-menu='true']")!;
+        const list = screen.getByText("Beta");
+        for (const floating of [menu, list]) {
+            const guest = floating.closest<HTMLElement>(".nl-guest-layer");
+            // Not on the body, which is above everything in the window - title bar and dialogs
+            // included - and is where Studio's own menus go.
+            expect(guest).not.toBeNull();
+            expect(guest!.parentElement).toBe(root);
+            // A box of no size with a rank of its own: whatever z-index is inside stays inside.
+            expect(guest!.style.position).toBe("fixed");
+            expect(guest!.style.width).toBe("0px");
+            expect(Number(guest!.style.zIndex)).toBeLessThan(50);
+            expect(guest!.getAttribute(DRAWN_FOR_ATTRIBUTE)).toBe("plugin-7");
+        }
+        expect(document.querySelector("body > [data-context-menu='true']")).toBeNull();
+        // A submenu is a menu like any other, and lands in the same place.
+        fireEvent.mouseEnter(screen.getByText("Rename"));
+        fireEvent.click(screen.getByText("Rename"));
+        const deeper = screen.queryByText("Deeper");
+        if (deeper) {
+            expect(deeper.closest(".nl-guest-layer")).not.toBeNull();
+        }
+    });
+
+    it("puts what was opened from inside a dialog straight after that dialog, at the dialog's rank", () => {
+        windowed([
+            state("dialog", { title: "Edit achievement", contentHeight: 100 }),
+            { ...state("select", { options: [{ value: "x", label: "Inside the dialog" }] }, { within: 7 }), id: 8 },
+        ]);
+        const guest = screen.getByText("Inside the dialog").closest<HTMLElement>(".nl-guest-layer")!;
+        const dialog = document.querySelector("iframe[name^='nls-plugin-dialog-']")!.closest(".nl-window-content-layer")!;
+        // Above the dialog it belongs to; a dialog opened after this one is mounted after both.
+        expect(guest.previousElementSibling).toBe(dialog);
+        expect(guest.parentElement).toBe(dialog.parentElement);
+        expect(guest.style.zIndex).toBe("50");
+    });
+
+    it("takes the layer away with what was drawn in it", () => {
+        const { unmount } = windowed([state("contextMenu", MENU)]);
+        expect(document.querySelectorAll(".nl-guest-layer")).toHaveLength(1);
+        unmount();
+        expect(document.querySelectorAll(".nl-guest-layer")).toHaveLength(0);
+    });
+
+    it("holds the rectangle a menu opens beside to the view, as it holds the point it opens at", () => {
+        // A menu is placed against its anchor - to the anchor's left when there is no room on the
+        // right - so an anchor anywhere in the window would be the menu anywhere in the window.
+        windowed([state("contextMenu", { ...MENU, anchorRect: { left: 5000, top: 5000, width: 10, height: 10 } })]);
+        const menu = document.querySelector<HTMLElement>("[data-context-menu='true']")!;
+        expect(parseFloat(menu.style.left)).toBeLessThanOrEqual(300);
+        expect(parseFloat(menu.style.top)).toBeLessThanOrEqual(200);
     });
 });

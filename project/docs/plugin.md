@@ -34,7 +34,13 @@ runtime entry 的安全模型与 studio entry 不同：它作为游戏代码运�
 - `app` 是通道另一头的一份等价物：`app.services`、`app.privileged` 的每个调用变成一条消息，由 workspace 页面里那份真正的 `app` 执行；能调到的就是 [studio-api.md](./studio-api.md) 列出的那些，没有别的。
 - 帧的 Content-Security-Policy 只放行它自己的三样东西（帧文档、插件入口、插件 API 模块），`connect-src 'none'`；主进程按「哪个帧在请求」再拦一次，帧读不到 `app://windows/*`、`app://fs/*` 和别的插件。
 - 面板、编辑器页签、文本预览画在插件自己的**视图帧**里：Studio 在该出现的位置放一个同源于插件、不带脚本的 iframe（`sandbox="allow-same-origin"`），插件的帧往里渲染。视图用 Studio 的样式表和主题，出不了自己的矩形。
-- 要盖在窗口上的东西——下拉列表、右键菜单、对话框、确认框、资产选择器、tooltip、词条框——由 Studio 在自己的页面里代画，插件只给数据、收结果。对话框标题带插件名，作者始终关得掉（关闭钮和 Escape 不能被插件关掉，`onClose` 是通知不是请求）。
+- 要盖在窗口上的东西——下拉列表、右键菜单、对话框、确认框、资产选择器、tooltip、词条框——由 Studio 在自己的页面里代画，插件只给数据、收结果。对话框标题旁带插件名（名字为空或与 Studio 同名时显示插件 ID），作者始终关得掉（关闭钮和 Escape 不能被插件关掉，`onClose` 是通知不是请求）。
+- 代画的东西是对作者操作的回应。作者有没有操作过本插件的东西，由 Studio 自己判断：它看到的真实按下和按键，作者在代画的列表、菜单、确认框里做的选择，以及作者用了本插件的 action、快捷键或边栏按钮。帧自己说的不算。
+  - 下拉列表、组合框、右键菜单、资产选择器只在作者刚操作过之后几秒内打得开，一次操作最多开 4 个。没打开的，插件收到的是它已关闭。
+  - 对话框（`ui.Modal`、`ui.ConfirmModal`、`ui.AlertModal`）在作者操作之后立即打开。没人操作时也能开，但一次只开一个；作者每关掉一个而没有点确认，下一个就要多等一倍，从 2 秒到最长 5 分钟，安静 10 分钟后重新计。一个插件同时最多开 4 个。
+  - 菜单和列表画在窗口之内、Studio 自己的对话框和标题栏之下。一个菜单最多 500 行，一行或一个选项最多 120 个字符。
+  - 视图里控件的 tooltip 只在指针确实在该视图里时显示，文字并成一段。
+  - 在视图里按下的键，只有 Escape、功能键和带 Ctrl / Alt / ⌘ 的组合会交给 Studio 的快捷键，并且只有作者确实按了才算；插件自己处理过的键（`preventDefault`）不会交过去。
 
 **帧管的是插件拿得到什么，不是它拿到之后送不送得出去。** 帧里发不出 HTTP(S) 和 WebSocket 请求，`fetch`、XHR、外部的脚本、图片、字体、媒体一律被拒；浏览器的权限（通知、摄像头、麦克风、定位等）也一概不给。但有两条路不经过这些检查，Studio 关不上（Electron 38 上实测）：
 
@@ -57,7 +63,8 @@ runtime entry 的安全模型与 studio entry 不同：它作为游戏代码运�
 | 注册被拒（id 没有以插件 ID 为前缀、未声明、重复）时当场抛错 | 不在调用处抛。`setup` 期间被拒，`setup` 结束后按加载失败报出来；之后被拒，在 workspace 控制台输出一条错误，写明方法和 id |
 | `app.services.widgets.register` | 不提供，调用即抛错。控件由 runtime entry 的 `app.game.widgets` 画 |
 | `app.services.story.actions` 的 `createBlock` / `describe` 被同步调用 | 照常注册。行在提交后片刻插入；`describe` 的文字在第一次回答之前显示动作的 `label` |
-| `navigator.clipboard.writeText` | 可用，但只在作者刚操作过本插件的东西（它的视图、它的按钮、它的对话框）之后几秒内；读剪贴板不可用 |
+| `navigator.clipboard.writeText` | 可用，但只在作者刚操作过本插件的东西（它的视图、它的按钮、作者要来的对话框）之后几秒内；读剪贴板不可用 |
+| `app.services.ui.editors.close` 关任意页签 | 只关得掉本插件打开的页签；别的页签被拒，并在 workspace 控制台输出一条错误 |
 | `localStorage` | 可用，但属于插件自己的源：和 workspace 的不是同一份，别的插件也读不到 |
 | 直接 `fetch` 外网 | 不可用：HTTP(S)、WebSocket 和外部资源一律被拒（workspace 页面本身自 1.7 起也是如此）。这不等于帧里什么都发不出去，见上文「帧管的是插件拿得到什么」 |
 | 测试的 `checkAvailability`、下拉参数的 `options` | 不会被询问；测试始终列出，下拉没有选项 |

@@ -17,6 +17,7 @@ import { describePermissionAsker } from "./application/managers/window/unattende
 import { DevModeManager } from "./application/managers/devMode/DevModeManager";
 import { devModeNetworkPolicy, readProjectNetworkSettings } from "./application/managers/devMode/devModeNetworkPolicy";
 import { holdBackWebRtc } from "./application/managers/devMode/webRtcPolicy";
+import { watchFrameInput } from "./application/managers/window/frameInput";
 import { GameBuildManager } from "./application/managers/build/GameBuildManager";
 import { GameTestManager } from "./application/managers/gameTest/GameTestManager";
 import { MediaConvertManager } from "./application/managers/media/MediaConvertManager";
@@ -2043,6 +2044,9 @@ export class App extends BaseApp {
         devModeNetworkPolicy.confine(workspaceWebContentsId);
         // That hook does not see WebRTC; see `webRtcPolicy.ts` for what this does and does not stop.
         holdBackWebRtc(window.getWebContents());
+        // A workspace window holds plugins' frames, and its page hears nothing of what the author
+        // does inside one. It is told from here; see `frameInput.ts`.
+        watchFrameInput(window.getWebContents(), notice => window.sendIpcEvent(IPCEventType.pluginFrameInput, notice));
         // Released the way the Dev Mode policy beside it is. Electron does not hand the same id to
         // a later window, so nothing is mis-blocked by leaving it - but a set that only ever grows
         // is a lifecycle nobody is keeping, and the next reader would have to prove the id-reuse
