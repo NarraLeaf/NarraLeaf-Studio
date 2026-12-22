@@ -1945,12 +1945,12 @@ export class TeamDocSync {
         }
         void this.send(document, op, derived, undefined, clientId).then(async answer => {
             if (answer.kind === "effect") {
-                this.unsettled.delete(clientId);
+                this.settle(clientId);
                 return;
             }
             if (this.held) await this.released();
             if (answer.reason !== "unreachable" && answer.reason !== "too-large") {
-                this.unsettled.delete(clientId);
+                this.settle(clientId);
                 refused(answer);
                 return;
             }
@@ -1970,10 +1970,18 @@ export class TeamDocSync {
                 }
             } catch (error) {
                 this.unanswered.delete(clientId);
-                this.unsettled.delete(clientId);
+                this.settle(clientId);
                 this.refuseOwn(document, clientId, { reason: "unreachable", detail: error instanceof Error ? error.message : String(error) });
             }
         });
+    }
+
+    /**
+     * An edit has its answer: it is not to be sent again, by this window or - so it is saved - by the
+     * next one. Not once stopped, when the state on disk is no longer this follow's to write.
+     */
+    private settle(clientId: string): void {
+        if (this.unsettled.delete(clientId) && this.started) this.saveSoon();
     }
 
     /**
