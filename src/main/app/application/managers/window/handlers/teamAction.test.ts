@@ -591,6 +591,7 @@ describe("uploading a build", () => {
 
         expect(answered).toMatchObject({ success: true });
         expect(uploadBuild).toHaveBeenCalledTimes(1);
-        expect((uploadBuild.mock.calls[0] as unknown[])[2]).toBe(artifact);
+        // Handed on open, under its own name - see `teamUploadBuildFile.test.ts` for what is read.
+        expect((uploadBuild.mock.calls[0] as unknown[])[2]).toMatchObject({ fileName: path.basename(artifact) });
     });
 });

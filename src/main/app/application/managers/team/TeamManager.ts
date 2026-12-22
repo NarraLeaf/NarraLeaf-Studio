@@ -55,6 +55,7 @@ import {
     uploadAttachmentBytes,
     uploadBuildFile,
     type BuildUploadMeta,
+    type OpenBuildFile,
     type UploadOutcome,
     type UploadTarget,
 } from "./uploadRequest";
@@ -306,19 +307,20 @@ export class TeamManager {
     /**
      * Stream one file to a project's builds on a server.
      *
-     * ⚠ The path is not checked here: the handler has already held it to the artifacts the
-     * project's own last build recorded.
+     * ⚠ The file is not checked here: the handler has already held it to the artifacts the
+     * project's own last build recorded, and hands it over open so that what is read is what was
+     * checked. The handler closes it.
      */
     async uploadBuild(
         remoteOrigin: string,
         projectId: string,
-        filePath: string,
+        file: OpenBuildFile,
         meta: BuildUploadMeta,
         onProgress?: (sent: number, total: number) => void,
     ): Promise<UploadOutcome<TeamBuild>> {
         const target = this.uploadTarget(remoteOrigin);
         if (target === null) return { ok: false, status: 401, message: "not signed in to that server" };
-        return await uploadBuildFile(target, projectId, filePath, meta, onProgress);
+        return await uploadBuildFile(target, projectId, file, meta, onProgress);
     }
 
     /** Put one picture, given as a `data:` URL, beside a project's comments on a server. */

@@ -33,6 +33,8 @@
  * the boundary every other file the window touches is held to, because the path is worked out
  * from what another machine said.
  */
+import { constants as fsConstants } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { unpatchedFsPromises as fs } from "../../../../../utils/unpatchedFs";
 
@@ -44,6 +46,7 @@ import { WindowAppType } from "@shared/types/window";
 
 import type { TrustedBuildOutput } from "../../build/trustedBuildOutput";
 import { requireTeamReach, TeamReachRefusedError } from "../../team/teamWindowReach";
+import type { OpenBuildFile } from "../../team/uploadRequest";
 import { AppWindow } from "../appWindow";
 import { IPCHandler } from "./IPCHandler";
 
@@ -336,7 +339,8 @@ export class TeamStudioConfigHandler extends IPCHandler<IPCEventType.teamStudioC
  *   - it is a regular file now. A folder (an unpacked app) is not sent: a server keeps one file per
  *     build.
  *
- * What comes back is the resolved location, and that is what the caller reads.
+ * What comes back is the resolved location. ⚠ It is a name, and a name is good only for the moment
+ * it was looked at: nothing is read by it. {@link openLastBuildArtifact} is what reads.
  */
 export async function lastBuildArtifactFile(
     output: TrustedBuildOutput | null,
@@ -356,11 +360,64 @@ export async function lastBuildArtifactFile(
 }
 
 /**
+ * For reading and nothing else. Where the platform has them: a link at the name is not followed,
+ * and something that is not a file - a pipe put there to be waited on - does not hold the open up.
+ */
+const OPEN_ARTIFACT = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+
+/**
+ * An artifact a window named, opened once and held, or null when it is not a file the project's
+ * last build produced.
+ *
+ * ⚠ **Opened once, and everything after goes by the handle.** The output folder may sit inside the
+ * project, where the project's own window can write, so the file at an artifact's name can be
+ * exchanged for a link between any two looks at that name. Checking the name and then reading the
+ * name would send whatever the link pointed at. So the name is checked, the file is opened, and
+ * then - with the file held, where nothing done to the name can change what is held - it is proved
+ * to be the one that was checked:
+ *
+ *   - what is held is a regular file;
+ *   - the name still answers {@link lastBuildArtifactFile} with the same location;
+ *   - the file at that location, the link itself rather than what it leads to, is the held one:
+ *     same device, same file number. Compared as whole numbers, because a file number on Windows
+ *     does not fit the kind JavaScript rounds.
+ *
+ * Any of them failing closes the file and answers null. The caller reads through the handle, never
+ * through the name again, and closes it.
+ */
+export async function openLastBuildArtifact(
+    output: TrustedBuildOutput | null,
+    file: string,
+): Promise<OpenBuildFile | null> {
+    const checked = await lastBuildArtifactFile(output, file);
+    if (checked === null) return null;
+    let handle: FileHandle;
+    try {
+        handle = await fs.open(checked, OPEN_ARTIFACT);
+    } catch {
+        return null;
+    }
+    try {
+        const held = await handle.stat({ bigint: true });
+        if (held.isFile() && (await lastBuildArtifactFile(output, file)) === checked) {
+            const named = await fs.lstat(checked, { bigint: true });
+            if (named.isFile() && named.dev === held.dev && named.ino === held.ino) {
+                return { handle, fileName: path.basename(checked) };
+            }
+        }
+    } catch {
+        // Whatever could not be read could not be proved either: refused below.
+    }
+    await handle.close().catch(() => undefined);
+    return null;
+}
+
+/**
  * Put one artifact of the project's last build on its server, as a playable build.
  *
  * Reached like a transfer - a workspace for a project that uses the sign-in at that server - and the
- * path is held to {@link lastBuildArtifactFile} before a byte is read. How far it has got goes back
- * to the window that asked, a few times a second.
+ * file is held to {@link openLastBuildArtifact} before a byte is read: opened here, once, and read
+ * through that handle. How far it has got goes back to the window that asked, a few times a second.
  */
 export class TeamUploadBuildHandler extends IPCHandler<IPCEventType.teamUploadBuild> {
     readonly name = IPCEventType.teamUploadBuild;
@@ -375,25 +432,30 @@ export class TeamUploadBuildHandler extends IPCHandler<IPCEventType.teamUploadBu
             const projectPath = (window.getProps() as { projectPath?: string } | undefined)?.projectPath;
             if (projectPath === undefined || projectPath === "") throw new Error("This window has no project.");
             const output = await window.app.getGameBuildManager().lastBuildOutput(projectPath);
-            const artifact = await lastBuildArtifactFile(output, data.artifact);
+            const artifact = await openLastBuildArtifact(output, data.artifact);
             if (artifact === null) {
                 throw new Error("Only a file the project's last build produced can be uploaded.");
             }
-            const outcome = await window.app.getTeamManager().uploadBuild(
-                data.remoteOrigin,
-                data.projectId,
-                artifact,
-                {
-                    name: data.name,
-                    ...(data.note === undefined ? {} : { note: data.note }),
-                    ...(data.platform === undefined ? {} : { platform: data.platform }),
-                    ...(data.revision === undefined ? {} : { revision: data.revision }),
-                    ...(data.latest === undefined ? {} : { latest: data.latest }),
-                },
-                (sent, total) => window.sendIpcEvent(IPCEventType.teamUploadProgress, { artifact: data.artifact, sent, total }),
-            );
-            if (!outcome.ok) throw new Error(outcome.message);
-            return { build: outcome.value };
+            try {
+                const outcome = await window.app.getTeamManager().uploadBuild(
+                    data.remoteOrigin,
+                    data.projectId,
+                    artifact,
+                    {
+                        name: data.name,
+                        ...(data.note === undefined ? {} : { note: data.note }),
+                        ...(data.platform === undefined ? {} : { platform: data.platform }),
+                        ...(data.revision === undefined ? {} : { revision: data.revision }),
+                        ...(data.latest === undefined ? {} : { latest: data.latest }),
+                    },
+                    (sent, total) => window.sendIpcEvent(IPCEventType.teamUploadProgress, { artifact: data.artifact, sent, total }),
+                );
+                if (!outcome.ok) throw new Error(outcome.message);
+                return { build: outcome.value };
+            } finally {
+                // Opened here, so closed here, whatever the upload came to.
+                await artifact.handle.close().catch(() => undefined);
+            }
         });
     }
 }
