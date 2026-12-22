@@ -8,6 +8,7 @@ import { TOOLTIP_BUBBLE_CLASS, setTooltipDelay } from "@/lib/tooltip";
 import {
     REALM_ICON_MAX_LENGTH,
     REALM_STANDINS_PER_VIEW,
+    REALM_WORDS_FIELDS_PER_VIEW,
     REALM_STANDIN_EVENT,
     REALM_STANDIN_HIDE,
     REALM_STANDIN_SHOW,
@@ -423,6 +424,69 @@ describe("what a plugin's view asks Studio to draw over it", () => {
         // For a view that is not there, nothing is drawn and nothing is wrong.
         await frameEndpoint.call(REALM_STANDIN_SHOW, select(view + 50, 1, "Nowhere"));
         expect(screen.queryByText("Nowhere")).toBeNull();
+    });
+
+    const words = (view: number, standIn: number, textValue: string, more: Record<string, unknown> = {}) => ({
+        view,
+        standIn,
+        kind: "wordsField",
+        rect: { x: 8, y: 40, width: 200, height: 68 },
+        props: { text: textValue, key: null, draftResetKey: "row" },
+        ...more,
+    });
+
+    it("hands over what is being typed in a words field before the field goes", async () => {
+        const { frameEndpoint, heard, view } = await mounted();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, words(view, 4, "File"));
+        });
+        const input = screen.getByDisplayValue("File") as HTMLInputElement;
+        input.focus();
+        fireEvent.change(input, { target: { value: "Datei" } });
+        expect(heard("event").filter(entry => entry[2] === "change")).toEqual([]);
+        // The view stopped showing it - scrolled away, its row folded - with the words unfinished.
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_HIDE, view, 4);
+        });
+        expect(screen.queryByDisplayValue("Datei")).toBeNull();
+        await waitFor(() => expect(heard("event").filter(entry => entry[2] === "change"))
+            .toEqual([["event", 4, "change", [{ text: "Datei", key: null }]]]));
+    });
+
+    it("keeps a words field where the view says it is, and holds what is drawn of it to the frame", async () => {
+        const { frameEndpoint, frame, view } = await mounted();
+        Object.defineProperty(frame, "clientWidth", { value: 320 });
+        Object.defineProperty(frame, "clientHeight", { value: 400 });
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, words(view, 4, "File", {
+                // Scrolled half out of the top of the view, and claiming more room than there is.
+                rect: { x: 8, y: -30, width: 200, height: 68 },
+                clip: { x: -500, y: -500, width: 5000, height: 5000 },
+            }));
+        });
+        const box = screen.getByDisplayValue("File").closest<HTMLElement>("div[style*='absolute']")!;
+        expect(box.style.top).toBe("-30px");
+        expect(box.style.left).toBe("8px");
+        // Nothing above the frame's top edge is drawn, whatever was asked for.
+        expect(box.style.clipPath).toBe("inset(30px 0px 0px 0px)");
+    });
+
+    it("counts words fields apart from what opens over the window", async () => {
+        const { frameEndpoint, view } = await mounted();
+        await act(async () => {
+            for (let id = 1; id <= REALM_STANDINS_PER_VIEW; id++) {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: id, kind: "alert", rect: null, props: { message: `m${id}` } });
+            }
+            // A list of rows, each with its words: more of them than anything opens at once.
+            for (let id = 100; id < 100 + REALM_WORDS_FIELDS_PER_VIEW; id++) {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, words(view, id, `row ${id}`));
+            }
+        });
+        expect(screen.getByDisplayValue("row 100")).toBeTruthy();
+        expect(screen.getByDisplayValue(`row ${99 + REALM_WORDS_FIELDS_PER_VIEW}`)).toBeTruthy();
+        await expect(frameEndpoint.call(REALM_STANDIN_SHOW, words(view, 999, "one too many"))).rejects.toThrow(/more components open/);
+        await expect(frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 998, kind: "alert", rect: null, props: { message: "x" } }))
+            .rejects.toThrow(/more components open/);
     });
 
     it("takes a view's stand-ins down with the view", async () => {

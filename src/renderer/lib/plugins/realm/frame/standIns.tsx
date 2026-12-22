@@ -33,7 +33,8 @@ import type {
 import type { ModalProps } from "@/lib/components/elements/Modal";
 import type { SelectOption, SelectProps } from "@/lib/components/elements/Select";
 import type { AssetSelectorProps } from "@/apps/workspace/modules/assets/components/AssetSelector";
-import type { RealmIcon, RealmStandInKind, RealmStandInShow } from "../protocol";
+import type { WordsSourceFieldProps, WordsSourceValue } from "@/lib/ui-editor/widget-modules/shared/text/WordsSourceField";
+import type { RealmIcon, RealmRect, RealmStandInKind, RealmStandInShow } from "../protocol";
 import { translate } from "./kitWords";
 
 /** Which view a component is being drawn in, and the document that view is. */
@@ -98,7 +99,42 @@ type StandInOptions = {
     closeOnMove?: boolean;
     /** The control in the view that focus goes back to when the stand-in closes. */
     focusOnClose?(): HTMLElement | null | undefined;
+    /**
+     * Stay with the anchor: tell Studio whenever it has moved or is shown more or less of, for
+     * a stand-in that sits in the flow of the view rather than opening over it.
+     */
+    follow?: boolean;
 };
+
+type Place = { rect: RealmRect; clip: RealmRect };
+
+/**
+ * Where an element is in its view, and how much of it the view shows: its box, cut down by every
+ * ancestor that scrolls or clips and by the edge of the view itself.
+ */
+function placeOf(element: Element): Place {
+    const box = element.getBoundingClientRect();
+    const view = element.ownerDocument.defaultView;
+    let left = Math.max(box.left, 0);
+    let top = Math.max(box.top, 0);
+    let right = Math.min(box.right, view?.innerWidth ?? box.right);
+    let bottom = Math.min(box.bottom, view?.innerHeight ?? box.bottom);
+    for (let node = element.parentElement; node; node = node.parentElement) {
+        const style = view?.getComputedStyle(node);
+        if (!style || (style.overflowX === "visible" && style.overflowY === "visible")) {
+            continue;
+        }
+        const within = node.getBoundingClientRect();
+        left = Math.max(left, within.left);
+        top = Math.max(top, within.top);
+        right = Math.min(right, within.right);
+        bottom = Math.min(bottom, within.bottom);
+    }
+    return {
+        rect: { x: box.left, y: box.top, width: box.width, height: box.height },
+        clip: { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) },
+    };
+}
 
 /**
  * Put focus back on the control a list was opened from, once the list is gone.
@@ -146,7 +182,26 @@ function useStandIn(options: StandInOptions): React.MutableRefObject<number | nu
     const latest = React.useRef(options);
     latest.current = options;
     const generation = React.useRef(0);
+    /** The place last sent for a stand-in that follows its anchor, as text. */
+    const sentPlace = React.useRef("");
     const { open, print } = options;
+
+    const send = (active: StandInChannel, view: RealmViewContextValue, id: number): void => {
+        const current = latest.current;
+        const anchor = current.anchor?.current;
+        const place = anchor && current.follow ? placeOf(anchor) : null;
+        const box = place?.rect ?? anchor?.getBoundingClientRect();
+        sentPlace.current = place ? JSON.stringify(place) : "";
+        active.show({
+            view: view.view,
+            standIn: id,
+            kind: current.kind,
+            rect: box ? { x: box.x, y: box.y, width: box.width, height: box.height } : null,
+            props: current.props(),
+            ...(view.within !== undefined ? { within: view.within } : {}),
+            ...(place ? { clip: place.clip } : {}),
+        });
+    };
 
     React.useEffect(() => {
         const active = channel;
@@ -169,10 +224,34 @@ function useStandIn(options: StandInOptions): React.MutableRefObject<number | nu
         };
         doc.addEventListener("scroll", moved, true);
         view?.addEventListener("resize", moved);
+        // A stand-in in the flow of the view moves with everything around it - a scroll, a row
+        // opening above, the panel being dragged wider - and none of those says so to the anchor.
+        // So its place is read once a frame, which costs nothing while the view is not shown, and
+        // sent when it has changed.
+        let watching = 0;
+        const watch = (): void => {
+            watching = view?.requestAnimationFrame(watch) ?? 0;
+            const anchor = latest.current.anchor?.current;
+            if (anchor && idRef.current === id && JSON.stringify(placeOf(anchor)) !== sentPlace.current) {
+                send(active, context, id);
+            }
+        };
+        if (latest.current.follow && view) {
+            watching = view.requestAnimationFrame(watch);
+        }
         return () => {
+            if (watching && view) {
+                view.cancelAnimationFrame(watching);
+            }
             generation.current += 1;
             openMenus -= isMenu ? 1 : 0;
-            stop();
+            // Studio's words field, taken down while words are being typed in it, hands them over
+            // first; that arrives after this, so it is listened for a moment longer.
+            if (latest.current.follow) {
+                setTimeout(stop, 1000);
+            } else {
+                stop();
+            }
             doc.removeEventListener("scroll", moved, true);
             view?.removeEventListener("resize", moved);
             active.hide(context.view, id);
@@ -196,16 +275,7 @@ function useStandIn(options: StandInOptions): React.MutableRefObject<number | nu
             if (generation.current !== mine) {
                 return;
             }
-            const current = latest.current;
-            const box = current.anchor?.current?.getBoundingClientRect();
-            active.show({
-                view: context.view,
-                standIn: id,
-                kind: current.kind,
-                rect: box ? { x: box.left, y: box.top, width: box.width, height: box.height } : null,
-                props: current.props(),
-                ...(context.within !== undefined ? { within: context.within } : {}),
-            });
+            send(active, context, id);
         });
     }, [open, context, print]);
 
@@ -700,3 +770,86 @@ export function Modal({
 }
 
 export { ModalBody, ModalFooter, ModalHeader };
+
+// --- the words field ----------------------------------------------------------------------------
+
+/** The field's height before Studio has said what it measures: the choice and one line of text. */
+const WORDS_FIELD_HEIGHT = 68;
+const WORDS_FIELD_HEIGHT_MULTILINE = 112;
+
+/** Scroll whatever scrolls around an element, as the wheel would have over the view itself. */
+function scrollAround(element: Element | null, dx: number, dy: number): void {
+    const view = element?.ownerDocument.defaultView;
+    for (let node = element?.parentElement ?? null; node && view; node = node.parentElement) {
+        const style = view.getComputedStyle(node);
+        const scrolls = /(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight
+            || /(auto|scroll)/.test(style.overflowX) && node.scrollWidth > node.clientWidth;
+        if (scrolls) {
+            node.scrollBy(dx, dy);
+            return;
+        }
+    }
+}
+
+/**
+ * Words a player reads: written directly, or read from one of the project's translation keys.
+ *
+ * The whole field is Studio's, drawn in Studio's page over the space kept for it here. It lists
+ * the project's keys, creates one, and edits a key's source words in place - all of which write
+ * to the project's translation table, and that is not something a plugin in a frame is handed.
+ * What the plugin holds is what it always held: `value`, and `onChange` with the next one.
+ */
+export function WordsField({ value, onChange, multiline = false, disabled = false, draftResetKey }: WordsSourceFieldProps) {
+    const anchor = React.useRef<HTMLDivElement | null>(null);
+    const [height, setHeight] = React.useState(multiline ? WORDS_FIELD_HEIGHT_MULTILINE : WORDS_FIELD_HEIGHT);
+    // Asked of Studio only while the view shows some of it. An editor keeps a field for every
+    // row it has, most of them folded away or scrolled out of sight, and each one Studio draws is
+    // a whole component in its page.
+    const [seen, setSeen] = React.useState(false);
+    React.useEffect(() => {
+        const element = anchor.current;
+        const view = element?.ownerDocument.defaultView as (Window & typeof globalThis) | null | undefined;
+        if (!element || !view || typeof view.IntersectionObserver !== "function") {
+            setSeen(true);
+            return undefined;
+        }
+        const observer = new view.IntersectionObserver(entries => {
+            const last = entries[entries.length - 1];
+            if (last) {
+                setSeen(last.isIntersecting);
+            }
+        });
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, []);
+    const data = { text: value.text, key: value.key, multiline, disabled, draftResetKey: draftResetKey ?? "" };
+    useStandIn({
+        kind: "wordsField",
+        open: seen,
+        anchor,
+        follow: true,
+        print: JSON.stringify(data),
+        props: () => data,
+        handlers: {
+            change: (next: unknown) => {
+                const words = next as Partial<WordsSourceValue> | null;
+                if (words && typeof words.text === "string" && (words.key === null || typeof words.key === "string")) {
+                    onChange({ text: words.text, key: words.key });
+                }
+            },
+            // Studio's field is as tall as what it shows - one box, or a key and its words.
+            size: (next: unknown) => {
+                if (typeof next === "number" && Number.isFinite(next) && next > 0) {
+                    setHeight(Math.min(600, Math.ceil(next)));
+                }
+            },
+            // The wheel turned over Studio's field, which is over this view: scroll the view.
+            wheel: (dx: unknown, dy: unknown) => {
+                if (typeof dx === "number" && typeof dy === "number" && Number.isFinite(dx) && Number.isFinite(dy)) {
+                    scrollAround(anchor.current, dx, dy);
+                }
+            },
+        },
+    });
+    return <div ref={anchor} style={{ height }} />;
+}

@@ -12,6 +12,7 @@ import {
     Modal,
     RealmViewContext,
     Select,
+    WordsField,
     connectStandIns,
     useContextMenu,
     type DialogSurface,
@@ -359,5 +360,105 @@ describe("the asset picker asked for from a plugin's view", () => {
         expect(onConfirm).toHaveBeenCalledWith(picked);
         await host.tell(1, "close");
         expect(onClose).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("the words field in a plugin's view", () => {
+    const field = (value: { text: string; key: string | null }, onChange: (next: unknown) => void, more: Record<string, unknown> = {}) => (
+        <RealmViewContext.Provider value={VIEW}>
+            <div id="scroller" style={{ overflowY: "auto" }}>
+                <WordsField value={value} onChange={onChange} draftResetKey="row-1" {...more} />
+            </div>
+        </RealmViewContext.Provider>
+    );
+    const space = (container: HTMLElement) => container.querySelector<HTMLElement>("#scroller > div")!;
+
+    it("keeps a space for Studio's field, and tells Studio what it says", async () => {
+        const host = studio();
+        const onChange = vi.fn();
+        const { container, rerender, unmount } = render(field({ text: "File", key: null }, onChange));
+        await settle();
+        expect(host.last()).toMatchObject({
+            view: 3,
+            standIn: 1,
+            kind: "wordsField",
+            rect: { x: 0, y: 0, width: 0, height: 0 },
+            clip: { x: 0, y: 0, width: 0, height: 0 },
+            props: { text: "File", key: null, multiline: false, disabled: false, draftResetKey: "row-1" },
+        });
+        // The view draws none of it: no box to type in, nothing to press.
+        expect(container.querySelector("input, textarea, button")).toBeNull();
+
+        await host.tell(1, "change", { text: "Datei", key: null });
+        await host.tell(1, "change", { text: "File", key: "menu.file" });
+        expect(onChange.mock.calls).toEqual([[{ text: "Datei", key: null }], [{ text: "File", key: "menu.file" }]]);
+        // What is not a value is not passed on.
+        await host.tell(1, "change", { text: 5, key: null });
+        await host.tell(1, "change", { text: "x" });
+        await host.tell(1, "change", null);
+        expect(onChange).toHaveBeenCalledTimes(2);
+
+        // New words, the same field: Studio keeps what is being typed in it.
+        rerender(field({ text: "Datei", key: null }, onChange, { disabled: true }));
+        await settle();
+        expect(host.last()).toMatchObject({ standIn: 1, props: { text: "Datei", disabled: true } });
+        expect(host.hidden).toEqual([]);
+
+        unmount();
+        expect(host.hidden).toEqual([[3, 1]]);
+    });
+
+    it("is as tall as Studio says its field is", async () => {
+        const host = studio();
+        const { container } = render(field({ text: "File", key: "menu.file" }, vi.fn()));
+        await settle();
+        const before = space(container).style.height;
+        expect(before).toMatch(/^\d+px$/);
+        await host.tell(1, "size", 131.2);
+        expect(space(container).style.height).toBe("132px");
+        for (const bad of [0, -4, Number.NaN, "tall", null]) {
+            await host.tell(1, "size", bad);
+        }
+        expect(space(container).style.height).toBe("132px");
+        await host.tell(1, "size", 99_999);
+        expect(space(container).style.height).toBe("600px");
+    });
+
+    it("says where it is again when it has moved, and how much of it the view shows", async () => {
+        const host = studio();
+        const { container } = render(field({ text: "File", key: null }, vi.fn()));
+        await settle();
+        const sent = host.shown.length;
+        const scroller = container.querySelector<HTMLElement>("#scroller")!;
+        const rect = (x: number, y: number, width: number, height: number) =>
+            ({ x, y, width, height, left: x, top: y, right: x + width, bottom: y + height }) as DOMRect;
+        vi.spyOn(space(container), "getBoundingClientRect").mockReturnValue(rect(16, -20, 200, 68));
+        vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(rect(0, 0, 232, 300));
+        await vi.waitFor(() => expect(host.shown.length).toBeGreaterThan(sent));
+        expect(host.last()).toMatchObject({
+            standIn: 1,
+            rect: { x: 16, y: -20, width: 200, height: 68 },
+            // Twenty pixels of it are above what the scrolling box shows.
+            clip: { x: 16, y: 0, width: 200, height: 48 },
+        });
+        // Left where it is, nothing more is said.
+        const settled = host.shown.length;
+        await new Promise(resolve => setTimeout(resolve, 80));
+        expect(host.shown.length).toBe(settled);
+    });
+
+    it("scrolls the view when the wheel is turned over Studio's field", async () => {
+        const host = studio();
+        const { container } = render(field({ text: "File", key: null }, vi.fn()));
+        await settle();
+        const scroller = container.querySelector<HTMLElement>("#scroller")!;
+        Object.defineProperty(scroller, "scrollHeight", { value: 900 });
+        Object.defineProperty(scroller, "clientHeight", { value: 300 });
+        const scrollBy = vi.fn();
+        (scroller as unknown as { scrollBy: unknown }).scrollBy = scrollBy;
+        await host.tell(1, "wheel", 0, 40);
+        expect(scrollBy).toHaveBeenCalledWith(0, 40);
+        await host.tell(1, "wheel", "far", 40);
+        expect(scrollBy).toHaveBeenCalledTimes(1);
     });
 });

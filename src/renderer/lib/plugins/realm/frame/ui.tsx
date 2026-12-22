@@ -8,8 +8,9 @@
  * The ones that open something over the window (a select's list, a dialog, a context menu, the
  * asset picker) cannot be drawn from inside a view, which ends at its own edge. Those are
  * stand-ins (`standIns.tsx`): they draw their closed state here and ask Studio to draw the open
- * one, with Studio's own component, in Studio's page. What is left out altogether is refused by
- * name when read.
+ * one, with Studio's own component, in Studio's page. The words field is a stand-in for another
+ * reason: it writes to the project's translations, which stays Studio's to do. A name that is
+ * not here is refused by name when read.
  *
  * Every file imported here is bundled into a script each plugin can read. The frame build lists
  * them one by one and fails on any other (project/build/pluginFrame.js).
@@ -53,6 +54,7 @@ import {
     ModalFooter,
     ModalHeader,
     Select,
+    WordsField,
     useContextMenu,
 } from "./standIns";
 
@@ -92,6 +94,7 @@ const available = Object.freeze({
     CardFooter,
     InteractiveCard,
     AssetSelector,
+    WordsField,
     Panel: Object.freeze({
         Root: PluginPanelRoot,
         Header: PluginPanelHeader,
@@ -116,6 +119,7 @@ export const FRAME_UI_STAND_INS: readonly string[] = [
     "ContextMenuSeparator",
     "useContextMenu",
     "AssetSelector",
+    "WordsField",
     "useFreezeGuard",
 ];
 

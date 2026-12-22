@@ -2,7 +2,7 @@ import fs from "fs/promises";
 import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PluginManager } from "./pluginManager";
+import { FRAMED_BUILT_IN_PLUGINS, PluginManager } from "./pluginManager";
 import { pluginFrameHost, pluginFrameUrl } from "./protocol/pluginFrame";
 
 vi.mock("@shared/utils/persistentState", async () => {
@@ -104,6 +104,31 @@ describe("PluginManager, deciding which plugins run in a frame", () => {
         expect(byId[THIRD_PARTY].frameUrl).toBe(pluginFrameUrl(THIRD_PARTY));
         expect(byId[BUILT_IN]).toBeDefined();
         expect(byId[BUILT_IN].frameUrl).toBeUndefined();
+    });
+
+    it("frames the one built-in plugin that is the working example, under the same condition", async () => {
+        const [menuBar] = [...FRAMED_BUILT_IN_PLUGINS];
+        expect(menuBar).toBe("narraleaf.menu-bar");
+        await writePlugin(path.join(builtInPluginsDir, "menu-bar"), menuBar!, { studio: "main.js", runtime: "runtime.js" });
+        const manager = await withInstalledPlugins();
+        // It ships switched off; a frame is only ever made for a plugin that is on.
+        await expect(manager.resolvePluginFrame(pluginFrameHost(menuBar!))).resolves.toBeNull();
+        await manager.setPluginEnabled(menuBar!, true);
+        const byId = Object.fromEntries((await manager.listWorkspacePlugins()).map(d => [d.plugin.id, d]));
+        expect(byId[menuBar!].frameUrl).toBe(pluginFrameUrl(menuBar!));
+        expect(byId[BUILT_IN].frameUrl).toBeUndefined();
+        await expect(manager.resolvePluginFrame(pluginFrameHost(menuBar!))).resolves.toBe(menuBar);
+        // Its game entry is game code like any other.
+        const runtime = (await manager.listRuntimePlugins()).find(d => d.plugin.id === menuBar);
+        expect(runtime).toBeDefined();
+        expect((runtime as { frameUrl?: string }).frameUrl).toBeUndefined();
+
+        framing = false;
+        const unframed = launch();
+        const plain = (await unframed.listWorkspacePlugins()).find(d => d.plugin.id === menuBar);
+        expect(plain).toBeDefined();
+        expect(plain!.frameUrl).toBeUndefined();
+        await expect(unframed.resolvePluginFrame(pluginFrameHost(menuBar!))).resolves.toBeNull();
     });
 
     it("never hands a frame to a game runtime entry", async () => {

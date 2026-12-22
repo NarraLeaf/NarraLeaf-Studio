@@ -4,8 +4,8 @@ import { pluginUi } from "@/plugin/ui";
 import { REALM_REFUSALS } from "../protocol";
 import { FRAME_UI_COMPONENTS, FRAME_UI_STAND_INS, frameUi } from "./ui";
 
-/** A field that edits the project's translations. */
-const STILL_MISSING = ["WordsField"];
+/** Nothing: every name a plugin reads from `ui` in Studio's page it can read in a frame. */
+const STILL_MISSING: string[] = [];
 
 describe("`ui` in a plugin frame", () => {
     it("is Studio's own components, the very same ones, for every name that draws inside the view", () => {

@@ -165,6 +165,7 @@ export const REALM_STANDIN_KINDS = [
     "confirm",
     "alert",
     "dialog",
+    "wordsField",
 ] as const;
 export type RealmStandInKind = typeof REALM_STANDIN_KINDS[number];
 
@@ -184,6 +185,12 @@ export type RealmStandInShow = {
      * then measured in that dialog's contents rather than in the view.
      */
     within?: number;
+    /**
+     * For a stand-in that stays in the flow of the view (the words field): the part of `rect`
+     * the view actually shows, after everything that scrolls or clips around it. Studio draws
+     * no more of its component than this, so it is cut off where the view's own content is.
+     */
+    clip?: RealmRect;
 };
 
 /**
@@ -205,8 +212,14 @@ export type RealmViewKey = {
     repeat: boolean;
 };
 
-/** How many stand-ins one view may have showing at once. */
+/** How many stand-ins one view may have showing at once, words fields aside. */
 export const REALM_STANDINS_PER_VIEW = 8;
+/**
+ * How many words fields one view may have showing at once. They are counted apart: a field is in
+ * the flow of the view, so an editor with a list of rows shows one per row, where nothing opens
+ * eight lists at a time. Only the fields the view is showing are asked for.
+ */
+export const REALM_WORDS_FIELDS_PER_VIEW = 32;
 /** The most options a select, or rows a menu, may be sent with. */
 export const REALM_STANDIN_MAX_ITEMS = 2000;
 

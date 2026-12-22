@@ -1,6 +1,6 @@
 /**
- * Studio's end of the stand-ins: its own select, combobox, context menu, dialogs and asset picker,
- * drawn in Studio's page at the place in a plugin's view the plugin named.
+ * Studio's end of the stand-ins: its own select, combobox, context menu, dialogs, asset picker and
+ * words field, drawn in Studio's page at the place in a plugin's view the plugin named.
  *
  * Everything drawn here is Studio's component with Studio's behaviour - focus, Escape, the layer
  * it paints on. The plugin supplies only what the component says: words, values, icons as images.
@@ -15,6 +15,7 @@ import React from "react";
 import { ContextMenu, type ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import { AlertModal, ConfirmModal, Modal } from "@/lib/components/elements/Modal";
 import { Combobox, Select, type SelectOption } from "@/lib/components/elements/Select";
+import { WordsSourceField } from "@/lib/ui-editor/widget-modules/shared/text/WordsSourceField";
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import type { TranslationKey } from "@shared/i18n";
 import {
@@ -84,17 +85,29 @@ type DialogStandInProps = {
     contentHeight: number;
 };
 
+type WordsStandInProps = {
+    text: string;
+    key: string | null;
+    multiline: boolean;
+    disabled: boolean;
+    draftResetKey: string;
+};
+
 export type StandInState = {
     id: number;
     kind: RealmStandInKind;
     rect: RealmRect | null;
+    /** The part of `rect` the view shows, for a stand-in that sits in the view's flow. */
+    clip?: RealmRect;
     within?: number;
-    props: SelectStandInProps | MenuStandInProps | AssetStandInProps | MessageStandInProps | DialogStandInProps;
+    props: SelectStandInProps | MenuStandInProps | AssetStandInProps | MessageStandInProps | DialogStandInProps | WordsStandInProps;
 };
 
 // --- what a plugin sent, checked ----------------------------------------------------------------
 
 const MAX_TEXT = 500;
+/** Words a player reads may be a paragraph; still not unbounded. */
+const MAX_WORDS = 10_000;
 const MAX_COORDINATE = 100_000;
 const MENU_DEPTH = 4;
 
@@ -243,6 +256,26 @@ function dialogProps(raw: Record<string, unknown>): DialogStandInProps {
     };
 }
 
+function wordsProps(raw: Record<string, unknown>): WordsStandInProps {
+    const key = text(raw.key);
+    return {
+        text: typeof raw.text === "string" ? raw.text.slice(0, MAX_WORDS) : "",
+        // An empty key is no key: the words are written directly.
+        key: key ? key : null,
+        multiline: raw.multiline === true,
+        disabled: raw.disabled === true,
+        draftResetKey: text(raw.draftResetKey) ?? "",
+    };
+}
+
+function box(raw: unknown, what: string): RealmRect | null {
+    if (raw === null || raw === undefined) {
+        return null;
+    }
+    const sent = record(raw, what);
+    return { x: number(sent.x), y: number(sent.y), width: Math.max(0, number(sent.width)), height: Math.max(0, number(sent.height)) };
+}
+
 /** A stand-in as a plugin asked for it, reduced to what Studio will draw. Throws on what it will not. */
 export function sanitizeStandIn(raw: unknown, icon: IconReader): { view: number; state: StandInState } {
     const request = record(raw, "A stand-in");
@@ -256,7 +289,7 @@ export function sanitizeStandIn(raw: unknown, icon: IconReader): { view: number;
         throw new Error("A stand-in must name itself and its view");
     }
     const props = record(request.props, "A stand-in's props");
-    const box = request.rect === null || request.rect === undefined ? null : record(request.rect, "A stand-in's place");
+    const clip = kind === "wordsField" ? box(request.clip, "A stand-in's visible part") : null;
     const within = typeof request.within === "number" && Number.isInteger(request.within) ? request.within : undefined;
     return {
         view,
@@ -264,10 +297,11 @@ export function sanitizeStandIn(raw: unknown, icon: IconReader): { view: number;
             id,
             kind,
             within,
-            rect: box
-                ? { x: number(box.x), y: number(box.y), width: Math.max(0, number(box.width)), height: Math.max(0, number(box.height)) }
-                : null,
-            props: kind === "select" || kind === "combobox"
+            rect: box(request.rect, "A stand-in's place"),
+            ...(clip ? { clip } : {}),
+            props: kind === "wordsField"
+                ? wordsProps(props)
+                : kind === "select" || kind === "combobox"
                 ? selectProps(props, icon)
                 : kind === "contextMenu"
                     ? menuProps(props, icon)
@@ -327,6 +361,8 @@ export type StandInLayerProps = {
     /** The plugin's name as its manifest gives it, shown on what is drawn for it. */
     pluginName?: string;
     registerDialog(standIn: number, target: StandInDialogTarget | null): void;
+    /** Told the element a words field is drawn in, and null when it is gone. */
+    registerBox?(standIn: number, element: HTMLElement | null): void;
 };
 
 type BoxProps = {
@@ -456,6 +492,86 @@ function Dialog(all: OneProps) {
     );
 }
 
+/**
+ * Studio's words field, over the space a plugin's view keeps for it.
+ *
+ * Unlike the other stand-ins this one is not opened and closed: it is there for as long as the
+ * view shows the field, and moves with it. So it is cut to the part of its box the view shows -
+ * scrolled half out of the panel, half of it is drawn - and it reports its own height, which is
+ * what the view makes the space as tall as. The wheel turned over it is handed to the view,
+ * which is what the author meant to scroll.
+ */
+function WordsBox({ state, emit, registerBox }: OneProps) {
+    const props = state.props as WordsStandInProps;
+    const id = state.id;
+    const measured = React.useRef<HTMLDivElement | null>(null);
+    React.useLayoutEffect(() => {
+        registerBox?.(id, measured.current);
+        return () => registerBox?.(id, null);
+    }, [id, registerBox]);
+    React.useLayoutEffect(() => {
+        const element = measured.current;
+        if (!element) {
+            return undefined;
+        }
+        let last = -1;
+        const report = (): void => {
+            const height = element.offsetHeight;
+            if (height > 0 && height !== last) {
+                last = height;
+                emit(id, "size", height);
+            }
+        };
+        report();
+        if (typeof ResizeObserver === "undefined") {
+            return undefined;
+        }
+        const observer = new ResizeObserver(report);
+        observer.observe(element);
+        return () => observer.disconnect();
+    }, [emit, id]);
+
+    const { rect, clip } = state;
+    if (!rect) {
+        return null;
+    }
+    const shown = clip ?? rect;
+    const hidden = shown.width <= 0 || shown.height <= 0;
+    return (
+        <div
+            style={{
+                position: "absolute",
+                left: rect.x,
+                top: rect.y,
+                width: rect.width,
+                // Kept in the page while out of sight, so words being typed are not lost to a scroll.
+                visibility: hidden ? "hidden" : undefined,
+                clipPath: hidden || !clip
+                    ? undefined
+                    : `inset(${Math.max(0, clip.y - rect.y)}px ${Math.max(0, rect.x + rect.width - clip.x - clip.width)}px ${Math.max(0, rect.y + rect.height - clip.y - clip.height)}px ${Math.max(0, clip.x - rect.x)}px)`,
+            }}
+            onWheel={event => {
+                // A box of several lines that has more than it shows scrolls itself.
+                const area = (event.target as Element).closest("textarea");
+                if (area && area.scrollHeight > area.clientHeight) {
+                    return;
+                }
+                emit(id, "wheel", event.deltaX, event.deltaY);
+            }}
+        >
+            <div ref={measured}>
+                <WordsSourceField
+                    value={{ text: props.text, key: props.key }}
+                    multiline={props.multiline}
+                    disabled={props.disabled}
+                    draftResetKey={props.draftResetKey}
+                    onChange={next => emit(id, "change", { text: next.text, key: next.key })}
+                />
+            </div>
+        </div>
+    );
+}
+
 function One(all: OneProps) {
     const { state, origin, emit, pluginName } = all;
     const id = state.id;
@@ -582,6 +698,8 @@ function One(all: OneProps) {
         }
         case "dialog":
             return <Dialog {...all} />;
+        case "wordsField":
+            return <WordsBox {...all} />;
         default:
             return null;
     }

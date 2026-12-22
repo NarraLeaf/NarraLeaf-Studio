@@ -95,6 +95,16 @@ const BUILT_IN_DISABLED_BY_DEFAULT: ReadonlySet<string> = new Set([
     "narraleaf.sidechat",
 ]);
 
+/**
+ * Built-in plugins whose Studio entry runs in a frame of its own, as a third-party plugin's does.
+ *
+ * Menu Bar is here as the working example: it is Studio's own code, so it gains nothing from the
+ * frame, but it is the plugin every release exercises - a panel, drag and drop, selects, a context
+ * menu, the words field, a store that is reloaded with the project - and so the one that shows a
+ * plugin author, and us, that the framed plugin API is enough to build a real editor with.
+ */
+export const FRAMED_BUILT_IN_PLUGINS: ReadonlySet<string> = new Set(["narraleaf.menu-bar"]);
+
 export class PluginManager {
     private readonly state: PersistentState<PluginRegistryState>;
     private readonly pluginsDir: string;
@@ -269,9 +279,15 @@ export class PluginManager {
     /**
      * Whether a plugin's Studio entry runs in a frame of its own. Built-in plugins ship with
      * Studio and stay in the workspace page; every other plugin is somebody else's code.
+     *
+     * One built-in plugin runs framed all the same ({@link FRAMED_BUILT_IN_PLUGINS}), under the
+     * same condition as third-party ones.
      */
-    private runsInFrame(plugin: Pick<PluginListItem, "builtIn">): boolean {
-        return !plugin.builtIn && this.options.framesThirdPartyPlugins?.() === true;
+    private runsInFrame(plugin: Pick<PluginListItem, "builtIn" | "pluginId">): boolean {
+        if (this.options.framesThirdPartyPlugins?.() !== true) {
+            return false;
+        }
+        return !plugin.builtIn || FRAMED_BUILT_IN_PLUGINS.has(plugin.pluginId);
     }
 
     /**

@@ -33,6 +33,7 @@ import {
     REALM_NOTIFICATION_MAX_LENGTH,
     REALM_TIP_MAX_LENGTH,
     REALM_STANDINS_PER_VIEW,
+    REALM_WORDS_FIELDS_PER_VIEW,
     REALM_STANDIN_EVENT,
     REALM_STANDIN_HIDE,
     REALM_STANDIN_SHOW,
@@ -79,6 +80,8 @@ type ViewAttachment = {
     showStandIns(standIns: StandInState[]): void;
     /** Called with the tooltip to draw beside the view, or null to take it down. */
     showTip(tip: ViewTip | null): void;
+    /** The element one of the view's words fields is drawn in. */
+    boxOf(standIn: number): HTMLElement | undefined;
 };
 
 /** A tooltip, and the frame whose coordinates its rectangle is in. */
@@ -208,6 +211,14 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
     const frameRef = React.useRef<HTMLIFrameElement | null>(null);
     const keysRef = React.useRef<HTMLSpanElement | null>(null);
     const [standIns, setStandIns] = React.useState<StandInState[]>([]);
+    const boxes = React.useRef(new Map<number, HTMLElement>());
+    const registerBox = React.useCallback((standIn: number, element: HTMLElement | null): void => {
+        if (element) {
+            boxes.current.set(standIn, element);
+        } else {
+            boxes.current.delete(standIn);
+        }
+    }, []);
     const [tip, setTip] = React.useState<ViewTip | null>(null);
     const hideTip = React.useCallback(() => setTip(null), []);
     const viewRef = React.useRef<number | null>(null);
@@ -230,7 +241,7 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
         if (!frame || !keys || controller.disposed) {
             return undefined;
         }
-        const view = controller.attach({ frame, keys, fail: setFailure, showStandIns: setStandIns, showTip: setTip });
+        const view = controller.attach({ frame, keys, fail: setFailure, showStandIns: setStandIns, showTip: setTip, boxOf: standIn => boxes.current.get(standIn) });
         viewRef.current = view;
         // Every load, not only the first: a frame that React moved in the document loads again,
         // and the plugin has to render into the new document.
@@ -333,6 +344,7 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
                 viewUrl={controller.viewUrl}
                 pluginName={controller.pluginName}
                 registerDialog={registerDialog}
+                registerBox={registerBox}
             />
             {tip?.frame.isConnected ? <ViewTipBubble tip={tip} onGone={hideTip} /> : null}
         </div>
@@ -629,18 +641,37 @@ export function createPluginViewHost(
                 if (!entry || entry.closed.has(state.id)) {
                     return;
                 }
-                if (!entry.standIns.has(state.id) && entry.standIns.size >= REALM_STANDINS_PER_VIEW) {
-                    throw new Error("A view has more components open over the window than Studio draws for a plugin");
+                if (!entry.standIns.has(state.id)) {
+                    const fields = state.kind === "wordsField";
+                    const up = [...entry.standIns.values()].filter(other => (other.kind === "wordsField") === fields).length;
+                    if (up >= (fields ? REALM_WORDS_FIELDS_PER_VIEW : REALM_STANDINS_PER_VIEW)) {
+                        throw new Error("A view has more components open over the window than Studio draws for a plugin");
+                    }
                 }
                 const origin = state.within === undefined ? entry.frame : entry.dialogs.get(state.within)?.frame;
-                entry.standIns.set(state.id, { ...state, rect: clampToFrame(state.rect, origin) });
+                entry.standIns.set(state.id, state.kind === "wordsField"
+                    // It sits where the view says, scrolled half out of the frame included; what
+                    // is held to the frame is the part of it that is drawn.
+                    ? { ...state, clip: clampToFrame(state.clip ?? state.rect, origin) ?? undefined }
+                    : { ...state, rect: clampToFrame(state.rect, origin) });
                 entry.showStandIns([...entry.standIns.values()]);
             },
             [REALM_STANDIN_HIDE]: (view: unknown, standIn: unknown) => {
                 const entry = entries.get(view as number);
-                if (entry && typeof standIn === "number") {
-                    forget(entry, standIn);
+                if (!entry || typeof standIn !== "number") {
+                    return;
                 }
+                // A words field goes when the view stops showing it - scrolled away, its row
+                // folded. Words being typed in it at that moment are handed over first, the way
+                // leaving the box hands them over: focus is taken out of it while it is still up.
+                if (entry.standIns.get(standIn)?.kind === "wordsField") {
+                    const box = entry.boxOf(standIn);
+                    const active = box?.ownerDocument.activeElement;
+                    if (box && active && box.contains(active)) {
+                        (active as HTMLElement).blur?.();
+                    }
+                }
+                forget(entry, standIn);
             },
         },
         dispose: () => {

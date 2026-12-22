@@ -58,6 +58,28 @@ describe("what a plugin asks Studio to draw, checked", () => {
         expect(() => sanitizeStandIn(ask("contextMenu", { position: { x: 1, y: 1 }, items: [{ label: "no id" }] }), noIcon)).toThrow(/needs an id/);
     });
 
+    it("keeps a words field to its words, its key and where the view shows it", () => {
+        const { state } = sanitizeStandIn(ask("wordsField", {
+            text: "File",
+            key: "",
+            multiline: "yes",
+            disabled: true,
+            draftResetKey: "row-1",
+            className: "fixed inset-0",
+            onChange: "alert(1)",
+        }, { clip: { x: 10, y: 20, width: 120, height: -3 } }), noIcon);
+        expect(state.props).toEqual({ text: "File", key: null, multiline: false, disabled: true, draftResetKey: "row-1" });
+        expect(state.clip).toEqual({ x: 10, y: 20, width: 120, height: 0 });
+        const long = sanitizeStandIn(ask("wordsField", { text: "x".repeat(50_000), key: "menu.file" }), noIcon).state;
+        expect((long.props as { text: string }).text).toHaveLength(10_000);
+        expect((long.props as { key: string | null }).key).toBe("menu.file");
+        expect(long.clip).toBeUndefined();
+        expect(sanitizeStandIn(ask("wordsField", { text: 5, key: 7 }), noIcon).state.props).toMatchObject({ text: "", key: null });
+        // Only the words field is cut to a part of its box.
+        expect(sanitizeStandIn(ask("select", { options: [] }, { clip: { x: 0, y: 0, width: 1, height: 1 } }), noIcon).state.clip).toBeUndefined();
+        expect(() => sanitizeStandIn(ask("wordsField", {}, { clip: "all of it" }), noIcon)).toThrow(/visible part/);
+    });
+
     it("caps how much it will draw", () => {
         const many = Array.from({ length: REALM_STANDIN_MAX_ITEMS + 1 }, (_, index) => ({ value: index, label: String(index) }));
         expect(() => sanitizeStandIn(ask("select", { options: many }), noIcon)).toThrow(/more entries/);
@@ -118,6 +140,39 @@ describe("Studio's own components, drawn for a plugin", () => {
         fireEvent.click(screen.getByText("Beta"));
         expect(emit).toHaveBeenCalledWith(7, "change", "b");
         expect(emit).toHaveBeenCalledWith(7, "close");
+    });
+
+    it("draws Studio's words field over the space the view keeps for it, cut to what the view shows", () => {
+        const { emit, container } = layer([state("wordsField", { text: "File", key: null, draftResetKey: "row-1" }, {
+            rect: { x: 10, y: 100, width: 200, height: 68 },
+            clip: { x: 10, y: 120, width: 200, height: 48 },
+        })]);
+        const box = container.querySelector<HTMLElement>("div[style*='absolute']")!;
+        expect(box.style.left).toBe("10px");
+        expect(box.style.top).toBe("100px");
+        expect(box.style.width).toBe("200px");
+        // The top 20 pixels are scrolled out of the panel: they are not drawn over what is above it.
+        expect(box.style.clipPath).toBe("inset(20px 0px 0px 0px)");
+        // Studio's own field: the choice of where the words come from, and the box for them.
+        const input = screen.getByDisplayValue("File");
+        expect(input.ownerDocument).toBe(document);
+        expect(box.querySelectorAll("button").length).toBeGreaterThanOrEqual(2);
+        fireEvent.change(input, { target: { value: "Datei" } });
+        fireEvent.blur(input);
+        expect(emit).toHaveBeenCalledWith(7, "change", { text: "Datei", key: null });
+        // The wheel over it belongs to the view underneath.
+        fireEvent.wheel(input, { deltaX: 0, deltaY: 40 });
+        expect(emit).toHaveBeenCalledWith(7, "wheel", 0, 40);
+    });
+
+    it("keeps the words field in the page, unseen, while the view shows none of it", () => {
+        const { container } = layer([state("wordsField", { text: "File", key: null }, {
+            rect: { x: 10, y: -400, width: 200, height: 68 },
+            clip: { x: 10, y: 0, width: 200, height: 0 },
+        })]);
+        const box = container.querySelector<HTMLElement>("div[style*='absolute']")!;
+        expect(box.style.visibility).toBe("hidden");
+        expect(screen.getByDisplayValue("File")).toBeTruthy();
     });
 
     it("draws a context menu and reports the chosen row by its id, submenus included", () => {
