@@ -60,6 +60,7 @@ import {
 import { formatArtifactSizeReport, measureBuildArtifacts } from "./artifactSize";
 import { readLastGameBuildRun, writeLastGameBuildRun } from "./lastRunRecord";
 import { TrustedBuildOutputs, type TrustedBuildOutput } from "./trustedBuildOutput";
+import { planFolderReveal } from "../../utils/folderReveal";
 import { optimizeProjectImages } from "./optimizeAssetImages";
 import { findResizableImages } from "@shared/build/imageResizeEligibility";
 import { assembleDevModeBundleFromProjectPath } from "../devMode/pipeline/bundleAssembler";
@@ -1399,7 +1400,7 @@ export class GameBuildManager {
                 : `deliver it by zipping the ${folder} folder; a player extracts it into the game's own folder`,
         });
         if (request.openWhenDone !== false) {
-            void this.revealOutput(outputDir);
+            void this.revealOutput(outputDir, [outputFile]);
         }
     }
 
@@ -2486,7 +2487,7 @@ export class GameBuildManager {
         // Absent (older stored selections, non-UI callers) keeps the pre-setting
         // behaviour of always revealing.
         if (request.openWhenDone !== false) {
-            void this.revealOutput(outputDir);
+            void this.revealOutput(outputDir, artifacts);
         }
     }
 
@@ -2525,33 +2526,45 @@ export class GameBuildManager {
      * rewrite. The only paths that reach the shell here are ones a build this process ran chose
      * for itself, which is the same folder the build already reveals when it finishes.
      *
-     * False when there is no run, the run wrote nowhere, or what it wrote is no longer a folder: a
-     * report with no folder to show is a button that does nothing rather than an error to report.
+     * False when there is no run, the run wrote nowhere, or what it wrote is no longer a folder
+     * that may be shown: a report with no folder to show is a button that does nothing rather than
+     * an error to report.
      */
     public async revealLastOutput(projectPath: string): Promise<boolean> {
-        const outputDir = (await this.lastBuildOutput(projectPath))?.outputDir?.trim();
-        if (!outputDir) {
+        const output = await this.lastBuildOutput(projectPath);
+        const outputDir = output?.outputDir?.trim();
+        if (!output || !outputDir) {
             return false;
         }
-        return this.revealOutput(outputDir);
+        return this.revealOutput(outputDir, output.artifacts);
     }
 
     /**
-     * Ask the desktop to show a folder, and say whether it was asked.
+     * Ask the desktop to show a build's output folder, and say whether it was asked.
      *
-     * ⚠ **Only ever a folder.** The desktop opens a folder and *runs* a file - an executable, a
-     * script, a shortcut - so the path is looked at first, whoever supplied it. Best effort beyond
-     * that: surfacing the output folder must never fail a build.
+     * ⚠ **Never in a form the desktop might run.** The desktop *runs* a file it is told to open -
+     * an executable, a script, a shortcut - and on macOS it runs a folder that is an application
+     * bundle too. The folder is one the project's stored build settings chose, so what is asked of
+     * the desktop is worked out in `folderReveal.ts`: what the run produced is shown selected in the
+     * folder, which starts nothing anywhere, and the folder itself is opened only where there is
+     * nothing to select, only off macOS, and only as the real directory it is.
+     *
+     * Best effort beyond that: surfacing the output folder must never fail a build.
      */
-    private async revealOutput(outputDir: string): Promise<boolean> {
-        try {
-            if (!(await fs.stat(outputDir)).isDirectory()) {
-                return false;
-            }
-        } catch {
+    private async revealOutput(outputDir: string, artifacts: readonly string[]): Promise<boolean> {
+        const reveal = await planFolderReveal(outputDir, process.platform, artifacts);
+        if (reveal === null) {
             return false;
         }
-        void shell.openPath(outputDir).catch(() => undefined);
+        try {
+            if (reveal.how === "select") {
+                shell.showItemInFolder(reveal.path);
+            } else {
+                void shell.openPath(reveal.path).catch(() => undefined);
+            }
+        } catch {
+            // Nothing was shown, and that is all there is to say about it.
+        }
         return true;
     }
 

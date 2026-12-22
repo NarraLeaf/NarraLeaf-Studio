@@ -7,11 +7,15 @@ import { GameBuildManager } from "./GameBuildManager";
 import { lastRunRecordPath } from "./lastRunRecord";
 import { TrustedBuildOutputs, trustedBuildOutputsPath } from "./trustedBuildOutput";
 
-const { openPath } = vi.hoisted(() => ({ openPath: vi.fn(async (_target: string) => "") }));
+const { openPath, showItemInFolder } = vi.hoisted(() => ({
+    openPath: vi.fn(async (_target: string) => ""),
+    showItemInFolder: vi.fn((_target: string) => undefined),
+}));
 
-// The shell is the sink these tests are about: what reaches `openPath` is what the desktop is asked
-// to open, and a file handed to it is run with whatever its extension is associated with.
-vi.mock("electron", () => ({ shell: { openPath }, safeStorage: {}, app: {}, utilityProcess: {} }));
+// The shell is the sink these tests are about. What reaches `openPath` is what the desktop is asked
+// to open, and a file handed to it is run with whatever its extension is associated with - as is, on
+// macOS, a folder that is an application. What reaches `showItemInFolder` is only ever selected.
+vi.mock("electron", () => ({ shell: { openPath, showItemInFolder }, safeStorage: {}, app: {}, utilityProcess: {} }));
 
 vi.mock("../../utils/workspaceConsole", () => ({
     emitWorkspaceConsoleLog: () => undefined,
@@ -22,11 +26,14 @@ let projectPath = "";
 let userDataDir = "";
 
 beforeEach(async () => {
-    root = await fs.mkdtemp(path.join(os.tmpdir(), "nls-trusted-output-"));
+    // Resolved, because a folder is opened as where it really is and a temporary directory is often
+    // reached through a link of its own.
+    root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "nls-trusted-output-")));
     projectPath = path.join(root, "project");
     userDataDir = path.join(root, "userData");
     await fs.mkdir(projectPath, { recursive: true });
     openPath.mockClear();
+    showItemInFolder.mockClear();
 });
 
 afterEach(async () => {
@@ -150,59 +157,180 @@ describe("showing the last build's output folder", () => {
         }), "utf-8");
     };
 
-    it("opens nothing on the word of a record inside the project", async () => {
-        const planted = path.join(projectPath, "assets", "run-me.cmd");
-        await fs.mkdir(path.dirname(planted), { recursive: true });
-        await fs.writeFile(planted, "calc.exe", "utf-8");
-        await forgeProjectRecord(planted);
+    /**
+     * Run as if the host were this platform. How a folder may be shown differs by it, and each rule
+     * has to hold on whichever machine runs these.
+     */
+    const asPlatform = (platform: NodeJS.Platform): void => {
+        const host = process.platform;
+        beforeEach(() => {
+            Object.defineProperty(process, "platform", { value: platform });
+        });
+        afterEach(() => {
+            Object.defineProperty(process, "platform", { value: host });
+        });
+    };
+    /** A link to a folder: a junction on Windows, where linking a directory needs no privilege. */
+    const linkFolder = (target: string, link: string): Promise<void> => fs.symlink(target, link, "junction");
 
-        expect(await makeManager().revealLastOutput(projectPath)).toBe(false);
-        expect(openPath).not.toHaveBeenCalled();
+    describe("where opening a folder starts nothing", () => {
+        asPlatform(process.platform === "darwin" ? "linux" : process.platform);
+
+        it("opens nothing on the word of a record inside the project", async () => {
+            const planted = path.join(projectPath, "assets", "run-me.cmd");
+            await fs.mkdir(path.dirname(planted), { recursive: true });
+            await fs.writeFile(planted, "calc.exe", "utf-8");
+            await forgeProjectRecord(planted);
+
+            expect(await makeManager().revealLastOutput(projectPath)).toBe(false);
+            expect(openPath).not.toHaveBeenCalled();
+            expect(showItemInFolder).not.toHaveBeenCalled();
+        });
+
+        it("opens the folder its own pipeline recorded, whatever the project's record says afterwards", async () => {
+            const outputDir = path.join(root, "dist");
+            const elsewhere = path.join(root, "elsewhere");
+            await fs.mkdir(outputDir);
+            await fs.mkdir(elsewhere);
+            const manager = makeManager();
+            await manager.finishSession(makeSession(), finished(outputDir));
+            await forgeProjectRecord(elsewhere);
+
+            expect(await manager.revealLastOutput(projectPath)).toBe(true);
+            expect(openPath.mock.calls).toEqual([[outputDir]]);
+        });
+
+        it("opens nothing when the recorded output is no longer a folder", async () => {
+            const outputDir = path.join(root, "dist");
+            await fs.mkdir(outputDir);
+            const manager = makeManager();
+            await manager.finishSession(makeSession(), finished(outputDir));
+            await fs.rmdir(outputDir);
+            await fs.writeFile(outputDir, "calc.exe", "utf-8");
+
+            expect(await manager.revealLastOutput(projectPath)).toBe(false);
+            expect(openPath).not.toHaveBeenCalled();
+            expect(showItemInFolder).not.toHaveBeenCalled();
+        });
+
+        it("opens nothing when a link has taken the recorded folder's place", async () => {
+            // The build wrote into a folder inside the project; what is at that name now is a link
+            // to somewhere the build never wrote, and `stat` calls a link to a folder a folder.
+            const outputDir = path.join(projectPath, "dist");
+            const elsewhere = path.join(root, "elsewhere");
+            await fs.mkdir(outputDir);
+            await fs.mkdir(elsewhere);
+            const manager = makeManager();
+            await manager.finishSession(makeSession(), finished(outputDir));
+            await fs.rmdir(outputDir);
+            await linkFolder(elsewhere, outputDir);
+
+            expect(await manager.revealLastOutput(projectPath)).toBe(false);
+            expect(openPath).not.toHaveBeenCalled();
+            expect(showItemInFolder).not.toHaveBeenCalled();
+        });
+
+        it("opens the folder as where it really is when the way to it goes through a link", async () => {
+            const real = path.join(root, "volume");
+            const through = path.join(root, "shortcut");
+            await fs.mkdir(path.join(real, "dist"), { recursive: true });
+            await linkFolder(real, through);
+            const manager = makeManager();
+            await manager.finishSession(makeSession(), finished(path.join(through, "dist")));
+
+            expect(await manager.revealLastOutput(projectPath)).toBe(true);
+            expect(openPath.mock.calls).toEqual([[path.join(real, "dist")]]);
+        });
+
+        it("shows what the build produced selected in the folder, and opens nothing", async () => {
+            const outputDir = path.join(root, "dist");
+            const installer = path.join(outputDir, "game-setup.exe");
+            await fs.mkdir(outputDir);
+            await fs.writeFile(installer, "installer", "utf-8");
+            const manager = makeManager();
+            await manager.finishSession(makeSession(), finished(outputDir, [installer]));
+
+            expect(await manager.revealLastOutput(projectPath)).toBe(true);
+            expect(showItemInFolder.mock.calls).toEqual([[installer]]);
+            expect(openPath).not.toHaveBeenCalled();
+        });
+
+        it("still knows the folder after Studio restarts", async () => {
+            const outputDir = path.join(root, "dist");
+            await fs.mkdir(outputDir);
+            await makeManager().finishSession(makeSession(), finished(outputDir));
+
+            expect(await makeManager().revealLastOutput(projectPath)).toBe(true);
+            expect(openPath.mock.calls).toEqual([[outputDir]]);
+        });
+
+        it("has no folder to show once a later run has failed", async () => {
+            const outputDir = path.join(root, "dist");
+            await fs.mkdir(outputDir);
+            const manager = makeManager();
+            await manager.finishSession(makeSession(), finished(outputDir));
+
+            manager.failSession(makeSession(), "packaging failed");
+
+            expect(await manager.revealLastOutput(projectPath)).toBe(false);
+            expect(openPath).not.toHaveBeenCalled();
+            expect(showItemInFolder).not.toHaveBeenCalled();
+        });
     });
 
-    it("opens the folder its own pipeline recorded, whatever the project's record says afterwards", async () => {
-        const outputDir = path.join(root, "dist");
-        const elsewhere = path.join(root, "elsewhere");
-        await fs.mkdir(outputDir);
-        await fs.mkdir(elsewhere);
-        const manager = makeManager();
-        await manager.finishSession(makeSession(), finished(outputDir));
-        await forgeProjectRecord(elsewhere);
+    /**
+     * An application bundle is a folder, and opening one starts it. A project that carries a bundle
+     * and points its build at it would otherwise have it launched when the build finished.
+     */
+    describe("on macOS, where a folder can be an application", () => {
+        asPlatform("darwin");
 
-        expect(await manager.revealLastOutput(projectPath)).toBe(true);
-        expect(openPath.mock.calls).toEqual([[outputDir]]);
-    });
+        it("never opens an application bundle the build was pointed at", async () => {
+            const bundle = path.join(projectPath, "Payload.app");
+            await fs.mkdir(path.join(bundle, "Contents", "MacOS"), { recursive: true });
+            const manager = makeManager();
+            await manager.finishSession(makeSession(), finished(bundle));
 
-    it("opens nothing when the recorded output is no longer a folder", async () => {
-        const outputDir = path.join(root, "dist");
-        await fs.mkdir(outputDir);
-        const manager = makeManager();
-        await manager.finishSession(makeSession(), finished(outputDir));
-        await fs.rmdir(outputDir);
-        await fs.writeFile(outputDir, "calc.exe", "utf-8");
+            expect(await manager.revealLastOutput(projectPath)).toBe(true);
+            expect(openPath).not.toHaveBeenCalled();
+            expect(showItemInFolder.mock.calls).toEqual([[bundle]]);
+        });
 
-        expect(await manager.revealLastOutput(projectPath)).toBe(false);
-        expect(openPath).not.toHaveBeenCalled();
-    });
+        it("never opens a link to one either", async () => {
+            const bundle = path.join(projectPath, "assets", "Payload.app");
+            const outputDir = path.join(projectPath, "dist");
+            await fs.mkdir(bundle, { recursive: true });
+            await linkFolder(bundle, outputDir);
+            const manager = makeManager();
+            await manager.finishSession(makeSession(), finished(outputDir));
 
-    it("still knows the folder after Studio restarts", async () => {
-        const outputDir = path.join(root, "dist");
-        await fs.mkdir(outputDir);
-        await makeManager().finishSession(makeSession(), finished(outputDir));
+            expect(await manager.revealLastOutput(projectPath)).toBe(true);
+            expect(openPath).not.toHaveBeenCalled();
+            expect(showItemInFolder.mock.calls).toEqual([[outputDir]]);
+        });
 
-        expect(await makeManager().revealLastOutput(projectPath)).toBe(true);
-        expect(openPath.mock.calls).toEqual([[outputDir]]);
-    });
+        it("shows a plain folder selected rather than opening it", async () => {
+            const outputDir = path.join(root, "dist");
+            await fs.mkdir(outputDir);
+            const manager = makeManager();
+            await manager.finishSession(makeSession(), finished(outputDir));
 
-    it("has no folder to show once a later run has failed", async () => {
-        const outputDir = path.join(root, "dist");
-        await fs.mkdir(outputDir);
-        const manager = makeManager();
-        await manager.finishSession(makeSession(), finished(outputDir));
+            expect(await manager.revealLastOutput(projectPath)).toBe(true);
+            expect(openPath).not.toHaveBeenCalled();
+            expect(showItemInFolder.mock.calls).toEqual([[outputDir]]);
+        });
 
-        manager.failSession(makeSession(), "packaging failed");
+        it("shows what the build produced selected in the folder", async () => {
+            const outputDir = path.join(root, "dist");
+            const image = path.join(outputDir, "Game.dmg");
+            await fs.mkdir(outputDir);
+            await fs.writeFile(image, "disk image", "utf-8");
+            const manager = makeManager();
+            await manager.finishSession(makeSession(), finished(outputDir, [image]));
 
-        expect(await manager.revealLastOutput(projectPath)).toBe(false);
-        expect(openPath).not.toHaveBeenCalled();
+            expect(await manager.revealLastOutput(projectPath)).toBe(true);
+            expect(openPath).not.toHaveBeenCalled();
+            expect(showItemInFolder.mock.calls).toEqual([[image]]);
+        });
     });
 });
