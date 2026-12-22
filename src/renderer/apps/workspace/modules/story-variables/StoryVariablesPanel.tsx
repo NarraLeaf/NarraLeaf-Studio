@@ -31,7 +31,7 @@ import {
 } from "@/lib/components/elements";
 import { ContextMenu, useContextMenu, type ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import type { TranslationKey } from "@shared/i18n/catalog";
-import { requestRename } from "../refactor/renameRequests";
+import { requestNamedRename, requestRename } from "../refactor/renameRequests";
 import { VariableReferenceList } from "./VariableReferenceList";
 import { cn } from "@/lib/utils/cn";
 import { useWorkspace } from "@/apps/workspace/context";
@@ -645,7 +645,11 @@ export function StoryVariablesPanel({ payload }: PanelComponentProps<StoryVariab
                                     );
                                     return;
                                 }
-                                edit.rename(entry.id, name);
+                                requestNamedRename(
+                                    { kind: "variable", ref: { scope, variableId: entry.id } as StoryVariableRef, storyId },
+                                    name,
+                                    () => edit.rename(entry.id, name),
+                                );
                             }}
                             onRetype={valueType => {
                                 const remembered = defaultsByTypeRef.current.get(entry.id) ?? {};

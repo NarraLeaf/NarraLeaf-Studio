@@ -28,8 +28,8 @@ import type {
     StoryVariableValueType,
 } from "@shared/types/story";
 import { formatStoryLiteral } from "@shared/types/story";
-import type { TranslationKey } from "@shared/i18n";
-import type { StoryExpressionScope } from "@shared/utils/storyExpressionParser";
+import type { TranslationKey, Translator } from "@shared/i18n";
+import type { StoryExpressionIssue, StoryExpressionScope } from "@shared/utils/storyExpressionParser";
 import { createStoryExpressionScope, parseStoryExpression } from "@shared/utils/storyExpressionParser";
 import { Input, Select, Switch, type SelectOption } from "@/lib/components/elements";
 import { NumericDraftEnhancedInput } from "@/lib/components/inputs/NumericDraftEnhancedInput";
@@ -44,6 +44,7 @@ import { useOpenBlueprintTarget } from "@/apps/workspace/modules/blueprint-lite/
 import { StoryActionBlueprintPreviewCard } from "./StoryActionBlueprintPreviewCard";
 import type { BlueprintOpenOptions } from "@/apps/workspace/modules/blueprint-lite/hooks/useOpenBlueprintTarget";
 import { choiceOptionRefs, valueBlueprintRefs } from "./storyCommandContext";
+import { expressionReason } from "./storyCommandReason";
 import {
     collectStoryVariableOptions,
     type PersistentVariableOption,
@@ -497,6 +498,11 @@ export function ConditionEditor(props: {
  * non-boolean through silently: a condition that is not a comparison is almost always unfinished, the
  * same rule `/if` applies, so it says so.
  */
+function issueText(issue: StoryExpressionIssue, t: Translator["t"]): string {
+    const reason = expressionReason(issue);
+    return t(reason.key, reason.params);
+}
+
 function ConditionExpressionField(props: {
     source: string;
     scope: StoryExpressionScope;
@@ -508,7 +514,7 @@ function ConditionExpressionField(props: {
     const problem = props.source.trim() === ""
         ? null
         : parsed.issues[0]
-            ? t(`storyExpr.issue.${parsed.issues[0].code}` as TranslationKey)
+            ? issueText(parsed.issues[0], t)
             : null;
 
     return (

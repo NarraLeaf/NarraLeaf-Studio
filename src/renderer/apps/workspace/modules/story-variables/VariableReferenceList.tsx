@@ -14,7 +14,7 @@ import { loadRenameStories } from "@/lib/workspace/services/refactor/applyRename
 import { collectVariableReferences, type ReferenceSite } from "@/lib/workspace/services/refactor/renameModel";
 import { resolveVariableSubject } from "@/lib/workspace/services/refactor/resolveRename";
 import { jumpToSearchTarget } from "../search/searchJump";
-import { referenceSiteDetail, referenceSitePlace } from "../refactor/referenceSiteText";
+import { referenceSiteDetail, referenceSiteExcerpt, referenceSitePlace } from "../refactor/referenceSiteText";
 
 /**
  * Where one variable is read and where it is written, read off the whole project while the list is
@@ -80,6 +80,7 @@ function SiteButton(props: { site: ReferenceSite }) {
     const { openEditorTab, setPanelVisibility } = useRegistry();
     const { site } = props;
     const target = site.target;
+    const excerpt = referenceSiteExcerpt(site, t);
     return (
         <button
             type="button"
@@ -94,7 +95,7 @@ function SiteButton(props: { site: ReferenceSite }) {
                 <span className="min-w-0 truncate text-fg">{referenceSitePlace(site, t)}</span>
                 <span className="shrink-0 text-2xs text-fg-subtle">{referenceSiteDetail(site, t)}</span>
             </span>
-            {site.excerpt ? <span className="min-w-0 truncate font-mono text-2xs text-fg-muted">{site.excerpt}</span> : null}
+            {excerpt ? <span className="min-w-0 truncate font-mono text-2xs text-fg-muted">{excerpt}</span> : null}
         </button>
     );
 }

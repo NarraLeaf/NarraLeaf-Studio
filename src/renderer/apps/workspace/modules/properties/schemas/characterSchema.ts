@@ -6,6 +6,7 @@ import {
     createPropertyEditorSchema,
 } from "../framework";
 import type { Translator } from "@shared/i18n";
+import { requestNamedRename } from "../../refactor/renameRequests";
 import { CharacterAvatarField } from "../fields/CharacterAvatarField";
 import { CharacterAliasesField } from "../fields/CharacterAliasesField";
 import { CharacterColorField } from "../fields/CharacterColorField";
@@ -53,7 +54,18 @@ export const characterPropertySchema = (t: TranslateFn) =>
             placeholder: t("characters.properties.namePlaceholder"),
             getValue: (ctx) => ctx.character.profile.getProfile().name,
             setValue: async (ctx, value) => {
-                ctx.character.profile.setName(value);
+                const name = value.trim();
+                const previous = ctx.character.profile.getName();
+                if (!name || name === previous) {
+                    ctx.character.profile.setName(value);
+                    return;
+                }
+                // Lines that speak as the old name with no character behind them are offered with it.
+                requestNamedRename(
+                    { kind: "character", characterId: ctx.character.profile.getId() },
+                    name,
+                    () => ctx.character.profile.setName(value),
+                );
             },
             order: 20,
         },

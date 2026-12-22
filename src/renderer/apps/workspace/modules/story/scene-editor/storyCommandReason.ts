@@ -256,7 +256,7 @@ function parserReason(line: Extract<StoryCommandLine, { kind: "command" }>, issu
 }
 
 /** The expression language's own issues, which carry their own params. */
-function expressionReason(issue: StoryExpressionIssue): StoryCommandReason {
+export function expressionReason(issue: StoryExpressionIssue): StoryCommandReason {
     const key = `storyExpr.issue.${issue.code}` as TranslationKey;
     switch (issue.code) {
         case "unexpectedToken":

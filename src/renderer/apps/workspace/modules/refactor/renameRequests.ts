@@ -11,17 +11,39 @@ import type { RenameRequest } from "@/lib/workspace/services/refactor/resolveRen
  */
 export type { RenameRequest };
 
-const listeners = new Set<(request: RenameRequest) => void>();
+/** A name already typed into a box, and how that box writes it when it is the only place the name is. */
+export type NamedRename = { newName: string; renamePlainly: () => void };
+
+type RenameListener = (request: RenameRequest, named?: NamedRename) => void;
+
+const listeners = new Set<RenameListener>();
 
 export function requestRename(request: RenameRequest): void {
     listeners.forEach(listener => listener(request));
 }
 
-export function useRenameRequests(onRequest: (request: RenameRequest) => void): void {
+/**
+ * Rename from a name box: the name is typed already, so the preview is opened only when something
+ * else in the project spells the old one.
+ *
+ * A name nothing else spells is written by `renamePlainly`, in the box's own undo history and with no
+ * dialog. One that conditions or rows spell opens the preview with the new name filled in - writing
+ * the declaration alone would leave those reading a name that no longer exists. `renamePlainly` is
+ * also what runs where no preview is mounted (a detached editor window).
+ */
+export function requestNamedRename(request: RenameRequest, newName: string, renamePlainly: () => void): void {
+    if (listeners.size === 0) {
+        renamePlainly();
+        return;
+    }
+    listeners.forEach(listener => listener(request, { newName, renamePlainly }));
+}
+
+export function useRenameRequests(onRequest: RenameListener): void {
     const handler = useRef(onRequest);
     handler.current = onRequest;
     useEffect(() => {
-        const listener = (request: RenameRequest) => handler.current(request);
+        const listener: RenameListener = (request, named) => handler.current(request, named);
         listeners.add(listener);
         return () => {
             listeners.delete(listener);

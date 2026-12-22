@@ -74,13 +74,13 @@ describe("the variable reference list", () => {
         const harness = createHarness();
         const view = render(<VariableReferenceList variableRef={ref} />);
         await waitFor(() => expect(view.container.querySelector("[data-variable-references]")).not.toBeNull());
-        expect(screen.queryByText("blueprint.saved.set")).toBeNull();
+        expect(screen.queryByText("Blueprint Shop")).toBeNull();
 
         act(() => harness.setBlueprintReference(true));
-        await waitFor(() => expect(screen.queryByText("blueprint.saved.set")).not.toBeNull());
+        await waitFor(() => expect(screen.queryByText("Blueprint Shop")).not.toBeNull());
 
         act(() => harness.setBlueprintReference(false));
-        await waitFor(() => expect(screen.queryByText("blueprint.saved.set")).toBeNull());
+        await waitFor(() => expect(screen.queryByText("Blueprint Shop")).toBeNull());
         view.unmount();
         expect(harness.graphListenerCount()).toBe(0);
     });

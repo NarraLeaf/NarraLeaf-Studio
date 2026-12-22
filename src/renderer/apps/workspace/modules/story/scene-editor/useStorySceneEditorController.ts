@@ -68,6 +68,7 @@ import type { StoryPuppetVocabulary } from "./storyCommandValues";
 import { canAcceptChildren, canPlaceBlockUnder, collectTempSpeakers, collectUnresolvedSpeakerRows, narrowToOneUnresolvedSpeaker, promoteTempSpeakerEdits, rebindSpeakersInBlocks, setSpeakerOnBlocks } from "@/lib/workspace/services/story/storyModel";
 import { CHARACTERS_PANEL_ID } from "../../characters";
 import { PROPERTIES_PANEL_ID } from "../../properties/propertiesPanelId";
+import { requestNamedRename } from "../../refactor/renameRequests";
 import {
     annotateDialogueGroups,
     annotateNestingBranches,
@@ -1457,7 +1458,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         );
     }, [recordHistory, sceneId, storyId, storyService]);
 
-    const updateSceneMetadata = useCallback((patch: StorySceneUpdate): boolean => {
+    const writeSceneMetadata = useCallback((patch: StorySceneUpdate): boolean => {
         if (!storyService || !storyId || !sceneId || !scene) {
             return false;
         }
@@ -1492,6 +1493,20 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
         return changed;
     }, [recordHistory, scene, sceneId, storyId, storyService, tabId, uiService]);
+
+    /**
+     * The scene card's writes. A name goes through the rename preview when a condition asks about the
+     * scene by it, and that answers later than this returns: false, so the box shows the name the
+     * scene has until the rename lands.
+     */
+    const updateSceneMetadata = useCallback((patch: StorySceneUpdate): boolean => {
+        const name = patch.name?.trim();
+        if (!name || !storyId || !sceneId || !scene || name === scene.name) {
+            return writeSceneMetadata(patch);
+        }
+        requestNamedRename({ kind: "scene", storyId, sceneId }, name, () => writeSceneMetadata(patch));
+        return false;
+    }, [scene, sceneId, storyId, writeSceneMetadata]);
 
     /**
      * One undo step per edit session, wherever in it the first write happens.
