@@ -322,6 +322,7 @@ type RuntimePluginApp = {
 - `register` 只读取 `type`/`displayName`/`execute`，可以直接传入与 studio entry 共享的完整 `PluginBlueprintNodeDef` 对象。两个 entry 的 execute 收到同一个窄上下文（`params` / `resolveInput` / 事件槽 / `signal` / `game`），宿主的 `hostAdapter` 不在其中。
 - 游戏环境是进程级一次性加载：`setup` 没有 cleanup 语义，返回值被忽略。loader 按 `pluginId@version:entryUrl` 幂等缓存，StrictMode 双调用与 Dev Mode live reload 不会重复执行 setup。
 - 单个插件加载失败只记录日志并跳过，不阻断游戏启动，也不阻断其他插件。
+- runtime entry 在 Dev Mode 窗口里拿到的就是它在出货游戏里拿到的：`narraleaf-studio/runtime` 给的接口。那个窗口不替游戏代码做编辑器的事——读写项目目录、读 Studio 的设置、打开或构建项目的请求，主进程一律不应答；页面也不能用 `file:` 地址加载本机文件（作者脚本编译后的产物除外，由宿主自己加载）。素材一律用素材 id 取，不要拼本机路径。
 
 完整 API 参考见 [runtime-api.md](./runtime-api.md)。
 
