@@ -1681,7 +1681,7 @@ export class TeamDocSync {
         }
         const mine = disk === null ? null : await files.digest(disk);
         if (whole) {
-            const heldAs = this.isOwn(effect.clientId) ? undefined : this.heldUnder(path, disk);
+            const heldAs = this.isOwn(effect.clientId) ? undefined : await this.heldUnder(files, path, disk);
             if (heldAs !== undefined) {
                 // Not a file of its own here: what the disk answered with is the file kept as
                 // `heldAs`. Nothing of that file is compared, written or removed for this one.
@@ -1737,7 +1737,7 @@ export class TeamDocSync {
                 at = current.seq;
                 await files.flush();
                 const disk = await files.read(path);
-                const heldAs = isWholeFilePath(path) ? this.heldUnder(path, disk) : undefined;
+                const heldAs = isWholeFilePath(path) ? await this.heldUnder(files, path, disk) : undefined;
                 if (heldAs !== undefined) {
                     // As in `applyFile`: the file the disk answers with is another one's.
                     if (current.bytes !== null) {
@@ -1906,10 +1906,22 @@ export class TeamDocSync {
      * answers, is set aside: nothing is compared, written or removed through it, and the author is
      * told. On a disk that tells the names apart the folder answers nothing for a file that is not
      * there yet, and the second file is written as any other.
+     *
+     * ❗ **That the folder answers for `path` does not say the answer is the kept file.** On a disk
+     * that tells the names apart, the author can have made a file of their own under the second
+     * spelling (it is not sent: see `TeamFileSurvey.heldBack`). Taken for the kept file, a teammate's
+     * file arriving under that name was set aside without being compared - and brought down later,
+     * when the kept file was removed, over a file nothing had kept. So the folder's listing is asked:
+     * a file listed under this very name is one of its own - unless the disk also answers for the
+     * kept spelling without listing it, which is the kept file under this disk's name for a folder.
      */
-    private heldUnder(path: string, disk: TeamFileBytes): string | undefined {
+    private async heldUnder(files: TeamFilePorts, path: string, disk: TeamFileBytes): Promise<string | undefined> {
         if (disk === null || this.known.has(path)) return undefined;
-        return otherSpelling(this.known.keys(), path);
+        const kept = otherSpelling(this.known.keys(), path);
+        if (kept === undefined) return undefined;
+        const listed = await files.list("whole");
+        if (!listed.includes(path)) return kept;
+        return listed.includes(kept) || (await files.read(kept)) === null ? undefined : kept;
     }
 
     /**

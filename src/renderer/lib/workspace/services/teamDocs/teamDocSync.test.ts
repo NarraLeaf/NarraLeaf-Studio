@@ -2578,6 +2578,30 @@ describe("following a team project", () => {
                 expect(Object.fromEntries(server.files)).toEqual({ [RENAMED]: "edited" });
                 expect(Object.fromEntries(ada.disk)).toEqual({ [RENAMED]: "edited" });
             });
+
+            it("still sets a second spelling aside when it is the name this disk lists the shared file under", async () => {
+                // The folder is `scripts/` here and `Scripts/` in the project. A file listed under the
+                // very name that arrives is then no proof of a second file: it is the shared one.
+                const AGREED = "Scripts/intro.ts";
+                const LISTED = "scripts/intro.ts";
+                const server = new FakeServer();
+                const ada = folding(server);
+                await ada.sync.start();
+                ada.writeFile("scripts/other.ts", "other");
+                await afterScan();
+                put(server, AGREED, "agreed");
+                await afterScan();
+                expect(Object.fromEntries(ada.disk)).toEqual({ "scripts/other.ts": "other", [LISTED]: "agreed" });
+
+                put(server, LISTED, "a second file");
+                await afterScan();
+                await afterScan();
+                expect(Object.fromEntries(ada.disk)).toEqual({ "scripts/other.ts": "other", [LISTED]: "agreed" });
+                expect(server.files.get(AGREED)).toBe("agreed");
+                expect(server.files.get(LISTED)).toBe("a second file");
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+                expect(unshared(ada)).toEqual([{ kind: "unshared", files: [{ path: LISTED, reason: "respelled", sharedAs: AGREED }] }]);
+            });
         });
 
         describe("a second spelling that is this machine's own file", () => {
@@ -2645,6 +2669,37 @@ describe("following a team project", () => {
                 expect(ada.sync.getView().state).toBe("online");
                 expect(Object.fromEntries(ada.disk)).toEqual({ [SHARED]: "put back", [OWN]: "the only copy" });
                 expect(mine(ada)).toEqual([]);
+            });
+
+            it("is not taken for the shared file when a teammate's file arrives under its name", async () => {
+                // The folder answered for the name, and that alone made it "another spelling of the
+                // shared file, which this disk keeps no file of its own for": the teammate's file was
+                // set aside and nothing compared. When the shared file was removed, the one set aside
+                // was brought down - over a file that had been there all along, with no conflict.
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                ada.writeFile(SHARED, "shared");
+                await afterScan();
+                ada.setOnline(false);
+                await settle();
+                ada.writeFile(OWN, "the only copy");
+                // A server from before it refused a second spelling took both of these.
+                for (const [path, data] of [[OWN, "theirs"], [SHARED, null]] as const) {
+                    server.call("carol", "doc.intent", {
+                        clientId: `carol:${path}`,
+                        document: { doc: "file", path },
+                        op: { op: "put-file", content: data === null ? null : { encoding: "utf8", data } },
+                    });
+                }
+
+                ada.setOnline(true);
+                await afterScan();
+                await afterScan();
+                expect(ada.sync.getView().state).toBe("online");
+                expect(Object.fromEntries(ada.disk)).toEqual({ [OWN]: "theirs" });
+                expect(mine(ada)).toEqual([[OWN, "the only copy"]]);
+                expect(Object.fromEntries(server.files)).toEqual({ [OWN]: "theirs" });
             });
         });
 
