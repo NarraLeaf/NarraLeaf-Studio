@@ -6,12 +6,16 @@ import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "../endp
 import {
     REALM_VIEW_APPEARANCE,
     REALM_VIEW_FAILED,
+    REALM_VIEW_FREEZE,
+    REALM_VIEW_KEY,
     REALM_VIEW_MOUNT,
     REALM_VIEW_PRESSED,
     REALM_VIEW_UNMOUNT,
     REALM_VIEW_UPDATE,
     type RealmViewMount,
 } from "../protocol";
+import { useFreezeGuard } from "./freeze";
+import { ContextMenu } from "./standIns";
 import { createRealmViews } from "./views";
 
 // React, in a test, wants to be told that updates outside `act` are expected.
@@ -36,12 +40,13 @@ function connect() {
     hostEndpoint.expose({
         [REALM_VIEW_FAILED]: (view: number, message: string) => void heard.push(["failed", view, message]),
         [REALM_VIEW_PRESSED]: (view: number) => void heard.push(["pressed", view]),
+        [REALM_VIEW_KEY]: (view: number, key: unknown) => void heard.push(["key", view, key]),
     });
     const frames = new Map<string, Window>();
     const registry = createRealmViews(frameEndpoint, { findFrame: name => frames.get(name) ?? null, document });
     const mount = (request: Partial<RealmViewMount> & { view: number; frame: string; component: number }) =>
         act(async () => {
-            await hostEndpoint.call(REALM_VIEW_MOUNT, { props: {}, appearance: APPEARANCE, ...request });
+            await hostEndpoint.call(REALM_VIEW_MOUNT, { props: {}, appearance: APPEARANCE, freeze: { frozen: false, reason: "" }, ...request });
         });
     return { registry, hostEndpoint, frames, heard, mount };
 }
@@ -171,6 +176,121 @@ describe("drawing a plugin's component into a view", () => {
             expect(view.doc.documentElement.style.getPropertyValue("--nl-primary")).toBe("9 9 9");
             expect(view.doc.documentElement.lang).toBe("en");
         }
+    });
+});
+
+describe("a view whose writing controls Studio switched off", () => {
+    const Save = () => {
+        const guard = useFreezeGuard();
+        return <button id="save" {...guard.writes()}>Save</button>;
+    };
+
+    it("greys them with Studio's sentence, and brings them back when Studio says so", async () => {
+        const { registry, frames, mount, hostEndpoint } = connect();
+        const first = viewFrame();
+        const second = viewFrame();
+        frames.set("v1", first.window);
+        frames.set("v2", second.window);
+        const ref = registry.component(Save);
+        await mount({ view: 1, frame: "v1", component: ref, freeze: { frozen: true, reason: "The project is frozen." } });
+        await mount({ view: 2, frame: "v2", component: ref });
+        const button = (doc: Document) => doc.getElementById("save") as HTMLButtonElement;
+        expect(button(first.doc).disabled).toBe(true);
+        expect(button(first.doc).getAttribute("data-tip")).toBe("The project is frozen.");
+        // Per view: the same component elsewhere in the window is not switched off with it.
+        expect(button(second.doc).disabled).toBe(false);
+
+        await act(async () => {
+            await hostEndpoint.call(REALM_VIEW_FREEZE, 1, { frozen: false, reason: "" });
+        });
+        expect(button(first.doc).disabled).toBe(false);
+        expect(button(first.doc).hasAttribute("data-tip")).toBe(false);
+    });
+});
+
+describe("keys pressed inside a view", () => {
+    const Field = () => (
+        <input
+            id="field"
+            onKeyDown={event => {
+                if (event.key === "F2") {
+                    event.preventDefault();
+                }
+            }}
+        />
+    );
+    const press = (doc: Document, init: KeyboardEventInit) => {
+        const field = doc.getElementById("field");
+        act(() => {
+            field?.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+        });
+    };
+    const settle = () => act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    it("tells Studio about the keys a shortcut or a dismissal is made of, and keeps typing to itself", async () => {
+        const { registry, frames, mount, heard } = connect();
+        const view = viewFrame();
+        frames.set("v1", view.window);
+        await mount({ view: 4, frame: "v1", component: registry.component(Field) });
+
+        press(view.doc, { key: "a", code: "KeyA" });
+        press(view.doc, { key: "Enter", code: "Enter" });
+        press(view.doc, { key: "Shift", code: "ShiftLeft", shiftKey: true });
+        press(view.doc, { key: "Control", code: "ControlLeft", ctrlKey: true });
+        // Answered by the plugin's own handler: not Studio's to act on as well.
+        press(view.doc, { key: "F2", code: "F2" });
+        // Part of typing with an input method.
+        press(view.doc, { key: "Process", code: "KeyA", isComposing: true, ctrlKey: true });
+        await settle();
+        expect(heard.filter(entry => entry[0] === "key")).toEqual([]);
+
+        press(view.doc, { key: "Escape", code: "Escape" });
+        press(view.doc, { key: "p", code: "KeyP", ctrlKey: true });
+        press(view.doc, { key: "F5", code: "F5", shiftKey: true });
+        await settle();
+        expect(heard.filter(entry => entry[0] === "key")).toEqual([
+            ["key", 4, { key: "Escape", code: "Escape", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, repeat: false }],
+            ["key", 4, { key: "p", code: "KeyP", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false, repeat: false }],
+            ["key", 4, { key: "F5", code: "F5", ctrlKey: false, shiftKey: true, altKey: false, metaKey: false, repeat: false }],
+        ]);
+    });
+
+    it("hands the arrows and Enter to a context menu that is up, and to nothing else meanwhile", async () => {
+        const { registry, frames, mount, heard } = connect();
+        const view = viewFrame();
+        frames.set("v1", view.window);
+        const WithMenu = () => (
+            <>
+                <Field />
+                <ContextMenu visible position={{ x: 1, y: 1 }} onClose={() => undefined} items={[{ id: "a", label: "A" }]} />
+            </>
+        );
+        await mount({ view: 4, frame: "v1", component: registry.component(WithMenu) });
+        await settle();
+        const field = view.doc.getElementById("field")!;
+        const arrow = new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", bubbles: true, cancelable: true });
+        act(() => void field.dispatchEvent(arrow));
+        press(view.doc, { key: "a", code: "KeyA" });
+        await settle();
+        expect(arrow.defaultPrevented).toBe(true);
+        expect(heard.filter(entry => entry[0] === "key").map(entry => (entry[2] as { key: string }).key)).toEqual(["ArrowDown"]);
+    });
+
+    it("stops listening when the view is taken down", async () => {
+        const { registry, frames, mount, heard, hostEndpoint } = connect();
+        const view = viewFrame();
+        frames.set("v1", view.window);
+        await mount({ view: 4, frame: "v1", component: registry.component(Field) });
+        await act(async () => {
+            await hostEndpoint.call(REALM_VIEW_UNMOUNT, 4);
+        });
+        act(() => {
+            view.doc.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        await settle();
+        expect(heard.filter(entry => entry[0] === "key")).toEqual([]);
     });
 });
 

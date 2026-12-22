@@ -1,0 +1,581 @@
+/**
+ * Studio's end of the stand-ins: its own select, combobox, context menu, dialogs and asset picker,
+ * drawn in Studio's page at the place in a plugin's view the plugin named.
+ *
+ * Everything drawn here is Studio's component with Studio's behaviour - focus, Escape, the layer
+ * it paints on. The plugin supplies only what the component says: words, values, icons as images.
+ * {@link sanitizeStandIn} is where that is checked; nothing a plugin sent is rendered as markup,
+ * used as a class name, or passed to a component as anything but the plain value it should be.
+ *
+ * What the author does in a stand-in is reported back by name (`emit`), never by calling a
+ * function the plugin passed.
+ */
+
+import React from "react";
+import { ContextMenu, type ContextMenuDef } from "@/lib/components/elements/ContextMenu";
+import { AlertModal, ConfirmModal, Modal } from "@/lib/components/elements/Modal";
+import { Combobox, Select, type SelectOption } from "@/lib/components/elements/Select";
+import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
+import type { TranslationKey } from "@shared/i18n";
+import {
+    REALM_NOTIFICATION_MAX_LENGTH,
+    REALM_STANDIN_KINDS,
+    REALM_STANDIN_MAX_ITEMS,
+    type RealmRect,
+    type RealmStandInKind,
+} from "./protocol";
+
+type SelectStandInProps = {
+    options: SelectOption[];
+    value?: string | number;
+    placeholder?: string;
+    disabled: boolean;
+    size: "sm" | "md" | "lg";
+    variant: "default" | "ghost" | "error" | "success";
+    multiple: boolean;
+    menuPlacement: "auto" | "above" | "below";
+    ariaLabel?: string;
+    inspectOnly: boolean;
+    readOnly: boolean;
+    filterOptions: boolean;
+};
+
+type MenuStandInProps = {
+    items: MenuRow[];
+    position: { x: number; y: number };
+    anchorRect?: { left: number; top: number; width: number; height: number };
+    iconsEnabled: boolean;
+};
+
+type MenuRow =
+    | { separator: true; id: string }
+    | {
+        id: string;
+        label: string;
+        disabled?: boolean;
+        tooltip?: string;
+        shortcut?: string;
+        icon?: React.ReactNode;
+        submenuIconsEnabled?: boolean;
+        submenu?: MenuRow[];
+    };
+
+type AssetStandInProps = {
+    assetType: AssetType;
+    multiple: boolean;
+    selectedIds: string[];
+    title?: string;
+    modelFamily?: string;
+};
+
+type MessageStandInProps = {
+    title?: string;
+    message: string;
+    confirmText?: string;
+    cancelText?: string;
+    variant: "primary" | "danger";
+    isLoading: boolean;
+};
+
+type DialogStandInProps = {
+    title?: string;
+    size: "sm" | "md" | "lg" | "xl";
+    closeOnOverlayClick: boolean;
+    closeOnEscape: boolean;
+    showCloseButton: boolean;
+    contentHeight: number;
+};
+
+export type StandInState = {
+    id: number;
+    kind: RealmStandInKind;
+    rect: RealmRect | null;
+    within?: number;
+    props: SelectStandInProps | MenuStandInProps | AssetStandInProps | MessageStandInProps | DialogStandInProps;
+};
+
+// --- what a plugin sent, checked ----------------------------------------------------------------
+
+const MAX_TEXT = 500;
+const MAX_COORDINATE = 100_000;
+const MENU_DEPTH = 4;
+
+function record(value: unknown, what: string): Record<string, unknown> {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error(`${what} must be an object`);
+    }
+    return value as Record<string, unknown>;
+}
+
+function text(value: unknown, max = MAX_TEXT): string | undefined {
+    return typeof value === "string" ? value.slice(0, max) : undefined;
+}
+
+function number(value: unknown, fallback = 0): number {
+    return typeof value === "number" && Number.isFinite(value)
+        ? Math.max(-MAX_COORDINATE, Math.min(MAX_COORDINATE, value))
+        : fallback;
+}
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
+    return allowed.includes(value as T) ? (value as T) : fallback;
+}
+
+function list(value: unknown, what: string): unknown[] {
+    if (!Array.isArray(value)) {
+        throw new Error(`${what} must be a list`);
+    }
+    if (value.length > REALM_STANDIN_MAX_ITEMS) {
+        throw new Error(`${what} has more entries than Studio draws for a plugin`);
+    }
+    return value;
+}
+
+type IconReader = (raw: unknown) => React.ReactNode;
+
+function selectProps(raw: Record<string, unknown>, icon: IconReader): SelectStandInProps {
+    const value = typeof raw.value === "string" || typeof raw.value === "number" ? raw.value : undefined;
+    return {
+        options: list(raw.options, "A select's options").map(entry => {
+            const option = record(entry, "A select option");
+            if (typeof option.value !== "string" && typeof option.value !== "number") {
+                throw new Error("A select option's value must be a string or a number");
+            }
+            return {
+                value: option.value,
+                label: text(option.label),
+                labelKey: text(option.labelKey) as TranslationKey | undefined,
+                secondaryLabel: text(option.secondaryLabel),
+                disabled: option.disabled === true,
+                icon: icon(option.icon),
+            };
+        }),
+        value,
+        placeholder: text(raw.placeholder),
+        disabled: raw.disabled === true,
+        size: oneOf(raw.size, ["sm", "md", "lg"] as const, "md"),
+        variant: oneOf(raw.variant, ["default", "ghost", "error", "success"] as const, "default"),
+        multiple: raw.multiple === true,
+        menuPlacement: oneOf(raw.menuPlacement, ["auto", "above", "below"] as const, "auto"),
+        ariaLabel: text(raw.ariaLabel),
+        inspectOnly: raw.inspectOnly === true,
+        readOnly: raw.readOnly === true,
+        filterOptions: raw.filterOptions !== false,
+    };
+}
+
+function menuRows(raw: unknown, icon: IconReader, depth: number, budget: { left: number }): MenuRow[] {
+    if (depth > MENU_DEPTH) {
+        throw new Error("A context menu nests deeper than Studio draws for a plugin");
+    }
+    return list(raw, "A context menu's items").map(entry => {
+        const row = record(entry, "A context menu item");
+        budget.left -= 1;
+        if (budget.left < 0) {
+            throw new Error("A context menu has more rows than Studio draws for a plugin");
+        }
+        const id = text(row.id);
+        if (id === undefined) {
+            throw new Error("A context menu item needs an id");
+        }
+        if (row.separator === true) {
+            return { separator: true as const, id };
+        }
+        return {
+            id,
+            label: text(row.label) ?? "",
+            disabled: row.disabled === true,
+            tooltip: text(row.tooltip),
+            shortcut: text(row.shortcut, 40),
+            icon: icon(row.icon),
+            submenuIconsEnabled: row.submenuIconsEnabled === true,
+            ...(row.submenu !== undefined ? { submenu: menuRows(row.submenu, icon, depth + 1, budget) } : {}),
+        };
+    });
+}
+
+function menuProps(raw: Record<string, unknown>, icon: IconReader): MenuStandInProps {
+    const position = record(raw.position, "A context menu's position");
+    const anchor = raw.anchorRect === undefined || raw.anchorRect === null ? null : record(raw.anchorRect, "A context menu's anchor");
+    return {
+        items: menuRows(raw.items, icon, 1, { left: REALM_STANDIN_MAX_ITEMS }),
+        position: { x: number(position.x), y: number(position.y) },
+        anchorRect: anchor
+            ? { left: number(anchor.left), top: number(anchor.top), width: Math.max(0, number(anchor.width)), height: Math.max(0, number(anchor.height)) }
+            : undefined,
+        iconsEnabled: raw.iconsEnabled === true,
+    };
+}
+
+function assetProps(raw: Record<string, unknown>): AssetStandInProps {
+    const types = Object.values(AssetType) as string[];
+    if (!types.includes(raw.assetType as string)) {
+        throw new Error("The asset picker was asked for a kind of asset Studio does not have");
+    }
+    return {
+        assetType: raw.assetType as AssetType,
+        multiple: raw.multiple === true,
+        selectedIds: raw.selectedIds === undefined
+            ? []
+            : list(raw.selectedIds, "The selected assets").filter((id): id is string => typeof id === "string"),
+        title: text(raw.title),
+        modelFamily: text(raw.modelFamily, 80),
+    };
+}
+
+function messageProps(raw: Record<string, unknown>): MessageStandInProps {
+    return {
+        title: text(raw.title),
+        message: text(raw.message, REALM_NOTIFICATION_MAX_LENGTH) ?? "",
+        confirmText: text(raw.confirmText, 80),
+        cancelText: text(raw.cancelText, 80),
+        variant: oneOf(raw.variant, ["primary", "danger"] as const, "danger"),
+        isLoading: raw.isLoading === true,
+    };
+}
+
+function dialogProps(raw: Record<string, unknown>): DialogStandInProps {
+    return {
+        title: text(raw.title),
+        size: oneOf(raw.size, ["sm", "md", "lg", "xl"] as const, "md"),
+        closeOnOverlayClick: raw.closeOnOverlayClick !== false,
+        closeOnEscape: raw.closeOnEscape !== false,
+        showCloseButton: raw.showCloseButton !== false,
+        contentHeight: Math.max(0, number(raw.contentHeight)),
+    };
+}
+
+/** A stand-in as a plugin asked for it, reduced to what Studio will draw. Throws on what it will not. */
+export function sanitizeStandIn(raw: unknown, icon: IconReader): { view: number; state: StandInState } {
+    const request = record(raw, "A stand-in");
+    const kind = request.kind as RealmStandInKind;
+    if (!REALM_STANDIN_KINDS.includes(kind)) {
+        throw new Error("Studio has no such component to draw for a plugin");
+    }
+    const id = request.standIn;
+    const view = request.view;
+    if (typeof id !== "number" || !Number.isInteger(id) || typeof view !== "number" || !Number.isInteger(view)) {
+        throw new Error("A stand-in must name itself and its view");
+    }
+    const props = record(request.props, "A stand-in's props");
+    const box = request.rect === null || request.rect === undefined ? null : record(request.rect, "A stand-in's place");
+    const within = typeof request.within === "number" && Number.isInteger(request.within) ? request.within : undefined;
+    return {
+        view,
+        state: {
+            id,
+            kind,
+            within,
+            rect: box
+                ? { x: number(box.x), y: number(box.y), width: Math.max(0, number(box.width)), height: Math.max(0, number(box.height)) }
+                : null,
+            props: kind === "select" || kind === "combobox"
+                ? selectProps(props, icon)
+                : kind === "contextMenu"
+                    ? menuProps(props, icon)
+                    : kind === "assetSelector"
+                        ? assetProps(props)
+                        : kind === "dialog"
+                            ? dialogProps(props)
+                            : messageProps(props),
+        },
+    };
+}
+
+/** Keeps a stand-in's box inside the frame it is anchored in: what Studio draws starts there. */
+export function clampToFrame(rect: RealmRect | null, frame: HTMLElement | null | undefined): RealmRect | null {
+    if (!rect || !frame) {
+        return rect;
+    }
+    const width = frame.clientWidth;
+    const height = frame.clientHeight;
+    const x = Math.max(0, Math.min(rect.x, width));
+    const y = Math.max(0, Math.min(rect.y, height));
+    return { x, y, width: Math.min(rect.width, Math.max(0, width - x)), height: Math.min(rect.height, Math.max(0, height - y)) };
+}
+
+// --- drawing ------------------------------------------------------------------------------------
+
+export type StandInDialogTarget = {
+    frame: HTMLIFrameElement;
+    /** Where keys pressed in the dialog's contents are repeated; see `hostViews.tsx`. */
+    keys: HTMLElement;
+};
+
+export type StandInLayerProps = {
+    /** Every stand-in of the view; the layer draws the ones that belong at its level. */
+    standIns: StandInState[];
+    within?: number;
+    /** The frame whose top left corner the stand-ins' places are measured from. */
+    origin: React.RefObject<HTMLIFrameElement | null>;
+    emit(standIn: number, name: string, ...args: unknown[]): void;
+    viewUrl: string;
+    registerDialog(standIn: number, target: StandInDialogTarget | null): void;
+};
+
+type BoxProps = {
+    rect: RealmRect;
+    boxRef?: React.Ref<HTMLDivElement>;
+    children?: React.ReactNode;
+};
+
+/** The place in the view a stand-in covers, positioned against the frame it is a sibling of. */
+function Box({ rect, boxRef, children }: BoxProps) {
+    return (
+        <div
+            ref={boxRef}
+            style={{ position: "absolute", left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
+        >
+            {children}
+        </div>
+    );
+}
+
+const LazyAssetSelector = React.lazy(() =>
+    import("@/apps/workspace/modules/assets/components/AssetSelector").then(module => ({ default: module.AssetSelector })));
+
+type OneProps = Omit<StandInLayerProps, "within"> & { state: StandInState };
+
+function hostMenu(rows: MenuRow[], choose: (id: string) => void): ContextMenuDef {
+    return rows.map(row => {
+        if ("separator" in row) {
+            return row;
+        }
+        const { submenu, ...rest } = row;
+        return {
+            ...rest,
+            onClick: () => choose(row.id),
+            ...(submenu ? { submenu: hostMenu(submenu, choose) as never } : {}),
+        };
+    });
+}
+
+function AssetPicker({ state, emit }: OneProps) {
+    const props = state.props as AssetStandInProps;
+    const anchor = React.useRef<HTMLDivElement | null>(null);
+    // The picker reads its anchor while it renders, so the anchor is put down a pass ahead of it.
+    const [placed, setPlaced] = React.useState(false);
+    React.useLayoutEffect(() => setPlaced(true), []);
+    return (
+        <>
+            {state.rect ? <Box rect={state.rect} boxRef={anchor} /> : null}
+            {placed ? (
+                <React.Suspense fallback={null}>
+                    <LazyAssetSelector
+                        visible
+                        assetType={props.assetType}
+                        multiple={props.multiple}
+                        selectedIds={props.selectedIds}
+                        anchorRef={state.rect ? anchor : undefined}
+                        title={props.title}
+                        modelFamily={props.modelFamily as never}
+                        onClose={() => emit(state.id, "close")}
+                        onConfirm={assets => emit(state.id, "confirm", assets)}
+                    />
+                </React.Suspense>
+            ) : null}
+        </>
+    );
+}
+
+let nextDialogFrame = 1;
+
+function Dialog(all: OneProps) {
+    const { state, emit, viewUrl, registerDialog } = all;
+    const props = state.props as DialogStandInProps;
+    const frameRef = React.useRef<HTMLIFrameElement | null>(null);
+    const keysRef = React.useRef<HTMLSpanElement | null>(null);
+    const name = React.useMemo(() => `nls-plugin-dialog-${nextDialogFrame++}-${Math.random().toString(36).slice(2)}`, []);
+    const id = state.id;
+    React.useLayoutEffect(() => {
+        const frame = frameRef.current;
+        const keys = keysRef.current;
+        if (!frame || !keys) {
+            return undefined;
+        }
+        // Every load: the plugin draws the contents again in whatever document is there now.
+        const onLoad = (): void => emit(id, "ready", name);
+        frame.addEventListener("load", onLoad);
+        frame.src = viewUrl;
+        registerDialog(id, { frame, keys });
+        return () => {
+            frame.removeEventListener("load", onLoad);
+            registerDialog(id, null);
+        };
+    }, [emit, id, name, registerDialog, viewUrl]);
+    return (
+        <Modal
+            isOpen
+            onClose={() => emit(id, "close")}
+            title={props.title}
+            size={props.size}
+            closeOnOverlayClick={props.closeOnOverlayClick}
+            closeOnEscape={props.closeOnEscape}
+            showCloseButton={props.showCloseButton}
+        >
+            {/* The dialog pads its contents; the plugin's contents bring their own bands, edge to
+                edge, so the padding is given back. As tall as the contents ask, up to what the
+                dialog allows - past that the view scrolls inside and its footer stays put. */}
+            <div
+                style={{
+                    position: "relative",
+                    margin: "-1rem -1.5rem",
+                    height: Math.max(props.contentHeight, 48),
+                    maxHeight: "calc(90vh - 140px)",
+                }}
+            >
+                <iframe
+                    ref={frameRef}
+                    name={name}
+                    title={props.title ?? ""}
+                    sandbox="allow-same-origin"
+                    style={{ display: "block", width: "100%", height: "100%", border: 0 }}
+                />
+                <span ref={keysRef} contentEditable="true" suppressContentEditableWarning hidden />
+                <StandInLayer {...all} within={id} origin={frameRef} />
+            </div>
+        </Modal>
+    );
+}
+
+function One(all: OneProps) {
+    const { state, origin, emit } = all;
+    const id = state.id;
+    switch (state.kind) {
+        case "select": {
+            const props = state.props as SelectStandInProps;
+            if (!state.rect) {
+                return null;
+            }
+            return (
+                <Box rect={state.rect}>
+                    <Select
+                        options={props.options}
+                        value={props.value}
+                        placeholder={props.placeholder}
+                        disabled={props.disabled}
+                        size={props.size}
+                        variant={props.variant}
+                        multiple={props.multiple}
+                        menuPlacement={props.menuPlacement}
+                        ariaLabel={props.ariaLabel}
+                        inspectOnly={props.inspectOnly}
+                        readOnly={props.readOnly}
+                        fullWidth
+                        // Out of whatever clips the panel the view sits in, like any select that
+                        // opens near a panel's edge.
+                        portalMenu
+                        defaultOpen
+                        onChange={value => emit(id, "change", value)}
+                        onOpenChange={open => {
+                            if (!open) {
+                                emit(id, "close");
+                            }
+                        }}
+                    />
+                </Box>
+            );
+        }
+        case "combobox": {
+            const props = state.props as SelectStandInProps;
+            if (!state.rect) {
+                return null;
+            }
+            return (
+                <Box rect={state.rect}>
+                    <Combobox
+                        options={props.options}
+                        value={props.value}
+                        placeholder={props.placeholder}
+                        disabled={props.disabled}
+                        size={props.size}
+                        variant={props.variant}
+                        filterOptions={props.filterOptions}
+                        fullWidth
+                        defaultOpen
+                        onChange={value => emit(id, "change", value)}
+                        onOpenChange={open => {
+                            if (!open) {
+                                emit(id, "close");
+                            }
+                        }}
+                    />
+                </Box>
+            );
+        }
+        case "contextMenu": {
+            const props = state.props as MenuStandInProps;
+            const frame = origin.current;
+            const box = frame?.getBoundingClientRect();
+            const left = box?.left ?? 0;
+            const top = box?.top ?? 0;
+            // A point inside the view: the menu opens from the plugin's own rectangle.
+            const x = Math.max(0, Math.min(props.position.x, frame?.clientWidth ?? props.position.x));
+            const y = Math.max(0, Math.min(props.position.y, frame?.clientHeight ?? props.position.y));
+            const anchor = props.anchorRect;
+            return (
+                <ContextMenu
+                    items={hostMenu(props.items, row => emit(id, "item", row))}
+                    position={{ x: left + x, y: top + y }}
+                    anchorRect={anchor
+                        ? {
+                            left: left + anchor.left,
+                            top: top + anchor.top,
+                            right: left + anchor.left + anchor.width,
+                            bottom: top + anchor.top + anchor.height,
+                            width: anchor.width,
+                            height: anchor.height,
+                        }
+                        : undefined}
+                    iconsEnabled={props.iconsEnabled}
+                    onClose={() => emit(id, "close")}
+                />
+            );
+        }
+        case "assetSelector":
+            return <AssetPicker {...all} />;
+        case "confirm": {
+            const props = state.props as MessageStandInProps;
+            return (
+                <ConfirmModal
+                    isOpen
+                    title={props.title}
+                    message={props.message}
+                    confirmText={props.confirmText}
+                    cancelText={props.cancelText}
+                    variant={props.variant}
+                    isLoading={props.isLoading}
+                    onConfirm={() => emit(id, "confirm")}
+                    onClose={() => emit(id, "close")}
+                />
+            );
+        }
+        case "alert": {
+            const props = state.props as MessageStandInProps;
+            return (
+                <AlertModal
+                    isOpen
+                    title={props.title}
+                    message={props.message}
+                    confirmText={props.confirmText}
+                    onClose={() => emit(id, "close")}
+                />
+            );
+        }
+        case "dialog":
+            return <Dialog {...all} />;
+        default:
+            return null;
+    }
+}
+
+export function StandInLayer(props: StandInLayerProps) {
+    const { standIns, within, ...rest } = props;
+    return (
+        <>
+            {standIns
+                .filter(state => state.within === within)
+                .map(state => <One key={state.id} {...rest} standIns={standIns} state={state} />)}
+        </>
+    );
+}

@@ -40,7 +40,11 @@ export type RealmMirror = {
 };
 
 /** The translation keys {@link RealmMirror.kitWords} carries. */
-export const REALM_KIT_WORD_KEYS = ["common.clear"] as const;
+export const REALM_KIT_WORD_KEYS = [
+    "common.clear",
+    "dialogs.select.placeholder",
+    "dialogs.select.searchPlaceholder",
+] as const;
 
 export type RealmMirrorKey = keyof RealmMirror;
 
@@ -111,6 +115,7 @@ export const PRIVILEGED_SUBSCRIPTIONS: readonly string[] = ["agent.network.onFra
  *    panel of its own that failed.
  *  - `ui.views.pressed`: a pointer went down inside the view. Studio's page sees nothing of what
  *    happens in a frame, so this is what closes a menu left open outside it.
+ *  - `ui.views.key`: see the stand-ins, below.
  */
 export const REALM_VIEW_MOUNT = "realm.view.mount";
 export const REALM_VIEW_UPDATE = "realm.view.update";
@@ -118,6 +123,85 @@ export const REALM_VIEW_UNMOUNT = "realm.view.unmount";
 export const REALM_VIEW_APPEARANCE = "realm.view.appearance";
 export const REALM_VIEW_FAILED = "ui.views.failed";
 export const REALM_VIEW_PRESSED = "ui.views.pressed";
+
+/**
+ * Stand-ins: what a plugin's view cannot draw, because it ends at its own edge.
+ *
+ * The list of a select, a context menu, a dialog, the asset picker - each is drawn over the
+ * window, outside any one panel. A view is a frame and cannot reach there, and must not: what is
+ * drawn outside a plugin's rectangle has to be Studio's. So the plugin's side of each such
+ * component (`frame/standIns.tsx`) draws only its closed state, and while it is open asks Studio
+ * to draw the real one - Studio's own component, in Studio's page - at the place in the view it
+ * names. What the author picks there comes back as an event.
+ *
+ *  - `ui.standIns.show`: show this stand-in, or change what it shows.
+ *  - `ui.standIns.hide`: take it away.
+ *  - `realm.standIn.event`: something happened in it - a choice, a confirmation, a dismissal.
+ *    Carried by name, never as a function: a component passes new functions on every render,
+ *    and each one that crossed would be kept for the life of the channel.
+ *  - `ui.views.key`: a key Studio may want was pressed while focus was inside a view. A frame's
+ *    keys never reach Studio's page, so without this Escape would not close a dialog and no
+ *    shortcut would work while a plugin's panel had focus.
+ */
+export const REALM_STANDIN_SHOW = "ui.standIns.show";
+export const REALM_STANDIN_HIDE = "ui.standIns.hide";
+export const REALM_STANDIN_EVENT = "realm.standIn.event";
+export const REALM_VIEW_KEY = "ui.views.key";
+/** Studio to the frame: what `RealmViewFreeze` says for a view changed. */
+export const REALM_VIEW_FREEZE = "realm.view.freeze";
+
+export const REALM_STANDIN_KINDS = [
+    "select",
+    "combobox",
+    "contextMenu",
+    "assetSelector",
+    "confirm",
+    "alert",
+    "dialog",
+] as const;
+export type RealmStandInKind = typeof REALM_STANDIN_KINDS[number];
+
+/** A box in a view's own coordinates: from the top left corner of what the view shows. */
+export type RealmRect = { x: number; y: number; width: number; height: number };
+
+export type RealmStandInShow = {
+    view: number;
+    /** The plugin's number for this stand-in; events about it carry the same one. */
+    standIn: number;
+    kind: RealmStandInKind;
+    /** Where in the view it is anchored; null for what Studio centres in the window. */
+    rect: RealmRect | null;
+    props: Record<string, unknown>;
+    /**
+     * The dialog stand-in whose contents this one was opened from, when it was: its `rect` is
+     * then measured in that dialog's contents rather than in the view.
+     */
+    within?: number;
+};
+
+/**
+ * A key press as it crosses.
+ *
+ * Studio treats every one as if it had been typed into a text field, wherever in the view it was
+ * pressed: only the shortcuts Studio allows while typing can fire - opening search, switching
+ * tabs, help, starting a preview - and none that acts on the project. That is right for a key
+ * pressed in a plugin's text field, and it is also the limit on what a plugin can do by sending
+ * keys the author never pressed.
+ */
+export type RealmViewKey = {
+    key: string;
+    code: string;
+    ctrlKey: boolean;
+    shiftKey: boolean;
+    altKey: boolean;
+    metaKey: boolean;
+    repeat: boolean;
+};
+
+/** How many stand-ins one view may have showing at once. */
+export const REALM_STANDINS_PER_VIEW = 8;
+/** The most options a select, or rows a menu, may be sent with. */
+export const REALM_STANDIN_MAX_ITEMS = 2000;
 
 /** Names a component the plugin holds; what a definition carries in place of the component. */
 export type RealmComponentRef = number;
@@ -129,6 +213,16 @@ export type RealmViewAppearance = {
     lang: string;
 };
 
+/**
+ * Whether the controls in a view that write project data are switched off right now, and the one
+ * sentence Studio shows on a control that is. What `ui.useFreezeGuard()` answers from.
+ *
+ * Worked out by Studio where the view sits in the window, with the hook its own panels use: the
+ * project may be frozen, this part of the window may be showing a version that has already
+ * happened, an agent may hold the editor. The plugin is told the answer, not the cause.
+ */
+export type RealmViewFreeze = { frozen: boolean; reason: string };
+
 export type RealmViewMount = {
     /** Studio's number for this view; every later message about it carries the same one. */
     view: number;
@@ -137,6 +231,7 @@ export type RealmViewMount = {
     component: RealmComponentRef;
     props: Record<string, unknown>;
     appearance: RealmViewAppearance;
+    freeze: RealmViewFreeze;
 };
 
 /**

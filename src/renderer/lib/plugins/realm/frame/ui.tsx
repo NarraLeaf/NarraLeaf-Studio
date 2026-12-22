@@ -3,10 +3,13 @@
  *
  * These are Studio's components themselves - the same files Studio's page is built from, so a
  * button in a plugin's view is the button everywhere else, and Studio's stylesheet, which every
- * view links, dresses it the same. Only the ones that are nothing but React and class names are
- * here. A component that opens something over the window (a select's list, a dialog, a context
- * menu, the asset picker) cannot be drawn from inside a view, which ends at its own edge; until
- * Studio draws those on a plugin's behalf, reading one says so.
+ * view links, dresses it the same.
+ *
+ * The ones that open something over the window (a select's list, a dialog, a context menu, the
+ * asset picker) cannot be drawn from inside a view, which ends at its own edge. Those are
+ * stand-ins (`standIns.tsx`): they draw their closed state here and ask Studio to draw the open
+ * one, with Studio's own component, in Studio's page. What is left out altogether is refused by
+ * name when read.
  *
  * Every file imported here is bundled into a script each plugin can read. The frame build lists
  * them one by one and fails on any other (project/build/pluginFrame.js).
@@ -26,6 +29,7 @@ import {
 import { DropIndicator } from "@/lib/components/elements/DropIndicator";
 import { Input, InputGroup, SearchInput, TextArea } from "@/lib/components/elements/Input";
 import { Progress, ProgressCircle, ProgressIndeterminate } from "@/lib/components/elements/Progress";
+import { SelectGroup } from "@/lib/components/elements/SelectTrigger";
 import { Switch } from "@/lib/components/elements/Switch";
 import {
     PluginPanelEmptyState,
@@ -36,15 +40,43 @@ import {
     PluginPanelToolbar,
 } from "@/plugin/uiPanel";
 import { REALM_REFUSALS } from "../protocol";
+import { useFreezeGuard } from "./freeze";
+import {
+    AlertModal,
+    AssetSelector,
+    Combobox,
+    ConfirmModal,
+    ContextMenu,
+    ContextMenuSeparator,
+    Modal,
+    ModalBody,
+    ModalFooter,
+    ModalHeader,
+    Select,
+    useContextMenu,
+} from "./standIns";
 
 const available = Object.freeze({
+    useFreezeGuard,
     Button,
     IconButton,
     Input,
     TextArea,
     SearchInput,
     InputGroup,
+    Select,
+    Combobox,
+    SelectGroup,
     Switch,
+    Modal,
+    ConfirmModal,
+    AlertModal,
+    ModalHeader,
+    ModalBody,
+    ModalFooter,
+    ContextMenu,
+    ContextMenuSeparator,
+    useContextMenu,
     DropIndicator,
     Progress,
     ProgressIndeterminate,
@@ -59,6 +91,7 @@ const available = Object.freeze({
     CardContent,
     CardFooter,
     InteractiveCard,
+    AssetSelector,
     Panel: Object.freeze({
         Root: PluginPanelRoot,
         Header: PluginPanelHeader,
@@ -68,6 +101,23 @@ const available = Object.freeze({
         EmptyState: PluginPanelEmptyState,
     }),
 });
+
+/**
+ * The names that are not Studio's component itself but a stand-in for it: the closed state drawn
+ * in the view, and a request to Studio to draw the open one.
+ */
+export const FRAME_UI_STAND_INS: readonly string[] = [
+    "Select",
+    "Combobox",
+    "Modal",
+    "ConfirmModal",
+    "AlertModal",
+    "ContextMenu",
+    "ContextMenuSeparator",
+    "useContextMenu",
+    "AssetSelector",
+    "useFreezeGuard",
+];
 
 /** The names a plugin can read from `ui` in a frame; everything else is refused by name. */
 export const FRAME_UI_COMPONENTS: readonly string[] = Object.keys(available);

@@ -18,8 +18,13 @@ import { createRoot, type Root } from "react-dom/client";
 import type { RealmEndpoint } from "../endpoint";
 import {
     REALM_ICON_MAX_LENGTH,
+    REALM_STANDIN_EVENT,
+    REALM_STANDIN_HIDE,
+    REALM_STANDIN_SHOW,
     REALM_VIEW_APPEARANCE,
     REALM_VIEW_FAILED,
+    REALM_VIEW_FREEZE,
+    REALM_VIEW_KEY,
     REALM_VIEW_MOUNT,
     REALM_VIEW_PRESSED,
     REALM_VIEW_UNMOUNT,
@@ -27,9 +32,13 @@ import {
     type RealmComponentRef,
     type RealmIcon,
     type RealmViewAppearance,
+    type RealmViewFreeze,
+    type RealmViewKey,
     type RealmViewMount,
 } from "../protocol";
 import type { RealmViewRegistry } from "../realmApp";
+import { NOT_FROZEN, RealmFreezeContext } from "./freeze";
+import { RealmViewContext, connectStandIns, contextMenuIsOpen, type RealmViewContextValue } from "./standIns";
 
 export type RealmViewEnvironment = {
     /** The view frame Studio named, or null when this frame cannot reach it. */
@@ -89,8 +98,30 @@ type MountedView = {
     document: Document;
     component: AnyComponent;
     props: Record<string, unknown>;
+    /** What the components drawn in this view read to know where they are. */
+    context: RealmViewContextValue;
+    freeze: RealmViewFreeze;
     stopListening(): void;
 };
+
+function readFreeze(raw: RealmViewFreeze | undefined): RealmViewFreeze {
+    return raw && raw.frozen === true ? { frozen: true, reason: String(raw.reason ?? "") } : NOT_FROZEN;
+}
+
+const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta"]);
+/** The keys that walk a menu and choose from it. */
+const MENU_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Home", "End"]);
+
+/**
+ * The keys Studio is told about: Escape, the function keys, and anything pressed with Ctrl, Alt
+ * or the command key - what a shortcut or a dismissal is made of. Plain typing stays in the view.
+ */
+function isStudioKey(event: KeyboardEvent): boolean {
+    if (MODIFIER_KEYS.has(event.key)) {
+        return false;
+    }
+    return event.key === "Escape" || /^F\d{1,2}$/.test(event.key) || event.ctrlKey || event.metaKey || event.altKey;
+}
 
 function applyAppearance(doc: Document, appearance: RealmViewAppearance): void {
     const root = doc.documentElement;
@@ -108,12 +139,65 @@ export function createRealmViews(
     let nextRef = 1;
 
     const views = new Map<number, MountedView>();
+    /** Every document this frame draws in: the views, and the contents of open dialogs. */
+    const documents = new Set<Document>();
+    let appearance: RealmViewAppearance | null = null;
+    const standInListeners = new Map<number, (name: string, args: unknown[]) => void>();
+    let nextStandIn = 1;
+
+    /**
+     * Start drawing in a document Studio put on screen. Studio's page hears nothing of what
+     * happens inside a frame, so two things are passed on from here: a press, which is what
+     * closes a menu left open outside, and the keys Studio may want.
+     */
+    const adopt = (doc: Document, view: number, standIn?: number): (() => void) => {
+        documents.add(doc);
+        if (appearance) {
+            applyAppearance(doc, appearance);
+        }
+        const onPress = (): void => endpoint.send(REALM_VIEW_PRESSED, view, standIn);
+        const onKey = (event: KeyboardEvent): void => {
+            // After the plugin's own handlers, which may have answered the key themselves.
+            if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+                return;
+            }
+            // A context menu that is up is walked with the arrows, as Studio's menus are - and
+            // those keys then do nothing else here: no caret moves, no button is pressed.
+            const forMenu = contextMenuIsOpen() && MENU_KEYS.has(event.key);
+            if (forMenu) {
+                event.preventDefault();
+            } else if (!isStudioKey(event)) {
+                return;
+            }
+            const key: RealmViewKey = {
+                key: event.key,
+                code: event.code,
+                ctrlKey: event.ctrlKey,
+                shiftKey: event.shiftKey,
+                altKey: event.altKey,
+                metaKey: event.metaKey,
+                repeat: event.repeat,
+            };
+            endpoint.send(REALM_VIEW_KEY, view, key, standIn);
+        };
+        doc.addEventListener("pointerdown", onPress, true);
+        doc.addEventListener("keydown", onKey);
+        return () => {
+            documents.delete(doc);
+            doc.removeEventListener("pointerdown", onPress, true);
+            doc.removeEventListener("keydown", onKey);
+        };
+    };
 
     const render = (id: number, view: MountedView): void => {
         const Component = view.component;
         view.root.render(
             <ViewBoundary onError={message => endpoint.send(REALM_VIEW_FAILED, id, message)}>
-                <Component {...view.props} />
+                <RealmViewContext.Provider value={view.context}>
+                    <RealmFreezeContext.Provider value={view.freeze}>
+                        <Component {...view.props} />
+                    </RealmFreezeContext.Provider>
+                </RealmViewContext.Provider>
             </ViewBoundary>,
         );
     };
@@ -147,15 +231,15 @@ export function createRealmViews(
             if (!doc || !container) {
                 throw new Error("The view's frame cannot be reached from the plugin's frame");
             }
-            applyAppearance(doc, request.appearance);
-            const onPress = (): void => endpoint.send(REALM_VIEW_PRESSED, request.view);
-            doc.addEventListener("pointerdown", onPress, true);
+            appearance = request.appearance;
             const view: MountedView = {
                 root: createRoot(container),
                 document: doc,
                 component,
                 props: request.props ?? {},
-                stopListening: () => doc.removeEventListener("pointerdown", onPress, true),
+                context: { view: request.view, document: doc },
+                freeze: readFreeze(request.freeze),
+                stopListening: adopt(doc, request.view),
             };
             views.set(request.view, view);
             render(request.view, view);
@@ -167,11 +251,70 @@ export function createRealmViews(
                 render(id, view);
             }
         },
+        [REALM_VIEW_FREEZE]: (id: number, freeze: RealmViewFreeze) => {
+            const view = views.get(id);
+            if (view) {
+                view.freeze = readFreeze(freeze);
+                render(id, view);
+            }
+        },
         [REALM_VIEW_UNMOUNT]: (id: number) => unmount(id),
         [REALM_VIEW_APPEARANCE]: (next: RealmViewAppearance) => {
-            for (const view of views.values()) {
-                applyAppearance(view.document, next);
+            appearance = next;
+            for (const doc of documents) {
+                applyAppearance(doc, next);
             }
+        },
+        [REALM_STANDIN_EVENT]: (standIn: number, name: string, args: unknown[]) => {
+            standInListeners.get(standIn)?.(String(name), Array.isArray(args) ? args : []);
+        },
+    });
+
+    const icon = (node: unknown): RealmIcon | undefined => {
+        if (!React.isValidElement(node)) {
+            return undefined;
+        }
+        // Drawn once, off screen, and read back as markup: Studio is sent what the icon looks
+        // like, not the element that draws it.
+        const holder = environment.document.createElement("div");
+        const root = createRoot(holder);
+        try {
+            flushSync(() => root.render(node));
+            const svg = holder.querySelector("svg");
+            if (!svg) {
+                return undefined;
+            }
+            // Serialized as XML, which declares the namespace an image needs and closes every
+            // element; the markup a document holds for the same icon does neither.
+            const markup = new XMLSerializer().serializeToString(svg);
+            return markup.length <= REALM_ICON_MAX_LENGTH ? { svg: markup } : undefined;
+        } catch {
+            return undefined;
+        } finally {
+            root.unmount();
+        }
+    };
+
+    connectStandIns({
+        nextId: () => nextStandIn++,
+        show: request => endpoint.send(REALM_STANDIN_SHOW, request),
+        hide: (view, standIn) => endpoint.send(REALM_STANDIN_HIDE, view, standIn),
+        listen: (standIn, handler) => {
+            standInListeners.set(standIn, handler);
+            return () => {
+                if (standInListeners.get(standIn) === handler) {
+                    standInListeners.delete(standIn);
+                }
+            };
+        },
+        icon,
+        adoptDialog: (frameName, view, standIn) => {
+            const doc = environment.findFrame(frameName)?.document;
+            const root = doc?.getElementById("root");
+            if (!doc || !root) {
+                return null;
+            }
+            return { root, document: doc, release: adopt(doc, view, standIn) };
         },
     });
 
@@ -189,29 +332,6 @@ export function createRealmViews(
             components.set(ref, component as AnyComponent);
             return ref;
         },
-        icon: (node: unknown): RealmIcon | undefined => {
-            if (!React.isValidElement(node)) {
-                return undefined;
-            }
-            // Drawn once, off screen, and read back as markup: Studio is sent what the icon looks
-            // like, not the element that draws it.
-            const holder = environment.document.createElement("div");
-            const root = createRoot(holder);
-            try {
-                flushSync(() => root.render(node));
-                const svg = holder.querySelector("svg");
-                if (!svg) {
-                    return undefined;
-                }
-                // Serialized as XML, which declares the namespace an image needs and closes every
-                // element; the markup a document holds for the same icon does neither.
-                const markup = new XMLSerializer().serializeToString(svg);
-                return markup.length <= REALM_ICON_MAX_LENGTH ? { svg: markup } : undefined;
-            } catch {
-                return undefined;
-            } finally {
-                root.unmount();
-            }
-        },
+        icon,
     };
 }

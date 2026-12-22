@@ -454,8 +454,14 @@ describe("a plugin app across a realm boundary", () => {
         it("sends the words Studio's bundled components say, and again when the language changes", async () => {
             const { fake, host, kitWords, realmEndpoint } = await connect();
             expect(kitWords).toHaveLength(1);
-            expect(Object.keys(kitWords[0])).toEqual(["common.clear"]);
-            expect(kitWords[0]["common.clear"]).toBeTruthy();
+            expect(Object.keys(kitWords[0])).toEqual([
+                "common.clear",
+                "dialogs.select.placeholder",
+                "dialogs.select.searchPlaceholder",
+            ]);
+            for (const word of Object.values(kitWords[0])) {
+                expect(word).toBeTruthy();
+            }
             // The same words are not sent twice.
             fake.setLocale("zh");
             host.refresh();
