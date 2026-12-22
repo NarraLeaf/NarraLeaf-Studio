@@ -478,6 +478,33 @@ export async function createRealmPluginApp(
         };
     };
 
+    /**
+     * Panels, whose titles are often getters too. In Studio's own page a title is read as it is
+     * drawn; here it crosses as the words it answered with, so when the language changes, panels
+     * that now answer differently are registered again. The new registration goes before the old
+     * one is taken back: it replaces the panel where it stands, and one the author hid stays hidden.
+     */
+    const registerPanels = (method: string, panels: readonly PanelDefinition[], payload: () => unknown): PluginCleanup => {
+        const readTitles = (): string => JSON.stringify(panels.map(panel => panel.title));
+        let titles = readTitles();
+        let current = register(method, payload());
+        const rerun = (): void => {
+            const now = readTitles();
+            if (now === titles) {
+                return;
+            }
+            titles = now;
+            const previous = current;
+            current = register(method, payload());
+            void previous();
+        };
+        relocalize.add(rerun);
+        return () => {
+            relocalize.delete(rerun);
+            void current();
+        };
+    };
+
     const app: PluginApp = {
         plugin: init.plugin,
         manifest: init.manifest,
@@ -549,8 +576,8 @@ export async function createRealmPluginApp(
             },
             ui: {
                 panels: {
-                    register: panel => register("ui.panels.register", plainPanel(panel)),
-                    registerMany: panels => register("ui.panels.registerMany", panels.map(plainPanel)),
+                    register: panel => registerPanels("ui.panels.register", [panel], () => plainPanel(panel)),
+                    registerMany: panels => registerPanels("ui.panels.registerMany", panels, () => panels.map(plainPanel)),
                 },
                 actions: {
                     register: action => register("ui.actions.register", plainAction(action)),

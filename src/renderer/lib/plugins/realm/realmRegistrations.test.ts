@@ -156,6 +156,54 @@ describe("taking a registration back and making it again with the same id", () =
     });
 });
 
+describe("a panel title that follows the editor language", () => {
+    const titled = (app: PluginApp, id: string, icon?: string) => {
+        const t = app.services.i18n.createTranslator({ messages: { en: { title: "Menu" }, ja: { title: "メニュー" } } });
+        return {
+            id: `${PLUGIN_ID}.${id}`,
+            get title() {
+                return t.t("title");
+            },
+            icon,
+            position: "left",
+            component: Panel,
+        } as never;
+    };
+
+    it("changes with it, and the panel stays where the author put it", async () => {
+        const { app, settled, store } = await connect();
+        const stop = app.services.ui.panels.register(titled(app, "one"));
+        app.services.ui.panels.registerMany([titled(app, "two")]);
+        await settled();
+        expect(store.getPanels().map(panel => panel.title)).toEqual(["Menu", "Menu"]);
+        store.setPanelVisibility(`${PLUGIN_ID}.one`, false);
+
+        i18nStore.setLocale("ja");
+        await vi.waitFor(() => expect(store.getPanels().map(panel => panel.title)).toEqual(["メニュー", "メニュー"]));
+        await settled();
+        expect(store.getPanels().map(panel => panel.id)).toEqual([`${PLUGIN_ID}.one`, `${PLUGIN_ID}.two`]);
+        // Hidden by the author, and still hidden: the panel was given a title, not registered afresh.
+        expect(store.getPanelVisibility()[`${PLUGIN_ID}.one`]).toBe(false);
+
+        void stop();
+        await vi.waitFor(() => expect(store.getPanels().map(panel => panel.id)).toEqual([`${PLUGIN_ID}.two`]));
+        // A panel taken back is not brought back by a language change.
+        i18nStore.setLocale("en");
+        await vi.waitFor(() => expect(store.getPanels().map(panel => panel.title)).toEqual(["Menu"]));
+    });
+
+    it("costs a panel whose title does not change nothing", async () => {
+        const { app, settled, idle, store } = await connect();
+        app.services.ui.panels.register({ id: `${PLUGIN_ID}.plain`, title: "Plain", position: "left", component: Panel } as never);
+        await settled();
+        const [before] = store.getPanels();
+        i18nStore.setLocale("ja");
+        await vi.waitFor(() => expect(app.services.i18n.locale).toBe("ja"));
+        await idle();
+        expect(store.getPanels()[0]).toBe(before);
+    });
+});
+
 describe("a registration refused after the plugin has loaded", () => {
     it("is written to Studio's log with what was refused", async () => {
         const { app, settled, idle, logs } = await connect();
