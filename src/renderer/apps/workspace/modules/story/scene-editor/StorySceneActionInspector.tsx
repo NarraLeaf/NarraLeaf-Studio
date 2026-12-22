@@ -1243,6 +1243,7 @@ function StoryActionBlueprintEditor(props: {
         if (!context || !isInitialized) return;
         const service = context.services.get<LocalBlueprintService>(Services.LocalBlueprint);
         let blueprintId = props.payload.blueprintId;
+        const created = !blueprintId;
         if (!blueprintId) {
             blueprintId = service.ensureStoryActionBlueprint();
             props.onChange({ ...props.payload, blueprintId });
@@ -1250,7 +1251,8 @@ function StoryActionBlueprintEditor(props: {
         // The tab is named as the row reads, as Quick Open and search name it - so two rows' graphs
         // open in two tabs that say which is which.
         const title = storedName || derivedName || t("storyInspector.blueprint.storyActionTitle");
-        openBlueprint({ blueprintId, ownerKind: "storyAction", title }, options);
+        // One just made is about to be written in, not read past, so its tab stays.
+        openBlueprint({ blueprintId, ownerKind: "storyAction", title }, created ? { ...options, preview: false } : options);
     }, [context, derivedName, isInitialized, openBlueprint, props, storedName, t]);
     const handleName = useCallback((name: string) => {
         if (!context || !isInitialized) return;
