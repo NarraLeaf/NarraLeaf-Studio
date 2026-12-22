@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { BLUEPRINT_DOCUMENT_SCHEMA_VERSION } from "@shared/types/blueprint/schema";
 import type { BlueprintDocument } from "@shared/types/blueprint/document";
 import {
@@ -14,6 +14,9 @@ import { createTestLintContext } from "../testContext";
 import type { LintContext, LintStoryEntry } from "../context";
 import type { LintFinding, LintRuleId } from "../types";
 import { VARIABLES_LINT_RULES } from "./variables";
+// `condition-never-holds` loads this on first use, and with it the story editor's command registry.
+// Imported here so those seconds of module transform are not counted against that rule's first test.
+import "@/apps/workspace/modules/story-flow/sceneFlowModel";
 
 /**
  * The four `variables` rules.
@@ -1104,12 +1107,6 @@ describe("variables/read-never-written", () => {
 });
 
 describe("variables/condition-never-holds", () => {
-    // The rule loads the scene-graph builder on first use, and with it the story editor's command
-    // registry: seconds of module transform here, which is not what any test below is timing.
-    beforeAll(async () => {
-        await import("@/apps/workspace/modules/story-flow/sceneFlowModel");
-    }, 60_000);
-
     /** +2 twice on the way to `end`, so the most any route can carry into it is 4. */
     function reachableCeiling(guardSource: string, guard: StoryExpr): LintContext {
         return createTestLintContext({
