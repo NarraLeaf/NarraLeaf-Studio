@@ -22,6 +22,7 @@
       // bare specifier an installed plugin uses. The same mapping src/renderer/tsconfig.json carries.
       // Type-checking only: the game runtime bundle never reaches those modules.
       "narraleaf-studio/plugin": ["../renderer/plugin/index.ts"],
+      "narraleaf-studio/runtime": ["../renderer/lib/ui-editor/runtime/plugins/runtimePluginApi.ts"],
       "@/*": ["../renderer/*"],
       "@shared/*": ["../shared/*"],
       "@services/*": ["../renderer/lib/workspace/services/*"]
