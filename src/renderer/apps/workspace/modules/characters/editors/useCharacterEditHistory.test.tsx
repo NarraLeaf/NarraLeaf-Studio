@@ -57,14 +57,49 @@ async function openEditor() {
         steps: () => history.describe().find(stack => stack.scopeId === SCOPE)?.undo ?? 0,
         art: () => appearance.getPose(pose.id)?.assetId,
         framed: () => Boolean(appearance.getPose(pose.id)?.portrait),
-        frame: () => service.commitCharacterRecord(applyAutoFrames(mei, new Map([
+        /** The framing found for a picture; `follows` is the run after an art edit, without it the button. */
+        frame: (follows = false) => service.commitCharacterRecord(applyAutoFrames(mei, new Map([
             [pose.id, { selection: { poseId: pose.id }, crop: { x: 0, y: 0, w: 0.2, h: 0.2 } }],
-        ])) as StoredCharacter, LABEL),
+        ])) as StoredCharacter, LABEL, follows
+            ? before => before.profile.appearance.getPose(pose.id)?.assetId !== appearance.getPose(pose.id)?.assetId
+            : undefined),
     };
 }
 
 describe("the character editor's undo", () => {
-    it.each([100, 900])("keeps an art change in a step of its own when framing lands %i ms later", async delay => {
+    it.each([100, 900, 20_000])("takes a new picture and the framing found for it %i ms later as one step", async delay => {
+        const e = await openEditor();
+        e.mei.profile.setColor("#112233");
+        vi.advanceTimersByTime(2000);
+        e.appearance.setPoseAsset(e.pose.id, "new-art");
+        vi.advanceTimersByTime(delay);
+        e.frame(true);
+        e.appearance.setAvatar(e.pose.id, { baked: "h-new" });
+        vi.advanceTimersByTime(2000);
+        expect(e.steps()).toBe(2);
+        expect(e.history.peekUndo(SCOPE)?.key).toBe("characters.history.editCharacter");
+        await e.undo();
+        expect([e.art(), e.framed()]).toEqual(["old-art", false]);
+        await e.redo();
+        expect([e.art(), e.framed()]).toEqual(["new-art", true]);
+        await e.undo();
+        await e.undo();
+        expect(e.steps()).toBe(0);
+    });
+
+    it("keeps the framing apart from an edit made after the picture", async () => {
+        const e = await openEditor();
+        e.appearance.setPoseAsset(e.pose.id, "new-art");
+        vi.advanceTimersByTime(2000);
+        e.mei.profile.setColor("#112233");
+        vi.advanceTimersByTime(2000);
+        e.frame(true);
+        expect(e.steps()).toBe(3);
+        await e.undo();
+        expect([e.art(), e.framed(), e.mei.profile.getColor()]).toEqual(["new-art", false, "#112233"]);
+    });
+
+    it.each([100, 900])("keeps an art change in a step of its own when the author frames it %i ms later", async delay => {
         const e = await openEditor();
         e.appearance.setPoseAsset(e.pose.id, "new-art");
         vi.advanceTimersByTime(delay);

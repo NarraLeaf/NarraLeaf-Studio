@@ -6,7 +6,10 @@ import { createInputDialog } from "@/lib/components/dialogs";
 import { useTranslation } from "@/lib/i18n";
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import { Asset } from "@/lib/workspace/services/assets/types";
+import type { TranslationKey } from "@shared/i18n";
 import { Character } from "@/lib/workspace/services/character/Character";
+import type { StoredCharacter } from "@/lib/workspace/services/character/types";
+import type { CharacterService } from "@/lib/workspace/services/core/CharacterService";
 import type { CharacterAppearance } from "@/lib/workspace/services/character/CharacterAppearance";
 import {
     collectCharacterDiagnostics,
@@ -415,17 +418,26 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
      * previous art, is framed on the new figure - head model included, this being the author's own
      * action - or shares a same-sized cast member's scale. Defaults the author chose are kept.
      *
-     * Written only if nothing else changed them while the pictures were read.
+     * Written only if nothing else changed them, or the art, while the pictures were read, and in the
+     * step of undo the art itself is in.
      */
     const psdBeforeRef = useRef<ArtBefore | null>(null);
     const fitAfterArt = useCallback(async (before: ArtBefore | null) => {
         if (!context || !character) {
             return;
         }
-        const started = JSON.stringify(character.profile.getEntranceTransform() ?? null);
+        const state = () => JSON.stringify([character.profile.getEntranceTransform() ?? null, captureDefaultLook(character)]);
+        const started = state();
         const entrance = await entranceAfterArtChange(context, character, before?.look ?? null, loadHeadDetector).catch(() => undefined);
-        if (entrance && JSON.stringify(character.profile.getEntranceTransform() ?? null) === started) {
-            character.profile.setEntranceTransform(entrance);
+        if (entrance && state() === started) {
+            const look = JSON.stringify(captureDefaultLook(character));
+            const draft = Character.fromJSON(structuredClone(character.toJSON()));
+            draft.profile.setEntranceTransform(entrance);
+            context.services.get<CharacterService>(Services.Character).commitCharacterRecord(
+                draft.toJSON() as StoredCharacter,
+                { key: "characters.history.editCharacter" as TranslationKey, params: { name: character.profile.getName() } },
+                earlier => JSON.stringify(captureDefaultLook(earlier)) !== look,
+            );
         }
         // The dialog avatars the new pictures changed, framed on the head the detector finds - the
         // Auto-frame button's run, limited to those differentials. A framing the author placed stays.
