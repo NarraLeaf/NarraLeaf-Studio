@@ -55,8 +55,13 @@ export interface HistoryScope<S = any> {
     label: HistoryLabel;
     /** The state as it stands, or null when it cannot be read right now (document not loaded). */
     capture: () => S | null;
-    /** Put the state back. Must not itself record history - the service suppresses that anyway. */
-    apply: (snapshot: S) => void;
+    /**
+     * Put the state back. Must not itself record history - the service suppresses that anyway.
+     *
+     * `from` is the side of the step being left. A snapshot that also holds state other stacks edit
+     * needs it to tell what this step changed from what somebody else did since.
+     */
+    apply: (snapshot: S, from: S) => void;
     /** Overrides {@link DEFAULT_HISTORY_LIMIT} for this scope only. */
     limit?: number;
 }
@@ -865,7 +870,12 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
         }
 
         if (entry.body.kind === "snapshot") {
-            scope.apply(direction === "undo" ? entry.body.before.value : entry.body.after.value);
+            const { before, after } = entry.body;
+            if (direction === "undo") {
+                scope.apply(before.value, after.value);
+            } else {
+                scope.apply(after.value, before.value);
+            }
             return;
         }
 
@@ -875,13 +885,13 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
             const present = scope.capture();
             if (present === null) throw new Error(`Cannot capture history scope "${entry.scopeId}"`);
             entry.body.after = { value: present };
-            scope.apply(entry.body.before.value);
+            scope.apply(entry.body.before.value, present);
             return;
         }
         if (!entry.body.after) {
             throw new Error(`Nothing to redo for history entry ${entry.id}`);
         }
-        scope.apply(entry.body.after.value);
+        scope.apply(entry.body.after.value, entry.body.before.value);
     }
 
     private ensureStack(scopeId: HistoryScopeId): HistoryStack {
