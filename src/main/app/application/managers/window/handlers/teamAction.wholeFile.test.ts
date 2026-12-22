@@ -74,6 +74,9 @@ type MakeTeamFilePorts = (
     target: { remoteOrigin: string; project: string },
 ) => TeamFilePorts;
 
+/** Most of this test is that import: near the default limit of five seconds on a busy machine. */
+const LOADING_THE_WINDOW_SIDE_MS = 30_000;
+
 async function windowSide(): Promise<{ files: WindowFiles; createTeamFilePorts: MakeTeamFilePorts }> {
     const services = "@/lib/workspace/services";
     const { BaseFileSystemService } = await import(/* @vite-ignore */ `${services}/core/FileSystem`) as {
@@ -233,5 +236,5 @@ describe("a file too large to travel inline", () => {
         expect(arrived).toEqual(large);
         // Read out of the inbox and taken away, not left as a second copy of the file.
         expect(await fs.readdir(path.join(receiver.project, ".nlstudio", "team", "inbox"))).toEqual([]);
-    });
+    }, LOADING_THE_WINDOW_SIDE_MS);
 });
