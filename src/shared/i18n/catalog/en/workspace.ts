@@ -84,7 +84,7 @@ export const workspace = {
             localeMismatchDetail: "The translations are imported into the selected language regardless of what the file declares.",
         },
         table: {
-            storyLabel: "Source",
+            storyLabel: "Content",
             sourceUi: "Interface text",
             sourceKeys: "Translation keys",
             modeTranslate: "Translate",
@@ -868,6 +868,19 @@ export const workspace = {
             localKeptCommit: "Local work kept before taking the team version",
             localKept: "Your local work was saved in this project's local history before taking the team's version.",
             localKeepFailed: "Your local work could not be saved first, so the team's version was not taken. Working offline.",
+            unshared: "{path} is not synced with the team",
+            unsharedMany: "{count} files are not synced with the team",
+            unsharedLine: "{path}: {reason}",
+            unsharedMore: "and {count} more",
+            unsharedReasons: {
+                shortName: "“{name}” has the form of a Windows short file name. Rename it to sync the file.",
+                deviceName: "Windows reserves the name “{name}” for a device. Rename it to sync the file.",
+                trailing: "“{name}” ends with a dot or a space. Rename it to sync the file.",
+                characters: "“{name}” contains a colon, a backslash or a control character. Rename it to sync the file.",
+                reserved: "Windows and macOS read this path as one the project reserves. Rename the file or its folder to sync it.",
+                name: "This path does not name the same file on every system. Rename the file to sync it.",
+                respelled: "Windows and macOS read this file and {sharedAs} as one file. Rename one of them to sync both.",
+            },
             history: "History",
             historyHint: "Edits are saved on the server as they are made. A version is saved automatically when the project is idle; save a version manually to mark a point to restore.",
             saveVersion: "Save version",
@@ -1548,6 +1561,8 @@ export const workspace = {
             // control that is itself unavailable. Which settings a session does leave writable is
             // said where the session is started or joined, not on every greyed control.
             unavailableLive: "Unavailable during a live session. Leave the session to use it.",
+            // And for a past version, which is left with `returnToCurrent` - named here as it reads there.
+            unavailableRevision: "Unavailable while viewing history. Stop viewing history to use it.",
             unavailableTeam: "Not shared through the team server, so it cannot be edited in a team project (offline, only stories can be edited)",
         },
         // Hover text on every control switched off because the project is not trusted. One

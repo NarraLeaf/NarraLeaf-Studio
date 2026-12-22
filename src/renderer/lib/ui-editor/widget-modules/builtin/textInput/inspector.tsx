@@ -1,3 +1,4 @@
+import { fontWeightChoice, fontWeightOptions } from "@/lib/ui-editor/widget-modules/shared/appearance/fontWeightOptions";
 import type { AppearanceModel } from "@shared/types/ui-editor/appearance";
 import type { UIElement } from "@shared/types/ui-editor/document";
 import { useLayoutEffect } from "react";
@@ -314,12 +315,8 @@ export function createTextInputInspector(ctx: InspectorContext) {
                                 id: "textInput.weight",
                                 type: "select",
                                 label: t("widgets.typography.weight"),
-                                options: [
-                                    { value: "normal", label: t("widgets.typography.regular") },
-                                    { value: "600", label: t("widgets.typography.semibold") },
-                                    { value: "bold", label: t("widgets.typography.bold") },
-                                ],
-                                getValue: (d: D) => getLiveTextInputProps(d).fontWeight,
+                                options: (d: D) => fontWeightOptions(getLiveTextInputProps(d).fontWeight, t),
+                                getValue: (d: D) => fontWeightChoice(getLiveTextInputProps(d).fontWeight),
                                 setValue: (d: D, v: string | number) =>
                                     patchTextInput(d, { fontWeight: v as TextInputWidgetProps["fontWeight"] }),
                             }),

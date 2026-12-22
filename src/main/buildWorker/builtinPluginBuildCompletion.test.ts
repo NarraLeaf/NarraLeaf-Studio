@@ -29,7 +29,7 @@ Module._load = function(request, parent, isMain) {
     if (request === './utils') return { rootDir: '/fake/root', distRoot: '/fake/dist', isDev: () => true };
     if (request === './third-party-notices') return { thirdPartyNoticesPlugin: () => ({}) };
     if (request === 'esbuild') return { build: async options => {
-        if (options.outfile.endsWith('/alpha/studio.js')) throw new Error('controlled failure');
+        if (options.outfile.endsWith(path.join('alpha', 'studio.js'))) throw new Error('controlled failure');
         active++;
         await new Promise(resolve => setTimeout(resolve, 200));
         active--;

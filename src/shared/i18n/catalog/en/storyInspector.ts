@@ -8,6 +8,7 @@ export const storyInspector = {
     advancedParams: "Advanced params",
     noVariablesDeclared: "No variables declared",
     unassigned: "Unassigned",
+    editBehaviours: "Edit behaviours",
 
     section: {
         conditions: "Conditions",

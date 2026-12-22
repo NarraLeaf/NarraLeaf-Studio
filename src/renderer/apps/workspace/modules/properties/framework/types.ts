@@ -267,7 +267,7 @@ export interface InputGroupItem<TData = any> {
     maxLength?: number;
     className?: string;
     selectAllOnFocus?: boolean;
-    /** When set on number inputs, unfocused display uses toFixed(precision); focused shows full numeric string. */
+    /** When set on number inputs, unfocused display is rounded to this many decimals; focused shows full numeric string. */
     precision?: number | null;
     getValue: (data: TData) => string;
     setValue: (data: TData, value: string) => void | Promise<void>;

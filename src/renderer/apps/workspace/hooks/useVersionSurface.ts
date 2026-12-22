@@ -18,6 +18,7 @@ import {
     flattenFirstParent,
     focusedRevision,
     hasMoreHistory,
+    hasSubmittedVersion,
     hiddenCheckpointCount,
     nextHistoryLimit,
     resolveVersionSurfaceState,
@@ -203,6 +204,10 @@ export interface VersionSurface {
      * checkpoints. False until something has been read.
      */
     canLoadMoreHistory: boolean;
+    /**
+     * Whether the list has its checkpoints in it. Starts out shown for a project nobody has
+     * submitted a version of, and folded for any other - see `hasSubmittedVersion`.
+     */
     showCheckpoints: boolean;
     setShowCheckpoints: (show: boolean) => void;
     /** The last scan's snapshot. Null until {@link refreshChanges} - never scanned on our own. */
@@ -398,7 +403,11 @@ export function useVersionSurface(): VersionSurface {
     // "is there more" alone. `received` is the RAW entry count: `rawHistory` has already lost it to
     // the first-parent walk, and the rendered list loses more of it to the checkpoint collapse.
     const [page, setPage] = useState<HistoryPageRead>({ limit: VERSION_HISTORY_PAGE, received: 0 });
-    const [showCheckpoints, setShowCheckpoints] = useState(false);
+    // Null until the first history read decides it. Decided once and then only by the author: worked
+    // out again on every read, it would fold the list under them the moment they submitted their
+    // first version, or found one by reading further back.
+    const [checkpointsShown, setShowCheckpoints] = useState<boolean | null>(null);
+    const showCheckpoints = checkpointsShown ?? false;
     const [status, setStatus] = useState<VcsStatus | null>(null);
     const [busy, setBusy] = useState<VersionBusyKind | null>(null);
     const [failure, setFailure] = useState<VersionFailure | null>(null);
@@ -546,6 +555,7 @@ export function useVersionSurface(): VersionSurface {
         // them - carrying one project's paging into the next would open the panel on a read the
         // author never asked for, at whatever depth they had reached somewhere else.
         setRawHistory(null);
+        setShowCheckpoints(null);
         setPage({ limit: VERSION_HISTORY_PAGE, received: 0 });
         setStatus(null);
         // Cleared here rather than left to the read below: a host with no version control at all
@@ -629,7 +639,9 @@ export function useVersionSurface(): VersionSurface {
             // read: the main process caches metadata per revision, which is immutable.
             const entries = await services.versionControl.getHistory(limit, { includeDetails: true });
             if (!alive.current) return;
-            setRawHistory(flattenFirstParent(entries));
+            const flat = flattenFirstParent(entries);
+            setRawHistory(flat);
+            setShowCheckpoints(current => current ?? !hasSubmittedVersion(flat));
             setPage({ limit, received: entries.length });
         } catch (thrown) {
             if (!alive.current) return;
@@ -902,6 +914,7 @@ export function useVersionSurface(): VersionSurface {
                 if (!alive.current) return;
                 // Everything read before this described a project with no repository.
                 setRawHistory(null);
+                setShowCheckpoints(null);
                 setPage({ limit: VERSION_HISTORY_PAGE, received: 0 });
                 await readIdentity();
             } catch (thrown) {

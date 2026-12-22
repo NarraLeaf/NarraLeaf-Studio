@@ -106,6 +106,7 @@ import { PATCH_DIRECTORY_NAME, resolvePatchDeliveryPath } from "@shared/utils/pa
 import { dlcForAppTag, findDlc, type ProjectDlc } from "@shared/types/dlc";
 import { readProjectDlcFromDir } from "../../utils/dlcFile";
 import { openPayload, patchCarriesEntry } from "./patchPayload";
+import { describeSealedPatch, describeUnreadSaveStory } from "./patchReport";
 import { readBuildPayloadInWorker } from "./readBuildPayloadInWorker";
 import { readProjectConfigFromDir } from "../../utils/projectConfigFile";
 import { getMainLocale, getMainTranslator } from "../../i18n";
@@ -183,6 +184,8 @@ type BuildSession = {
      */
     appTagId?: string;
     appTagName: string;
+    /** The checkpoint this run recorded, once it has; every snapshot after it carries it. */
+    recordedRevision?: string;
     /**
      * What the compile carried out of the asset library, held until the run finishes so the
      * published snapshot can carry it.
@@ -1677,14 +1680,14 @@ export class GameBuildManager {
                     + `those saves will load, and what they remembered about these is dropped without a word (${describe(diff.loadsWithHazard)})`,
             });
         }
-        if (diff.incomplete) {
+        for (const unread of diff.unread) {
             this.emit(session, {
                 level: "warning",
                 source: "Build",
-                message: "a story could not be compiled while checking saves, so the two counts above are partial",
+                message: describeUnreadSaveStory(unread),
             });
         }
-        if (diff.refusesToLoad.length === 0 && diff.loadsWithHazard.length === 0 && !diff.incomplete) {
+        if (diff.refusesToLoad.length === 0 && diff.loadsWithHazard.length === 0 && diff.unread.length === 0) {
             this.emit(session, {
                 level: "info",
                 source: "Build",
@@ -1855,12 +1858,17 @@ export class GameBuildManager {
              * gets the whole pack, exactly as it always did.
              */
             const composesDeltas = (baselinePack?.addOns?.packDeltaVersion ?? 0) >= PACK_DELTA_VERSION;
+            // Counted for the last line beside the files, because a patch that rewrites a line of
+            // dialogue carries only these and one that swaps a picture carries only files. Null for
+            // a patch that carries its content as a file like any other.
+            let contentChanges: number | null = null;
             if (baselinePack && composesDeltas) {
                 const delta = diffPack(baselinePack, payload.pack);
                 await writer.add(
                     GAME_RUNTIME_BUNDLE_PACK_DELTA_ENTRY,
                     Buffer.from(JSON.stringify(delta), "utf-8"),
                 );
+                contentChanges = delta.ops.length;
                 this.emit(session, {
                     level: "info",
                     source: "Build",
@@ -1879,7 +1887,6 @@ export class GameBuildManager {
 
             let carried = 0;
             let skipped = 0;
-            let bytes = 0;
             for (const name of payload.names) {
                 if (name === OVERLAY_DESCRIPTOR_ENTRY || name === GAME_RUNTIME_BUNDLE_PACK_DELTA_ENTRY) {
                     // A payload cannot carry either name, but a future one that did
@@ -1901,9 +1908,9 @@ export class GameBuildManager {
                 }
                 await writer.add(name, data);
                 carried++;
-                bytes += data.byteLength;
             }
             await writer.finalize();
+            const { size: bytes } = await fs.stat(outputFile);
 
             // Entries the baseline had and this compile does not are left where
             // they are: a patch adds and shadows, it never removes. Harmless -
@@ -1919,9 +1926,8 @@ export class GameBuildManager {
                         message: `${dropped} entr${dropped === 1 ? "y" : "ies"} the build no longer uses stay in the installed copy; a patch adds, it does not remove`,
                     });
                 }
-                return `${carried} changed, ${skipped} unchanged, ${formatBytes(bytes)}`;
             }
-            return `${carried} entr${carried === 1 ? "y" : "ies"}, ${formatBytes(bytes)}`;
+            return describeSealedPatch({ contentChanges, carried, skipped: baseline ? skipped : null, bytes });
         } finally {
             await payload.close().catch(() => undefined);
         }
@@ -1954,6 +1960,8 @@ export class GameBuildManager {
         try {
             const result = await this.app.getVcsManager().checkpoint(session.projectPath, "build");
             if (result) {
+                session.recordedRevision = result.revision;
+                session.snapshot = this.stampRun(session, session.snapshot);
                 this.emit(session, {
                     level: "info",
                     source: "Build",
@@ -4171,7 +4179,7 @@ export class GameBuildManager {
      * window in which the finished run reads as "there is no report".
      */
     private async finishSession(session: BuildSession, snapshot: GameBuildStateSnapshot): Promise<void> {
-        const stamped = this.stampRunVariant(session, snapshot);
+        const stamped = this.stampRun(session, snapshot);
         if (stamped.status === "done") {
             await this.discardCodecScratch(session);
         }
@@ -4257,15 +4265,19 @@ export class GameBuildManager {
     }
 
     /**
-     * Carry the run's variant onto the snapshot it finishes with.
+     * Carry onto a snapshot what the run learned about itself: its variant and its checkpoint.
      *
-     * Done here rather than at each of the places that assemble a terminal snapshot: the variant is
-     * resolved once per run and recorded on the session, and every terminal snapshot goes through
-     * this or {@link failSession}. A run that never got as far as resolving one says nothing, which
-     * is the truthful answer for a build that failed on its first gate.
+     * Done here rather than at each of the places that assemble a terminal snapshot: each is settled
+     * once per run and recorded on the session, and every terminal snapshot goes through this or
+     * {@link failSession}. A run that never got as far as either says nothing, which is the truthful
+     * answer for a build that failed on its first gate.
      */
-    private stampRunVariant(session: BuildSession, snapshot: GameBuildStateSnapshot): GameBuildStateSnapshot {
-        return session.appTagName ? { ...snapshot, variant: session.appTagName } : snapshot;
+    private stampRun(session: BuildSession, snapshot: GameBuildStateSnapshot): GameBuildStateSnapshot {
+        return {
+            ...snapshot,
+            ...(session.appTagName ? { variant: session.appTagName } : {}),
+            ...(session.recordedRevision ? { recordedRevision: session.recordedRevision } : {}),
+        };
     }
 
     private runRecord(session: BuildSession, snapshot: GameBuildStateSnapshot): LastGameBuildRun {
@@ -4310,7 +4322,7 @@ export class GameBuildManager {
         if (session.snapshot.status === "done") {
             return;
         }
-        session.snapshot = this.stampRunVariant(session, {
+        session.snapshot = this.stampRun(session, {
             status: "error",
             // A run that stopped counts nothing. A fraction left over from the step it stopped in
             // would go on describing a pass that ended when the build did.
@@ -4529,7 +4541,7 @@ const SAVE_ANCHOR_PLACES_SHOWN = 4;
 type SaveAnchorDiff = {
     refusesToLoad: { anchor: string; where: string }[];
     loadsWithHazard: { anchor: string; where: string }[];
-    incomplete: boolean;
+    unread: { story: string; message: string; build: "previous" | "new" }[];
 };
 
 /**

@@ -3,7 +3,7 @@ import { setActiveBrandPalette } from "@shared/brand/brandRegistry";
 import { BUILTIN_BRAND_COLORS } from "@shared/types/brand";
 import type { StoryBlock, StoryScene } from "@shared/types/story";
 import { canPlaceBlockUnder, deleteBlockFromScene, insertBlockInScene, moveBlocksInScene } from "@/lib/workspace/services/story/storyModel";
-import { annotateDialogueGroups, annotateNestingBranches, buildDialogueAppearances, buildVisibleRows, getContainerHeaderInfo, isContainerBlock, isReadableAccentColor, nextSelectionAfterDelete, planBlockGroupMove, planRowBackspaceReplacement, planSelectionNudge, readableAccentColor, resolveInsertSlotPlacement, rewritesRowInPlace, storyRowActivation, storyRowLineEdit, characterRowAppearances, characterRowLook, narrationAsDialogue, getDefaultAppendTarget, containerExitedByEmptyLine, emptyLineEnterAction, fitTargetForRow, planBranchBelow, structuralBodyTarget } from "./storySceneBlockUtils";
+import { annotateDialogueGroups, annotateNestingBranches, buildDialogueAppearances, buildVisibleRows, getContainerHeaderInfo, isContainerBlock, isReadableAccentColor, nextSelectionAfterDelete, planBlockGroupMove, planRowBackspaceReplacement, planSelectionNudge, readableAccentColor, resolveInsertSlotPlacement, handRowOver, handSelectionOver, rewritesRowInPlace, storyRowActivation, storyRowLineEdit, characterRowAppearances, characterRowLook, narrationAsDialogue, getDefaultAppendTarget, containerExitedByEmptyLine, emptyLineEnterAction, fitTargetForRow, planBranchBelow, structuralBodyTarget } from "./storySceneBlockUtils";
 import { dialogueOnlyStoryRowFilter, storyRowPassesFilter } from "./storyRowFilter";
 import type { VisibleStoryRow } from "./storySceneEditorTypes";
 
@@ -938,5 +938,18 @@ describe("narrationAsDialogue", () => {
     it("leaves every other row alone", () => {
         expect(narrationAsDialogue(dialogue("d"), { characterId: "c1" })).toBeNull();
         expect(narrationAsDialogue(control({ type: "label", name: "a" } as never), { characterId: "c1" })).toBeNull();
+    });
+});
+
+describe("an untouched offered row goes when the author leaves it", () => {
+    it("hands the selection to the row above when it was still on it", () => {
+        expect(handRowOver("fresh", "fresh", "above")).toBe("above");
+        expect([...handSelectionOver(new Set(["fresh"]), "fresh", "above")]).toEqual(["above"]);
+    });
+
+    it("leaves the selection on the row the author has just clicked", () => {
+        const clicked = new Set(["other"]);
+        expect(handRowOver("other", "fresh", "above")).toBe("other");
+        expect(handSelectionOver(clicked, "fresh", "above")).toBe(clicked);
     });
 });

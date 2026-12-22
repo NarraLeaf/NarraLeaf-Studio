@@ -59,6 +59,7 @@ import { listBlueprintGraphSites, type BlueprintGraphSite } from "../blueprintSi
 import type { LintContext } from "../context";
 import type { LintFinding, LintLocation, LintRule } from "../types";
 import { REFERENCE_KIND_BY_OPTIONS_SOURCE } from "./blueprint";
+import { clipLiteral } from "../clipLiteral";
 import { listPageRows, listQuitRows } from "./story";
 
 /**
@@ -405,16 +406,6 @@ export function listInterfaceTextUnitSites(document: UIDocument): InterfaceTextU
         }
     }
     return sites;
-}
-
-/** Longest literal carried into the message; past this it is clipped, as a story excerpt is. */
-const TEXT_EXCERPT_MAX_CHARS = 48;
-
-export function clipLiteral(text: string): string {
-    const flattened = text.replace(/\s+/g, " ").trim();
-    return flattened.length > TEXT_EXCERPT_MAX_CHARS
-        ? `${flattened.slice(0, TEXT_EXCERPT_MAX_CHARS - 1)}…`
-        : flattened;
 }
 
 // ---------------------------------------------------------------------------

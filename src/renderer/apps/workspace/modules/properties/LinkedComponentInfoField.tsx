@@ -22,10 +22,10 @@ import { useWorkspace } from "../../context";
  * definition was a button on the canvas toolbar. The card now says what the name is, and offers the
  * two ways to the component, split by how far each one takes the author:
  *
- *  - **Show in Component Library** is the answer to "where is this linked to". It brings the rail
+ *  - **Show in library** is the answer to "where is this linked to". It brings the rail
  *    forward and marks the component's card, changing nothing else - the canvas, the tab and the
  *    selection all stay where they are, so it is safe to press just to look.
- *  - **Open component** is the decision to edit the definition. It opens the component's own editor
+ *  - **Open** is the decision to edit the definition. It opens the component's own editor
  *    tab, the same one the library card and the canvas toolbar open, and moves the work there.
  *
  * Neither is offered while the inspector is reading a past version: both act on the live project,
@@ -86,7 +86,7 @@ export function LinkedComponentInfoField({ data }: { data: UIInspectorData }) {
                     </Button>
                     <Button size="sm" onClick={open}>
                         <PanelsTopLeft className="h-3.5 w-3.5" aria-hidden />
-                        {t("uiEditor.editor.openComponent")}
+                        {t("properties.linkedComponent.open")}
                     </Button>
                 </div>
             ) : null}

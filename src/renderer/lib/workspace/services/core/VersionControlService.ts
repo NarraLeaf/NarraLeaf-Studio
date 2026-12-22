@@ -1184,6 +1184,14 @@ export class VersionControlService extends Service<VersionControlService> implem
     }
 
     /**
+     * A revision was recorded without going through this service: the main process checkpoints the
+     * project before a build or a patch export, on its own.
+     */
+    public noteRevisionRecorded(): void {
+        this.afterRevision();
+    }
+
+    /**
      * Everything cached that a new revision made wrong.
      *
      * The status snapshot described a tree with uncommitted changes in it, and every

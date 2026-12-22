@@ -68,6 +68,7 @@ import type { StoryPuppetVocabulary } from "./storyCommandValues";
 import { canAcceptChildren, canPlaceBlockUnder, collectTempSpeakers, collectUnresolvedSpeakerRows, narrowToOneUnresolvedSpeaker, promoteTempSpeakerEdits, rebindSpeakersInBlocks, setSpeakerOnBlocks } from "@/lib/workspace/services/story/storyModel";
 import { CHARACTERS_PANEL_ID } from "../../characters";
 import { PROPERTIES_PANEL_ID } from "../../properties/propertiesPanelId";
+import { requestNamedRename } from "../../refactor/renameRequests";
 import {
     annotateDialogueGroups,
     annotateNestingBranches,
@@ -86,6 +87,8 @@ import {
     getInsertionTargetAfter,
     getTextSegment,
     hasInspector,
+    handRowOver,
+    handSelectionOver,
     rewritesRowInPlace,
     storyRowActivation,
     storyRowLineEdit,
@@ -95,6 +98,7 @@ import {
     updateTextPayload,
     narrationAsDialogue,
 } from "./storySceneBlockUtils";
+import { contextForRowLine, rewriteRowFromLine } from "./storyRowRewrite";
 import { isInteractiveTarget, isTextInputActive } from "./storySceneDom";
 import { clickSelectsRow, isPlainRowPress, nextRowSelection, pressSelectsRow, rowDragEngaged } from "./storyRowSelectionGesture";
 import type { StoryRevealIntent, StoryRevealTarget, StoryRowRevealRequest } from "./storyRowReveal";
@@ -874,6 +878,11 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
      * hand each row a table that had not changed. See `storyRowIdentity`.
      */
     const stableCommandContext = useContentStable(commandContext);
+    /** The context the open slot's line is read against; see {@link contextForRowLine}. */
+    const rewrittenRow = editorMode.kind === "insert" && editorMode.slot.rewritesRow && editorMode.slot.replaceBlockId
+        ? scene?.blocks[editorMode.slot.replaceBlockId]
+        : undefined;
+    const slotCommandContext = useMemo(() => contextForRowLine(stableCommandContext, rewrittenRow), [rewrittenRow, stableCommandContext]);
     /**
      * The document wrapper the ROWS get: the live one, held at one identity for as long as everything
      * a row reads out of it still says the same. The command context is that list — scene names,
@@ -1089,7 +1098,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
                 focusToken: Date.now(),
                 target: { parentId: block.parentId, beforeBlockId: block.id },
                 replaceBlockId: block.id,
-                ...(rewritesRow ? { rewritesRow: true as const } : {}),
+                ...(rewritesRow ? { rewritesRow: { line: insertDraftRef.current } } : {}),
             },
             initialValue: insertDraftRef.current,
             // Reopening a draft row lands with its completion menu open: the author is here
@@ -1449,7 +1458,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         );
     }, [recordHistory, sceneId, storyId, storyService]);
 
-    const updateSceneMetadata = useCallback((patch: StorySceneUpdate): boolean => {
+    const writeSceneMetadata = useCallback((patch: StorySceneUpdate): boolean => {
         if (!storyService || !storyId || !sceneId || !scene) {
             return false;
         }
@@ -1484,6 +1493,20 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
         return changed;
     }, [recordHistory, scene, sceneId, storyId, storyService, tabId, uiService]);
+
+    /**
+     * The scene card's writes. A name goes through the rename preview when a condition asks about the
+     * scene by it, and that answers later than this returns: false, so the box shows the name the
+     * scene has until the rename lands.
+     */
+    const updateSceneMetadata = useCallback((patch: StorySceneUpdate): boolean => {
+        const name = patch.name?.trim();
+        if (!name || !storyId || !sceneId || !scene || name === scene.name) {
+            return writeSceneMetadata(patch);
+        }
+        requestNamedRename({ kind: "scene", storyId, sceneId }, name, () => writeSceneMetadata(patch));
+        return false;
+    }, [scene, sceneId, storyId, writeSceneMetadata]);
 
     /**
      * One undo step per edit session, wherever in it the first write happens.
@@ -1558,12 +1581,12 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             freshContinuationRef.current = null;
             const previous = findPreviousSibling(scene, block.id);
             storyService.deleteBlock(storyId, sceneId, block.id);
-            if (previous) {
-                setActiveBlockId(previous.id);
-                setSelectedBlockIds(new Set([previous.id]));
-                selectionAnchorRef.current = previous.id;
-            }
-            setEditorMode({ kind: "idle" });
+            // Only while the row that goes is still the one the author is on. A click on another row
+            // selects it before this field blurs, and moving the selection here took it back again.
+            setActiveBlockId(current => handRowOver(current, block.id, previous?.id ?? null));
+            setSelectedBlockIds(current => handSelectionOver(current, block.id, previous?.id ?? null));
+            selectionAnchorRef.current = handRowOver(selectionAnchorRef.current, block.id, previous?.id ?? null);
+            setEditorMode(current => (current.kind === "text" && current.blockId === block.id ? { kind: "idle" } : current));
             return true;
         }
         const payload = block ? updateTextPayload(block, value, rich) : null;
@@ -2832,7 +2855,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         if (!canCommit(line)) {
             return false;
         }
-        const { args, issues } = resolveCommandLine(line, commandContext);
+        const { args, issues } = resolveCommandLine(line, slotCommandContext);
         if (issues.length > 0) {
             return false;
         }
@@ -2846,7 +2869,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             if (!scene || !uuidService) {
                 return false;
             }
-            const edit = spec.editScene(args, { generateId: () => uuidService.generate(), context: commandContext, scene });
+            const edit = spec.editScene(args, { generateId: () => uuidService.generate(), context: slotCommandContext, scene });
             if (!edit || !setSceneLayers(edit.layers)) {
                 return false;
             }
@@ -2877,11 +2900,30 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
                 return { parentId: replacing.parentId, beforeBlockId: index === -1 ? null : siblings[index + 1] ?? null };
             })()
             : null;
-        const built = spec.build(args, { generateId: () => uuidService.generate(), context: commandContext });
+        const builtIds: string[] = [];
+        const built = spec.build(args, {
+            generateId: () => {
+                const id = uuidService.generate();
+                builtIds.push(id);
+                return id;
+            },
+            context: slotCommandContext,
+        });
         // A committed row opened as its line stays that row when the line still builds one of its
-        // kind: the new payload goes into the row's own block, as an edit in the inspector would.
+        // kind: what the author changed on the line goes into the row's own block, as an edit in the
+        // inspector would, and the fields the line has no words for stay as they are.
         const rewritten = editorMode.slot.rewritesRow && replacing && rewritesRowInPlace(replacing, built) ? replacing : null;
-        const block = rewritten ? { ...built, id: rewritten.id, parentId: rewritten.parentId } : built;
+        const block = rewritten
+            ? rewriteRowFromLine({
+                row: rewritten,
+                before: toCanonicalCommandLine(editorMode.slot.rewritesRow!.line, slashAtAlias),
+                built,
+                commandId: line.def.commandId,
+                builtIds,
+                generateId: () => uuidService.generate(),
+                context: slotCommandContext,
+            })
+            : built;
         const openInspector = opensInspectorAfterCommit(spec, block);
         let seeded: StoryBlock | null = null;
         if (rewritten) {
@@ -2964,7 +3006,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             ? `✓ ${toDisplayedCommandLine(confirmation.source, slashAtAlias ? ALT_ACTION_TRIGGER : ACTION_TRIGGER)}`
             : undefined);
         return true;
-    }, [commandContext, createBlock, editorMode, focusRoot, insertBlock, openInsertInside, rewriteRowInPlace, scaffoldContainer, scene, sceneId, setSceneLayers, slashAtAlias, startInsertAfter, storyId, storyService, uuidService]);
+    }, [slotCommandContext, createBlock, editorMode, focusRoot, insertBlock, openInsertInside, rewriteRowInPlace, scaffoldContainer, scene, sceneId, setSceneLayers, slashAtAlias, startInsertAfter, storyId, storyService, uuidService]);
 
     /**
      * A pick from the slash menu. A spec command routes through the same commit path a typed line
@@ -3062,6 +3104,14 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
      */
     const resolveInsertLine = useCallback(() => {
         if (editorMode.kind !== "insert") {
+            return;
+        }
+        // A committed row reopened as its line and left as it was is that row, untouched - with a line
+        // that no longer resolves included, or Enter would turn a row naming a deleted image into a
+        // draft of its own text. The caret moves on, as it does from any other line.
+        const { rewritesRow, replaceBlockId } = editorMode.slot;
+        if (rewritesRow && replaceBlockId && insertDraftRef.current.trimEnd() === rewritesRow.line.trimEnd()) {
+            startInsertAfter(replaceBlockId, true);
             return;
         }
         // A verb still in its abbreviated form - the author pressed Enter without finishing the word -
@@ -4330,7 +4380,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
     return {
         context, isInitialized, document, documentForRows, scene, loading,
         activeBlockId, selectedBlockIds, collapsedBlockIds, editorMode, addRowFocused, selectionRevision,
-        characters, commandContext: stableCommandContext, visibleRows, shouldRenderActiveInsertSlot,
+        characters, commandContext: stableCommandContext, slotCommandContext, visibleRows, shouldRenderActiveInsertSlot,
         density, setDensity, rowFilter, setRowFilter, rowFilterTallies,
         // How many rows the page would hold with the filter off. The one thing that tells an empty
         // editor apart from an entirely filtered-out one, which read identically before.

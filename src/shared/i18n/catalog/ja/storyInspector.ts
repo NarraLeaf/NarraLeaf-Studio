@@ -9,6 +9,7 @@ export const storyInspector = {
     advancedParams: "詳細なパラメータ",
     noVariablesDeclared: "宣言された変数がない",
     unassigned: "未割り当て",
+    editBehaviours: "振る舞いを編集",
 
     section: {
         conditions: "条件",

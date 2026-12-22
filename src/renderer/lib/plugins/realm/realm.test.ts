@@ -4,6 +4,7 @@ import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpo
 import { createPluginRealmHost, type PluginRealmHost } from "./host";
 import { REALM_REFUSALS, REALM_VIEW_FAILED, REALM_CLIPBOARD_WRITE } from "./protocol";
 import { createRealmPluginApp, type RealmViewRegistry } from "./realmApp";
+import { UIStore } from "@/lib/workspace/services/ui/UIStore";
 
 /**
  * A stand-in for the `app` Studio builds for a plugin in its own page. Each registration answers
@@ -47,7 +48,7 @@ function fakeHostApp() {
                         return frameSubscription;
                     },
                 },
-                tools: { onApproval: () => ({ cancel: vi.fn() }) },
+                tools: { onAwaitingApproval: () => ({ cancel: vi.fn() }) },
             },
         },
         services: {
@@ -180,8 +181,18 @@ function stubViews() {
     return { components, registry };
 }
 
-async function connect() {
+/**
+ * @param options.store Studio's real store of tabs, wired the way the workspace wires it
+ *   (`pluginRuntime.ts`): the plugin's app opens and closes in a group, and the host is handed
+ *   the tabs of every group.
+ */
+async function connect(options: { store?: UIStore } = {}) {
     const fake = fakeHostApp();
+    const store = options.store;
+    if (store) {
+        fake.editorOpen.mockImplementation((tab: never, groupId?: string) => store.openEditorTabInGroup(tab, groupId));
+        fake.editorClose.mockImplementation((tabId: string, groupId?: string) => void store.closeEditorTabInGroup(tabId, groupId));
+    }
     const channel = new MessageChannel();
     const hostErrors: string[] = [];
     const hostEndpoint = createRealmEndpoint(channel.port1 as unknown as RealmPort, {
@@ -197,6 +208,9 @@ async function connect() {
         viewUrl: "app://pf-0123456789abcdef0123456789abcdef/view.html",
         log: (level, message) => logs.push(`${level} ${message}`),
         writeClipboard: async text => void written.push(text),
+        ...(store
+            ? { tabs: { isOpen: tabId => store.getEditorTabs().some(tab => tab.id === tabId), close: tabId => store.closeEditorTab(tabId) } }
+            : {}),
     });
     hosts.push(host);
     const views = stubViews();
@@ -381,6 +395,178 @@ describe("a plugin app across a realm boundary", () => {
         await expect(realmEndpoint.call("ui.keybindings.register", { id: "com.example.demo.k", key: "ctrl+k", handler: () => undefined, when: {} }))
             .rejects.toThrow(/A keybinding's `when` is an expression/);
         expect(fake.taken.action ?? []).toEqual([]);
+    });
+
+    describe("a definition as Studio's registries receive it", () => {
+        const onClick = (): void => undefined;
+
+        it("refuses a field of the wrong type, naming it, before anything is registered", async () => {
+            const { realmEndpoint, fake } = await connect();
+            const action = { id: "com.example.demo.a", label: "A", onClick };
+            const refused: Array<[method: string, ...argsThenExpected: unknown[]]> = [
+                // A key that is not text would be read by every keypress after it.
+                ["ui.keybindings.register", { id: "com.example.demo.k", key: 42, handler: onClick }, /A keybinding's `key` must be text/],
+                ["ui.keybindings.register", { id: "com.example.demo.k", handler: onClick }, /A keybinding's `key` must be text/],
+                ["ui.keybindings.register", { id: "com.example.demo.k", key: "  ", handler: onClick }, /must name a key/],
+                ["ui.keybindings.register", { id: "com.example.demo.k", key: "ctrl+k", allowInEditable: "yes", handler: onClick }, /`allowInEditable` must be true or false/],
+                ["ui.keybindings.registerMany", [{ id: "com.example.demo.k", key: ["ctrl+k"], handler: onClick }], /A keybinding's `key` must be text/],
+                ["ui.actions.register", { ...action, shortcut: 42 }, /An action's `shortcut` must be text/],
+                ["ui.actions.register", { ...action, label: { toString: "x" } }, /An action's `label` must be text/],
+                ["ui.actions.register", { ...action, badge: new Map() }, /An action's `badge` must be text or a number/],
+                ["ui.actions.register", { ...action, badge: Number.NaN }, /An action's `badge` must be text or a number/],
+                ["ui.actions.register", { ...action, order: "first" }, /An action's `order` must be a number/],
+                ["ui.actions.register", { ...action, disabled: 1 }, /An action's `disabled` must be true or false/],
+                ["ui.actions.register", { ...action, id: 7 }, /An action's `id` must be text/],
+                ["ui.actions.registerMany", [action, { ...action, tooltip: [] }], /An action's `tooltip` must be text/],
+                ["ui.actions.registerGroup", { id: "com.example.demo.g", label: 5 }, /An action group's `label` must be text/],
+                ["ui.actions.registerGroup", { id: "com.example.demo.g", label: "G", actions: "all" }, /An action group's `actions` must be a list/],
+                ["ui.actions.registerGroup", { id: "com.example.demo.g", label: "G", items: [{ id: "com.example.demo.s", label: {}, items: [] }] }, /A submenu's `label` must be text/],
+                ["ui.actions.registerGroup", { id: "com.example.demo.g", label: "G", items: [{ id: "com.example.demo.s", label: "S", items: "x" }] }, /A submenu's `items` must be a list/],
+                ["ui.panels.register", { id: "com.example.demo.p", title: 42, position: "left", component: 1 }, /A panel's `title` must be text/],
+                ["ui.panels.register", { id: "com.example.demo.p", title: "P", position: "nowhere", component: 1 }, /A panel's `position` must be one of "left", "right", "bottom"/],
+                ["ui.panels.register", { id: "com.example.demo.p", title: "P", position: "left", component: 1, badge: {} }, /A panel's `badge` must be text or a number/],
+                ["ui.panels.registerMany", [{ id: "com.example.demo.p", title: "P", position: "left", component: 1, order: "1" }], /A panel's `order` must be a number/],
+                ["ui.editors.open", { id: "com.example.demo.t", title: {}, component: 1 }, /An editor tab's `title` must be text/],
+                ["ui.editors.open", { id: "com.example.demo.t", title: "T", component: 1, closable: "no" }, /An editor tab's `closable` must be true or false/],
+                ["textEditor.registerPreview", { id: "com.example.demo.v", title: "V", extensions: "md", component: 1 }, /A text editor preview's `extensions` must be a list/],
+                ["textEditor.registerAction", { id: "com.example.demo.u", title: "U", extensions: [1], run: onClick }, /A text editor action's `extensions` must be a list of text/],
+                ["textEditor.registerLanguage", { id: "com.example.demo.l", extensions: ["x"], monarch: [] }, /A text editor language's `monarch` must be an object/],
+                ["story.actions.register", { id: "com.example.demo.s", label: 1, createBlock: onClick }, /A story action's `label` must be text/],
+                ["tests.register", { id: 3, run: onClick }, /A test's `id` must be text/],
+                ["tests.register", { id: "com.example.demo.t", title: 9, run: onClick }, /A test's `title` must be text/],
+                ["blueprintNodes.register", { type: {}, execute: onClick }, /A blueprint node's `type` must be text/],
+                ["blueprintNodes.registerDynamicSelectOptionsSource", "com.example.demo.src", [{ value: 1, label: "One" }], /A select option's `value` must be text/],
+            ];
+            for (const [method, ...rest] of refused) {
+                const expected = rest.pop() as RegExp;
+                await expect(realmEndpoint.call(method, ...rest), method).rejects.toThrow(expected);
+            }
+            expect(fake.taken).toEqual({});
+            expect(fake.editorOpen).not.toHaveBeenCalled();
+            expect(fake.registeredNodes).toEqual([]);
+            expect(fake.selectOptions()).toBeUndefined();
+        });
+
+        it("builds an action, a menu and a keybinding from their own fields and nothing else", async () => {
+            const { realmEndpoint, fake } = await connect();
+            await realmEndpoint.call("ui.actions.register", {
+                id: "com.example.demo.a", label: "A", tooltip: "Does A", shortcut: "ctrl+shift+a", order: 3, disabled: false,
+                visible: true, checked: true, badge: 2, group: "com.example.demo.g", allowInEditable: true, when: "demo.a", onClick,
+                // Not a plugin's to say, or not anything at all.
+                menuRole: "paste", catalogId: "story.duplicate", surprise: { deep: [1] }, payload: null,
+            });
+            const action = fake.taken.action[0] as Record<string, unknown>;
+            expect(Object.keys(action).sort()).toEqual([
+                "allowInEditable", "badge", "checked", "disabled", "group", "id", "label", "onClick", "order", "shortcut", "tooltip", "visible", "when",
+            ]);
+            expect(action).toMatchObject({ id: "com.example.demo.a", label: "A", shortcut: "ctrl+shift+a", order: 3, badge: 2, checked: true });
+
+            await realmEndpoint.call("ui.actions.registerGroup", {
+                id: "com.example.demo.g", label: "Demo", order: 1, menuSlot: "edit", mnemonic: "F",
+                actions: [{ id: "com.example.demo.x", label: "X", onClick, menuRole: "copy" }, { separator: true, order: 2, label: "not a row" }],
+                items: [{ id: "com.example.demo.s", label: "More", mnemonic: "E", disabledReason: "Says Studio", items: [{ separator: true }] }],
+            });
+            const group = fake.taken.group[0] as { actions: Array<Record<string, unknown>>; items: Array<Record<string, unknown>> } & Record<string, unknown>;
+            expect(Object.keys(group).sort()).toEqual(["actions", "id", "items", "label", "menuSlot", "order"]);
+            expect(Object.keys(group.actions[0]!).sort()).toEqual(["id", "label", "onClick"]);
+            expect(group.actions[1]).toEqual({ separator: true, order: 2 });
+            expect(group.items[0]).toEqual({ id: "com.example.demo.s", label: "More", items: [{ separator: true }] });
+
+            await realmEndpoint.call("ui.keybindings.register", {
+                id: "com.example.demo.k", key: "ctrl+k", description: "K", allowInEditable: false, catalogId: "story.duplicate", handler: onClick,
+            });
+            expect(Object.keys(fake.taken.keybinding[0] as object).sort()).toEqual(["allowInEditable", "description", "handler", "id", "key"]);
+        });
+
+        it("decides once what a menu row is: one that opens a submenu carries no `when` and no `onClick` of its own", async () => {
+            const { realmEndpoint, fake } = await connect();
+            await realmEndpoint.call("ui.actions.registerGroup", {
+                id: "com.example.demo.g",
+                label: "Demo",
+                items: [{
+                    id: "com.example.demo.both",
+                    label: "Both",
+                    // Sent beside `items`, where neither belongs. A function for `when` would be
+                    // called with the author's focus each time the menu is drawn.
+                    onClick,
+                    when: () => true,
+                    items: [{ id: "com.example.demo.row", label: "Row", onClick, when: "demo.a" }],
+                }],
+            });
+            const row = (fake.taken.group[0] as { items: Array<Record<string, unknown>> }).items[0]!;
+            expect(Object.keys(row).sort()).toEqual(["id", "items", "label"]);
+            expect((row.items as Array<Record<string, unknown>>)[0]!.when).toBe("demo.a");
+            // And a row that can be pressed has its `when` read wherever in the menu it sits.
+            await expect(realmEndpoint.call("ui.actions.registerGroup", {
+                id: "com.example.demo.h",
+                label: "Demo",
+                items: [{ id: "com.example.demo.s", label: "S", items: [{ id: "com.example.demo.r", label: "R", onClick, when: () => true }] }],
+            })).rejects.toThrow(/An action's `when` is an expression/);
+        });
+
+        it("builds a panel, a tab, a preview and a language the same way", async () => {
+            const { realmEndpoint, fake } = await connect();
+            await realmEndpoint.call("ui.panels.register", {
+                id: "com.example.demo.p", title: "P", position: "bottom", component: 1, order: 2, badge: "3", defaultVisible: true,
+                payload: { kept: true }, railAction: null, width: 99999,
+            });
+            const panel = fake.taken.panel[0] as Record<string, unknown>;
+            expect(Object.keys(panel).sort()).toEqual(["badge", "component", "defaultVisible", "icon", "id", "order", "payload", "position", "title"]);
+            expect(panel.payload).toEqual({ kept: true });
+
+            await realmEndpoint.call("ui.editors.open", { id: "com.example.demo.t", title: "T", component: 1, modified: true, pinned: true });
+            expect(Object.keys(fake.editorOpen.mock.calls[0]![0] as object).sort()).toEqual(["component", "id", "modified", "title"]);
+
+            await realmEndpoint.call("textEditor.registerPreview", { id: "com.example.demo.v", title: "V", extensions: [".md"], component: 1, order: 1 });
+            expect(Object.keys(fake.taken.preview[0] as object).sort()).toEqual(["component", "extensions", "id", "title"]);
+
+            await realmEndpoint.call("textEditor.registerLanguage", {
+                id: "com.example.demo.l", extensions: ["x"], aliases: ["X"], monarch: { tokenizer: { root: [] } }, loader: "x",
+            });
+            expect(fake.taken.language[0]).toEqual({ id: "com.example.demo.l", extensions: ["x"], aliases: ["X"], monarch: { tokenizer: { root: [] } } });
+        });
+
+        it("gives Studio the same component for a panel registered again under other words", async () => {
+            // A title that follows the editor language arrives as the panel registered once more.
+            // A new component for it would be a new view to React, and the one on screen - open,
+            // scrolled - taken down for a change of words.
+            const { realmEndpoint, fake } = await connect();
+            const panel = { id: "com.example.demo.p", position: "left", component: 1 };
+            await realmEndpoint.call("ui.panels.register", { ...panel, title: "Achievements" });
+            await realmEndpoint.call("ui.panels.register", { ...panel, title: "成就" });
+            const [first, second] = fake.taken.panel as Array<{ title: string; component: unknown }>;
+            expect(second.title).toBe("成就");
+            expect(second.component).toBe(first.component);
+
+            // Another panel drawn from the same component is another view, and so is a tab.
+            await realmEndpoint.call("ui.panels.register", { ...panel, id: "com.example.demo.q", title: "成就" });
+            expect((fake.taken.panel[2] as { component: unknown }).component).not.toBe(first.component);
+            await realmEndpoint.call("ui.editors.open", { id: "com.example.demo.p", title: "成就", component: 1 });
+            expect((fake.editorOpen.mock.calls[0]![0] as { component: unknown }).component).not.toBe(first.component);
+
+            // A tab opened again under a new title is likewise the tab that is there.
+            await realmEndpoint.call("ui.editors.open", { id: "com.example.demo.p", title: "Achievements *", component: 1 });
+            expect((fake.editorOpen.mock.calls[1]![0] as { component: unknown }).component)
+                .toBe((fake.editorOpen.mock.calls[0]![0] as { component: unknown }).component);
+        });
+
+        it("keeps of a words entry and a select option only the text they are made of", async () => {
+            const { realmEndpoint, fake } = await connect();
+            await realmEndpoint.call("localization.registerWords", [
+                { id: "save", text: "Save", context: "File", unitId: "core/save" },
+                { id: 7, text: ["x"], context: {} },
+            ]);
+            const source = fake.taken.words[0] as { list(): unknown };
+            expect(source.list()).toEqual([{ id: "save", text: "Save", context: "File" }, {}]);
+
+            await realmEndpoint.call("blueprintNodes.registerDynamicSelectOptionsSource", "com.example.demo.src", [
+                { value: "a", label: "A", meta: { hint: "h" }, icon: "x" },
+            ]);
+            expect(fake.selectOptions()).toEqual([{ value: "a", label: "A", meta: { hint: "h" } }]);
+            await expect(realmEndpoint.call("blueprintNodes.registerDynamicSelectOptionsSource", "com.example.demo.src", [
+                { value: "a", label: "A", meta: { hint: 1 } },
+            ])).rejects.toThrow(/`meta` must hold text/);
+        });
     });
 
     it("sends a context key as it is set, in order with what is registered around it", async () => {
@@ -577,7 +763,7 @@ describe("a plugin app across a realm boundary", () => {
         it("refuses a view that names no component", async () => {
             const { hostEndpoint, realmEndpoint } = await connect();
             void hostEndpoint;
-            await expect(realmEndpoint.call("ui.panels.register", { id: "com.example.demo.p", title: "P", component: "Panel" }))
+            await expect(realmEndpoint.call("ui.panels.register", { id: "com.example.demo.p", title: "P", position: "left", component: "Panel" }))
                 .rejects.toThrow(/must name the component/);
             await expect(realmEndpoint.call("ui.editors.open", { id: "t", title: "T" })).rejects.toThrow(/must name the component/);
         });
@@ -601,6 +787,54 @@ describe("a plugin app across a realm boundary", () => {
 
             host.dispose();
             expect(fake.editorClose.mock.calls).toEqual([["com.example.demo.tab"]]);
+        });
+
+        describe("among Studio's real tabs", () => {
+            const openIds = (store: UIStore): string[] => store.getEditorTabs().map(tab => tab.id).sort();
+            const studioTab = (id: string) => ({ id, title: id, component: () => null });
+
+            it("closes a tab the plugin draws in whichever pane the author moved it to", async () => {
+                const store = new UIStore();
+                const { app, settled, host } = await connect({ store });
+                store.openEditorTabInGroup(studioTab("studio.story"));
+                app.services.ui.editors.open({ id: "com.example.demo.a", title: "A", component: Panel } as never);
+                app.services.ui.editors.open({ id: "com.example.demo.b", title: "B", component: Panel } as never);
+                await settled();
+                expect(openIds(store)).toEqual(["com.example.demo.a", "com.example.demo.b", "studio.story"]);
+
+                // The author drags both into a split of their own: neither is in the first group now.
+                expect(store.splitEditorGroup("main", "horizontal", "com.example.demo.a")).toBe(true);
+                const layout = store.getEditorLayout() as { second: { id: string } };
+                store.moveEditorTabToGroup("com.example.demo.b", "main", layout.second.id);
+                const first = store.getEditorLayout() as { first: { tabs: Array<{ id: string }> } };
+                expect(first.first.tabs.map(tab => tab.id)).toEqual(["studio.story"]);
+
+                // Closed by the plugin itself, without naming a group...
+                app.services.ui.editors.close("com.example.demo.a");
+                await vi.waitFor(() => expect(openIds(store)).toEqual(["com.example.demo.b", "studio.story"]));
+                // ...and closed for it when it goes. Nothing of the plugin's is left as an empty tab.
+                host.dispose();
+                expect(openIds(store)).toEqual(["studio.story"]);
+            });
+
+            it("refuses to open over a tab that is not the plugin's, and never closes one", async () => {
+                const store = new UIStore();
+                const { realmEndpoint, host } = await connect({ store });
+                store.openEditorTabInGroup(studioTab("studio.story"));
+                const before = store.getEditorTabs()[0];
+
+                await expect(realmEndpoint.call("ui.editors.open", { id: "studio.story", title: "Mine now", component: 1 }))
+                    .rejects.toThrow(/already open under the id "studio.story", and it is not this plugin's/);
+                expect(store.getEditorTabs()).toEqual([before]);
+
+                // Its own tab it may open again, which is how a tab's payload is updated.
+                await realmEndpoint.call("ui.editors.open", { id: "com.example.demo.t", title: "T", component: 1, payload: { n: 1 } });
+                await realmEndpoint.call("ui.editors.open", { id: "com.example.demo.t", title: "T", component: 1, payload: { n: 2 } });
+                expect(store.getEditorTabs().find(tab => tab.id === "com.example.demo.t")?.payload).toEqual({ n: 2 });
+
+                host.dispose();
+                expect(openIds(store)).toEqual(["studio.story"]);
+            });
         });
 
         it("registers a text preview the same way", async () => {
@@ -712,7 +946,7 @@ describe("a plugin app across a realm boundary", () => {
 
     it("offers words for translation from the list the plugin last pushed", async () => {
         const { app, fake, settled } = await connect();
-        let words = [{ key: "k1", text: "One" }];
+        let words = [{ id: "k1", text: "One" }];
         let changed: (() => void) | undefined;
         app.services.localization.registerWords({
             list: () => words as never,
@@ -723,11 +957,11 @@ describe("a plugin app across a realm boundary", () => {
         });
         await settled();
         const source = fake.taken.words[0] as { list(): unknown; subscribe(listener: () => void): () => void };
-        expect(source.list()).toEqual([{ key: "k1", text: "One" }]);
+        expect(source.list()).toEqual([{ id: "k1", text: "One" }]);
         const hostListener = vi.fn();
         source.subscribe(hostListener);
 
-        words = [{ key: "k1", text: "One" }, { key: "k2", text: "Two" }];
+        words = [{ id: "k1", text: "One" }, { id: "k2", text: "Two" }];
         changed!();
         await vi.waitFor(() => expect(hostListener).toHaveBeenCalledTimes(1));
         expect(source.list()).toEqual(words);
@@ -755,7 +989,7 @@ describe("a plugin app across a realm boundary", () => {
         const { app, fake, settled } = await connect();
         app.services.textEditor.registerAction({
             id: "com.example.demo.upper",
-            label: "Upper",
+            title: "Upper",
             run: (ctx: { fileName: string; getText(): string; setText(text: string): void }) => {
                 if (ctx.fileName.endsWith(".txt")) {
                     ctx.setText(ctx.getText().toUpperCase());

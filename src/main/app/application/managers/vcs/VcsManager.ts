@@ -65,6 +65,7 @@ import type { RevisionFileEntry } from "./revisionReader";
 // with the reader imported for types alone. `documentDiff` is also where the main process picks up
 // `@shared/documents/specs`, so this edge is what populates the document registry in this process.
 import { diffRevisions } from "./diff/revisionDiff";
+import { markStampOnlyChanges } from "./diff/stampOnlyChanges";
 import { diffWorkingTree } from "./diff/workingTreeDiff";
 // Value import, and safe to be one: this module only touches `fs` and the working-set predicate,
 // and imports the reader for types alone.
@@ -126,6 +127,7 @@ import {
 } from "./serverSessionScope";
 import { projectDistrustedRefusal } from "../../utils/projectTrustGate";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
+import { UNCONFIGURED_IDENTITY } from "@shared/vcs/unconfiguredIdentity";
 
 /**
  * Owns Lore state for open projects.
@@ -331,16 +333,6 @@ const RESTORE_MESSAGE_HASH_LENGTH = 12;
  * larger has to be asked for by path.
  */
 const DEFAULT_REVISION_DOCUMENT_MAX_BYTES = 8 * 1024 * 1024;
-
-/**
- * What a project with no configured author name records.
- *
- * Deliberately not the OS account name. The identity is written into revisions that
- * outlive the machine and travel to collaborators once there is a remote, and quietly
- * publishing the author's login as their name is not a decision Studio gets to make on
- * their behalf. Naming the tool is honest about what is known: nobody said.
- */
-export const UNCONFIGURED_IDENTITY = "NarraLeaf Studio";
 
 /**
  * "Nothing changed" told apart from a genuine failure.
@@ -1663,11 +1655,20 @@ export class VcsManager extends Manager {
      * absolute ones, so a caller that turns a status entry into a stage or restore
      * has to convert. Both are `string`, and Lore answers an unconverted relative
      * path with success and no work done.
+     *
+     * A file that differs only in Studio's own stamps is marked rather than left out - see
+     * {@link markStampOnlyChanges}.
      */
     public async getStatus(projectPath: string): Promise<VcsStatus> {
         return this.serialize(projectPath, async () => {
             const { session, backend } = await this.sessionFor(projectPath);
-            return backend.getStatus(session.globals);
+            return markStampOnlyChanges(await backend.getStatus(session.globals), {
+                recorded: (revision, relative) => {
+                    backend.repositoryPath(session.root, relative);
+                    return backend.blobAt(session.globals, session.store, session.repositoryId, revision, relative);
+                },
+                working: (relative) => fs.readFile(backend.repositoryPath(session.root, relative)),
+            });
         });
     }
 

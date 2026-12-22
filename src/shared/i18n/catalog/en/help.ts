@@ -334,7 +334,7 @@ export const help = {
             title: "Script documents",
             body:
                 "Scripts written in Word, Fountain or a spreadsheet can be imported as scenes, and a story can be "
-                + "exported as a readable script in PDF or Word.\n"
+                + "exported as a script document in PDF or Word.\n"
                 + "\n"
                 + "Import reads the file, then opens the paste wizard to decide who each speaker is. A heading in "
                 + "Word, a scene heading in Fountain or a change in the scene column starts a new scene.\n"
@@ -719,6 +719,7 @@ export const help = {
                 + "- Words written directly on an interface widget are translated like a line: each widget's own "
                 + "words have a row in the translation table, except words made only of digits and symbols, and "
                 + "sample text.\n"
+                + "- Words typed into a blueprint have no row in the table. A blueprint takes words that follow the language from Translation Key Text\n"
                 + "- A translation key is words shared by every widget that names it. They show its words whether "
                 + "or not the project has a source language, and the key is translated once.\n"
                 + "- Removing a key, or bringing in widgets that use a key the project does not have, gives those "
@@ -993,10 +994,8 @@ export const help = {
                 + "\n"
                 + "- The canvas works like the blueprint editor: scroll or drag with the middle button to pan, pinch to "
                 + "zoom. Nodes can be dragged; Arrange puts them back.\n"
-                + "- Show switches between one page and all pages. With all pages, a line to another page ends on that "
-                + "page's node.\n"
                 + "- Each control is a node with an exec pin per place its logic leads. Unfolded, it shows a preview "
-                + "of its blueprint, the position, the size and the text settings.\n"
+                + "of its blueprint; its other settings are in the properties panel.\n"
                 + "- Lines are read from the blueprints. A dashed line means the target arrives on a wire and is only "
                 + "known while the game runs.\n"
                 + "- When a control's logic has one page step, Opens changes that page. Everything else is edited in "
@@ -1281,7 +1280,8 @@ export const help = {
                 "Restoring replaces the files in the project with that version's contents. It is the only action "
                 + "in the version rail that modifies what is on disk.\n"
                 + "\n"
-                + "- The current state is recorded as a checkpoint first, so a restore can itself be undone.\n"
+                + "- If anything has not been committed, the current state is recorded as a checkpoint first. To "
+                + "return to it, restore that checkpoint.\n"
                 + "- No version is removed. The restored state is appended as a new one.",
         },
         freeze: {

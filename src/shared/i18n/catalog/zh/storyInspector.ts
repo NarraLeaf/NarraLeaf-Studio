@@ -6,6 +6,7 @@ export const storyInspector = {
     advancedParams: "高级参数",
     noVariablesDeclared: "尚未声明变量",
     unassigned: "未指定",
+    editBehaviours: "编辑角色行为",
     section: {
         conditions: "条件",
         appearance: "外观",

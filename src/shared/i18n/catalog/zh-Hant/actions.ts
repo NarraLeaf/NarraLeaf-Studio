@@ -35,7 +35,7 @@ export const actions = {
         resetWhileRunning: "停止後可重設其資料",
         resetDevModeConfirm: "重設開發模式的玩家資料",
         resetPreviewConfirm: "重設預覽的玩家資料",
-        resetDetail: "該專案的所有存檔與持久化資料將被清除",
+        resetDetail: "該專案的所有存檔與持久變數的值將被清除",
         flushFailed: "介面的最新修改未能儲存，開發模式執行的是上次儲存的版本",
         resetDone: "玩家資料已重設",
         resetFailed: "無法重設玩家資料"

@@ -70,6 +70,7 @@ import { StudioDebugServer } from "./managers/debug/studioDebugServer";
 import { installFileLogSink } from "./logging/fileLogSink";
 import { getMainTranslator } from "./i18n";
 import { disableChromiumSpellchecker, disableChromiumSpellcheckerForAllSessions } from "./chromiumSpellcheck";
+import { guardSessionPermissions } from "./managers/window/sessionPermissions";
 import { APP_DISPLAY_NAME } from "@shared/constants/app";
 
 export interface AppDependencies {
@@ -1360,6 +1361,9 @@ export class BaseApp {
         disableChromiumSpellcheckerForAllSessions(this.electronApp);
         await this.electronApp.whenReady();
         disableChromiumSpellchecker(electronSession.defaultSession);
+        // Before any window: a plugin's frame is granted no browser permission, from its first
+        // request on. See `sessionPermissions.ts`.
+        guardSessionPermissions(electronSession.defaultSession);
 
         // Resolve the persisted theme before any window exists, so the first
         // window already paints (backgroundColor + prefers-color-scheme) in

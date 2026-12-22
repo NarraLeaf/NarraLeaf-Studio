@@ -1,6 +1,6 @@
 import type { LocaleNamespace } from "../types";
 
-/** `manuscript` - 剧本文档：经粘贴向导导入 Word、Fountain 与表格剧本，并导出 PDF 或 Word 可读剧本。 */
+/** `manuscript` - 剧本文档：经粘贴向导导入 Word、Fountain 与表格剧本，并导出 PDF 或 Word。 */
 export const manuscript = {
     importCommand: "导入剧本文档…",
     importPickerTitle: "导入剧本文档",
@@ -39,9 +39,9 @@ export const manuscript = {
     historyLabel: "导入剧本文档",
     defaultSceneName: "导入的场景",
 
-    exportCommand: "导出可读剧本…",
-    exportSceneCommand: "将场景导出为可读剧本…",
-    exportTitle: "导出可读剧本",
+    exportCommand: "导出剧本文档（PDF、Word）…",
+    exportSceneCommand: "将场景导出为剧本文档（PDF、Word）…",
+    exportTitle: "导出剧本文档",
     format: {
         label: "格式",
         pdf: "PDF",

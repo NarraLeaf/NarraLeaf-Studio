@@ -136,6 +136,22 @@ export const build = {
             allowlist: "The packaged game reaches only the addresses on the project allowlist.",
             any: "The packaged game can reach any address over HTTP or HTTPS.",
         },
+        // Media a platform ticked on Targets cannot play. {names} is the first few file names.
+        mediaGap: {
+            someSafari: {
+                one: "{names} does not play in some versions of Safari ({platforms}).",
+                other: "{count} files do not play in some versions of Safari ({platforms}): {names}",
+            },
+            never: {
+                one: "{names} does not play on {platforms}.",
+                other: "{count} files do not play on {platforms}: {names}",
+            },
+        },
+        // Overlay clips (/vfx) whose transparency a platform ticked on Targets does not draw.
+        opaqueOverlay: {
+            one: "{names} loses its transparency in Safari and covers the stage ({platforms}).",
+            other: "{count} overlay clips lose their transparency in Safari and cover the stage ({platforms}): {names}",
+        },
     },
     /**
      * The plugins page. Field labels and descriptions come from the plugin's manifest, so the only

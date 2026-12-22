@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useDraggable } from "@dnd-kit/core";
-import { ChevronDown, ChevronRight, Columns2, Component, Eye, EyeOff, Lock, LockOpen, Rows2, Square, type LucideIcon } from "lucide-react";
+import { ChevronDown, ChevronRight, Columns2, Component, Eye, EyeOff, Lock, LockOpen, MonitorOff, Rows2, Square, type LucideIcon } from "lucide-react";
 import {
     isLinkedUIComponentElement,
     isUIFlowLayoutParentElement,
@@ -173,7 +173,7 @@ export function OutlineRow(props: OutlineRowBase & { element: UIElement; depth: 
         : dropZone === "inside"
           ? "bg-primary/[0.14] text-fg ring-1 ring-primary/60"
           : "text-fg-muted hover:bg-fill-subtle";
-    const typeName = isRoot ? undefined : element.type.replace(/^nl\./, "");
+    const typeName = isRoot ? undefined : widgetModuleRegistry.get(element.type)?.displayName ?? element.type.replace(/^nl\./, "");
     const renaming = renamingId === element.id;
 
     // The eye and the lock: always shown while they are on (they are the row's state), and over the
@@ -273,6 +273,7 @@ export function OutlineRow(props: OutlineRowBase & { element: UIElement; depth: 
                         data-tip={hiddenInGame ? `${typeName ?? label} · ${t("widgetChrome.outline.hiddenInGame")}` : typeName}
                     >
                         <span className={`min-w-0 truncate ${hiddenInGame ? "italic" : ""} ${isLinkedUIComponentElement(element) ? "text-primary" : ""}`}>{label}</span>
+                        {hiddenInGame ? <MonitorOff aria-hidden className="h-3 w-3 shrink-0 text-fg-subtle" /> : null}
                     </button>
                 )}
                 {!isRoot && !isComponentFrame ? (

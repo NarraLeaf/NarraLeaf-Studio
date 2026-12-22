@@ -345,6 +345,11 @@ export const characters = {
         // プリセットは通常のコマンド行を書き込み、一覧で確認・編集できる。数値は登場時の既定値が基準
         behaviourPresets: "プリセットを適用",
         behaviourPresetAll: "すべてのキャラクターに適用",
+        behaviourPresetApplied: {
+            one: "{count} 人のキャラクターに「{preset}」を適用した",
+            other: "{count} 人のキャラクターに「{preset}」を適用した",
+        },
+        behaviourPresetUnchanged: "すべてのキャラクターに「{preset}」は適用済み",
         behaviourPreset: {
             dimWhenSilent: "話していないときに暗くする",
             fadeWhenSilent: "話していないときに薄くする",

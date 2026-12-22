@@ -1,5 +1,6 @@
+const fs = require('fs');
 const path = require('path');
-const { rootDir } = require('./utils');
+const { rootDir, isDev } = require('./utils');
 
 /**
  * The script a plugin frame runs: `dist/plugin-frame/index.js`, served to each third-party
@@ -13,21 +14,30 @@ const { rootDir } = require('./utils');
  * so it must hold the frame's own code, React and the plain components a plugin draws with, and
  * nothing else of Studio's page.
  * {@link pluginFrameInputsPlugin} enforces the second half.
+ *
+ * Run as a script - `node project/build/pluginFrame.js [--out-dir=<dir>]` - it builds that one file,
+ * which is how `scripts/verify.mjs` finds out that it still can be.
  */
 const entryFile = path.join(rootDir, 'src', 'renderer', 'lib', 'plugins', 'realm', 'frame', 'index.ts');
 const outFile = path.join(rootDir, 'dist', 'plugin-frame', 'index.js');
 
 /** The one folder of Studio's own source the frame script may be built from. */
-const OWN_SOURCE_PREFIX = 'src/renderer/lib/plugins/realm/';
+const OWN_SOURCE_PREFIX = 'src/renderer/lib/plugins/realm/frame/';
 
 /**
- * The files outside that folder it may also bundle, one by one: the components of Studio's
- * interface kit that are nothing but React and class names, which a plugin draws its views with
- * (src/renderer/lib/plugins/realm/frame/ui.tsx). Before adding one, read what it imports - all of
- * it lands in a script every plugin can read, and the list is what keeps that from happening by
- * accident.
+ * The files outside that folder it may also bundle, one by one. Two kinds: the plugin's end of the
+ * channel and what it shares with Studio's end, which stand beside `frame/` with files that are
+ * Studio's page's alone; and the components of Studio's interface kit that are nothing but React
+ * and class names, which a plugin draws its views with (frame/ui.tsx). Before adding one, read what
+ * it imports - all of it lands in a script every plugin can read, and the list is what keeps that
+ * from happening by accident.
  */
 const ALLOWED_SOURCE_FILES = new Set([
+    'src/renderer/lib/plugins/realm/endpoint.ts',
+    'src/renderer/lib/plugins/realm/protocol.ts',
+    'src/renderer/lib/plugins/realm/realmApp.ts',
+    'src/renderer/lib/plugins/realm/when.ts',
+    'src/renderer/lib/plugins/realm/wire.ts',
     'src/renderer/plugin/uiPanel.tsx',
     'src/renderer/lib/components/elements/Accordion.tsx',
     'src/renderer/lib/components/elements/Button.tsx',
@@ -61,7 +71,10 @@ function disallowedPluginFrameInputs(metafile) {
 }
 
 /**
- * Fails the build when the frame script pulls in a module from outside its own folder.
+ * Fails the build when the frame script pulls in a module it may not, and writes the script only
+ * when it does not. esbuild has written its output by the time a plugin can look at what went into
+ * it, so it is told not to (`write: false`): under the dev watcher the next plugin frame to open
+ * would otherwise load the very file that was refused.
  *
  * The frame's code imports *types* from all over Studio, which cost nothing. A value import is a
  * different matter: it would carry a piece of Studio's page code - and whatever that piece imports
@@ -78,6 +91,10 @@ function pluginFrameInputsPlugin() {
                 }
                 const disallowed = disallowedPluginFrameInputs(result.metafile);
                 if (disallowed.length === 0) {
+                    for (const file of result.outputFiles) {
+                        fs.mkdirSync(path.dirname(file.path), { recursive: true });
+                        fs.writeFileSync(file.path, file.contents);
+                    }
                     return undefined;
                 }
                 return {
@@ -92,10 +109,12 @@ function pluginFrameInputsPlugin() {
     };
 }
 
-function pluginFrameBundleOptions({ dev }) {
+function pluginFrameBundleOptions({ dev, outDir }) {
     return {
         entryPoints: [entryFile],
-        outfile: outFile,
+        outfile: outDir ? path.join(outDir, path.basename(outFile)) : outFile,
+        // Written by the plugin below, once what is in it has been checked.
+        write: false,
         bundle: true,
         platform: 'browser',
         format: 'esm',
@@ -127,3 +146,14 @@ module.exports = {
     disallowedPluginFrameInputs,
     pluginFrameOutFile: outFile,
 };
+
+if (require.main === module) {
+    const outDirArg = process.argv.find(arg => arg.startsWith('--out-dir='));
+    const outDir = outDirArg ? path.resolve(outDirArg.slice('--out-dir='.length)) : undefined;
+    require('esbuild').build(pluginFrameBundleOptions({ dev: isDev(), outDir })).catch(error => {
+        // Said here: esbuild prints its own errors as it finds them, and not one a plugin adds at
+        // the end - which is what a module that may not be in the script is.
+        console.error('[plugin-frame] build failed:', error.message);
+        process.exitCode = 1;
+    });
+}
