@@ -47,6 +47,7 @@ runtime entry 的安全模型与 studio entry 不同：它作为游戏代码运�
 | 读写 workspace 的 `document`、往 `document.body` 挂东西 | 没有。帧自己的 `document` 不显示；面板内容画在视图里，`ref.current.ownerDocument` 才是视图的文档 |
 | 自建 React root 画对话框 | 仍然可以这样写：在任何视图之外渲染的 `ui.Modal`、`ui.ConfirmModal`、`ui.AlertModal`、`ui.AssetSelector` 由 Studio 盖在窗口上画出来。别的组件在视图之外不显示 |
 | `when` 传函数 | 只接受表达式（见 studio-api 的「when 与上下文键」），传函数在注册时抛错 |
+| 注册被拒（id 没有以插件 ID 为前缀、未声明、重复）时当场抛错 | 不在调用处抛。`setup` 期间被拒，`setup` 结束后按加载失败报出来；之后被拒，在 workspace 控制台输出一条错误，写明方法和 id |
 | `app.services.widgets.register` | 不提供，调用即抛错。控件由 runtime entry 的 `app.game.widgets` 画 |
 | `app.services.story.actions` 的 `createBlock` / `describe` 被同步调用 | 照常注册。行在提交后片刻插入；`describe` 的文字在第一次回答之前显示动作的 `label` |
 | `navigator.clipboard.writeText` | 可用，但只在作者刚操作过本插件的东西（它的视图、它的按钮、它的对话框）之后几秒内；读剪贴板不可用 |
