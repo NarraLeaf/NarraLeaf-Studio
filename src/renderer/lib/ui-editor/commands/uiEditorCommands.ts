@@ -1,8 +1,9 @@
-import { isUIStructuralWidgetPart, type UIDocument } from "@shared/types/ui-editor/document";
+import { isUIStructuralWidgetPart, type UIDocument, type UIElement } from "@shared/types/ui-editor/document";
 import type { UIElementSelection } from "@shared/types/ui-editor/selection";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
 import {
     aimAddAtElement,
+    nextSiblingId,
     parentTakesNewElement,
     settleAddTarget,
     type UIEditorAddTarget,
@@ -86,12 +87,64 @@ function pickPasteAnchorTopLevelId(
     return topLevelIds[topLevelIds.length - 1] ?? null;
 }
 
+/**
+ * What the last paste of a copy put down in each document, so that pressing Ctrl+V again pastes beside
+ * those rather than into them.
+ *
+ * Pasting selects what it pasted. Everything an author copies most - a button, a panel - also takes
+ * children, so the second paste of one copy used to land inside the first and the third inside that,
+ * all in the same place, looking like a single button.
+ */
+const lastPastedRoots = new WeakMap<UIDocumentService, { copy: string; ids: Set<string> }>();
+
+function topLevelElements(payload: UIEditorClipboardPayload): (UIElement | undefined)[] {
+    return payload.topLevelElementIds.map(id => payload.elements[id]);
+}
+
+/** A copy's identity across pastes. A payload written before copies were identified has only its sources. */
+function copyIdentity(payload: UIEditorClipboardPayload): string {
+    return payload.copyId ?? payload.topLevelElementIds.join(" ");
+}
+
+function rememberPastedRoots(
+    documentService: UIDocumentService,
+    payload: UIEditorClipboardPayload,
+    newRootIds: readonly string[],
+): void {
+    const copy = copyIdentity(payload);
+    const last = lastPastedRoots.get(documentService);
+    const ids = last?.copy === copy ? last.ids : new Set<string>();
+    newRootIds.forEach(id => ids.add(id));
+    lastPastedRoots.set(documentService, { copy, ids });
+}
+
+/** The elements pasting `payload` must go beside: what was copied, and what this copy already put down. */
+function elementsPastedBeside(documentService: UIDocumentService, payload: UIEditorClipboardPayload): string[] {
+    const last = lastPastedRoots.get(documentService);
+    return last?.copy === copyIdentity(payload)
+        ? [...payload.topLevelElementIds, ...last.ids]
+        : payload.topLevelElementIds;
+}
+
+/**
+ * Whether a paste aimed at `parent` would put a button inside a button.
+ *
+ * A button takes children - an icon, a badge - but a second button inside it answers the same press as
+ * the first and sits on top of it. A paste aimed at a button carries no sign that this was meant, so a
+ * copied button goes beside the one it was aimed at.
+ */
+function wouldNestButtons(parent: UIElement | undefined, added: readonly (Pick<UIElement, "type"> | undefined)[]): boolean {
+    return parent?.type === "nl.button" && added.some(element => element?.type === "nl.button");
+}
+
 export function resolvePasteTargetAfterSelection(
     document: UIDocument,
     surfaceId: string,
     selection: UIElementSelection | null,
-    /** What is being pasted came from these elements (`topLevelElementIds` of the payload). */
-    sourceElementIds: readonly string[] = [],
+    /** The elements this paste goes beside rather than into (`elementsPastedBeside`). */
+    besideElementIds: readonly string[] = [],
+    /** The top-level elements being pasted. */
+    added: readonly (Pick<UIElement, "type"> | undefined)[] = [],
 ): UIEditorAddTarget | null {
     const effectiveRootId = resolveSurfaceRootElementId(document, surfaceId);
     if (!effectiveRootId) {
@@ -107,7 +160,8 @@ export function resolvePasteTargetAfterSelection(
         const selected = document.elements[selection.elementIds[0]];
         if (
             selected &&
-            !sourceElementIds.includes(selected.id) &&
+            !besideElementIds.includes(selected.id) &&
+            !wouldNestButtons(selected, added) &&
             selected.id !== effectiveRootId &&
             // A component's frame is the surface's own root here, which the code below already
             // resolves as the place a paste goes.
@@ -273,7 +327,7 @@ function applyClipboardPayload(
         documentService.getDocument(),
         surfaceId,
         aim,
-        payload.topLevelElementIds.map(id => payload.elements[id]),
+        topLevelElements(payload),
     );
     if (!target) {
         return false;
@@ -286,7 +340,13 @@ function applyClipboardPayload(
             return;
         }
         newRootIds = pasted.newRootIds;
-        const patches = placePastedRoots(payload, target.parentId, newRootIds, placement);
+        const patches = placePastedRoots(
+            documentService.getDocument(),
+            payload,
+            target.parentId,
+            newRootIds,
+            placement,
+        );
         if (Object.keys(patches).length > 0) {
             documentService.updateElementLayouts(patches);
         }
@@ -294,6 +354,7 @@ function applyClipboardPayload(
     if (newRootIds.length === 0) {
         return false;
     }
+    rememberPastedRoots(documentService, payload, newRootIds);
     stateService.setUIElementSelection({
         editor: "ui",
         surfaceId,
@@ -306,10 +367,10 @@ function applyClipboardPayload(
 /**
  * Where pasted copies are put down.
  *
- * `offset`: a step down and to the right of the originals when they land beside them - a copy laid
- * exactly over its source looked like nothing had happened, and the next drag moved the copy while
- * the author thought they were moving the original. Copies going into another container keep their
- * coordinates. `at`: the first copy's top-left on a point (the context menu's "Paste here"), the rest
+ * `offset`: at the originals' own coordinates, stepped down and to the right until none of them lies
+ * exactly over an element of the same size already there. A copy laid over its source looked like
+ * nothing had happened, and the next drag moved the copy while the author thought they were moving
+ * the original; the same is true of a second copy laid over the first. `at`: the first copy's top-left on a point (the context menu's "Paste here"), the rest
  * keeping their places relative to it.
  */
 type PastePlacement =
@@ -317,15 +378,18 @@ type PastePlacement =
     | { kind: "at"; layoutFor: (parentId: string) => { x?: number; y?: number } | null };
 
 const PASTE_OFFSET = 20;
+/** Past this many copies in one place, one more on top is no harder to tell apart. */
+const MAX_PASTE_STEPS = 200;
 
 function placePastedRoots(
+    document: UIDocument,
     payload: UIEditorClipboardPayload,
     parentId: string,
     newRootIds: readonly string[],
     placement: PastePlacement,
 ): Record<string, { x: number; y: number }> {
     const patches: Record<string, { x: number; y: number }> = {};
-    const sources = payload.topLevelElementIds.map(id => payload.elements[id]);
+    const sources = topLevelElements(payload);
     if (placement.kind === "at") {
         const point = placement.layoutFor(parentId);
         const first = sources[0];
@@ -342,11 +406,30 @@ function placePastedRoots(
         });
         return patches;
     }
+    const copies = new Set(newRootIds);
+    const taken = (document.elements[parentId]?.childrenIds ?? [])
+        .filter(id => !copies.has(id))
+        .map(id => document.elements[id]?.layout);
+    const isTaken = (offset: number) => sources.some(source => {
+        const layout = source?.layout;
+        return layout && taken.some(other =>
+            other
+            && other.width === layout.width
+            && other.height === layout.height
+            && Math.abs((other.x ?? 0) - ((layout.x ?? 0) + offset)) < 1
+            && Math.abs((other.y ?? 0) - ((layout.y ?? 0) + offset)) < 1);
+    });
+    let steps = sources.some(source => source?.parentId === parentId) ? 1 : 0;
+    while (steps < MAX_PASTE_STEPS && isTaken(steps * PASTE_OFFSET)) {
+        steps += 1;
+    }
+    if (steps === 0) {
+        return patches;
+    }
     sources.forEach((source, index) => {
         const copyId = newRootIds[index];
-        if (copyId && source && source.parentId === parentId
-            && typeof source.layout?.x === "number" && typeof source.layout?.y === "number") {
-            patches[copyId] = { x: source.layout.x + PASTE_OFFSET, y: source.layout.y + PASTE_OFFSET };
+        if (copyId && typeof source?.layout?.x === "number" && typeof source.layout?.y === "number") {
+            patches[copyId] = { x: source.layout.x + steps * PASTE_OFFSET, y: source.layout.y + steps * PASTE_OFFSET };
         }
     });
     return patches;
@@ -410,7 +493,14 @@ export function uiEditorPaste(
         documentService,
         stateService,
         surfaceId,
-        () => aimAddAtElement(documentService.getDocument(), surfaceId, input.hitElementId, input.primaryElementId),
+        payload => {
+            const document = documentService.getDocument();
+            const aim = aimAddAtElement(document, surfaceId, input.hitElementId, input.primaryElementId);
+            const parent = aim ? document.elements[aim.parentId] : undefined;
+            return parent?.parentId && wouldNestButtons(parent, topLevelElements(payload))
+                ? { parentId: parent.parentId, beforeChildId: nextSiblingId(document, parent) }
+                : aim;
+        },
         input.layoutAt ? { kind: "at", layoutFor: input.layoutAt } : undefined,
     );
 }
@@ -424,7 +514,13 @@ export function uiEditorPasteAfterSelection(
 ): Promise<boolean> {
     void localBp;
     return pasteFromClipboard(documentService, stateService, surfaceId, payload =>
-        resolvePasteTargetAfterSelection(documentService.getDocument(), surfaceId, selection, payload.topLevelElementIds));
+        resolvePasteTargetAfterSelection(
+            documentService.getDocument(),
+            surfaceId,
+            selection,
+            elementsPastedBeside(documentService, payload),
+            topLevelElements(payload),
+        ));
 }
 
 /** Paste using an explicit parent (e.g. context menu on outline row). */

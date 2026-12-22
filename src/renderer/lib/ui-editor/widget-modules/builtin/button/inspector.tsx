@@ -1,3 +1,4 @@
+import { fontWeightChoice, fontWeightOptions } from "@/lib/ui-editor/widget-modules/shared/appearance/fontWeightOptions";
 import type { AppearanceModel } from "@shared/types/ui-editor/appearance";
 import type { UIElement } from "@shared/types/ui-editor/document";
 import { useLayoutEffect } from "react";
@@ -254,12 +255,8 @@ export function createButtonInspector(ctx: InspectorContext) {
                                         id: "button.weight",
                                         type: "select",
                                         label: t("widgets.typography.weight"),
-                                        options: [
-                                            { value: "normal", label: t("widgets.typography.regular") },
-                                            { value: "600", label: t("widgets.typography.semibold") },
-                                            { value: "bold", label: t("widgets.typography.bold") },
-                                        ],
-                                        getValue: (d: D) => getButtonProps(d.element).fontWeight,
+                                        options: (d: D) => fontWeightOptions(getButtonProps(d.element).fontWeight, t),
+                                        getValue: (d: D) => fontWeightChoice(getButtonProps(d.element).fontWeight),
                                         setValue: (_d: D, v: string | number) => {
                                             patch({
                                                 fontWeight: v as ButtonWidgetProps["fontWeight"],

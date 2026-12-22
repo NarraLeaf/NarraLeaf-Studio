@@ -1,3 +1,4 @@
+import { fontWeightChoice, fontWeightOptions } from "../fontWeightOptions";
 import { useEffect } from "react";
 import {
     Baseline,
@@ -240,12 +241,8 @@ export function CompactTextAppearance({
                         <span className="mb-1 block text-2xs text-fg-muted">{t("widgetAppearance.typography.weight")}</span>
                         <Select
                             mixed={mixed("fontWeight", typographyMode)}
-                            value={fontWeight}
-                            options={[
-                                { value: "normal", label: t("widgetAppearance.typography.weightRegular") },
-                                { value: "600", label: t("widgetAppearance.typography.weightSemibold") },
-                                { value: "bold", label: t("widgetAppearance.typography.weightBold") },
-                            ]}
+                            value={fontWeightChoice(fontWeight)}
+                            options={fontWeightOptions(fontWeight, t)}
                             fullWidth
                             onChange={next => patchTypography("fontWeight", String(next))}
                         />

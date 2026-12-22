@@ -28,6 +28,12 @@ export function formatMeasure(value: number): string {
     return String(Object.is(rounded, -0) ? 0 : rounded);
 }
 
+/** How far an element is turned, in degrees, read from its inline transform: what a turn in progress has reached. */
+export function drawnRotation(transform: string): number {
+    const turned = /rotate\((-?[\d.]+(?:e-?\d+)?)deg\)/.exec(transform);
+    return turned ? Number.parseFloat(turned[1]) : 0;
+}
+
 export function unionScreenRects(rects: readonly ScreenRect[]): ScreenRect | null {
     if (rects.length === 0) {
         return null;

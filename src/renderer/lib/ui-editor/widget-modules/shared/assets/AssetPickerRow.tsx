@@ -38,6 +38,8 @@ export type AssetPickerRowProps = {
      * label is drawn as a value and Clear is offered, calling this.
      */
     onClearEmpty?: () => void;
+    /** What the empty row's action reads, where the picker's own title leaves the value no room. */
+    chooseActionLabel?: string;
     /** A frozen workspace: the row still names the asset, and offers neither the picker nor Clear. */
     readOnly?: boolean;
 };
@@ -61,6 +63,7 @@ export function AssetPickerRow({
     onChange,
     emptyActions,
     onClearEmpty,
+    chooseActionLabel,
     readOnly = false,
 }: AssetPickerRowProps) {
     const { t } = useTranslation();
@@ -157,7 +160,7 @@ export function AssetPickerRow({
                                     {action.label}
                                 </span>
                             ))}
-                            <span className="shrink-0 text-2xs text-fg-muted">{chooseLabel}</span>
+                            <span className="shrink-0 text-2xs text-fg-muted">{chooseActionLabel ?? chooseLabel}</span>
                         </>
                     )}
                 </button>

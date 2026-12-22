@@ -20,7 +20,7 @@ export const widgetChrome = {
         linkedSurfaceHint: "Linked surface, editing the linked app root tree (same as canvas).",
         layer: "Layer",
         dragToReorder: "Drag to reorder",
-        hideInEditor: "Hide on canvas",
+        hideInEditor: "Hide on canvas only (still in the game)",
         showInEditor: "Show on canvas",
         lock: "Lock",
         unlock: "Unlock",

@@ -94,7 +94,8 @@ export function BorderStrokeCompactRows({
     return (
         <>
             <div className="flex gap-2 flex-nowrap items-stretch min-w-0">
-                <div className="flex-1 min-w-0">
+                {/* Never narrower than its longest style name: the width beside it folds into a button. */}
+                <div className="flex-1 min-w-[5.5rem]">
                     <Select
                         mixed={mixed?.("borderStyle") ?? null}
                         value={styleSelectValue}

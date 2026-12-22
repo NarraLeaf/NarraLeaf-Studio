@@ -48,6 +48,7 @@ export function SurfaceMusicField({ data, readOnly }: CustomFieldProps<SceneEdit
                 ? { onClearEmpty: () => write(null, "silence") }
                 : { emptyActions: [{ label: t("properties.music.silent"), onClick: () => write({ silent: true }, "silence") }] })}
             chooseLabel={t("properties.music.choosePage")}
+            chooseActionLabel={t("properties.music.choose")}
             readOnly={readOnly}
         />
     );
