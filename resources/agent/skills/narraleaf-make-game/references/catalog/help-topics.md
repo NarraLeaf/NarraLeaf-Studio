@@ -2254,14 +2254,14 @@ A build that ships something using the set stops when a value it needs has no si
 
 ### 无法播放的格式 · Unplayable format
 
-Ogg 格式的音频或视频资产，按扩展名判断，并对照最近一次构建时在「构建发行包」中选择的平台检查Ogg 音频（.ogg、.oga、.opus）针对 iOS 与 Web 报告，Ogg 视频（.ogv、.ogm、.ogx）针对所有平台报告。从未构建过的项目不做该检查
+Ogg 格式的音频或视频资产，按扩展名判断，并对照最近一次构建时在「构建发行包」中选择的平台检查Ogg 音频（.ogg、.oga、.opus）针对 iOS 与 Web 报告，Ogg 视频（.ogv、.ogm、.ogx）针对所有平台报告。从未构建过的项目不做该检查；未被任何位置引用的文件不会进入构建，也不报告
 
 部分版本的 Safari 不播放 Ogg 音频，因此 iOS 构建、以及用 Safari 打开的 Web 构建中没有声音。Ogg 视频在所有平台上都只有声音，画面全黑
 
 - 在 Studio 之外将 Ogg 音频转换为 .m4a 或 .mp3，再在资产面板中右键该资产，选择「替换文件…」；使用它的位置继续有效
 - Ogg 视频在资产面板中标有「需要转换」，选择「转换文件…」会将它替换为可以播放的副本
 
-An audio or video asset in the Ogg format, judged by its extension and checked against the platforms chosen in Build for distribution for the most recent build. Ogg audio (.ogg, .oga, .opus) is reported for iOS and Web, and Ogg video (.ogv, .ogm, .ogx) for every platform. A project that has never been built is not checked.
+An audio or video asset in the Ogg format, judged by its extension and checked against the platforms chosen in Build for distribution for the most recent build. Ogg audio (.ogg, .oga, .opus) is reported for iOS and Web, and Ogg video (.ogv, .ogm, .ogx) for every platform. A project that has never been built is not checked. A file nothing uses is left out of a build and is not reported.
 
 Some versions of Safari do not play Ogg audio, so the sound is silent in the iOS build and in a Web build opened in Safari. Ogg video plays its sound over a black picture on every platform.
 
