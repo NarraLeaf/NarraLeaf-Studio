@@ -138,6 +138,28 @@ export function characterAvatarKeyFromTags(
     return characterAvatarKey(appearance, { tags: selection });
 }
 
+/**
+ * What the author calls the look an avatar key stands for: its pose, or its tags. Null when no part
+ * of the key is known any more - the entry of a pose since deleted, say - because the ids it is made
+ * of are not something to show anybody.
+ */
+export function characterAvatarKeyLabel(
+    appearance: {
+        poses: readonly { id: string; name: string }[];
+        axes: readonly { tags: readonly { id: string; name: string }[] }[];
+    },
+    key: string,
+): string | null {
+    const pose = appearance.poses.find(candidate => candidate.id === key);
+    if (pose) {
+        return pose.name;
+    }
+    const names = new Map(appearance.axes.flatMap(axis => axis.tags.map(tag => [tag.id, tag.name] as const)));
+    return key.split(AVATAR_KEY_SEPARATOR)
+        .flatMap(tagId => names.get(tagId) ?? [])
+        .join(` ${AVATAR_KEY_SEPARATOR} `) || null;
+}
+
 /** One differential the baker has to render: its key, and the selection that draws it. */
 export type CharacterAvatarTarget = {
     key: string;

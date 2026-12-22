@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeAssetSetAxis, type AssetSet, type AssetSetCandidate } from "@shared/types/assetSet";
+import { PUPPET_APPEARANCE_KINDS } from "@shared/utils/characterAppearanceKinds";
+import { createTestLintContext } from "@/lib/lint/testContext";
+import { ASSETS_LINT_RULES } from "@/lib/lint/rules/assets";
+import { collectAssetReferences } from "../assets/assetDeleteGuard";
+import { AssetType } from "../assets/assetTypes";
+import { CharacterProfile } from "../character/CharacterProfile";
 import { ReferenceService } from "./ReferenceService";
 import { Services, type WorkspaceContext } from "../services";
 
@@ -473,15 +479,13 @@ describe("assets a character and a custom command use", () => {
     const row = (id: string, payload: unknown) => ({ id, kind: "action", parentId: null, childrenIds: [], payload });
 
     it("counts every frame of an animated pose and the sounds a behaviour plays", async () => {
-        const profile = {
-            getId: () => "bea",
-            getName: () => "Bea",
-            getBehaviours: () => ({ speakStart: [row("r1", { action: "audio", assetId: "chirp" })] }),
-            appearance: {
-                getKind: () => "preset",
-                getPoses: () => [{ id: "wave", name: "Wave", assetId: "f1", sequence: { frameAssetIds: ["f1", "f2", "f3"], fps: 12, loop: true } }],
-            },
-        };
+        const profile = CharacterProfile.create("bea", "Bea");
+        profile.appearance.adopt({
+            kind: "preset",
+            poses: [{ id: "wave", name: "Wave", assetId: "f1", sequence: { frameAssetIds: ["f1", "f2", "f3"], fps: 12, loop: true } }],
+            defaultPoseId: "wave",
+        });
+        profile.getBehaviours = () => ({ speakStart: [row("r1", { action: "audio", assetId: "chirp" })] }) as never;
         const service = mount({ characters: [{ profile }] });
         await service.ensureReady();
         expect([...service.getReferencedAssetIds()].sort()).toEqual(["chirp", "f1", "f2", "f3"]);
@@ -512,6 +516,151 @@ describe("assets a character and a custom command use", () => {
         const service = mount({ customCommandsUnreadable: true });
         await service.ensureReady();
         expect(service.getIndexResult()).toMatchObject({ complete: false, gaps: [{ reason: "documentUnreadable", slice: "story" }] });
+    });
+});
+
+/**
+ * A character drawn by a runtime names one library asset, its model, and nothing else in the project
+ * names it. Read as a layered character it has no layers, so the model looked unused and deletable
+ * while the build packaged it.
+ */
+describe("the model of a character drawn by a runtime", () => {
+    const hiyori = (kind: (typeof PUPPET_APPEARANCE_KINDS)[number], assetId: string | null = "model-1") => {
+        const profile = CharacterProfile.create("c-hiyori", "Hiyori", kind);
+        profile.appearance.setPuppetAsset(assetId);
+        return { profile };
+    };
+    const missingAndUnused = async (service: ReferenceService, libraryIds: readonly string[]) => {
+        const referencedAssetIds = service.getReferencedAssetIds();
+        const ctx = createTestLintContext({
+            assets: libraryIds.map(id => ({ id, type: AssetType.Model, name: id, ext: "", meta: {}, tags: [] })),
+            referencedAssetIds,
+            assetReferences: service.getReferencesForAll([...referencedAssetIds]),
+            assetIndex: service.getIndexResult(),
+            characters: [{ id: "c-hiyori", name: "Hiyori", assetIds: [] }],
+        });
+        const run = async (id: string) => await ASSETS_LINT_RULES.find(rule => rule.id === id)!.run(ctx, {});
+        return { unused: await run("assets/unused"), missing: await run("assets/missing") };
+    };
+
+    it.each(PUPPET_APPEARANCE_KINDS)("counts as used by a %s character, and says where", async kind => {
+        const service = mount({ characters: [hiyori(kind)] });
+        await service.ensureReady();
+        expect(service.getReferences("model-1")).toEqual([{
+            id: "char:c-hiyori:model",
+            assetId: "model-1",
+            kind: "character",
+            label: "Hiyori",
+            detail: "Model",
+            field: "appearance.model",
+            target: { kind: "character", characterId: "c-hiyori" },
+        }]);
+    });
+
+    it("is not listed among the unused assets", async () => {
+        const service = mount({ characters: [hiyori("live2d")] });
+        await service.ensureReady();
+        const { unused, missing } = await missingAndUnused(service, ["model-1", "model-2"]);
+        expect(unused.map(finding => finding.messageParams)).toEqual([{ asset: "model-2" }]);
+        expect(missing).toEqual([]);
+    });
+
+    it("holds back a delete, naming the character", async () => {
+        const service = mount({ characters: [hiyori("live2d")] });
+        const report = await collectAssetReferences(service, ["model-1"], [AssetType.Model]);
+        expect(report.checked).toBe(true);
+        expect(report.references.get("model-1")).toEqual([expect.objectContaining({ label: "Hiyori", detail: "Model" })]);
+    });
+
+    it("is reported missing at the character once its file is gone", async () => {
+        const service = mount({ characters: [hiyori("spine")] });
+        await service.ensureReady();
+        const { missing } = await missingAndUnused(service, []);
+        expect(missing).toEqual([expect.objectContaining({
+            messageParams: { location: "Model › Hiyori (appearance.model)" },
+            location: { kind: "character", characterId: "c-hiyori", characterName: "Hiyori" },
+            target: { kind: "character", characterId: "c-hiyori" },
+        })]);
+    });
+
+    it("names nothing while no model is chosen", async () => {
+        const service = mount({ characters: [hiyori("live2d", null)] });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()]).toEqual([]);
+        expect(service.getIndexResult().complete).toBe(true);
+    });
+
+    it("leaves a set id unexpanded, since the build resolves no set there", async () => {
+        const set: AssetSet = { id: "set-1", name: "Set", type: AssetType.Model, filter: [], axis: makeAssetSetAxis("locale", ["en"]) };
+        const service = mount({
+            characters: [hiyori("live2d", "set-1")],
+            sets: [set],
+            assets: [{ id: "model-1", type: AssetType.Model, tags: ["locale:en"] }],
+        });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()]).toEqual(["set-1"]);
+    });
+});
+
+describe("the dialog avatars a character was given", () => {
+    const sitesOf = (service: ReferenceService, assetId: string) =>
+        service.getReferences(assetId).map(({ id, label, detail, field, target }) => ({ id, label, detail, field, target }));
+
+    it("counts the default avatar, the only one a character drawn by a runtime has", async () => {
+        const profile = CharacterProfile.create("c-hiyori", "Hiyori", "live2d");
+        profile.setDefaultAvatarAssetId("face");
+        const service = mount({ characters: [{ profile }] });
+        await service.ensureReady();
+        expect(sitesOf(service, "face")).toEqual([{
+            id: "char:c-hiyori:avatar",
+            label: "Hiyori",
+            detail: "Default dialog avatar",
+            field: "avatar",
+            target: { kind: "character", characterId: "c-hiyori" },
+        }]);
+    });
+
+    it("counts a pose's own avatar, and never shows the id of a pose that is gone", async () => {
+        const profile = CharacterProfile.create("c-aoi", "Aoi");
+        profile.appearance.adopt({
+            kind: "preset",
+            poses: [{ id: "p1", name: "Smile", assetId: "smile" }],
+            defaultPoseId: "p1",
+            avatars: { p1: { overrideAssetId: "smile-face" }, p2: { overrideAssetId: "old-face" }, p3: { baked: "abc" } },
+        });
+        const service = mount({ characters: [{ profile }] });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()].sort()).toEqual(["old-face", "smile", "smile-face"]);
+        expect(sitesOf(service, "smile-face")[0].detail).toBe("Smile › Dialog avatar");
+        // Still in the document, so a build still carries it.
+        expect(sitesOf(service, "old-face")[0].detail).toBe("Dialog avatar");
+    });
+
+    it("names a layered look by its tags, and counts every file of a set chosen as an avatar", async () => {
+        const profile = CharacterProfile.create("c-mei", "Mei", "layered");
+        profile.appearance.adopt({
+            kind: "layered",
+            canvas: null,
+            axes: [
+                { id: "x1", name: "Face", tags: [{ id: "t1", name: "Happy" }], defaultTagId: "t1" },
+                { id: "x2", name: "Outfit", tags: [{ id: "t2", name: "Coat" }], defaultTagId: "t2" },
+            ],
+            layers: [],
+            snapshots: [],
+            avatars: { "t1+t2": { overrideAssetId: "set-1" } },
+        });
+        const set: AssetSet = { id: "set-1", name: "Set", type: AssetType.Image, filter: [], axis: makeAssetSetAxis("locale", ["en", "ja"]) };
+        const service = mount({
+            characters: [{ profile }],
+            sets: [set],
+            assets: [
+                { id: "mei-en", type: AssetType.Image, tags: ["locale:en"] },
+                { id: "mei-ja", type: AssetType.Image, tags: ["locale:ja"] },
+            ],
+        });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()].sort()).toEqual(["mei-en", "mei-ja"]);
+        expect(sitesOf(service, "mei-ja")[0].detail).toBe("Happy + Coat › Dialog avatar");
     });
 });
 

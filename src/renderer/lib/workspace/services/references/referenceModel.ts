@@ -368,11 +368,11 @@ export function splitAssetSetReferences(
     /**
      * Whether this particular site may name a set at all.
      *
-     * Absent means every site in the slice may, which is true of stories and characters. The
-     * interface has one field that may not - a typeface, see `uiAssetSlotAcceptsSets` - and leaving
-     * that site unexpanded is what keeps `assets/missing` pointed at it: a set id there is a
-     * reference the build cannot resolve, and it has to stay reported as one rather than be quietly
-     * counted as a use of the set's files.
+     * Absent means every site in the slice may, which is true of stories. The interface has one
+     * field that may not - a typeface, see `uiAssetSlotAcceptsSets` - and so does a character: its
+     * model, see {@link CHARACTER_MODEL_FIELD}. Leaving such a site unexpanded is what keeps
+     * `assets/missing` pointed at it: a set id there is a reference the build cannot resolve, and it
+     * has to stay reported as one rather than be quietly counted as a use of the set's files.
      */
     accepts?: (reference: AssetReference) => boolean,
 ): { references: AssetReference[]; setReferences: AssetReference[] } {
@@ -1280,27 +1280,48 @@ export function extractVoiceAssetReferences(document: VoiceDocument): AssetRefer
 // Character
 // ---------------------------------------------------------------------------
 
+/** One place a character names an asset. */
+export interface ReferenceScannableCharacterAsset {
+    /** Names the place within its character, and stays the same across renames. */
+    slot: string;
+    /** What the author calls the place. Shown as is, so never an id. */
+    detail: string;
+    assetId: string | null | undefined;
+    /** The field holding the id, where it is not one of the appearance's own pictures. */
+    field?: string;
+}
+
+/**
+ * The field a character's model is reported under.
+ *
+ * Its own name because it is the one place in a character that may not name an asset set: the build
+ * leaves a model alone when it resolves sets (`characterAssetSets`), so a set id there reaches the
+ * game as an asset nobody has.
+ */
+export const CHARACTER_MODEL_FIELD = "appearance.model";
+
 /** The slice of a character the extractor needs; matches `Character` structurally. */
 export interface ReferenceScannableCharacter {
     id: string;
     name: string;
     /**
-     * Every image the appearance uses, with a slot key that stays stable across renames and a
-     * human-readable detail. Flattened by the caller because the two appearance kinds address their
-     * images differently — a preset character by pose, a layered one by layer and tag — and a
-     * reference does not care which.
+     * Every asset the appearance and the dialog avatars use, with a slot key that stays stable
+     * across renames and a human-readable detail. Flattened by the caller because the appearance
+     * kinds address their assets differently — a preset character by pose, a layered one by layer
+     * and tag, one drawn by a runtime by its single model — and a reference does not care which.
      */
-    appearanceAssets: ReadonlyArray<{ slot: string; detail: string; assetId: string | null | undefined }>;
+    appearanceAssets: readonly ReferenceScannableCharacterAsset[];
     /** The rows its behaviours play, by the event that plays them: a line's speaking pose, its sound. */
     behaviours?: CharacterBehaviours;
 }
 
 /**
- * Character slice: every image the appearance uses, and every asset its behaviours' rows name.
+ * Character slice: every asset the appearance and the dialog avatars use, and every asset its
+ * behaviours' rows name.
  *
- * The profile thumbnail is not one of them. It is a crop Studio writes to the editor's own files,
- * not an asset in the library, so it has no library entry to find and nothing an asset rename or
- * delete could break.
+ * The profile thumbnail and the avatars Studio bakes are not among them. They are crops Studio
+ * writes to files of its own, not assets in the library, so they have no library entry to find and
+ * nothing an asset rename or delete could break.
  */
 export function extractCharacterAssetReferences(
     characters: readonly ReferenceScannableCharacter[],
@@ -1308,7 +1329,7 @@ export function extractCharacterAssetReferences(
     const references: AssetReference[] = [];
 
     for (const character of characters) {
-        // The character's own editor, which is where every one of these pictures is chosen.
+        // The character's own editor, which is where every one of these assets is chosen.
         const target: SearchJumpTarget = { kind: "character", characterId: character.id };
         for (const entry of character.appearanceAssets) {
             if (!isLibraryAssetId(entry.assetId)) {
@@ -1320,7 +1341,7 @@ export function extractCharacterAssetReferences(
                 kind: "character",
                 label: character.name,
                 detail: entry.detail,
-                field: "appearance",
+                field: entry.field ?? "appearance",
                 target,
             });
         }
