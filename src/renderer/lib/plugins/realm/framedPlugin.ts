@@ -14,10 +14,21 @@
 import type { PluginApp } from "@/plugin";
 import { createRealmEndpoint, type RealmPort } from "./endpoint";
 import { createPluginRealmHost, type PluginRealmHost, type PluginRealmHostTabs } from "./host";
-import { REALM_HANDSHAKE, REALM_LOAD, REALM_UNLOAD, type RealmHandshake } from "./protocol";
+import { REALM_HANDSHAKE, REALM_HELLO, REALM_LOAD, REALM_SETUP, REALM_UNLOAD, type RealmHandshake } from "./protocol";
+import { translate } from "@/lib/i18n";
 
-/** How long a plugin's entry may take to import and finish `setup` before the load is given up. */
+/** How long the plugin's frame, and then its entry, may take to load before the load is given up. */
 const LOAD_TIMEOUT_MS = 30_000;
+/** How long the script in a frame that has loaded may take to answer. It has nothing to wait for. */
+const HELLO_TIMEOUT_MS = 10_000;
+/**
+ * How long a load waits for the plugin's `setup` before it goes on without it.
+ *
+ * Not a limit on `setup`, which has none: it may be waiting for the author - for an answer to a
+ * permission prompt, for a file to be picked - and that is not a plugin that failed. It is only
+ * that everything else that starts and stops plugins in this window waits its turn behind a load.
+ */
+const SETUP_WAIT_MS = 10_000;
 /** How long a plugin's cleanup may take before its frame is removed regardless. */
 const UNLOAD_TIMEOUT_MS = 5_000;
 
@@ -25,6 +36,11 @@ const CONTAINER_ID = "nls-plugin-frames";
 
 export type FramedPlugin = {
     host: PluginRealmHost;
+    /**
+     * Set when the plugin's `setup` was still running as the load went on without it. Resolves when
+     * it finishes and rejects when it fails, which is then the caller's to act on.
+     */
+    starting?: Promise<void>;
     /** Run the plugin's cleanup, take back what it registered, and remove its frame. */
     dispose(): Promise<void>;
 };
@@ -40,6 +56,12 @@ export type FramedPluginOptions = {
     log?: (level: "info" | "warning" | "error", message: string) => void;
     /** The workspace's editor tabs, so those the plugin draws in close with it wherever they are. */
     tabs?: PluginRealmHostTabs;
+    /**
+     * Call `changed` whenever the project's assets change, until the function it answers with is
+     * called. Followed from before the plugin's code runs, so a change made while its `setup` is
+     * waiting for something is not missed.
+     */
+    followAssets?: (changed: () => void) => () => void;
     document?: Document;
 };
 
@@ -73,6 +95,21 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
     });
 }
 
+/** Whether `promise` resolved within `ms`. Rejects as it does; past `ms` its rejection is left to who holds it. */
+async function settledWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            promise.then(() => true),
+            new Promise<boolean>(resolve => {
+                timer = setTimeout(() => resolve(false), ms);
+            }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 export async function loadFramedPlugin(options: FramedPluginOptions): Promise<FramedPlugin> {
     const doc = options.document ?? document;
     const pluginId = options.app.plugin.id;
@@ -102,37 +139,49 @@ export async function loadFramedPlugin(options: FramedPluginOptions): Promise<Fr
         tabs: options.tabs,
     });
 
+    const stopFollowingAssets = options.followAssets?.(() => host.assetsChanged());
+
     const teardown = (): void => {
+        stopFollowingAssets?.();
         host.dispose();
         endpoint.close("the plugin was unloaded");
         channel.port2.close();
         frame.remove();
     };
 
+    let starting: Promise<void> | undefined;
     try {
         await withTimeout(
             new Promise<void>((resolve, reject) => {
                 frame.addEventListener("load", () => resolve(), { once: true });
-                frame.addEventListener("error", () => reject(new Error("The plugin's frame could not be loaded")), { once: true });
+                frame.addEventListener("error", () => reject(new Error(translate("plugins.workspace.error.frameNotLoaded"))), { once: true });
                 frame.src = options.frameUrl;
                 frameContainer(doc).appendChild(frame);
             }),
             LOAD_TIMEOUT_MS,
-            "The plugin's frame did not load in time",
+            translate("plugins.workspace.error.frameNotLoaded"),
         );
         const frameWindow = frame.contentWindow;
         if (!frameWindow) {
-            throw new Error("The plugin's frame has no window");
+            throw new Error(translate("plugins.workspace.error.frameNotLoaded"));
         }
         // Addressed to the plugin's own origin, so the port can only land in the document Studio
         // served there - never in something the frame was navigated to instead.
         const handshake: RealmHandshake = { type: REALM_HANDSHAKE };
         frameWindow.postMessage(handshake, frameOrigin, [channel.port2]);
+        // The document loads whether or not the script in it did. One that is missing would
+        // otherwise look like a plugin that takes for ever.
+        await withTimeout(endpoint.call(REALM_HELLO), HELLO_TIMEOUT_MS, translate("plugins.workspace.error.frameNotStarted"));
         await withTimeout(
             endpoint.call(REALM_LOAD, options.entryUrl),
             LOAD_TIMEOUT_MS,
-            "The plugin did not finish loading in time",
+            translate("plugins.workspace.error.entryNotLoaded"),
         );
+        const setup = endpoint.call(REALM_SETUP).then(() => undefined);
+        if (!await settledWithin(setup, SETUP_WAIT_MS)) {
+            starting = setup;
+            options.log?.("info", `[plugin:${pluginId}] setup is still running`);
+        }
     } catch (error) {
         teardown();
         throw error;
@@ -141,6 +190,7 @@ export async function loadFramedPlugin(options: FramedPluginOptions): Promise<Fr
     let disposed = false;
     return {
         host,
+        ...(starting ? { starting } : {}),
         dispose: async () => {
             if (disposed) {
                 return;

@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginApp } from "@/plugin";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
 import { loadFramedPlugin } from "./framedPlugin";
-import { REALM_HANDSHAKE, REALM_LOAD, REALM_UNLOAD } from "./protocol";
+import { translate } from "@/lib/i18n";
+import { REALM_HANDSHAKE, REALM_HELLO, REALM_LOAD, REALM_SETUP, REALM_UNLOAD } from "./protocol";
 import { createRealmPluginApp } from "./realmApp";
 
 const FRAME_URL = "app://pf-0123456789abcdef0123456789abcdef/frame.html";
@@ -113,8 +114,11 @@ function frameScript(setup: (app: PluginApp) => unknown) {
         const ready = createRealmPluginApp(endpoint);
         let cleanup: unknown;
         endpoint.expose({
-            [REALM_LOAD]: async (entryUrl: string) => {
+            [REALM_HELLO]: () => true,
+            [REALM_LOAD]: (entryUrl: string) => {
                 record.entry = entryUrl;
+            },
+            [REALM_SETUP]: async () => {
                 const { app, settled } = await ready;
                 cleanup = await setup(app);
                 await settled();
@@ -131,6 +135,20 @@ function frameScript(setup: (app: PluginApp) => unknown) {
 }
 
 const cleanups: Array<() => void> = [];
+
+/** Let whatever is on its way through the message ports arrive. */
+async function settlePorts(): Promise<void> {
+    for (let turn = 0; turn < 20; turn += 1) {
+        await new Promise<void>(resolve => {
+            const channel = new MessageChannel();
+            channel.port2.onmessage = () => {
+                channel.port1.close();
+                resolve();
+            };
+            channel.port1.postMessage(0);
+        });
+    }
+}
 
 afterEach(() => {
     cleanups.splice(0).forEach(run => run());
@@ -197,19 +215,101 @@ describe("running a plugin in a frame of its own", () => {
         await vi.waitFor(() => expect(actionCleanup).toHaveBeenCalledTimes(1));
     });
 
-    it("gives up on a frame that never answers, and removes it", async () => {
+    it("gives up soon on a frame whose script never answers, saying it is Studio's part that did not start", async () => {
         vi.useFakeTimers();
         try {
             const { app } = hostApp();
-            // A frame whose script never serves the channel - a document that failed to load, say.
+            // The document loads without its script: the script is a file of its own, and missing.
             const fake = fakeDocument(() => null);
             const load = loadFramedPlugin({ app, frameUrl: FRAME_URL, entryUrl: ENTRY_URL, testProtocolVersion: 2, document: fake.doc });
-            const outcome = expect(load).rejects.toThrow(/did not finish loading in time/);
-            await vi.advanceTimersByTimeAsync(31_000);
+            const outcome = expect(load).rejects.toThrow(translate("plugins.workspace.error.frameNotStarted"));
+            await vi.advanceTimersByTimeAsync(11_000);
             await outcome;
             expect(fake.frames()).toHaveLength(0);
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it("gives up on an entry that never finishes loading, in the editor's language", async () => {
+        vi.useFakeTimers();
+        try {
+            const { app } = hostApp();
+            const fake = fakeDocument(port => {
+                const endpoint = createRealmEndpoint(port, { label: "frame" });
+                endpoint.expose({ [REALM_HELLO]: () => true, [REALM_LOAD]: () => new Promise(() => undefined) });
+                return endpoint;
+            });
+            cleanups.push(fake.closeFrameEndpoints);
+            const load = loadFramedPlugin({ app, frameUrl: FRAME_URL, entryUrl: ENTRY_URL, testProtocolVersion: 2, document: fake.doc });
+            const outcome = expect(load).rejects.toThrow(translate("plugins.workspace.error.entryNotLoaded"));
+            // Ports deliver on real turns of the event loop, which fake timers do not take.
+            await settlePorts();
+            await vi.advanceTimersByTimeAsync(31_000);
+            await outcome;
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("goes on without a plugin whose setup is waiting for the author, and says how it ended when it has", async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+            const { app } = hostApp();
+            let answer: () => void = () => undefined;
+            const prompted = new Promise<void>(resolve => {
+                answer = resolve;
+            });
+            const fake = fakeDocument(frameScript(async realmApp => {
+                await prompted;
+                realmApp.services.ui.actions.register({ id: "com.example.demo.a", onClick: () => undefined } as never);
+            }));
+            cleanups.push(fake.closeFrameEndpoints);
+            const load = loadFramedPlugin({ app, frameUrl: FRAME_URL, entryUrl: ENTRY_URL, testProtocolVersion: 2, document: fake.doc });
+            await settlePorts();
+            await vi.advanceTimersByTimeAsync(60_000);
+            const framed = await load;
+            cleanups.push(() => void framed.dispose());
+            expect(fake.frames()).toHaveLength(1);
+            expect(framed.starting).toBeInstanceOf(Promise);
+
+            answer();
+            await framed.starting;
+            expect(app.services.ui.actions.register).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("follows the project's assets from before the plugin's code runs, until it is unloaded", async () => {
+        const { app } = hostApp();
+        let changed: (() => void) | undefined;
+        const stop = vi.fn();
+        let catalogue: Record<string, Record<string, unknown>> = {};
+        (app.services.assets as { getMap: unknown }).getMap = () => catalogue;
+        let seen: unknown;
+        const fake = fakeDocument(frameScript(async realmApp => {
+            // Imported while setup is still waiting for something.
+            catalogue = { image: { a1: { id: "a1", type: "image" } } };
+            changed!();
+            await vi.waitFor(() => expect(realmApp.services.assets.get("image" as never, "a1")).toBeDefined());
+            seen = realmApp.services.assets.get("image" as never, "a1");
+        }));
+        cleanups.push(fake.closeFrameEndpoints);
+        const framed = await loadFramedPlugin({
+            app,
+            frameUrl: FRAME_URL,
+            entryUrl: ENTRY_URL,
+            testProtocolVersion: 2,
+            document: fake.doc,
+            followAssets: listener => {
+                changed = listener;
+                return stop;
+            },
+        });
+        expect(seen).toEqual({ id: "a1", type: "image" });
+        expect(stop).not.toHaveBeenCalled();
+        await framed.dispose();
+        expect(stop).toHaveBeenCalledTimes(1);
     });
 });

@@ -56,7 +56,7 @@ export interface WorkspacePluginActivityState {
     activityOf: (plugin: PluginListItem) => PluginActivity;
 }
 
-const EMPTY_ACTIVITY: WorkspacePluginActivity = { running: [], failed: {} };
+const EMPTY_ACTIVITY: WorkspacePluginActivity = { running: [], starting: [], failed: {} };
 const NO_SUPPRESSION: ReadonlySet<string> = new Set<string>();
 
 /**

@@ -88,11 +88,16 @@ export type RealmHandshake = {
 /**
  * What the frame exposes to Studio, beside the mirror updates the app itself listens for.
  *
- *  - `realm.load(entryUrl)`: import the plugin's entry, run its `setup`, and resolve once Studio
- *    has accepted everything it registered - or reject with why not.
+ *  - `realm.hello()`: answers. That it does says the frame's script is there and running.
+ *  - `realm.load(entryUrl)`: import the plugin's entry, and check that it is one.
+ *  - `realm.setup()`: run its `setup`, and resolve once Studio has accepted everything it
+ *    registered - or reject with why not. Apart from the import because it may take as long as it
+ *    likes: `setup` can wait for the author.
  *  - `realm.unload()`: run the cleanup `setup` returned.
  */
+export const REALM_HELLO = "realm.hello";
 export const REALM_LOAD = "realm.load";
+export const REALM_SETUP = "realm.setup";
 export const REALM_UNLOAD = "realm.unload";
 
 /**

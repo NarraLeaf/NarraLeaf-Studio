@@ -122,6 +122,12 @@ export type WorkspacePluginLoadResult =
         pluginId: string;
         ok: true;
         cleanup?: PluginCleanup;
+        /**
+         * Set when the plugin's `setup` was still running as this was answered: it is waiting for
+         * the author, or for something slow. Resolves to how it ended, or to null when the plugin
+         * was stopped before it did.
+         */
+        late?: Promise<WorkspacePluginLoadResult | null>;
     }
     | {
         pluginId: string;
@@ -249,6 +255,9 @@ export function pluginEntryImportSpecifier(entryUrl: string): string {
     return `${entryUrl}${entryUrl.includes("?") ? "&" : "?"}nlsLoad=${pluginEntryLoadSerial}`;
 }
 
+/** What undoes a plugin that was run, and - while its `setup` has not finished - how that will end. */
+type RunningPluginEntry = { undo: () => Promise<void>; starting?: Promise<void> };
+
 /**
  * Run a plugin's entry and answer with what undoes it.
  *
@@ -260,8 +269,9 @@ async function runPluginEntry(
     ctx: WorkspaceContext,
     descriptor: WorkspacePluginDescriptor,
     app: PluginApp,
-): Promise<() => Promise<void>> {
+): Promise<RunningPluginEntry> {
     if (descriptor.frameUrl) {
+        const assetEvents = ctx.services.get<AssetsService>(Services.Assets).getEvents();
         const uiStore = ctx.services.get<UIService>(Services.UI).getStore();
         const framed = await loadFramedPlugin({
             app,
@@ -275,37 +285,39 @@ async function runPluginEntry(
                 isOpen: tabId => uiStore.getEditorTabs().some(tab => tab.id === tabId),
                 close: tabId => uiStore.closeEditorTab(tabId),
             },
+            // The catalogue is too large to compare on every exchange, so its changes are
+            // announced. `groupsUpdated` among them: it is all that is said when the whole library
+            // is read again from disk - a version restored, a past one opened.
+            followAssets: changed => {
+                const stops = [
+                    assetEvents.on("updated", changed),
+                    assetEvents.on("deleted", changed),
+                    assetEvents.on("imported", changed),
+                    assetEvents.on("groupsUpdated", changed),
+                ];
+                return () => {
+                    for (const stop of stops) {
+                        stop();
+                    }
+                };
+            },
         });
-        // The catalogue is too large to compare on every exchange, so its changes are announced.
-        const assetEvents = ctx.services.get<AssetsService>(Services.Assets).getEvents();
-        const onAssetsChanged = (): void => {
-            framed.host.assetsChanged();
-            framed.host.refresh();
-        };
-        const stopFollowingAssets = [
-            assetEvents.on("updated", onAssetsChanged),
-            assetEvents.on("deleted", onAssetsChanged),
-            assetEvents.on("imported", onAssetsChanged),
-        ];
-        return async () => {
-            for (const stop of stopFollowingAssets) {
-                stop();
-            }
-            await framed.dispose();
-        };
+        return { undo: () => framed.dispose(), starting: framed.starting };
     }
 
     const mod = await import(pluginEntryImportSpecifier(descriptor.entryUrl)) as PluginModule;
     const definition = resolvePluginDefinition(mod);
     const setupResult = await definition.setup(app);
-    return async () => {
-        if (typeof setupResult === "function") {
-            try {
-                await setupResult();
-            } catch (error) {
-                console.error(`[plugin:${descriptor.plugin.id}] cleanup failed:`, error);
+    return {
+        undo: async () => {
+            if (typeof setupResult === "function") {
+                try {
+                    await setupResult();
+                } catch (error) {
+                    console.error(`[plugin:${descriptor.plugin.id}] cleanup failed:`, error);
+                }
             }
-        }
+        },
     };
 }
 
@@ -316,7 +328,7 @@ async function loadWorkspacePlugin(
     const runtime = createPluginPrivilegedFacade(descriptor.plugin);
     const { app, dispose } = createPluginApp(ctx, descriptor, runtime.app);
     try {
-        const undo = await runPluginEntry(ctx, descriptor, app);
+        const { undo, starting } = await runPluginEntry(ctx, descriptor, app);
         const cleanup = async () => {
             await undo();
             dispose();
@@ -324,26 +336,67 @@ async function loadWorkspacePlugin(
         };
 
         await getInterface().plugins.reportLoadError(descriptor.plugin.id, null);
-        workspacePluginSession(ctx).markLoaded(descriptor.plugin.id, cleanup);
+        workspacePluginSession(ctx).markLoaded(descriptor.plugin.id, cleanup, starting !== undefined);
         return {
             pluginId: descriptor.plugin.id,
             ok: true,
             cleanup,
+            ...(starting ? { late: followLateSetup(ctx, descriptor, starting, cleanup) } : {}),
         };
     } catch (error) {
         // Reclaim any registrations made before setup failed.
         dispose();
         runtime.revoke();
-        const message = error instanceof Error ? error.message : String(error);
-        await getInterface().plugins.reportLoadError(descriptor.plugin.id, message);
-        workspacePluginSession(ctx).markFailed(descriptor.plugin.id, message);
-        return {
-            pluginId: descriptor.plugin.id,
-            pluginName: pluginDisplayName(descriptor.manifest, i18nStore.getLocale()) || descriptor.plugin.id,
-            ok: false,
-            error: message,
-        };
+        return recordLoadFailure(ctx, descriptor, error);
     }
+}
+
+async function recordLoadFailure(
+    ctx: WorkspaceContext,
+    descriptor: WorkspacePluginDescriptor,
+    error: unknown,
+): Promise<WorkspacePluginLoadResult> {
+    const message = error instanceof Error ? error.message : String(error);
+    await getInterface().plugins.reportLoadError(descriptor.plugin.id, message);
+    workspacePluginSession(ctx).markFailed(descriptor.plugin.id, message);
+    return {
+        pluginId: descriptor.plugin.id,
+        pluginName: pluginDisplayName(descriptor.manifest, i18nStore.getLocale()) || descriptor.plugin.id,
+        ok: false,
+        error: message,
+    };
+}
+
+/**
+ * See a plugin's `setup` through after the load has gone on without it.
+ *
+ * It counts as running meanwhile - what it has registered so far works, and it can be switched
+ * off like any other - so what is left is to say when the rest of it is there, or to take it all
+ * back when `setup` fails after all. In the session's queue, so that neither happens in the middle
+ * of the plugin being stopped; and only for the run it belongs to, since the plugin may have been
+ * stopped and started again by then.
+ */
+async function followLateSetup(
+    ctx: WorkspaceContext,
+    descriptor: WorkspacePluginDescriptor,
+    starting: Promise<void>,
+    cleanup: () => Promise<void>,
+): Promise<WorkspacePluginLoadResult | null> {
+    const pluginId = descriptor.plugin.id;
+    const session = workspacePluginSession(ctx);
+    const outcome = await starting.then(() => null, error => ({ error: error as unknown }));
+    return session.enqueue(async () => {
+        if (!session.isRunningAs(pluginId, cleanup)) {
+            return null;
+        }
+        if (outcome === null) {
+            // Again, for whoever reads what plugins contribute when one starts.
+            session.markLoaded(pluginId, cleanup);
+            return { pluginId, ok: true, cleanup };
+        }
+        await session.unload(pluginId);
+        return recordLoadFailure(ctx, descriptor, outcome.error);
+    });
 }
 
 export function resolvePluginDefinition(mod: PluginModule) {
