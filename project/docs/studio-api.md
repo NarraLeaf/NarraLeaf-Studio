@@ -81,7 +81,7 @@ workspace 卸载时会执行返回的 cleanup，并撤销该插件 renderer 会�
 | `workspace` | `frozen`、`freezeReason`、`onFreezeChange(listener)`、`registerReloader(reload)` |
 | `assets` | `getMap()`、`list(type)`、`get(type, id)`、`fetch(asset)`、`createObjectUrl(asset)`、`revokeObjectUrl(url)` |
 | `i18n` | `locale`、`onLocaleChange(listener)`、`formatNumber` / `formatDate` / `formatList`、`createTranslator(bundle)` |
-| `ui` | `panels`、`actions`、`editors`、`keybindings`、`notifications` |
+| `ui` | `panels`、`actions`、`editors`、`keybindings`、`context`、`notifications` |
 | `widgets` | `register`、`registerMany`、`get`、`list`、`has` |
 | `inlineTextEffects` | `register`、`registerMany` |
 | `blueprintNodes` | `register`、`registerMany`、`registerDynamicSelectOptionsSource`、`notifyDynamicSelectOptionsChanged` |
@@ -229,7 +229,7 @@ type ActionDefinition = {
   order?: number;
   disabled?: boolean;
   visible?: boolean;
-  when?: (context: FocusContext) => boolean;
+  when?: string; // 条件表达式，见下文「when 与上下文键」
   badge?: string | number;
   group?: string;
   allowInEditable?: boolean;
@@ -283,7 +283,7 @@ type Keybinding = {
   key: string;
   description?: string;
   handler: (context: FocusContext) => void | Promise<void>;
-  when?: (context: FocusContext) => boolean;
+  when?: string; // 条件表达式，见下文「when 与上下文键」
   allowInEditable?: boolean;
 };
 
@@ -295,6 +295,51 @@ type FocusContext = {
 
 `key` 用 `+` 连接修饰键与按键，例如 `"mod+shift+r"`。**`mod` 在 macOS 上是 Cmd、在其他平台是 Ctrl；`cmd` / `meta`
 在所有平台都表示 Meta 键**，写 `cmd+…` 的快捷键在 Windows 与 Linux 上按不出来。另有 `ctrl`、`alt`（`option`）、`shift`。
+
+### when 与上下文键
+
+动作、菜单项和快捷键的 `when` 是一条**表达式**：Studio 每次绘制工具栏、打开菜单或收到按键时自己求值，决定这一项此刻是否提供。
+
+```ts
+app.services.ui.actions.register({
+  id: "com.example.notes.export",
+  label: "Export notes",
+  when: "focus.area == 'editor' && notes.hasSelection",
+  onClick: () => exportNotes(),
+});
+
+// 表达式里用到的值由插件随时更新，Studio 之后按新值求值
+app.services.ui.context.set("notes.hasSelection", true);
+app.services.ui.context.set("notes.hasSelection", null); // null 清除这个键
+```
+
+表达式的写法：
+
+| 写法 | 含义 |
+| --- | --- |
+| `notes.open` | 键有值且不是 `false`、`0`、空文本时为真；没设过的键为假 |
+| `!notes.open` | 取反 |
+| `a == 'text'`、`a != 2`、`a == b` | 相等比较，不做类型转换（数字 `2` 不等于文本 `'2'`） |
+| `a && b`、`a \|\| b`、`( … )` | 与、或、分组；`!` 先于 `&&`，`&&` 先于 `\|\|` |
+
+值可以是单引号或双引号文本、数字、`true`、`false`。没有函数调用、属性访问和算术。写错的表达式在注册那一行抛出，错误信息指明是第几个字符。
+
+Studio 提供的键（只读，插件不能设置）：
+
+| 键 | 值 |
+| --- | --- |
+| `focus.area` | 作者当前所在的区域：`left-panel`、`right-panel`、`bottom-panel`、`editor`、`editor-tabs`、`action-bar`、`dialog`、`none` |
+| `focus.target` | 该区域里的面板 ID 或编辑器 tab ID；没有时未设置 |
+| `workspace.frozen` | 项目是否处于冻结状态 |
+
+其余的键都是插件自己的，用 `app.services.ui.context.set(key, value)` 设置：
+
+- 键由字母、数字、`_`、`.` 组成，以字母开头，最长 64 个字符；`focus.`、`workspace.`、`studio.` 开头的键属于 Studio，设置时抛错。
+- 值是文本（最长 200 个字符）、数字或布尔值；每个插件最多 64 个键。
+- 键只对本插件的表达式可见，别的插件读不到。
+- 表达式的结果不会回传给插件：插件无法借 `when` 得知作者的焦点在哪。
+
+仍在 Studio 页面内运行的插件可以继续给 `when` 传函数 `(context: FocusContext) => boolean`；在独立帧里运行的插件只接受表达式，传函数会在注册时抛错。新写的插件请一律用表达式。
 
 ### Notifications
 

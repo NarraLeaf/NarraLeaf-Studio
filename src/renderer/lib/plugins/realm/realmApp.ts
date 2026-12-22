@@ -26,14 +26,9 @@ import type {
     PluginWordsSource,
     BlueprintInspectorParamSelectOption,
 } from "@/plugin";
-import type {
-    ActionDefinition,
-    ActionGroup,
-    ActionMenuItem,
-    EditorTabDefinition,
-    PanelDefinition,
-} from "@/apps/workspace/registry/types";
-import type { Keybinding } from "@/lib/workspace/services/ui/types";
+import type { EditorTabDefinition, PanelDefinition } from "@/apps/workspace/registry/types";
+import type { PluginActionDefinition, PluginActionGroup, PluginActionMenuItem, PluginKeybinding } from "../pluginWhen";
+import { assertWhenKey, assertWhenValue, parseWhen } from "./when";
 import type { TestDefinition } from "@/lib/testing/types";
 import type {
     PluginTextEditorActionDef,
@@ -184,14 +179,33 @@ export async function createRealmPluginApp(
 
     // --- shaping definitions for the crossing ------------------------------------------------
 
-    const plainAction = (action: ActionDefinition): Record<string, unknown> => {
-        const { icon, when, onClick, ...rest } = action;
-        if (when !== undefined) {
-            warnOnce("action.when", "An action's `when` is not asked of a plugin that runs in a frame of its own; the action is always offered.");
+    /**
+     * `when` crosses as the text it was written as, and is read here first: a mistake in it is
+     * then thrown from the plugin's own call, where its author will look, rather than reported
+     * from Studio's side after the registration has already answered.
+     *
+     * A function cannot cross in any useful way - Studio asks `when` synchronously, while it
+     * draws - and offering the contribution always instead would show an action in exactly the
+     * places its author said it does not belong. So it is refused.
+     */
+    const expression = (when: unknown, whose: string): { when?: string } => {
+        if (when === undefined) {
+            return {};
         }
-        return { ...rest, icon: views.icon(icon), onClick: () => onClick(detachedWorkspace as never) };
+        if (typeof when !== "string") {
+            throw new TypeError(
+                `${whose} \`when\` is an expression in a plugin that runs in a frame of its own - "focus.area == 'editor'" - not a function. `
+                + "Keep what it depends on in a context key: app.services.ui.context.set(key, value).",
+            );
+        }
+        parseWhen(when);
+        return { when };
     };
-    const plainMenuItem = (item: ActionMenuItem): Record<string, unknown> => {
+    const plainAction = (action: PluginActionDefinition): Record<string, unknown> => {
+        const { icon, when, onClick, ...rest } = action;
+        return { ...rest, ...expression(when, "An action's"), icon: views.icon(icon), onClick: () => onClick(detachedWorkspace as never) };
+    };
+    const plainMenuItem = (item: PluginActionMenuItem): Record<string, unknown> => {
         if ("separator" in item && item.separator === true) {
             return { ...item };
         }
@@ -199,23 +213,20 @@ export async function createRealmPluginApp(
             const { icon, items, ...rest } = item;
             return { ...rest, icon: views.icon(icon), items: items.map(plainMenuItem) };
         }
-        return plainAction(item as ActionDefinition);
+        return plainAction(item as PluginActionDefinition);
     };
-    const plainGroup = (group: ActionGroup): Record<string, unknown> => {
+    const plainGroup = (group: PluginActionGroup): Record<string, unknown> => {
         const { icon, actions, items, ...rest } = group;
         return {
             ...rest,
             icon: views.icon(icon),
-            ...(actions ? { actions: actions.map(item => plainMenuItem(item as ActionMenuItem)) } : {}),
+            ...(actions ? { actions: actions.map(item => plainMenuItem(item as PluginActionMenuItem)) } : {}),
             ...(items ? { items: items.map(plainMenuItem) } : {}),
         };
     };
-    const plainKeybinding = (keybinding: Keybinding): Record<string, unknown> => {
+    const plainKeybinding = (keybinding: PluginKeybinding): Record<string, unknown> => {
         const { when, handler, ...rest } = keybinding;
-        if (when !== undefined) {
-            warnOnce("keybinding.when", "A keybinding's `when` is not asked of a plugin that runs in a frame of its own; the binding is always active.");
-        }
-        return { ...rest, handler: () => handler({} as never) };
+        return { ...rest, ...expression(when, "A keybinding's"), handler: () => handler({} as never) };
     };
     const plainTest = (definition: TestDefinition): Record<string, unknown> => {
         const { checkAvailability, parameters, ...rest } = definition;
@@ -466,6 +477,15 @@ export async function createRealmPluginApp(
                 keybindings: {
                     register: keybinding => register("ui.keybindings.register", plainKeybinding(keybinding)),
                     registerMany: keybindings => register("ui.keybindings.registerMany", keybindings.map(plainKeybinding)),
+                },
+                context: {
+                    // Checked here so a bad key throws where it was written; sent, not called, so
+                    // it lands in order with the registrations around it and costs no reply.
+                    set: (key, value) => {
+                        assertWhenKey(key);
+                        assertWhenValue(value);
+                        endpoint.send("ui.context.set", key, value ?? null);
+                    },
                 },
                 notifications: {
                     info: message => endpoint.send("ui.notifications.info", message),

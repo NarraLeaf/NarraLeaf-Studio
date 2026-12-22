@@ -31,8 +31,9 @@ import type { RuntimePluginHost } from "@/lib/ui-editor/runtime/plugins/runtimeP
 import { i18nStore } from "@/lib/i18n/store";
 import { workspacePluginSession } from "./workspacePluginSession";
 import { isActionMenuAction, isActionMenuSeparator } from "@/apps/workspace/components/ui/actionMenuModel";
-import type { ActionGroup, ActionMenuItem } from "@/apps/workspace/registry/types";
+import type { ActionDefinition, ActionGroup, ActionMenuItem } from "@/apps/workspace/registry/types";
 import { guardPluginAction, guardPluginActionGroup, guardPluginPanel } from "./pluginWorkspaceGuard";
+import { createPluginWhenScope, readsContextKeys, type PluginActionDefinition } from "./pluginWhen";
 import { guardPluginWidgetModule } from "./pluginWidgetGuard";
 import { uiTextSitesFromPluginDeclaration } from "@shared/types/ui-editor/textSource";
 import { registerPluginWords } from "@/lib/workspace/services/localization/pluginWords";
@@ -694,6 +695,45 @@ export function createPluginApp(
     // the plugin, because the running game and the command-line checker need them too and neither
     // runs this entry; held for exactly as long as the plugin is.
     track(registerPluginUIStructs(descriptor.plugin.id, descriptor.manifest.contributes.structs));
+    // What this plugin's `when` expressions read, and the actions and menus drawn from them.
+    // Studio's bars and menus read `when` as they draw, and draw again when the store says its
+    // actions changed - so a key that changes is followed by saying exactly that, once, for the
+    // contributions that could look different because of it.
+    const offeredByExpression = { actions: new Map<string, ActionDefinition>(), groups: new Map<string, ActionGroup>() };
+    let redrawQueued = false;
+    const whenScope = createPluginWhenScope({
+        frozen: () => freeze.isFrozen(),
+        changed: () => {
+            if (redrawQueued || (offeredByExpression.actions.size === 0 && offeredByExpression.groups.size === 0)) {
+                return;
+            }
+            redrawQueued = true;
+            queueMicrotask(() => {
+                redrawQueued = false;
+                for (const action of offeredByExpression.actions.values()) {
+                    ui.getStore().updateAction(action);
+                }
+                for (const group of offeredByExpression.groups.values()) {
+                    ui.getStore().updateActionGroup(group);
+                }
+            });
+        },
+    });
+    const registerAction = (action: PluginActionDefinition): PluginCleanup => {
+        assertOwnedId(descriptor.plugin.id, action.id, "action");
+        // The workspace hands `onClick` the live Workspace; the guard swaps in one whose
+        // service registry refuses, so a plugin action cannot reach the default-facade
+        // file system. See `pluginWorkspaceGuard`.
+        const guarded = guardPluginAction(descriptor.plugin.id, whenScope.action(action));
+        ui.getStore().registerAction(guarded);
+        if (typeof action.when === "string") {
+            offeredByExpression.actions.set(action.id, guarded);
+        }
+        return trackReturn(() => {
+            offeredByExpression.actions.delete(action.id);
+            ui.getStore().unregisterAction(action.id);
+        });
+    };
     // One cleanup that disposes every disposer from a registerMany call (LIFO).
     const combine = (disposers: PluginCleanup[]): PluginCleanup => () => {
         for (const disposer of disposers.splice(0).reverse()) {
@@ -924,23 +964,19 @@ export function createPluginApp(
                     })),
                 },
                 actions: {
-                    // The workspace hands `onClick` the live Workspace; the guard swaps in one whose
-                    // service registry refuses, so a plugin action cannot reach the default-facade
-                    // file system. See `pluginWorkspaceGuard`.
-                    register: action => {
-                        assertOwnedId(descriptor.plugin.id, action.id, "action");
-                        ui.getStore().registerAction(guardPluginAction(descriptor.plugin.id, action));
-                        return trackReturn(() => ui.getStore().unregisterAction(action.id));
-                    },
-                    registerMany: actions => combine(actions.map(action => {
-                        assertOwnedId(descriptor.plugin.id, action.id, "action");
-                        ui.getStore().registerAction(guardPluginAction(descriptor.plugin.id, action));
-                        return trackReturn(() => ui.getStore().unregisterAction(action.id));
-                    })),
+                    register: registerAction,
+                    registerMany: actions => combine(actions.map(registerAction)),
                     registerGroup: group => {
                         assertOwnedId(descriptor.plugin.id, group.id, "action group");
-                        ui.getStore().registerActionGroup(confineToOwnMenu(guardPluginActionGroup(descriptor.plugin.id, group)));
-                        return trackReturn(() => ui.getStore().unregisterActionGroup(group.id));
+                        const guarded = confineToOwnMenu(guardPluginActionGroup(descriptor.plugin.id, whenScope.group(group)));
+                        ui.getStore().registerActionGroup(guarded);
+                        if (readsContextKeys(group.actions) || readsContextKeys(group.items)) {
+                            offeredByExpression.groups.set(group.id, guarded);
+                        }
+                        return trackReturn(() => {
+                            offeredByExpression.groups.delete(group.id);
+                            ui.getStore().unregisterActionGroup(group.id);
+                        });
                     },
                 },
                 editors: {
@@ -952,14 +988,17 @@ export function createPluginApp(
                 keybindings: {
                     register: keybinding => {
                         assertOwnedId(descriptor.plugin.id, keybinding.id, "keybinding");
-                        return trackReturn(ui.keybindings.register(keybinding));
+                        return trackReturn(ui.keybindings.register(whenScope.keybinding(keybinding)));
                     },
                     registerMany: keybindings => {
                         for (const keybinding of keybindings) {
                             assertOwnedId(descriptor.plugin.id, keybinding.id, "keybinding");
                         }
-                        return trackReturn(ui.keybindings.registerMany(keybindings));
+                        return trackReturn(ui.keybindings.registerMany(keybindings.map(whenScope.keybinding)));
                     },
+                },
+                context: {
+                    set: (key, value) => whenScope.set(key, value),
                 },
                 notifications: {
                     info: message => ui.notifications.info(message),

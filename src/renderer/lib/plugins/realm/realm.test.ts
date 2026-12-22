@@ -26,6 +26,7 @@ function fakeHostApp() {
     const fetched: unknown[] = [];
     const frameSubscription = { cancel: vi.fn() };
     const frameHandlers: Array<(frame: unknown) => void> = [];
+    const contextSet = vi.fn();
     const notifications = { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() };
     const stat = vi.fn(async (path: string) => ({ path, size: 3 }));
     const registeredNodes: unknown[] = [];
@@ -96,6 +97,7 @@ function fakeHostApp() {
                 actions: { register: take("action"), registerMany: take("actions"), registerGroup: take("group") },
                 keybindings: { register: take("keybinding"), registerMany: take("keybindings") },
                 notifications,
+                context: { set: contextSet },
                 editors: { open: editorOpen, close: editorClose },
             },
             widgets: { list: () => [{ type: "core.button" }] },
@@ -128,6 +130,7 @@ function fakeHostApp() {
 
     return {
         app: app as unknown as PluginApp,
+        contextSet,
         fetched,
         taken,
         cleanups,
@@ -304,24 +307,20 @@ describe("a plugin app across a realm boundary", () => {
 
     it("registers an action without handing the plugin the workspace", async () => {
         const { app, fake, settled } = await connect();
-        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
         const seen: unknown[] = [];
         const dispose = app.services.ui.actions.register({
             id: "com.example.demo.run",
             label: "Run",
             icon: { $$typeof: Symbol.for("react.transitional.element") } as never,
-            when: () => true,
+            when: "focus.area == 'editor' && demo.ready",
             onClick: workspace => void seen.push(workspace),
         });
         await settled();
         const registered = fake.taken.action[0] as { id: string; label: string; icon?: unknown; when?: unknown; onClick: (w: unknown) => void };
         expect(registered.id).toBe("com.example.demo.run");
         expect(registered.label).toBe("Run");
-        expect(registered.when).toBeUndefined();
-        // Dropped out loud, once, so the plugin's author can see why the action is always offered.
-        expect(warn.mock.calls.map(call => String(call[0]))).toEqual([
-            expect.stringMatching(/`when` is not asked/),
-        ]);
+        // As the text it was written as: Studio's side reads and evaluates it.
+        expect(registered.when).toBe("focus.area == 'editor' && demo.ready");
 
         const liveWorkspace = { getContext: () => ({ services: "LIVE" }) };
         registered.onClick(liveWorkspace);
@@ -332,6 +331,73 @@ describe("a plugin app across a realm boundary", () => {
         expect(fake.cleanups[0]).not.toHaveBeenCalled();
         void dispose();
         await vi.waitFor(() => expect(fake.cleanups[0]).toHaveBeenCalledTimes(1));
+    });
+
+    it("carries `when` as an expression on every row of a menu and on a keybinding", async () => {
+        const { app, fake, settled } = await connect();
+        const onClick = (): void => undefined;
+        app.services.ui.actions.registerGroup({
+            id: "com.example.demo.menu",
+            label: "Demo",
+            actions: [{ id: "com.example.demo.a", label: "A", onClick, when: "demo.a" }, { separator: true }],
+            items: [{ id: "com.example.demo.more", label: "More", items: [{ id: "com.example.demo.b", label: "B", onClick, when: "!demo.a" }] }],
+        });
+        app.services.ui.keybindings.register({ id: "com.example.demo.key", key: "ctrl+k", handler: () => undefined, when: "focus.area != 'dialog'" });
+        await settled();
+        const group = fake.taken.group[0] as { actions: Array<{ when?: unknown }>; items: Array<{ items: Array<{ when?: unknown }> }> };
+        expect(group.actions[0]!.when).toBe("demo.a");
+        expect(group.items[0]!.items[0]!.when).toBe("!demo.a");
+        expect((fake.taken.keybinding[0] as { when?: unknown }).when).toBe("focus.area != 'dialog'");
+    });
+
+    it("throws, where it was written, a `when` that is a function or is not an expression", async () => {
+        const { app, fake, settled } = await connect();
+        const onClick = (): void => undefined;
+        // Not offered always instead: that would show it exactly where its author said not to.
+        expect(() => app.services.ui.actions.register({ id: "com.example.demo.fn", label: "Fn", onClick, when: () => true }))
+            .toThrow(/An action's `when` is an expression in a plugin that runs in a frame of its own/);
+        expect(() => app.services.ui.keybindings.register({ id: "com.example.demo.k", key: "ctrl+k", handler: onClick, when: () => true }))
+            .toThrow(/A keybinding's `when` is an expression/);
+        expect(() => app.services.ui.actions.register({ id: "com.example.demo.bad", label: "Bad", onClick, when: "demo.a = 1" }))
+            .toThrow(/`=` is written `==` at character 8/);
+        expect(() => app.services.ui.actions.registerGroup({
+            id: "com.example.demo.menu",
+            label: "Demo",
+            items: [{ id: "com.example.demo.more", label: "More", items: [{ id: "com.example.demo.b", label: "B", onClick, when: "(" }] }],
+        })).toThrow(/stops short/);
+        await settled();
+        expect(fake.taken.action ?? []).toEqual([]);
+        expect(fake.taken.group ?? []).toEqual([]);
+        expect(fake.taken.keybinding ?? []).toEqual([]);
+    });
+
+    it("refuses, on Studio's side too, a `when` that did not arrive as text", async () => {
+        const { realmEndpoint, fake } = await connect();
+        await expect(realmEndpoint.call("ui.actions.register", { id: "com.example.demo.x", label: "X", onClick: () => undefined, when: 1 }))
+            .rejects.toThrow(/An action's `when` is an expression/);
+        await expect(realmEndpoint.call("ui.keybindings.register", { id: "com.example.demo.k", key: "ctrl+k", handler: () => undefined, when: {} }))
+            .rejects.toThrow(/A keybinding's `when` is an expression/);
+        expect(fake.taken.action ?? []).toEqual([]);
+    });
+
+    it("sends a context key as it is set, in order with what is registered around it", async () => {
+        const { app, fake, settled } = await connect();
+        const order: string[] = [];
+        fake.contextSet.mockImplementation((key: string) => void order.push(`set ${key}`));
+        app.services.ui.context.set("demo.ready", true);
+        app.services.ui.actions.register({ id: "com.example.demo.run", label: "Run", onClick: () => undefined, when: "demo.ready" });
+        app.services.ui.context.set("demo.count", 3);
+        app.services.ui.context.set("demo.ready", null);
+        await settled();
+        await vi.waitFor(() => expect(fake.contextSet).toHaveBeenCalledTimes(3));
+        expect(fake.contextSet.mock.calls).toEqual([["demo.ready", true], ["demo.count", 3], ["demo.ready", null]]);
+        expect(order.slice(0, 1)).toEqual(["set demo.ready"]);
+        // A key that could not be held never leaves the frame.
+        expect(() => app.services.ui.context.set("focus.area", "editor")).toThrow(/Studio's own/);
+        expect(() => app.services.ui.context.set("demo.value", {} as never)).toThrow(/A context key holds/);
+        expect(() => app.services.ui.context.set("not a key", 1)).toThrow(/A context key is/);
+        await settled();
+        expect(fake.contextSet).toHaveBeenCalledTimes(3);
     });
 
     it("refuses contributions that would run inside Studio's page, saying why", async () => {

@@ -27,9 +27,9 @@ import type { Asset, PluginApp, PluginBlueprintNodeDef, PluginCleanup, PluginWor
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import { AssetSource } from "@/lib/workspace/services/assets/types";
 import { PanelPosition } from "@/apps/workspace/registry/types";
-import type { ActionDefinition, ActionGroup, ActionMenuItem, PanelDefinition } from "@/apps/workspace/registry/types";
+import type { PanelDefinition } from "@/apps/workspace/registry/types";
+import type { PluginActionDefinition, PluginActionGroup, PluginActionMenuItem, PluginKeybinding } from "../pluginWhen";
 import { translate } from "@/lib/i18n";
-import type { Keybinding } from "@/lib/workspace/services/ui/types";
 import type { BlueprintInspectorParamSelectOption } from "@/lib/ui-editor/blueprint-nodes/types";
 import type { TestDefinition } from "@/lib/testing/types";
 import type { PluginTextEditorActionDef } from "@/lib/workspace/services/ui/textEditorContributions";
@@ -239,48 +239,54 @@ export function createPluginRealmHost(
     /**
      * An action as Studio's store takes it. `onClick` is handed the live workspace by the store;
      * nothing of it is passed on, and nothing could be. `icon` arrives as markup and is drawn as
-     * an image. `when` is dropped: it is a predicate Studio calls synchronously, which cannot be
-     * served from another realm in this shape.
+     * an image. `when` arrives as an expression, which Studio's side of the plugin services reads
+     * and evaluates (`pluginWhen.ts`); anything else in its place is refused there.
      */
-    const hostAction = (raw: unknown): ActionDefinition => {
+    const hostWhen = (when: unknown, whose: string): string | undefined => {
+        if (when !== undefined && typeof when !== "string") {
+            throw new TypeError(`${whose} \`when\` is an expression, written as text.`);
+        }
+        return when;
+    };
+    const hostAction = (raw: unknown): PluginActionDefinition => {
         const action = requireRecord(raw, "An action");
         const onClick = requireFunction(action.onClick, "An action's onClick");
         return {
-            ...(action as unknown as ActionDefinition),
+            ...(action as unknown as PluginActionDefinition),
             icon: views.icon(action.icon),
-            when: undefined,
+            when: hostWhen(action.when, "An action's"),
             onClick: () => {
                 void onClick();
             },
         };
     };
-    const hostMenuItem = (raw: unknown): ActionMenuItem => {
+    const hostMenuItem = (raw: unknown): PluginActionMenuItem => {
         const item = requireRecord(raw, "A menu item");
         if (item.separator === true) {
-            return item as unknown as ActionMenuItem;
+            return item as unknown as PluginActionMenuItem;
         }
         if (Array.isArray(item.items)) {
-            return { ...(item as unknown as ActionMenuItem), icon: views.icon(item.icon), items: item.items.map(hostMenuItem) } as ActionMenuItem;
+            return { ...(item as unknown as PluginActionMenuItem), icon: views.icon(item.icon), items: item.items.map(hostMenuItem) } as PluginActionMenuItem;
         }
         return hostAction(item);
     };
-    const hostGroup = (raw: unknown): ActionGroup => {
+    const hostGroup = (raw: unknown): PluginActionGroup => {
         const group = requireRecord(raw, "An action group");
         return {
-            ...(group as unknown as ActionGroup),
+            ...(group as unknown as PluginActionGroup),
             icon: views.icon(group.icon),
             actions: Array.isArray(group.actions)
-                ? group.actions.map(item => (isRecord(item) && item.separator === true ? item : hostAction(item))) as ActionGroup["actions"]
+                ? group.actions.map(item => (isRecord(item) && item.separator === true ? item : hostAction(item))) as PluginActionGroup["actions"]
                 : undefined,
             items: Array.isArray(group.items) ? group.items.map(hostMenuItem) : undefined,
         };
     };
-    const hostKeybinding = (raw: unknown): Keybinding => {
+    const hostKeybinding = (raw: unknown): PluginKeybinding => {
         const keybinding = requireRecord(raw, "A keybinding");
         const handler = requireFunction(keybinding.handler, "A keybinding's handler");
         return {
-            ...(keybinding as unknown as Keybinding),
-            when: undefined,
+            ...(keybinding as unknown as PluginKeybinding),
+            when: hostWhen(keybinding.when, "A keybinding's"),
             handler: async () => {
                 await handler();
             },
@@ -489,6 +495,8 @@ export function createPluginRealmHost(
         "ui.keybindings.register": (keybinding: unknown) => track(services.ui.keybindings.register(hostKeybinding(keybinding))),
         "ui.keybindings.registerMany": (keybindings: unknown) =>
             track(services.ui.keybindings.registerMany(requireList(keybindings, "Keybindings").map(hostKeybinding))),
+        // The key and the value are checked where they are kept, whoever sent them.
+        "ui.context.set": (key: unknown, value: unknown) => services.ui.context.set(key as string, value as null),
         "ui.notifications.info": notify("info"),
         "ui.notifications.success": notify("success"),
         "ui.notifications.warning": notify("warning"),
