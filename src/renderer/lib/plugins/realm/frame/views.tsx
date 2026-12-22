@@ -25,7 +25,9 @@ import {
     REALM_VIEW_FAILED,
     REALM_VIEW_FREEZE,
     REALM_AMBIENT_VIEW,
+    REALM_MENU_KEYS,
     REALM_VIEW_KEY,
+    isStudioKey,
     REALM_VIEW_MOUNT,
     REALM_VIEW_TIP,
     REALM_VIEW_UNMOUNT,
@@ -111,21 +113,6 @@ function readFreeze(raw: RealmViewFreeze | undefined): RealmViewFreeze {
     return raw && raw.frozen === true ? { frozen: true, reason: String(raw.reason ?? "") } : NOT_FROZEN;
 }
 
-const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta"]);
-/** The keys that walk a menu and choose from it. */
-const MENU_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Home", "End"]);
-
-/**
- * The keys Studio is told about: Escape, the function keys, and anything pressed with Ctrl, Alt
- * or the command key - what a shortcut or a dismissal is made of. Plain typing stays in the view.
- */
-function isStudioKey(event: KeyboardEvent): boolean {
-    if (MODIFIER_KEYS.has(event.key)) {
-        return false;
-    }
-    return event.key === "Escape" || /^F\d{1,2}$/.test(event.key) || event.ctrlKey || event.metaKey || event.altKey;
-}
-
 function applyAppearance(doc: Document, appearance: RealmViewAppearance): void {
     const root = doc.documentElement;
     root.className = appearance.className;
@@ -165,7 +152,7 @@ export function createRealmViews(
             }
             // A context menu that is up is walked with the arrows, as Studio's menus are - and
             // those keys then do nothing else here: no caret moves, no button is pressed.
-            const forMenu = contextMenuIsOpen() && MENU_KEYS.has(event.key);
+            const forMenu = contextMenuIsOpen() && REALM_MENU_KEYS.has(event.key);
             if (forMenu) {
                 event.preventDefault();
             } else if (!isStudioKey(event)) {

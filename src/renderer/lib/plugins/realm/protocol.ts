@@ -199,11 +199,15 @@ export type RealmStandInShow = {
 /**
  * A key press as it crosses.
  *
- * Studio treats every one as if it had been typed into a text field, wherever in the view it was
- * pressed: only the shortcuts Studio allows while typing can fire - opening search, switching
- * tabs, help, starting a preview - and none that acts on the project. That is right for a key
- * pressed in a plugin's text field, and it is also the limit on what a plugin can do by sending
- * keys the author never pressed.
+ * What the frame sends is a request: this key was pressed in the view, the plugin did not answer
+ * it, and Studio may want it. Studio repeats a key in its own page only when the main process saw
+ * that very key go down with focus in that very frame (`FrameInputNotice`), and repeats each one
+ * it saw once. So a plugin can keep a key from Studio by not passing it on, and cannot press one
+ * the author did not.
+ *
+ * A key that is repeated is treated as typed into a text field, wherever in the view it was
+ * pressed: the shortcuts Studio allows while typing fire, as they would for the author typing in
+ * a field of Studio's own, and the others do not.
  */
 export type RealmViewKey = {
     key: string;
@@ -214,6 +218,26 @@ export type RealmViewKey = {
     metaKey: boolean;
     repeat: boolean;
 };
+
+const MODIFIER_KEYS: ReadonlySet<string> = new Set(["Control", "Shift", "Alt", "Meta"]);
+
+/**
+ * The keys that walk a menu and choose from it. They cross only while a context menu of the
+ * plugin's is up, when they are the menu's and do nothing in the view.
+ */
+export const REALM_MENU_KEYS: ReadonlySet<string> = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Home", "End"]);
+
+/**
+ * The keys Studio is told about: Escape, the function keys, and anything pressed with Ctrl, Alt
+ * or the command key - what a shortcut or a dismissal is made of. Plain typing stays in the view.
+ * Asked on both sides: by the frame, to decide what to pass on, and by Studio, of what arrives.
+ */
+export function isStudioKey(key: Pick<RealmViewKey, "key" | "ctrlKey" | "altKey" | "metaKey">): boolean {
+    if (MODIFIER_KEYS.has(key.key)) {
+        return false;
+    }
+    return key.key === "Escape" || /^F\d{1,2}$/.test(key.key) || key.ctrlKey || key.metaKey || key.altKey;
+}
 
 /**
  * The view number of what a plugin shows from no view at all: the dialog an action opens, drawn

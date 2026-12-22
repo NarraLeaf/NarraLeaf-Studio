@@ -904,9 +904,14 @@ describe("a key pressed inside a plugin's view", () => {
         vi.spyOn(document, "activeElement", "get").mockReturnValue(frame);
     };
 
-    it("is repeated in Studio's page as a key typed into a text field, while the author is in that view", async () => {
-        const { frameEndpoint, frame, view, keys, stop } = await mounted();
+    const SEEN = { kind: "key" as const, ...KEY };
+
+    it("is repeated in Studio's page as a key typed into a text field, when the main process saw it pressed there", async () => {
+        const { frameEndpoint, input, frame, view, keys, stop } = await mounted();
         focusOn(frame);
+        input.tell(SEEN);
+        // Seen, and not asked for: the plugin may have answered the key itself.
+        expect(keys).toHaveLength(0);
         await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
         stop();
         expect(keys).toHaveLength(1);
@@ -919,20 +924,100 @@ describe("a key pressed inside a plugin's view", () => {
         expect(frame.parentElement?.contains(target)).toBe(true);
     });
 
-    it("is dropped when the author is somewhere else, and when it is not a key at all", async () => {
-        const { frameEndpoint, frame, view, keys, stop } = await mounted();
-        // Focus is elsewhere in Studio: a plugin cannot press Studio's shortcuts on its own.
-        vi.spyOn(document, "hasFocus").mockReturnValue(true);
-        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
-        // The window is not the one the author is using.
-        vi.spyOn(document, "activeElement", "get").mockReturnValue(frame);
-        vi.spyOn(document, "hasFocus").mockReturnValue(false);
-        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+    it("is not repeated on the frame's word alone, and not twice for one press", async () => {
+        const { frameEndpoint, input, frame, view, keys, stop } = await mounted();
         focusOn(frame);
+        // Nobody pressed anything: a plugin cannot press Studio's shortcuts by saying one was.
+        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+        await frameEndpoint.call(REALM_VIEW_KEY, view, { ...KEY, key: "F5", code: "F5", ctrlKey: false });
+        expect(keys).toHaveLength(0);
+
+        // One press is one key in Studio's page, however often the frame asks.
+        input.tell(SEEN);
+        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+        expect(keys).toHaveLength(1);
+
+        // And it is the key that was pressed, not another the frame would rather have had.
+        input.tell({ ...SEEN, key: "a", code: "KeyA", ctrlKey: false });
+        await frameEndpoint.call(REALM_VIEW_KEY, view, { ...KEY, key: "F5", code: "F5", ctrlKey: false });
+        await frameEndpoint.call(REALM_VIEW_KEY, view, { ...KEY, shiftKey: true });
+        stop();
+        expect(keys).toHaveLength(1);
+    });
+
+    it("is repeated when the frame's asking arrives before the main process's word, and not long after either", async () => {
+        const { frameEndpoint, input, frame, view, keys, stop } = await mounted();
+        focusOn(frame);
+        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+        expect(keys).toHaveLength(0);
+        input.tell(SEEN);
+        expect(keys).toHaveLength(1);
+
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            // Asked for, and nothing seen in time: the asking is forgotten.
+            await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+            vi.setSystemTime(Date.now() + 2000);
+            input.tell(SEEN);
+            expect(keys).toHaveLength(1);
+            // Seen (just now), and asked for long after: that press is over.
+            vi.setSystemTime(Date.now() + 5000);
+            await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
+            expect(keys).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+            stop();
+        }
+    });
+
+    it("is dropped when it is no key of Studio's, when focus is elsewhere, and when it is not a key at all", async () => {
+        const { frameEndpoint, input, frame, view, keys, stop } = await mounted();
+        focusOn(frame);
+        // Plain typing stays in the view, whether or not the frame's own filter was run.
+        input.tell({ ...SEEN, key: "a", code: "KeyA", ctrlKey: false });
+        await frameEndpoint.call(REALM_VIEW_KEY, view, { ...KEY, key: "a", code: "KeyA", ctrlKey: false });
+        // The keys that walk a menu cross only while a menu of the plugin's is up.
+        input.tell({ ...SEEN, key: "Enter", code: "Enter", ctrlKey: false });
+        await frameEndpoint.call(REALM_VIEW_KEY, view, { ...KEY, key: "Enter", code: "Enter", ctrlKey: false });
+        expect(keys).toHaveLength(0);
+
+        input.tell(SEEN);
         await frameEndpoint.call(REALM_VIEW_KEY, view, { ...KEY, key: 7 });
         await frameEndpoint.call(REALM_VIEW_KEY, view, "Escape");
         await frameEndpoint.call(REALM_VIEW_KEY, view + 50, KEY);
+        // What is shown from no view has no frame a key could have been pressed in.
+        await frameEndpoint.call(REALM_VIEW_KEY, REALM_AMBIENT_VIEW, KEY);
+        expect(keys).toHaveLength(0);
+
+        // Seen in the view; by the time the frame asks, focus is somewhere else in Studio.
+        vi.spyOn(document, "activeElement", "get").mockReturnValue(document.body);
+        await frameEndpoint.call(REALM_VIEW_KEY, view, KEY);
         stop();
+        expect(keys).toHaveLength(0);
+    });
+
+    it("lets the keys that walk a menu through while a menu of the plugin's is up", async () => {
+        const { frameEndpoint, input, frame, view, keys, stop } = await mounted();
+        focusOn(frame);
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, {
+                view, standIn: 4, kind: "contextMenu", rect: null,
+                props: { items: [{ id: "a", label: "Alpha" }], position: { x: 5, y: 5 } },
+            });
+        });
+        // The menu takes the key for itself before anything else in the page hears it, so it is
+        // listened for on the way down.
+        const walked: string[] = [];
+        const onWay = (event: KeyboardEvent) => void walked.push(event.key);
+        window.addEventListener("keydown", onWay, true);
+        const down = { ...KEY, key: "ArrowDown", code: "ArrowDown", ctrlKey: false };
+        input.tell({ kind: "key", ...down });
+        await frameEndpoint.call(REALM_VIEW_KEY, view, down);
+        window.removeEventListener("keydown", onWay, true);
+        stop();
+        expect(walked).toEqual(["ArrowDown"]);
         expect(keys).toHaveLength(0);
     });
 });

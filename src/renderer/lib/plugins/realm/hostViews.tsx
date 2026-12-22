@@ -37,6 +37,7 @@ import {
     REALM_TIP_MAX_LENGTH,
     REALM_AMBIENT_KINDS,
     REALM_AMBIENT_VIEW,
+    REALM_MENU_KEYS,
     REALM_STANDINS_PER_VIEW,
     REALM_WORDS_FIELDS_PER_VIEW,
     REALM_STANDIN_EVENT,
@@ -50,9 +51,11 @@ import {
     REALM_VIEW_TIP,
     REALM_VIEW_UNMOUNT,
     REALM_VIEW_UPDATE,
+    isStudioKey,
     type RealmComponentRef,
     type RealmViewAppearance,
     type RealmViewFreeze,
+    type RealmViewKey,
     type RealmViewMount,
     type RealmViewTip,
 } from "./protocol";
@@ -544,6 +547,42 @@ const AUTHOR_CHOICES: ReadonlySet<string> = new Set(["change", "item", "confirm"
 /** A frame of a plugin's that the author can press and type in: a view's, or a dialog's contents. */
 type AuthorTarget = StandInDialogTarget & { dialog: boolean };
 
+/** How long a key the main process saw stays to be asked for by the frame it was pressed in. */
+const SEEN_KEY_MS = 1000;
+/**
+ * How long a key a frame asked for waits to be borne out. The two arrive by different roads -
+ * one from the main process, one from the plugin's frame - and either may be first.
+ */
+const ASKED_KEY_MS = 300;
+const SEEN_KEYS_KEPT = 32;
+const ASKED_KEYS_KEPT = 8;
+
+/** A key as a frame sent it, if it is one. */
+function readKey(raw: unknown): RealmViewKey | null {
+    if (typeof raw !== "object" || raw === null) {
+        return null;
+    }
+    const key = raw as Record<string, unknown>;
+    if (typeof key.key !== "string" || key.key.length === 0 || key.key.length > 32) {
+        return null;
+    }
+    return {
+        key: key.key,
+        code: typeof key.code === "string" ? key.code.slice(0, 32) : "",
+        ctrlKey: key.ctrlKey === true,
+        shiftKey: key.shiftKey === true,
+        altKey: key.altKey === true,
+        metaKey: key.metaKey === true,
+        repeat: key.repeat === true,
+    };
+}
+
+/** Whether two reports are of the same key going down. Not `repeat`: the two ends count it apart. */
+function sameKey(a: RealmViewKey, b: RealmViewKey): boolean {
+    return a.key === b.key && a.code === b.code
+        && a.ctrlKey === b.ctrlKey && a.shiftKey === b.shiftKey && a.altKey === b.altKey && a.metaKey === b.metaKey;
+}
+
 /** Whether the pointer is inside a frame. Only the page knows, and no frame can change the answer. */
 function isUnderPointer(frame: HTMLIFrameElement): boolean {
     return frame.isConnected && frame.matches(":hover");
@@ -768,11 +807,57 @@ export function createPluginViewHost(
             frame.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
         }
     });
-    const stopKeys = input.onKey(() => {
+    /** Keys the main process saw go down inside one of this plugin's frames, not yet asked for. */
+    let seenKeys: Array<{ frame: HTMLIFrameElement; key: RealmViewKey; at: number }> = [];
+    /** Keys the plugin's frame asked to have repeated, which nothing has borne out yet. */
+    let askedKeys: Array<StandInDialogTarget & { key: RealmViewKey; at: number }> = [];
+    /**
+     * Repeat in this page each key that was both seen by the main process and asked for by the
+     * frame it was pressed in - once, and as the main process saw it.
+     *
+     * A key pressed inside a frame never reaches this page. Repeated here it closes the dialog or
+     * menu it was pressed over and reaches Studio's shortcuts - from an element that reads as a
+     * text field, so only the shortcuts Studio allows while typing can fire.
+     */
+    const settleKeys = (): void => {
+        const now = Date.now();
+        seenKeys = seenKeys.filter(seen => now - seen.at <= SEEN_KEY_MS).slice(-SEEN_KEYS_KEPT);
+        askedKeys = askedKeys.filter(asked => now - asked.at <= ASKED_KEY_MS).slice(-ASKED_KEYS_KEPT);
+        for (const asked of [...askedKeys]) {
+            const seen = seenKeys.find(candidate => candidate.frame === asked.frame && sameKey(candidate.key, asked.key));
+            if (!seen) {
+                continue;
+            }
+            seenKeys.splice(seenKeys.indexOf(seen), 1);
+            askedKeys.splice(askedKeys.indexOf(asked), 1);
+            if (!holdsFocus(asked.frame)) {
+                continue;
+            }
+            const KeyEvent = asked.keys.ownerDocument.defaultView?.KeyboardEvent ?? KeyboardEvent;
+            asked.keys.dispatchEvent(new KeyEvent("keydown", { ...seen.key, bubbles: true, cancelable: true }));
+        }
+    };
+    /** Whether a context menu of this plugin's is up: the one time the keys that walk a menu cross. */
+    const menuIsUp = (): boolean => {
+        for (const entry of entries.values()) {
+            for (const state of entry.standIns.values()) {
+                if (state.kind === "contextMenu") {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    const stopKeys = input.onKey(key => {
         const typedIn = disposed ? undefined : authorTargets().find(target => holdsFocus(target.frame));
-        if (typedIn && typedIn.frame === focusGivenTo) {
+        if (!typedIn) {
+            return;
+        }
+        if (typedIn.frame === focusGivenTo) {
             options.onAuthorAct?.();
         }
+        seenKeys.push({ frame: typedIn.frame, key, at: Date.now() });
+        settleKeys();
     });
     const stopTabs = input.onTab(() => {
         const entered = disposed ? undefined : authorTargets().find(target => holdsFocus(target.frame));
@@ -856,33 +941,19 @@ export function createPluginViewHost(
                 entry.showTip({ ...tip, frame });
             },
             [REALM_VIEW_KEY]: (view: unknown, raw: unknown, standIn?: unknown) => {
-                // A key pressed inside a frame never reaches this page either. Repeated here it
-                // closes the dialog or menu it was pressed over, and reaches Studio's shortcuts -
-                // from an element that reads as a text field, so only the shortcuts Studio allows
-                // while typing can fire. See `RealmViewKey`.
+                // The frame asks; what is repeated is decided in `settleKeys`. See `RealmViewKey`.
                 const entry = entries.get(view as number);
                 const target = typeof standIn === "number"
                     ? entry?.dialogs.get(standIn)
-                    : entry && { frame: entry.frame, keys: entry.keys };
-                if (!target || !holdsFocus(target.frame) || typeof raw !== "object" || raw === null) {
+                    : entry && view !== REALM_AMBIENT_VIEW ? { frame: entry.frame, keys: entry.keys } : undefined;
+                const key = readKey(raw);
+                // Asked of what arrives as it was of what was sent: the frame's own filter is the
+                // plugin's to run or not.
+                if (!target || !key || !(isStudioKey(key) || (REALM_MENU_KEYS.has(key.key) && menuIsUp()))) {
                     return;
                 }
-                const key = raw as Record<string, unknown>;
-                if (typeof key.key !== "string" || key.key.length > 32) {
-                    return;
-                }
-                const KeyEvent = target.keys.ownerDocument.defaultView?.KeyboardEvent ?? KeyboardEvent;
-                target.keys.dispatchEvent(new KeyEvent("keydown", {
-                    key: key.key,
-                    code: typeof key.code === "string" ? key.code.slice(0, 32) : "",
-                    ctrlKey: key.ctrlKey === true,
-                    shiftKey: key.shiftKey === true,
-                    altKey: key.altKey === true,
-                    metaKey: key.metaKey === true,
-                    repeat: key.repeat === true,
-                    bubbles: true,
-                    cancelable: true,
-                }));
+                askedKeys.push({ ...target, key, at: Date.now() });
+                settleKeys();
             },
             [REALM_STANDIN_SHOW]: (raw: unknown) => {
                 const { view, state } = sanitizeStandIn(raw, icon);
@@ -939,6 +1010,8 @@ export function createPluginViewHost(
             stopKeys();
             stopTabs();
             focusGivenTo = null;
+            seenKeys = [];
+            askedKeys = [];
             for (const entry of entries.values()) {
                 entry.showTip(null);
             }
