@@ -30,10 +30,10 @@ export const storyVars = {
     },
     saved: {
         title: "セーブ変数",
-        hint: "プロジェクトで定義し、値はセーブファイルに入る",
+        hint: "セーブごとに保存され、ロードするとセーブ時の値に戻る",
     },
     persistent: {
         title: "永続変数",
-        hint: "プロジェクトで定義し、アプリ全体で有効。ブループリントと共有される",
+        hint: "すべてのセーブで共通の値。ロードしても変わらない",
     },
 } satisfies LocaleNamespace<"storyVars">;

@@ -22,10 +22,10 @@ export const storyVars = {
     },
     saved: {
         title: "存檔變數",
-        hint: "在專案裡定義，值儲存在存檔檔案中"
+        hint: "每個存檔各存一份，讀檔時恢復為存檔時的值"
     },
     persistent: {
         title: "持久變數",
-        hint: "在專案中定義，應用程式級，與藍圖共享"
+        hint: "所有存檔共用一份，讀檔不會改變它"
     }
 } satisfies LocaleNamespace<"storyVars">;

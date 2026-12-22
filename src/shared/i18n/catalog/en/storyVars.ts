@@ -37,10 +37,10 @@ export const storyVars = {
     },
     saved: {
         title: "Saved variables",
-        hint: "Defined in the project; the value lives in the save file.",
+        hint: "Kept in each save file: loading a save brings back the value it was saved with.",
     },
     persistent: {
         title: "Persistent variables",
-        hint: "Defined in the project; app-level, shared with blueprints.",
+        hint: "Kept outside the save files: one value for every save, unchanged by loading.",
     },
 } as const;
