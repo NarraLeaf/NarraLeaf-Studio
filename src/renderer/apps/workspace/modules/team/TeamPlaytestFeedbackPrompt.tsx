@@ -73,7 +73,7 @@ export function TeamPlaytestFeedbackPrompt() {
         try {
             const uploaded = await getInterface().team.uploadAttachment(remoteOrigin, project, feedback.dataUrl);
             if (!uploaded.success) {
-                setFailure(uploaded.error ?? t("workspace.shell.team.playtest.failed"));
+                setFailure(t("workspace.shell.team.playtest.failed"));
                 return;
             }
             const thread = await createThread(remoteOrigin, {
@@ -83,7 +83,7 @@ export function TeamPlaytestFeedbackPrompt() {
                 clientId: uploaded.data.attachment.id,
             });
             if (!thread.ok) {
-                setFailure(thread.problem.kind === "refused" ? thread.problem.detail : t("workspace.shell.team.playtest.failed"));
+                setFailure(t("workspace.shell.team.playtest.failed"));
                 return;
             }
             close();

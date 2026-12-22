@@ -1011,8 +1011,8 @@ export const workspace = {
             here: "{name} is editing here",
         },
         assetLock: {
-            theirs: "{name} has locked this asset until {until}. Until then the server refuses changes to it from anybody else.",
-            mine: "You have locked this asset until {until}. Nobody else can change it until then.",
+            theirs: "{name} has locked this asset until {until}. It is read-only until then",
+            mine: "You have locked this asset until {until}. Others cannot edit it until then",
             release: "Unlock",
             dismiss: "Got it",
         },

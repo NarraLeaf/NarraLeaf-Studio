@@ -932,8 +932,8 @@ export const workspace = {
             here: "{name} 正在编辑",
         },
         assetLock: {
-            theirs: "{name} 锁定了这个资源，到 {until}。在那之前，其他人对它的修改都会被服务器拒绝",
-            mine: "你锁定了这个资源，到 {until}。在那之前其他人无法修改它",
+            theirs: "{name} 已锁定该资产，至 {until}，期间为只读",
+            mine: "已锁定该资产，至 {until}，期间其他成员不能修改",
             release: "解锁",
             dismiss: "知道了",
         },

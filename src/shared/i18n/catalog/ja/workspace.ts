@@ -940,8 +940,8 @@ export const workspace = {
             here: "{name} が編集中",
         },
         assetLock: {
-            theirs: "{name} がこのアセットを {until} までロックしています。それまで他の人の変更はサーバーに拒否されます。",
-            mine: "このアセットを {until} までロックしています。それまで他の人は変更できません。",
+            theirs: "{name} が {until} までこのアセットをロックしています。その間は読み取り専用です",
+            mine: "{until} までこのアセットをロックしています。その間、ほかのメンバーは編集できません",
             release: "ロック解除",
             dismiss: "OK",
         },

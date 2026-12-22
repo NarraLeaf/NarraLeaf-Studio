@@ -14,6 +14,8 @@ import { HostVisibility } from "@/lib/components/layout";
 import { hasClosedTabs, reopenLastClosedTab } from "../../session/workspaceClosedTabsStore";
 import { useEditorGroupDrop } from "./useEditorGroupDrop";
 import { EditorGroupDropOverlay } from "./EditorGroupDropOverlay";
+import { EditedAsset } from "../ui/editedAsset";
+import { editorSubjectOf } from "../../modules/lint/problemsScope";
 import { TeamTabPeers } from "../../modules/team/TeamEditingPeers";
 import { tabStripRevealScrollLeft } from "./tabStripReveal";
 import { tabStripOverflow, type StripOverflow } from "./tabStripOverflow";
@@ -29,6 +31,12 @@ import { useTranslation } from "@/lib/i18n";
 import { EDITOR_TAB_BODY_ATTRIBUTE } from "../../hooks/previewTabPromotion";
 import { useShortcutLabels } from "../../hooks/useShortcutLabels";
 import { QUICK_OPEN_BINDING_ID } from "./QuickOpenPicker";
+
+/** The one asset a tab edits, or null for a tab about anything else. */
+function assetOf(tab: { id: string; payload?: unknown }): string | null {
+    const subject = editorSubjectOf(tab);
+    return subject?.kind === "asset" ? subject.assetId : null;
+}
 
 /** The tab menu's rows that a key also runs, by row id, so each row prints its chord. */
 const TAB_MENU_SHORTCUTS: Readonly<Record<string, string>> = {
@@ -734,7 +742,9 @@ export function EditorGroup({ group }: EditorGroupProps) {
                                     the body is not inside the box that just went `display: none`.
                                     This is how it learns to put itself away. */}
                                 <HostVisibility visible={isActive}>
-                                    <tab.component tabId={tab.id} payload={tab.payload} active={isActive} />
+                                    <EditedAsset assetId={assetOf(tab)}>
+                                        <tab.component tabId={tab.id} payload={tab.payload} active={isActive} />
+                                    </EditedAsset>
                                 </HostVisibility>
                             </WorkspacePanelErrorBoundary>
                         </div>

@@ -921,7 +921,6 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
             <TeamAssetRequestPrompt />
             <TeamPlaytestFeedbackPrompt />
             <TeamEditingPeers />
-            <TeamAssetLockNotice />
             <div
                 {...windowRootProps}
                 className={`relative isolate h-screen w-screen flex flex-col bg-surface text-fg${backgroundUrl ? " nl-has-workspace-bg" : ""}`}
@@ -999,6 +998,7 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
                 <ExperimentalNotice />
                 <TeamReconnectBar surface={teamDocuments} />
                 <TeamRoleNotice />
+                <TeamAssetLockNotice />
                 {teamHistoryCollapsed && (
                     <TeamConflictBar surface={teamDocuments} onOpen={() => setTeamHistoryCollapsed(false)} />
                 )}

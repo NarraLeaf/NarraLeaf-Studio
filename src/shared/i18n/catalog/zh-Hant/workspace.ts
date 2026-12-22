@@ -906,8 +906,8 @@ export const workspace = {
                 here: "{name} 正在編輯",
             },
             assetLock: {
-                theirs: "{name} 鎖定了該資源，到 {until}。在那之前，其他人對它的修改都會被伺服器拒絕",
-                mine: "你鎖定了該資源，到 {until}。在那之前其他人無法修改它",
+                theirs: "{name} 已鎖定該資產，至 {until}，期間為唯讀",
+                mine: "已鎖定該資產，至 {until}，期間其他成員不能修改",
                 release: "解鎖",
                 dismiss: "知道了"
             },
