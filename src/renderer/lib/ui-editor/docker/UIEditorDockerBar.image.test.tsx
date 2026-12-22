@@ -63,13 +63,22 @@ function harness(images: UIElement[]) {
             events.get("enteredStateChanged")?.forEach(listener => listener());
         },
     };
+    // How many undo steps have been taken: a write outside a transaction is one of its own.
+    const history = { steps: 0, open: false };
     const documentService = {
+        runSurfaceHistoryTransaction: (_surfaceId: string, action: () => void) => {
+            history.open = true;
+            action();
+            history.open = false;
+            history.steps += 1;
+        },
         getDocument: () => document,
         onDocumentChanged: (listener: () => void) => {
             listeners.add(listener);
             return () => listeners.delete(listener);
         },
         updateElementProps: (id: string, patch: Record<string, unknown>) => {
+            history.steps += history.open ? 0 : 1;
             const current = document.elements[id];
             document.elements[id] = { ...current, props: { ...current.props, ...patch } };
             listeners.forEach(listener => listener());
@@ -77,7 +86,7 @@ function harness(images: UIElement[]) {
     };
     const view = render(<UIEditorDockerBar surfaceId="page" stateService={stateService as never}
         documentService={documentService as never} enableComponents={false} />);
-    return { document, stateService, view };
+    return { document, documentService, history, stateService, view };
 }
 
 function displayed(element: UIElement, variantId: string | null = null) {
@@ -167,6 +176,35 @@ describe("image Docker Bar appearance", () => {
         await commit(radius, 18);
         expect(displayed(document.elements.first).borderRadius).toBe(18);
         expect(displayed(document.elements.second).borderRadius).toBe(18);
+    });
+
+    it("changes several images in one undo step", async () => {
+        const { document, history } = harness([image("first", 3, 1), image("second", 8, 2), image("third", 9, 2)]);
+        await commit(screen.getAllByRole("spinbutton")[0] as HTMLInputElement, 18);
+        expect(["first", "second", "third"].map(id => displayed(document.elements[id]).borderRadius)).toEqual([18, 18, 18]);
+        expect(history.steps).toBe(1);
+    });
+
+    it("cuts a picture for Nine-slice by its size, as the properties panel does", () => {
+        const item = image("image", 7, 4);
+        item.props = {
+            ...item.props,
+            appearance: createInitialImageAppearanceFromProps({ fillType: "image", imageFill: { mode: "cover", assetId: "frame" } }),
+        };
+        const { document, documentService } = harness([item]);
+        const choose = (mode: string, imageSize: () => { width: number; height: number } | null) => {
+            const fit = createImageDockerBarItems({
+                element: document.elements.image, documentService: documentService as never, imageSize,
+            }).find(entry => entry.id === "docker-image-fill-mode");
+            if (fit?.kind === "select") act(() => fit.onChange(mode));
+            return displayed(document.elements.image).imageFill;
+        };
+
+        expect(choose("nineSlice", () => ({ width: 600, height: 390 })))
+            .toMatchObject({ mode: "nineSlice", slice: { top: 130, right: 130, bottom: 130, left: 130 } });
+        // A cut the author has set is kept when the mode is changed away and back.
+        choose("stretch", () => ({ width: 90, height: 90 }));
+        expect(choose("nineSlice", () => ({ width: 90, height: 90 }))).toMatchObject({ slice: { top: 130 } });
     });
 
     it("refreshes a multi-selection when a state applies to only one image", async () => {
