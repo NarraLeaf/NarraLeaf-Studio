@@ -142,6 +142,11 @@ export const build = {
                 other: "{count} 个文件在 {platforms} 上无法播放：{names}",
             },
         },
+        // 「目标」页所选平台不会画出透明部分的叠层素材（/vfx）
+        opaqueOverlay: {
+            one: "{names} 在 Safari 上失去透明效果，将覆盖舞台（{platforms}）",
+            other: "{count} 个叠层素材在 Safari 上失去透明效果，将覆盖舞台（{platforms}）：{names}",
+        },
     },
     // 插件页。字段名与说明都来自插件清单，这里只写密文相关的措辞——密文是这一页唯一
     // 不会显示出来的取值。

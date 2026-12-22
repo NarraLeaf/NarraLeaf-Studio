@@ -1,9 +1,10 @@
 import { GAME_BUILD_FORMATS_BY_PLATFORM, type GameBuildPlatform } from "@shared/types/gameBuild";
+import type { StoryBlock } from "@shared/types/story";
 import { AssetType } from "../../workspace/services/assets/assetTypes";
 import type { LintAlphaProbe, LintAssetEntry, LintContext } from "../context";
 import type { LintFinding, LintRule } from "../types";
 import { isKnownUnused } from "./assets";
-import { blockTarget, eachScene, liveBlocks, storyLocation } from "./story";
+import { blockTarget, eachScene, liveBlocks, storyLocation, type SceneCursor } from "./story";
 
 /**
  * `portability` - what breaks when the project moves to another filesystem or ships to another
@@ -172,15 +173,19 @@ function findUnplayableMedia(
  * author is ticking for the first time - and the build dialog is the only moment they can be told
  * before the build is made. It reads this once and narrows it to the ticked platforms as they change.
  */
-export type PlatformGaps = { media: readonly UnplayableMedia[] };
+export type PlatformGaps = {
+    media: readonly UnplayableMedia[];
+    overlays: readonly OpaqueOverlay[];
+};
 
-export const NO_PLATFORM_GAPS: PlatformGaps = { media: [] };
+export const NO_PLATFORM_GAPS: PlatformGaps = { media: [], overlays: [] };
 
 /** Read {@link PlatformGaps} off a sweep's context. A rule the project turned off finds nothing here either. */
-export function findPlatformGaps(ctx: LintContext): PlatformGaps {
+export async function findPlatformGaps(ctx: LintContext): Promise<PlatformGaps> {
     const checks = (rule: LintFinding["ruleId"]) => ctx.config.severities[rule] !== "off";
     return {
         media: checks("portability/media-format") ? findUnplayableMedia(ctx, EVERY_BUILD_PLATFORM) : [],
+        overlays: checks("portability/vfx-alpha") ? await findOpaqueOverlays(ctx, EVERY_BUILD_PLATFORM) : [],
     };
 }
 
@@ -191,7 +196,7 @@ export function platformGapsFor(gaps: PlatformGaps, platforms: readonly GameBuil
             const affected = gap.platforms.filter(platform => platforms.includes(platform));
             return affected.length > 0 ? [{ ...gap, platforms: affected }] : [];
         });
-    return { media: narrow(gaps.media) };
+    return { media: narrow(gaps.media), overlays: narrow(gaps.overlays) };
 }
 
 /**
@@ -207,6 +212,61 @@ export function platformGapsFor(gaps: PlatformGaps, platforms: readonly GameBuil
  * correct and the difference belongs to the engine.
  */
 const ALPHA_DISCARDING_PLATFORMS: readonly GameBuildPlatform[] = ["ios", "web"];
+
+/** An overlay row whose clip loses its transparency on some platforms, and on which of them. */
+type OpaqueOverlay = SceneCursor & { block: StoryBlock; asset: LintAssetEntry; platforms: GameBuildPlatform[] };
+
+/**
+ * The project's overlay rows that would cover the stage on some of `platforms`.
+ *
+ * `portability/vfx-alpha` says why each of the narrowings below is there.
+ */
+async function findOpaqueOverlays(
+    ctx: LintContext,
+    platforms: readonly GameBuildPlatform[],
+): Promise<OpaqueOverlay[]> {
+    const affected = ALPHA_DISCARDING_PLATFORMS.filter(platform => platforms.includes(platform));
+    if (affected.length === 0) {
+        return [];
+    }
+    const assetsById = new Map(ctx.assets.map(asset => [asset.id, asset]));
+    // One probe per clip rather than per row: an overlay reused across a chapter is one
+    // file, and the answer is a property of its bytes.
+    const probed = new Map<string, LintAlphaProbe>();
+    const overlays: OpaqueOverlay[] = [];
+
+    for (const { entry, scene } of eachScene(ctx)) {
+        for (const block of liveBlocks(scene)) {
+            if (block.kind !== "action" || block.payload.action !== "vfx") {
+                continue;
+            }
+            const payload = block.payload;
+            // Only the row that creates an overlay carries a clip and a blend mode; a later
+            // `/hide petals` cannot change how it composites and has neither field.
+            if (payload.operation !== "create" || !payload.assetId) {
+                continue;
+            }
+            if ((payload.blendMode ?? "normal") !== "normal") {
+                continue;
+            }
+            const asset = assetsById.get(payload.assetId);
+            // A row pointing at nothing is `assets/missing`'s finding. Reporting one row
+            // twice for two unrelated reasons helps nobody.
+            if (!asset || asset.type !== AssetType.Video) {
+                continue;
+            }
+            let probe = probed.get(payload.assetId);
+            if (!probe) {
+                probe = await ctx.io.probeVideoAlpha(payload.assetId);
+                probed.set(payload.assetId, probe);
+            }
+            if (probe.ok && probe.carriesAlpha) {
+                overlays.push({ entry, scene, block, asset, platforms: affected });
+            }
+        }
+    }
+    return overlays;
+}
 
 /**
  * The `{platform}` of a finding: the platforms' display names, which every locale writes the same
@@ -327,56 +387,17 @@ export const PORTABILITY_LINT_RULES: readonly LintRule[] = [
          * common way that happens, and it says nothing whatever about the file.
          */
         async run(ctx) {
-            const affected = ALPHA_DISCARDING_PLATFORMS.filter(platform => ctx.buildPlatforms.includes(platform));
-            if (affected.length === 0) {
-                return [];
-            }
-            const assetsById = new Map(ctx.assets.map(asset => [asset.id, asset]));
-            // One probe per clip rather than per row: an overlay reused across a chapter is one
-            // file, and the answer is a property of its bytes.
-            const probed = new Map<string, LintAlphaProbe>();
-            const findings: LintFinding[] = [];
-
-            for (const { entry, scene } of eachScene(ctx)) {
-                for (const block of liveBlocks(scene)) {
-                    if (block.kind !== "action" || block.payload.action !== "vfx") {
-                        continue;
-                    }
-                    const payload = block.payload;
-                    // Only the row that creates an overlay carries a clip and a blend mode; a later
-                    // `/hide petals` cannot change how it composites and has neither field.
-                    if (payload.operation !== "create" || !payload.assetId) {
-                        continue;
-                    }
-                    if ((payload.blendMode ?? "normal") !== "normal") {
-                        continue;
-                    }
-                    const asset = assetsById.get(payload.assetId);
-                    // A row pointing at nothing is `assets/missing`'s finding. Reporting one row
-                    // twice for two unrelated reasons helps nobody.
-                    if (!asset || asset.type !== AssetType.Video) {
-                        continue;
-                    }
-                    let probe = probed.get(payload.assetId);
-                    if (!probe) {
-                        probe = await ctx.io.probeVideoAlpha(payload.assetId);
-                        probed.set(payload.assetId, probe);
-                    }
-                    if (!probe.ok || !probe.carriesAlpha) {
-                        continue;
-                    }
-                    const params = platformParams(affected);
-                    findings.push({
-                        ruleId: "portability/vfx-alpha",
-                        messageKey: "lint.rule.portabilityVfxAlpha.message",
-                        messageParams: { asset: assetFileName(asset), ...params.messageParams },
-                        messageParamKeys: params.messageParamKeys,
-                        location: storyLocation(entry, scene, block.id),
-                        target: blockTarget(entry, scene, block.id),
-                    });
-                }
-            }
-            return findings;
+            return (await findOpaqueOverlays(ctx, ctx.buildPlatforms)).map(({ entry, scene, block, asset, platforms }) => {
+                const params = platformParams(platforms);
+                return {
+                    ruleId: "portability/vfx-alpha",
+                    messageKey: "lint.rule.portabilityVfxAlpha.message",
+                    messageParams: { asset: assetFileName(asset), ...params.messageParams },
+                    messageParamKeys: params.messageParamKeys,
+                    location: storyLocation(entry, scene, block.id),
+                    target: blockTarget(entry, scene, block.id),
+                };
+            });
         },
     },
 ];

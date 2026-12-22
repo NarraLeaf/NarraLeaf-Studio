@@ -443,8 +443,8 @@ describe("what each platform falls short on", () => {
     const song = asset("bgm", "theme.ogg", { type: AssetType.Audio, ext: "ogg" });
     const clip = asset("cut", "cut.ogv", { type: AssetType.Video, ext: "ogv" });
 
-    it("answers for platforms the project has never been built for", () => {
-        const gaps = findPlatformGaps(mediaContext({ assets: [song, clip], buildPlatforms: [] }));
+    it("answers for platforms the project has never been built for", async () => {
+        const gaps = await findPlatformGaps(mediaContext({ assets: [song, clip], buildPlatforms: [] }));
 
         expect(platformGapsFor(gaps, ["windows"]).media.map(gap => gap.asset.id)).toEqual(["cut"]);
         expect(platformGapsFor(gaps, ["windows", "web"]).media).toEqual([
@@ -454,11 +454,28 @@ describe("what each platform falls short on", () => {
         expect(platformGapsFor(gaps, []).media).toEqual([]);
     });
 
-    it("finds nothing for a rule the project turned off", () => {
-        const ctx = mediaContext({ assets: [song] });
-        const off = { ...ctx, config: { ...ctx.config, severities: { "portability/media-format": "off" as const } } };
+    it("names the overlays that would cover the stage, for the platforms that draw them opaque", async () => {
+        const { ctx } = alphaContext([{ id: "row-1", assetId: "petals" }, { id: "row-2", assetId: "petals", blendMode: "screen" }], {
+            buildPlatforms: [],
+        });
+        const gaps = await findPlatformGaps(ctx);
 
-        expect(findPlatformGaps(ctx).media).toHaveLength(1);
-        expect(findPlatformGaps(off).media).toEqual([]);
+        expect(platformGapsFor(gaps, ["windows", "android"]).overlays).toEqual([]);
+        expect(platformGapsFor(gaps, ["windows", "web"]).overlays.map(gap => [gap.block.id, gap.asset.id, gap.platforms]))
+            .toEqual([["row-1", "petals", ["web"]]]);
+    });
+
+    it("finds nothing for a rule the project turned off", async () => {
+        const { ctx, probeVideoAlpha } = alphaContext([{ id: "row-1", assetId: "petals" }], { assets: [petals(), song] });
+        const project = { ...ctx, referencedAssetIds: new Set(["petals", "bgm"]) };
+        const without = (rule: LintRuleId) =>
+            findPlatformGaps({ ...project, config: { ...ctx.config, severities: { [rule]: "off" as const } } });
+
+        expect(await findPlatformGaps(project)).toMatchObject({ media: [{ gap: "someSafari" }], overlays: [{ platforms: ["ios", "web"] }] });
+        expect(await without("portability/media-format")).toMatchObject({ media: [], overlays: [{}] });
+        probeVideoAlpha.mockClear();
+        expect(await without("portability/vfx-alpha")).toMatchObject({ media: [{}], overlays: [] });
+        // A question the project does not ask spawns nothing.
+        expect(probeVideoAlpha).not.toHaveBeenCalled();
     });
 });

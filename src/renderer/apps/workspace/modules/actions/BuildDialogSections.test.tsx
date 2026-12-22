@@ -379,6 +379,7 @@ describe("ContentSection", () => {
         const songs = ["a.ogg", "b.ogg", "c.ogg", "d.ogg"].map(name => asset(name));
         const gaps = (platforms: GameBuildPlatform[], assets = songs): PlatformGaps => ({
             media: assets.map(entry => ({ asset: entry, platforms, gap: "someSafari" })),
+            overlays: [],
         });
 
         expect(render()).not.toContain("Safari");
@@ -388,8 +389,21 @@ describe("ContentSection", () => {
         expect(render({ platformGaps: gaps(["web", "ios"]) }))
             .toContain("4 files do not play in some versions of Safari (Web, iOS): a.ogg, b.ogg, c.ogg…");
         const clip = { asset: asset("cut.ogv", AssetType.Video), platforms: ["windows" as const], gap: "never" as const };
-        expect(render({ platformGaps: { media: [clip] } }))
+        expect(render({ platformGaps: { media: [clip], overlays: [] } }))
             .toContain("cut.ogv does not play on Windows.");
+    });
+
+    it("names the overlays Safari draws opaque, each clip once however many rows play it", () => {
+        const row = (name: string) => ({
+            asset: { id: name, type: AssetType.Video, name, meta: {}, tags: [] },
+            platforms: ["ios" as const, "web" as const],
+        });
+        const gaps = (...names: string[]) => ({ media: [], overlays: names.map(row) }) as unknown as PlatformGaps;
+
+        expect(render({ platformGaps: gaps("petals.webm", "petals.webm") }))
+            .toContain("petals.webm loses its transparency in Safari and covers the stage (Web, iOS).");
+        expect(render({ platformGaps: gaps("petals.webm", "rain.webm") }))
+            .toContain("2 overlay clips lose their transparency in Safari and cover the stage (Web, iOS): petals.webm, rain.webm");
     });
 
     describe("the notice that this build will not accept patches", () => {

@@ -1436,21 +1436,21 @@ const GAP_NAMES_SHOWN = 3;
 function PlatformGapLines({ gaps }: { gaps: PlatformGaps }) {
     const { t, tn, formatList } = useTranslation();
     const sentences = [
-        { kind: "someSafari" as const, mine: gaps.media.filter(({ gap }) => gap === "someSafari") },
-        { kind: "never" as const, mine: gaps.media.filter(({ gap }) => gap === "never") },
-    ].flatMap(({ kind, mine }) => {
+        { key: "build.content.mediaGap.someSafari" as const, mine: gaps.media.filter(({ gap }) => gap === "someSafari") },
+        { key: "build.content.mediaGap.never" as const, mine: gaps.media.filter(({ gap }) => gap === "never") },
+        { key: "build.content.opaqueOverlay" as const, mine: gaps.overlays },
+    ].flatMap(({ key, mine }) => {
         if (mine.length === 0) {
             return [];
         }
-        const names = formatList(
-            mine.slice(0, GAP_NAMES_SHOWN).map(({ asset }) => assetFileName(asset)),
-            { style: "narrow" },
-        );
+        // By file, because the files are what the sentence names: one clip on six rows is one of them.
+        const files = [...new Map(mine.map(({ asset }) => [asset.id, assetFileName(asset)])).values()];
+        const names = formatList(files.slice(0, GAP_NAMES_SHOWN), { style: "narrow" });
         const platforms = DIALOG_PLATFORMS.filter(platform => mine.some(gap => gap.platforms.includes(platform)));
         return [{
-            kind,
-            text: tn(`build.content.mediaGap.${kind}`, mine.length, {
-                names: mine.length > GAP_NAMES_SHOWN ? `${names}…` : names,
+            key,
+            text: tn(key, files.length, {
+                names: files.length > GAP_NAMES_SHOWN ? `${names}…` : names,
                 platforms: formatList(platforms.map(platform => t(`build.platform.${platform}`)), { style: "narrow" }),
             }),
         }];
@@ -1460,8 +1460,8 @@ function PlatformGapLines({ gaps }: { gaps: PlatformGaps }) {
     }
     return (
         <div className="grid gap-1" data-build-platform-gaps="">
-            {sentences.map(({ kind, text }) => (
-                <p key={kind} className="text-2xs leading-relaxed text-fg-subtle">{text}</p>
+            {sentences.map(({ key, text }) => (
+                <p key={key} className="text-2xs leading-relaxed text-fg-subtle">{text}</p>
             ))}
         </div>
     );

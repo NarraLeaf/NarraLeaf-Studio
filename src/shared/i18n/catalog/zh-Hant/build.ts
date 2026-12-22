@@ -129,6 +129,10 @@ export const build = {
                 one: "{names} 在 {platforms} 上無法播放",
                 other: "{count} 個檔案在 {platforms} 上無法播放：{names}"
             }
+        },
+        opaqueOverlay: {
+            one: "{names} 在 Safari 上失去透明效果，會蓋住舞台（{platforms}）",
+            other: "{count} 個疊層素材在 Safari 上失去透明效果，會蓋住舞台（{platforms}）：{names}"
         }
     },
     pluginConfig: {
