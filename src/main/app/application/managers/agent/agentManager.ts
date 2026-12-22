@@ -349,12 +349,20 @@ export class AgentManager implements AgentMainToolHost {
 
     /** A workspace's report. Called by the IPC handler; `tools` is whatever the window sent. */
     public async reportPluginTools(window: AppWindow<WindowAppType.Workspace>, tools: unknown): Promise<void> {
+        if (this.app.isCommandLineRun()) {
+            // A job serves no agent, so nobody would be offered these, and it never loads the settings
+            // that say which plugins are switched off. Kept, they were read against those settings when
+            // the job's window closed, and the error ended a build that was still being written.
+            return;
+        }
         const sequence = (this.pluginToolReportSequence.get(window) ?? 0) + 1;
         this.pluginToolReportSequence.set(window, sequence);
         const shaped = Array.isArray(tools)
             ? tools.slice(0, 500).map(readAgentPluginToolDescriptor).filter((tool): tool is AgentPluginToolDescriptor => tool !== null)
             : [];
         const checked = shaped.length > 0 ? await this.declaredPluginTools(shaped) : [];
+        // A workspace restored at launch can report before start-up has read the settings.
+        await this.store.load();
         if (this.pluginToolReportSequence.get(window) !== sequence || window.isClosed()) {
             // A newer report is being checked, or there is no window left to hold these.
             return;
@@ -402,6 +410,9 @@ export class AgentManager implements AgentMainToolHost {
 
     /** The plugin tools `tools/list` offers: open workspaces' reports, first report wins a name, blocked plugins left out. */
     private pluginTools(): AgentPluginToolDescriptor[] {
+        if (this.reportedPluginTools.size === 0) {
+            return [];
+        }
         const blocked = new Set(this.store.current.blockedPluginTools);
         const byName = new Map<string, AgentPluginToolDescriptor>();
         for (const window of this.workspaceWindows()) {
