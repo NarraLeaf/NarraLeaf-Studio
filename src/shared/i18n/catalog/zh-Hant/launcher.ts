@@ -160,22 +160,6 @@ export const launcher = {
             versionsUnavailable: "該專案的版本暫無法使用",
             olderVersions: "更早的版本不在此顯示"
         },
-        discussion: {
-            title: "討論",
-            empty: "該專案暫無討論",
-            placeholder: "寫一條留言",
-            add: "新增",
-            resolve: "標記為已解決",
-            reopen: "重新開啟",
-            resolved: "已解決",
-            failed: "留言未發送",
-            unavailable: "無法讀取該專案的討論",
-            watch: "關注",
-            watching: "已關注",
-            watchHint: "專案有改動時通知我",
-            actionFailed: "未能完成，請檢查與伺服器的連線",
-            react: "新增表情回應"
-        },
         forget: {
             action: "從該伺服器移除",
             title: "從該伺服器移除",

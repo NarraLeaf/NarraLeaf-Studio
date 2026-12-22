@@ -22,15 +22,9 @@ import {
     type TeamComment,
     type TeamOverlayRecord,
     type TeamProblem,
-    type TeamProjectTemplate,
-    type TeamReaction,
-    type TeamReactionEmoji,
     type TeamThread,
     type TeamThreadKind,
     type TeamThreadStatus,
-    type TeamTemplateApplied,
-    type TeamWatch,
-    TEAM_REACTIONS,
 } from "@shared/types/team";
 import type {
     VcsServerMember,
@@ -816,130 +810,4 @@ export async function dropOverlay(
 ): Promise<TeamOutcome<TeamAck>> {
     const answered = await teamCall(remoteOrigin, TeamMethod.overlayDrop, { id });
     return answered.ok ? { ok: true, value: {} } : answered;
-}
-
-/* ------------------------------------------------------------------ watches */
-
-function readWatch(value: unknown): TeamWatch | null {
-    const from = record(value);
-    if (from === null) return null;
-    const project = text(from, "project");
-    const createdAt = count(from, "createdAt");
-    if (project === undefined || createdAt === undefined) return null;
-    const scope = text(from, "scope");
-    return { project, createdAt, ...(scope === undefined || scope === "" ? {} : { scope }) };
-}
-
-/** What the caller follows, in one project or everywhere. */
-export async function listWatches(remoteOrigin: string, project?: string): Promise<TeamOutcome<TeamWatch[]>> {
-    const answered = await teamCall(remoteOrigin, TeamMethod.watchesList, project === undefined ? {} : { project });
-    if (!answered.ok) return answered;
-    const watches = readList(answered.value, "watches", readWatch);
-    return watches === null ? unreadable() : { ok: true, value: watches };
-}
-
-/**
- * Follow a project (no scope) or one scene of it (`scene:{id}`), or stop. Answers what the
- * caller follows in that project afterwards.
- */
-export async function setWatch(
-    remoteOrigin: string,
-    input: { project: string; scope?: string; watching: boolean },
-): Promise<TeamOutcome<TeamWatch[]>> {
-    const answered = await teamCall(remoteOrigin, TeamMethod.watchesSet, input);
-    if (!answered.ok) return answered;
-    const watches = readList(answered.value, "watches", readWatch);
-    return watches === null ? unreadable() : { ok: true, value: watches };
-}
-
-/* ---------------------------------------------------------------- reactions */
-
-function readReaction(value: unknown): TeamReaction | null {
-    const from = record(value);
-    if (from === null) return null;
-    const target = text(from, "target");
-    const emoji = text(from, "emoji");
-    const by = from["by"];
-    if (target === undefined || emoji === undefined || !(TEAM_REACTIONS as readonly string[]).includes(emoji)) return null;
-    if (!Array.isArray(by) || by.some(name => typeof name !== "string")) return null;
-    return { target, emoji: emoji as TeamReactionEmoji, by: by as string[] };
-}
-
-/** The reactions on several comments (or chat messages) of one project, flat. */
-export async function listReactions(
-    remoteOrigin: string,
-    input: { project: string; kind: "comment" | "chat"; targets: string[] },
-): Promise<TeamOutcome<TeamReaction[]>> {
-    const answered = await teamCall(remoteOrigin, TeamMethod.reactionsList, input);
-    if (!answered.ok) return answered;
-    const reactions = readList(answered.value, "reactions", readReaction);
-    return reactions === null ? unreadable() : { ok: true, value: reactions };
-}
-
-/** Give one emoji, or take it back if the caller already gave it. Answers that emoji's reaction now. */
-export async function toggleReaction(
-    remoteOrigin: string,
-    input: { project: string; kind: "comment" | "chat"; target: string; emoji: TeamReactionEmoji },
-): Promise<TeamOutcome<TeamReaction>> {
-    const answered = await teamCall(remoteOrigin, TeamMethod.reactionsToggle, input);
-    if (!answered.ok) return answered;
-    const from = record(answered.value);
-    const reaction = from === null ? null : readReaction(from["reaction"]);
-    return reaction === null ? unreadable() : { ok: true, value: reaction };
-}
-
-/* ---------------------------------------------------------------- templates */
-
-function readTemplate(value: unknown): TeamProjectTemplate | null {
-    const from = record(value);
-    if (from === null) return null;
-    const id = text(from, "id");
-    const name = text(from, "name");
-    const createdAt = count(from, "createdAt");
-    const updatedAt = count(from, "updatedAt");
-    const body = record(from["body"]);
-    if (id === undefined || name === undefined || createdAt === undefined || updatedAt === undefined || body === null) return null;
-    const description = text(from, "description");
-    const createdBy = text(from, "createdBy");
-    return {
-        id,
-        name,
-        body: body as TeamProjectTemplate["body"],
-        createdAt,
-        updatedAt,
-        ...(description === undefined || description === "" ? {} : { description }),
-        ...(createdBy === undefined ? {} : { createdBy }),
-    };
-}
-
-/** The project templates on a server. */
-export async function listTemplates(remoteOrigin: string): Promise<TeamOutcome<TeamProjectTemplate[]>> {
-    const answered = await teamCall(remoteOrigin, TeamMethod.templatesList, {});
-    if (!answered.ok) return answered;
-    const templates = readList(answered.value, "templates", readTemplate);
-    return templates === null ? unreadable() : { ok: true, value: templates };
-}
-
-/** Put a template's members, milestones and to-dos into a project. The project's owners only. */
-export async function applyTemplate(
-    remoteOrigin: string,
-    input: { project: string; template: string },
-): Promise<TeamOutcome<TeamTemplateApplied>> {
-    const answered = await teamCall(remoteOrigin, TeamMethod.templatesApply, input);
-    if (!answered.ok) return answered;
-    const from = record(answered.value);
-    const members = from?.["members"];
-    const skipped = from?.["skipped"];
-    const milestones = from === null ? undefined : count(from, "milestones");
-    const todos = from === null ? undefined : count(from, "todos");
-    if (!Array.isArray(members) || !Array.isArray(skipped) || milestones === undefined || todos === undefined) return unreadable();
-    return {
-        ok: true,
-        value: {
-            members: members.filter((name): name is string => typeof name === "string"),
-            skipped: skipped.filter((name): name is string => typeof name === "string"),
-            milestones,
-            todos,
-        },
-    };
 }

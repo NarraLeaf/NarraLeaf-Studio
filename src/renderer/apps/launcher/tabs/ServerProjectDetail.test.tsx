@@ -150,28 +150,6 @@ afterEach(() => {
     bridge.capabilities = [];
 });
 
-/** Add answers for the discussion's own methods, on top of whatever `open` set. */
-function sessionAnswers(answers: Record<string, unknown>): void {
-    for (const [method, value] of Object.entries(answers)) dispatch[method] = { ok: true, value };
-    applyDispatch();
-}
-
-function thread(overrides: Record<string, unknown> = {}) {
-    return {
-        id: "t1",
-        project: PROJECT_ID,
-        anchor: {},
-        kind: "comment",
-        status: "open",
-        createdBy: "ada",
-        createdAt: 1,
-        updatedAt: 1,
-        comments: 1,
-        opening: { id: "c1", thread: "t1", author: "ada", body: "the second act drags", createdAt: 1 },
-        ...overrides,
-    };
-}
-
 describe("a project the server has not read", () => {
     it("says so once, and invents nothing about the work", async () => {
         // The shape a real deployment sends today, both halves of it.
@@ -433,93 +411,15 @@ describe("what the server offers", () => {
     });
 });
 
-/**
- * What people have said about the project, read over the session.
- *
- * The first thing on this page that is not a request. What is asserted is the bargain the
- * whole protocol rests on: a deployment that does not offer conversations draws no section
- * for them, and one that does is asked without anything having been probed.
- */
 describe("the conversations", () => {
-    it("is not drawn at all where the server offers none", async () => {
+    it("are not on this page, even where the server keeps them", async () => {
+        // Said on the row they are about, and in the web console; a second place for the same
+        // conversations was taken off this page.
+        bridge.capabilities = ["session", "comments", "watches", "reactions"];
         open({ detail: detail({ readable: false }), page: null });
         await waitFor(() => expect(panel()).toContain("launcher.servers.detail"));
 
-        // Not empty, not disabled, not a sentence about a server that cannot: absent. The
-        // panel's own reads went over the session, but the conversations were never asked
-        // for, because the capability that would draw them is not on this deployment.
-        expect(document.querySelector("[data-project-discussion]")).toBeNull();
         expect(timesCalled("threads.list")).toBe(0);
-    });
-
-    it("lists what the server holds, naming who said it", async () => {
-        bridge.capabilities = ["session", "comments"];
-        sessionAnswers({ "threads.list": { threads: [thread()] } });
-        open({ detail: detail({ readable: false }), page: null });
-
-        await waitFor(() => {
-            expect(document.querySelector("[data-discussion-thread='t1']")).not.toBeNull();
-        });
-        const row = document.querySelector("[data-discussion-thread='t1']")?.textContent ?? "";
-        expect(row).toContain("the second act drags");
-        expect(row).toContain("ada");
-    });
-
-    it("keeps what it read when the server stops answering, and says it could not refresh", async () => {
-        // Measured on a real server: a restart used to turn two conversations into "nobody
-        // has said anything", which is a different claim entirely.
-        bridge.capabilities = ["session", "comments"];
-        sessionAnswers({ "threads.list": { threads: [thread()] } });
-        open({ detail: detail({ readable: false }), page: null });
-        await waitFor(() => {
-            expect(document.querySelector("[data-discussion-thread='t1']")).not.toBeNull();
-        });
-
-        // The next read fails, as it does the moment a server goes away.
-        bridge.call.mockImplementation(() =>
-            Promise.resolve({
-                success: true,
-                data: { ok: false, problem: { kind: "offline", detail: "ECONNREFUSED" } },
-            }),
-        );
-        fireEvent.click(document.querySelector("[data-discussion-action='settle']") as HTMLElement);
-
-        await waitFor(() => {
-            expect(document.querySelector("[data-discussion-unread]")).not.toBeNull();
-        });
-        // Still there, and the empty state is nowhere near it.
-        expect(document.querySelector("[data-discussion-thread='t1']")).not.toBeNull();
-        expect(document.querySelector("[data-project-discussion]")?.textContent ?? "")
-            .not.toContain("discussion.empty");
-    });
-
-    it("writes a note about the project itself, anchored to nothing", async () => {
-        bridge.capabilities = ["session", "comments"];
-        sessionAnswers({
-            "threads.list": { threads: [] },
-            "threads.create": { thread: thread() },
-        });
-        open({ detail: detail({ readable: false }), page: null });
-
-        await waitFor(() => {
-            expect(document.querySelector("[data-discussion-field='body']")).not.toBeNull();
-        });
-        const field = document.querySelector("[data-discussion-field='body']") as HTMLInputElement;
-        fireEvent.change(field, { target: { value: "where should this go" } });
-        fireEvent.click(document.querySelector("[data-discussion-action='add']") as HTMLElement);
-
-        await waitFor(() => {
-            expect(bridge.call).toHaveBeenCalledWith(
-                ORIGIN,
-                "threads.create",
-                expect.objectContaining({
-                    project: PROJECT_ID,
-                    // Nothing anchored: this is about the project, and a path invented to
-                    // stand for that would be a string on screen nobody wrote.
-                    anchor: {},
-                    body: "where should this go",
-                }),
-            );
-        });
+        expect(timesCalled("watches.list")).toBe(0);
     });
 });

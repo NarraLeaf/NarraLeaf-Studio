@@ -228,24 +228,6 @@ export const launcher = {
             versionsUnavailable: "This project's versions are not available.",
             olderVersions: "Older versions are not shown.",
         },
-        discussion: {
-            title: "Discussion",
-            empty: "No notes on this project.",
-            placeholder: "Write a note",
-            add: "Add",
-            resolve: "Resolve",
-            reopen: "Reopen",
-            resolved: "Resolved",
-            failed: "The note was not sent.",
-            // The list could not be read at all. Never the empty state, which says nobody
-            // has written anything.
-            unavailable: "This project's discussion is not available.",
-            watch: "Watch",
-            watching: "Watching",
-            watchHint: "Be told when this project changes",
-            actionFailed: "That didn't go through. Check the connection to the server",
-            react: "Add a reaction",
-        },
         forget: {
             action: "Remove from this server",
             title: "Remove from this server",
