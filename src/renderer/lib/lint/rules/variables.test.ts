@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { BLUEPRINT_DOCUMENT_SCHEMA_VERSION } from "@shared/types/blueprint/schema";
 import type { BlueprintDocument } from "@shared/types/blueprint/document";
 import {
@@ -1104,6 +1104,12 @@ describe("variables/read-never-written", () => {
 });
 
 describe("variables/condition-never-holds", () => {
+    // The rule loads the scene-graph builder on first use, and with it the story editor's command
+    // registry: seconds of module transform here, which is not what any test below is timing.
+    beforeAll(async () => {
+        await import("@/apps/workspace/modules/story-flow/sceneFlowModel");
+    }, 60_000);
+
     /** +2 twice on the way to `end`, so the most any route can carry into it is 4. */
     function reachableCeiling(guardSource: string, guard: StoryExpr): LintContext {
         return createTestLintContext({

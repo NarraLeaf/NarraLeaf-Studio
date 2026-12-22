@@ -1,9 +1,13 @@
+import path from "path";
 import { describe, expect, it } from "vitest";
 import { appBundlePath, isTranslocated, requirementNamesCertificate } from "./updateMacSupport";
 
 describe("appBundlePath", () => {
     it("climbs from the executable to the .app", () => {
-        expect(appBundlePath("/Applications/NarraLeaf Studio.app/Contents/MacOS/NarraLeaf Studio")).toBe("/Applications/NarraLeaf Studio.app");
+        // `path.resolve` rather than the literal: on Windows an absolute POSIX path resolves onto the
+        // current drive, and this runs only on macOS.
+        expect(appBundlePath("/Applications/NarraLeaf Studio.app/Contents/MacOS/NarraLeaf Studio"))
+            .toBe(path.resolve("/Applications/NarraLeaf Studio.app"));
     });
 
     it("is null outside a bundle", () => {

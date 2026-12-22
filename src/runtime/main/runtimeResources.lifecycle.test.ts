@@ -14,6 +14,7 @@ vi.mock("@narraleaf/bindings/read", () => ({
     openAssetArchive: vi.fn(),
 }));
 
+import { DLC_DIRECTORY_NAME_POSIX, dlcDirectoryCandidates } from "@shared/utils/dlcDelivery";
 import { createRuntimeResources } from "./runtimeResources";
 
 describe("runtime layer discovery", () => {
@@ -85,7 +86,11 @@ describe("runtime layer discovery", () => {
 
         const resources = await createRuntimeResources(appDir, { gameRootDir: root });
         try {
-            expect(resources.installedDlcIds()).toEqual(["lower", "upper"]);
+            // Both files open, in the order this platform prefers the two spellings.
+            expect(resources.installedDlcIds()).toEqual(
+                dlcDirectoryCandidates(process.platform)
+                    .map(name => name === DLC_DIRECTORY_NAME_POSIX ? "lower" : "upper"),
+            );
         } finally {
             await resources.dispose();
         }

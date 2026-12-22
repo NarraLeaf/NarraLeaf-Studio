@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeProjectPath } from "@shared/utils/recentProject";
 import { useRecentProjectIcons, useRecentProjects } from "./useRecentProjects";
 
 type Project = { name: string; path: string; openedAt: number };
@@ -80,6 +81,8 @@ describe("recent project icons", () => {
         expect(iconReads).toHaveLength(2);
         await act(async () => { iconReads[1].resolve({ success: true, data: { icons: [{ path: "/project", icon: "new" }] } }); });
         await act(async () => { iconReads[0].resolve({ success: true, data: { icons: [{ path: "/project", icon: "old" }] } }); });
-        expect(result.current.get("/project")).toBe("new");
+        // Keyed by project identity, whose spelling is the platform's.
+        expect(result.current.size).toBe(1);
+        expect(result.current.get(normalizeProjectPath("/project"))).toBe("new");
     });
 });

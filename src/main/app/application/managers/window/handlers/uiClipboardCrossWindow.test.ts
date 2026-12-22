@@ -98,7 +98,9 @@ beforeAll(async () => {
     b = await vi.importActual("@/lib/ui-editor/commands/uiEditorClipboardBridge");
     bSurface = await vi.importActual("@/lib/ui-editor/commands/uiSurfaceCommands");
     bSurfaceClipboard = await vi.importActual("@/lib/ui-editor/commands/uiSurfaceClipboard");
-});
+    // Two whole copies of the editor's clipboard modules, transformed from source: on a loaded
+    // machine that alone is longer than the default hook timeout.
+}, 60_000);
 
 beforeEach(() => {
     host.handlers.clear();

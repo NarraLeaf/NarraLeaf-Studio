@@ -3,7 +3,9 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 // Exercise the exact engine extension distributed through Yarn, without mounting a Player.
-const patch = readFileSync(path.resolve(".yarn/patches/narraleaf-react-npm-1.5.0-frame-sequence.patch"), "utf8");
+// Read with either line ending: a Windows checkout may write the patch file with CRLF.
+const patch = readFileSync(path.resolve(".yarn/patches/narraleaf-react-npm-1.5.0-frame-sequence.patch"), "utf8")
+    .replace(/\r\n/g, "\n");
 const source = patch
     .split("+++ b/dist/frame-sequence.js\n")[1]
     // The patch carries other files after this one; their lines are not part of the module.
