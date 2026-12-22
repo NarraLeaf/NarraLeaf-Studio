@@ -717,6 +717,7 @@ export const help = {
                 + "- Words written directly on an interface widget are translated like a line: each widget's own "
                 + "words have a row in the translation table, except words made only of digits and symbols, and "
                 + "sample text.\n"
+                + "- Words typed into a blueprint have no row in the table. A blueprint takes words that follow the language from Translation Key Text\n"
                 + "- A translation key is words shared by every widget that names it. They show its words whether "
                 + "or not the project has a source language, and the key is translated once.\n"
                 + "- Removing a key, or bringing in widgets that use a key the project does not have, gives those "

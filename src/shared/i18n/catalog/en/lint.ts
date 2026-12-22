@@ -853,6 +853,23 @@ export const lint = {
                 + "plugins this project uses and the state of each.\n"
                 + "- Delete the node if the plugin is no longer used.",
         },
+        blueprintValueTextUntranslated: {
+            title: "Untranslated text in a value blueprint",
+            description: "Words typed into a blueprint that gives a widget its text, in a project that has a second language",
+            message: "{text} shows as written in every language",
+            help:
+                "In a project with a second language, a text or button takes its words from a value blueprint, and "
+                + "words typed into that blueprint reach its Return Value: in a String node, or on the card of a "
+                + "node such as Concat or Format. Those words have no row in the translation table. Each "
+                + "blueprint is reported once, with the first such words.\n"
+                + "\n"
+                + "The widget shows the words as written, in every language.\n"
+                + "\n"
+                + "- For words that should follow the language, add a translation key and read it with Translation "
+                + "Key Text. Format fills a value into a translated sentence.\n"
+                + "- For words that read the same in every language, set this rule to Off in Project ▸ Project ▸ "
+                + "Project check.",
+        },
         blueprintAssembledAssetName: {
             title: "Asset name assembled at run time",
             description: "An asset is chosen by a name the game puts together while it runs, and the game package does not carry it",
