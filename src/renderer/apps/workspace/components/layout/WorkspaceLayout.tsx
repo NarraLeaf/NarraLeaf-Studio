@@ -57,6 +57,7 @@ import {
     readTeamHistoryCollapsed,
     teamHistoryWidth,
     TeamHistoryRail,
+    TeamConflictBar,
     TeamReconnectBar,
     useTeamDocuments,
 } from "../../modules/team/TeamHistoryRail";
@@ -999,6 +1000,9 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
 
                 <ExperimentalNotice />
                 <TeamReconnectBar surface={teamDocuments} />
+                {teamHistoryCollapsed && (
+                    <TeamConflictBar surface={teamDocuments} onOpen={() => setTeamHistoryCollapsed(false)} />
+                )}
 
                 {/* Main Content. `isolate` seals every z-index inside the docks and the editors into
                     this row, so the window-level layers above it - the floating story preview, the

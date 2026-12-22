@@ -11,6 +11,7 @@ import { TeamHistoryRail, type TeamDocumentsSurface } from "./TeamHistoryRail";
 const project = vi.hoisted(() => ({
     page: { revisions: [] as Array<{ id: string; message?: string; by?: string; at?: number }>, more: false },
     list: vi.fn(),
+    call: vi.fn(),
     compare: vi.fn(),
     preview: vi.fn(),
     override: vi.fn(),
@@ -28,7 +29,14 @@ vi.mock("@/lib/team/useTeam", () => ({
     useTeamConnection: () => project.session,
     useTeamCapability: () => false,
 }));
-vi.mock("@/lib/team/teamCall", () => ({ listProjectHistory: project.list }));
+vi.mock("@/lib/team/teamCall", () => ({
+    listProjectHistory: project.list,
+    teamCall: project.call,
+}));
+vi.mock("./teamProfiles", async original => ({
+    ...(await original<typeof import("./teamProfiles")>()),
+    useTeamProfiles: () => ({ arno: { displayName: "Arno the artist" } }),
+}));
 vi.mock("../../context", () => ({
     useWorkspace: () => ({ context: project.context }),
     useOptionalWorkspace: () => ({ context: project.context }),
@@ -61,6 +69,7 @@ function surface(conflicts: TeamDocView["conflicts"] = []): TeamDocumentsSurface
 beforeEach(() => {
     project.page = { revisions: [], more: false };
     project.list.mockReset();
+    project.call.mockReset().mockResolvedValue({ ok: true, value: { effects: [], more: false } });
     project.compare.mockReset();
     project.preview.mockReset().mockResolvedValue(true);
     project.override.mockReset().mockResolvedValue(true);
@@ -120,10 +129,61 @@ describe("team history names", () => {
         expect(list.textContent).not.toContain("delete-story");
         expect(list.textContent).not.toContain(assetPath);
         expect(list.textContent).not.toContain(blockId.slice(0, 8));
-        fireEvent.click(within(list as HTMLElement).getAllByRole("button", { name: "Apply" })[1]!);
+        fireEvent.click(within(list as HTMLElement).getAllByRole("button", { name: "Use mine" })[1]!);
         await waitFor(() => expect(project.override).toHaveBeenCalledWith(1));
-        const firstButton = within(list as HTMLElement).getAllByRole("button", { name: "Apply" })[0]!;
+        const firstButton = within(list as HTMLElement).getAllByRole("button", { name: "Use mine" })[0]!;
         expect(document.getElementById(firstButton.getAttribute("aria-describedby")!)?.textContent).toContain("New line");
+    });
+
+    it("shows what the project holds now and who changed it, beside what the author wrote", async () => {
+        project.storyDocument.mockReturnValue({ scenes: { [sceneId]: { name: "Arrival", blocks: { [blockId]: { payload: { text: { value: "The other side's line" } } } } } } });
+        project.call.mockResolvedValue({ ok: true, value: { more: false, effects: [
+            { seq: 1, by: "arno", document: { doc: "story", storyId }, op: { op: "update-block", sceneId, blockId } },
+            { seq: 2, by: "ada", document: { doc: "story", storyId }, op: { op: "update-block", sceneId, blockId } },
+            { seq: 3, by: "mia", document: { doc: "story", storyId }, op: { op: "update-block", sceneId, blockId: "another-row" } },
+        ] } });
+        const conflicts = [
+            { kind: "story", storyId, op: { op: "update-block", sceneId, blockId, payload: { action: "narration", text: { value: "New line" } } }, mine: null, reason: "conflict" },
+        ] as unknown as TeamDocView["conflicts"];
+        const view = render(<TeamHistoryRail surface={surface(conflicts)} collapsed={false} onCollapsedChange={() => undefined} />);
+        const card = view.container.querySelector("[data-team-docs-conflicts] li") as HTMLElement;
+        expect(card.textContent).toContain("New line");
+        await waitFor(() => expect(card.querySelector("[data-team-conflict-theirs]")?.textContent).toContain("Arno the artist"));
+        expect(card.querySelector("[data-team-conflict-theirs]")?.textContent).toContain("The other side's line");
+    });
+
+    it("says so on the card when the server refuses the author's version", async () => {
+        project.override.mockResolvedValue(false);
+        const conflicts = [{ kind: "file", path: assetPath, mine: null, reason: "conflict" }] as unknown as TeamDocView["conflicts"];
+        render(<TeamHistoryRail surface={surface(conflicts)} collapsed={false} onCollapsedChange={() => undefined} />);
+        fireEvent.click(screen.getByRole("button", { name: "Use mine" }));
+        expect((await screen.findByRole("alert")).textContent).toBe("The server did not take that edit");
+    });
+
+    it("says so on the version when it cannot be read", async () => {
+        project.page = { revisions: [{ id: revisionId, message: "Earlier" }], more: false };
+        project.preview.mockResolvedValue(false);
+        render(<TeamHistoryRail surface={surface()} collapsed={false} onCollapsedChange={() => undefined} />);
+        fireEvent.click(screen.getByRole("button", { name: "View" }));
+        expect((await screen.findByRole("alert")).textContent).toBe("This version could not be read from the server");
+        project.compare.mockResolvedValue(null);
+        fireEvent.click(screen.getByRole("button", { name: "Compare with now" }));
+        await waitFor(() => expect(project.compare).toHaveBeenCalled());
+        expect(await screen.findByRole("alert")).toBeTruthy();
+    });
+
+    it("reads the versions a machine named in the reader's language", () => {
+        i18nStore.setLocale("zh");
+        project.page = { revisions: [
+            { id: "a", message: "Restored 1e4a32fa8615\n\nTeam snapshot at seq 12" },
+            { id: "b", message: "Create project" },
+            { id: "c", message: "Imported from a project package (樱之丘的来信)" },
+        ], more: false };
+        const view = render(<TeamHistoryRail surface={surface()} collapsed={false} onCollapsedChange={() => undefined} />);
+        expect(view.container.textContent).toContain("恢复到早先的版本");
+        expect(view.container.textContent).toContain("从项目包「樱之丘的来信」导入");
+        expect(view.container.textContent).not.toContain("Create project");
+        expect(view.container.textContent).not.toContain("1e4a32fa8615");
     });
 
     it("names comparison rows from the current project and numbers unreadable stories", async () => {

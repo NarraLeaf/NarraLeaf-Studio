@@ -19,8 +19,9 @@ import { liveDocumentPath } from "@shared/live/sharedDocuments";
 import { teamProjectDocTopic } from "@shared/types/team";
 import type { VcsServerRevision } from "@shared/types/vcs";
 import { useWorkspace } from "../../context";
-import { CommitTodoPicker, useCommitTodos } from "./CommitTodos";
 import { VERSION_RAIL_COLLAPSED_WIDTH, VERSION_RAIL_EXPANDED_WIDTH } from "../../components/layout/versionRailModel";
+import { conflictIds, useConflictAuthors } from "./teamConflictTheirs";
+import { teamPersonName, useTeamProfiles } from "./teamProfiles";
 import { teamVersionLabel } from "./teamVersionLabel";
 
 /** What a screen needs to know about a team project followed through its server. */
@@ -63,12 +64,18 @@ export function useTeamDocuments(): TeamDocumentsSurface {
 const PAGE = 50;
 const COLLAPSED_KEY = "nl.team.history.collapsed";
 
-/** Whether the author folded the team history last time. A per-window convenience. */
+/** What the rail last did, said where it was asked for. */
+type Said = { tone: "done" | "plain" | "failed"; text: string };
+
+/**
+ * Whether the history is folded: it is until the author opens it, and as they left it after that.
+ * It is a column of the window, and most of a day in a team project is not spent looking back.
+ */
 export function readTeamHistoryCollapsed(): boolean {
     try {
-        return globalThis.localStorage?.getItem(COLLAPSED_KEY) === "1";
+        return globalThis.localStorage?.getItem(COLLAPSED_KEY) !== "0";
     } catch {
-        return false;
+        return true;
     }
 }
 
@@ -118,15 +125,14 @@ export function TeamHistoryRail({
     const { context } = useWorkspace();
     const { view, target, service, previewing } = surface;
     const [label, setLabel] = useState("");
-    const [saveFailed, setSaveFailed] = useState(false);
+    const [said, setSaid] = useState<Said | null>(null);
+    /** The version whose view, comparison or restore did not come off, and what is said about it. */
+    const [rowFailed, setRowFailed] = useState<{ revision: string; text: string } | null>(null);
+    const [refused, setRefused] = useState<TeamDocConflict | null>(null);
     const [busy, setBusy] = useState(false);
     const [older, setOlder] = useState<VcsServerRevision[]>([]);
     const [more, setMore] = useState(false);
     const [comparison, setComparison] = useState<{ revision: VcsServerRevision; rows: TeamVersionComparison[] } | null>(null);
-    // A version saved by hand finishes the to-dos ticked for it, as a commit did before team
-    // projects were held by their server.
-    const commitTodos = useCommitTodos();
-    const [todoProblem, setTodoProblem] = useState(0);
     const historyGeneration = useRef(0);
 
     const read = useCallback(
@@ -166,6 +172,11 @@ export function TeamHistoryRail({
         setMore(history.value?.more ?? false);
     }, [history.value, target?.remoteOrigin, target?.project]);
 
+    const conflicts = view?.conflicts ?? NO_CONFLICTS;
+    const authors = useConflictAuthors(collapsed ? null : target, conflicts, view?.seq ?? 0, connection.account?.username);
+    const people = useMemo(() => [...new Set(authors.filter((name): name is string => name !== null))], [authors]);
+    const profiles = useTeamProfiles(target?.remoteOrigin ?? null, people);
+
     if (view === null || target === null || service === null) {
         return null;
     }
@@ -199,34 +210,70 @@ export function TeamHistoryRail({
 
     const save = () => run(async () => {
         const trimmed = label.trim();
-        setSaveFailed(false);
+        setSaid(null);
         const saved = await service.saveVersion(trimmed === "" ? undefined : trimmed).catch(() => null);
         if (saved === null || !saved.ok) {
-            setSaveFailed(true);
+            setSaid({ tone: "failed", text: t("workspace.shell.statusBar.saveFailed") });
+            return;
+        }
+        history.refresh();
+        // Nothing changed since the last version means no new one, and the name typed for it went
+        // nowhere: it stays in the field, and the reason is said.
+        if (saved.value.revision === undefined) {
+            setSaid({ tone: "plain", text: t("workspace.shell.team.docs.nothingToSave") });
             return;
         }
         setLabel("");
-        history.refresh();
-        // Nothing changed since the last version means no new revision: the ticks wait for one.
-        if (saved.value.revision !== undefined) {
-            setTodoProblem(await commitTodos.finish(saved.value.revision));
-        }
+        setSaid({
+            tone: "done",
+            text: trimmed === ""
+                ? t("workspace.shell.team.docs.saved")
+                : t("workspace.shell.team.docs.savedNamed", { name: trimmed }),
+        });
     });
 
-    const restore = (revision: VcsServerRevision, label: string) => run(async () => {
+    /** Do something with one version, and say so on its row when it does not come off. */
+    const onVersion = (revision: VcsServerRevision, failed: string, act: () => Promise<boolean>) => run(async () => {
+        setRowFailed(null);
+        const done = await act().catch(error => {
+            console.warn("[TeamHistory] a version could not be used", error);
+            return false;
+        });
+        if (!done) setRowFailed({ revision: revision.id, text: failed });
+    });
+
+    const restore = (revision: VcsServerRevision, label: string) => onVersion(revision, t("workspace.shell.team.docs.restoreFailed"), async () => {
         const ui = context?.services.get<UIService>(Services.UI);
         const confirmed = ui === undefined
             ? false
             : await ui.showDestructiveConfirm(t("workspace.shell.team.docs.restoreConfirm"), label, t("workspace.shell.team.docs.restore"));
-        if (!confirmed) return;
-        await service.restoreVersion(revision.id);
+        if (!confirmed) return true;
+        const restored = await service.restoreVersion(revision.id);
         history.refresh();
+        return restored.ok;
     });
 
-    const preview = (revision: VcsServerRevision, label: string) => run(() => service.previewVersion(revision.id, label));
-    const compare = (revision: VcsServerRevision) => run(async () => {
+    const preview = (revision: VcsServerRevision, label: string) =>
+        onVersion(revision, t("workspace.shell.team.docs.versionUnreadable"), () => service.previewVersion(revision.id, label));
+    const compare = (revision: VcsServerRevision) => onVersion(revision, t("workspace.shell.team.docs.versionUnreadable"), async () => {
         const rows = await service.compareWithCurrent(revision.id);
         if (rows !== null) setComparison({ revision, rows });
+        return rows !== null;
+    });
+
+    const useMine = (conflict: TeamDocConflict, index: number) => run(async () => {
+        setRefused(null);
+        const taken = await service.overrideConflict(index).catch(() => false);
+        if (!taken) setRefused(conflict);
+    });
+    const keepTheirs = () => run(async () => {
+        // What the author wrote offline is only in these cards; dismissing them is dropping it.
+        const confirmed = await context?.services.get<UIService>(Services.UI).showDestructiveConfirm(
+            t("workspace.shell.team.docs.keepTheirsConfirm"),
+            t("workspace.shell.team.docs.keepTheirsDetail"),
+            t("workspace.shell.team.docs.keepTheirs"),
+        );
+        if (confirmed) service.dismissConflicts();
     });
 
     const stateLine = view.state === "online"
@@ -239,8 +286,9 @@ export function TeamHistoryRail({
         ? { userId: connection.account.id, identity: connection.account.displayName.trim() || connection.account.username }
         : null;
     const summaries = view.conflicts.map((conflict, index) => conflictSummary(conflict, conflictNames.get(conflictPaths[index]!)!, context, t));
+    const mineOf = (summary: ConflictSummary) => (summary.text === null ? summary.location : summary.text);
     const summaryCounts = new Map<string, number>();
-    for (const summary of summaries) summaryCounts.set(summary, (summaryCounts.get(summary) ?? 0) + 1);
+    for (const summary of summaries) summaryCounts.set(mineOf(summary), (summaryCounts.get(mineOf(summary)) ?? 0) + 1);
     const summaryOrdinals = new Map<string, number>();
 
     if (collapsed) {
@@ -300,26 +348,48 @@ export function TeamHistoryRail({
                 <section className="px-3 py-2 border-b border-edge bg-warning/10" data-team-docs-conflicts>
                     <div className="text-xs font-medium text-fg">{t("workspace.shell.team.docs.conflictsTitle")}</div>
                     <div className="text-xs text-fg-muted mb-1">{t("workspace.shell.team.docs.conflictsHint")}</div>
-                    <ul className="max-h-48 overflow-auto text-xs space-y-1">
-                        {view.conflicts.map((_, index) => {
+                    <ul className="max-h-72 overflow-auto text-xs space-y-2">
+                        {view.conflicts.map((conflict, index) => {
                             const summary = summaries[index]!;
-                            const ordinal = (summaryOrdinals.get(summary) ?? 0) + 1;
-                            summaryOrdinals.set(summary, ordinal);
-                            const label = (summaryCounts.get(summary) ?? 0) > 1
-                                ? t("documentDiff.name.numbered", { name: summary, index: String(ordinal) })
-                                : summary;
+                            const mine = mineOf(summary);
+                            const ordinal = (summaryOrdinals.get(mine) ?? 0) + 1;
+                            summaryOrdinals.set(mine, ordinal);
+                            const label = (summaryCounts.get(mine) ?? 0) > 1
+                                ? t("documentDiff.name.numbered", { name: mine, index: String(ordinal) })
+                                : mine;
+                            const author = authors[index] ?? null;
+                            const theirs = conflictTheirs(conflict, context, t);
                             return (
-                                <li key={index} className="flex items-start gap-2">
-                                    <span id={`team-conflict-${index}`} className="flex-1 whitespace-pre-wrap break-words">{label}</span>
-                                    <Button size="sm" variant="ghost" aria-describedby={`team-conflict-${index}`} disabled={busy || !online} onClick={() => void run(() => service.overrideConflict(index))}>
-                                        {t("workspace.shell.team.docs.override")}
-                                    </Button>
+                                <li key={index} className="rounded-md border border-edge bg-surface px-2 py-1.5">
+                                    <div id={`team-conflict-${index}`}>
+                                        {summary.text !== null && <div className="text-2xs text-fg-subtle break-words">{summary.location}</div>}
+                                        {summary.text !== null && <div className="mt-1 text-2xs text-fg-subtle">{t("workspace.shell.team.docs.conflictMine")}</div>}
+                                        <div className="text-fg whitespace-pre-wrap break-words">{label}</div>
+                                    </div>
+                                    {(theirs !== null || author !== null) && (
+                                        <div data-team-conflict-theirs="" className="mt-1">
+                                            <div className="text-2xs text-fg-subtle">
+                                                {author === null
+                                                    ? t("workspace.shell.team.docs.conflictTheirs")
+                                                    : t("workspace.shell.team.docs.conflictTheirsBy", { name: teamPersonName(profiles, author) })}
+                                            </div>
+                                            {theirs !== null && <div className="text-fg whitespace-pre-wrap break-words">{theirs}</div>}
+                                        </div>
+                                    )}
+                                    {refused === conflict && (
+                                        <p role="alert" className="mt-1 text-danger">{t("workspace.shell.team.docs.refused")}</p>
+                                    )}
+                                    <div className="mt-1 flex justify-end">
+                                        <Button size="sm" variant="secondary" aria-describedby={`team-conflict-${index}`} disabled={busy || !online} onClick={() => void useMine(conflict, index)}>
+                                            {t("workspace.shell.team.docs.override")}
+                                        </Button>
+                                    </div>
                                 </li>
                             );
                         })}
                     </ul>
-                    <Button size="sm" variant="ghost" onClick={() => service.dismissConflicts()}>
-                        {t("workspace.shell.team.docs.dismiss")}
+                    <Button size="sm" variant="ghost" className="mt-1" disabled={busy} onClick={() => void keepTheirs()}>
+                        {t("workspace.shell.team.docs.keepTheirs")}
                     </Button>
                 </section>
             )}
@@ -332,19 +402,20 @@ export function TeamHistoryRail({
                         fullWidth
                         value={label}
                         placeholder={t("workspace.shell.team.docs.versionLabel")}
-                        onChange={event => { setLabel(event.target.value); setSaveFailed(false); }}
+                        onChange={event => { setLabel(event.target.value); setSaid(null); }}
                         disabled={busy || !online}
                     />
-                    <CommitTodoPicker controller={commitTodos} disabled={busy || !online} />
                     <Button size="sm" variant="primary" disabled={busy || !online} onClick={() => void save()}>
                         {t("workspace.shell.team.docs.saveVersion")}
                     </Button>
-                    {todoProblem > 0 && (
-                        <p className="text-2xs text-warning">
-                            {t("workspace.shell.team.commitTodos.failed", { count: String(todoProblem) })}
+                    {said !== null && (
+                        <p
+                            role={said.tone === "failed" ? "alert" : "status"}
+                            className={said.tone === "failed" ? "text-xs text-danger" : said.tone === "done" ? "text-xs text-success" : "text-xs text-fg-muted"}
+                        >
+                            {said.text}
                         </p>
                     )}
-                    {saveFailed && <p role="alert" className="text-xs text-danger">{t("workspace.shell.statusBar.saveFailed")}</p>}
                 </section>
             )}
 
@@ -380,6 +451,9 @@ export function TeamHistoryRail({
                                     </Button>
                                 )}
                             </div>
+                            {rowFailed?.revision === revision.id && (
+                                <p role="alert" className="mt-1 text-xs text-danger">{rowFailed.text}</p>
+                            )}
                         </li>
                     );
                 })}
@@ -414,6 +488,8 @@ export function TeamHistoryRail({
     );
 }
 
+const NO_CONFLICTS: TeamDocConflict[] = [];
+
 function conflictPath(conflict: TeamDocConflict): string {
     return conflict.kind === "file" ? conflict.path : liveDocumentPath({ doc: "story", storyId: conflict.storyId });
 }
@@ -440,9 +516,42 @@ function payloadText(payload: unknown): string | null {
     return typeof value === "string" && value.trim() ? value : null;
 }
 
-function conflictSummary(conflict: TeamDocConflict, document: string, context: WorkspaceContext | null, t: Translator["t"]): string {
+/** What the project holds now where a conflicted row edit was made, or null where there is no text to show. */
+function conflictTheirs(conflict: TeamDocConflict, context: WorkspaceContext | null, t: Translator["t"]): string | null {
+    if (conflict.kind === "file") return null;
+    const ids = new Set(conflictIds(conflict));
+    if (ids.size === 0) return null;
+    let scenes: Record<string, { name: string; blocks: Record<string, { payload?: unknown } | undefined> } | undefined>;
+    try {
+        const story = context?.services.get<StoryService>(Services.Story).getLoadedStoryDocument(conflict.storyId);
+        if (!story) return null;
+        scenes = story.scenes as unknown as typeof scenes;
+    } catch {
+        return null;
+    }
+    const said: string[] = [];
+    for (const id of ids) {
+        const scene = scenes[id];
+        if (scene !== undefined) {
+            said.push(scene.name);
+            continue;
+        }
+        const row = Object.values(scenes).map(entry => entry?.blocks[id]).find(found => found !== undefined);
+        const text = row === undefined ? t("workspace.shell.team.docs.conflictTheirsGone") : payloadText(row.payload);
+        if (text !== null) said.push(text);
+    }
+    return said.length === 0 ? null : elideGeneratedIdentifiers([...new Set(said)].join("\n"));
+}
+
+/** Where an edit was made and what it did, apart from the text the author wrote in it. */
+type ConflictSummary = { location: string; text: string | null };
+
+function conflictSummary(conflict: TeamDocConflict, document: string, context: WorkspaceContext | null, t: Translator["t"]): ConflictSummary {
     if (conflict.kind === "file") {
-        return `${document} · ${t(conflict.mine === null ? "workspace.shell.team.docs.conflictRemoved" : "workspace.shell.team.docs.conflictChanged")}`;
+        return {
+            location: `${document} · ${t(conflict.mine === null ? "workspace.shell.team.docs.conflictRemoved" : "workspace.shell.team.docs.conflictChanged")}`,
+            text: null,
+        };
     }
     const op = conflict.op;
     let sceneId: string | null = "sceneId" in op ? op.sceneId : null;
@@ -526,8 +635,15 @@ function conflictSummary(conflict: TeamDocConflict, document: string, context: W
     }
     const location = [document, sceneName, action].filter(Boolean).join(" · ");
     const text = details.filter((value): value is string => Boolean(value?.trim())).join("\n");
-    return elideGeneratedIdentifiers(text ? `${location}: ${text}` : location);
+    return { location: elideGeneratedIdentifiers(location), text: text ? elideGeneratedIdentifiers(text) : null };
 }
+
+const RECONNECT_FAILURE: Readonly<Record<Exclude<TeamReconnectOutcome, "connected">, TranslationKey>> = {
+    "signed-out": "workspace.shell.team.docs.reconnectSignedOut",
+    "sign-in-unused": "workspace.shell.team.docs.reconnectUnused",
+    unreachable: "workspace.shell.team.docs.reconnectUnreachable",
+    failed: "workspace.shell.team.docs.reconnectFailed",
+};
 
 /**
  * A personal copy of a team project, with the way back: reconnecting sends everything changed since
@@ -536,12 +652,14 @@ function conflictSummary(conflict: TeamDocConflict, document: string, context: W
 export function TeamReconnectBar({ surface }: { surface: TeamDocumentsSurface }) {
     const { t } = useTranslation();
     const [busy, setBusy] = useState(false);
+    const [failure, setFailure] = useState<string | null>(null);
     const { service, detached, view } = surface;
     if (service === null || detached === null || view !== null) {
         return null;
     }
     const reconnect = async () => {
         setBusy(true);
+        setFailure(null);
         try {
             const outcome = await service.reconnect();
             if (outcome !== "connected") setFailure(t(RECONNECT_FAILURE[outcome]));
@@ -566,12 +684,23 @@ export function TeamReconnectBar({ surface }: { surface: TeamDocumentsSurface })
         </div>
     );
 }
-const RECONNECT_FAILURE: Readonly<Record<Exclude<TeamReconnectOutcome, "connected">, TranslationKey>> = {
-    "signed-out": "workspace.shell.team.docs.reconnectSignedOut",
-    "sign-in-unused": "workspace.shell.team.docs.reconnectUnused",
-    unreachable: "workspace.shell.team.docs.reconnectUnreachable",
-    failed: "workspace.shell.team.docs.reconnectFailed",
-};
 
-    const [failure, setFailure] = useState<string | null>(null);
-        setFailure(null);
+/**
+ * Offline edits the server would not take, while the history that lists them is folded. They are in
+ * nobody's project until the author decides, so there is always a way to them on screen.
+ */
+export function TeamConflictBar({ surface, onOpen }: { surface: TeamDocumentsSurface; onOpen: () => void }) {
+    const { t, tn } = useTranslation();
+    const count = surface.view?.conflicts.length ?? 0;
+    if (count === 0) {
+        return null;
+    }
+    return (
+        <div data-team-conflict-bar className="flex items-center gap-3 px-3 py-1.5 border-b border-edge bg-warning/10 text-xs">
+            <span className="flex-1 text-fg">{tn("workspace.shell.team.docs.conflictsWaiting", count)}</span>
+            <Button size="sm" variant="secondary" onClick={onOpen}>
+                {t("workspace.shell.team.docs.conflictsOpen")}
+            </Button>
+        </div>
+    );
+}
