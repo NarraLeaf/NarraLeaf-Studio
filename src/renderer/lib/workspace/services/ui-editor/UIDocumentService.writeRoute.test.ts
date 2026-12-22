@@ -39,7 +39,7 @@ vi.mock("@/lib/app/bridge", () => ({
 /** The bytes the host accepted, by path. */
 const disk = new Map<string, string>();
 
-function createContext() {
+function createContext(graphs?: UIGraphService) {
     const filesystem = new FileSystemService();
     let nextId = 0;
     return {
@@ -52,6 +52,9 @@ function createContext() {
             get(serviceId: Services) {
                 switch (serviceId) {
                     case Services.FileSystem: return filesystem;
+                    case Services.UIGraph:
+                        if (graphs) return graphs;
+                        throw new Error("no graph service in this test");
                     case Services.Uuid: return { generate: () => `generated-${++nextId}` };
                     case Services.Project: return { getProjectConfig: () => ({ metadata: { resolution: { width: 1280, height: 720 } } }) };
                     default: throw new Error(`Unexpected service ${serviceId}`);
@@ -62,9 +65,9 @@ function createContext() {
 }
 
 /** A service holding a freshly built empty document, without running `init`'s load. */
-function createDocumentService() {
+function createDocumentService(graphs?: UIGraphService) {
     const service = new UIDocumentService();
-    service.setContext(createContext());
+    service.setContext(createContext(graphs));
     (service as never as { document: unknown }).document =
         (service as never as { createEmptyDocument: () => unknown }).createEmptyDocument();
     return service;
@@ -120,6 +123,23 @@ describe("the interface documents take the no-grant write route", () => {
         expect(disk.get(UIDOC)).toContain("\"schemaVersion\"");
         // The whole point of the change: the grant round trip and the protocol PUT are gone.
         expect(privilegedFs.requestWrite).not.toHaveBeenCalled();
+    });
+
+    it("writes a new page's graphs with the page rather than an auto-save later", async () => {
+        const graphs = createGraphService();
+        const service = createDocumentService(graphs);
+        graphs.applyGraphMutation(() => undefined);
+        expect(hostWrites()).toEqual([]);
+
+        await service.save(service.getDocument());
+
+        // Both, before any auto-save delay has passed: Dev Mode reloads once for the pair.
+        expect(hostWrites().sort()).toEqual([UIDOC, UIGRAPHS]);
+        expect(graphs.isDirty()).toBe(false);
+
+        // Graphs that owe nothing are left alone.
+        await service.save(service.getDocument());
+        expect(hostWrites().filter(path => path === UIGRAPHS)).toHaveLength(1);
     });
 
     it("writes uigraphs.json without asking for a write grant", async () => {
