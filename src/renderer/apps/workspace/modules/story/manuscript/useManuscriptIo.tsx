@@ -8,7 +8,7 @@ import { getProjectWriteFreeze } from "@/lib/app/writeFreeze";
 import { useTranslation } from "@/lib/i18n";
 import { materializePastedRows, speakerMemoryKey } from "@/lib/story/paste/storyPasteModel";
 import type { PastePlan, SpeakerMappingTarget } from "@/lib/story/paste/storyPasteTypes";
-import { buildManuscript, listManuscriptSpeakers, type ManuscriptLabels } from "@/lib/story/manuscript/manuscriptModel";
+import { buildManuscript, listManuscriptSpeakers, manuscriptText, type ManuscriptLabels } from "@/lib/story/manuscript/manuscriptModel";
 import { buildManuscriptDocx, renderManuscriptFooter, renderManuscriptHtml, type ManuscriptLocale } from "@/lib/story/manuscript/manuscriptRender";
 import {
     docxToSource,
@@ -39,6 +39,7 @@ import {
     saveStoryPasteSeparator,
 } from "../scene-editor/storyPasteMemory";
 import { createStoryScriptLabeller, createStoryScriptSpeakerLabeller, exportFileName } from "../script/storyScriptIo";
+import { storyFileRowLookups } from "../script/storyFileRowLookups";
 import { ManuscriptExportModal, type ManuscriptExportChoice } from "./ManuscriptExportModal";
 import { ManuscriptImportModal, type ManuscriptImportFile, type ManuscriptImportRequest } from "./ManuscriptImportModal";
 
@@ -260,28 +261,11 @@ export function useManuscriptIo(): ManuscriptIo {
         if (!context) {
             return null;
         }
-        const storyService = context.services.get<StoryService>(Services.Story);
         const characters = context.services.get<CharacterService>(Services.Character).listCharacter();
-        const blueprintService = context.services.get<LocalBlueprintService>(Services.LocalBlueprint);
-        const assets = context.services.get<AssetsService>(Services.Assets).getAssets();
-        const motions = new Map(storyService.listAnimationAssets().map(entry => [entry.id, entry.name]));
-        const assetName = (assetId: string): string | null => {
-            for (const byId of Object.values(assets ?? {})) {
-                const asset = (byId as Record<string, { name?: string }> | undefined)?.[assetId];
-                if (asset?.name) {
-                    return asset.name;
-                }
-            }
-            return null;
-        };
+        const lookups = storyFileRowLookups(context.services, document, t);
         return {
-            label: createStoryScriptLabeller(
-                document,
-                characters,
-                assetName,
-                animationId => motions.get(animationId) ?? null,
-                [...blueprintService.listSavedVariables(), ...blueprintService.listPersistentVariables()],
-            ),
+            label: createStoryScriptLabeller(lookups),
+            text: (scene, segment) => manuscriptText(segment, { ...lookups, scene }),
             speaker: createStoryScriptSpeakerLabeller(characters),
             unnamedSpeaker: t("manuscript.unnamedSpeaker"),
         };

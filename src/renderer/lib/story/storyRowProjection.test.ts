@@ -563,3 +563,20 @@ describe("the subject line of a staging row, in zh", () => {
         expect(describeStoryBlock(camera, lookups)).toBe("Transform Scene background");
     });
 });
+
+describe("a row written into a file", () => {
+    const action = (payload: object): StoryBlock => ({ id: "row", kind: "action", parentId: null, childrenIds: [], payload } as unknown as StoryBlock);
+
+    it("names the page, the command and the switch, and never prints an id", () => {
+        const named: StoryRowLookups = { character: () => null, surfaceName: () => "Phone", customCommandName: () => "Shake", projectVariableName: () => "met" };
+        expect(describeStoryBlock(action({ action: "page", surfaceId: "4b645b59" }), named)).toContain("Phone");
+        expect(describeStoryBlock(action({ action: "page", surfaceId: "4b645b59" }), { character: () => null })).not.toContain("4b645b59");
+        expect(describeStoryBlock(action({ action: "customCommand", commandId: "c1", args: {} }), named)).toBe("Shake");
+        i18nStore.setLocale("zh");
+        try {
+            expect(describeStoryBlock(action({ action: "setVariable", target: { scope: "saved", variableId: "v" }, value: true }), named)).toBe("met = 真");
+        } finally {
+            i18nStore.setLocale("en");
+        }
+    });
+});

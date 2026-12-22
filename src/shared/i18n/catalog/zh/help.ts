@@ -266,7 +266,7 @@ export const help = {
         storyManuscript: {
             title: "剧本文档",
             body:
-                "用 Word、Fountain 或电子表格写成的剧本可以导入为场景，故事也可以导出为 PDF 或 Word 格式的可读剧本\n"
+                "用 Word、Fountain 或电子表格写成的剧本可以导入为场景，故事也可以导出为 PDF 或 Word 格式的剧本文档\n"
                 + "\n"
                 + "导入时先读取文件，再打开粘贴向导确定每个说话人。Word 中的标题、Fountain 中的场景标题或场景列的变化会开始一个新场景\n"
                 + "\n"

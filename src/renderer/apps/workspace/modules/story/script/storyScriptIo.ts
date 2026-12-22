@@ -1,5 +1,4 @@
-import type { StoryDocument } from "@shared/types/story";
-import { describeStoryBlock } from "@/lib/story/storyRowProjection";
+import { describeStoryBlock, type StoryRowLookups } from "@/lib/story/storyRowProjection";
 import type {
     StoryScriptImportPlan,
     StoryScriptLabeller,
@@ -7,9 +6,8 @@ import type {
     StoryScriptSpeakerLabeller,
     StoryScriptSpeakerResolver,
 } from "@/lib/story/script/storyScriptTypes";
-import type { VariableRegistryEntry } from "@shared/types/variables/registry";
 import type { Character } from "@/lib/workspace/services/character/Character";
-import { characterRowLookup, projectVariableNameLookup } from "../scene-editor/storySceneBlockUtils";
+import { characterRowLookup } from "../scene-editor/storySceneBlockUtils";
 
 /**
  * What the Story Script codec needs from the project, and nothing else.
@@ -22,39 +20,15 @@ import { characterRowLookup, projectVariableNameLookup } from "../scene-editor/s
 /**
  * The cosmetic `»` label of a non-editable row.
  *
- * The same sentence the editor's own row list shows, asset ids and motion ids resolved to names:
+ * The same sentence the editor's own row list shows, every id resolved to a name (`storyFileRowLookups`):
  * the label is what the writer reads in a text editor to know which action they are looking at, and
  * a raw UUID there says nothing. Nothing parses it back (see `storyScriptTypes`), so getting it
  * *prettier* is free and getting it wrong costs only legibility.
  */
-export function createStoryScriptLabeller(
-    document: StoryDocument,
-    characters: Character[],
-    assetName: (assetId: string) => string | null,
-    motionName: (animationId: string) => string | null,
-    /**
-     * The project registry, both scopes. Not optional in spirit: this label is WRITTEN TO A FILE the
-     * writer edits on another machine, so a saved or persistent variable named "variable" there is a
-     * wrong name that outlives the session that produced it.
-     */
-    variableRegistry: readonly VariableRegistryEntry[] = [],
-): StoryScriptLabeller {
-    const character = characterRowLookup(characters);
-    const projectVariableName = projectVariableNameLookup(variableRegistry);
+export function createStoryScriptLabeller(lookups: StoryRowLookups): StoryScriptLabeller {
     return (scene, blockId) => {
         const block = scene.blocks[blockId];
-        if (!block) {
-            return "";
-        }
-        return describeStoryBlock(block, {
-            character,
-            assetName,
-            motionName,
-            projectVariableName,
-            scene,
-            scenes: document.scenes,
-            document,
-        });
+        return block ? describeStoryBlock(block, { ...lookups, scene }) : "";
     };
 }
 

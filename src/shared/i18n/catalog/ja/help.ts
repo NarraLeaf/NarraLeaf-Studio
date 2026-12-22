@@ -295,7 +295,7 @@ export const help = {
         storyManuscript: {
             title: "台本ドキュメント",
             body:
-                "Word、Fountain、表計算で書いた台本はシーンとして読み込め、ストーリーは PDF か Word の読みやすい台本として書き出せる\n"
+                "Word、Fountain、表計算で書いた台本はシーンとして読み込め、ストーリーは PDF か Word の台本ドキュメントとして書き出せる\n"
                 + "\n"
                 + "読み込みはファイルを読んだあと、貼り付けウィザードを開いて各話者を決める。Word の見出し、Fountain のシーン見出し、シーン列の変化で新しいシーンが始まる\n"
                 + "\n"

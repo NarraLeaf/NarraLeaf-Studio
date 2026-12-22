@@ -1,5 +1,7 @@
-import type { StoryBlock, StoryBlockId, StoryDocument, StoryScene, StorySceneId } from "@shared/types/story";
-import { serializeSegmentSourceText } from "@shared/utils/localizationText";
+import type { StoryBlock, StoryBlockId, StoryDocument, StoryScene, StorySceneId, StoryTextSegment } from "@shared/types/story";
+import { storyAppearanceLabel } from "@/apps/workspace/modules/story/scene-editor/storyAppearanceLabel";
+import { translate } from "@/lib/i18n";
+import { interpolationLabel, type StoryRowLookups } from "@/lib/story/storyRowProjection";
 import type { StoryScriptLabeller, StoryScriptSpeakerLabeller } from "@/lib/story/script/storyScriptTypes";
 
 /**
@@ -46,6 +48,8 @@ export type ManuscriptOptions = {
 export type ManuscriptLabels = {
     /** The `»` sentence the Story Script export writes for a non-text row. */
     label: StoryScriptLabeller;
+    /** The words of a line. See {@link manuscriptText}. */
+    text: (scene: StoryScene, segment: StoryTextSegment) => string;
     /** The speaker name of a dialogue row, `""` when it has none. */
     speaker: StoryScriptSpeakerLabeller;
     /** What a dialogue row with no speaker at all prints as. */
@@ -66,6 +70,34 @@ export function manuscriptSpeakerKey(block: StoryBlock, name: string): string | 
         return `character:${block.payload.characterId}`;
     }
     return `name:${name.trim().toLowerCase()}`;
+}
+
+/**
+ * A line as it reads on paper. A value is printed as the name of what fills it in - `{玩家名}` - and
+ * what happens in the middle of the line (the speaker's face changing, a sound) stands where it
+ * happens, in the brackets a direction wears. Pauses are left out: they are the game's timing.
+ */
+export function manuscriptText(segment: StoryTextSegment, lookups: StoryRowLookups): string {
+    if (!segment.rich || segment.rich.length === 0) {
+        return segment.value;
+    }
+    let out = "";
+    for (const run of segment.rich) {
+        if ("interpolation" in run) {
+            out += `{${interpolationLabel(run.interpolation, lookups)}}`;
+        } else if ("event" in run) {
+            const { expression, sound } = run.event;
+            if (expression) {
+                out += `［${storyAppearanceLabel(expression, lookups.appearanceName) ?? translate("story.richText.expressionEvent")}］`;
+            }
+            if (sound) {
+                out += `［${lookups.assetName?.(sound.assetId) ?? translate("story.richText.soundEvent")}］`;
+            }
+        } else if ("text" in run) {
+            out += run.text;
+        }
+    }
+    return out;
 }
 
 function walk(scene: StoryScene, visit: (block: StoryBlock, depth: number) => void): void {
@@ -131,7 +163,7 @@ function collectScene(scene: StoryScene, options: ManuscriptOptions, labels: Man
         let collected: Collected | null = null;
         if (block.kind === "note") {
             if (options.includeDirections) {
-                const text = serializeSegmentSourceText(block.payload.text).trim();
+                const text = labels.text(scene, block.payload.text).trim();
                 if (text) {
                     collected = { line: { kind: "note", text, depth }, spoken: false, key: null };
                 }
@@ -142,7 +174,7 @@ function collectScene(scene: StoryScene, options: ManuscriptOptions, labels: Man
                 line: {
                     kind: "dialogue",
                     speaker: name || labels.unnamedSpeaker,
-                    text: serializeSegmentSourceText(block.payload.text),
+                    text: labels.text(scene, block.payload.text),
                     depth,
                     ...withId(block.payload.text.textId),
                 },
@@ -151,13 +183,13 @@ function collectScene(scene: StoryScene, options: ManuscriptOptions, labels: Man
             };
         } else if (block.kind === "nodeAction" && block.payload.action === "narration") {
             collected = {
-                line: { kind: "narration", text: serializeSegmentSourceText(block.payload.text), depth, ...withId(block.payload.text.textId) },
+                line: { kind: "narration", text: labels.text(scene, block.payload.text), depth, ...withId(block.payload.text.textId) },
                 spoken: true,
                 key: null,
             };
         } else if (block.kind === "nodeAction" && block.payload.action === "choice") {
             if (options.includeBranches) {
-                const prompt = block.payload.prompt ? serializeSegmentSourceText(block.payload.prompt).trim() : "";
+                const prompt = block.payload.prompt ? labels.text(scene, block.payload.prompt).trim() : "";
                 collected = {
                     line: {
                         kind: "choice",
@@ -172,7 +204,7 @@ function collectScene(scene: StoryScene, options: ManuscriptOptions, labels: Man
         } else if (block.kind === "nodeAction" && block.payload.action === "choiceOption") {
             if (options.includeBranches) {
                 collected = {
-                    line: { kind: "option", text: serializeSegmentSourceText(block.payload.text), depth, ...withId(block.payload.text.textId) },
+                    line: { kind: "option", text: labels.text(scene, block.payload.text), depth, ...withId(block.payload.text.textId) },
                     spoken: true,
                     key: null,
                 };

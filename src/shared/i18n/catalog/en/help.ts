@@ -332,7 +332,7 @@ export const help = {
             title: "Script documents",
             body:
                 "Scripts written in Word, Fountain or a spreadsheet can be imported as scenes, and a story can be "
-                + "exported as a readable script in PDF or Word.\n"
+                + "exported as a script document in PDF or Word.\n"
                 + "\n"
                 + "Import reads the file, then opens the paste wizard to decide who each speaker is. A heading in "
                 + "Word, a scene heading in Fountain or a change in the scene column starts a new scene.\n"

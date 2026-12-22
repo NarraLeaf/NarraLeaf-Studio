@@ -37,9 +37,9 @@ export const manuscript = {
     },
     historyLabel: "歷史",
     defaultSceneName: "匯入的場景",
-    exportCommand: "匯出可讀劇本…",
-    exportSceneCommand: "將場景匯出為可讀劇本…",
-    exportTitle: "匯出可讀劇本",
+    exportCommand: "匯出劇本文件（PDF、Word）…",
+    exportSceneCommand: "將場景匯出為劇本文件（PDF、Word）…",
+    exportTitle: "匯出劇本文件",
     format: {
         label: "格式",
         pdf: "PDF",
