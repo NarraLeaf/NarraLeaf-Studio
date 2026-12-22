@@ -16,6 +16,7 @@ import {
     diffDocumentBytes,
     diffDocumentContent,
     diffDocumentSet,
+    differsInStampsOnly,
     DOCUMENT_DIFF_CHANGE_LIMIT,
     DOCUMENT_SET_MEMBER_LIMIT,
     planPathRead,
@@ -272,6 +273,9 @@ export async function diffRevisions(
             const beforeBytes = base.get(path) ?? null;
             const afterBytes = head.get(path) ?? null;
             if (!beforeBytes && !afterBytes) {
+                continue;
+            }
+            if (differsInStampsOnly(path, beforeBytes, afterBytes, spec)) {
                 continue;
             }
             documents.push({

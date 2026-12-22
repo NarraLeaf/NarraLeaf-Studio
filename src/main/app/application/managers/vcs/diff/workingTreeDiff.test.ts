@@ -94,6 +94,24 @@ function sourceOf(
 }
 
 describe("diffing the working tree against the last version", () => {
+    it("leaves out a story library in which only the save times moved", async () => {
+        const library = (updatedAt: string): Buffer => bytes({
+            schemaVersion: 2,
+            stories: [{ id: "one", name: "Harbour", documentPath: "editor/story/stories/one/storydoc.json", createdAt: "a", updatedAt }],
+        });
+        const { source } = sourceOf(
+            statusOf([fileChange("editor/story/index.json", "modified"), fileChange("editor/a.json", "modified")]),
+            { "editor/story/index.json": library("2026-12-21T00:00:00.000Z"), "editor/a.json": bytes({ a: 1 }) },
+            { "editor/story/index.json": library("2026-12-21T01:00:00.000Z"), "editor/a.json": bytes({ a: 2 }) },
+        );
+
+        const result = await diffWorkingTree(source);
+
+        expect(result.documents.map((entry) => entry.path)).toEqual(["editor/a.json"]);
+        expect(result.pathCount).toBe(1);
+        expect(result.complete).toBe(true);
+    });
+
     it("maps the backend's change kinds onto the document model's", async () => {
         const { source } = sourceOf(
             statusOf([

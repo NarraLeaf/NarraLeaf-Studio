@@ -567,6 +567,22 @@ describe("buildChangeList", () => {
         expect(buildChangeList(files).rows.map(row => row.path)).toEqual(["a.json", "z.json"]);
     });
 
+    it("leaves out a file that differs only in Studio's own stamps", () => {
+        const view = buildChangeList([
+            change("editor/story/index.json", { stampsOnly: true }),
+            change("editor/story/stories/one/storydoc.json"),
+        ]);
+
+        expect(view.rows.map(row => row.path)).toEqual(["editor/story/stories/one/storydoc.json"]);
+        expect(view.total).toBe(1);
+        expect(view.hidden).toBe(0);
+    });
+
+    it("lists such a file when it is all there is", () => {
+        // A sync refuses until it is submitted, and the submit button is off while nothing is listed.
+        expect(buildChangeList([change("editor/story/index.json", { stampsOnly: true })]).total).toBe(1);
+    });
+
     it("orders everything else by path, so one folder's files stay together", () => {
         const files = [
             change("editor/story/chapter-02.json"),

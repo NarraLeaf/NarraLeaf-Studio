@@ -502,6 +502,14 @@ export interface VcsFileChange {
     /** A conflict nobody has resolved yet - the only kind that blocks a commit. */
     conflictUnresolved: boolean;
     /**
+     * The file differs only in what Studio stamps for itself, so there is nothing in it the author
+     * changed - see `DocumentSpec.sameToAuthor`. Absent where that is not known to be so.
+     *
+     * Reported rather than left out, because the file IS going into the next version and
+     * {@link VcsStatus.clean} is about files. A list of what the author changed skips it.
+     */
+    stampsOnly?: boolean;
+    /**
      * The backend reconciled this path on its own, without anyone choosing.
      *
      * The first of three flags that say HOW a conflict was settled, as opposed to the two
