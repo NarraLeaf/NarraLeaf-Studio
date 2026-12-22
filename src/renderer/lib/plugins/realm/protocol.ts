@@ -330,6 +330,8 @@ export const REALM_ICON_MAX_LENGTH = 16 * 1024;
 
 /** A registration the host holds for the realm; the realm gives it back to `dispose`. */
 export type RealmRegistration = number;
+/** How many registrations of one plugin's Studio keeps standing at once. One `registerMany` is one. */
+export const REALM_REGISTRATIONS_MAX = 10_000;
 
 /** What a plugin node's `execute` is sent: the host's lazy inputs, read ahead. */
 export type RealmNodeExecution = {

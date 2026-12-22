@@ -56,6 +56,7 @@ import {
     REALM_AUTHOR_ACT_MS,
     REALM_CLIPBOARD_MAX_LENGTH,
     REALM_CLIPBOARD_WRITE,
+    REALM_REGISTRATIONS_MAX,
     REALM_STORY_BLOCK_IDS,
     REALM_STORY_ROW_WORDS_FRESH_MS,
     REALM_STORY_ROW_WORDS_MAX,
@@ -235,9 +236,25 @@ export function createPluginRealmHost(
 
     const registrations = new Map<RealmRegistration, PluginCleanup>();
     let nextRegistration = 1;
+    /**
+     * Keep what takes a registration back, under the number the realm is given for it. The
+     * functions that came with the registration are held for as long as it stands and let go with
+     * it: a plugin that rebuilds its menu each time something changes sends new ones every time.
+     */
     const track = (cleanup: PluginCleanup): RealmRegistration => {
+        if (registrations.size >= REALM_REGISTRATIONS_MAX) {
+            void cleanup();
+            throw new Error("A plugin has more registrations standing than Studio keeps for one");
+        }
+        const letGo = endpoint.holdArguments();
         const token = nextRegistration++;
-        registrations.set(token, cleanup);
+        registrations.set(token, () => {
+            try {
+                return cleanup();
+            } finally {
+                letGo();
+            }
+        });
         return token;
     };
     const release = (token: unknown): void => {

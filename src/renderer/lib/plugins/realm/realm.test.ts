@@ -314,6 +314,18 @@ describe("a plugin app across a realm boundary", () => {
         await vi.waitFor(() => expect(app.services.assets.getMap()).toEqual({ image: {} }));
     });
 
+    it("keeps no more registrations standing than one plugin could need, and undoes the one too many", async () => {
+        const { app, fake, settled, realmEndpoint } = await connect();
+        for (let index = 0; index < 10_000; index += 1) {
+            void realmEndpoint.call("textEditor.registerLanguage", { id: "com.example.demo.l", extensions: ["x"] });
+        }
+        await settled();
+        await expect(realmEndpoint.call("textEditor.registerLanguage", { id: "com.example.demo.l", extensions: ["x"] })).rejects.toThrow(/more registrations/);
+        expect(fake.cleanups).toHaveLength(10_001);
+        expect(fake.cleanups[10_000]).toHaveBeenCalledTimes(1);
+        expect(app.plugin.id).toBe("com.example.demo");
+    }, 60_000);
+
     it("looks an asset up among the project's, whatever its type and id are spelt like", async () => {
         const { app, fake } = await connect();
         for (const [type, id] of [["constructor", "prototype"], ["__proto__", "toString"], ["image", "constructor"]]) {
