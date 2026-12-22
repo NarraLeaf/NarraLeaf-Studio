@@ -164,7 +164,6 @@ import type {
     VcsStatus,
     VcsSyncResult,
     VcsAddServerOutcome,
-    VcsSignInOutcome,
     VcsSyncState,
     VcsThreeWayResult,
     VcsWorkingFileRead,
@@ -561,7 +560,6 @@ export enum IPCEventType {
     vcsGetSyncState = "vcs.getSyncState",
     vcsGetServerSession = "vcs.getServerSession",
     vcsUseServerSession = "vcs.useServerSession",
-    vcsSignIn = "vcs.signIn",
     vcsSignOut = "vcs.signOut",
     vcsProbeServer = "vcs.probeServer",
     vcsListServers = "vcs.listServers",
@@ -1812,18 +1810,6 @@ export type IPCVcsEvents = {
         consumer: IPCType.Host,
         data: { projectPath: string; remoteOrigin?: string },
         response: VcsProjectServerSession;
-    };
-    /**
-     * **Goes to the network**, twice: the sign-in endpoint and then the server itself.
-     *
-     * The token travels one way only. It is handed to the backend's own store and is never
-     * written to Studio's state, logged, or returned in the response.
-     */
-    [IPCEventType.vcsSignIn]: {
-        type: IPCMessageType.request,
-        consumer: IPCType.Host,
-        data: { projectPath: string; authUrl: string; token: string },
-        response: VcsSignInOutcome;
     };
     /**
      * **Changes a setting of the operating system**, and is the only event here that does.
