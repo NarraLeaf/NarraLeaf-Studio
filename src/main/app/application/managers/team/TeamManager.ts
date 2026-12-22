@@ -47,6 +47,7 @@ import type { TeamTransferOutcome, TeamTransferRequest } from "@shared/types/tea
 
 import { windowProjectPath } from "../../utils/windowProject";
 import { readSessionUses, sessionStanding, SESSION_USES_KEY } from "../vcs/serverSessionScope";
+import { keptTokenIsFor } from "../vcs/tokenAddress";
 import { recallServerToken } from "../vcs/serverTokens";
 import { installationId, machineLabel, studioAgent } from "./clientInstance";
 import { fetchAvatar, isAvatarPath } from "./avatarRequest";
@@ -154,8 +155,15 @@ export class TeamManager {
     constructor(app: BaseApp, servers: () => VcsServerSession[], stands: TeamStandIns = {}) {
         this.app = app;
         this.servers = servers;
+        // Every use of a token here sends it to the stored session's address, so it is read
+        // against that address: one that names another is not handed out (see `keptTokenIsFor`).
         this.tokenFor = stands.tokenFor
-            ?? ((remoteOrigin) => recallServerToken(app.getGlobalState(), remoteOrigin));
+            ?? ((remoteOrigin) => {
+                const token = recallServerToken(app.getGlobalState(), remoteOrigin);
+                const server = this.servers().find((each) => each.remoteOrigin === remoteOrigin);
+                if (token === null || server === undefined) return token;
+                return keptTokenIsFor(token, server.authUrl) ? token : null;
+            });
         this.newClient = stands.newClient ?? ((options) => new TeamClient(options));
         this.wakeSources = stands.wake === undefined ? electronWakeSources : stands.wake;
         this.files = new TeamTransfers({

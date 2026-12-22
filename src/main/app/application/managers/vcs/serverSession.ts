@@ -12,6 +12,7 @@ import {
     type VcsSignInToken,
 } from "@shared/types/vcs";
 import { describeAuthority, hostOfAddress, writeAuthorityCertificate } from "./authorityTrust";
+import { signInAddressKey } from "./tokenAddress";
 import {
     listAuthSessions,
     loginWithToken,
@@ -154,23 +155,6 @@ export function readSignInToken(token: string): VcsSignInToken {
         remotes,
         authorityFingerprint: fingerprint,
     };
-}
-
-/**
- * One spelling for a sign-in address, for comparing two of them.
- *
- * Scheme and host folded to lower case, a default port dropped, a trailing slash gone - the
- * differences a token's audience and a discovery answer are known to disagree on while naming the
- * same endpoint. `protocol` and `host` rather than `origin`, because `ucs-auth` is not a scheme the
- * URL parser knows, and for one of those `origin` is the string "null".
- */
-function signInAddressKey(address: string): string | null {
-    try {
-        const parsed = new URL(address.trim());
-        return `${parsed.protocol}//${parsed.host}`.toLowerCase();
-    } catch {
-        return null;
-    }
 }
 
 /**
