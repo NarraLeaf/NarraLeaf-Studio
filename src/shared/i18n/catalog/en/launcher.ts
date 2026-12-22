@@ -117,9 +117,10 @@ export const launcher = {
         // and in the empty state. It is a tooltip and a label, never a visible word.
         manage: "Add a server",
         empty: {
-            title: "No servers",
-            description: "Projects on a server appear here.",
+            title: "NarraLeaf Team",
+            description: "Several people can edit one project at the same time through a Team server. The server is run by the team, and its address and accounts come from its administrator",
             action: "Add a server",
+            guide: "Set up a server",
         },
         // Which server is being read, when there is more than one to read.
         choose: "Select a server.",

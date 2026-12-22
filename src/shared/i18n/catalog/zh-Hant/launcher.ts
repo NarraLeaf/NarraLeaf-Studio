@@ -90,9 +90,10 @@ export const launcher = {
     servers: {
         manage: "新增伺服器",
         empty: {
-            title: "沒有伺服器",
-            description: "伺服器上的專案會顯示在此處",
-            action: "新增伺服器"
+            title: "NarraLeaf Team",
+            description: "多人可透過 Team 伺服器同時編輯同一個專案。伺服器由團隊自行部署，位址和帳號由其管理員提供",
+            action: "新增伺服器",
+            guide: "部署伺服器",
         },
         choose: "選擇一台伺服器",
         switch: "切換伺服器",

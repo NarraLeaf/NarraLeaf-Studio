@@ -103,9 +103,10 @@ export const launcher = {
         // 空の状態に置く。ツールチップとラベルだけで、文字としては出ない。
         manage: "サーバーを追加",
         empty: {
-            title: "サーバーがない",
-            description: "サーバー上のプロジェクトはここに並ぶ",
+            title: "NarraLeaf Team",
+            description: "Team サーバーを使うと、複数人が同じプロジェクトを同時に編集できます。サーバーはチームで用意し、アドレスとアカウントは管理者から受け取ります",
             action: "サーバーを追加",
+            guide: "サーバーを用意する",
         },
         choose: "サーバーを選ぶ",
         switch: "サーバーを切り替え",

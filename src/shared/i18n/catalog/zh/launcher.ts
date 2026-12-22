@@ -109,9 +109,10 @@ export const launcher = {
         // 只作提示与标签，不出现为可见文字。
         manage: "添加服务器",
         empty: {
-            title: "没有服务器",
-            description: "服务器上的项目会显示在这里",
+            title: "NarraLeaf Team",
+            description: "多人可通过 Team 服务器同时编辑同一个项目。服务器由团队自行部署，地址和账号由其管理员提供",
             action: "添加服务器",
+            guide: "部署服务器",
         },
         choose: "选择一台服务器",
         // 服务器名右侧那个图标的提示，也是它打开的那一屏的标题：列出已登录的服务器，点一台就换过去。

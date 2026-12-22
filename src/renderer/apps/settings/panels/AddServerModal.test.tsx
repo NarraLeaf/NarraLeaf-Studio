@@ -27,6 +27,7 @@ vi.mock("@/lib/i18n", async importOriginal => ({
 }));
 
 const bridge = vi.hoisted(() => ({
+    openExternal: vi.fn((_url: string) => Promise.resolve({ success: true })),
     /** What this installation is already signed in to. */
     servers: [] as VcsServerSession[],
     probeServer: vi.fn(),
@@ -57,7 +58,7 @@ vi.mock("@/lib/app/bridge", () => ({
                     : { success: true, data: { ok: false, problem: out.data.problem.kind === "no-token" ? { kind: "no-token" } : { kind: "refused", code: "refused", detail: "" } } };
             },
         },
-        app: { promptServerTrust: bridge.promptServerTrust },
+        app: { promptServerTrust: bridge.promptServerTrust, openExternal: bridge.openExternal },
     }),
 }));
 
@@ -339,6 +340,9 @@ describe("an account that signs in with a code as well", () => {
         expect(problem.textContent).toBe("settings.servers.signInNeedsEnrollment");
         expect(seam("field-code")).toBeNull();
         expect(bridge.addServer).not.toHaveBeenCalled();
+
+        fireEvent.click(seam("open-security")!);
+        expect(bridge.openExternal).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/[^/]+\/console\/settings\/security$/));
     });
 
     it("forgets the code step when the username changes", async () => {

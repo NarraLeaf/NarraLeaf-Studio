@@ -601,7 +601,21 @@ export function AddServerModal({
     };
 
     const sentence = error && (
-        <p data-servers-seam="problem" className="break-words text-xs text-danger">{t(error)}</p>
+        <div className="flex flex-col items-start gap-1">
+            <p data-servers-seam="problem" className="break-words text-xs text-danger">{t(error)}</p>
+            {error === PASSWORD_PROBLEM_KEYS["enroll-two-factor"] && stage.kind === "identity" ? (
+                <button
+                    type="button"
+                    data-servers-seam="open-security"
+                    className="cursor-default text-xs text-primary hover:underline"
+                    onClick={() => void getInterface().app
+                        .openExternal(`${stage.discovery.auth.url.replace(/\/+$/, "")}/console/settings/security`)
+                        .catch(() => undefined)}
+                >
+                    {t("settings.servers.openSecurity")}
+                </button>
+            ) : null}
+        </div>
     );
 
     const leaveButton = (
@@ -851,6 +865,7 @@ export function AddServerModal({
                         disabled={busy}
                         placeholder={t("settings.servers.addressPlaceholder")}
                     />
+                    <p className="mt-1.5 text-xs text-fg-subtle">{t("settings.servers.addressHint")}</p>
                 </div>
                 {sentence}
             </div>

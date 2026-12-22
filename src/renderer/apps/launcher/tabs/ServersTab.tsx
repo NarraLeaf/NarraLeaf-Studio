@@ -4,6 +4,7 @@ import type { TeamDeepLink } from "@shared/utils/teamDeepLink";
 import { deepLinkServerHost } from "@shared/utils/teamDeepLink";
 
 import { getInterface } from "@/lib/app/bridge";
+import { docsUrl } from "@shared/utils/docsSite";
 import {
     Button,
     EmptyState,
@@ -127,7 +128,7 @@ export interface ServersTabProps {
 }
 
 export function ServersTab({ onForget, deepLink, addRequest }: ServersTabProps = {}) {
-    const { t } = useTranslation();
+    const { t, locale } = useTranslation();
     const { servers, loading, reload } = useServers();
     const [chosen, setChosen] = useState<string | null>(null);
     /** Why fetching a copy through the wizard did not open it. */
@@ -421,14 +422,26 @@ export function ServersTab({ onForget, deepLink, addRequest }: ServersTabProps =
                     title={t("launcher.servers.empty.title")}
                     description={t("launcher.servers.empty.description")}
                     action={(
-                        <Button
-                            size="sm"
-                            variant="primary"
-                            onClick={() => setAdding(true)}
-                            data-servers-action="manage"
-                        >
-                            {t("launcher.servers.empty.action")}
-                        </Button>
+                        <div className="flex items-center gap-2">
+                            <Button
+                                size="sm"
+                                variant="primary"
+                                onClick={() => setAdding(true)}
+                                data-servers-action="manage"
+                            >
+                                {t("launcher.servers.empty.action")}
+                            </Button>
+                            <Button
+                                size="sm"
+                                variant="secondary"
+                                data-servers-action="guide"
+                                onClick={() => void getInterface().app
+                                    .openExternal(docsUrl("/docs/studio/team/deploy", locale))
+                                    .catch(() => undefined)}
+                            >
+                                {t("launcher.servers.empty.guide")}
+                            </Button>
+                        </div>
                     )}
                 />
             </div>
