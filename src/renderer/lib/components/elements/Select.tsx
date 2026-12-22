@@ -8,6 +8,7 @@ import { Button } from "./Button";
 import { InspectOnlyButton } from "./InspectOnlyButton";
 import { CONTROL_SIZE_CLASS, type ControlSize } from "./controlSize";
 import { cn } from "../../utils/cn";
+import { useMixedValue, type MixedValue } from "./mixedValue";
 import { useHostWindow } from "../layout/hostWindow";
 
 export interface SelectOption {
@@ -87,6 +88,8 @@ export interface SelectProps {
      * all and whose rows therefore stay live.
      */
     readOnly?: boolean;
+    /** Set when what this chooses is held differently by several things. Absent: what the scope says. */
+    mixed?: MixedValue | null;
 }
 
 const sizeStyles = CONTROL_SIZE_CLASS;
@@ -156,9 +159,10 @@ function measureNaturalWidth(node: HTMLElement): number {
 export function Select({
     id,
     options,
-    value,
+    value: ownValue,
     onChange,
-    placeholder,
+    placeholder: ownPlaceholder,
+    mixed: ownMixed,
     disabled = false,
     size = "md",
     variant = "default",
@@ -181,6 +185,9 @@ export function Select({
     // drawn in, which is a detached editor's when the control sits inside one.
     const hostWindow = useHostWindow();
     const { t } = useTranslation();
+    const mixed = useMixedValue(ownMixed);
+    const value = mixed ? undefined : ownValue;
+    const placeholder = mixed ? t("properties.layout.mixed") : ownPlaceholder;
     const resolvedPlaceholder = placeholder ?? t("dialogs.select.placeholder");
     const optionLabel = (o: SelectOption) => (o.labelKey ? t(o.labelKey) : o.label ?? "");
     const [isOpen, setIsOpen] = useState(false);
@@ -394,6 +401,7 @@ export function Select({
             // For now, treating as single select
         }
 
+        mixed?.touch();
         onChange?.(option.value);
         setIsOpen(false);
     };

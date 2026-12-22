@@ -13,13 +13,20 @@ import {
     type ContainerWidgetProps,
 } from "@shared/types/ui-editor/container";
 import { INTERFACE_DOCUMENT_PATHS } from "@shared/documents/specs/uiEditorPaths";
+import type { UIInspectorData } from "@/lib/ui-editor/widget-modules/types";
+import { useReadMixed } from "@/apps/workspace/modules/properties/framework/selectionValue";
+import { getContainerProps } from "./helpers";
 
 export type ContainerStackPaddingEditorProps = {
+    data: UIInspectorData;
     current: ContainerWidgetProps;
     draftResetKey: string;
     onSaving: (saving: boolean) => void;
     onPatch: (partial: Partial<ContainerWidgetProps>) => void;
 };
+
+const PADDING_KEYS = ["stackPaddingTop", "stackPaddingRight", "stackPaddingBottom", "stackPaddingLeft"] as const;
+type PaddingKey = (typeof PADDING_KEYS)[number];
 
 function areStackPaddingsUniform(p: ContainerWidgetProps): boolean {
     const { stackPaddingTop, stackPaddingRight, stackPaddingBottom, stackPaddingLeft } = p;
@@ -35,6 +42,7 @@ function areStackPaddingsUniform(p: ContainerWidgetProps): boolean {
  * Popover keeps the inspector inline row height stable (avoids flex `items-stretch` / `items-center` issues).
  */
 export function ContainerStackPaddingEditor({
+    data,
     current,
     draftResetKey,
     onSaving,
@@ -46,6 +54,9 @@ export function ContainerStackPaddingEditor({
      * callback, whose context carries no `readOnly` for the caller to pass on.
      */
     const freeze = useFreezeGuard(INTERFACE_DOCUMENT_PATHS);
+    const readMixed = useReadMixed();
+    const mixed = (keys: readonly PaddingKey[]) =>
+        readMixed(data, d => keys.map(key => getContainerProps(d.element)[key]));
     const [sidesOpen, setSidesOpen] = useState(false);
     const [popoverPos, setPopoverPos] = useState({ left: 0, top: 0, width: 280 });
     const anchorRef = useRef<HTMLDivElement | null>(null);
@@ -225,6 +236,7 @@ export function ContainerStackPaddingEditor({
                                   <div key={key} className="flex min-w-0 flex-col gap-1">
                                       <span className="text-2xs text-fg-muted">{label}</span>
                                       <NumericDraftEnhancedInput
+                                          mixed={mixed([key])}
                                           committedDisplay={String(current[key])}
                                           draftResetKey={`${draftResetKey}-pad-${key}`}
                                           onFiniteNumber={n => handleSideNumber(key, n)}
@@ -254,6 +266,7 @@ export function ContainerStackPaddingEditor({
                 <div className="flex min-w-0 flex-nowrap items-stretch gap-2">
                     <div className="min-w-0 flex-1">
                         <NumericDraftEnhancedInput
+                            mixed={mixed(PADDING_KEYS)}
                             committedDisplay={uniformDisplay}
                             draftResetKey={`${draftResetKey}-pad-u`}
                             onFiniteNumber={handleUniformNumber}

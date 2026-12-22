@@ -1,5 +1,6 @@
 import React from "react";
 import { cn } from "../../utils/cn";
+import { useMixedValue } from "./mixedValue";
 
 export type SwitchSize = "sm" | "md" | "lg";
 export type SwitchVariant = "default";
@@ -13,12 +14,15 @@ export interface SwitchProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonE
     loading?: boolean;
 }
 
+/** Where the knob rests for a value that is neither: the middle of each track. */
+const HALFWAY: Record<SwitchSize, string> = { sm: "translate-x-2", md: "translate-x-2.5", lg: "translate-x-2.5" };
+
 /**
  * Switch component with VS Code-like styling
  * Provides a toggle switch with consistent design system integration
  */
 export function Switch({
-    checked = false,
+    checked: ownChecked = false,
     onCheckedChange,
     size = "md",
     variant = "default",
@@ -28,8 +32,12 @@ export function Switch({
     onClick,
     ...props
 }: SwitchProps) {
+    // Neither on nor off when several things hold it differently; a press then turns it on for all.
+    const mixed = useMixedValue();
+    const checked = mixed ? false : ownChecked;
     const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
         if (disabled || loading) return;
+        mixed?.touch();
         onCheckedChange?.(!checked);
         onClick?.(e);
     };
@@ -88,7 +96,7 @@ export function Switch({
                     "pointer-events-none absolute left-1 top-1/2 block -translate-y-1/2 rounded-full shadow-sm transition-transform duration-200",
                     disabled && !loading ? (checked ? "bg-fg/70" : "bg-fg/25") : "bg-fg",
                     currentSize.thumb,
-                    currentSize.thumbOffset,
+                    mixed ? HALFWAY[size] : currentSize.thumbOffset,
                 )}
             />
         </button>

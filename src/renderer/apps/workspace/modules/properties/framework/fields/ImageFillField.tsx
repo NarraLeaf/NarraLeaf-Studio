@@ -47,19 +47,24 @@ interface PanelPosition {
     top: number;
     left: number;
 }
+import { MixedValueScope, useMixedValue, type MixedValue } from "@/lib/components/elements/mixedValue";
 
 interface ImageFillFieldProps<TData extends UIInspectorData = UIInspectorData> {
     field: ImageFillFieldDefinition<TData>;
     data: TData;
     onSaving: (saving: boolean) => void;
+    /** Set when the selected elements hold it differently. Absent: what the scope says. */
+    mixed?: MixedValue | null;
 }
 
 export function ImageFillField<TData extends UIInspectorData>({
     field,
     data,
     onSaving,
+    mixed: ownMixed,
 }: ImageFillFieldProps<TData>) {
     const { t } = useTranslation();
+    const mixed = useMixedValue(ownMixed);
     const { context, isInitialized } = useWorkspace();
     const { frozen } = useFreezeGuard();
     const MODE_OPTIONS = useMemo<{ value: ImageFillMode; label: string }[]>(
@@ -378,7 +383,7 @@ export function ImageFillField<TData extends UIInspectorData>({
         [modeOptionsForUi, normalizedFill.mode],
     );
     const panelTitle = field.label?.trim() ? field.label : t("properties.imageFill.title");
-    const previewLabel = normalizedFill.assetId ? t("properties.imageFill.imageSelected") : t("properties.imageFill.noImage");
+    const previewLabel = mixed ? t("properties.layout.mixed") : normalizedFill.assetId ? t("properties.imageFill.imageSelected") : t("properties.imageFill.noImage");
 
     const togglePanel = useCallback(() => {
         setIsOpen(true);
@@ -390,13 +395,17 @@ export function ImageFillField<TData extends UIInspectorData>({
             if (!selected) {
                 return;
             }
+            if (selected.id === normalizedFill.assetId) {
+                // The first element's own picture, chosen for the ones that have another.
+                mixed?.touch();
+            }
             void applyValue({
                 ...normalizedFill,
                 assetId: selected.id,
             });
             setSelectorOpen(false);
         },
-        [applyValue, normalizedFill],
+        [applyValue, mixed, normalizedFill],
     );
 
     const panelContent =
@@ -532,7 +541,7 @@ export function ImageFillField<TData extends UIInspectorData>({
                     className="w-full text-left"
                 >
                     <div className="rounded-xl border border-edge bg-surface p-3 space-y-2">
-                        {url ? (
+                        {url && !mixed ? (
                             <img
                                 src={url}
                                 alt={t("properties.imageFill.previewAlt")}
@@ -556,7 +565,7 @@ export function ImageFillField<TData extends UIInspectorData>({
                 </p>
             ) : null}
 
-            {panelContent}
+            <MixedValueScope value={null}>{panelContent}</MixedValueScope>
 
             <AssetSelector
                 visible={selectorOpen}

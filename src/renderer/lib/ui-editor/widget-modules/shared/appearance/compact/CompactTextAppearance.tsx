@@ -15,6 +15,7 @@ import type {
 } from "@shared/types/ui-editor/appearance";
 import { getSupportedEffectKindsForWidgetType } from "@shared/types/ui-editor/effects";
 import { useTranslation } from "@/lib/i18n";
+import { useReadMixedRows } from "../appearanceSelection";
 import type { FontAssetFieldDefinition } from "@/apps/workspace/modules/properties/framework/types";
 import type { ColorValue } from "@/apps/workspace/modules/properties/framework/types";
 import { ColorPickerTrigger } from "@/apps/workspace/modules/properties/framework/fields/ColorPickerField";
@@ -80,6 +81,7 @@ export function CompactTextAppearance({
     motionFieldsConfigured,
 }: Props) {
     const { t } = useTranslation();
+    const mixed = useReadMixedRows();
     const positionInLayout = useAppearancePositionInLayout();
     const typographyMode = textModuleModes.typography;
     const transformMode = textModuleModes.transform;
@@ -128,6 +130,9 @@ export function CompactTextAppearance({
     };
 
     const fontStyle = readString(getTypography("fontStyle"), "normal") as TextWidgetProps["fontStyle"];
+    // Differing across the selection it is not pressed, and pressing it makes them all italic.
+    const mixedStyle = mixed("fontStyle", typographyMode);
+    const italic = !mixedStyle && fontStyle === "italic";
     const fontWeight = readString(getTypography("fontWeight"), "normal") as TextWidgetProps["fontWeight"];
     const colorRaw = readString(getTypography("color"), "#e5e7eb");
     const colorValue = parseColorValue(colorRaw, { hex: "#e5e7eb", alpha: 1 });
@@ -153,12 +158,13 @@ export function CompactTextAppearance({
                     />
                 }
             >
-                <FontAssetField field={fontField} data={inspectorData} onSaving={onSaving} />
+                <FontAssetField mixed={mixed("fontAssetId", typographyMode)} field={fontField} data={inspectorData} onSaving={onSaving} />
 
                 <div className="flex flex-wrap gap-2 min-w-0">
                     <div className="flex-1 min-w-[6rem]">
                         <div className="flex items-center gap-1 min-w-0">
                             <NumericDraftEnhancedInput
+                                mixed={mixed("fontSize", typographyMode)}
                                 committedDisplay={String(readFiniteNumber(getTypography("fontSize"), 16))}
                                 draftResetKey={`${draftResetKey}-fontSize`}
                                 onFiniteNumber={v => patchTypography("fontSize", Math.min(256, Math.max(8, v)))}
@@ -184,6 +190,7 @@ export function CompactTextAppearance({
                     <div className="flex-1 min-w-[6rem]">
                         <div className="flex items-center gap-1 min-w-0">
                             <NumericDraftEnhancedInput
+                                mixed={mixed("lineHeight", typographyMode)}
                                 committedDisplay={String(readFiniteNumber(getTypography("lineHeight"), 1.4))}
                                 draftResetKey={`${draftResetKey}-lineHeight`}
                                 onFiniteNumber={v => {
@@ -211,15 +218,18 @@ export function CompactTextAppearance({
                     </div>
                     <button
                         type="button"
-                        className={segButtonClass(fontStyle === "italic")}
+                        className={segButtonClass(italic)}
                         aria-label={
-                            fontStyle === "italic"
+                            italic
                                 ? t("widgetAppearance.typography.disableItalic")
                                 : t("widgetAppearance.typography.enableItalic")
                         }
-                        aria-pressed={fontStyle === "italic"}
+                        aria-pressed={mixedStyle ? "mixed" : italic}
                         data-tip={t("widgetAppearance.typography.italic")}
-                        onClick={() => patchTypography("fontStyle", fontStyle === "italic" ? "normal" : "italic")}
+                        onClick={() => {
+                            mixedStyle?.touch();
+                            patchTypography("fontStyle", italic ? "normal" : "italic");
+                        }}
                     >
                         <Italic className="h-4 w-4" />
                     </button>
@@ -229,6 +239,7 @@ export function CompactTextAppearance({
                     <div className="min-w-0">
                         <span className="mb-1 block text-2xs text-fg-muted">{t("widgetAppearance.typography.weight")}</span>
                         <Select
+                            mixed={mixed("fontWeight", typographyMode)}
                             value={fontWeight}
                             options={[
                                 { value: "normal", label: t("widgetAppearance.typography.weightRegular") },
@@ -241,6 +252,7 @@ export function CompactTextAppearance({
                     </div>
                     <div className="flex items-center gap-1">
                         <ColorPickerTrigger
+                            mixed={mixed("color", typographyMode)}
                             value={colorValue}
                             displayMode="icon"
                             brandPalette
@@ -284,6 +296,7 @@ export function CompactTextAppearance({
                             <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.xOffset")}</span>
                             <div className="flex items-center gap-1 min-w-0">
                                 <NumericDraftEnhancedInput
+                                    mixed={mixed("transformOffsetX", transformMode)}
                                     committedDisplay={String(readFiniteNumber(getTransform("transformOffsetX"), 0))}
                                     draftResetKey={`${draftResetKey}-tox`}
                                     onFiniteNumber={v => patchTransform("transformOffsetX", v)}
@@ -308,6 +321,7 @@ export function CompactTextAppearance({
                             <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.yOffset")}</span>
                             <div className="flex items-center gap-1 min-w-0">
                                 <NumericDraftEnhancedInput
+                                    mixed={mixed("transformOffsetY", transformMode)}
                                     committedDisplay={String(readFiniteNumber(getTransform("transformOffsetY"), 0))}
                                     draftResetKey={`${draftResetKey}-toy`}
                                     onFiniteNumber={v => patchTransform("transformOffsetY", v)}
@@ -335,6 +349,7 @@ export function CompactTextAppearance({
                     <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.zoom")}</span>
                     <div className="flex items-center gap-1 min-w-0">
                         <NumericDraftEnhancedInput
+                            mixed={mixed("transformScale", transformMode)}
                             committedDisplay={formatPercentDisplay(readFiniteNumber(getTransform("transformScale"), 1))}
                             draftResetKey={`${draftResetKey}-ts`}
                             onFiniteNumber={value => {
@@ -364,6 +379,7 @@ export function CompactTextAppearance({
                     <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.rotation")}</span>
                     <div className="flex items-center gap-1 min-w-0">
                         <NumericDraftEnhancedInput
+                            mixed={mixed("transformRotation", transformMode)}
                             committedDisplay={String(readFiniteNumber(getTransform("transformRotation"), 0))}
                             draftResetKey={`${draftResetKey}-tr`}
                             onFiniteNumber={v => patchTransform("transformRotation", v)}
@@ -388,6 +404,7 @@ export function CompactTextAppearance({
                     <span className="text-2xs text-fg-muted">{t("widgetAppearance.transform.opacity")}</span>
                     <div className="flex items-center gap-1 min-w-0">
                         <NumericDraftEnhancedInput
+                            mixed={mixed("transformOpacity", transformMode)}
                             committedDisplay={formatPercentDisplay(
                                 readFiniteNumber(getTransform("transformOpacity"), 1)
                             )}

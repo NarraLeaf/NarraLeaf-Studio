@@ -4,6 +4,8 @@ import { FieldLabelRow } from "./FieldLabelRow";
 import { TextFieldDefinition, TextareaFieldDefinition } from "../types";
 import { FIELD_INPUT_CLASS, FIELD_TEXTAREA_CLASS } from "../../fieldControlClass";
 import { useFieldSaveFailure } from "./fieldSaveFailure";
+import { useMixedValue } from "@/lib/components/elements/mixedValue";
+import { useTranslation } from "@/lib/i18n";
 
 interface TextFieldProps<TData> {
     field: TextFieldDefinition<TData> | TextareaFieldDefinition<TData>;
@@ -16,7 +18,13 @@ interface TextFieldProps<TData> {
  */
 function TextFieldInner<TData>({ field, data, onSaving }: TextFieldProps<TData>) {
     const inputId = useId();
-    const currentValue = field.getValue(data);
+    const { t } = useTranslation();
+    // Held differently by several elements: shown empty, and what is typed goes to all of them.
+    const mixed = useMixedValue();
+    const mixedRef = useRef(mixed);
+    mixedRef.current = mixed;
+    const currentValue = mixed ? "" : field.getValue(data);
+    const placeholder = mixed ? t("properties.layout.mixed") : field.placeholder;
     const [localValue, setLocalValue] = useState(currentValue);
     const [isSaving, setIsSaving] = useState(false);
     const dataRef = useRef(data);
@@ -33,7 +41,7 @@ function TextFieldInner<TData>({ field, data, onSaving }: TextFieldProps<TData>)
     }, [currentValue, isSaving]);
 
     const handleBlur = useCallback(async () => {
-        const current = field.getValue(dataRef.current);
+        const current = mixedRef.current ? "" : field.getValue(dataRef.current);
         if (revertOnBlurRef.current) {
             revertOnBlurRef.current = false;
             setLocalValue(current);
@@ -43,6 +51,7 @@ function TextFieldInner<TData>({ field, data, onSaving }: TextFieldProps<TData>)
             setIsSaving(true);
             onSaving(true);
             try {
+                mixedRef.current?.touch();
                 await field.setValue(dataRef.current, localValue);
             } catch (err) {
                 reportFailure(field.id, err);
@@ -72,7 +81,7 @@ function TextFieldInner<TData>({ field, data, onSaving }: TextFieldProps<TData>)
                     onBlur={handleBlur}
                     rows={textareaField.rows ?? 4}
                     maxLength={textareaField.maxLength}
-                    placeholder={field.placeholder}
+                    placeholder={placeholder}
                     disabled={isDisabled}
                     readOnly={isReadOnly}
                     className={`${textAreaClassName} resize-none`}
@@ -109,7 +118,7 @@ function TextFieldInner<TData>({ field, data, onSaving }: TextFieldProps<TData>)
                     }
                 }}
                 maxLength={textField.maxLength}
-                placeholder={field.placeholder}
+                placeholder={placeholder}
                 disabled={isDisabled}
                 readOnly={isReadOnly}
                 className={inputClassName}

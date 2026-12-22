@@ -1,3 +1,4 @@
+import type { UIElement } from "@shared/types/ui-editor/document";
 import {
   useLayoutEffect,
   type ReactElement,
@@ -102,6 +103,13 @@ function patchTextPropsWithAppearance(data: UIInspectorData, patch: Partial<Text
   });
 }
 
+/** The appearance an element of this kind is edited by: its own, with every property it can have. */
+function appearanceOfText(element: UIElement): AppearanceModel {
+  const own = (element.props as { appearance?: AppearanceModel | null } | undefined)?.appearance;
+  const flat = getTextProps(element);
+  return isUsableAppearanceModel(own) ? ensureTextAppearanceHasAllKeys(own, flat) : createInitialTextAppearance(flat);
+}
+
 function TextAppearanceField(props: CustomFieldProps<UIInspectorData>) {
   const flat = getTextProps(props.data.element);
   const rawAppearance = (props.data.element.props as { appearance?: unknown } | undefined)?.appearance;
@@ -131,6 +139,7 @@ function TextAppearanceField(props: CustomFieldProps<UIInspectorData>) {
 
   return (
     <AppearanceAuthoringPanel
+      appearanceOf={appearanceOfText}
       key={element.id}
       kind="text"
       appearance={panelAppearance}
@@ -270,6 +279,7 @@ export function createTextInspector(ctx: InspectorContext) {
                 items: [
                   {
                     id: "text.fontSize",
+                    read: (d: D) => getTextProps(d.element).fontSize,
                     className: "flex-1 min-w-0",
                     render: ({ data, onSaving }: InlineRowItemContext<D>) => {
                       const current = getTextProps(data.element);
@@ -298,6 +308,7 @@ export function createTextInspector(ctx: InspectorContext) {
                   },
                   {
                     id: "text.lineHeight",
+                    read: (d: D) => getTextProps(d.element).lineHeight,
                     className: "flex-1 min-w-0",
                     render: ({ data, onSaving }: InlineRowItemContext<D>) => {
                       const current = getTextProps(data.element);
@@ -330,10 +341,11 @@ export function createTextInspector(ctx: InspectorContext) {
                   },
                   {
                     id: "text.fontStyle",
+                    read: (d: D) => getTextProps(d.element).fontStyle,
                     className: "shrink-0",
-                    render: ({ data, onSaving }: InlineRowItemContext<D>) => {
-                      const current = getTextProps(data.element);
-                      const isItalic = current.fontStyle === "italic";
+                    render: ({ data, onSaving, mixed }: InlineRowItemContext<D>) => {
+                      // Differing across the selection it is not pressed, and pressing it makes them all italic.
+                      const isItalic = !mixed && getTextProps(data.element).fontStyle === "italic";
                       return (
                         <button
                           type="button"
@@ -344,11 +356,12 @@ export function createTextInspector(ctx: InspectorContext) {
                               : "bg-surface-raised text-fg-muted hover:bg-fill hover:text-fg",
                           ].join(" ")}
                           aria-label={isItalic ? t("widgets.typography.disableItalic") : t("widgets.typography.enableItalic")}
-                          aria-pressed={isItalic}
+                          aria-pressed={mixed ? "mixed" : isItalic}
                           data-tip={t("widgets.typography.italic")}
                           onClick={() => {
                             onSaving(true);
                             try {
+                              mixed?.touch();
                               patchProps({ fontStyle: isItalic ? "normal" : "italic" });
                             } finally {
                               onSaving(false);

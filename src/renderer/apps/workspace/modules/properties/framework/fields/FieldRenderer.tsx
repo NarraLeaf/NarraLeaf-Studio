@@ -24,6 +24,8 @@ import type { UIInspectorData } from "@/lib/ui-editor/widget-modules/types";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { needsStructuralReadOnly } from "./fieldReadOnlyStrategy";
 import { useInspectorWrites } from "./inspectorWrites";
+import { MixedValueScope } from "@/lib/components/elements/mixedValue";
+import { useReadMixed } from "../selectionValue";
 
 interface FieldRendererProps<TData> {
     field: FieldDefinition<TData>;
@@ -71,6 +73,7 @@ function FieldRendererInner<TData>({ field: definition, data, onSaving }: FieldR
      * `readOnly` is honoured by the text, number, input-group and colour fields; the field types that
      * ignore it are the remaining gap, not a second design.
      */
+    const readMixed = useReadMixed();
     const writes = useInspectorWrites();
     const freeze = useFreezeGuard(writes.scope);
     /**
@@ -107,7 +110,12 @@ function FieldRendererInner<TData>({ field: definition, data, onSaving }: FieldR
         return null;
     }
 
-    const rendered = renderFieldBody(field, data, onSaving);
+    const read = valueReader(field);
+    const rendered = (
+        <MixedValueScope value={read === null ? null : readMixed(data, read)}>
+            {renderFieldBody(field, data, onSaving)}
+        </MixedValueScope>
+    );
     if (!readOnly || !needsStructuralReadOnly(field)) {
         return rendered;
     }
@@ -135,6 +143,16 @@ function FieldRendererInner<TData>({ field: definition, data, onSaving }: FieldR
             {rendered}
         </fieldset>
     );
+}
+
+/**
+ * What a field of one value reads, or null for one that holds several and tells them apart itself.
+ */
+function valueReader<TData>(field: FieldDefinition<TData>): ((data: TData) => unknown) | null {
+    if (field.type === "custom") {
+        return field.read ?? null;
+    }
+    return "getValue" in field && typeof field.getValue === "function" ? field.getValue as (data: TData) => unknown : null;
 }
 
 /** The switch itself, split out so the read-only clamp above has something to wrap. */
@@ -233,14 +251,17 @@ function renderFieldBody<TData>(
             return (
                 <div className={field.className}>
                     <FieldLabelRow field={field} />
-                    <CustomComponent
-                        data={data}
-                        onChange={() => {
-                            // Custom components handle their own state
-                        }}
-                        disabled={field.disabled}
-                        readOnly={field.readOnly}
-                    />
+                    {/* The scope is the whole field's; what is inside tells its own values apart. */}
+                    <MixedValueScope value={null}>
+                        <CustomComponent
+                            data={data}
+                            onChange={() => {
+                                // Custom components handle their own state
+                            }}
+                            disabled={field.disabled}
+                            readOnly={field.readOnly}
+                        />
+                    </MixedValueScope>
                 </div>
             );
         }

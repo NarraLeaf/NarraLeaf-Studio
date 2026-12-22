@@ -1,5 +1,7 @@
 import { AgentEditorLockClamp } from "../agent/AgentEditorLockClamp";
 import { createMultiElementDocumentService } from "./multiElementDocumentService";
+import { SelectionTouchProvider } from "./framework/selectionValue";
+import { createSelectionTouch } from "./selectionWrite";
 import { startTransition, useDeferredValue, useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
     ArrowLeftRight,
@@ -1246,20 +1248,24 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
         const primary = elements.find(element => element.id === deferredUiSelection.primaryId) ?? elements[0];
         const sameType = elements.every(element => element.type === primary.type);
         if (sameType && !linkedLayoutOnly) {
+            const touch = createSelectionTouch();
             const multiService = createMultiElementDocumentService(
                 inspectorDocumentService,
                 elements.map(element => element.id),
                 primary.id,
                 deferredUiSelection.surfaceId,
+                touch,
             );
             const inspectorSchema = getElementInspector(primary, multiService);
             if (inspectorSchema) {
                 const combinedSchema = mergeInspectorWithLayoutSchema(layoutSchema, inspectorSchema, primary, t);
                 return (
-                    <PropertyEditor
-                        schema={combinedSchema}
-                        data={guardInspectorDataForPluginWidget({ element: primary, elements, documentService: multiService, surfaceId: deferredUiSelection.surfaceId })}
-                    />
+                    <SelectionTouchProvider value={touch}>
+                        <PropertyEditor
+                            schema={combinedSchema}
+                            data={guardInspectorDataForPluginWidget({ element: primary, elements, documentService: multiService, surfaceId: deferredUiSelection.surfaceId })}
+                        />
+                    </SelectionTouchProvider>
                 );
             }
         }

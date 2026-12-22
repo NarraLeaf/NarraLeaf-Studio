@@ -56,6 +56,7 @@ interface ColorState {
     alpha: number;
     hex: string;
 }
+import { useMixedValue, type MixedValue } from "@/lib/components/elements/mixedValue";
 
 interface ColorPickerTriggerProps {
     value: ColorValue;
@@ -88,6 +89,8 @@ interface ColorPickerTriggerProps {
      * an entry may not point at itself or at anything that would close a ring.
      */
     brandExclude?: string[];
+    /** Set when the colour is held differently by several things. Absent: what the scope says. */
+    mixed?: MixedValue | null;
 }
 
 function rgbToHsl(r: number, g: number, b: number) {
@@ -276,12 +279,18 @@ export function ColorPickerTrigger({
     disabled = false,
     readOnly = false,
     ariaLabel,
-    onChange,
+    onChange: writeColor,
     onCommit,
     brandPalette = false,
     brandExclude,
+    mixed: ownMixed,
 }: ColorPickerTriggerProps) {
     const { t } = useTranslation();
+    const mixed = useMixedValue(ownMixed);
+    const onChange = useCallback((next: ColorValue) => {
+        mixed?.touch();
+        writeColor(next);
+    }, [mixed, writeColor]);
     // Subscribed unconditionally (hooks are), so a palette edit repaints an open picker's swatches.
     const palette = useBrandPalette();
     const brandColorLabel = useBrandColorLabel();
@@ -1193,15 +1202,17 @@ export function ColorPickerTrigger({
         >
             {isBareSwatch ? null : (
                 <span
-                    className="h-5 w-5 rounded-full border border-edge-strong"
-                    style={{ backgroundColor: displayColor }}
+                    className={`h-5 w-5 shrink-0 rounded-full border border-edge-strong ${mixed ? "border-dashed" : ""}`}
+                    style={mixed ? undefined : { backgroundColor: displayColor }}
                 />
             )}
-            {displayMode === "icon-hex" && (
+            {mixed && !isBareSwatch ? (
+                <span className="text-xs text-fg-subtle">{t("properties.layout.mixed")}</span>
+            ) : displayMode === "icon-hex" ? (
                 <span className="text-xs text-fg font-mono tracking-wide">
                     {colorState.hex}
                 </span>
-            )}
+            ) : null}
         </button>
     );
 
@@ -1274,6 +1285,7 @@ export function ColorPickerGroupField<TData>({
     onSaving,
 }: ColorPickerGroupFieldProps<TData>) {
     const currentValue = field.getValue(data);
+    const groupMixed = useMixedValue();
     const alphaPercent = Math.round((currentValue.alpha ?? 1) * 100);
     const reportFailure = useFieldSaveFailure();
 
@@ -1321,7 +1333,7 @@ export function ColorPickerGroupField<TData>({
                     onChange={setColor}
                 />
                 <EnhancedInput
-                    value={String(alphaPercent)}
+                    value={groupMixed ? "" : String(alphaPercent)}
                     onChange={handleAlphaChange}
                     inputMode="numeric"
                     unit="%"

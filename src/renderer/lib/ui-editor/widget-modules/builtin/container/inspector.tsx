@@ -1,3 +1,5 @@
+import type { AppearanceModel } from "@shared/types/ui-editor/appearance";
+import type { UIElement } from "@shared/types/ui-editor/document";
 import { useLayoutEffect } from "react";
 import type { CustomFieldProps } from "@/apps/workspace/modules/properties/framework/types";
 import { createPropertyEditorSchema, defineField } from "@/apps/workspace/modules/properties/framework";
@@ -12,6 +14,13 @@ import { ReadonlyBlueprintSection } from "@/lib/ui-editor/widget-modules/shared/
 import { i18nStore } from "@/lib/i18n";
 import { getContainerProps } from "./helpers";
 import { buildContainerLayoutLeadingFields } from "./inspectorLayoutFields";
+
+/** The appearance an element of this kind is edited by: its own, with every property it can have. */
+function appearanceOfContainer(element: UIElement): AppearanceModel {
+    const own = (element.props as { appearance?: AppearanceModel | null } | undefined)?.appearance;
+    const flat = getContainerProps(element);
+    return isUsableAppearanceModel(own) ? ensureContainerAppearanceHasAllKeys(own, flat) : createInitialContainerAppearance(flat);
+}
 
 /** Module-level so FieldRenderer keeps a stable component identity across schema rebuilds (preserves variant selection). */
 function ContainerAppearanceField(props: CustomFieldProps<UIInspectorData>) {
@@ -56,6 +65,7 @@ function ContainerAppearanceField(props: CustomFieldProps<UIInspectorData>) {
 
     return (
         <AppearanceAuthoringPanel
+            appearanceOf={appearanceOfContainer}
             key={element.id}
             kind="container"
             appearance={panelAppearance}
