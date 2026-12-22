@@ -2,6 +2,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { AppHost, AppProtocol } from "@shared/types/constants";
 import { WindowAppType } from "@shared/types/window";
+import { isPluginFrameDocumentPath, isPluginFrameHost } from "../protocol/pluginFrame";
 
 export type NavigationDecision =
     | { allowed: true }
@@ -13,6 +14,11 @@ export type WindowNavigationRequest = {
     isMainFrame: boolean;
     windowType: WindowAppType;
     appEntryPath: string;
+    /**
+     * Set when this window hosts plugin frames and the navigation is to one's document: whether
+     * the window's own page started it. A frame Studio's page creates is the only way one loads.
+     */
+    pluginFrame?: { initiatedByMainFrame: boolean };
 };
 
 export function decideWindowNavigation(request: WindowNavigationRequest): NavigationDecision {
@@ -26,9 +32,20 @@ export function decideWindowNavigation(request: WindowNavigationRequest): Naviga
     }
 
     if (!request.isMainFrame) {
-        return isBlankDocument(target)
-            ? { allowed: true }
-            : deny("Subframe navigation is not allowed");
+        if (isBlankDocument(target)) {
+            return { allowed: true };
+        }
+        // A plugin frame loads exactly one document, once, because the workspace page put it
+        // there. A frame navigating itself, or another frame, is refused like any other subframe
+        // navigation - which is also what stops a plugin replacing its document with one that was
+        // not served with the frame's policy.
+        if (request.pluginFrame
+            && request.windowType === WindowAppType.Workspace
+            && request.pluginFrame.initiatedByMainFrame
+            && isPluginFrameDocument(target)) {
+            return { allowed: true };
+        }
+        return deny("Subframe navigation is not allowed");
     }
 
     if (isOwnFileEntry(target, request.appEntryPath)) {
@@ -52,6 +69,14 @@ function parseUrl(url: string): URL | null {
 
 function deny(reason: string): NavigationDecision {
     return { allowed: false, reason };
+}
+
+function isPluginFrameDocument(url: URL): boolean {
+    return url.protocol === `${AppProtocol}:`
+        && isPluginFrameHost(url.hostname)
+        && isPluginFrameDocumentPath(url.pathname)
+        && url.search === ""
+        && url.hash === "";
 }
 
 function isBlankDocument(url: URL): boolean {
