@@ -22,7 +22,7 @@ import { useWorkspace } from "../../context";
 import { useRegistry } from "../../registry";
 import { createStorySceneEditorTab } from "../story/scene-editor/openStorySceneEditorTab";
 import { nextStoryRevealToken } from "../story/scene-editor/storySceneEditorTabId";
-import { isFreezeBlocking, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { freezeUnavailableKey, isFreezeBlocking, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { getProjectWriteFreeze } from "@/lib/app/writeFreeze";
 import { useKeybinding, whenEditorFocused } from "@/apps/workspace/hooks";
 import { useCharacterListGrouping } from "@/apps/workspace/hooks/useCharacterListGrouping";
@@ -474,7 +474,7 @@ export function VoiceEditorTab({ tabId, payload, active }: EditorComponentProps<
         const reason = getProjectWriteFreeze()?.reason ?? null;
         if (takesFreezeRef.current.frozen || isFreezeBlocking(reason, voiceDocumentFreezeScope(locale))) {
             uiService?.showNotification(takesFreezeRef.current.frozen ? takesFreezeRef.current.reason
-                : t(reason?.kind === "live-session" ? "workspace.shell.freeze.unavailableLive" : "workspace.shell.freeze.unavailable"), "warning");
+                : t(freezeUnavailableKey(reason)), "warning");
             return;
         }
         writeUnit(unitId, sourceText, { assetId });
@@ -899,7 +899,7 @@ export function VoiceEditorTab({ tabId, payload, active }: EditorComponentProps<
             const guard = takesFreezeRef.current;
             if (!guard.frozen && !isFreezeBlocking(reason, voiceDocumentFreezeScope(locale))) return false;
             uiService.showNotification(guard.frozen ? guard.reason
-                : t(reason?.kind === "live-session" ? "workspace.shell.freeze.unavailableLive" : "workspace.shell.freeze.unavailable"), "warning");
+                : t(freezeUnavailableKey(reason)), "warning");
             return true;
         };
         if (blocked()) return;

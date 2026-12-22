@@ -1247,6 +1247,7 @@ export const workspace = {
             leftDetail: "改動會重新寫入專案",
             unavailable: "專案凍結期間無法使用，解除凍結後恢復使用",
             unavailableLive: "即時會話期間無法使用，離開會話後恢復使用",
+            unavailableRevision: "查看歷史版本期間無法使用，結束歷史查看後恢復使用",
             unavailableTeam: "這部分內容不經團隊伺服器同步，團隊專案裡無法編輯（離線時只能編輯故事）"
         },
         distrust: {

@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useTranslation } from "@/lib/i18n";
 import type { ContextMenuDef } from "@/lib/components/elements/ContextMenu";
+import type { TranslationKey } from "@shared/i18n";
 import { freezeAllowsWrite, type WorkspaceFreezeReason } from "@/lib/app/writeFreeze";
 import { useWorkspaceFreeze } from "../../hooks/useWorkspaceFrozen";
 import { useReadOnlyInspection } from "./readOnlyInspection";
@@ -226,30 +227,41 @@ export function isFreezeBlocking(
 }
 
 /**
- * The one sentence a control switched off by a freeze shows.
+ * The one sentence a control switched off by a freeze shows, as its key.
  *
- * **One string for every control, and two only because one freeze has two different ways out.** The
- * bargain the top bar and the panels both make is that the author learns "this is what frozen looks
- * like" once instead of reading a different excuse per button - so this is the only place either of
- * them takes the sentence from. A live session is left or closed rather than unfrozen, and the
- * ordinary sentence tells its author to press a control that is itself unavailable.
+ * **One string for every control, and more than one only where the way out is a different control.**
+ * The bargain the top bar and the panels both make is that the author learns "this is what frozen
+ * looks like" once instead of reading a different excuse per button - so this is the only place any
+ * of them takes the sentence from, a notification that refuses an action included. A live session is
+ * left or closed rather than unfrozen, and a past version is left with "Stop viewing history": the
+ * ordinary sentence tells either author to unfreeze a project that offers them no such thing.
  *
  * ⚠ **The kind decides the SENTENCE and nothing else.** `writeFreeze` warns that asking which kind
  * of freeze is armed invites a surface to give itself an exception, and that warning stands: what a
  * control may do is {@link isFreezeBlocking}'s answer alone, from the same predicate the write
  * boundary calls.
  */
+export function freezeUnavailableKey(freeze: WorkspaceFreezeReason | null): TranslationKey {
+    switch (freeze?.kind) {
+        case "live-session":
+            // A team project arms the same partial freeze under its own id: what stays read-only
+            // there is what its server does not hold (or, offline, everything but the stories), not
+            // "until you leave".
+            return freeze.session === "team-documents"
+                ? "workspace.shell.freeze.unavailableTeam"
+                : "workspace.shell.freeze.unavailableLive";
+        case "revision":
+            return "workspace.shell.freeze.unavailableRevision";
+        default:
+            return "workspace.shell.freeze.unavailable";
+    }
+}
+
+/** {@link freezeUnavailableKey} for the freeze this workspace is in now, as text. */
 export function useFreezeUnavailableReason(): string {
     const freeze = useWorkspaceFreeze();
     const { t } = useTranslation();
-    // A team project arms the same partial freeze under its own id: what stays read-only there is
-    // what its server does not hold (or, offline, everything but the stories), not "until you leave".
-    if (freeze?.kind === "live-session" && freeze.session === "team-documents") {
-        return t("workspace.shell.freeze.unavailableTeam");
-    }
-    return freeze?.kind === "live-session"
-        ? t("workspace.shell.freeze.unavailableLive")
-        : t("workspace.shell.freeze.unavailable");
+    return t(freezeUnavailableKey(freeze));
 }
 
 /**
