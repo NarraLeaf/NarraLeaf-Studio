@@ -1167,8 +1167,9 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
                 <WorkspaceHistoryMenu />
                 {/* The toast stack is told what it may not reach over. The right selector rail is a
                     permanent column of controls and the status bar is a permanent row of them; a
-                    card parked on either takes it away for as long as the card is up. */}
-                <NotificationContainer rightInset={RAIL_SELECTOR_WIDTH} bottomInset={statusBarHeight} />
+                    card parked on either takes it away for as long as the card is up. The lines above
+                    the content area - reconnecting, what an account may edit - are the same. */}
+                <NotificationContainer rightInset={RAIL_SELECTOR_WIDTH} bottomInset={statusBarHeight} areaRef={contentAreaRef} />
                 <DialogContainer />
             </div>
         </TeamNotificationsProvider>
