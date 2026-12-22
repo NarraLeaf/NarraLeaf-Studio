@@ -422,7 +422,7 @@ function broadcastReload(target = 'all') {
         fs.mkdirSync(outDir, { recursive: true });
         const ctx = await watchBuild({
             entryPoints: [entryFile],
-            ...rendererChunkOptions(outDir),
+            ...rendererChunkOptions(outDir, appName),
             platform: 'browser',
             bundle: true,
             sourcemap: true,

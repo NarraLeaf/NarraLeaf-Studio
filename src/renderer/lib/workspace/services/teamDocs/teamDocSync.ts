@@ -1,5 +1,5 @@
 import type { LiveDerived, LiveDocument, LiveStoryOp } from "@shared/live/ops";
-import { isProjectDocumentPath, isWholeFilePath, PROJECT_AREAS, projectAreaOf, projectDocumentPath, type ProjectArea, type ProjectOp, type TeamFileContent, type TeamFileDocument, type TeamFileOp, type TeamStoryLibraryOp } from "@shared/authority/project";
+import { isProjectDocumentPath, isTeamFilePath, isWholeFilePath, PROJECT_AREAS, projectAreaOf, projectDocumentPath, type ProjectArea, type ProjectOp, type TeamFileContent, type TeamFileDocument, type TeamFileOp, type TeamStoryLibraryOp } from "@shared/authority/project";
 import { ASSET_CATEGORY_TYPE_NAMES, projectOpClaimKeys } from "@shared/authority/project";
 import type { StoryDocument, StoryId, StoryLibraryEntry } from "@shared/types/story";
 import { storyDiffToOps } from "@shared/story/storyDiffToOps";
@@ -1552,6 +1552,12 @@ export class TeamDocSync {
         const files = this.ports.files!;
         const file = fileOf(effect)!;
         const path = file.document.path;
+        // The path is the server's word. Nothing is read or written at one the project does not
+        // keep: `.git/config`, `.nlstudio/...` and every spelling a disk would resolve to them.
+        if (!isTeamFilePath(path)) {
+            this.ports.notify({ kind: "diverged", detail: `${JSON.stringify(path)} is not a file this project shares, so it was not written` });
+            return false;
+        }
         if ((this.skipThrough.get(path) ?? -1) >= effect.seq) {
             return false;
         }
@@ -1595,7 +1601,7 @@ export class TeamDocSync {
      */
     private putBack(path: string): Promise<void> {
         const files = this.ports.files;
-        if (files === undefined) return Promise.resolve();
+        if (files === undefined || !isTeamFilePath(path)) return Promise.resolve();
         this.fileHolds += 1;
         this.skipThrough.set(path, Number.POSITIVE_INFINITY);
         return this.enqueue(async () => {

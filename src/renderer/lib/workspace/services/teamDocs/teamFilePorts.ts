@@ -1,6 +1,6 @@
 import { collectTransfer, listTransfers, offerTransfer, resumeTransfers, teamTransfer } from "@/lib/team/teamTransfer";
 import { isVersioned } from "@shared/vcs/workingSet";
-import { ASSET_CONTENT_ROOT } from "@shared/authority/project";
+import { ASSET_CONTENT_ROOT, isTeamFilePath } from "@shared/authority/project";
 import { FsRejectErrorCode } from "@shared/types/os";
 import { BaseFileSystemService } from "../core/FileSystem";
 import { Services, type WorkspaceContext } from "../services";
@@ -16,6 +16,18 @@ const NOT_WHOLE = [ASSET_CONTENT_ROOT, "editor/story/stories"];
 const COLLECT_TIMEOUT_MS = 10 * 60_000;
 /** How often a file going up is asked after, to clear its copy once the server has all of it. */
 const SENT_CHECK_MS = 5_000;
+/**
+ * What a transfer is called: the UUID a Studio mints for one (`crypto.randomUUID()`), and nothing
+ * else. The name of a file coming down arrives in an operation the server sent and becomes a file
+ * name here, so it is held to that shape before it is joined to a path - `../../../.git/hooks/x`
+ * would otherwise have its folders made inside the project before anything refused it.
+ */
+const TRANSFER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Where a transfer's bytes wait, or null for a name that is not a transfer's. */
+export function teamScratchPath(box: "inbox" | "outbox", transferId: string): string | null {
+    return TRANSFER_ID.test(transferId) ? `${SCRATCH}/${box}/${transferId}` : null;
+}
 
 /**
  * The disk of one workspace, as {@link TeamFilePorts}: the project folder, the editors' savers and
@@ -31,6 +43,14 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
         const folded = separator === "\\";
         const inside = folded ? normalized.toLowerCase().startsWith(`${base.toLowerCase()}/`) : normalized.startsWith(`${base}/`);
         return inside ? normalized.slice(base.length + 1) : null;
+    };
+    // The last check before the disk, whoever asked: this port changes the files the project
+    // shares and no others, so a path that reached it some other way is a fault, not a write.
+    const shared = (path: string): string => {
+        if (!isTeamFilePath(path)) {
+            throw new Error(`Not a file this project shares: ${JSON.stringify(path)}`);
+        }
+        return path;
     };
     const ensureParent = async (path: string) => {
         const at = path.lastIndexOf("/");
@@ -65,12 +85,12 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
             throw new Error(`Could not read ${absolute(path)}: ${read.error.message}`);
         },
         write: async (path, bytes) => {
-            await ensureParent(path);
+            await ensureParent(shared(path));
             const written = await BaseFileSystemService.writeRaw(absolute(path), bytes);
             if (!written.ok) throw new Error(written.error.message);
         },
         remove: async path => {
-            await BaseFileSystemService.deleteFile(absolute(path));
+            await BaseFileSystemService.deleteFile(absolute(shared(path)));
         },
         flush: async () => {
             const result = await flushPendingSaves(ctx);
@@ -87,7 +107,8 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
         },
         offer: async (path, bytes) => {
             const transferId = globalThis.crypto.randomUUID();
-            const scratch = `${SCRATCH}/outbox/${transferId}`;
+            const scratch = teamScratchPath("outbox", transferId);
+            if (scratch === null) return null;
             await ensureParent(scratch);
             const written = await BaseFileSystemService.writeRaw(absolute(scratch), bytes);
             if (!written.ok) return null;
@@ -100,7 +121,11 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
             return { transferId, digest: answered.digest, size: answered.size };
         },
         collect: async (path, transfer) => {
-            const scratch = `${SCRATCH}/inbox/${transfer.transferId}`;
+            const scratch = teamScratchPath("inbox", transfer.transferId);
+            if (scratch === null) {
+                console.warn(`[Team] ${JSON.stringify(transfer.transferId)} is not a transfer's name, so ${path} was not collected`);
+                return null;
+            }
             await ensureParent(scratch);
             const started = await collectTransfer({ ...target, ...transfer, label: path, destination: absolute(scratch) });
             if (!started.ok) return null;

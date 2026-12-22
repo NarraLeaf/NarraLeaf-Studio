@@ -1710,6 +1710,41 @@ describe("following a team project", () => {
             expect(ada.sync.getView().conflicts).toHaveLength(1);
             expect(new TextDecoder().decode((ada.sync.getView().conflicts[0] as { mine: Uint8Array }).mine)).toBe("author edit");
         });
+        it("writes nothing at a path the project does not share, whatever the server sends", async () => {
+            // The fake server checks no path, as a hostile or compromised one would not.
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            const put = (path: string, data: string | null) => server.call("mallory", "doc.intent", {
+                clientId: `mallory:${path}`,
+                document: { doc: "file", path },
+                op: { op: "put-file", content: data === null ? null : { encoding: "utf8", data } },
+            });
+            ada.disk.set(".git/config", "[core]\n");
+            const hostile = [
+                ".git/config",
+                ".GIT/config",
+                ".git./config",
+                "GIT~1/config",
+                ".nlstudio/build/last-run.json",
+                ".lore/config.toml",
+                "../outside.txt",
+                "Editor/Story/index.json",
+            ];
+            for (const path of hostile) put(path, "[core]\n\tfsmonitor = calc.exe\n");
+            put(".git/config", null);
+            put(SCHEMA, "server change");
+            for (let i = 0; i < 8; i += 1) await settle();
+
+            // The effects were passed over, not stuck on: the one after them landed.
+            expect(ada.disk.get(SCHEMA)).toBe("server change");
+            expect([...ada.disk.keys()].sort()).toEqual([".git/config", SCHEMA].sort());
+            expect(ada.disk.get(".git/config")).toBe("[core]\n");
+            expect(ada.sync.getView()).toMatchObject({ state: "online", seq: hostile.length + 2 });
+            expect(ada.sync.getView().conflicts).toEqual([]);
+            expect(ada.notices.filter(notice => notice.kind === "diverged")).toHaveLength(hostile.length + 1);
+        });
+
         /** Long enough for the look after a write to have run and its answer to have landed. */
         const afterScan = async () => {
             await new Promise(resolve => setTimeout(resolve, 450));
