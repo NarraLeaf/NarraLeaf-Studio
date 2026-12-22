@@ -103,6 +103,11 @@ class FakeServer {
     readonly foldersRefused: string[] = [];
     /** The path of every file put asked, refused or not, in order. */
     readonly putsAsked: string[] = [];
+    /**
+     * Accounts whose role here does not edit: `doc.head` tells them so, and every edit they send is
+     * turned away before it is looked at, as the real server does.
+     */
+    readonly reviewers = new Set<string>();
 
     /**
      * Answer one call. `link` is the connection it came in on; a test speaking as another author
@@ -115,7 +120,7 @@ class FakeServer {
         }
         switch (method) {
             case "doc.head": {
-                const head = { seq: this.log.length, mayEdit: true, prunedThrough: this.prunedThrough };
+                const head = { seq: this.log.length, mayEdit: !this.reviewers.has(by), prunedThrough: this.prunedThrough };
                 if (this.headSays === "nothing") return { ok: true, value: head };
                 if (link !== undefined) this.agreed.delete(link);
                 if (params.kernel === undefined) return { ok: false, problem: { detail: `this server runs Studio kernel ${this.kernel}`, code: "refused" } };
@@ -158,7 +163,7 @@ class FakeServer {
                 if (new TextEncoder().encode(JSON.stringify({ document, op: asked, derived })).length > TEAM_DOC_INTENT_LIMIT) {
                     return { ok: false, problem: { code: "bad-params", detail: "that edit is larger than one edit may be" } };
                 }
-                const away = this.turnAway?.(params) ?? null;
+                const away = this.turnAway?.(params) ?? (this.reviewers.has(by) ? { code: "refused", detail: "your role in this project does not edit it" } : null);
                 if (away !== null) return { ok: false, problem: away };
                 const earlier = this.oncePerId ? this.log.find(effect => effect.clientId === params.clientId) : undefined;
                 if (earlier !== undefined) return { ok: true, value: { kind: "effect", effect: earlier } };
@@ -2450,6 +2455,63 @@ describe("following a team project", () => {
                         { path: "scripts/draft.", reason: "trailing", part: "draft." },
                     ],
                 }]);
+            });
+        });
+
+        describe("an account that may no longer edit when its window follows again", () => {
+            // Its stories are put back as the project has them, with what it wrote kept as conflicts.
+            // Its other files were not looked at: nothing sent them, nothing said so, and the copy
+            // went on differing from the project it was now only reading.
+            const NEW = "scripts/offline.ts";
+            const mine = (window: Window) => window.sync.getView().conflicts
+                .map(conflict => conflict.kind === "file" && [conflict.path, conflict.mine === null ? null : new TextDecoder().decode(conflict.mine)]);
+
+            it("keeps what it changed in files while offline, and has them as the project does", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                ada.writeFile(SCHEMA, "agreed");
+                await afterScan();
+                ada.setOnline(false);
+                await settle();
+                ada.writeFile(SCHEMA, "ada's, offline");
+                ada.writeFile(NEW, "made offline");
+                const asked = server.putsAsked.length;
+
+                server.reviewers.add("ada");
+                ada.setOnline(true);
+                await afterScan();
+
+                expect(ada.sync.getView()).toMatchObject({ state: "online", mayEdit: false });
+                expect(mine(ada)).toEqual([[SCHEMA, "ada's, offline"], [NEW, "made offline"]]);
+                expect(Object.fromEntries(ada.disk)).toEqual({ [SCHEMA]: "agreed" });
+                // Nothing was sent to be refused: the server said who may edit before any of it.
+                expect(server.putsAsked.length).toBe(asked);
+                expect(Object.fromEntries(server.files)).toEqual({ [SCHEMA]: "agreed" });
+            });
+
+            it("keeps what it holds of a file before a version put back replaces it", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                ada.writeFile(SCHEMA, "agreed");
+                await afterScan();
+                ada.sync.stop();
+                server.reviewers.add("ada");
+                const again = new Window(server, "ada", true);
+                again.state = ada.state;
+                for (const [path, text] of ada.disk) again.disk.set(path, text);
+                await again.sync.start();
+                await afterScan();
+                expect(again.sync.getView()).toMatchObject({ state: "online", mayEdit: false, conflicts: [] });
+
+                // Written by something other than Studio, which takes no edit from this account.
+                again.disk.set(SCHEMA, "written outside Studio");
+                server.restore("bob", new Map([[SCHEMA, "restored"]]));
+                await afterScan();
+
+                expect(again.disk.get(SCHEMA)).toBe("restored");
+                expect(mine(again)).toEqual([[SCHEMA, "written outside Studio"]]);
             });
         });
 

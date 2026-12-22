@@ -615,7 +615,12 @@ export class TeamDocSync {
         this.fileHolds += 1;
         try {
             for (const edit of [...this.unsettled.values()]) this.keepHere(edit);
-            if (files !== undefined && mayEdit && fileBase >= 0) {
+            // Looked for whether or not this account may still edit. One that may not sends none of
+            // them, and each is then treated as the server would treat it: refused, kept with what
+            // the author has, and put back as the project has it. They were not looked for at all,
+            // so a window that came back as a reviewer said nothing of the files it had changed and
+            // went on holding a copy that was not the project's.
+            if (files !== undefined && fileBase >= 0) {
                 // What an editor holds and has not saved yet is a change like any other.
                 await files.flush();
                 const scope = offline?.files !== undefined ? "all" : "whole";
@@ -625,7 +630,8 @@ export class TeamDocSync {
                 if (survey !== null) {
                     fileChanges = survey.changes;
                     for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
-                    this.tellUnshared([...survey.unshared, ...this.stillTaken(survey.changes)], scope);
+                    // Of interest to somebody who sends files, and to nobody else.
+                    if (mayEdit) this.tellUnshared([...survey.unshared, ...this.stillTaken(survey.changes)], scope);
                 }
             }
 
@@ -684,7 +690,9 @@ export class TeamDocSync {
                 // Against everything read just now where nobody else wrote the file: what did was the
                 // author's own, from before this was changed again.
                 const untouched = since !== null && !since.restored && !since.paths.has(change.path);
-                const answer = await this.sendFile(change, untouched ? resent.basedOn : fileBase, fileBase);
+                const answer: TeamDocAnswer = mayEdit
+                    ? await this.sendFile(change, untouched ? resent.basedOn : fileBase, fileBase)
+                    : { kind: "refusal", reason: "refused" };
                 if (answer.kind === "refusal" && answer.reason === "unreachable") {
                     // Not sent at all (the connection went): read again from disk on the next follow.
                     await this.cutShort(generation, link);
@@ -1596,14 +1604,15 @@ export class TeamDocSync {
      * Before the server's version replaces every file of this window: a whole file written here that
      * the server has not been sent yet is kept as a conflict, with what the author wrote. That is for
      * a window that is online; in a follow such files were sent, or refused and kept, before anything
-     * was replaced.
+     * was replaced. And for an account that may not edit as for one that may: Studio takes no edit
+     * from it, and what something else wrote into its folder is still the author's until it is kept.
      *
      * Answers the files that are neither, in any state: the ones in the folder that are not sent at
      * all, which {@link writeWholeFiles} leaves where they are.
      */
     private async keepUnsentFiles(): Promise<ReadonlySet<string>> {
         const files = this.ports.files;
-        if (files === undefined || !this.knownLoaded || !this.view.mayEdit) return new Set();
+        if (files === undefined || !this.knownLoaded) return new Set();
         await files.flush();
         const survey = await surveySince(files, this.known, "whole");
         const kept: TeamDocConflict[] = [];
