@@ -509,7 +509,7 @@ Dev Mode can start at the current row instead of at the beginning of the scene. 
 - 自动快照：编辑期间按设置中的间隔，为有改动的场景各保存一份
 - 手动快照：点击「保存快照」立即保存当前内容，不会被自动清理
 - 较早的自动快照每天保留一份，保留两周
-- 「与当前对比」列出修改、新增与删除的行
+- 「与当前比较」列出修改、新增与删除的行
 - 「恢复此快照」先为当前内容保存一份快照，再替换场景中的行；可撤销
 
 在故事行的右键菜单中选择「查看此行历史」，可查看该行在各快照中的不同版本
@@ -1714,12 +1714,12 @@ Opening a version from the list shows the editors as they were at that point. Th
 
 恢复把项目中的文件替换为该版本的内容；它是版本轨道中唯一修改磁盘内容的操作
 
-- 当前状态会先记录为一个检查点，因此恢复本身可以撤销
+- 有未提交的改动时，当前状态会先记录为一个检查点；要回到恢复之前，恢复到该检查点
 - 不会删除任何版本，恢复结果作为新版本追加
 
 Restoring replaces the files in the project with that version's contents. It is the only action in the version rail that modifies what is on disk.
 
-- The current state is recorded as a checkpoint first, so a restore can itself be undone.
+- If anything has not been committed, the current state is recorded as a checkpoint first. To return to it, restore that checkpoint.
 - No version is removed. The restored state is appended as a new one.
 
 相关主题 · Related：版本控制 · Version control、查看历史版本 · Viewing an old version
@@ -1771,7 +1771,7 @@ A project can be connected to a version control server and exchange versions wit
 连接到支持实时协作的 Team 服务器的项目是团队项目；每次编辑都即时发送到服务器，打开该项目的所有人都能看到
 
 - 「历史版本」在标题栏的账号菜单中；项目空闲时服务器自动保存版本，「保存版本」可手动标记一个节点
-- 「查看」打开已保存的版本，不做任何修改；「与当前对比」列出此后的变更
+- 「查看」打开已保存的版本，不做任何修改；「与当前比较」列出此后的变更
 - 「恢复」为所有人恢复到较早的版本；恢复本身保存为新版本，可用同样的方式撤回
 - 离线时，修改保存在本机，重新连接后发送；未能应用的修改列在历史版本中，可逐条选择应用
 - 项目所有者决定每位成员可以编辑的部分；只读角色不能编辑
