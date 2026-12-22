@@ -1405,6 +1405,8 @@ export const story = {
         },
     },
     pluginActionFallbackDetail: "プラグインのストーリーアクション",
+    pluginActionFailed: "「{name}」を追加できなかった",
+    pluginActionNoAnswer: "プラグインから応答がない",
     /**
      * コマンドのメニューに出す名前。コマンドのスペック id をキーにする
      * （`story.command.<id>.label`）。ここに書いた語は、作者が実際に打つ語にもなる。
