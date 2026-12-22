@@ -885,7 +885,6 @@ export const workspace = {
                 open: "開啟 NarraLeaf Team"
             },
             destination: "伺服器",
-            projectOnServer: "專案名：{name}",
             noAccountHere: "本機在該伺服器上沒有帳號",
             signInUnused: "該專案未使用此伺服器的登入",
             useSignIn: "使用 {name} 的登入…",

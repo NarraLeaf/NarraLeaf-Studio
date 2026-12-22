@@ -966,9 +966,6 @@ export const workspace = {
         // already titled with the product, and repeating it in the label under it reads as
         // branding rather than as a name for the row.
         destination: "Server",
-        // A label and its value. The name a collaborator clones by, and the one part of the
-        // address worth reading on its own.
-        projectOnServer: "Project name: {name}",
         // The project is pointed at a server this machine has no account on. Said as a state,
         // with the row that fixes it directly underneath.
         noAccountHere: "This machine has no account on that server.",

@@ -203,6 +203,7 @@ function readServerProject(value: unknown): VcsServerProject | null {
     return {
         id,
         name,
+        ...(typeof from["title"] === "string" && from["title"].trim() !== "" ? { title: from["title"].trim() } : {}),
         description: typeof from["description"] === "string" ? from["description"] : "",
         ...(createdBy === undefined ? {} : { createdBy }),
         createdAt: count(from, "createdAt") ?? 0,

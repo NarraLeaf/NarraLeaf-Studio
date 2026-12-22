@@ -189,8 +189,6 @@ export const launcher = {
             createdBy: "创建者",
             created: "创建于",
             lastVersion: "上一个版本",
-            // 只有服务器读过项目文件才会出现。这些数字都是服务器给的，没有一个是本机算出来的。
-            title: "标题",
             stage: "舞台",
             scenes: "场景",
             assets: "资产",

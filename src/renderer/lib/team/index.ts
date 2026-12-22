@@ -44,4 +44,5 @@ export {
     type ThreadPage,
     type ThreadWithComments,
 } from "./teamCall";
-export { useRetryWhenReachable, useTeamCapability, useTeamConnection, useTeamTopics } from "./useTeam";
+export { useRetryWhenReachable, useTeamCapability, useTeamChanges, useTeamConnection, useTeamTopics } from "./useTeam";
+export { projectTitle, useAddressNames, withProjectTitles } from "./projectTitles";

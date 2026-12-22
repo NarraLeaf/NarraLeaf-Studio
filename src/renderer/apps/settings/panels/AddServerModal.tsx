@@ -10,7 +10,7 @@ import {
     Modal,
     dialogFooterButtonClass,
 } from "@/lib/components/elements";
-import { deviceSignIn as deviceSignInOverBridge, serverDisplayName, serverHost, useServers, type DeviceSignIn } from "@/lib/vcs/servers";
+import { deviceSignIn as deviceSignInOverBridge, serverDisplayName, serverAddress, serverHost, useServers, type DeviceSignIn } from "@/lib/vcs/servers";
 import { cn } from "@/lib/utils/cn";
 import type {
     VcsBrowserCallbackOutcome,
@@ -657,7 +657,7 @@ export function AddServerModal({
     function body() {
         if (stage.kind === "joined") {
             const name = serverDisplayName(stage.session);
-            const host = serverHost(stage.session.remoteOrigin);
+            const host = serverAddress(stage.session);
             return (
                 <div data-servers-seam="wizard-joined" className="flex flex-col gap-1">
                     <p className="text-sm text-fg">{name}</p>

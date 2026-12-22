@@ -215,8 +215,8 @@ describe("the rail's server section", () => {
         section({ serverSession: session(ONE, "ada", "Blackwood Studio") });
 
         expect(seam("server-name").textContent).toBe("Blackwood Studio");
-        // The address is a hover away and is still what every session and project is keyed on.
-        expect(seam("server-name").getAttribute("data-tip")).toBe(`${ONE}/my-game`);
+        // The address a teammate adds the server by is a hover away.
+        expect(seam("server-name").getAttribute("data-tip")).toBe("nlteam://ada.example.lan:443");
     });
 
     it("falls back to the address for a server that gave no name", () => {

@@ -41,7 +41,7 @@ import { readableStoragePath, revisionAuthorLabel } from "@/lib/vcs/identifierDi
 import { useDocumentNames } from "@/lib/vcs/nameSources";
 import type { ComparisonSides } from "@/lib/vcs/presenters/comparisonSide";
 import { Input, TextArea } from "@/lib/components/elements/Input";
-import { serverDisplayName, serverHost } from "@/lib/vcs/servers";
+import { serverAddress, serverDisplayName, serverHost } from "@/lib/vcs/servers";
 import { useWorkspace } from "../../context";
 import { openVcsChangesTab } from "../../modules/vcs-changes/openVcsChangesTab";
 import type { VersionSurface } from "../../hooks/useVersionSurface";
@@ -994,7 +994,7 @@ export function ServerSection({ surface }: { surface: VersionSurface }) {
                     address on hover. */}
                 <span
                     data-vcs-seam="server-name"
-                    data-tip={remote}
+                    data-tip={known ? serverAddress(known) : remote}
                     className="min-w-0 truncate text-2xs text-fg"
                 >
                     {name}

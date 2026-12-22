@@ -259,7 +259,7 @@ describe("team projects not yet cloned", () => {
 
         fireEvent.click(screen.getByText("launcher.projects.team.clone.confirm"));
         await waitFor(() => expect(bridge.launchProjectWizard)
-            .toHaveBeenCalledWith({ remoteUrl: `${ORIGIN}/newer-tale` }));
+            .toHaveBeenCalledWith(expect.objectContaining({ remoteUrl: `${ORIGIN}/newer-tale` })));
     });
 
     it("open their details from the row's menu", async () => {

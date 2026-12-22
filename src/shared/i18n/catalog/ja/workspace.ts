@@ -911,7 +911,6 @@ export const workspace = {
             open: "NarraLeaf Team を開く",
         },
         destination: "サーバー",
-        projectOnServer: "プロジェクト名：{name}",
         noAccountHere: "この端末はこのサーバーのアカウントを持っていない",
         signInUnused: "このプロジェクトはこのサーバーのサインインを使っていない",
         useSignIn: "{name} のサインインを使う…",

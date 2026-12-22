@@ -16,6 +16,7 @@ import { nameMonogramColor, nameInitials } from "@/lib/components/monogram";
 import { useTeamProjects, type TeamProjectFacts } from "@/lib/app/teamProjects";
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
 import { TEAM_PROJECTS_PLACEMENT_KEY, resolveTeamProjectsPlacement } from "@/lib/settings/teamProjectsPlacement";
+import { projectTitle } from "@/lib/team";
 import { useActiveSignIn } from "@/lib/team/TeamAccountMenu";
 import { forgetServerProject, serverCan, serverDisplayName, useServers } from "@/lib/vcs/servers";
 import type { VcsServerProject, VcsServerSession } from "@shared/types/vcs";
@@ -133,7 +134,7 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
         const query = searchQuery.trim().toLowerCase();
         if (!query) return unclonedProjects;
         return unclonedProjects.filter(project =>
-            project.name.toLowerCase().includes(query)
+            projectTitle(project).toLowerCase().includes(query)
             || project.description.toLowerCase().includes(query),
         );
     }, [unclonedProjects, searchQuery]);
@@ -148,9 +149,9 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
     };
 
     /** Clone a server project through the wizard, which asks where the copy goes. */
-    const handleClone = async (remote: string) => {
+    const handleClone = async (project: VcsServerProject) => {
         setOperationError(null);
-        const error = await createProjectFromWizard({ remoteUrl: remote });
+        const error = await createProjectFromWizard({ remoteUrl: project.remote, remoteTitle: projectTitle(project) });
         if (error) setOperationError(error);
         // A wizard that cloned has opened the workspace and retired this window; one that was
         // cancelled leaves this list up, and re-reading keeps it honest about what is here.
@@ -430,7 +431,7 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
                 <CloneProjectDialog
                     project={cloneTarget}
                     server={serverDisplayName(teamSession)}
-                    onClone={remote => void handleClone(remote)}
+                    onClone={project => void handleClone(project)}
                     onClose={() => setCloneTarget(null)}
                 />
             )}
@@ -439,9 +440,9 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
                     session={teamSession}
                     project={detailTarget}
                     local={localCopyOf(detailTarget, repositories)}
-                    onClone={remote => {
+                    onClone={project => {
                         setDetailTarget(null);
-                        void handleClone(remote);
+                        void handleClone(project);
                     }}
                     onOpen={projectPath => {
                         setDetailTarget(null);
@@ -841,22 +842,22 @@ function UnclonedGroup({
                             }}
                             disabled={disabled}
                             data-uncloned-project={project.id}
-                            data-tip={empty ? undefined : t("launcher.projects.team.clone.hint", { name: project.name })}
+                            data-tip={empty ? undefined : t("launcher.projects.team.clone.hint", { name: title })}
                             className="w-full flex items-center gap-3 rounded-md px-3 py-2.5 pr-11 text-left hover:bg-fill transition-colors cursor-default disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                             <span
                                 aria-hidden
                                 className="relative flex-shrink-0 w-10 h-10 rounded-lg flex items-center justify-center text-sm font-medium text-white/90 opacity-60"
-                                style={{ backgroundColor: nameMonogramColor(project.name) }}
+                                style={{ backgroundColor: nameMonogramColor(title) }}
                             >
-                                {nameInitials(project.name)}
+                                {nameInitials(title)}
                                 <span className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-surface text-fg-muted">
                                     <CloudDownload className="h-3 w-3" />
                                 </span>
                             </span>
                             <span className="flex-1 min-w-0">
                                 <span className="flex items-baseline gap-2 min-w-0">
-                                    <span className="text-sm truncate text-fg">{project.name}</span>
+                                    <span className="text-sm truncate text-fg">{title}</span>
                                     <span className="flex flex-shrink-0 items-center gap-1 text-2xs text-fg-subtle">
                                         <Users className="w-3 h-3" />
                                         {t("launcher.projects.team.label")}
@@ -880,7 +881,7 @@ function UnclonedGroup({
                             }}
                             className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none transition-opacity cursor-default"
                             data-tip={t("launcher.projects.moreActions")}
-                            aria-label={t("launcher.projects.moreActionsNamed", { name: project.name })}
+                            aria-label={t("launcher.projects.moreActionsNamed", { name: title })}
                         >
                             <MoreVertical className="w-4 h-4" />
                         </button>
@@ -899,6 +900,7 @@ function UnclonedGroup({
 function ServerProjectDetailModal({
     session,
     project,
+                const title = projectTitle(project);
     local,
     onClone,
     onOpen,
@@ -908,7 +910,7 @@ function ServerProjectDetailModal({
     session: VcsServerSession;
     project: VcsServerProject;
     local: ReturnType<typeof localCopyOf>;
-    onClone: (remote: string) => void;
+    onClone: (project: VcsServerProject) => void;
     onOpen: (projectPath: string) => void;
     onForget: () => Promise<boolean>;
     onClose: () => void;

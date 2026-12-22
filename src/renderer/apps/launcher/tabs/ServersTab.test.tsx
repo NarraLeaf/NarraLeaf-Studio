@@ -385,7 +385,7 @@ describe("open, or get", () => {
         fireEvent.click(await find("[data-project-action='get']"));
         // Into the wizard's clone flow with the address filled in; no clone happens here.
         await waitFor(() => expect(bridge.launchProjectWizard)
-            .toHaveBeenCalledWith({ remoteUrl: `${ORIGIN}/moonlit` }));
+            .toHaveBeenCalledWith({ remoteUrl: `${ORIGIN}/moonlit`, remoteTitle: "Moonlit" }));
     });
 
     it("offers to fetch one whose local copy has no readable id", async () => {
@@ -783,10 +783,10 @@ describe("the two views of a server", () => {
 
         await waitFor(() => expect(bridge.listServerProjects).toHaveBeenCalled());
         // One tab is not a choice, the same reading a strip of one server takes. The rule
-        // stays, and so does the way to the server list.
+        // stays, and so does the way to another server.
         expect(document.querySelector("[data-servers-views] [role='tablist']")).toBeNull();
         expect(document.querySelector("[data-servers-views]")).not.toBeNull();
-        expect(document.querySelector("[data-servers-action='switch']")).not.toBeNull();
+        expect(document.querySelector("[data-servers-action='manage']")).not.toBeNull();
     });
 });
 
@@ -867,53 +867,63 @@ describe("which server is being read", () => {
         expect(document.querySelector("[data-servers-choices]")).toBeNull();
     });
 
-    it("switches on a screen of its own, and remembers the server chosen there", async () => {
+    it("shows the address a teammate adds it by, not where its versions are kept", async () => {
+        open([project()]);
+        const heading = await find(`[data-server-heading='${ORIGIN}']`);
+        expect(heading.textContent).toContain("nlteam://team.example.lan:54080");
+        expect(heading.textContent).not.toContain("41337");
+    });
+
+    it("switches from a menu, without leaving the views, and remembers the server chosen there", async () => {
         bridge.servers = [session(ORIGIN, "Blackwood"), session(OTHER, "Other")];
         bridge.listServerProjects.mockResolvedValue({ success: true, data: { ok: true, projects: [] } });
         render(<ServersTab />);
 
         await waitFor(() => expect(bridge.listServerProjects).toHaveBeenCalledWith(ORIGIN));
-        // The name is text: no menu hangs off the heading.
-        expect(document.querySelector("[data-servers-picker]")).toBeNull();
-
         fireEvent.click(await find("[data-servers-action='switch']"));
-        const list = await find("[data-servers-choices]");
-        // The views are put away while the list is up, and the one on screen is marked.
-        expect(document.querySelector("[data-servers-views]")).toBeNull();
-        expect(list.querySelector(`[data-server-choice='${ORIGIN}']`)?.getAttribute("aria-current")).toBe("true");
+        await find("[data-context-menu='true']");
+        const entry = await screen.findByText("Other");
+        expect(document.querySelector("[data-servers-views]")).not.toBeNull();
 
-        fireEvent.click(list.querySelector(`[data-server-choice='${OTHER}']`)!);
+        fireEvent.click(entry);
         await waitFor(() => expect(bridge.listServerProjects).toHaveBeenCalledWith(OTHER));
-        expect(document.querySelector("[data-servers-choices]")).toBeNull();
-        expect(document.querySelector(`[data-server-heading='${OTHER}']`)?.textContent).toContain("Other");
+        await waitFor(() => expect(document.querySelector(`[data-server-heading='${OTHER}']`)?.textContent).toContain("Other"));
         expect(bridge.setGlobalState).toHaveBeenCalledWith(
             "team.activeAccount",
             expect.objectContaining({ remoteOrigin: OTHER }),
         );
     });
 
-    it("goes back to the server it came from when the switch is pressed again", async () => {
-        open([project()]);
-
-        // The switch waits for a server to go back to.
-        await find(`[data-server-heading='${ORIGIN}']`);
-        fireEvent.click(await find("[data-servers-action='switch']"));
-        await find("[data-servers-choices]");
-        fireEvent.click(await find("[data-servers-action='switch']"));
-
-        await waitFor(() => expect(document.querySelector("[data-servers-choices]")).toBeNull());
-        expect(document.querySelector(`[data-server-heading='${ORIGIN}']`)).not.toBeNull();
-    });
-
-    it("adds another server from the switch screen, without leaving the tab", async () => {
+    it("has nothing to switch between with one server, and adds another in its place", async () => {
         open([project()]);
 
         await find(`[data-server-heading='${ORIGIN}']`);
-        fireEvent.click(await find("[data-servers-action='switch']"));
+        expect(document.querySelector("[data-servers-action='switch']")).toBeNull();
         fireEvent.click(await find("[data-servers-action='manage']"));
 
         await waitFor(() => expect(document.querySelector("[data-servers-seam='wizard-step-1']")).not.toBeNull());
         expect(bridge.launchSettings).not.toHaveBeenCalled();
+    });
+
+    it("reads the list again behind the one on screen when the window comes to the front", async () => {
+        open([project()]);
+        await find(`[data-server-project='${REPOSITORY}']`);
+        const newer = project({ id: "029fda5ba4fe799096aaab7585aa4733", name: "Later" });
+        bridge.listServerProjects.mockResolvedValue({ success: true, data: { ok: true, projects: [project(), newer] } });
+        fireEvent.focus(window);
+        await find(`[data-server-project='${newer.id}']`);
+        expect(rowText()).toContain("Moonlit");
+    });
+
+    it("calls a project by its title: the one the team gave it, or the one inside it", async () => {
+        const inside = project({ id: "029fda5ba4fe799096aaab7585aa4733", name: "com.ada.sakura", history: { revisions: 3 } });
+        bridge.getServerProject.mockResolvedValue({
+            success: true,
+            data: { ok: true, detail: { project: inside, file: { readable: true, title: "Letter from Sakura Hill" } } },
+        });
+        open([project({ name: "com.ada.moonlit", title: "Moonlit Night" }), inside]);
+        await waitFor(() => expect(rowText(inside.id)).toContain("Letter from Sakura Hill"));
+        expect(rowText()).toContain("Moonlit Night");
     });
 });
 
@@ -944,7 +954,7 @@ describe("making one for the server", () => {
         bridge.launchProjectWizard.mockResolvedValue(CREATED);
         bridge.publishProject.mockResolvedValue({ success: true, data: { ok: true } });
 
-        fireEvent.click(await find("[data-servers-action='new-project']"));
+        fireEvent.click(await find("[data-servers-action='new-project']:not([disabled])"));
 
         await waitFor(() => expect(bridge.launchProjectWizard).toHaveBeenCalledWith({
             publishTo: { remoteOrigin: ORIGIN, server: "Blackwood Studio" },
@@ -961,7 +971,7 @@ describe("making one for the server", () => {
         open([]);
         bridge.launchProjectWizard.mockResolvedValue({ success: true, data: null });
 
-        fireEvent.click(await find("[data-servers-action='new-project']"));
+        fireEvent.click(await find("[data-servers-action='new-project']:not([disabled])"));
 
         await waitFor(() => expect(bridge.launchProjectWizard).toHaveBeenCalled());
         expect(bridge.publishProject).not.toHaveBeenCalled();
@@ -975,7 +985,7 @@ describe("making one for the server", () => {
             success: true, data: { ok: false, problem: { kind: "unreachable" } },
         });
 
-        fireEvent.click(await find("[data-servers-action='new-project']"));
+        fireEvent.click(await find("[data-servers-action='new-project']:not([disabled])"));
 
         // Not opened behind the author's back: the project is there, it is not on the
         // server, and the sentence that says so is what the button belongs to.

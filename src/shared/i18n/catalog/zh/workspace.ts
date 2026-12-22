@@ -902,7 +902,6 @@ export const workspace = {
             open: "打开 NarraLeaf Team",
         },
         destination: "服务器",
-        projectOnServer: "项目名：{name}",
         noAccountHere: "本机在该服务器上没有账号",
         signInUnused: "该项目未使用此服务器的登录",
         useSignIn: "使用 {name} 的登录…",

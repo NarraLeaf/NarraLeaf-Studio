@@ -5,9 +5,8 @@ import { getInterface } from "@/lib/app/bridge";
 import { cn } from "@/lib/utils/cn";
 import { FieldLabel } from "@/lib/components/elements/FieldLabel";
 import { Modal } from "@/lib/components/elements/Modal";
-import { serverDisplayName, serverHost, signInWithBrowser, signInWithPassword } from "@/lib/vcs/servers";
+import { serverAddress, serverDisplayName, serverHost, signInWithBrowser, signInWithPassword } from "@/lib/vcs/servers";
 import { AddServerModal } from "@/apps/settings/panels";
-import { parseVcsRemoteUrl } from "@shared/types/vcs";
 import { SERVERS_PANEL_SETTING_KEY } from "@shared/constants/servers";
 import type { VersionSurface } from "../../hooks/useVersionSurface";
 import type { TeamProjectSurface } from "../../hooks/useTeamProject";
@@ -107,10 +106,6 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
     const name = remote === null
         ? null
         : known ? serverDisplayName(known) : serverHost(remote);
-    // What this project is called on that server, which is what a collaborator clones by and
-    // the one part of the address worth reading. Empty for an address that carries no name.
-    const projectName = remote === null ? "" : parseVcsRemoteUrl(remote)?.name ?? "";
-
     const manageServers = () => {
         void getInterface().app.launchSettings({ highlight: SERVERS_PANEL_SETTING_KEY });
         onClose();
@@ -140,9 +135,8 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                 helpTopic="versionServer"
             >
                 <div data-team-panel className="flex flex-col gap-3">
-                    {/* The destination, as a fact. A name a deployment can change on top, the
-                        address that is actually keyed on underneath, and where the last check left
-                        things at the end of the first line. */}
+                    {/* The destination, as a fact: the server's name with where the last check left
+                        things at the end of the line, and its address underneath. */}
                     <div data-team-seam="destination">
                         <FieldLabel as="div">{t("workspace.shell.team.destination")}</FieldLabel>
                         {remote === null ? (
@@ -170,12 +164,12 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                                         {t(verdict.key)}
                                     </span>
                                 </div>
-                                {projectName !== "" && (
-                                    <p data-team-seam="project-name" className="mt-0.5 truncate text-2xs text-fg-muted">
-                                        {t("workspace.shell.team.projectOnServer", { name: projectName })}
-                                    </p>
-                                )}
-                                <p className="mt-0.5 truncate text-2xs text-fg-subtle">{remote}</p>
+                                {/* The address a teammate adds the server by. Only a server this
+                                    machine has no account on has none to give, and then the
+                                    project's own is what there is. */}
+                                <p data-team-seam="address" className="nl-selectable-text mt-0.5 truncate text-2xs text-fg-subtle">
+                                    {known ? serverAddress(known) : remote}
+                                </p>
                             </>
                         )}
                     </div>

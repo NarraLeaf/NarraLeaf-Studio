@@ -168,7 +168,9 @@ describe("what the Team panel holds", () => {
         panel();
 
         expect(seam("server-name")?.textContent).toBe("Blackwood Studio");
-        expect(seam("destination")?.textContent).toContain(`${ONE}/my-game`);
+        // The one a teammate adds it by, not where this project is stored on it.
+        expect(seam("address")?.textContent).toBe("nlteam://ada.example.lan:443");
+        expect(seam("destination")?.textContent).not.toContain("lore://");
     });
 
     it("falls back to the address for a server that gave no name", () => {

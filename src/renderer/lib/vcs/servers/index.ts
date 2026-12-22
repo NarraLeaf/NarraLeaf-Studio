@@ -18,6 +18,6 @@ export { signInWithPassword } from "./passwordSignIn";
 export { signInWithBrowser } from "./browserSignIn";
 export { deviceSignIn } from "./deviceSignIn";
 export type { DeviceSignIn } from "./deviceSignIn";
-export { serverDisplayName, serverHost } from "./serverIdentity";
+export { serverAddress, serverDisplayName, serverHost } from "./serverIdentity";
 export { useServers } from "./useServers";
 export type { ServersState } from "./useServers";

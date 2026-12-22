@@ -148,7 +148,7 @@ function MemberRow({
             onClick={onToggle}
             data-server-member={member.username}
             className={cn(
-                "flex w-full items-start gap-3 rounded-md px-3 py-2 text-left",
+                "flex w-full items-start gap-2.5 rounded-md px-3 py-1 text-left",
                 "cursor-default transition-colors duration-150 hover:bg-fill",
             )}
         >
@@ -157,24 +157,26 @@ function MemberRow({
                 name={member.displayName}
                 avatarUrl={member.avatarUrl}
                 className={cn(
-                    "mt-0.5 h-7 w-7",
+                    "mt-0.5 h-5 w-5",
                     // An account the server has stopped accepting is still on the list and
                     // still worth recognising; it is just not somebody to write to.
                     member.disabled && "opacity-40 saturate-50",
                 )}
             />
             <span className="min-w-0 flex-1">
-                <span className={cn(
-                    "block truncate text-sm",
-                    member.disabled ? "text-fg-muted" : "text-fg",
-                )}>
-                    {member.displayName}
+                <span className="flex min-w-0 items-baseline gap-2">
+                    <span className={cn(
+                        "truncate text-sm",
+                        member.disabled ? "text-fg-muted" : "text-fg",
+                    )}>
+                        {member.displayName}
+                    </span>
+                    {/* The username is not the display name repeated: it is what a revision is
+                        written with, so a name on a version can be matched to a person here. */}
+                    {member.username !== member.displayName && (
+                        <span className="truncate text-2xs text-fg-subtle">{member.username}</span>
+                    )}
                 </span>
-                {/* The username is not the display name repeated: it is what a revision is
-                    written with, so a name on a version can be matched to a person here. */}
-                {member.username !== member.displayName && (
-                    <span className="block truncate text-2xs text-fg-subtle">{member.username}</span>
-                )}
                 {opened && (
                     <span
                         className="mt-1 block truncate text-2xs text-fg-muted"
@@ -187,7 +189,7 @@ function MemberRow({
                 )}
             </span>
             {marks.length > 0 && (
-                <span className="flex shrink-0 flex-wrap justify-end gap-2 text-2xs text-fg-subtle">
+                <span className="flex shrink-0 flex-wrap justify-end gap-2 pt-1 text-2xs text-fg-subtle">
                     {marks.map(mark => <span key={mark}>{mark}</span>)}
                 </span>
             )}

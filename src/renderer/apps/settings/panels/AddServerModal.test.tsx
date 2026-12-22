@@ -434,8 +434,9 @@ describe("the closing step", () => {
         });
 
         expect(joined.textContent).toContain("Blackwood Studio");
-        // The address every other surface shows, from the origin that is the identity key.
-        expect(joined.textContent).toContain("team.example.lan:41337");
+        // The address teammates add it by, which is what was typed here - not the port versions
+        // are kept on.
+        expect(joined.textContent).toContain(ADDRESS);
         expect(joined.textContent).toContain("settings.servers.joined.signedInAs(Ada Blackwood)");
         await waitFor(() => expect(seam("joined-projects")!.textContent)
             .toBe("settings.servers.joined.projects(3)"));
@@ -452,14 +453,14 @@ describe("the closing step", () => {
         expect(seam("joined-projects")).toBeNull();
         expect(seam("problem")).toBeNull();
         expect(joined.textContent).not.toContain("settings.servers.joined.projects");
-        expect(joined.textContent).not.toContain("0");
+        expect(joined.textContent!.replace(ADDRESS, "")).not.toContain("0");
     });
 
     it("draws no count line when the call itself failed", async () => {
         const joined = await join({ success: false });
 
         expect(seam("joined-projects")).toBeNull();
-        expect(joined.textContent).not.toContain("0");
+        expect(joined.textContent!.replace(ADDRESS, "")).not.toContain("0");
     });
 
     it("says zero only where a server actually answered none", async () => {
@@ -474,7 +475,7 @@ describe("the closing step", () => {
         // address is not repeated beneath itself.
         const joined = await join({ success: true, data: { ok: true, projects: [] } }, undefined);
 
-        expect(joined.textContent!.match(/team\.example\.lan:41337/g)).toHaveLength(1);
+        expect(joined.textContent!.match(/nlteam:\/\/team\.example\.lan:54080/g)).toHaveLength(1);
     });
 });
 

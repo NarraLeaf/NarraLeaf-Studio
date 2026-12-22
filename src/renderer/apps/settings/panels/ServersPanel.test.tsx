@@ -86,7 +86,7 @@ describe("the servers panel", () => {
             return node;
         });
         expect(row.textContent).toContain("Blackwood Studio");
-        expect(row.textContent).toContain("team.example.lan:41337");
+        expect(row.textContent).toContain("nlteam://team.example.lan:54080");
         expect(row.textContent).toContain("Ada Blackwood");
     });
 

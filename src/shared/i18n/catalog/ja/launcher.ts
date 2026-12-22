@@ -183,9 +183,6 @@ export const launcher = {
             createdBy: "作成者",
             created: "作成日",
             lastVersion: "最後のバージョン",
-            // サーバーがプロジェクトファイルを読めたときだけ出る。どれもサーバーが挙げた
-            // 数値で、こちら側で算出したものはひとつもない。
-            title: "タイトル",
             stage: "ステージ",
             scenes: "シーン",
             assets: "アセット",

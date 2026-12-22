@@ -47,7 +47,7 @@ describe("naming a server", () => {
     });
 
     it("falls back to the address for a session stored before the name was kept", () => {
-        expect(serverDisplayName(session())).toBe("team.example.lan:41337");
+        expect(serverDisplayName(session())).toBe("nlteam://team.example.lan:54080");
     });
 
     it("reads a project's whole remote as the machine it is on", () => {
@@ -62,18 +62,20 @@ describe("naming a server", () => {
 });
 
 describe("the row", () => {
-    it("puts the address under the name, so a project's remote can still be matched to it", () => {
+    it("puts the address a teammate adds it by under the name", () => {
         const { container } = render(<ServerRow session={session({ name: "Blackwood Studio" })} />);
 
         expect(container.textContent).toContain("Blackwood Studio");
-        expect(container.textContent).toContain("team.example.lan:41337");
+        expect(container.textContent).toContain("nlteam://team.example.lan:54080");
+        // The port versions are kept on adds nobody.
+        expect(container.textContent).not.toContain("41337");
         expect(container.textContent).toContain("Ada Blackwood");
     });
 
     it("does not print the address twice for a server that has no name of its own", () => {
         const { container } = render(<ServerRow session={session()} />);
 
-        expect(container.textContent?.match(/team\.example\.lan:41337/g)).toHaveLength(1);
+        expect(container.textContent?.match(/nlteam:\/\/team\.example\.lan:54080/g)).toHaveLength(1);
     });
 
     it("carries the attributes a caller marks it with, on the row itself", () => {

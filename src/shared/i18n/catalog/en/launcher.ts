@@ -203,9 +203,6 @@ export const launcher = {
             createdBy: "Created by",
             created: "Created",
             lastVersion: "Last version",
-            // Only drawn where the server read the project file, so every one of these is
-            // a number it gave rather than one this end worked out.
-            title: "Title",
             stage: "Stage",
             scenes: "Scenes",
             assets: "Assets",

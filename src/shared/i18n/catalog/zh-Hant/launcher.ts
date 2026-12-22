@@ -150,7 +150,6 @@ export const launcher = {
             createdBy: "建立者",
             created: "建立於",
             lastVersion: "上一個版本",
-            title: "標題",
             stage: "舞台",
             scenes: "場景",
             assets: "資產",
