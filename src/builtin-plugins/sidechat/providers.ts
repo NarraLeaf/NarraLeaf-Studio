@@ -1254,23 +1254,25 @@ const OPENAI_FEATURES: readonly OptionalFeature[] = [
  * A tool's answer as Chat Completions carries it.
  *
  * A tool message holds text only. An image a tool returned - a page screenshot - is sent as a user
- * message after it, which is how a model comes to see it; the text stays in the tool message so the
- * result is still read as the answer to that call.
+ * message, which is how a model comes to see it; the text stays in the tool message so the result is
+ * still read as the answer to that call. That message comes after the answers to every call of the
+ * step: one between them is refused, as the calls after it then have no answer.
  */
 function openaiToolMessages(results: readonly SidechatToolResult[]): OpenAI.ChatCompletionMessageParam[] {
     const out: OpenAI.ChatCompletionMessageParam[] = [];
+    const pictures: OpenAI.ChatCompletionMessageParam[] = [];
     for (const result of results) {
         const text = result.content.filter((piece): piece is { type: "text"; text: string } => piece.type === "text").map(piece => piece.text).join("");
         out.push({ role: "tool", tool_call_id: result.callId, content: text });
         const images = result.content.filter((piece): piece is { type: "image"; mimeType: string; data: string } => piece.type === "image");
         if (images.length > 0) {
-            out.push({
+            pictures.push({
                 role: "user",
                 content: images.map(piece => ({ type: "image_url" as const, image_url: { url: `data:${piece.mimeType};base64,${piece.data}` } })),
             });
         }
     }
-    return out;
+    return [...out, ...pictures];
 }
 
 function openaiMessages(system: string, messages: readonly SidechatMessage[]): OpenAI.ChatCompletionMessageParam[] {

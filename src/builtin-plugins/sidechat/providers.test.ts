@@ -669,6 +669,26 @@ describe("configured model request fields", () => {
 });
 
 describe("the messages a provider is sent", () => {
+    it("answers every call of a step before it shows the pictures the calls returned", async () => {
+        resetLearnedFeatures();
+        const bodies: { messages: { role: string }[] }[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as { messages: { role: string }[] });
+            return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } });
+        }) as typeof fetch;
+        const shot = (callId: string) => ({ callId, name: "ui_screenshot", isError: false, content: [{ type: "text" as const, text: "shot" }, { type: "image" as const, mimeType: "image/png", data: "AAAA" }] });
+        await createProvider("openai", "https://pictures.example/v1", "m", relay).stream({
+            system: "s",
+            messages: [
+                { role: "user", text: "look" },
+                { role: "assistant", protocol: "openai", parts: ["c1", "c2"].map(id => ({ type: "tool_call" as const, id, name: "ui_screenshot", args: {} })) },
+                { role: "tool", results: [shot("c1"), shot("c2")] },
+            ],
+            tools: [],
+        }, () => undefined, new AbortController().signal);
+        expect(bodies[0].messages.map(message => message.role)).toEqual(["system", "user", "assistant", "tool", "tool", "user", "user"]);
+    });
+
     it("leaves out an Anthropic turn with nothing in it", async () => {
         resetLearnedFeatures();
         const bodies: { messages: unknown[] }[] = [];
