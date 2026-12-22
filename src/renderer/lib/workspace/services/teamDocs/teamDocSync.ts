@@ -1753,6 +1753,7 @@ export class TeamDocSync {
                     ? (await files.digest(disk)) === (await files.digest(current.bytes))
                     : disk === current.bytes);
                 if (!same) {
+                    if (disk !== null && isWholeFilePath(path)) await this.keepDisplaced(files, path, disk);
                     if (current.bytes === null) await files.remove(path);
                     else await files.write(path, current.bytes);
                 }
@@ -1909,6 +1910,33 @@ export class TeamDocSync {
     private heldUnder(path: string, disk: TeamFileBytes): string | undefined {
         if (disk === null || this.known.has(path)) return undefined;
         return otherSpelling(this.known.keys(), path);
+    }
+
+    /**
+     * Keep what the folder holds at a whole file that is about to be put back as the server has it,
+     * when that is the author's and nothing has kept it yet.
+     *
+     * ❗ **What was read to be sent is not what is there when the answer comes, and a file put back is
+     * not always one that was sent.** A refused file is kept as a conflict with the bytes that were
+     * read for it; the author can save it again before the server answers, and a spelling set aside
+     * is brought down ({@link releaseRespelled}) over whatever the folder answers with by then. Both
+     * wrote the server's bytes over the author's and kept nothing. So the folder is read again at
+     * the moment of writing, and what is there is kept unless it is nothing of the author's - what
+     * was agreed, what the server already took, or what a conflict already holds.
+     *
+     * Kept under the name the folder lists the file by, which on a disk that keeps one file for two
+     * spellings can be another than the one being put back.
+     */
+    private async keepDisplaced(files: TeamFilePorts, path: string, disk: Uint8Array): Promise<void> {
+        if (isAssetOrderPath(path)) return;
+        const mine = await files.digest(disk);
+        if (this.known.get(path) === mine || this.sentFiles.get(path) === mine) return;
+        const key = foldPath(path);
+        const held = this.view.conflicts.some(conflict => conflict.kind === "file" && conflict.mine !== null && foldPath(conflict.path) === key && sameBytes(conflict.mine, disk));
+        if (held) return;
+        const listed = await files.list("whole");
+        const at = listed.includes(path) ? path : otherSpelling(listed, path) ?? path;
+        await this.addConflicts([{ kind: "file", path: at, mine: disk, reason: "conflict" }]);
     }
 
     /** Note a file the server holds as one this disk keeps no file of its own for. Told by {@link tellRespelled}. */
@@ -2728,6 +2756,10 @@ function loadConflict(conflict: StoredTeamDocConflict): TeamDocConflict {
     return conflict.kind === "story"
         ? conflict
         : { ...conflict, mine: conflict.mine === null ? null : decodeBase64(conflict.mine) };
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+    return left.length === right.length && left.every((byte, index) => byte === right[index]);
 }
 
 function sameConflict(left: TeamDocConflict, right: TeamDocConflict): boolean {

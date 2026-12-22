@@ -2044,6 +2044,33 @@ describe("following a team project", () => {
             expect(bob.sync.getView().conflicts).toEqual([]);
         });
 
+        it("keeps what the author saved again while a file of theirs was being refused", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            ada.writeFile(SCHEMA, "agreed");
+            await afterScan();
+            server.deaf = true;
+            server.call("bob", "doc.intent", {
+                clientId: "bob:edit",
+                document: { doc: "file", path: SCHEMA },
+                op: { op: "put-file", content: { encoding: "utf8", data: "theirs" } },
+            });
+
+            let answer!: () => void;
+            ada.answerGate = new Promise<void>(done => { answer = done; });
+            ada.writeFile(SCHEMA, "first save");
+            await afterScan();
+            ada.disk.set(SCHEMA, "second save");
+            answer();
+            ada.answerGate = null;
+            await afterScan();
+
+            const kept = ada.sync.getView().conflicts.map(conflict => conflict.kind === "file" && [conflict.path, new TextDecoder().decode(conflict.mine!)]);
+            expect(kept).toEqual([[SCHEMA, "first save"], [SCHEMA, "second save"]]);
+            expect(ada.disk.get(SCHEMA)).toBe("theirs");
+        });
+
         it("takes the server's asset order without reporting a conflict, because the order is only a hint", async () => {
             const ORDER = "assets/assets.order.image.json";
             const server = new FakeServer();
@@ -2511,6 +2538,46 @@ describe("following a team project", () => {
                 expect(unshared(ada)).toEqual([]);
                 expect(bob.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
             });
+
+            it("keeps what the author wrote in the file before the spelling set aside is brought down over it", async () => {
+                // The one file here was renamed and edited before the next look. Its old name's
+                // removal went through, the put under the new name did not (the other spelling
+                // stands on the server), and the removal coming back released the spelling set aside:
+                // written by that name, it replaced the edited file, and nothing had kept the edit.
+                const OTHER = "scripts/INTRO.ts";
+                const RENAMED = "scripts/Intro.ts";
+                const server = new FakeServer();
+                const ada = folding(server);
+                await ada.sync.start();
+                ada.writeFile(FIRST, "same");
+                await afterScan();
+                put(server, OTHER, "same");
+                await afterScan();
+                expect(unshared(ada)).toEqual([{ kind: "unshared", files: [{ path: OTHER, reason: "respelled", sharedAs: FIRST }] }]);
+                // The server has since come to hold one spelling of a file.
+                server.oneSpelling = true;
+
+                ada.disk.delete(FIRST);
+                ada.writeFile(RENAMED, "edited");
+                await afterScan();
+                await afterScan();
+                await afterScan();
+
+                const kept = ada.sync.getView().conflicts.map(conflict => conflict.kind === "file" && [conflict.path, new TextDecoder().decode(conflict.mine!)]);
+                expect(kept).toEqual([[RENAMED, "edited"]]);
+                // The folder holds the project's file, under the name the author gave it.
+                expect(Object.fromEntries(ada.disk)).toEqual({ [RENAMED]: "same" });
+                // The look after sends the rename, so "use mine" has somewhere to put the edit.
+                ada.writeFile(RENAMED, "same");
+                await afterScan();
+                await afterScan();
+                expect(Object.fromEntries(server.files)).toEqual({ [RENAMED]: "same" });
+                expect(server.respellingsRefused).toEqual([RENAMED]);
+                expect(await ada.sync.overrideConflict(0)).toBe(true);
+                await afterScan();
+                expect(Object.fromEntries(server.files)).toEqual({ [RENAMED]: "edited" });
+                expect(Object.fromEntries(ada.disk)).toEqual({ [RENAMED]: "edited" });
+            });
         });
 
         describe("a second spelling that is this machine's own file", () => {
@@ -2727,6 +2794,36 @@ describe("following a team project", () => {
                 expect(ada.disk.get(NEW)).toBe("mine");
                 expect(bob.disk.get(NEW)).toBe("mine");
                 expect(server.respellingsRefused).toEqual([]);
+            });
+
+            it("keeps what the author saved again while the removal of the old name was being refused", async () => {
+                // The conflict holds what was read when the removal was sent. Saved again before the
+                // server answered, the file was then written back as the server has it - through the
+                // old name, which on this disk is the renamed file - and the second save was nowhere.
+                const server = new FakeServer();
+                const ada = folding(server, "ada");
+                const bob = folding(server, "bob");
+                await shared(ada, bob, server);
+                server.deaf = true;
+                server.call("carol", "doc.intent", {
+                    clientId: "carol:edit",
+                    document: { doc: "file", path: OLD },
+                    op: { op: "put-file", content: { encoding: "utf8", data: "theirs" } },
+                });
+
+                let answer!: () => void;
+                ada.answerGate = new Promise<void>(done => { answer = done; });
+                rename(ada, OLD, NEW, "first save");
+                await afterScan();
+                // From an editor outside Studio, which no look is told of.
+                ada.disk.set(NEW, "second save");
+                answer();
+                ada.answerGate = null;
+                await afterScan();
+
+                const kept = ada.sync.getView().conflicts.map(conflict => conflict.kind === "file" && [conflict.path, new TextDecoder().decode(conflict.mine!)]);
+                expect(kept).toEqual([[NEW, "first save"], [NEW, "second save"]]);
+                expect(Object.fromEntries(ada.disk)).toEqual({ [NEW]: "theirs" });
             });
 
             it("keeps the renamed file when a teammate removed it under the old name meanwhile", async () => {
