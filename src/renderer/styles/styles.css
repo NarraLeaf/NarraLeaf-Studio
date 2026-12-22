@@ -1225,6 +1225,14 @@ input[type="radio"]:focus {
 }
 
 /*
+ * The pin a wire being drawn would land on, ringed in the wire's own colour (set on the canvas as
+ * the drag starts). A pin that would refuse it stays plain.
+ */
+.narraleaf-blueprint-flow .react-flow__handle.connectingto.valid {
+    box-shadow: 0 0 0 3px var(--xy-connectionline-stroke, rgb(var(--nl-primary)));
+}
+
+/*
  * The mark on a node the canvas has just been moved to by following a wire: an outline in the wire's
  * colour (`--nl-blueprint-arrive`, set by the rule that starts it), held long enough to find the
  * node, then faded. Which node wears it is written by `BlueprintWireEmphasis`.
