@@ -194,8 +194,11 @@ export class TeamDocSync {
     private holdingTold = false;
     /** A kernel mismatch already told to the author, so a reconnecting window does not repeat it. */
     private mismatchTold = false;
-    /** Files the author has been told are not kept in step, by path, with what was said of each. See {@link tellUnshared}. */
-    private readonly unsharedTold = new Map<string, string>();
+    /**
+     * Files the author has been told are not kept in step, by path: what was said of each, and
+     * whether a look for whole files would find it again. See {@link tellUnshared}.
+     */
+    private readonly unsharedTold = new Map<string, { said: string; whole: boolean }>();
     /**
      * Files the server holds that this disk keeps no file of their own for, each with the spelling
      * the one file is kept under here. See {@link heldUnder}.
@@ -581,13 +584,14 @@ export class TeamDocSync {
             if (files !== undefined && mayEdit && fileBase >= 0) {
                 // What an editor holds and has not saved yet is a change like any other.
                 await files.flush();
+                const scope = offline?.files !== undefined ? "all" : "whole";
                 const survey = offline?.files !== undefined
-                    ? await surveySince(files, new Map(Object.entries(offline.files)), "all")
-                    : this.knownLoaded ? await surveySince(files, this.known, "whole") : null;
+                    ? await surveySince(files, new Map(Object.entries(offline.files)), scope)
+                    : this.knownLoaded ? await surveySince(files, this.known, scope) : null;
                 if (survey !== null) {
                     fileChanges = survey.changes;
                     for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
-                    this.tellUnshared(survey.unshared);
+                    this.tellUnshared(survey.unshared, scope);
                 }
             }
 
@@ -1712,8 +1716,12 @@ export class TeamDocSync {
             if (heldAs !== undefined) {
                 // Not a file of its own here: what the disk answered with is the file kept as
                 // `heldAs`. Nothing of that file is compared, written or removed for this one.
-                if (bytes === null) this.respelled.delete(path);
-                else this.setAside(path, heldAs);
+                if (bytes === null) {
+                    this.respelled.delete(path);
+                    this.unsharedTold.delete(path);
+                } else {
+                    this.setAside(path, heldAs);
+                }
                 return false;
             }
             const agreed = this.known.get(path) ?? null;
@@ -1868,7 +1876,7 @@ export class TeamDocSync {
         }
         const survey = await surveySince(files, this.known, "whole");
         for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
-        this.tellUnshared(survey.unshared);
+        this.tellUnshared(survey.unshared, "whole");
         // Whether what this window and the server agree on moved here, which is what the state on
         // disk says of whole files. A look that found nothing leaves that file as it is: there is
         // one every few seconds for as long as the window is open.
@@ -2012,7 +2020,7 @@ export class TeamDocSync {
 
     /** Tell the author of every file set aside as another spelling of one this window keeps. */
     private tellRespelled(): void {
-        this.tellUnshared([...this.respelled].map(([path, sharedAs]) => ({ path, reason: "respelled" as const, sharedAs })));
+        this.tellUnshared([...this.respelled].map(([path, sharedAs]) => ({ path, reason: "respelled" as const, sharedAs })), "aside");
     }
 
     /**
@@ -2022,15 +2030,31 @@ export class TeamDocSync {
      * ❗ **Without this such a file is the one thing a team project keeps quiet about.** It is left out
      * of what is compared, so it is never sent and never refused; the window says it is live, and a
      * teammate waits for a file that will not come. The folder is looked at every few seconds, and the
-     * answer for a file stands until it is renamed, so what was said is remembered for the session.
+     * answer for a file stands until it is renamed, so what was said is remembered.
+     *
+     * ❗ **Remembered for as long as it is true, not for the session.** What was said was kept by
+     * path for good, so a file renamed to a name that is sent, and another one made later under the
+     * old name, was never mentioned: the second file inherited the first one's silence. `from` says
+     * where `found` comes from - a look at the folder (`whole` or `all`, its scope), which finds
+     * every such file there is, or the spellings set aside (`aside`), which is only those. After a
+     * look, whatever it did not find is forgotten, to be told again should it come back. Two kinds
+     * are kept: a spelling still set aside, which no look lists, and - after a look for whole
+     * files only - a file only the wider look has ever found, which the narrower one may not walk to.
      */
-    private tellUnshared(found: readonly TeamUnsharedFile[]): void {
+    private tellUnshared(found: readonly TeamUnsharedFile[], from: "whole" | "all" | "aside"): void {
         const fresh = found.filter(file => {
             const said = `${file.reason}\n${file.sharedAs ?? ""}`;
-            if (this.unsharedTold.get(file.path) === said) return false;
-            this.unsharedTold.set(file.path, said);
-            return true;
+            const told = this.unsharedTold.get(file.path);
+            this.unsharedTold.set(file.path, { said, whole: from !== "all" || told?.whole === true });
+            return told?.said !== said;
         });
+        if (from !== "aside") {
+            const still = new Set(found.map(file => file.path));
+            for (const [path, told] of this.unsharedTold) {
+                if (still.has(path) || this.respelled.has(path)) continue;
+                if (from === "all" || told.whole) this.unsharedTold.delete(path);
+            }
+        }
         if (fresh.length > 0) this.ports.notify({ kind: "unshared", files: fresh });
     }
 

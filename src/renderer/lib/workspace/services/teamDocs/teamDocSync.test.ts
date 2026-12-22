@@ -2380,6 +2380,32 @@ describe("following a team project", () => {
                 expect(unshared(bob)).toEqual([]);
             });
 
+            it("is named again when another file is made under a name that was put right", async () => {
+                // What was said was remembered by path for the whole session. The first file was
+                // renamed and sent; a second one made under the old name was then never mentioned.
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                ada.writeFile("scripts/notes~1.ts", "first");
+                await afterScan();
+                expect(unshared(ada)).toHaveLength(1);
+
+                ada.disk.delete("scripts/notes~1.ts");
+                ada.writeFile("scripts/notes.ts", "first");
+                await afterScan();
+                expect(server.files.get("scripts/notes.ts")).toBe("first");
+                expect(unshared(ada)).toHaveLength(1);
+
+                ada.writeFile("scripts/notes~1.ts", "second");
+                await afterScan();
+                expect(unshared(ada)).toHaveLength(2);
+                expect(unshared(ada)[1]).toEqual({ kind: "unshared", files: [{ path: "scripts/notes~1.ts", reason: "short-name", part: "notes~1.ts" }] });
+                // And once for that one too, for as long as it is there.
+                ada.writeFile("scripts/notes.ts", "first, edited");
+                await afterScan();
+                expect(unshared(ada)).toHaveLength(2);
+            });
+
             it("is named when the project is opened with it already there, every such file in one notice", async () => {
                 const server = new FakeServer();
                 const ada = new Window(server, "ada", true);
