@@ -694,6 +694,20 @@ export const story = {
     },
 
     /**
+     * スロットの以前の呼び名。改名後も入力は受け付ける（複数は空白区切り）。補完が書くのは上の語だけ。日本語にはまだ改名した語が無い。
+     */
+    paramHintAlias: {
+        defaultValue: "",
+        duration: "",
+        rumbleDuration: "",
+        fade: "",
+        hold: "",
+        holdDuration: "",
+        delay: "",
+        storyMotion: "",
+    },
+
+    /**
      * コマンドラインの列挙値をどう綴るか。語彙の名前空間 3 つ
      * （`command.*.label`、`paramHint.*`、これ）の最後の 1 つ。
      *

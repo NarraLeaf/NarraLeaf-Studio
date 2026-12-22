@@ -629,6 +629,20 @@ export const story = {
         fromProps: "起始屬性",
         conceal: "退場"
     },
+
+    /**
+     * 參數以前的叫法，改名之後仍然接受；多個用空格隔開。繁體中文沒有改過名的參數。
+     */
+    paramHintAlias: {
+        defaultValue: "",
+        duration: "",
+        rumbleDuration: "",
+        fade: "",
+        hold: "",
+        holdDuration: "",
+        delay: "",
+        storyMotion: "",
+    },
     enumValue: {
         tap: "輕觸",
         pulse: "脈衝",

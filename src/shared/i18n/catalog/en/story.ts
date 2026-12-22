@@ -762,6 +762,23 @@ export const story = {
     },
 
     /**
+     * Words a locale used to print for a slot and still accepts, several separated by spaces. Read
+     * only, like a command's `alias`: a completion always inserts the word above. A renamed word goes
+     * here, because authors have it in their fingers and in lines they have saved elsewhere. A word
+     * the same command now uses for another slot belongs to that slot.
+     */
+    paramHintAlias: {
+        defaultValue: "",
+        duration: "",
+        rumbleDuration: "",
+        fade: "",
+        hold: "",
+        holdDuration: "",
+        delay: "",
+        storyMotion: "",
+    },
+
+    /**
      * The word a command line's enum VALUE is spelled with — the third and last of the three
      * vocabulary namespaces (`command.*.label`, `paramHint.*`, and this one).
      *
