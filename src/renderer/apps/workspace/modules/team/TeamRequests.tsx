@@ -1,26 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useTranslation } from "@/lib/i18n";
-import { applyTemplate, listTemplates, teamCall, useTeamCapability, useTeamConnection } from "@/lib/team";
+import { teamCall, useTeamCapability, useTeamConnection } from "@/lib/team";
 import { Services } from "@/lib/workspace/services/services";
 import type { StoryService } from "@/lib/workspace/services/story/StoryService";
-import { TeamMethod, type TeamProjectTemplate } from "@shared/types/team";
+import { TeamMethod } from "@shared/types/team";
 
 import { useWorkspace } from "../../context";
 import { useTeamProjectSurface } from "./TeamProjectContext";
-import { teamVersionLabel } from "./teamVersionLabel";
 
 /**
- * Asking things of other people on the project, from Studio: a review of a range of versions, a
- * language of a story to translate or voice, a file for one row. Each is one call to the Team
- * server; the web console is where they are worked through.
+ * Asking things of other people on the project, from Studio: a language of a story to translate or
+ * voice, a file for one row. Each is one call to the Team server; the web console is where they are
+ * worked through, and where a review of a range of versions is asked for.
  */
 
 type Member = { username: string; displayName: string };
-type Revision = { id: string; message?: string };
 
 const field = "w-full rounded-md border border-edge bg-surface px-2 py-1 text-xs text-fg";
-const label = "flex flex-col gap-0.5 text-2xs text-fg-subtle";
 
 function useProject() {
     const team = useTeamProjectSurface();
@@ -45,21 +42,6 @@ function useMembers(remoteOrigin: string | null, projectId: string | null, ready
     return members;
 }
 
-function useRevisions(remoteOrigin: string | null, projectId: string | null, ready: boolean): Revision[] {
-    const [revisions, setRevisions] = useState<Revision[]>([]);
-    useEffect(() => {
-        setRevisions([]);
-        if (remoteOrigin === null || projectId === null || !ready) return;
-        let alive = true;
-        void teamCall(remoteOrigin, TeamMethod.projectsHistory, { project: projectId, limit: 30 }).then(answer => {
-            const list = answer.ok ? (answer.value as { revisions?: unknown }).revisions : undefined;
-            if (alive && Array.isArray(list)) setRevisions(list as Revision[]);
-        });
-        return () => { alive = false; };
-    }, [remoteOrigin, projectId, ready]);
-    return revisions;
-}
-
 function usePendingRequest() {
     const [pending, setPending] = useState(false);
     const inFlight = useRef(false);
@@ -79,70 +61,6 @@ function usePendingRequest() {
 
 function Sent({ text }: { text: string | null }) {
     return text === null ? null : <p className="text-2xs text-fg-subtle">{text}</p>;
-}
-
-/** Ask a member to review the versions up to one the server has. */
-export function ReviewRequestForm() {
-    const { t } = useTranslation();
-    const { connection, projectId, remoteOrigin, me } = useProject();
-    const ready = connection.state === "ready";
-    const members = useMembers(remoteOrigin, projectId, ready).filter(member => member.username !== me);
-    const revisions = useRevisions(remoteOrigin, projectId, ready);
-    const [draft, setDraft] = useState({ title: "", reviewer: "", from: "", to: "" });
-    const [said, setSaid] = useState<string | null>(null);
-    const { pending, run } = usePendingRequest();
-    const to = draft.to || revisions[0]?.id || "";
-    const canSend = ready && remoteOrigin !== null && projectId !== null && draft.title.trim() !== ""
-        && members.some(member => member.username === draft.reviewer)
-        && revisions.some(revision => revision.id === to)
-        && (draft.from === "" || revisions.some(revision => revision.id === draft.from));
-
-    const send = async () => {
-        if (!canSend) return;
-        await run(async () => {
-            const answer = await teamCall(remoteOrigin!, TeamMethod.reviewsCreate, {
-                project: projectId,
-                reviewer: draft.reviewer,
-                title: draft.title.trim(),
-                toRevision: to,
-                ...(draft.from ? { fromRevision: draft.from } : {}),
-            });
-            setSaid(answer.ok ? t("workspace.shell.team.requests.sent") : t("workspace.shell.team.requests.failed"));
-            if (answer.ok) setDraft({ title: "", reviewer: "", from: "", to: "" });
-        });
-    };
-
-    return (
-        <div data-team-request="review" className="flex flex-col gap-1.5 px-2 py-1.5">
-            <input className={field} value={draft.title} disabled={pending} placeholder={t("workspace.shell.team.requests.reviewTitle")} onChange={event => setDraft({ ...draft, title: event.target.value })} />
-            <label className={label}>
-                {t("workspace.shell.team.requests.reviewer")}
-                <select className={field} value={draft.reviewer} disabled={pending} onChange={event => setDraft({ ...draft, reviewer: event.target.value })}>
-                    <option value="">—</option>
-                    {members.map(member => <option key={member.username} value={member.username}>{member.displayName || member.username}</option>)}
-                </select>
-            </label>
-            <div className="flex gap-1.5">
-                <label className={`${label} flex-1`}>
-                    {t("workspace.shell.team.requests.from")}
-                    <select className={field} value={draft.from} disabled={pending} onChange={event => setDraft({ ...draft, from: event.target.value })}>
-                        <option value="">{t("workspace.shell.team.requests.fromStart")}</option>
-                        {revisions.map((revision, index) => <option key={revision.id} value={revision.id}>{teamVersionLabel(revision.message, index, t)}</option>)}
-                    </select>
-                </label>
-                <label className={`${label} flex-1`}>
-                    {t("workspace.shell.team.requests.to")}
-                    <select className={field} value={to} disabled={pending} onChange={event => setDraft({ ...draft, to: event.target.value })}>
-                        {revisions.map((revision, index) => <option key={revision.id} value={revision.id}>{teamVersionLabel(revision.message, index, t)}</option>)}
-                    </select>
-                </label>
-            </div>
-            <button type="button" disabled={!canSend || pending} onClick={() => void send()} className="self-end rounded-md bg-primary px-2 py-1 text-2xs text-on-primary disabled:opacity-50">
-                {t("workspace.shell.team.requests.sendReview")}
-            </button>
-            <Sent text={said} />
-        </div>
-    );
 }
 
 /** Give one language of a story to somebody to translate or voice. */
@@ -209,93 +127,25 @@ export function LanguageAssignmentForm() {
     );
 }
 
-/**
- * Put a project template's members, planned milestones and to-dos into this project - what a
- * project that has just been sent to the server starts with. The project's owner only; nothing in
- * the project's files changes.
- */
-export function TemplateApplyForm() {
-    const { t } = useTranslation();
-    const { connection, projectId, remoteOrigin } = useProject();
-    const ready = connection.state === "ready";
-    const [templates, setTemplates] = useState<TeamProjectTemplate[] | null>(null);
-    const [chosen, setChosen] = useState("");
-    const [busy, setBusy] = useState(false);
-    const [said, setSaid] = useState<string | null>(null);
-    useEffect(() => {
-        if (remoteOrigin === null || !ready) return;
-        void listTemplates(remoteOrigin).then(answer => setTemplates(answer.ok ? answer.value : []));
-    }, [remoteOrigin, ready]);
-    const template = templates?.find(entry => entry.id === (chosen || templates[0]?.id));
-
-    if (templates !== null && templates.length === 0) {
-        return <p className="px-2 py-1.5 text-2xs text-fg-subtle">{t("workspace.shell.team.requests.noTemplates")}</p>;
-    }
-    const apply = async () => {
-        if (remoteOrigin === null || projectId === null || template === undefined) return;
-        setBusy(true);
-        const answer = await applyTemplate(remoteOrigin, { project: projectId, template: template.id });
-        setBusy(false);
-        setSaid(answer.ok
-            ? t("workspace.shell.team.requests.templateApplied", {
-                members: String(answer.value.members.length),
-                milestones: String(answer.value.milestones),
-                todos: String(answer.value.todos),
-            })
-            : t("workspace.shell.team.requests.failed"));
-    };
-    const body = template?.body;
-    return (
-        <div data-team-request="template" className="flex flex-col gap-1.5 px-2 py-1.5">
-            <select className={field} value={template?.id ?? ""} disabled={templates === null} onChange={event => setChosen(event.target.value)}>
-                {(templates ?? []).map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-            </select>
-            {template !== undefined && (
-                <p className="text-2xs text-fg-subtle">
-                    {template.description ? `${template.description} · ` : ""}
-                    {t("workspace.shell.team.requests.templateHolds", {
-                        members: String(body?.members?.length ?? 0),
-                        milestones: String(body?.milestones?.length ?? 0),
-                        todos: String(body?.todos?.length ?? 0),
-                    })}
-                </p>
-            )}
-            <button type="button" disabled={template === undefined || busy} onClick={() => void apply()} className="self-end rounded-md bg-primary px-2 py-1 text-2xs text-on-primary disabled:opacity-50">
-                {t("workspace.shell.team.requests.applyTemplate")}
-            </button>
-            <Sent text={said} />
-        </div>
-    );
-}
-
-/** The forms, each behind a row of the Team panel. Nothing while the project is not on a server that has them. */
+/** Giving a language to somebody, behind a row of the Team panel. Nothing while the project is not on a server with to-dos. */
 export function TeamRequestsSection() {
     const { t } = useTranslation();
     const { connection, projectId, role } = useProject();
-    const reviews = useTeamCapability(connection, "reviews");
     const todos = useTeamCapability(connection, "todos");
-    const templates = useTeamCapability(connection, "templates") && role === "owner";
-    const [open, setOpen] = useState<"review" | "language" | "template" | null>(null);
-    if (projectId === null || role === "viewer" || (!reviews && !todos && !templates)) return null;
-    const row = (key: "review" | "language" | "template", text: string) => (
-        <button
-            type="button"
-            aria-expanded={open === key}
-            onClick={() => setOpen(open === key ? null : key)}
-            className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs text-fg hover:bg-fill"
-        >
-            {text}
-            <span className="text-fg-subtle">{open === key ? "−" : "+"}</span>
-        </button>
-    );
+    const [open, setOpen] = useState(false);
+    if (projectId === null || role === "viewer" || !todos) return null;
     return (
         <div data-team-requests="" className="-mx-2 flex flex-col border-t border-edge pt-2">
-            {reviews && row("review", t("workspace.shell.team.requests.askReview"))}
-            {open === "review" && <ReviewRequestForm />}
-            {todos && row("language", t("workspace.shell.team.requests.assignLanguage"))}
-            {open === "language" && <LanguageAssignmentForm />}
-            {templates && row("template", t("workspace.shell.team.requests.useTemplate"))}
-            {open === "template" && <TemplateApplyForm />}
+            <button
+                type="button"
+                aria-expanded={open}
+                onClick={() => setOpen(!open)}
+                className="flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs text-fg hover:bg-fill"
+            >
+                {t("workspace.shell.team.requests.assignLanguage")}
+                <span className="text-fg-subtle">{open ? "−" : "+"}</span>
+            </button>
+            {open && <LanguageAssignmentForm />}
         </div>
     );
 }

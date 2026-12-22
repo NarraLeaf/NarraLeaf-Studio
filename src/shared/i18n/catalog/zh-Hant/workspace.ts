@@ -890,15 +890,8 @@ export const workspace = {
                 dismiss: "知道了"
             },
             requests: {
-                askReview: "請求評審",
                 assignLanguage: "分配翻譯或配音",
                 askAsset: "請求資源",
-                reviewTitle: "評審什麼，例如「第 3–5 章」",
-                reviewer: "評審人",
-                from: "從",
-                fromStart: "（從頭）",
-                to: "到",
-                sendReview: "發送評審請求",
                 kindTranslation: "翻譯",
                 kindVoice: "配音",
                 locale: "語言，如 ja",
@@ -910,11 +903,6 @@ export const workspace = {
                 sendAsset: "發出",
                 sent: "已發送，可在網頁看板中跟進",
                 failed: "發送失敗，請檢查連線或權限",
-                useTemplate: "套用專案範本",
-                noTemplates: "伺服器上還沒有範本。可以在網頁主控台「進度 → 範本」裡把一個專案存成範本",
-                templateHolds: "{members} 位成員 · {milestones} 個里程碑 · {todos} 個待辦",
-                applyTemplate: "套用",
-                templateApplied: "已套用：加入 {members} 位成員、{milestones} 個里程碑、{todos} 個待辦"
             },
             buildUpload: {
                 upload: "上傳到 Team",
