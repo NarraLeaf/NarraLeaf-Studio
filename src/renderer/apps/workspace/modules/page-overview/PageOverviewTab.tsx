@@ -3,7 +3,7 @@ import type { BlueprintDocument } from "@shared/types/blueprint/document";
 import type { UIDocument, UISurface } from "@shared/types/ui-editor/document";
 import { resolveEntrySurfaceId } from "@shared/types/ui-editor/entrySurface";
 import { useTranslation } from "@/lib/i18n";
-import { EmptyState, Select, Switch, Button, type SelectOption } from "@/lib/components/elements";
+import { EmptyState, Switch, Button, type SelectOption } from "@/lib/components/elements";
 import { resolveBlueprintNodeTitle } from "@/lib/ui-editor/blueprint-nodes/blueprintNodeI18n";
 import { getEditorSurfaceAreaBackgroundColor } from "@/lib/ui-editor/runtime/surfaceBackground";
 import { useBrandPaletteRevision } from "@/lib/ui-editor/runtime/useBrandPaletteRevision";
@@ -37,7 +37,8 @@ import {
     type PageOverviewGroup,
 } from "./pageOverviewModel";
 import { PageOverviewFlow } from "./PageOverviewFlow";
-import { readPageOverviewPayload, type PageOverviewMode, type PageOverviewTabPayload } from "./pageOverviewTabId";
+import type { OverviewBlock } from "./pageOverviewGraph";
+import { readPageOverviewPayload, type PageOverviewTabPayload } from "./pageOverviewTabId";
 import type { OverviewNames } from "./pageOverviewText";
 
 const PROPERTIES_PANEL_ID = "narraleaf-studio:properties";
@@ -45,14 +46,14 @@ const PROPERTIES_PANEL_ID = "narraleaf-studio:properties";
 /**
  * Each page of the project laid out with its controls and where they lead: the page in front, a
  * card per control beside it, and a line from each card to every page, story or ending its logic
- * reaches. "This page" shows one page at a time; "All pages" stacks every page in one scroll.
+ * reaches.
  *
- * A view over what the project already holds. Fields write the same documents through the same
- * services as the canvas and the properties panel, and the lines are read from the blueprints on
- * every change, so there is nothing here that can fall out of step with either.
+ * A view over what the project already holds. The lines are read from the blueprints on every change,
+ * so there is nothing here that can fall out of step with them, and a control's properties are the
+ * properties panel's, which picking its card shows.
  */
 export function PageOverviewTab({ tabId, payload, active }: EditorTabComponentProps<PageOverviewTabPayload>) {
-    const { t, tn } = useTranslation();
+    const { t } = useTranslation();
     const { context, isInitialized } = useWorkspace();
     const { openEditorTab } = useRegistry();
     const openBlueprint = useOpenBlueprintTarget();
@@ -137,9 +138,8 @@ export function PageOverviewTab({ tabId, payload, active }: EditorTabComponentPr
         [documents, shown],
     );
 
-    // --- Which page, which mode -------------------------------------------------------------
+    // --- Which page -------------------------------------------------------------
     const requested = readPageOverviewPayload(payload);
-    const mode: PageOverviewMode = requested.mode ?? "current";
     const fallbackSurfaceId = useMemo(() => {
         if (!documents) {
             return null;
@@ -195,20 +195,17 @@ export function PageOverviewTab({ tabId, payload, active }: EditorTabComponentPr
         return title;
     }, [services, t]);
 
-    // --- The overviews ------------------------------------------------------------------------
+    // --- The overview --------------------------------------------------------------------------
     const [showAllElements, setShowAllElements] = useState(false);
     const reader = useMemo(() => (services ? catalogPageOverviewNodeReader(services.nodeCatalog) : null), [services]);
-    const overviews = useMemo<Array<{ surface: UISurface; overview: PageOverview }>>(() => {
-        if (!documents || !reader) {
-            return [];
+    const block = useMemo<OverviewBlock | null>(() => {
+        if (!documents || !reader || !currentSurfaceId) {
+            return null;
         }
-        const wanted = mode === "all" ? pages : pages.filter(page => page.id === currentSurfaceId);
-        return wanted.flatMap(surface => {
-            const overview = buildPageOverview({ ui: documents.ui, blueprints: documents.blueprints, surfaceId: surface.id, read: reader, showAll: showAllElements });
-            return overview ? [{ surface, overview }] : [];
-        });
+        const overview = buildPageOverview({ ui: documents.ui, blueprints: documents.blueprints, surfaceId: currentSurfaceId, read: reader, showAll: showAllElements });
+        return overview ? { surfaceId: currentSurfaceId, overview } : null;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [documents, reader, mode, pages, currentSurfaceId, showAllElements, shown]);
+    }, [documents, reader, currentSurfaceId, showAllElements, shown]);
 
     // --- Selection ----------------------------------------------------------------------------
     const [selection, setSelection] = useState<{ surfaceId: string; elementId: string } | null>(null);
@@ -237,26 +234,25 @@ export function PageOverviewTab({ tabId, payload, active }: EditorTabComponentPr
 
     // --- Undo ---------------------------------------------------------------------------------
     // While the overview is on screen, a scope-less Ctrl+Z means the page it is showing - the stack
-    // every write here lands on. In "All pages" that is the page of the selected control.
-    const scopeSurfaceId = mode === "all" ? selection?.surfaceId ?? currentSurfaceId : currentSurfaceId;
+    // every write here lands on.
     useEffect(() => {
-        if (!services || !active || !scopeSurfaceId) {
+        if (!services || !active || !currentSurfaceId) {
             return undefined;
         }
-        const scopeId = uiEditorHistoryScope(scopeSurfaceId);
+        const scopeId = uiEditorHistoryScope(currentSurfaceId);
         services.history.setActiveScope(scopeId);
         return () => {
             if (services.history.getActiveScopeId() === scopeId) {
                 services.history.setActiveScope(null);
             }
         };
-    }, [active, scopeSurfaceId, services]);
+    }, [active, currentSurfaceId, services]);
 
     // The shell's Undo key stands down inside editors, so an editor whose edits are undoable has to
     // carry its own. These name the page's stack - the one every write here lands on.
     const undoScope = useCallback(
-        () => uiEditorHistoryScope(scopeSurfaceId ?? ""),
-        [scopeSurfaceId],
+        () => uiEditorHistoryScope(currentSurfaceId ?? ""),
+        [currentSurfaceId],
     );
     const step = useHistoryStepHandlers(undoScope);
     const undoKeybindings = useMemo(() => [
@@ -383,7 +379,7 @@ export function PageOverviewTab({ tabId, payload, active }: EditorTabComponentPr
         });
     }, [openBlueprint, readOnly, services]);
 
-    const showMoreProperties = useCallback((surfaceId: string, elementId: string) => {
+    const editProperties = useCallback((surfaceId: string, elementId: string) => {
         if (!services) {
             return;
         }
@@ -391,23 +387,15 @@ export function PageOverviewTab({ tabId, payload, active }: EditorTabComponentPr
         services.ui.panels.show(PROPERTIES_PANEL_ID);
     }, [selectElement, services]);
 
-    // Asking for a page frames it on the canvas; the counter makes asking for the same page again
-    // frame it again after the author has panned away.
-    const [focus, setFocus] = useState<{ surfaceId: string | null; nonce: number }>({ surfaceId: null, nonce: 0 });
+    // Asking for a page frames it; asking for the page already shown frames it again after the author
+    // has panned away.
+    const [focusNonce, setFocusNonce] = useState(0);
     const showPage = useCallback((surfaceId: string) => {
         setPayload({ ...requested, surfaceId });
-        setFocus(previous => ({ surfaceId, nonce: previous.nonce + 1 }));
+        setFocusNonce(value => value + 1);
     }, [requested, setPayload]);
 
-    // A page named from outside - the panel, a menu - is framed as well.
-    useEffect(() => {
-        if (requested.surfaceId) {
-            setFocus(previous => (previous.surfaceId === requested.surfaceId ? previous : { surfaceId: requested.surfaceId ?? null, nonce: previous.nonce + 1 }));
-        }
-    }, [requested.surfaceId]);
-
     const [arrangeNonce, setArrangeNonce] = useState(0);
-    const blocks = useMemo(() => overviews.map(({ surface, overview }) => ({ surfaceId: surface.id, overview })), [overviews]);
 
     const openDestination = useCallback((destination: OverviewDestination) => {
         const target = destination.target;
@@ -441,11 +429,6 @@ export function PageOverviewTab({ tabId, payload, active }: EditorTabComponentPr
         [services, shown],
     );
 
-    const modeOptions = useMemo<SelectOption[]>(() => [
-        { value: "current", label: t("uiEditor.pageOverview.mode.current") },
-        { value: "all", label: t("uiEditor.pageOverview.mode.all") },
-    ], [t]);
-
     if (!services || !documents) {
         return <div className="h-full bg-surface" />;
     }
@@ -475,20 +458,9 @@ export function PageOverviewTab({ tabId, payload, active }: EditorTabComponentPr
             <div className="flex min-w-0 flex-1 flex-col">
                 <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-edge px-3 py-1.5">
                     <h1 className="min-w-0 truncate text-sm font-medium text-fg">
-                        {mode === "all" ? t("uiEditor.pageOverview.title") : names.pageName(currentSurfaceId ?? "") ?? t("uiEditor.pageOverview.title")}
+                        {names.pageName(currentSurfaceId ?? "") ?? t("uiEditor.pageOverview.title")}
                     </h1>
                     <div className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1">
-                        <div className="flex items-center gap-2">
-                            <span className="text-xs text-fg-muted">{t("uiEditor.pageOverview.modeLabel")}</span>
-                            <Select
-                                size="sm"
-                                className="w-28"
-                                options={modeOptions}
-                                value={mode}
-                                onChange={value => setPayload({ ...requested, mode: value === "all" ? "all" : "current" })}
-                                ariaLabel={t("uiEditor.pageOverview.modeLabel")}
-                            />
-                        </div>
                         <ToggleRow label={t("uiEditor.pageOverview.showJumps")} checked={showJumps} onChange={setShowJumps} />
                         <ToggleRow label={t("uiEditor.pageOverview.showOwnership")} checked={showOwnership} onChange={setShowOwnership} />
                         <ToggleRow label={t("uiEditor.pageOverview.showAllElements")} checked={showAllElements} onChange={setShowAllElements} />
@@ -506,16 +478,14 @@ export function PageOverviewTab({ tabId, payload, active }: EditorTabComponentPr
                         <div className="p-8">
                             <EmptyState title={t("uiEditor.pageOverview.noPages")} />
                         </div>
-                    ) : (
+                    ) : block ? (
                         <PageOverviewFlow
-                            blocks={blocks}
-                            mode={mode}
+                            block={block}
                             showJumps={showJumps}
                             showOwnership={showOwnership}
-                            focus={focus}
+                            focusNonce={focusNonce}
                             arrangeNonce={arrangeNonce}
                             document={documents.ui}
-                            documentService={services.uiDocument}
                             names={names}
                             headTitle={headTitle}
                             renderSurface={renderSurface}
@@ -529,16 +499,11 @@ export function PageOverviewTab({ tabId, payload, active }: EditorTabComponentPr
                             readOnly={readOnly}
                             retargetFor={retargetFor}
                             onOpenLogic={openLogic}
-                            onMoreProperties={showMoreProperties}
+                            onEditProperties={editProperties}
                             onDestination={openDestination}
                         />
-                    )}
+                    ) : null}
                 </div>
-                {mode === "all" && overviews.length > 0 ? (
-                    <div className="shrink-0 border-t border-edge px-3 py-1 text-2xs text-fg-subtle">
-                        {tn("uiEditor.pageOverview.elements", overviews.reduce((sum, entry) => sum + entry.overview.groups.length, 0))}
-                    </div>
-                ) : null}
             </div>
         </div>
     );

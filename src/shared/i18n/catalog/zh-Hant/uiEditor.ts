@@ -524,11 +524,6 @@ export const uiEditor = {
         },
         openForPage: "在頁面總覽中查看{label}",
         pages: "頁面",
-        modeLabel: "顯示",
-        mode: {
-            current: "目前頁面",
-            all: "全部頁面"
-        },
         showJumps: "跳轉連線",
         showOwnership: "所屬連線",
         showAllElements: "全部元素",
@@ -549,12 +544,10 @@ export const uiEditor = {
         group: {
             expand: "展開{name}",
             collapse: "摺疊{name}",
-            logic: "邏輯",
-            properties: "屬性",
             noLogic: "還沒有邏輯",
             addLogic: "新增邏輯",
             editInBlueprint: "在藍圖中編輯",
-            moreProperties: "更多屬性",
+            editInProperties: "在屬性面板中編輯",
             target: "跳轉到",
             targetTip: "修改跳轉到哪個頁面，其他邏輯請在藍圖中編輯",
             scriptLayer: "腳本層裡的跳轉不在此處顯示",
