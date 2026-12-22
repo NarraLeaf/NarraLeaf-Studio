@@ -2,8 +2,8 @@
 
 The skeleton is the first project most authors open, and they learn how Studio's blueprints are
 written by reading it. A graph in here is an example before it is anything else, so it is held to
-the rules below. The Config page and the Global blueprint are written this way; bring any other page
-to the same standard when it is touched.
+the rules below. Every page and the Global blueprint are written this way; hold anything added or
+touched here to the same standard.
 
 This file sits beside `content/` and is not copied into projects (`template.json` copies `content/`
 and the `content.<locale>/` overlays only).
