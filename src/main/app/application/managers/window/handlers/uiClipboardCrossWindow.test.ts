@@ -38,7 +38,7 @@ vi.mock("electron", () => ({
     },
 }));
 
-vi.mock("../permissions", () => ({ getDeniedApiCapability: () => null }));
+vi.mock("../permissions", () => ({ getDeniedApiCapability: () => null, isChannelOpenToWindow: () => true }));
 vi.mock("../../../utils/windowProjectRefusal", () => ({ reportWindowProjectRefusal: vi.fn() }));
 
 vi.mock("@/lib/app/bridge", () => ({

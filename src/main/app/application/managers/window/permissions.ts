@@ -2,7 +2,9 @@ import path from "path";
 import { WindowAppType } from "@shared/types/window";
 import { ApiCapability } from "@shared/types/pluginPermissions";
 import { PrivilegedCapability } from "@shared/types/privileged";
+import type { IPCEventType } from "@shared/types/ipcEvents";
 import type { AppWindow } from "./appWindow";
+import { DEV_MODE_CHANNELS } from "./devModeChannels";
 
 export type FileSystemAccessMode = "read" | "write";
 export type FileSystemGrantMode = FileSystemAccessMode | "readwrite";
@@ -62,6 +64,14 @@ type WindowPermissionDeclaration = {
     capabilities?: (context: WindowPermissionContext) => PrivilegedCapability[];
     pluginFileSystemGrantAuthority?: (context: WindowPermissionContext) => boolean;
     runtimeGrants?: RuntimeGrantPolicy;
+    /**
+     * The channels a window of this kind is answered on at all.
+     *
+     * Left out, every channel is open to it and each handler's own checks are what limit it - which
+     * is right for a window whose page is Studio's alone. Stated for a window whose page also runs
+     * code Studio did not write: there the list is the limit, and the handlers' checks come after.
+     */
+    channels?: ReadonlySet<IPCEventType>;
 };
 
 const noFileSystemAccess = (): FileSystemGrant[] => [];
@@ -134,7 +144,8 @@ export const windowPermissionDeclarations: { [T in WindowAppType]: WindowPermiss
     [WindowAppType.Settings]: { fs: noFileSystemAccess, api: noElevatedAccess, capabilities: noDefaultCapabilities },
     [WindowAppType.ProjectWizard]: { fs: noFileSystemAccess, api: noElevatedAccess, capabilities: noDefaultCapabilities },
     [WindowAppType.Workspace]: { fs: projectFileSystemAccess, api: noElevatedAccess, capabilities: workspaceDefaultCapabilities, runtimeGrants: workspaceImportGrants },
-    [WindowAppType.DevMode]: { fs: projectFileSystemAccess, api: noElevatedAccess, capabilities: noDefaultCapabilities },
+    // The one window whose page runs a game. See `devModeChannels.ts` for what it is answered on.
+    [WindowAppType.DevMode]: { fs: projectFileSystemAccess, api: noElevatedAccess, capabilities: noDefaultCapabilities, channels: DEV_MODE_CHANNELS },
     [WindowAppType.PluginPermissionPrompt]: { fs: noFileSystemAccess, api: pluginPermissionElevatedAccess, capabilities: noDefaultCapabilities },
     // Nothing elevated: the one thing this window does with a yes is `vcs.trustAuthority`, which
     // is answered to this kind of window alone and installs only the certificate the main
@@ -185,6 +196,12 @@ export function getDeclaredDefaultCapabilities(window: AppWindow): PrivilegedCap
 export function canUsePluginFileSystemGrantsAsWindowPolicy(window: AppWindow): boolean {
     return windowPermissionDeclarations[window.getWindowType()].pluginFileSystemGrantAuthority?.({ window })
         ?? noPluginFileSystemGrantAuthority();
+}
+
+/** Whether a window of this kind is answered on `channel` at all; see `channels` above. */
+export function isChannelOpenToWindow(window: AppWindow, channel: IPCEventType): boolean {
+    const channels = windowPermissionDeclarations[window.getWindowType()].channels;
+    return channels === undefined || channels.has(channel);
 }
 
 export function getDeniedApiCapability(window: AppWindow, required: readonly ApiCapability[] | undefined): ApiCapability | null {
