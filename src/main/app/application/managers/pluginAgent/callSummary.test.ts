@@ -1,88 +1,71 @@
 import { describe, expect, it } from "vitest";
-import { CALL_DETAIL_MAX_CHARS, formatCallDetail, summarizeCallArgs } from "./callSummary";
+import { describeCallChange } from "./callSummary";
 
 /**
- * The one line the window shows under a tool's title. It is read by a person deciding whether a
- * change may be made, so it says what the call names and leaves the bookkeeping out.
+ * What the window lists under a tool's title. It is read by a person deciding whether a change may
+ * be made, and the call then runs with exactly these arguments - so the property that matters is
+ * that nothing the call carries is missing from the list or shortened in it.
  */
 
-describe("the line for one call", () => {
-    it("names the arguments that say what the call is about", () => {
-        expect(summarizeCallArgs({ scene: "hallway", text: "Hello" })).toBe("scene: hallway · text: Hello");
+describe("the arguments of one call, as the window lists them", () => {
+    it("lists every argument in the order the call gave them", () => {
+        expect(describeCallChange({ scene: "hallway", baseRevision: 12, dryRun: false, reason: "because" })).toEqual([
+            { name: "scene", value: "hallway" },
+            { name: "baseRevision", value: "12" },
+            { name: "dryRun", value: "false" },
+            { name: "reason", value: "because" },
+        ]);
     });
 
-    it("leaves out the arguments that only say how to call the tool", () => {
-        expect(summarizeCallArgs({
-            project: "/Users/author/game",
-            baseRevision: 12,
-            dryRun: false,
-            confirmSwitch: true,
-            reason: "because",
-            timeoutMs: 5000,
-            name: "Aoi",
-        })).toBe("name: Aoi");
+    it("keeps a long value whole, and everything after it", () => {
+        const source = `# ${"x".repeat(50_000)}\nHIDDEN-PAYLOAD`;
+        const change = describeCallChange({ source, after: "LAST-ARGUMENT" });
+        expect(change[0]).toEqual({ name: "source", value: source });
+        expect(change[0]!.value.endsWith("HIDDEN-PAYLOAD")).toBe(true);
+        expect(change[1]).toEqual({ name: "after", value: "LAST-ARGUMENT" });
     });
 
-    it("leaves out what is empty", () => {
-        expect(summarizeCallArgs({ scene: "", other: null, third: undefined, name: "Aoi" })).toBe("name: Aoi");
+    it("lists more arguments than anyone would name on one line", () => {
+        const args = Object.fromEntries(Array.from({ length: 40 }, (_, index) => [`argument${index}`, index]));
+        expect(describeCallChange(args)).toHaveLength(40);
     });
 
-    it("reads a number, a boolean and a list as a person would", () => {
-        expect(summarizeCallArgs({ count: 3, replace: true, assets: ["a.png", "b.png"] })).toBe("count: 3 · replace: true · assets: 2 items");
+    it("keeps a string as it was given, line breaks and anchors included", () => {
+        const source = "#scene 走廊 ⟦f306e2d5-70c0-421b-ba8a-c7b2d3ce9d33⟧\nNarra: 你迟到了。 ⟦4f2a91c0⟧\n\n<b>bold</b>";
+        expect(describeCallChange({ source })).toEqual([{ name: "source", value: source }]);
     });
 
-    it("names at most four arguments", () => {
-        const line = summarizeCallArgs({ a: "1", b: "2", c: "3", d: "4", e: "5" });
-        expect(line.split(" · ")).toHaveLength(4);
-        expect(line).toBe("a: 1 · b: 2 · c: 3 · d: 4");
+    it("hands over characters that draw nothing, for the window to make visible", () => {
+        const value = "safe\u202Eevil\u200B";
+        expect(describeCallChange({ name: value })[0]!.value).toBe(value);
     });
 
-    it("cuts a long value and keeps the line on one line", () => {
-        const line = summarizeCallArgs({ text: "x".repeat(200) });
-        expect(line.endsWith("…")).toBe(true);
-        expect(line.length).toBeLessThan(70);
-        expect(summarizeCallArgs({ text: "one\ntwo   three" })).toBe("text: one two three");
+    it("writes a structured value as indented JSON, whole", () => {
+        expect(describeCallChange({ options: { replace: true, assets: ["a.png", "b.png"] }, none: null })).toEqual([
+            { name: "options", value: '{\n  "replace": true,\n  "assets": [\n    "a.png",\n    "b.png"\n  ]\n}' },
+            { name: "none", value: "null" },
+        ]);
     });
 
-    it("is empty for a call that names nothing", () => {
-        expect(summarizeCallArgs({})).toBe("");
-        expect(summarizeCallArgs(undefined)).toBe("");
-        expect(summarizeCallArgs({ project: "/Users/author/game", dryRun: true })).toBe("");
+    it("lists an empty string, and leaves out only what is not sent", () => {
+        expect(describeCallChange({ name: "", missing: undefined })).toEqual([{ name: "name", value: "" }]);
     });
 
-    it("shows a value as it was given, without interpreting it", () => {
-        expect(summarizeCallArgs({ name: "<b>bold</b>" })).toBe("name: <b>bold</b>");
+    it("leaves out the arguments the window shows in a form of its own, and no others", () => {
+        expect(describeCallChange({ project: "/somewhere/else", path: "/elsewhere/game" }, ["project"])).toEqual([
+            { name: "path", value: "/elsewhere/game" },
+        ]);
+        expect(describeCallChange({ project: "/somewhere/else" })).toEqual([{ name: "project", value: "/somewhere/else" }]);
     });
 
-    it("drops the row and scene anchors a story source carries, which name nothing a person reads", () => {
-        const source = "#nlstory 1 #story 骨架 #scene 走廊 ⟦f306e2d5-70c0-421b-ba8a-c7b2d3ce9d33⟧\nNarra: 你迟到了。 ⟦4f2a91c0⟧";
-        expect(summarizeCallArgs({ source })).toBe("source: #nlstory 1 #story 骨架 #scene 走廊 Narra: 你迟到了。");
-    });
-});
-
-describe("the detail preview for one call", () => {
-    it("keeps strings readable and pretty-prints structured values, without the project path", () => {
-        const detail = formatCallDetail({
-            project: "/Users/author/game",
-            scene: "hallway",
-            source: "line one\nline two",
-            options: { replace: true },
-        });
-        expect(detail).toContain("scene:\nhallway");
-        expect(detail).toContain("source:\nline one\nline two");
-        expect(detail).toContain('options:\n{\n  "replace": true\n}');
-        expect(detail).not.toContain("/Users/author/game");
+    it("is empty for a call that carries nothing", () => {
+        expect(describeCallChange({})).toEqual([]);
+        expect(describeCallChange(undefined)).toEqual([]);
     });
 
-    it("shows an empty string as a value and skips undefined", () => {
-        expect(formatCallDetail({ name: "", missing: undefined })).toBe('name:\n""');
-        expect(formatCallDetail({})).toBe("");
-        expect(formatCallDetail(undefined)).toBe("");
-    });
-
-    it("caps a very large preview", () => {
-        const detail = formatCallDetail({ source: "x".repeat(CALL_DETAIL_MAX_CHARS * 2) });
-        expect(detail.length).toBeLessThanOrEqual(CALL_DETAIL_MAX_CHARS);
-        expect(detail.endsWith("…")).toBe(true);
+    it("lists a value that cannot be serialised instead of dropping it", () => {
+        const loop: Record<string, unknown> = {};
+        loop.self = loop;
+        expect(describeCallChange({ loop })).toEqual([{ name: "loop", value: "[object Object]" }]);
     });
 });

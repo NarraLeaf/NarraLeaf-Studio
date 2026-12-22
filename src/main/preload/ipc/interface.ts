@@ -58,8 +58,7 @@ import type { PluginPermissionDecision, PluginPermissionRequest } from "@shared/
 import type { ServerTrustPromptProps } from "@shared/types/serverTrust";
 import type { PrivilegedActor, PrivilegedWriteBatchEntry } from "@shared/types/privileged";
 import type {
-    PluginAgentApprovalRequest,
-    PluginAgentApprovalResponse,
+    PluginAgentApprovalNotice,
     PluginAgentToolCall,
     PluginNetworkFrame,
     PluginNetworkRequest,
@@ -85,7 +84,7 @@ import type {
     TeamSubscribeOutcome,
 } from "@shared/types/team";
 import type { TeamTransferOutcome, TeamTransferRequest } from "@shared/types/teamTransfer";
-import type { RevisionId, VcsAddServerOutcome, VcsLocalRepository, VcsServerDescription, VcsAvailability, VcsCheckpointReason, VcsCommitOptions, VcsCommitResult, VcsConflictChoice, VcsHistoryEntry, VcsInitOptions, VcsMergeCompletion, VcsMergeDecision, VcsMergeDocument, VcsMergeResolveResult, VcsMergeState, VcsPasswordSignInOutcome, VcsBrowserSignInOutcome, VcsDeviceSignInStart, VcsBrowserCallbackOutcome, VcsProjectServerSession, VcsPublishOutcome, VcsRepositoryInfo, VcsPushResult, VcsRestoreOptions, VcsRestoreResult, VcsRevisionDiffResult, VcsServerSession, VcsSignInOutcome, VcsStatus, VcsSyncResult, VcsSyncState, VcsThreeWayResult, VcsWorkingFileRead, VcsWorkingTreeDiffResult } from "@shared/types/vcs";
+import type { RevisionId, VcsAddServerOutcome, VcsLocalRepository, VcsServerDescription, VcsAvailability, VcsCheckpointReason, VcsCommitOptions, VcsCommitResult, VcsConflictChoice, VcsHistoryEntry, VcsInitOptions, VcsMergeCompletion, VcsMergeDecision, VcsMergeDocument, VcsMergeResolveResult, VcsMergeState, VcsPasswordSignInOutcome, VcsBrowserSignInOutcome, VcsDeviceSignInStart, VcsBrowserCallbackOutcome, VcsProjectServerSession, VcsPublishOutcome, VcsRepositoryInfo, VcsPushResult, VcsRestoreOptions, VcsRestoreResult, VcsRevisionDiffResult, VcsServerSession, VcsStatus, VcsSyncResult, VcsSyncState, VcsThreeWayResult, VcsWorkingFileRead, VcsWorkingTreeDiffResult } from "@shared/types/vcs";
 import type {
     RendererAgentBridgeBootstrapInterface,
     RendererAgentBridgeInterface,
@@ -214,10 +213,8 @@ function createPrivilegedBridge(guarded: boolean): RendererPrivilegedInterface {
                 list: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentToolsList, { actor }),
                 call: (actor: PrivilegedActor, call: PluginAgentToolCall) =>
                     invoke(IPCEventType.pluginAgentToolsCall, { actor, call }),
-                onApproval: (handler: (request: PluginAgentApprovalRequest) => void) =>
-                    ipcClient.onMessage(IPCEventType.pluginAgentToolsApproval, handler),
-                respondApproval: (actor: PrivilegedActor, response: PluginAgentApprovalResponse) =>
-                    invoke(IPCEventType.pluginAgentToolsApprovalResponse, { ...response, actor }),
+                onAwaitingApproval: (handler: (notice: PluginAgentApprovalNotice) => void) =>
+                    ipcClient.onMessage(IPCEventType.pluginAgentToolsAwaiting, handler),
                 state: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentToolsState, { actor }),
                 setFullAccess: (actor: PrivilegedActor, on: boolean) =>
                     invoke(IPCEventType.pluginAgentToolsFullAccess, { actor, on }),
@@ -263,7 +260,9 @@ const privilegedBootstrapBridge: RendererPrivilegedBootstrapInterface = {
  * agent call, arguments and all, and main took whichever reply came first; `reportPluginTools`
  * let it advertise tools under any name; `requestFolderAccess` let it ask for folders on an agent's
  * behalf. None of the three is on the global bridge any more, and the one copy of them lives in a
- * module plugin code cannot import.
+ * module plugin code cannot import - which is true only while that window is built as one classic
+ * script: an ES module chunk can be imported by its address. `SINGLE_FILE_APPS` in
+ * `project/build/rendererChunks.js` and `pluginHostBundles.test.ts` hold that.
  */
 let agentBridgeAcquired = false;
 let agentBridgeHardened = false;
@@ -873,9 +872,6 @@ export const IPCInterface: RendererPreloadedInterface = {
                 IPCEventType.vcsUseServerSession,
                 remoteOrigin === undefined ? { projectPath } : { projectPath, remoteOrigin },
             ) as Promise<RequestStatus<VcsProjectServerSession>>,
-        /** Goes to the network. The token is not stored here and does not come back. */
-        signIn: (projectPath: string, authUrl: string, token: string) =>
-            ipcClient.invoke(IPCEventType.vcsSignIn, { projectPath, authUrl, token }) as Promise<RequestStatus<VcsSignInOutcome>>,
         /** Changes the machine's trust store. Only a certificate Studio wrote is eligible. */
         trustAuthority: (certificatePath: string) =>
             ipcClient.invoke(IPCEventType.vcsTrustAuthority, { certificatePath }) as Promise<RequestStatus<{ installed: boolean; output: string }>>,

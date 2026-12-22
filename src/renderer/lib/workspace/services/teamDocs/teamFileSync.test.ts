@@ -46,6 +46,13 @@ describe("Team whole-file content", () => {
         expect(await bytesOf(transferPorts, "notes.txt", content)).toEqual(large);
     });
 
+    it("transfers text that is small on disk and too large for one edit as JSON", async () => {
+        const quotes = new Uint8Array(60 * 1024).fill(0x22);
+        const transfer = { transferId: "transfer", digest: "digest", size: quotes.length };
+        const transferPorts = { offer: vi.fn(async () => transfer) } as unknown as TeamFilePorts;
+        expect(await contentFor(transferPorts, "notes.txt", quotes)).toEqual({ blob: transfer });
+    });
+
     it("reports files that cannot be sent or collected", async () => {
         const unavailable = {
             offer: async () => null,

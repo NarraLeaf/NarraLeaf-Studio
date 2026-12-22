@@ -2779,12 +2779,16 @@ export class App extends BaseApp {
      * Raise the agent access window: a small modal child of whoever asked, one question, two
      * answers. Its height follows what it holds, since it is not resizable and a folder list or a
      * stated reason below a scroll would be read by nobody.
+     *
+     * The one that lists a change is wider and can be resized: it prints every argument of a call
+     * whole, which may run to a scene's worth of text, and the author has to be able to read it.
      */
     private async launchAgentAccessPrompt(
         parent: AppWindow | null,
         props: WindowProps[WindowAppType.AgentAccessPrompt],
         activate: boolean,
     ): Promise<AppWindow<WindowAppType.AgentAccessPrompt>> {
+        const listsChange = props.kind === "pluginToolCall";
         const config: WindowConfig<WindowAppType.AgentAccessPrompt> = {
             windowType: WindowAppType.AgentAccessPrompt,
             isolated: true,
@@ -2797,12 +2801,13 @@ export class App extends BaseApp {
                 // folder prompt waited, invisible, for an answer nobody could give. A plain child
                 // still stays above the window that asked.
                 ...(parent ? { parent: parent.win, modal: activate } : {}),
-                resizable: false,
+                resizable: listsChange,
+                ...(listsChange ? { minWidth: 480, minHeight: 360 } : {}),
                 minimizable: false,
                 maximizable: false,
                 closable: true,
                 fullscreenable: false,
-                width: 480,
+                width: listsChange ? 640 : 480,
                 height: agentAccessPromptHeight(props),
                 center: true,
                 frame: false,
@@ -2909,9 +2914,24 @@ function agentAccessPromptHeight(props: WindowProps[WindowAppType.AgentAccessPro
             return 284 + lines(props.path, 4) * 16;
         case "skillOverwrite":
             return 284 + Math.max(1, props.folders.slice(0, 5).reduce((sum, folder) => sum + lines(folder, 3), 0)) * 16;
-        case "pluginToolCall":
-            // The tool's title, the project it would change, and one line saying what it does.
-            return 300 + lines(props.title, 2) * 20 + lines(props.project, 3) * 16 + lines(props.summary, 4) * 20;
+        case "pluginToolCall": {
+            // The tool's title and the folder it would change, then the arguments: a line for each
+            // name and the lines of each value, in a wider window (about 90 characters a line).
+            // Counted only as far as the tallest window goes - the list scrolls past that, and a
+            // value may be a whole scene.
+            const MOST_CHANGE_LINES = 22;
+            let changeLines = 0;
+            for (const entry of props.change) {
+                changeLines += 1;
+                for (const line of entry.value.split("\n", MOST_CHANGE_LINES)) {
+                    changeLines += Math.max(1, Math.ceil(line.length / 90));
+                }
+                if (changeLines >= MOST_CHANGE_LINES) {
+                    break;
+                }
+            }
+            return Math.min(700, 330 + lines(props.title, 2) * 16 + (props.projectPath ? lines(props.projectPath, 3) * 16 : 0) + Math.min(MOST_CHANGE_LINES, Math.max(3, changeLines)) * 16);
+        }
         case "pluginNetwork":
             return 284 + lines(props.origin, 3) * 16;
         case "pluginFullAccess":

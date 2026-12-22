@@ -9,12 +9,16 @@ name: Release
 #   2. On the machine that holds the update key, sign the draft's two feeds and attach the
 #      signatures (the `gh` commands answer for a draft to anyone who can push):
 #        gh release download vX.Y.Z -p "latest*.yml" -D <dir>
-#        node scripts/sign-update-manifest.mjs sign --key <private key> <dir>/latest.yml <dir>/latest-mac.yml
+#        node scripts/sign-update-manifest.mjs sign --tag vX.Y.Z --key <private key> <dir>/latest.yml <dir>/latest-mac.yml
 #        gh release upload vX.Y.Z <dir>/latest.yml.sig <dir>/latest-mac.yml.sig
 #   3. Run this workflow again from the tag, asking it to publish:
 #        gh workflow run release.yml --ref vX.Y.Z -f publish=true
-#      The `publish` job checks both signatures exactly as an installed Studio will and only then
-#      takes the release out of draft; the copy to GitCode and the plugin types package follow it.
+#      The `publish` job checks that both feeds are the ones this tag's build produced and that
+#      both signatures are the ones an installed Studio will accept, and only then takes the release
+#      out of draft; the copy to GitCode and the plugin types package follow it.
+#
+# RELEASING.md has the same steps for whoever cuts a release, with what to check afterwards and
+# what to do when a step fails.
 #
 # A version without a suffix is marked as the latest stable; one with a pre-release suffix
 # (2.0.0-Beta) is marked as a pre-release.
@@ -52,6 +56,13 @@ name: Release
 # `publish` job, a release is never in that state. Publishing a draft by hand on the release page
 # skips the check, the GitCode copy and the types package; run step 3 afterwards and it does all
 # three for a release that is already public.
+#
+# Provenance: the signature is made on a file downloaded from the draft, and anyone who can edit the
+# draft can replace that file between the build and the signing. So the build attests each feed
+# (the "Attest the update feed" step: a record, kept by GitHub and signed through Sigstore, that
+# these exact bytes came out of this workflow at this ref), `sign --tag` asks for that record
+# before it signs, and the `publish` job asks again before it publishes. A feed without one is
+# neither signed nor published; there is no way round the second check short of publishing by hand.
 #
 # Signing: the Windows installer is unsigned. The macOS app is signed with the project's own
 # self-signed certificate ("NarraLeaf Studio Self-Signed", repository secrets MAC_SIGNING_P12 and
@@ -109,6 +120,14 @@ jobs:
     name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    # Narrower than the workflow's: a build reads the repository and never writes to it. The last
+    # two are for the attestation: an OIDC token to get a signing certificate with, and leave to
+    # store the result.
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+      attestations: write
 
     steps:
       - uses: actions/checkout@v4
@@ -265,6 +284,16 @@ jobs:
         shell: bash
         run: bash project/build/verify-packaged-ffmpeg.sh
 
+      # What the signing and the publishing later ask GitHub for (see "Provenance" at the top). Of
+      # the feed alone: it names each installer with its SHA-512, so a feed known to be this run's
+      # vouches for the installers it lists. In a dry run too, so that one rehearses the step; an
+      # attestation made from a branch carries that branch's ref and passes neither check, which
+      # both ask for the tag's.
+      - name: Attest the update feed
+        uses: actions/attest@v4
+        with:
+          subject-path: build/latest*.yml
+
       # Only the installers and the update metadata — the unpacked app directories in build/ are
       # hundreds of megabytes of intermediate output. if-no-files-found: error because a
       # packaging step that silently produces nothing must not read as a pass.
@@ -366,8 +395,10 @@ jobs:
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
     runs-on: ubuntu-latest
+    # `attestations: read` is for asking GitHub what the build attested.
     permissions:
       contents: write
+      attestations: read
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -389,6 +420,33 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Download the feeds
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$REPO" --dir release-feeds -p 'latest*.yml' -p 'latest*.yml.sig'
+          mapfile -t feeds < <(find release-feeds -type f -name 'latest*.yml' | sort)
+          test "${#feeds[@]}" -gt 0 || { echo "::error::$TAG has no latest*.yml to publish"; exit 1; }
+
+      # That each feed on the draft is the one this tag's build produced, by the attestation the
+      # build made for its bytes. The same question, with the same answers required, that
+      # `sign-update-manifest.mjs sign --tag` asks before it signs (provenanceArguments there; a
+      # test holds the two to each other). Every feed is asked about before the step fails, so one
+      # run names all that are wrong.
+      - name: Check the feeds are this build's
+        shell: bash
+        run: |
+          set -uo pipefail
+          mapfile -t feeds < <(find release-feeds -type f -name 'latest*.yml' | sort)
+          failed=0
+          for feed in "${feeds[@]}"; do
+            if ! gh attestation verify "$feed" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release.yml" --source-ref "refs/tags/$TAG" --deny-self-hosted-runners; then
+              echo "::error::$feed is not a file release.yml built at $TAG. It was replaced after the build, or the build made no attestation for it. Nothing was published."
+              failed=1
+            fi
+          done
+          exit "$failed"
+
       # The gate the whole arrangement exists for. `verify` is the check an installed Studio makes:
       # each feed against the `.sig` beside it, under the keys in updateManifestKeys.ts. A feed
       # with no signature, or one signed before a rebuild replaced it, stops the release here,
@@ -397,9 +455,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh release download "$TAG" --repo "$REPO" --dir release-feeds -p 'latest*.yml' -p 'latest*.yml.sig'
           mapfile -t feeds < <(find release-feeds -type f -name 'latest*.yml' | sort)
-          test "${#feeds[@]}" -gt 0 || { echo "::error::$TAG has no latest*.yml to publish"; exit 1; }
           node scripts/sign-update-manifest.mjs verify "${feeds[@]}"
 
       # A stable release is named the latest one outright, since `releases/latest` is what an
