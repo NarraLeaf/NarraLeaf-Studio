@@ -3,6 +3,8 @@ import { EnhancedInput } from "@/lib/components/inputs/EnhancedInput";
 import { arrowKeyStep, beginNumberScrub, evaluateNumericInput, stepNumber } from "@/lib/components/inputs/numericExpression";
 import { InputGroupFieldDefinition } from "../types";
 import { FieldLayout } from "./FieldLayout";
+import { useTranslation } from "@/lib/i18n";
+import { useReadMixed } from "../selectionValue";
 
 interface InputGroupFieldProps<TData> {
     field: InputGroupFieldDefinition<TData>;
@@ -11,6 +13,8 @@ interface InputGroupFieldProps<TData> {
 }
 
 export function InputGroupField<TData>({ field, data, onSaving }: InputGroupFieldProps<TData>) {
+    const { t } = useTranslation();
+    const readMixed = useReadMixed();
     const [draftById, setDraftById] = useState<Record<string, string>>({});
 
     const clearDraft = useCallback((itemId: string) => {
@@ -43,6 +47,7 @@ export function InputGroupField<TData>({ field, data, onSaving }: InputGroupFiel
             }
             onSaving(true);
             try {
+                readMixed(target, item.getValue)?.touch();
                 await item.setValue(target, raw);
             } catch (error) {
                 console.error("InputGroupField: failed to save value", error);
@@ -50,7 +55,7 @@ export function InputGroupField<TData>({ field, data, onSaving }: InputGroupFiel
                 onSaving(false);
             }
         },
-        [data, field.disabled, field.readOnly, onSaving]
+        [data, field.disabled, field.readOnly, onSaving, readMixed]
     );
 
     const handleInputChange = useCallback(
@@ -102,7 +107,7 @@ export function InputGroupField<TData>({ field, data, onSaving }: InputGroupFiel
                 delete typedFor.current[item.id];
                 event.currentTarget.blur();
             } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-                const current = evaluateNumericInput(draftRef.current[item.id] ?? item.getValue(data));
+                const current = evaluateNumericInput(draftRef.current[item.id] ?? (readMixed(data, item.getValue) ? "" : item.getValue(data)));
                 if (current !== null) {
                     event.preventDefault();
                     clearDraft(item.id);
@@ -110,12 +115,12 @@ export function InputGroupField<TData>({ field, data, onSaving }: InputGroupFiel
                 }
             }
         },
-        [clearDraft, commitNumber, data, save]
+        [clearDraft, commitNumber, data, readMixed, save]
     );
 
     const handleScrub = useCallback(
         (item: InputGroupFieldDefinition<TData>["inputs"][number], event: PointerEvent<HTMLSpanElement>) => {
-            const start = evaluateNumericInput(draftRef.current[item.id] ?? item.getValue(data));
+            const start = evaluateNumericInput(draftRef.current[item.id] ?? (readMixed(data, item.getValue) ? "" : item.getValue(data)));
             if (start === null) {
                 return;
             }
@@ -126,7 +131,7 @@ export function InputGroupField<TData>({ field, data, onSaving }: InputGroupFiel
                 onEnd: () => clearDraft(item.id),
             });
         },
-        [clearDraft, data, save]
+        [clearDraft, data, readMixed, save]
     );
 
     const gap = field.gap ?? 8;
@@ -150,7 +155,8 @@ export function InputGroupField<TData>({ field, data, onSaving }: InputGroupFiel
                 style={{ gap: `${gap}px`, rowGap: `${gap}px`, columnGap: `${gap}px` }}
             >
                 {field.inputs.map((item) => {
-                    const committed = item.getValue(data);
+                    const mixed = readMixed(data, item.getValue);
+                    const committed = mixed ? "" : item.getValue(data);
                     const hasDraft = Object.prototype.hasOwnProperty.call(draftById, item.id);
                     const value = hasDraft ? draftById[item.id] : committed;
                     const itemClassNames = [
@@ -177,7 +183,7 @@ export function InputGroupField<TData>({ field, data, onSaving }: InputGroupFiel
                                 onBlur={() => (item.type === "number" ? commitNumber(item) : clearDraft(item.id))}
                                 onKeyDown={(event) => handleKeyDown(item, event)}
                                 onLeftIconPointerDown={item.type === "number" && item.icon ? (event) => handleScrub(item, event) : undefined}
-                                placeholder={item.placeholder}
+                                placeholder={mixed ? t("properties.layout.mixed") : item.placeholder}
                                 unit={item.unit}
                                 leftIcon={item.icon}
                                 aria-label={item.label}

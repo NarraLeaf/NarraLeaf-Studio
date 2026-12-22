@@ -743,6 +743,7 @@ export const workspace = {
             },
             restored: "{by} が以前のバージョンを全員に復元しました",
             diverged: "このウィンドウはサーバーと食い違ったため、最後に保存されたバージョンからやり直します",
+            filesOwed: "一部のファイルを Team サーバーからダウンロードできませんでした。Studio が自動で再試行します",
             kernelMismatch: "この Studio と Team サーバーの編集カーネルが異なります（Studio {ours}、サーバー {theirs}）。両方を更新するまで編集はこの端末に残ります。",
             localKeptCommit: "チームのバージョンを取り込む前の手元の作業",
             localKept: "チームのバージョンを取り込む前に、手元の作業をこのプロジェクトのローカル履歴に保存しました。",

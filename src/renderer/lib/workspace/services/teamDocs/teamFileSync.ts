@@ -49,6 +49,8 @@ export type TeamFilePorts = {
     offer(path: string, bytes: Uint8Array): Promise<{ transferId: string; digest: string; size: number } | null>;
     /** Bring a file's bytes down from the server's blob store. Null when they cannot be had. */
     collect(path: string, transfer: { transferId: string; digest: string; size: number }): Promise<Uint8Array | null>;
+    /** The content files the project's asset records name and its folder does not have. */
+    missingAssets?(): Promise<string[]>;
     /** Be told of every write this window makes to a project file. */
     observe(listener: (path: string) => void): () => void;
 };

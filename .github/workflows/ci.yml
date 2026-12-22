@@ -26,7 +26,8 @@ jobs:
 
   # Everything that is not the test suite: the five typechecks, oxlint, the
   # style ratchet, the generated declarations and starter templates, the
-  # plugin API types and the runtime bundle. Run through scripts/verify.mjs -
+  # plugin API types, the runtime bundle and the plugin frame bundle. Run
+  # through scripts/verify.mjs -
   # the same file a developer runs before pushing - so what CI checks and what
   # a local run checks are one list, and the reason for each check is written
   # beside it there.

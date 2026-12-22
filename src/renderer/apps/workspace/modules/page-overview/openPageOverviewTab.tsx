@@ -20,8 +20,8 @@ export function createPageOverviewTab(payload: PageOverviewTabPayload = {}): Edi
 /**
  * Open the Page Overview, or bring it forward if it is already open.
  *
- * Naming a page shows that page: an open overview is moved to it rather than a second one opened,
- * and in "All pages" it scrolls there. Naming none leaves an open overview where it was.
+ * Naming a page shows that page: an open overview is moved to it rather than a second one opened.
+ * Naming none leaves an open overview where it was.
  */
 export function openPageOverviewTab(ctx: WorkspaceContext, surfaceId?: string): void {
     const editor = ctx.services.get<UIService>(Services.UI).editor;

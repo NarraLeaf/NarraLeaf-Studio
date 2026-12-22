@@ -789,6 +789,7 @@ export const workspace = {
             },
             restored: "{by} restored an earlier version for everyone",
             diverged: "This window fell out of step with the server and will start again from the last saved version",
+            filesOwed: "Some files could not be downloaded from the Team server; Studio will keep trying",
             kernelMismatch: "This Studio and the Team server run different editing kernels (Studio {ours}, server {theirs}). Edits stay on this machine until both are updated.",
             localKeptCommit: "Local work kept before taking the team version",
             localKept: "Your local work was saved in this project's local history before taking the team's version.",

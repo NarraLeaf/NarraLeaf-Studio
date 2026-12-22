@@ -734,6 +734,7 @@ export const workspace = {
             },
             restored: "{by} 已为所有成员恢复一个历史版本",
             diverged: "此窗口与服务器不一致，将从最近保存的版本重新开始",
+            filesOwed: "部分文件未能从 Team 服务器下载，Studio 会自动重试",
             kernelMismatch: "此 Studio 与 Team 服务器的编辑内核版本不同（Studio {ours}，服务器 {theirs}），修改将保留在本机，直至两端更新一致",
             localKeptCommit: "采用团队版本前保留的本地内容",
             localKept: "采用团队版本前，本地内容已保存至本项目的本地历史",

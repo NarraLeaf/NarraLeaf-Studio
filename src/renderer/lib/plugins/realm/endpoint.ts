@@ -45,6 +45,12 @@ export type RealmEndpointOptions = {
     label: string;
     /** A call or callback that failed with nobody waiting on it. */
     onError?: (what: string, error: Error) => void;
+    /**
+     * How many values one message from the other side may hold; see `WIRE_DEFAULT_MAX_VALUES`.
+     * Studio's end leaves it out. A plugin's frame raises it, because what it receives is
+     * Studio's own - the asset catalogue of a large project among it.
+     */
+    maxIncomingValues?: number;
 };
 
 /** How many of the other side's functions one endpoint will hold stubs for. */
@@ -97,6 +103,7 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
     let nextId = 1;
     let closed = false;
     let beforeDeliver: (() => void) | null = null;
+    const incoming = { maxValues: options.maxIncomingValues };
 
     const runBeforeDeliver = (): void => {
         if (!beforeDeliver || closed) {
@@ -222,7 +229,7 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
         if (!Array.isArray(args)) {
             throw new RealmWireError("Arguments must arrive as a list", "");
         }
-        return decodeWire(args, imports) as unknown[];
+        return decodeWire(args, imports, incoming) as unknown[];
     };
 
     const receive = (data: unknown): void => {
@@ -280,7 +287,7 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
                 }
                 pending.delete(id);
                 try {
-                    waiting.resolve(decodeWire(value, imports));
+                    waiting.resolve(decodeWire(value, imports, incoming));
                 } catch (error) {
                     waiting.reject(asError(error));
                 }
