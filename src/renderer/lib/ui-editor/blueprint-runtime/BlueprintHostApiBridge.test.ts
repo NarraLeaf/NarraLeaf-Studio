@@ -1066,6 +1066,34 @@ describe("createDevModeBlueprintHostApi frame scope", () => {
         });
     });
 
+    it("starts an Image Variant's fade from the fill opacity its default look was drawn at", async () => {
+        const document = createDocument();
+        const image = document.elements.image!;
+        const appearance = (image.props as { appearance: AppearanceModel }).appearance;
+        const withFillOpacity = (value: number) => appearance.variants[0]!.propertyGroups.map(group =>
+            group.key === "fillOpacity"
+                ? {
+                      ...group,
+                      rows: [{ conditions: null, value }],
+                      transition: { type: "tween" as const, durationMs: 120, delayMs: 0, easing: "linear" as const },
+                  }
+                : group,
+        );
+        appearance.variants = [
+            { ...appearance.variants[0]!, propertyGroups: withFillOpacity(0.5) },
+            { ...appearance.variants[0]!, id: "dim", name: "Dim", propertyGroups: withFillOpacity(0.2) },
+        ];
+        const store = new WidgetRuntimeStateStore();
+        const hostApi = createHostApi({ document, widgetRuntimeStore: store, runtimeScopeId: "scope" });
+
+        await hostApi.widget.setVariant("image", "dim");
+        expect(store.getDisplayableMotion("scope\0image")?.target).toEqual({ opacity: [0.5, 0.2] });
+
+        // Back at rest the picture carries 0.5 itself, so the Displayable starts at 0.2 over 0.5.
+        await hostApi.widget.setVariant("image", null);
+        expect(store.getDisplayableMotion("scope\0image")?.target).toEqual({ opacity: [0.4, 1] });
+    });
+
     it("treats Image color fill opacity as chrome background opacity", async () => {
         const document = createDocument();
         const image = document.elements.image!;

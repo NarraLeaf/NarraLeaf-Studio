@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Character } from "@/lib/workspace/services/character/Character";
@@ -37,7 +37,12 @@ afterEach(cleanup);
 const ALICE = Character.fromJSON({ profile: CharacterProfile.create("char-alice", "Alice Hartley").toJSON() });
 const context = buildStoryCommandContext({ assets: undefined, characters: [ALICE], document: null, sceneId: null, scene: null });
 
-function renderSlot(initialValue: string, commandScope?: { commandIds: ReadonlySet<string> }) {
+function renderSlot(
+    initialValue: string,
+    commandScope?: { commandIds: ReadonlySet<string> },
+    slashAtAlias = false,
+    onChooseCommand: (commandId: string) => void = () => {},
+) {
     const noop = () => {};
     const mode: Extract<EditorMode, { kind: "insert" }> = { kind: "insert", slot: { afterBlockId: null, focusToken: 1 }, initialValue };
     return render(
@@ -54,11 +59,11 @@ function renderSlot(initialValue: string, commandScope?: { commandIds: ReadonlyS
             onDiscardSlot={noop}
             onResolveLine={noop}
             onCommitInvalid={noop}
-            onChooseCommand={noop}
+            onChooseCommand={onChooseCommand}
             onChooseCharacter={noop}
             onChooseTempSpeaker={noop}
             onBackspaceEmpty={noop}
-            slashAtAlias={false}
+            slashAtAlias={slashAtAlias}
             {...(commandScope ? { commandScope } : {})}
         />,
     );
@@ -73,6 +78,14 @@ describe("a command-only slot", () => {
         expect(renderSlot("#", SCOPE).baseElement.textContent).not.toContain("Alice Hartley");
     });
 
+    it("keeps one @ when the author types the trigger it opened with", () => {
+        const field = renderSlot("@", SCOPE, true).container.querySelector("textarea")!;
+        fireEvent.change(field, { target: { value: "@@" } });
+        expect(field.value).toBe("@");
+        fireEvent.change(field, { target: { value: "@@transform Alice" } });
+        expect(field.value).toBe("@transform Alice");
+    });
+
     it("offers only the commands in its scope", () => {
         const open = renderSlot("/").baseElement.textContent ?? "";
         expect(open).toContain("Jump");
@@ -80,5 +93,21 @@ describe("a command-only slot", () => {
         const scoped = renderSlot("/", SCOPE).baseElement.textContent ?? "";
         expect(scoped).toContain("Transform");
         expect(scoped).not.toContain("Jump");
+    });
+});
+
+describe("Enter on a command in the menu", () => {
+    it("commits a command whose slots are all optional keys, and goes on to fill one with a subject", () => {
+        const chosen = vi.fn();
+        const nvl = renderSlot("/nvl", undefined, false, chosen).container.querySelector("textarea")!;
+        fireEvent.keyDown(nvl, { key: "Enter" });
+        expect(chosen).toHaveBeenCalledWith("nvl");
+        cleanup();
+
+        chosen.mockClear();
+        const show = renderSlot("/show", undefined, false, chosen).container.querySelector("textarea")!;
+        fireEvent.keyDown(show, { key: "Enter" });
+        expect(chosen).not.toHaveBeenCalled();
+        expect(show.value).toBe("/show ");
     });
 });

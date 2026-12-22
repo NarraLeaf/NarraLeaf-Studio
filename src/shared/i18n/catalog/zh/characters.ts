@@ -308,12 +308,17 @@ export const characters = {
         entranceApplyFramed: "应用标准取景",
         // 与画布同尺寸的另一角色共用缩放与基线，保留两人的身高差
         entranceMatch: "与“{name}”一致",
-        // 角色行为：角色开始或停止说话时自动执行的命令行
+        // 角色行为：角色开始或停止说话时自动执行的指令行
         behaviours: "角色行为",
         behaviourAdd: "添加行为",
-        // 预设写入的是普通命令行，可在列表中查看和修改；数值以登场默认值为基准
+        // 预设写入的是普通指令行，可在列表中查看和修改；数值以登场默认值为基准
         behaviourPresets: "应用预设",
         behaviourPresetAll: "应用到所有角色",
+        behaviourPresetApplied: {
+            one: "已为 {count} 个角色应用「{preset}」",
+            other: "已为 {count} 个角色应用「{preset}」",
+        },
+        behaviourPresetUnchanged: "所有角色均已应用「{preset}」",
         behaviourPreset: {
             dimWhenSilent: "不说话时变暗",
             fadeWhenSilent: "不说话时淡化",
@@ -327,11 +332,11 @@ export const characters = {
         },
         behaviourRemove: "移除行为",
         behaviourMore: "更多操作",
-        behaviourAddRow: "添加命令…",
-        behaviourRowDelete: "删除命令",
-        behaviourRowIncomplete: "命令不完整",
-        // 只有舞台类命令可以随对白执行：变换、表情、音效、镜头
-        behaviourRowNotAllowed: "该命令不能用于角色行为",
+        behaviourAddRow: "添加指令…",
+        behaviourRowDelete: "删除指令",
+        behaviourRowIncomplete: "指令不完整",
+        // 只有舞台类指令可以随对白执行：变换、表情、音效、镜头
+        behaviourRowNotAllowed: "该指令不能用于角色行为",
         select: "选择",
         thumbnailAlt: "缩略图",
         color: "颜色",

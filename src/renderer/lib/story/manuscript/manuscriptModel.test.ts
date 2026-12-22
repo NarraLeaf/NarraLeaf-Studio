@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StoryBlock, StoryDocument, StoryScene, StoryTextSegment } from "@shared/types/story";
 import { STORY_DOCUMENT_SCHEMA_VERSION } from "@shared/types/story";
-import { buildManuscript, listManuscriptSpeakers, type ManuscriptLabels, type ManuscriptOptions } from "./manuscriptModel";
+import { buildManuscript, listManuscriptSpeakers, manuscriptText, type ManuscriptLabels, type ManuscriptOptions } from "./manuscriptModel";
 import { buildManuscriptDocx, renderManuscriptFooter, renderManuscriptHtml } from "./manuscriptRender";
 
 const S1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
@@ -54,6 +54,7 @@ function fixture(): StoryDocument {
 
 const labels: ManuscriptLabels = {
     label: (target, blockId) => `label:${target.blocks[blockId]?.kind}`,
+    text: (_scene, segment) => segment.value,
     speaker: (target, blockId) => {
         const payload = target.blocks[blockId]?.payload as { action?: string; characterId?: string; speakerName?: string };
         if (payload?.action !== "dialogue") {
@@ -118,6 +119,37 @@ describe("buildManuscript", () => {
             { key: `character:${SANAE}`, name: "早苗", count: 2 },
             { key: "name:路人", name: "路人", count: 1 },
         ]);
+    });
+});
+
+describe("manuscriptText", () => {
+    const line = (rich: StoryTextSegment["rich"]): StoryTextSegment => ({ textId: "t", value: "", role: "dialogue", rich });
+
+    it("prints a value by its name, and what happens mid-line where it happens", () => {
+        const text = manuscriptText(line([
+            { text: "我是二年三班的" },
+            { interpolation: { kind: "variable", target: { scope: "saved", variableId: "v1" } } },
+            { text: "。" },
+            { pause: 500 },
+            { event: { expression: { characterId: LIN, pose: "smile" }, sound: { assetId: "bell" } } },
+            { interpolation: { kind: "blueprint", blueprintId: "bp" } },
+            { interpolation: { kind: "expression", expression: { source: "gold + 1" } as never } },
+        ]), {
+            character: () => null,
+            projectVariableName: (_scope, id) => (id === "v1" ? "玩家名" : null),
+            appearanceName: (_character, id) => (id === "smile" ? "微笑" : null),
+            assetName: id => (id === "bell" ? "上课铃" : null),
+            blueprintName: () => "随机问候",
+        });
+        expect(text).toBe("我是二年三班的{玩家名}。［微笑］［上课铃］{随机问候}{gold + 1}");
+    });
+
+    it("never prints an id it has no name for", () => {
+        const text = manuscriptText(line([
+            { event: { expression: { characterId: LIN, pose: "p-1" } } },
+            { interpolation: { kind: "blueprint", blueprintId: "bp-1" } },
+        ]), { character: () => null });
+        expect(text).not.toMatch(/p-1|bp-1/);
     });
 });
 

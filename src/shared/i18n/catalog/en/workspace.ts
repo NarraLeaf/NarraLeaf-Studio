@@ -84,7 +84,7 @@ export const workspace = {
             localeMismatchDetail: "The translations are imported into the selected language regardless of what the file declares.",
         },
         table: {
-            storyLabel: "Source",
+            storyLabel: "Content",
             sourceUi: "Interface text",
             sourceKeys: "Translation keys",
             modeTranslate: "Translate",
@@ -789,6 +789,7 @@ export const workspace = {
             },
             restored: "{by} restored an earlier version for everyone",
             diverged: "This window fell out of step with the server and will start again from the last saved version",
+            filesOwed: "Some files could not be downloaded from the Team server; Studio will keep trying",
             kernelMismatch: "This Studio and the Team server run different editing kernels (Studio {ours}, server {theirs}). Edits stay on this machine until both are updated.",
             localKeptCommit: "Local work kept before taking the team version",
             localKept: "Your local work was saved in this project's local history before taking the team's version.",
@@ -1487,6 +1488,8 @@ export const workspace = {
             // control that is itself unavailable. Which settings a session does leave writable is
             // said where the session is started or joined, not on every greyed control.
             unavailableLive: "Unavailable during a live session. Leave the session to use it.",
+            // And for a past version, which is left with `returnToCurrent` - named here as it reads there.
+            unavailableRevision: "Unavailable while viewing history. Stop viewing history to use it.",
             unavailableTeam: "Not shared through the team server, so it cannot be edited in a team project (offline, only stories can be edited)",
         },
         // Hover text on every control switched off because the project is not trusted. One

@@ -50,7 +50,8 @@ export const lint = {
             title: "無法播放的格式",
             description: "部分已選建置目標無法播放的編碼",
             message: "{asset} 在 {platform} 上無法播放",
-            help: "Ogg 格式的音訊或影片資產，按擴充名判斷，並對照最近一次建置時在「建置發行包」中選擇的平台檢查 Ogg 音訊（.ogg、.oga、.opus）針對 iOS 與 Web 報告，Ogg 影片（.ogv、.ogm、.ogx）針對所有平台報告。從未建置過的專案不做該檢查\n\n部分版本的 Safari 不播放 Ogg 音訊，因此 iOS 建置、以及用 Safari 開啟的 Web 建置中沒有聲音。Ogg 影片在所有平台上都只有聲音，畫面全黑\n\n- 在 Studio 之外將 Ogg 音訊轉換為 .m4a 或 .mp3，再在資產面板中右鍵該資產，選擇「取代檔案…」；使用它的位置繼續有效\n- Ogg 影片在資產面板中標有「需要轉換」，選擇「轉換檔案…」會將它取代為可以播放的副本"
+            messageSomeSafari: "{asset} 在部分版本的 Safari 上無法播放（{platform}）",
+            help: "Ogg 格式的音訊或影片資產，按擴充名判斷，並對照最近一次建置時在「建置發行包」中選擇的平台檢查 Ogg 音訊（.ogg、.oga、.opus）針對 iOS 與 Web 報告，Ogg 影片（.ogv、.ogm、.ogx）針對所有平台報告。從未建置過的專案不做該檢查；未被任何位置引用的檔案不會進入建置，也不報告\n\n部分版本的 Safari 不播放 Ogg 音訊，因此 iOS 建置、以及用 Safari 開啟的 Web 建置中沒有聲音。Ogg 影片在所有平台上都只有聲音，畫面全黑\n\n- 在 Studio 之外將 Ogg 音訊轉換為 .m4a 或 .mp3，再在資產面板中右鍵該資產，選擇「取代檔案…」；使用它的位置繼續有效\n- Ogg 影片在資產面板中標有「需要轉換」，選擇「轉換檔案…」會將它取代為可以播放的副本"
         },
         portabilityVfxAlpha: {
             title: "帶透明通道的疊層素材",
@@ -315,6 +316,12 @@ export const lint = {
             description: "專案無法載入其類型的節點",
             message: "{type} 未載入，因此該節點不會在遊戲中執行",
             help: "節點的類型來自本專案未載入的外掛：外掛未安裝、已停用、已為本專案停用或載入失敗畫布將該節點顯示為「未知節點」，並保留其設定與連線\n\n該節點不會在遊戲中執行，執行到它的鏈在此中止\n\n- 在外掛面板中安裝或啟用該外掛；「專案 ▸ 應用程式 ▸ 依賴」列出本專案使用的外掛及各自的狀態\n- 不再使用該外掛時，刪除該節點"
+        },
+        blueprintValueTextUntranslated: {
+            title: "藍圖值中不會翻譯的文字",
+            description: "專案已有第二種語言，為控制項提供文字的藍圖中寫有文字",
+            message: "{text} 在所有語言中按原文顯示",
+            help: "專案有第二種語言時，文字或按鈕的文字來自藍圖值，而寫在該藍圖中的文字會到達「傳回值」：寫在「字串」節點中，或寫在「拼接」「格式化」等節點的卡片上。這些文字在翻譯表中沒有對應的行。每個藍圖只報告一次，並給出其中第一段文字\n\n控制項在所有語言中都按原文顯示這些文字\n\n- 文字需要隨語言變化時，新增翻譯鍵，並用「翻譯鍵文字」取得它的文字；「格式化」可把值填入翻譯過的句子\n- 文字在所有語言中都相同時，在「專案 ▸ 專案 ▸ 專案檢查」中將該規則設為「關閉」"
         },
         blueprintAssembledAssetName: {
             title: "執行時生成的資產名稱",
@@ -672,6 +679,7 @@ export const lint = {
         channelDescription: "專案檢查及其發現的問題",
         started: "開始檢查",
         finishedCounts: "{errors}，{warnings}，用時 {duration}",
+        durationSeconds: "{seconds} 秒",
         finding: "{location} {message}（{rule}）",
         byRule: "按規則統計",
         ruleCount: "{rule}：{count}"

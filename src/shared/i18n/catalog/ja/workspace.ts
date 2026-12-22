@@ -73,7 +73,7 @@ export const workspace = {
             localeMismatchDetail: "ファイルが何と宣言していても、翻訳は選んだ言語に読み込まれる",
         },
         table: {
-            storyLabel: "原文",
+            storyLabel: "内容",
             sourceUi: "画面のテキスト",
             sourceKeys: "翻訳キー",
             modeTranslate: "翻訳",
@@ -743,6 +743,7 @@ export const workspace = {
             },
             restored: "{by} が以前のバージョンを全員に復元しました",
             diverged: "このウィンドウはサーバーと食い違ったため、最後に保存されたバージョンからやり直します",
+            filesOwed: "一部のファイルを Team サーバーからダウンロードできませんでした。Studio が自動で再試行します",
             kernelMismatch: "この Studio と Team サーバーの編集カーネルが異なります（Studio {ours}、サーバー {theirs}）。両方を更新するまで編集はこの端末に残ります。",
             localKeptCommit: "チームのバージョンを取り込む前の手元の作業",
             localKept: "チームのバージョンを取り込む前に、手元の作業をこのプロジェクトのローカル履歴に保存しました。",
@@ -1371,6 +1372,7 @@ export const workspace = {
             // 読まされる必要はない。隠さず無効にしてあるのは、まさにここに出す先を残すため。
             unavailable: "プロジェクトが凍結している間は使えない。凍結を解除すると使える",
             unavailableLive: "リアルタイムセッション中は使えない。セッションから退出すると使える",
+            unavailableRevision: "履歴の閲覧中は使えない。履歴の閲覧をやめると使える",
             unavailableTeam: "チームサーバーで共有されない内容のため、チームプロジェクトでは編集できません（オフライン中はストーリーのみ編集できます）",
         },
         distrust: {
@@ -1551,7 +1553,7 @@ export const workspace = {
                 checkpointRestore: "復元前のチェックポイント",
                 checkpointLiveSession: "ライブセッション前のチェックポイント",
                 liveSessionMatched: "ライブセッションのバージョンに合わせました",
-                restored: "{version} に戻しました",
+                restored: "{version} を復元しました",
             },
             // バージョン管理は必須ではない。macOS Intel と Windows ARM64 向けのネイティブの実装が
             // 無いので、この 2 つは別のことを言う。作者が手を打てるのは一方だけだから。

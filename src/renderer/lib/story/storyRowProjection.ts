@@ -161,6 +161,8 @@ export type StoryRowLookups = {
      * as it does for a blueprint not created yet: the payload holds an id and nothing else.
      */
     blueprintName?: (blueprintId: string) => string | null;
+    /** The name of one of the project's own story commands, or `null` when it has been deleted. */
+    customCommandName?: (commandId: string) => string | null;
 };
 
 /**
@@ -251,10 +253,17 @@ export function storyTextSegmentPlain(segment: StoryTextSegment, lookups: StoryR
  * variable came out as the bare fallback word. That sentence is not only read on screen: the story
  * script export writes it to disk.
  */
-function interpolationLabel(interpolation: StoryInterpolationRef, lookups: StoryVariableNameLookups): string {
-    return interpolation.kind === "variable"
-        ? variableRefShortLabel(interpolation.target, lookups)
-        : translate("story.describe.blueprint");
+export function interpolationLabel(
+    interpolation: StoryInterpolationRef,
+    lookups: StoryVariableNameLookups & Pick<StoryRowLookups, "blueprintName">,
+): string {
+    if (interpolation.kind === "variable") {
+        return variableRefShortLabel(interpolation.target, lookups);
+    }
+    if (interpolation.kind === "expression") {
+        return interpolation.expression.source.trim() || translate("story.condition.summaryExpression");
+    }
+    return lookups.blueprintName?.(interpolation.blueprintId) ?? translate("story.describe.blueprint");
 }
 
 /** Whether a segment holds anything at all (the editor swaps in a placeholder when it does not). */
@@ -709,7 +718,10 @@ function describeAssignment(
         if (sceneId !== null && scenes !== undefined) {
             return `${name} = ${getStorySceneName(scenes, sceneId)}`;
         }
-        return `${name} = ${String(payload.value)}`;
+        return `${name} = ${conditionValueLabel(payload.value)}`;
+    }
+    if (ast.kind === "literal" && typeof ast.value === "boolean") {
+        return `${name} = ${conditionValueLabel(ast.value)}`;
     }
     const targetKey = storyVariableRefKey(payload.target);
     const readsTarget = (node: StoryExpr) => node.kind === "var" && storyVariableRefKey(node.target) === targetKey;
@@ -970,13 +982,13 @@ export function describeStoryBlock(block: StoryBlock, lookups: StoryRowLookups):
                 ?? translate("story.describe.pluginAction");
         }
         if (payload.action === "input") return describeInput(payload, lookups);
-        if (payload.action === "customCommand") return translate("story.badge.custom");
+        if (payload.action === "customCommand") return lookups.customCommandName?.(payload.commandId) ?? translate("story.badge.custom");
         // The page IS the row, as it is a quit's: "Open page" alone would leave an author opening every
         // such row to find which one is the phone.
         if (payload.action === "page") {
-            const page = payload.surfaceId
-                ? lookups.surfaceName?.(payload.surfaceId) ?? payload.surfaceId
-                : "";
+            // A page that is gone, or that this surface has no names for, reads as none chosen: the
+            // payload holds an id and nothing else.
+            const page = payload.surfaceId ? lookups.surfaceName?.(payload.surfaceId) : null;
             return page ? translate("story.describe.page", { page }) : translate("story.describe.pageUnset");
         }
         return translate("story.badge.effect");
@@ -1015,9 +1027,7 @@ export function describeStoryBlock(block: StoryBlock, lookups: StoryRowLookups):
         // The page IS the row, the way the name is an ending's: "Quit" on its own would leave an
         // author opening every such row to find which one goes to the map.
         if (block.payload.control === "quit") {
-            const page = block.payload.surfaceId
-                ? lookups.surfaceName?.(block.payload.surfaceId) ?? block.payload.surfaceId
-                : "";
+            const page = block.payload.surfaceId ? lookups.surfaceName?.(block.payload.surfaceId) : null;
             return page
                 ? translate("story.describe.quit", { page })
                 : translate("story.describe.quitUnset");

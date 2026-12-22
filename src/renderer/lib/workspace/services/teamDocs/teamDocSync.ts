@@ -37,6 +37,8 @@ const SCAN_DELAY_MS = 400;
 const SCAN_EVERY_MS = 10_000;
 /** How long until a follow that had to stop, though the server can be reached, is tried again. */
 const FOLLOW_AGAIN_MS = 15_000;
+/** How long until files that could not be brought down are asked for again, by how often they have been. */
+const OWED_AGAIN_MS = [30_000, 2 * 60_000, 10 * 60_000];
 
 type WriteAnswer = "landed" | "refused" | "timeout";
 
@@ -197,6 +199,14 @@ export class TeamDocSync {
     private scanTimer: ReturnType<typeof setTimeout> | null = null;
     private scanInterval: ReturnType<typeof setInterval> | null = null;
     private stopObserving: (() => void) | null = null;
+    /** Files the server has and this window could not bring down, asked for again until they are here. */
+    private readonly owed = new Set<string>();
+    private owedTimer: ReturnType<typeof setTimeout> | null = null;
+    private owedTries = 0;
+    /** Whether {@link bringOwed} is running. */
+    private bringing = false;
+    /** Whether the folder has been looked through for asset files its records name and it lacks. */
+    private lookedForMissing = false;
     /**
      * The link session the server agreed this window's kernel on, or null. Nothing from the server is
      * taken and nothing is sent to it without one, and an agreement belongs to one connection: a
@@ -382,6 +392,9 @@ export class TeamDocSync {
         this.diverged = held !== null && held.seq < 0 && held.offline !== undefined;
         this.known = new Map(Object.entries(held?.files ?? {}));
         this.knownLoaded = held?.files !== undefined;
+        this.owed.clear();
+        for (const path of held?.owed ?? []) this.owed.add(path);
+        this.lookedForMissing = false;
         const files = this.ports.files;
         if (files !== undefined) {
             this.stopObserving = files.observe(path => {
@@ -428,6 +441,8 @@ export class TeamDocSync {
         if (this.scanTimer !== null) clearTimeout(this.scanTimer);
         if (this.scanInterval !== null) clearInterval(this.scanInterval);
         if (this.followAgain !== null) clearTimeout(this.followAgain);
+        if (this.owedTimer !== null) clearTimeout(this.owedTimer);
+        this.owedTimer = null;
         this.followAgain = null;
         this.scanTimer = null;
         this.scanInterval = null;
@@ -824,6 +839,8 @@ export class TeamDocSync {
         if (this.lost(generation, link)) return;
         this.install(mayEdit ? this.handler : null);
         this.set({ state: "online", seq: this.appliedSeq });
+        this.owedTries = 0;
+        void this.bringOwed();
     }
 
     /**
@@ -1298,6 +1315,9 @@ export class TeamDocSync {
         }
         this.known = known;
         this.knownLoaded = true;
+        for (const path of [...this.owed]) {
+            if (isWholeFilePath(path)) this.owed.delete(path);
+        }
         this.tellRespelled();
         if (wrote) await port.reload();
     }
@@ -1754,9 +1774,10 @@ export class TeamDocSync {
         // A large file takes a while to come down, and the follow may have stopped meanwhile.
         if (stopped()) return false;
         if (bytes === "unavailable") {
-            this.ports.notify({ kind: "diverged", detail: `${path} could not be brought down from the server` });
+            this.owe(path);
             return false;
         }
+        this.owed.delete(path);
         const theirs = bytes === null ? null : await files.digest(bytes);
         if (isAssetContentPath(path)) {
             // Named by its digest: one already here is the same file.
@@ -1816,8 +1837,11 @@ export class TeamDocSync {
     /**
      * Put one file back as the server has it now, and skip whatever effects that already includes.
      * Effects wait meanwhile, so nothing for the file lands between reading it and writing it.
+     *
+     * With `owed`, the file is one that did not come down when it changed: what the author has written
+     * in it since is kept as a conflict first, and one that still cannot be read stays owed.
      */
-    private putBack(path: string): Promise<void> {
+    private putBack(path: string, owed = false): Promise<void> {
         const files = this.ports.files;
         if (files === undefined) return Promise.resolve();
         if (!isTeamFilePath(path)) {
@@ -1836,7 +1860,7 @@ export class TeamDocSync {
                 const current = await this.readCurrent(path);
                 if (stopped()) return;
                 if (current === null) {
-                    this.ports.notify({ kind: "diverged", detail: `${path} could not be read from the server` });
+                    if (!owed) this.ports.notify({ kind: "diverged", detail: `${path} could not be read from the server` });
                     return;
                 }
                 at = current.seq;
@@ -1844,7 +1868,9 @@ export class TeamDocSync {
                 const disk = await files.read(path);
                 const heldAs = isWholeFilePath(path) ? await this.heldUnder(files, path, disk) : undefined;
                 if (heldAs !== undefined) {
-                    // As in `applyFile`: the file the disk answers with is another one's.
+                    // As in `applyFile`: the file the disk answers with is another one's. Nor is it
+                    // one still to come: this disk keeps no file of its own for it.
+                    this.owed.delete(path);
                     if (current.bytes !== null) {
                         this.setAside(path, heldAs);
                         this.tellRespelled();
@@ -1857,6 +1883,11 @@ export class TeamDocSync {
                 const same = renamed || (disk !== null && current.bytes !== null
                     ? (await files.digest(disk)) === (await files.digest(current.bytes))
                     : disk === current.bytes);
+                const mine = disk === null ? null : await files.digest(disk);
+                if (owed && !same && mine !== (this.known.get(path) ?? null) && !isAssetOrderPath(path)) {
+                    await this.addConflicts([{ kind: "file", path, mine: disk, reason: "conflict" }]);
+                }
+                this.owed.delete(path);
                 if (!same) {
                     if (disk !== null && isWholeFilePath(path)) await this.keepDisplaced(files, path, disk);
                     if (current.bytes === null) await files.remove(path);
@@ -1880,6 +1911,107 @@ export class TeamDocSync {
                 if (this.pending.size > 0 && this.online && !this.isHeld()) this.catchUpSoon();
             }
         });
+    }
+
+    /* -------------------------------------------------------------- files still to come */
+
+    /** A file did not come down. Said once, however many follow, and asked for again until it is here. */
+    private owe(path: string): void {
+        if (this.owed.size === 0) this.ports.notify({ kind: "files-owed" });
+        this.owed.add(path);
+        this.bringOwedLater();
+    }
+
+    private bringOwedLater(): void {
+        if (this.owedTimer !== null || this.owed.size === 0 || !this.started) return;
+        const wait = OWED_AGAIN_MS[Math.min(this.owedTries, OWED_AGAIN_MS.length - 1)]!;
+        this.owedTimer = setTimeout(() => {
+            this.owedTimer = null;
+            this.owedTries += 1;
+            void this.bringOwed();
+        }, wait);
+    }
+
+    /**
+     * Ask again for every file that did not come down. The first time in a session, that includes
+     * the asset files the project's records name and its folder lacks, however they came to be missing.
+     *
+     * Asset files are fetched beside the file queue rather than in it: nothing else is about them, and a
+     * large one takes minutes.
+     */
+    private async bringOwed(): Promise<void> {
+        const files = this.ports.files;
+        const generation = this.startGeneration;
+        const ready = () => generation === this.startGeneration && this.online && this.view.state === "online" && !this.held;
+        if (files === undefined || this.bringing || !ready()) {
+            this.bringOwedLater();
+            return;
+        }
+        this.bringing = true;
+        const before = this.owed.size;
+        let wrote = false;
+        try {
+            const missing = new Set<string>();
+            if (!this.lookedForMissing && files.missingAssets !== undefined) {
+                for (const path of await files.missingAssets()) missing.add(path);
+                this.lookedForMissing = true;
+            }
+            for (const path of new Set([...this.owed, ...missing])) {
+                if (!ready()) break;
+                if (!isTeamFilePath(path)) {
+                    this.owed.delete(path);
+                } else if (!isAssetContentPath(path)) {
+                    await this.putBack(path, true);
+                } else if ((await files.read(path)) !== null) {
+                    this.owed.delete(path);
+                } else {
+                    const bytes = await this.readAsset(path);
+                    if (bytes === "none") {
+                        this.owed.delete(path);
+                    } else if (bytes === "unavailable") {
+                        this.owed.add(path);
+                    } else if (ready()) {
+                        await this.enqueue(() => files.write(path, bytes));
+                        // A write this workspace turned away (it is frozen, say) reads as nothing there.
+                        if ((await files.read(path)) === null) {
+                            this.owed.add(path);
+                        } else {
+                            this.owed.delete(path);
+                            wrote = true;
+                        }
+                    }
+                }
+            }
+        } catch (error) {
+            console.warn("[TeamDocSync] a file still to come could not be brought down", error);
+        }
+        try {
+            if (wrote) {
+                await this.enqueue(async () => {
+                    await files.flush();
+                    await files.reload();
+                });
+            }
+            if (wrote || this.owed.size !== before) await this.persist();
+        } catch (error) {
+            console.warn("[TeamDocSync] the files brought down could not be shown yet", error);
+        } finally {
+            this.bringing = false;
+            if (generation === this.startGeneration) this.bringOwedLater();
+        }
+    }
+
+    /**
+     * One asset file from the server: as it holds it now, or else out of the last saved version, where
+     * the bytes of an asset are once a version has them. "none" is a file the server does not have.
+     */
+    private async readAsset(path: string): Promise<Uint8Array | "none" | "unavailable"> {
+        const current = await this.readCurrent(path);
+        if (current === null) return "unavailable";
+        if (current.bytes !== null) return current.bytes;
+        const saved = await this.ports.call("doc.files", { revision: "head", path });
+        if (!saved.ok) return saved.problem.code === "not-found" ? "none" : "unavailable";
+        return (await this.readOne("doc.files", { revision: "head" }, path)) ?? "unavailable";
     }
 
     /** One file as the server holds it now, and the seq that is. Null when it cannot be read. */
@@ -1954,6 +2086,13 @@ export class TeamDocSync {
         let agreedMoved = survey.merged.size > 0;
         const unmoved = new Set<string>();
         for (const [index, change] of survey.changes.entries()) {
+            if (this.owed.has(change.path)) {
+                // Somebody else's version of it is still to come: sent now, this would go over that.
+                // Where it is the removal of a renamed file's old name, the put under the new one
+                // waits with it, as it does for a removal that was refused: see `respelledTo`.
+                if (respelledTo(survey.changes, index) !== undefined) unmoved.add(change.path);
+                continue;
+            }
             // The old spelling of this file still stands on the server: see `respelledTo`.
             if (change.respells !== undefined && unmoved.has(change.respells)) continue;
             const digest = change.bytes === null ? "" : await files.digest(change.bytes);
@@ -2708,6 +2847,7 @@ export class TeamDocSync {
             ...(replay === null ? {} : { replay }),
             ...(this.unsettled.size === 0 ? {} : { unsettled: this.unsettledState() }),
             ...(conflicts.length === 0 ? {} : { conflicts: conflicts.map(storeConflict) }),
+            ...(this.owed.size === 0 ? {} : { owed: [...this.owed] }),
         };
     }
 
@@ -2937,6 +3077,8 @@ export type TeamDocState = {
     unsettled?: Array<Omit<TeamDocSentEdit, "here">>;
     /** Unresolved conflicts; file bytes are base64 for the JSON store. */
     conflicts?: StoredTeamDocConflict[];
+    /** Files the server has that did not come down: asked for again the next time the project is followed. */
+    owed?: string[];
 };
 
 class TeamDocStateError extends Error {
@@ -2975,6 +3117,8 @@ export type TeamDocNotice =
     | { kind: "version-saved"; revision: string; seq: number; label?: string }
     | { kind: "restored"; revision: string; by?: string }
     | { kind: "diverged"; detail: string }
+    /** Some files did not come down from the server, and are being asked for again. */
+    | { kind: "files-owed" }
     /** The server does not run this window's kernel (or did not say which it runs): nothing is synced. */
     | { kind: "kernel-mismatch"; ours: number; theirs?: number; detail?: string }
     /** The author's copy was recorded in local history before the server's version replaced it. */

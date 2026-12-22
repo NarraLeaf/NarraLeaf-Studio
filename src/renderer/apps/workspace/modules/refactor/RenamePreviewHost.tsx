@@ -27,7 +27,7 @@ import { syncEditorTabTitle } from "@/lib/workspace/services/ui/editorTabTitle";
 import { getStorySceneEditorTabId } from "../story/scene-editor/storySceneEditorTabId";
 import { syncCharacterEditorTabTitle } from "../characters/state/useCharacterFocus";
 import { requestRename, useRenameRequests, type RenameRequest } from "./renameRequests";
-import { referenceSiteDetail, referenceSiteGroupKey, referenceSitePlace } from "./referenceSiteText";
+import { referenceSiteDetail, referenceSiteExcerpt, referenceSiteGroupKey, referenceSitePlace } from "./referenceSiteText";
 
 /**
  * The rename refactor's one dialog: a new name, every place it will be written, a box per place, and
@@ -89,10 +89,11 @@ function EditRow(props: { edit: RenameEdit; checked: boolean; onToggle: (checked
 
 function SiteRow(props: { site: ReferenceSite }) {
     const { t } = useTranslation();
+    const excerpt = referenceSiteExcerpt(props.site, t);
     return (
         <div className="flex min-w-0 items-baseline gap-2 px-2 py-1 text-xs">
             <span className="shrink-0 text-fg-muted">{referenceSiteDetail(props.site, t)}</span>
-            {props.site.excerpt ? <span className="min-w-0 truncate font-mono text-fg-subtle">{props.site.excerpt}</span> : null}
+            {excerpt ? <span className="min-w-0 truncate font-mono text-fg-subtle">{excerpt}</span> : null}
         </div>
     );
 }
@@ -100,6 +101,14 @@ function SiteRow(props: { site: ReferenceSite }) {
 function GroupHeader(props: { site: ReferenceSite }) {
     const { t } = useTranslation();
     return <div className="px-2 pb-0.5 pt-2 text-xs font-medium text-fg">{referenceSitePlace(props.site, t)}</div>;
+}
+
+/** Whether a rename writes the thing's own name and nothing else, so there is nothing to preview. */
+function onlyTheNameItself(resolved: ResolvedRename, newName: string): boolean {
+    const plan = planResolvedRename(resolved, newName);
+    return plan.failures.length === 0
+        && plan.edits.every(edit => edit.required)
+        && validateRenameName(resolved.subject, newName, resolved.taken)?.code !== "reserved";
 }
 
 export function RenamePreviewHost() {
@@ -110,16 +119,21 @@ export function RenamePreviewHost() {
     const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
     const [busy, setBusy] = useState(false);
 
-    useRenameRequests(request => {
+    useRenameRequests((request, named) => {
         if (!context) {
+            named?.renamePlainly();
             return;
         }
         void resolveRenameRequest(context, request).then(next => {
+            if (named && (!next || onlyTheNameItself(next, named.newName))) {
+                named.renamePlainly();
+                return;
+            }
             if (!next) {
                 return;
             }
             setResolved(next);
-            setName(next.subject.name);
+            setName(named?.newName ?? next.subject.name);
             setExcluded(new Set());
         });
     });

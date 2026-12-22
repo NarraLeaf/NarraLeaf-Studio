@@ -196,6 +196,16 @@ export interface EditorTabDefinition<TPayload = any> {
      * `UIStore.openEditorTabInGroup` and `UIStore.promoteEditorTab`.
      */
     preview?: boolean;
+    /**
+     * This tab stays as it is when the project is re-read, instead of being mounted again.
+     *
+     * Every other tab holds something the re-read replaces - a scene, a graph, an asset - and is
+     * mounted again so that it looks its subject up afresh. A tab sets this when it reads what it
+     * shows for itself, from the repository or the disk rather than from the workspace's services:
+     * mounting it again finds nothing new and costs the author their place in it. Such a tab is then
+     * the one that has to notice when the files it read have changed.
+     */
+    survivesReload?: boolean;
 }
 
 /**

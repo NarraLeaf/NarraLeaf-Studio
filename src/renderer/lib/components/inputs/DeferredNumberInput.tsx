@@ -11,6 +11,8 @@ import {
     type InputHTMLAttributes,
 } from "react";
 import { isImeKeyEvent } from "@/lib/utils/imeComposition";
+import { useTranslation } from "@/lib/i18n";
+import { useMixedValue } from "@/lib/components/elements/mixedValue";
 
 type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange" | "onBlur" | "onKeyDown">;
 
@@ -39,8 +41,8 @@ export interface DeferredNumberInputProps {
 }
 
 export function DeferredNumberInput({
-    value,
-    onCommit,
+    value: ownValue,
+    onCommit: writeValue,
     min,
     max,
     step,
@@ -52,6 +54,14 @@ export function DeferredNumberInput({
     formatValue,
     inputProps,
 }: DeferredNumberInputProps) {
+    const { t } = useTranslation();
+    // Held differently by several things: shown empty, and whatever number is typed is a change.
+    const mixed = useMixedValue();
+    const value = mixed ? Number.NaN : ownValue;
+    const onCommit = useCallback((next: number) => {
+        mixed?.touch();
+        return writeValue(next);
+    }, [mixed, writeValue]);
     const formatBlurredDisplay = useCallback(
         (nextValue: number) => {
             if (!Number.isFinite(nextValue)) {
@@ -195,7 +205,7 @@ export function DeferredNumberInput({
             min={min}
             max={max}
             step={step}
-            placeholder={placeholder}
+            placeholder={mixed ? t("properties.layout.mixed") : placeholder}
             disabled={disabled}
             readOnly={readOnly}
             className={inputClassName}

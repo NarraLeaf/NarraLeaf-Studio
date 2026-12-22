@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { createReadStream } from "fs";
 import fs from "fs/promises";
 import path from "path";
+import { ARTIFACT_DIGEST_FILE_NAME, DETACHED_SIGNATURE_SUFFIX } from "@shared/types/gameBuild";
 import { countBuildStep } from "./stepProgress";
 
 /**
@@ -20,7 +21,7 @@ import { countBuildStep } from "./stepProgress";
  * does not depend on which target finished first.
  */
 
-export const ARTIFACT_DIGEST_FILE_NAME = "SHA256SUMS";
+export { ARTIFACT_DIGEST_FILE_NAME };
 
 export type ArtifactDigest = {
     /** Path relative to the output directory, forward slashes. */
@@ -94,7 +95,7 @@ export async function writeArtifactDigests(
                 }
                 seen.add(resolved);
                 const name = artifactDigestName(resolved, outputDir);
-                if (name === ARTIFACT_DIGEST_FILE_NAME || name.endsWith(".asc")) {
+                if (name === ARTIFACT_DIGEST_FILE_NAME || name.endsWith(DETACHED_SIGNATURE_SUFFIX)) {
                     continue;
                 }
                 let stats;

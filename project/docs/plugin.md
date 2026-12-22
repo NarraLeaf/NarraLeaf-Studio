@@ -36,6 +36,13 @@ runtime entry 的安全模型与 studio entry 不同：它作为游戏代码运�
 - 面板、编辑器页签、文本预览画在插件自己的**视图帧**里：Studio 在该出现的位置放一个同源于插件、不带脚本的 iframe（`sandbox="allow-same-origin"`），插件的帧往里渲染。视图用 Studio 的样式表和主题，出不了自己的矩形。
 - 要盖在窗口上的东西——下拉列表、右键菜单、对话框、确认框、资产选择器、tooltip、词条框——由 Studio 在自己的页面里代画，插件只给数据、收结果。对话框标题带插件名，作者始终关得掉（关闭钮和 Escape 不能被插件关掉，`onClose` 是通知不是请求）。
 
+**帧管的是插件拿得到什么，不是它拿到之后送不送得出去。** 帧里发不出 HTTP(S) 和 WebSocket 请求，`fetch`、XHR、外部的脚本、图片、字体、媒体一律被拒；浏览器的权限（通知、摄像头、麦克风、定位等）也一概不给。但有两条路不经过这些检查，Studio 关不上（Electron 38 上实测）：
+
+- **WebRTC**：`RTCPeerConnection` 仍可用。workspace 窗口不再发 UDP（所以没有 STUN，页面也拿不到本机地址），但经 TCP 连到代码指名的中继服务器这一步照常成功。
+- **DNS 预取**：`<link rel="dns-prefetch">` 仍会让系统去解析它写的主机名。
+
+两者都足以把少量数据带出这台机器。所以安装一个插件，仍然是信任它不会把 `app` 交给它的东西送出去；帧保证的是它只拿得到 `app` 交给它的那些——拿不到 workspace 页面、别的插件、项目里没经 `app` 给它的文件。
+
 内建插件随 Studio 发布，仍在 workspace 页面里运行；其中菜单栏（`narraleaf.menu-bar`）作为样板也在帧里运行，和第三方插件走同一条路。
 
 这是 studio entry 的边界。**runtime entry 不隔离**：它是作者选进游戏的代码，随游戏发布，在游戏页面里和游戏本身同权。
@@ -47,11 +54,12 @@ runtime entry 的安全模型与 studio entry 不同：它作为游戏代码运�
 | 读写 workspace 的 `document`、往 `document.body` 挂东西 | 没有。帧自己的 `document` 不显示；面板内容画在视图里，`ref.current.ownerDocument` 才是视图的文档 |
 | 自建 React root 画对话框 | 仍然可以这样写：在任何视图之外渲染的 `ui.Modal`、`ui.ConfirmModal`、`ui.AlertModal`、`ui.AssetSelector` 由 Studio 盖在窗口上画出来。别的组件在视图之外不显示 |
 | `when` 传函数 | 只接受表达式（见 studio-api 的「when 与上下文键」），传函数在注册时抛错 |
+| 注册被拒（id 没有以插件 ID 为前缀、未声明、重复）时当场抛错 | 不在调用处抛。`setup` 期间被拒，`setup` 结束后按加载失败报出来；之后被拒，在 workspace 控制台输出一条错误，写明方法和 id |
 | `app.services.widgets.register` | 不提供，调用即抛错。控件由 runtime entry 的 `app.game.widgets` 画 |
 | `app.services.story.actions` 的 `createBlock` / `describe` 被同步调用 | 照常注册。行在提交后片刻插入；`describe` 的文字在第一次回答之前显示动作的 `label` |
 | `navigator.clipboard.writeText` | 可用，但只在作者刚操作过本插件的东西（它的视图、它的按钮、它的对话框）之后几秒内；读剪贴板不可用 |
 | `localStorage` | 可用，但属于插件自己的源：和 workspace 的不是同一份，别的插件也读不到 |
-| 直接 `fetch` 外网 | 不可用（workspace 页面本身自 1.7 起也已断网） |
+| 直接 `fetch` 外网 | 不可用：HTTP(S)、WebSocket 和外部资源一律被拒（workspace 页面本身自 1.7 起也是如此）。这不等于帧里什么都发不出去，见上文「帧管的是插件拿得到什么」 |
 | 测试的 `checkAvailability`、下拉参数的 `options` | 不会被询问；测试始终列出，下拉没有选项 |
 | `ui.AssetSelector` 的 `virtualGroups` / `resolveAssetPreviewUrl`、`ui.useFreezeGuard(scope)` 的 `scope` | 忽略：选择器只列项目资产，任何冻结都关掉视图里的写入控件 |
 | 监听 workspace 窗口的键盘鼠标事件 | 收不到。视图里的事件照常；Studio 的快捷键照常生效 |

@@ -46,8 +46,10 @@ export function getInlineTextEffectOwner(id: string): string | undefined {
 /**
  * Register one plugin's renderer for an effect id. Registering the same id again from the same
  * plugin replaces it, which is what a reloaded runtime entry does.
+ *
+ * Returns the way to take it back, for a host that outlives the plugin.
  */
-export function registerInlineTextEffectRenderer(ownerPluginId: string, def: RuntimeInlineTextEffectDef): void {
+export function registerInlineTextEffectRenderer(ownerPluginId: string, def: RuntimeInlineTextEffectDef): () => void {
     const existing = effectOwners.get(def.id);
     if (existing && existing.ownerPluginId !== ownerPluginId) {
         throw new Error(`Inline text effect already registered by another owner: ${def.id}`);
@@ -55,7 +57,14 @@ export function registerInlineTextEffectRenderer(ownerPluginId: string, def: Run
     existing?.unregister();
     const component = bindInlineTextEffect(def.id, def.render);
     const unregister = registerEngineWordRenderer(def.id, component, { interactive: def.interactive === true });
-    effectOwners.set(def.id, { ownerPluginId, unregister });
+    const entry = { ownerPluginId, unregister };
+    effectOwners.set(def.id, entry);
+    return () => {
+        if (effectOwners.get(def.id) === entry) {
+            unregister();
+            effectOwners.delete(def.id);
+        }
+    };
 }
 
 function bindInlineTextEffect(

@@ -13,6 +13,7 @@ import { storySceneHistoryScope } from "@/lib/workspace/services/history/history
 import { Button, Select, type SelectOption } from "@/lib/components/elements";
 import { useTranslation } from "@/lib/i18n";
 import { useWorkspace } from "../../context";
+import { useCanvasDeleteKeys } from "../../hooks";
 import { useRegistry } from "../../registry";
 import { useFreezeGuard } from "../../components/ui/freezeGuard";
 import { createStorySceneEditorTab } from "../story/scene-editor/openStorySceneEditorTab";
@@ -437,6 +438,8 @@ export function SceneFlowTab({ tabId, payload }: EditorTabComponentProps<SceneFl
             : { connect: handleConnect, disconnect: handleDisconnect, reveal: handleRevealJumps }
     ), [freeze.frozen, handleConnect, handleDisconnect, handleRevealJumps]);
 
+    const deleteKeys = useCanvasDeleteKeys(tabId);
+
     const variableOptions = useMemo<SelectOption[]>(() => [
         { value: NO_VARIABLE_FOCUS, label: t("story.flow.variable.none") },
         ...numericVariables.map(variable => ({
@@ -720,6 +723,7 @@ export function SceneFlowTab({ tabId, payload }: EditorTabComponentProps<SceneFl
                             // selected route is being read *for*.
                             highlight={selectionHighlight ?? variableHighlight}
                             editing={editing}
+                            deleteKeyCode={deleteKeys}
                         />
                     )}
                 </div>

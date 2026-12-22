@@ -69,7 +69,7 @@ export const workspace = {
             localeMismatchDetail: "譯文寫入所選語言，與檔案中的標注無關"
         },
         table: {
-            storyLabel: "範圍",
+            storyLabel: "內容",
             sourceUi: "介面文字",
             sourceKeys: "翻譯鍵",
             modeTranslate: "翻譯",
@@ -631,8 +631,8 @@ export const workspace = {
             variable_upsert: "新建或更新變數",
             variable_delete: "刪除變數",
             audio_tracks_list: "列出音軌",
-            story_commands: "故事命令目錄",
-            story_command: "故事命令詳細資料",
+            story_commands: "故事指令目錄",
+            story_command: "故事指令詳細資料",
             story_targets: "故事行可用的名稱",
             story_list: "列出故事與場景",
             story_rename: "重新命名故事",
@@ -718,6 +718,7 @@ export const workspace = {
                 },
                 restored: "{by} 已為所有成員恢復一個歷史版本",
                 diverged: "此視窗與伺服器不一致，將從最近儲存的版本重新開始",
+                filesOwed: "部分檔案未能從 Team 伺服器下載，Studio 會自動重試",
                 kernelMismatch: "此 Studio 與 Team 伺服器的編輯內核版本不同（Studio {ours}，伺服器 {theirs}），修改將保留在本機，直至兩端更新一致",
                 localKeptCommit: "採用團隊版本前保留的本機內容",
                 localKept: "採用團隊版本前，本機內容已儲存至本專案的本機歷史",
@@ -769,7 +770,7 @@ export const workspace = {
                 preview: "查看",
                 previewing: "正在查看已儲存的版本，此處的改動不會儲存",
                 backToPresent: "回到目前",
-                compare: "與目前對比",
+                compare: "與目前比較",
                 comparing: "該版本之後的改動",
                 noDifferences: "該版本之後無改動",
                 documentAdded: "該版本之後新建",
@@ -1248,6 +1249,7 @@ export const workspace = {
             leftDetail: "改動會重新寫入專案",
             unavailable: "專案凍結期間無法使用，解除凍結後恢復使用",
             unavailableLive: "即時會話期間無法使用，離開會話後恢復使用",
+            unavailableRevision: "查看歷史版本期間無法使用，結束歷史查看後恢復使用",
             unavailableTeam: "這部分內容不經團隊伺服器同步，團隊專案裡無法編輯（離線時只能編輯故事）"
         },
         distrust: {

@@ -10,7 +10,7 @@ import {
     normalizeNetworkAllowlistEntries,
     type NetworkAllowlist,
 } from "@shared/types/networkAllowlist";
-import { AppProtocol } from "@shared/types/constants";
+import { AppHost, AppProtocol } from "@shared/types/constants";
 import { decidePluginFrameRequest, isPluginFrameHost } from "../protocol/pluginFrame";
 
 /**
@@ -57,8 +57,12 @@ const LOCAL_ONLY_CSP = [
  */
 const APP_URL_PATTERN = `${AppProtocol}://*/*`;
 
-/** How far up from a requesting frame to look for a plugin frame; nesting is refused well before. */
-const MAX_FRAME_DEPTH = 8;
+/**
+ * How many frames up from a requesting frame the walk to the window's page may take. Not a depth
+ * anything is expected to reach - only what keeps the walk finite - and a request from deeper
+ * than this is refused rather than waved through: the frames above it were never looked at.
+ */
+const MAX_FRAME_DEPTH = 1024;
 
 /** The plugin a frame host belongs to, when it is one whose frame is live. */
 export type PluginFrameResolver = (hostname: string) => string | null;
@@ -165,11 +169,19 @@ class DevModeNetworkPolicyManager {
      * The asking frame is found by walking up from the one that made the request: a blank child
      * frame a plugin creates has its parent's origin, and is the plugin for every purpose here.
      * The window's own page is never a plugin frame, whatever it loads.
+     *
+     * A request that names no frame cannot be placed at all. In a window that holds plugin
+     * frames it is answered as the least of them would be: the page navigating itself is the
+     * page's, and past that only what every plugin frame may have is let through. Nothing the
+     * page asks for arrives that way - its documents, scripts, images and its workers' requests
+     * all name a frame - so what this refuses is a request whose frame went away before it could
+     * be asked about.
      */
     private isRefusedForPluginFrame(
         webContentsId: number | undefined,
         frame: WebFrameMain | null | undefined,
         url: string,
+        resourceType: string | undefined,
     ): boolean {
         if (webContentsId === undefined) {
             return false;
@@ -178,11 +190,20 @@ class DevModeNetworkPolicyManager {
         if (!resolve) {
             return false;
         }
-        let current = frame ?? null;
-        for (let depth = 0; current && depth < MAX_FRAME_DEPTH; depth += 1) {
+        if (!frame) {
+            return resourceType !== "mainFrame" && !isOpenToEveryPluginFrame(url);
+        }
+        let current: WebFrameMain | null = frame;
+        // All the way up, every time. A frame a plugin nests inside its own has no origin of its
+        // own to be known by, so who is asking is only settled by an ancestor - and stopping
+        // short of the page, at any depth, would answer "nobody" for a frame that is a plugin's.
+        for (let depth = 0; current; depth += 1) {
             if (!current.parent) {
                 // The top frame: Studio's page.
                 return false;
+            }
+            if (depth >= MAX_FRAME_DEPTH) {
+                return true;
             }
             const host = frameOriginHost(current);
             if (host && isPluginFrameHost(host)) {
@@ -277,7 +298,7 @@ class DevModeNetworkPolicyManager {
                 // this before the window's own policy is consulted, so what a frame may reach
                 // never depends on how the window around it is configured.
                 if (this.pluginFrameHosts.size > 0
-                    && this.isRefusedForPluginFrame(details.webContentsId, details.frame, details.url)) {
+                    && this.isRefusedForPluginFrame(details.webContentsId, details.frame, details.url, details.resourceType)) {
                     callback({ cancel: true });
                     return;
                 }
@@ -334,6 +355,16 @@ class DevModeNetworkPolicyManager {
         }
         headers["Content-Security-Policy"] = [csp];
         return headers;
+    }
+}
+
+/** Whether an address is one any plugin frame may ask for, whichever plugin it is. */
+function isOpenToEveryPluginFrame(address: string): boolean {
+    try {
+        const url = new URL(address);
+        return url.protocol === `${AppProtocol}:` && url.hostname === AppHost.PluginApi;
+    } catch {
+        return false;
     }
 }
 

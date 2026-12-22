@@ -132,6 +132,30 @@ describe("converting buttons", () => {
         expect(result.buttons).toBe(1);
     });
 
+    it("keeps a label at the height it was drawn at, whatever its own text box is aligned to", () => {
+        const labelled = (y: number, style: Partial<NonNullable<FigmaExportNode["text"]>>) => {
+            const label = text("t", "Start", solid(1, 1, 1), 150, 100 + y);
+            label.height = style.autoResize === "NONE" ? 30 : 24;
+            Object.assign(label.text!, style);
+            const group = node({
+                id: "g", name: "Start", kind: "group", figmaType: "GROUP", transform: T(100, 100),
+                children: [
+                    node({ id: "n", name: "normal", kind: "shape", transform: T(100, 100), fills: [solid(0.2, 0.6, 0.7)] }),
+                    node({ id: "h", name: "hover", kind: "shape", transform: T(100, 100), fills: [solid(0.4, 0.8, 0.9)] }),
+                    label,
+                ],
+            });
+            const { textVerticalAlign, paddingY } = byName(convertFigmaFrames(page([group]), { targetSize: { width: 800, height: 600 } }).document.elements, "Start").props as Record<string, unknown>;
+            return { textVerticalAlign, paddingY };
+        };
+        const hugging = { verticalAlign: "TOP", autoResize: "WIDTH_AND_HEIGHT" } as const;
+        expect(labelled(13, hugging)).toEqual({ textVerticalAlign: "center", paddingY: 0 });
+        expect(labelled(4, hugging)).toEqual({ textVerticalAlign: "start", paddingY: 4 });
+        expect(labelled(22, hugging)).toEqual({ textVerticalAlign: "end", paddingY: 4 });
+        // A box taller than its words, words at its top: 24 px of text in 30, placed 4 px down.
+        expect(labelled(4, { verticalAlign: "TOP", autoResize: "NONE" })).toEqual({ textVerticalAlign: "start", paddingY: 4 });
+    });
+
     it("makes a button of a component instance and its state variants, restyling the label per state", () => {
         const look = (id: string, color: ReturnType<typeof solid>, labelColor: ReturnType<typeof solid>) =>
             node({ id, name: id, kind: "frame", figmaType: "COMPONENT", fills: [color], children: [text(`${id}-t`, "Button", labelColor)] });

@@ -33,6 +33,7 @@
       // pointed at the live source for the same reason: a change to the plugin API that breaks a
       // bundled plugin fails here immediately rather than after the types package is regenerated.
       "narraleaf-studio/plugin": ["./plugin/index.ts"],
+      "narraleaf-studio/runtime": ["./lib/ui-editor/runtime/plugins/runtimePluginApi.ts"],
       "@/*": ["./*"],
       "@shared/*": ["../shared/*"],
       "@lib/*": ["./lib/*"],

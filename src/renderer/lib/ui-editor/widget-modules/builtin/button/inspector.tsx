@@ -1,3 +1,6 @@
+import { fontWeightChoice, fontWeightOptions } from "@/lib/ui-editor/widget-modules/shared/appearance/fontWeightOptions";
+import type { AppearanceModel } from "@shared/types/ui-editor/appearance";
+import type { UIElement } from "@shared/types/ui-editor/document";
 import { useLayoutEffect } from "react";
 import {
     AlignCenter,
@@ -36,6 +39,13 @@ import { BUTTON_MARKED_LABEL, BUTTON_SITE, getButtonProps } from "./helpers";
 import { patchButtonAuthoringProps } from "./authoring";
 import type { ButtonWidgetProps } from "./types";
 
+/** The appearance an element of this kind is edited by: its own, with every property it can have. */
+function appearanceOfButton(element: UIElement): AppearanceModel {
+    const own = (element.props as { appearance?: AppearanceModel | null } | undefined)?.appearance;
+    const flat = getButtonProps(element);
+    return isUsableAppearanceModel(own) ? ensureButtonAppearanceHasAllKeys(own, flat) : createInitialButtonAppearance(flat);
+}
+
 /** Module-level so FieldRenderer keeps a stable component identity across schema rebuilds (preserves variant selection). */
 function ButtonAppearanceField(props: CustomFieldProps<UIInspectorData>) {
     const flat = getButtonProps(props.data.element);
@@ -64,6 +74,7 @@ function ButtonAppearanceField(props: CustomFieldProps<UIInspectorData>) {
 
     return (
         <AppearanceAuthoringPanel
+            appearanceOf={appearanceOfButton}
             key={element.id}
             kind="button"
             appearance={panelAppearance}
@@ -174,6 +185,7 @@ export function createButtonInspector(ctx: InspectorContext) {
                                         items: [
                                             {
                                                 id: "button.fontSize",
+                                                read: (d: D) => getButtonProps(d.element).fontSize,
                                                 className: "flex-1 min-w-0",
                                                 render: ({ data, onSaving }: InlineRowItemContext<D>) => {
                                                     const current = getButtonProps(data.element);
@@ -204,6 +216,7 @@ export function createButtonInspector(ctx: InspectorContext) {
                                             },
                                             {
                                                 id: "button.lineHeight",
+                                                read: (d: D) => getButtonProps(d.element).lineHeight,
                                                 className: "flex-1 min-w-0",
                                                 render: ({ data, onSaving }: InlineRowItemContext<D>) => {
                                                     const current = getButtonProps(data.element);
@@ -242,12 +255,8 @@ export function createButtonInspector(ctx: InspectorContext) {
                                         id: "button.weight",
                                         type: "select",
                                         label: t("widgets.typography.weight"),
-                                        options: [
-                                            { value: "normal", label: t("widgets.typography.regular") },
-                                            { value: "600", label: t("widgets.typography.semibold") },
-                                            { value: "bold", label: t("widgets.typography.bold") },
-                                        ],
-                                        getValue: (d: D) => getButtonProps(d.element).fontWeight,
+                                        options: (d: D) => fontWeightOptions(getButtonProps(d.element).fontWeight, t),
+                                        getValue: (d: D) => fontWeightChoice(getButtonProps(d.element).fontWeight),
                                         setValue: (_d: D, v: string | number) => {
                                             patch({
                                                 fontWeight: v as ButtonWidgetProps["fontWeight"],
@@ -334,6 +343,7 @@ export function createButtonInspector(ctx: InspectorContext) {
                                         items: [
                                             {
                                                 id: "button.colorPicker",
+                                                read: (d: D) => getButtonProps(d.element).color,
                                                 render: ({ data, onSaving }: InlineRowItemContext<D>) => {
                                                     const current = getButtonProps(data.element);
                                                     const stored = parseColorValue(current.color, { hex: "#FFFFFF", alpha: 1 });

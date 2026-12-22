@@ -44,6 +44,7 @@ describe("appearance state ownership", () => {
         const panel = () => (
             <AppearanceAuthoringPanel kind="text" appearance={appearance} onReplace={() => undefined}
                 inspectorData={{ element, elements: [element], documentService: documentService as never }}
+                appearanceOf={() => null}
                 draftResetKey={element.id} />
         );
 

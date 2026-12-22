@@ -58,6 +58,7 @@ import type { StoryLiteralValue } from "@shared/types/story";
 import type { TranslationKey } from "@shared/i18n";
 import { translate } from "@/lib/i18n";
 import { useGameUiEditBursts } from "./useGameUiEditBursts";
+import { usePreviewTextEffects } from "./usePreviewTextEffects";
 
 const PREVIEW_BUNDLE_ID = "workspace-story-preview";
 
@@ -161,6 +162,7 @@ export function useStoryPreviewGameUi(input: {
     // studio entry - the same path the interface canvas uses. The game's own runtime entries are
     // loaded in the Dev Mode window, not in this one.
     usePluginElementRenderers(rendererRegistry);
+    usePreviewTextEffects();
     const widgetRuntimeStore = useMemo(() => new WidgetRuntimeStateStore(), []);
     const lifecycleRef = useRef(new SurfaceLifecycleOrchestrator());
     const [widgetPatchesByScope, setWidgetPatchesByScope] = useState<Record<string, Record<string, DevModeWidgetRuntimePatch>>>({});

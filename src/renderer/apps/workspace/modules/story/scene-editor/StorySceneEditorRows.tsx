@@ -2664,10 +2664,14 @@ export function InsertRow(props: {
      * Taking a command from the menu completes the line rather than committing it — but only for a
      * command that has arguments to go on and fill. A command with no grammar has nothing more to say,
      * so it commits exactly as it does today; `/note` and `/imageCreate` keep their behaviour.
+     *
+     * So does one whose slots are all keys (`/nvl`): the word alone is the whole command, and its
+     * keys only tune it. Completing it left a line that looked unfinished, with a list of keys open
+     * and nothing in it to pick.
      */
     const chooseCommandCandidate = (commandId: string) => {
         const def = getCommandDef(commandId);
-        if (def && def.params.length > 0) {
+        if (def && def.params.some(param => param.positional)) {
             // Rebuild the whole line, keeping the trigger the author is using (`trigger`, resolved
             // above) so "@" does not flip to "/" mid-completion. The commit path canonicalizes either way.
             // The word the menu is SHOWING, not the canonical token: a pick that displayed 显示 and
@@ -2770,14 +2774,21 @@ export function InsertRow(props: {
                             ? t("story.rows.insertPlaceholderExit", { trigger: props.slashAtAlias ? "@" : "/", enter: formatKeybinding("enter", isMacPlatform()), container: props.emptyEnter.container })
                             : t("story.rows.insertPlaceholder", { trigger: props.slashAtAlias ? "@" : "/" })}
                     onChange={event => {
-                        const typed = event.target.value;
-                        const typedCaret = event.target.selectionStart ?? typed.length;
+                        const entered = event.target.value;
+                        // A whole line pasted after the trigger a command-only slot opens with brings
+                        // its own trigger: one of the two is dropped, as it is when it is typed.
+                        const doubled = Boolean(props.commandScope) && value === ALT_ACTION_TRIGGER
+                            && entered.length > 2 && entered.startsWith(ALT_ACTION_TRIGGER + ALT_ACTION_TRIGGER);
+                        const typed = doubled ? entered.slice(1) : entered;
+                        const typedCaret = Math.max(0, (event.target.selectionStart ?? entered.length) - (doubled ? 1 : 0));
                         setInputMethodLine(null);
                         // `@@` on a speaker's line asks for every command, not just theirs. Only the
                         // "@" alias doubles: with "/" as the trigger, `//` is already the note command.
-                        if (slotScopeName !== null && !scopeWidened && props.slashAtAlias && value === ALT_ACTION_TRIGGER
+                        // In a slot that holds commands only and opens with the trigger on the line, a
+                        // second one is the author typing the trigger they were told to: it stays one.
+                        if ((props.commandScope || (slotScopeName !== null && !scopeWidened)) && props.slashAtAlias && value === ALT_ACTION_TRIGGER
                             && (typed === ALT_ACTION_TRIGGER + ALT_ACTION_TRIGGER || typed === ALT_ACTION_TRIGGER + "＠")) {
-                            setScopeWidened(true);
+                            setScopeWidened(!props.commandScope);
                             replaceLine(ALT_ACTION_TRIGGER);
                             return;
                         }
@@ -4587,7 +4598,8 @@ function DraftRowPreview(props: { source: string; commandContext: StoryCommandCo
         ? t(reason.key, reason.paramHintKey
             ? { ...storyCommandReasonParams(reason, t), slot: ct(reason.paramHintKey) }
             : storyCommandReasonParams(reason, t))
-        : t("story.rows.invalidHint");
+        // Nothing wrong with the line as it stands: what it names has changed since it was committed.
+        : t("story.rows.draftReady");
     return (
         // `data-story-row-text`, so the row opens from a single click with the caret where the pointer
         // was - the line is raw text the author is in the middle of writing, and reaching a character

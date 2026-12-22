@@ -22,6 +22,7 @@ import {
     diffDocumentBytes,
     diffDocumentContent,
     diffDocumentSet,
+    differsInStampsOnly,
     DOCUMENT_DIFF_CHANGE_LIMIT,
     DOCUMENT_SET_MEMBER_LIMIT,
     planPathRead,
@@ -418,6 +419,9 @@ export async function diffWorkingTree(
             const base = before ? pairing.recorded.get(file.was) ?? recordedBytes.get(file.was) ?? null : null;
             const bytes = after ? await bytesOnDisk(source, pairing, file.path) : null;
             if (!base && !bytes) {
+                continue;
+            }
+            if (differsInStampsOnly(file.path, base, bytes, spec)) {
                 continue;
             }
             /**

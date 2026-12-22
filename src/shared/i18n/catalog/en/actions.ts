@@ -61,7 +61,7 @@ export const actions = {
         resetWhileRunning: "Stop it to reset its data",
         resetDevModeConfirm: "Reset Dev Mode player data?",
         resetPreviewConfirm: "Reset Preview player data?",
-        resetDetail: "Every save slot and all persistent data for this project are removed.",
+        resetDetail: "Every save slot and the value of every persistent variable in this project are removed.",
         flushFailed: "The latest interface changes could not be saved. Dev Mode is running the last saved version.",
         resetDone: "Player data reset.",
         resetFailed: "Could not reset player data.",
