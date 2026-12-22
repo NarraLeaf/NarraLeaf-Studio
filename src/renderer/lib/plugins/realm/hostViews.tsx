@@ -23,7 +23,7 @@ import { createPortal } from "react-dom";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { TOOLTIP_BUBBLE_CLASS, getTooltipDelay, onTooltipDelayChange, placeTooltip } from "@/lib/tooltip";
 import { windowAuthorInput, type AuthorInput } from "./authorInput";
-import { createStandInBudget } from "./standInBudget";
+import { REALM_DIALOGS_AT_ONCE, createStandInBudget, type DialogTerms } from "./standInBudget";
 import type { RealmEndpoint, RealmMethod } from "./endpoint";
 import {
     DRAWN_FOR_ATTRIBUTE,
@@ -554,7 +554,7 @@ export type PluginViewHostOptions = {
 const AUTHOR_CHOICES: ReadonlySet<string> = new Set(["change", "item", "confirm"]);
 
 /** A frame of a plugin's that the author can press and type in: a view's, or a dialog's contents. */
-type AuthorTarget = StandInDialogTarget & { dialog: boolean };
+type AuthorTarget = StandInDialogTarget & { dialog: boolean; standIn?: number };
 
 /**
  * What opens in answer to something the author did, and so only just after they did it: a list,
@@ -562,6 +562,8 @@ type AuthorTarget = StandInDialogTarget & { dialog: boolean };
  * and neither is a words field, which is part of the view for as long as the view shows it.
  */
 const POPUP_KINDS: ReadonlySet<string> = new Set(["select", "combobox", "contextMenu", "assetSelector"]);
+/** What covers the window and takes focus when it opens. Counted over all of a plugin's views. */
+const DIALOG_KINDS: ReadonlySet<string> = new Set(["dialog", "confirm", "alert"]);
 /**
  * How long a list or a menu asked for with no press heard of waits for one. The press reaches
  * Studio from the main process and the asking from the plugin's frame, by different roads; the
@@ -641,17 +643,32 @@ export function createPluginViewHost(
          */
         closed: Set<number>;
     }>();
+    /** On what terms each dialog that is up was opened; see `standInBudget.ts`. */
+    const dialogTerms = new Map<number, DialogTerms>();
+    /** Dialogs the author answered or worked in, as opposed to closing them unread. */
+    const engaged = new Set<number>();
+    /** A stand-in is no longer drawn: what was counted for it is settled. */
+    const released = (standIn: number): void => {
+        const terms = dialogTerms.get(standIn);
+        if (terms) {
+            dialogTerms.delete(standIn);
+            budget.dialogClosed(terms, engaged.has(standIn));
+        }
+        engaged.delete(standIn);
+    };
     const forget = (entry: { standIns: Map<number, StandInState>; closed: Set<number>; showStandIns(list: StandInState[]): void }, standIn: number): void => {
         if (entry.closed.size > 512) {
             entry.closed.clear();
         }
         entry.closed.add(standIn);
         let changed = entry.standIns.delete(standIn);
+        released(standIn);
         // What was opened from inside a dialog goes with the dialog.
         for (const [id, state] of entry.standIns) {
             if (state.within === standIn) {
                 entry.closed.add(id);
                 entry.standIns.delete(id);
+                released(id);
                 changed = true;
             }
         }
@@ -704,9 +721,16 @@ export function createPluginViewHost(
             if (endpoint.closed || !entries.get(view)?.standIns.has(standIn)) {
                 return;
             }
+            if (AUTHOR_CHOICES.has(name)) {
+                engaged.add(standIn);
+            }
             // Only what they chose in a component that is there to be chosen from. A words field
-            // reports every change to what it holds, its own tidying of it included.
-            if (AUTHOR_CHOICES.has(name) && entries.get(view)?.standIns.get(standIn)?.kind !== "wordsField") {
+            // reports every change to what it holds, its own tidying of it included. And not in a
+            // dialog nobody asked for: that opens under whatever the author was doing, a key
+            // meant for something else included, and whatever answers it has chosen nothing.
+            if (AUTHOR_CHOICES.has(name)
+                && entries.get(view)?.standIns.get(standIn)?.kind !== "wordsField"
+                && dialogTerms.get(standIn) !== "unasked") {
                 credit();
             }
             endpoint.send(REALM_STANDIN_EVENT, standIn, name, args);
@@ -758,6 +782,9 @@ export function createPluginViewHost(
             }
         },
         detach: view => {
+            for (const standIn of entries.get(view)?.standIns.keys() ?? []) {
+                released(standIn);
+            }
             if (entries.delete(view) && !endpoint.closed) {
                 endpoint.send(REALM_VIEW_UNMOUNT, view);
             }
@@ -798,8 +825,8 @@ export function createPluginViewHost(
             if (view !== REALM_AMBIENT_VIEW) {
                 targets.push({ frame: entry.frame, keys: entry.keys, dialog: false });
             }
-            for (const dialog of entry.dialogs.values()) {
-                targets.push({ ...dialog, dialog: true });
+            for (const [standIn, dialog] of entry.dialogs) {
+                targets.push({ ...dialog, dialog: true, standIn });
             }
         }
         return targets;
@@ -836,6 +863,9 @@ export function createPluginViewHost(
             return;
         }
         focusGivenTo = pressed.frame;
+        if (pressed.standIn !== undefined) {
+            engaged.add(pressed.standIn);
+        }
         credit();
         // A menu or a popover left open in this page would stay open over the frame. Repeat the
         // press on the frame itself, where everything that closes on a press elsewhere is
@@ -924,6 +954,38 @@ export function createPluginViewHost(
             endpoint.send(REALM_STANDIN_EVENT, standIn, "close", []);
         }
     };
+    /**
+     * Hold a request for a moment: the press that asked for it may be on its way here by the
+     * other road. Shown when the press arrives; when none does, a list is told it closed and a
+     * dialog is taken for the plugin's own idea. False when there is no room to hold it.
+     */
+    function park(standIn: number, raw: unknown): boolean {
+        const waiting = parked.get(standIn);
+        if (waiting) {
+            // The same one again, with what it says now.
+            waiting.raw = raw;
+            return true;
+        }
+        if (parked.size >= REALM_STANDINS_PER_VIEW) {
+            return false;
+        }
+        parked.set(standIn, {
+            raw,
+            timer: setTimeout(() => {
+                const late = parked.get(standIn);
+                parked.delete(standIn);
+                if (!late || disposed) {
+                    return;
+                }
+                try {
+                    show(late.raw, true);
+                } catch {
+                    // Turned away, and told so.
+                }
+            }, POPUP_WAITS_MS),
+        });
+        return true;
+    }
     function showParked(): void {
         for (const [standIn, waiting] of [...parked]) {
             clearTimeout(waiting.timer);
@@ -957,22 +1019,32 @@ export function createPluginViewHost(
                 throw new Error("A view has more components open over the window than Studio draws for a plugin");
             }
             if (POPUP_KINDS.has(state.kind) && !budget.takePopup()) {
-                if (!waited && !parked.has(state.id) && parked.size < REALM_STANDINS_PER_VIEW) {
-                    // The press that asked for it may be on its way here by the other road.
-                    parked.set(state.id, {
-                        raw,
-                        timer: setTimeout(() => {
-                            parked.delete(state.id);
-                            const still = entries.get(view);
-                            if (still) {
-                                turnAway(still, state.id);
-                            }
-                        }, POPUP_WAITS_MS),
-                    });
+                if (!waited && park(state.id, raw)) {
                     return;
                 }
                 turnAway(entry, state.id);
                 throw new Error("A list, a menu or a picker opens only just after the author pressed or typed something of the plugin's");
+            }
+            if (DIALOG_KINDS.has(state.kind)) {
+                let dialogsUp = 0;
+                for (const other of entries.values()) {
+                    for (const shown of other.standIns.values()) {
+                        dialogsUp += DIALOG_KINDS.has(shown.kind) ? 1 : 0;
+                    }
+                }
+                if (dialogsUp >= REALM_DIALOGS_AT_ONCE) {
+                    turnAway(entry, state.id);
+                    throw new Error("A plugin has more dialogs open than Studio draws for it");
+                }
+                const terms = budget.takeDialog(waited);
+                if (terms === null) {
+                    if (!waited && park(state.id, raw)) {
+                        return;
+                    }
+                    turnAway(entry, state.id);
+                    throw new Error("A dialog the author did not ask for opens one at a time, and not straight after they closed the last");
+                }
+                dialogTerms.set(state.id, terms);
             }
         }
         const origin = state.within === undefined ? entry.frame : entry.dialogs.get(state.within)?.frame;

@@ -470,11 +470,17 @@ describe("what a plugin's view asks Studio to draw over it", () => {
         });
         expect(screen.queryByText("Beta")).toBeNull();
         expect(screen.getByText("Gamma")).toBeTruthy();
+        // As many as one thing the author did can open: the dialogs, and the lists.
         await act(async () => {
-            for (let id = 2; id <= REALM_STANDINS_PER_VIEW; id++) {
+            for (let id = 2; id <= 5; id++) {
                 await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: id, kind: "alert", rect: null, props: { message: `m${id}` } });
             }
+            for (let id = 6; id <= REALM_STANDINS_PER_VIEW; id++) {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, select(view, id, `List ${id}`));
+            }
         });
+        expect(screen.getByText("m5")).toBeTruthy();
+        expect(screen.getByText(`List ${REALM_STANDINS_PER_VIEW}`)).toBeTruthy();
         await expect(frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 99, kind: "alert", rect: null, props: { message: "one too many" } }))
             .rejects.toThrow(/more components open/);
         // For a view that is not there, nothing is drawn and nothing is wrong.
@@ -530,8 +536,11 @@ describe("what a plugin's view asks Studio to draw over it", () => {
     it("counts words fields apart from what opens over the window", async () => {
         const { frameEndpoint, view } = await mounted();
         await act(async () => {
-            for (let id = 1; id <= REALM_STANDINS_PER_VIEW; id++) {
+            for (let id = 1; id <= 4; id++) {
                 await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: id, kind: "alert", rect: null, props: { message: `m${id}` } });
+            }
+            for (let id = 5; id <= REALM_STANDINS_PER_VIEW; id++) {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, select(view, id, `List ${id}`));
             }
             // A list of rows, each with its words: more of them than anything opens at once.
             for (let id = 100; id < 100 + REALM_WORDS_FIELDS_PER_VIEW; id++) {
@@ -564,7 +573,9 @@ describe("what a plugin's view asks Studio to draw over it", () => {
         const ambient = (kind: string, standInId: number, props: Record<string, unknown>) => ({ view: REALM_AMBIENT_VIEW, standIn: standInId, kind, rect: null, props });
 
         it("draws a dialog an action opened, once the workspace has somewhere for it, and tells the plugin how it ended", async () => {
-            const { frameEndpoint, heard } = connect();
+            const { frameEndpoint, heard, views } = connect();
+            // The author used an action of the plugin's, in Studio's own page.
+            views.authorActed();
             // Nowhere to draw yet: asked for and not shown, and nothing is wrong.
             await frameEndpoint.call(REALM_STANDIN_SHOW, ambient("confirm", 1, { title: "Early", message: "Too early" }));
             expect(screen.queryByText("Too early")).toBeNull();
@@ -600,7 +611,8 @@ describe("what a plugin's view asks Studio to draw over it", () => {
                     throw new Error("could not be drawn");
                 },
             });
-            const { frameEndpoint } = connect();
+            const { frameEndpoint, views } = connect();
+            views.authorActed();
             // Not the crash screen: the layers around the one that failed are drawn.
             expect(() => render(<PluginAmbientLayers />)).not.toThrow();
             await act(async () => {
@@ -698,7 +710,7 @@ describe("the tooltip of a control inside a view", () => {
     });
 
     it("goes on a key pressed in Studio's page, and with the dialog whose contents it was in", async () => {
-        const { frameEndpoint, frame, view } = await mounted();
+        const { frameEndpoint, frame, view, views } = await mounted();
         authorIsIn(frame);
         await act(async () => {
             await frameEndpoint.call(REALM_VIEW_TIP, view, TIP);
@@ -709,6 +721,7 @@ describe("the tooltip of a control inside a view", () => {
         });
         expect(bubble()).toBeNull();
 
+        views.authorActed();
         await act(async () => {
             await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 5, kind: "dialog", rect: null, props: { title: "Edit" } });
         });
@@ -879,6 +892,97 @@ describe("when Studio opens a list or a menu over its window for a plugin", () =
     });
 });
 
+describe("when a plugin opens a dialog over Studio's window", () => {
+    async function mounted() {
+        const connection = connect();
+        const View = standIn(connection.views, 3, "Achievements");
+        const { container } = render(<View panelId="p" />);
+        fireEvent.load(frameOf(container));
+        await waitFor(() => expect(connection.heard("mount")).toHaveLength(1));
+        const view = (connection.heard("mount")[0]![1] as RealmViewMount).view;
+        return { ...connection, view };
+    }
+    const alert = (view: number, id: number, message: string) => ({ view, standIn: id, kind: "alert", rect: null, props: { message, confirmText: `OK ${id}` } });
+    const closed = (heard: (kind: string) => unknown[][], id: number) =>
+        heard("event").some(entry => entry[1] === id && entry[2] === "close");
+
+    it("opens what the author asked for at once", async () => {
+        const { frameEndpoint, views, view } = await mounted();
+        views.authorActed();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 1, "Saved."));
+            await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 2, "And exported."));
+        });
+        expect(screen.getByText("Saved.")).toBeTruthy();
+        expect(screen.getByText("And exported.")).toBeTruthy();
+    });
+
+    it("opens what nobody asked for one at a time, and later each time the author closes one", async () => {
+        const { frameEndpoint, heard, view } = await mounted();
+        // Nobody pressed anything: it waits a moment for a press that may be on its way, then
+        // opens as the plugin's own idea.
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 1, "Steam is not running."));
+        });
+        expect(screen.queryByText("Steam is not running.")).toBeNull();
+        expect(await screen.findByText("Steam is not running.", {}, { timeout: 2000 })).toBeTruthy();
+        // A second while the first is up is not drawn, and the plugin is told so.
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 2, "And another thing."));
+        });
+        await waitFor(() => expect(closed(heard, 2)).toBe(true), { timeout: 2000 });
+        expect(screen.queryByText("And another thing.")).toBeNull();
+
+        // The author closes it. One that comes straight back is turned away...
+        fireEvent.click(screen.getByRole("button", { name: "OK 1" }));
+        await waitFor(() => expect(closed(heard, 1)).toBe(true));
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 3, "Steam is still not running."));
+        });
+        await waitFor(() => expect(closed(heard, 3)).toBe(true), { timeout: 2000 });
+        expect(screen.queryByText("Steam is still not running.")).toBeNull();
+
+        // ...and one that comes back after the wait is shown.
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+            vi.setSystemTime(Date.now() + 2500);
+            await act(async () => {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 4, "Steam is running again."));
+            });
+            expect(await screen.findByText("Steam is running again.", {}, { timeout: 2000 })).toBeTruthy();
+            // Closed again: the wait is longer now, and what was long enough before is not.
+            fireEvent.click(screen.getByRole("button", { name: "OK 4" }));
+            await waitFor(() => expect(closed(heard, 4)).toBe(true));
+            vi.setSystemTime(Date.now() + 2500);
+            await act(async () => {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, 5, "Too soon."));
+            });
+            await waitFor(() => expect(closed(heard, 5)).toBe(true), { timeout: 2000 });
+            expect(screen.queryByText("Too soon.")).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("has no more than a few dialogs of one plugin up at once, whichever views they were opened from", async () => {
+        const { frameEndpoint, views, view } = await mounted();
+        render(<PluginAmbientLayers />);
+        views.authorActed();
+        await act(async () => {
+            for (let id = 1; id <= 3; id++) {
+                await frameEndpoint.call(REALM_STANDIN_SHOW, alert(view, id, `In the view ${id}`));
+            }
+            await frameEndpoint.call(REALM_STANDIN_SHOW, alert(REALM_AMBIENT_VIEW, 4, "From no view"));
+        });
+        expect(screen.getByText("From no view")).toBeTruthy();
+        // The author does something else of the plugin's: that buys no fifth.
+        views.authorActed();
+        await expect(frameEndpoint.call(REALM_STANDIN_SHOW, alert(REALM_AMBIENT_VIEW, 5, "One too many")))
+            .rejects.toThrow(/more dialogs open/);
+        expect(screen.queryByText("One too many")).toBeNull();
+    });
+});
+
 describe("whether the author did something in what a plugin shows", () => {
     async function mounted() {
         const connection = connect();
@@ -1022,21 +1126,34 @@ describe("whether the author did something in what a plugin shows", () => {
     });
 
     it("takes a choice in what Studio drew for the plugin, and not its closing", async () => {
-        const { frameEndpoint, acts, view, heard } = await mounted();
-        await act(async () => {
-            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 5, kind: "confirm", rect: null, props: { message: "Delete it?" } });
+        const { frameEndpoint, acts, view, heard, views } = await mounted();
+        const ask = (id: number) => act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: id, kind: "confirm", rect: null, props: { message: `Delete ${id}?`, confirmText: `Delete ${id}` } });
         });
+        // The author used something of the plugin's, and it asks them a question.
+        views.authorActed();
+        await ask(5);
         // Closed with nothing chosen - which a plugin can bring about by itself.
         fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
-        await waitFor(() => expect(heard("event").some(entry => entry[2] === "close")).toBe(true));
+        await waitFor(() => expect(heard("event").some(entry => entry[1] === 5 && entry[2] === "close")).toBe(true));
         expect(acts.count).toBe(0);
 
-        await act(async () => {
-            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 6, kind: "confirm", rect: null, props: { message: "Delete it?", confirmText: "Delete" } });
-        });
-        fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+        await ask(6);
+        fireEvent.click(screen.getByRole("button", { name: "Delete 6" }));
         await waitFor(() => expect(heard("event").some(entry => entry[1] === 6 && entry[2] === "confirm")).toBe(true));
         expect(acts.count).toBe(1);
+    });
+
+    it("takes nothing chosen in a dialog nobody asked for", async () => {
+        // It opens under whatever the author was doing - a key meant for something else lands on
+        // its button - so answering it is not the author using the plugin.
+        const { frameEndpoint, acts, view, heard } = await mounted();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 5, kind: "confirm", rect: null, props: { message: "Delete it?", confirmText: "Delete" } });
+        });
+        fireEvent.click(await screen.findByRole("button", { name: "Delete" }, { timeout: 2000 }));
+        await waitFor(() => expect(heard("event").some(entry => entry[1] === 5 && entry[2] === "confirm")).toBe(true));
+        expect(acts.count).toBe(0);
     });
 
     it("stops listening when the plugin is gone", async () => {
