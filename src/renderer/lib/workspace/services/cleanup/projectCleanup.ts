@@ -40,7 +40,9 @@ import type { AssetsService } from "../core/AssetsService";
 import type { AssetType } from "../assets/assetTypes";
 import type { AssetSource } from "../assets/types";
 import type { Asset } from "../assets/types";
+import type { ReferenceGapReason } from "../references/referenceModel";
 import type { FileSystemService } from "../core/FileSystem";
+import type { ProjectService } from "../core/ProjectService";
 import type { BuildService } from "../core/BuildService";
 import type { PreviewService } from "../core/PreviewService";
 import { translate } from "@/lib/i18n/store";
@@ -58,15 +60,21 @@ export const PROJECT_CLEANUP_TASKS = [
 
 export type ProjectCleanupTask = (typeof PROJECT_CLEANUP_TASKS)[number];
 
+/**
+ * An asset nothing was found to use. `inDoubt` when a blueprint picks an asset of its kind while the
+ * game runs, by a name no document writes down: it may be the one, which only the author can say.
+ */
+export type UnusedAsset = { id: string; name: string; inDoubt: boolean };
+
 /** What each task would touch, counted before anything is written. */
 export type ProjectCleanupScan = {
     /** Bytes of derived files on disk, and whether a build or a preview is using them right now. */
     projectCache: { bytes: number; busy: boolean };
     /**
-     * Assets nothing uses, sorted by name. `withheld` when some could not be judged - a node picks an asset
-     * by a computed name, or something would not open - and were left out of the list.
+     * Assets nothing uses, sorted by name, those in doubt last. `withheld` when some kinds could not be
+     * looked into at all - something would not open - and were left out of the list.
      */
-    unusedAssets: { assets: { id: string; name: string }[]; withheld: boolean };
+    unusedAssets: { assets: UnusedAsset[]; withheld: boolean };
     danglingNodes: { nodes: number };
     orphanComments: { threads: number };
     orphanTranslations: { units: number };
@@ -276,33 +284,72 @@ async function clearCache(ctx: WorkspaceContext): Promise<number> {
 // ── Scan and run ─────────────────────────────────────────────────────────────────────────────────
 
 /**
+ * Every document under `editor/`, as text; `editor/cache` holds nothing the author wrote. One that
+ * will not read stops the clean-up, since what it uses would read as used by nothing.
+ */
+async function editorDocumentTexts(ctx: WorkspaceContext): Promise<string[]> {
+    const fs = ctx.services.get<FileSystemService>(Services.FileSystem);
+    const texts: string[] = [];
+    const walk = async (segments: string[]): Promise<void> => {
+        const listed = await fs.list(ctx.project.resolve(segments));
+        if (!listed.ok) throw new Error(listed.error.message);
+        for (const entry of listed.data) {
+            const child = [...segments, entry.fileName];
+            if (entry.type === "directory") {
+                if (child.join("/") !== "editor/cache") await walk(child);
+            } else if (entry.fileName.endsWith(".json")) {
+                const read = await fs.read(ctx.project.resolve(child), "utf-8");
+                if (!read.ok) throw new Error(read.error.message);
+                texts.push(read.data);
+            }
+        }
+    };
+    await walk(["editor"]);
+    return texts;
+}
+
+/** Gaps left by a node that picks its asset while the game runs, rather than by something unread. */
+const PICKED_WHILE_RUNNING: ReadonlySet<ReferenceGapReason> = new Set<ReferenceGapReason>(["computedAssetPin", "unknownNodeType"]);
+
+/**
  * Every asset of the library that nothing in the project uses.
  *
  * Asked one type at a time, because what the index could not read only casts doubt on the types it
- * could be hiding: a picture chosen by a computed name leaves the sounds in no doubt at all. The
- * stored documents are then searched for the ids as text, as `asset_delete` does - a field the index
- * does not know reads as "nothing uses this", and this is the call that would delete what it uses.
+ * could be hiding: a picture chosen by a computed name leaves the sounds in no doubt at all. That doubt
+ * is the author's to settle, so those are listed as such; a gallery picks its pictures this way, and
+ * leaving the kind out would leave most projects with nothing listed. A document that would not open is
+ * different - what it uses is not known to be anything - and its kinds are left out.
+ *
+ * Every document of the project is then searched for the ids as text: a field the index does not know
+ * reads as "nothing uses this", and this is the call that would delete what it uses.
  */
 async function findUnusedAssets(
     ctx: WorkspaceContext,
     stories: readonly { document: StoryDocument }[],
-): Promise<{ assets: Asset<AssetType, AssetSource>[]; withheld: boolean }> {
+): Promise<{ assets: { asset: Asset<AssetType, AssetSource>; inDoubt: boolean }[]; withheld: boolean }> {
     const service = ctx.services.get<AssetsService>(Services.Assets);
-    const stored = JSON.stringify([
-        stories.map(story => story.document),
-        ctx.services.get<UIGraphService>(Services.UIGraph).getDocument(),
-    ]);
-    const assets: Asset<AssetType, AssetSource>[] = [];
+    // What is open, for an edit not on disk yet, and what is on disk, for everything else.
+    const stored = [
+        JSON.stringify([
+            stories.map(story => story.document),
+            ctx.services.get<UIGraphService>(Services.UIGraph).getDocument(),
+            ctx.services.get<ProjectService>(Services.Project).getProjectConfig(),
+        ]),
+        ...await editorDocumentTexts(ctx),
+    ];
+    const assets: { asset: Asset<AssetType, AssetSource>; inDoubt: boolean }[] = [];
     let withheld = false;
     for (const [type, bucket] of Object.entries(service.getAssets())) {
         const all = Object.values(bucket ?? {}) as Asset<AssetType, AssetSource>[];
         if (all.length === 0) continue;
         const report = await service.findAssetReferences(all.map(asset => asset.id), [type as AssetType]);
-        if (!report.checked) {
+        if (!report.checked && !(report.gaps?.length && report.gaps.every(gap => PICKED_WHILE_RUNNING.has(gap.reason)))) {
             withheld = true;
             continue;
         }
-        assets.push(...all.filter(asset => !report.references.has(asset.id) && !stored.includes(asset.id)));
+        assets.push(...all
+            .filter(asset => !report.references.has(asset.id) && !stored.some(text => text.includes(asset.id)))
+            .map(asset => ({ asset, inDoubt: !report.checked })));
     }
     return { assets, withheld };
 }
@@ -325,7 +372,9 @@ export async function scanProjectCleanup(ctx: WorkspaceContext): Promise<Project
     return {
         projectCache: { bytes: await cacheBytes(ctx), busy: cacheBusy(ctx) },
         unusedAssets: {
-            assets: unused.assets.map(({ id, name }) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)),
+            assets: unused.assets
+                .map(({ asset, inDoubt }) => ({ id: asset.id, name: asset.name, inDoubt }))
+                .sort((a, b) => Number(a.inDoubt) - Number(b.inDoubt) || a.name.localeCompare(b.name)),
             withheld: unused.withheld,
         },
         danglingNodes: { nodes: blueprints.reduce((sum, blueprint) => sum + (withoutDanglingNodes(blueprint)?.removed ?? 0), 0) },
@@ -341,14 +390,14 @@ export async function scanProjectCleanup(ctx: WorkspaceContext): Promise<Project
  * Run the selected tasks.
  *
  * Everything is read again here rather than taken from the scan, which the author may have looked at
- * for a while: an edit made meanwhile is what gets cleaned. `listedAssets` are the ids the author was
- * shown, and the most this deletes: an asset the same run stops using - its node was unwired - was not
+ * for a while: an edit made meanwhile is what gets cleaned. `chosenAssets` are the ids the author
+ * ticked, and the most this deletes: an asset the same run stops using - its node was unwired - was not
  * on that list, and is there the next time.
  */
 export async function runProjectCleanup(
     ctx: WorkspaceContext,
     tasks: ReadonlySet<ProjectCleanupTask>,
-    listedAssets: ReadonlySet<string>,
+    chosenAssets: ReadonlySet<string>,
 ): Promise<ProjectCleanupOutcome> {
     const outcome: ProjectCleanupOutcome = {};
     const wants = (task: ProjectCleanupTask) => tasks.has(task);
@@ -393,7 +442,9 @@ export async function runProjectCleanup(
 
     if (wants("unusedAssets")) {
         const { stories } = await loadedStories(ctx);
-        const assets = (await findUnusedAssets(ctx, stories)).assets.filter(asset => listedAssets.has(asset.id));
+        const assets = (await findUnusedAssets(ctx, stories)).assets
+            .map(entry => entry.asset)
+            .filter(asset => chosenAssets.has(asset.id));
         outcome.unusedAssets = await ctx.services.get<AssetsService>(Services.Assets).deleteUnusedAssets(assets);
     }
 

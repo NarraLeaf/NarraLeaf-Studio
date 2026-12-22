@@ -130,7 +130,11 @@ describe("a project with a story that will not open", () => {
             [Services.Assets]: { getAssets: () => ({}) },
             [Services.Build]: { isBuilding: () => false },
             [Services.Preview]: { getStatus: () => "idle" },
-            [Services.FileSystem]: { isDirExists: async () => ({ ok: true, data: false }) },
+            [Services.Project]: { getProjectConfig: () => ({}) },
+            [Services.FileSystem]: {
+                isDirExists: async () => ({ ok: true, data: false }),
+                list: async () => ({ ok: true, data: [] }),
+            },
         };
         const ctx = {
             project: { resolve: (path: unknown) => String(path) },
@@ -174,31 +178,48 @@ describe("unused assets", () => {
             [Services.UIGraph]: { getDocument: () => ({ blueprintDocument: { blueprints: {} } }) },
             [Services.Assets]: {
                 getAssets: () => ({
-                    image: Object.fromEntries(["img-used", "img-mentioned", "img-loose"].map(id => [id, asset(id, "image")])),
+                    image: Object.fromEntries(["img-used", "img-mentioned", "img-avatar", "img-bars", "img-loose"].map(id => [id, asset(id, "image")])),
                     audio: { "aud-loose": asset("aud-loose", "audio") },
+                    font: { "fnt-loose": asset("fnt-loose", "font") },
                 }),
-                // The sounds are in doubt: a blueprint picks one by a computed name.
+                // The sounds are in doubt: a blueprint picks one by a computed name. The typefaces are
+                // not known at all: a story would not open.
                 findAssetReferences: async (_ids: string[], [type]: string[]) => ({
-                    checked: type !== "audio",
+                    checked: type === "image",
+                    ...(type === "image" ? {} : { gaps: [{ reason: type === "audio" ? "computedAssetPin" : "documentUnreadable" }] }),
                     references: new Map(type === "image" ? [["img-used", [{}]]] : []),
                 }),
                 deleteUnusedAssets,
             },
             [Services.Build]: { isBuilding: () => false },
             [Services.Preview]: { getStatus: () => "idle" },
-            [Services.FileSystem]: { isDirExists: async () => ({ ok: true, data: false }) },
+            [Services.Project]: { getProjectConfig: () => ({ app: { bars: "img-bars" } }) },
+            [Services.FileSystem]: {
+                isDirExists: async () => ({ ok: true, data: false }),
+                list: async (path: string) => ({
+                    ok: true,
+                    data: path === "editor"
+                        ? [{ type: "directory", fileName: "cache" }, { type: "directory", fileName: "services" }]
+                        : [{ type: "file", fileName: "document.json" }],
+                }),
+                // The thumbnail cache names every asset there is.
+                read: async (path: string) => ({ ok: true, data: path.includes("cache") ? '"img-loose"' : '{ "avatar": "img-avatar" }' }),
+            },
         };
         const ctx = {
-            project: { resolve: (path: unknown) => String(path) },
+            project: { resolve: (path: string[]) => path.join("/") },
             services: { get: (id: Services) => services[id] },
         } as unknown as WorkspaceContext;
         return { ctx, deleteUnusedAssets };
     }
 
-    it("are what the index and the stored text both leave out, less the kinds in doubt", async () => {
+    it("are what the index and the stored text both leave out, the kinds in doubt marked", async () => {
         const { ctx, deleteUnusedAssets } = mount();
         expect((await scanProjectCleanup(ctx)).unusedAssets).toEqual({
-            assets: [{ id: "img-loose", name: "img-loose.file" }],
+            assets: [
+                { id: "img-loose", name: "img-loose.file", inDoubt: false },
+                { id: "aud-loose", name: "aud-loose.file", inDoubt: true },
+            ],
             withheld: true,
         });
 
@@ -206,7 +227,7 @@ describe("unused assets", () => {
         expect(deleteUnusedAssets.mock.calls[0][0]).toEqual([expect.objectContaining({ id: "img-loose" })]);
     });
 
-    it("are never deleted beyond the ones that were listed", async () => {
+    it("are never deleted beyond the ones that were ticked", async () => {
         const { ctx, deleteUnusedAssets } = mount();
         await runProjectCleanup(ctx, new Set(["unusedAssets"] as const), new Set());
         expect(deleteUnusedAssets).toHaveBeenCalledWith([]);

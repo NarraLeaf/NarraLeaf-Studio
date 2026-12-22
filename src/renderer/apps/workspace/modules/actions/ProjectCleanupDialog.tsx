@@ -27,6 +27,7 @@ import {
     type ProjectCleanupOutcome,
     type ProjectCleanupScan,
     type ProjectCleanupTask,
+    type UnusedAsset,
 } from "@/lib/workspace/services/cleanup/projectCleanup";
 
 /** The cache, above the rule; then the rows that delete what the author made. */
@@ -66,18 +67,21 @@ function ProjectCleanupContent({
 }: {
     context: WorkspaceContext;
     onCancel: () => void;
-    onRun: (tasks: Set<ProjectCleanupTask>, listedAssets: Set<string>) => void;
+    onRun: (tasks: Set<ProjectCleanupTask>, chosenAssets: Set<string>) => void;
 }) {
     const { t, tn } = useTranslation();
     const [scan, setScan] = useState<ProjectCleanupScan | null>(null);
     const [failed, setFailed] = useState<string | null>(null);
     const [ticked, setTicked] = useState<Set<ProjectCleanupTask>>(new Set());
+    /** Which unused assets go. The ones in doubt wait to be ticked one by one. */
+    const [chosenAssets, setChosenAssets] = useState<Set<string>>(new Set());
 
     useEffect(() => {
         let disposed = false;
         scanProjectCleanup(context).then(result => {
             if (disposed) return;
             setScan(result);
+            setChosenAssets(new Set(result.unusedAssets.assets.filter(asset => !asset.inDoubt).map(asset => asset.id)));
             setTicked(new Set([...TICKED_BY_DEFAULT].filter(task => amountOf(result, task) > 0)));
         }).catch(error => {
             if (!disposed) setFailed(error instanceof Error ? error.message : String(error));
@@ -94,7 +98,7 @@ function ProjectCleanupContent({
     const blocked = (task: ProjectCleanupTask): boolean =>
         !scan || unreadableStory(task) !== undefined || amountOf(scan, task) === 0 || (task === "projectCache" && scan.projectCache.busy);
 
-    const runnable = new Set([...ticked].filter(task => !blocked(task)));
+    const runnable = new Set([...ticked].filter(task => !blocked(task) && (task !== "unusedAssets" || chosenAssets.size > 0)));
 
     const amountText = (task: ProjectCleanupTask): string => {
         if (!scan) return "";
@@ -128,6 +132,23 @@ function ProjectCleanupContent({
         });
     };
 
+    const assetRow = (asset: UnusedAsset) => (
+        <Checkbox
+            key={asset.id}
+            checked={chosenAssets.has(asset.id)}
+            onCheckedChange={on => setChosenAssets(current => {
+                const next = new Set(current);
+                if (on) next.add(asset.id);
+                else next.delete(asset.id);
+                return next;
+            })}
+            className="min-h-7 rounded-md px-1 hover:bg-fill"
+            data-cleanup-asset={asset.id}
+        >
+            <span className="min-w-0 flex-1 truncate text-2xs text-fg-muted">{asset.name}</span>
+        </Checkbox>
+    );
+
     const row = (task: ProjectCleanupTask) => (
         <div key={task} className="flex flex-col">
             <Checkbox
@@ -144,14 +165,16 @@ function ProjectCleanupContent({
             </Checkbox>
             {/* Which ones, before they go: a count alone asks the author to delete files unseen. */}
             {task === "unusedAssets" && scan && ticked.has(task) && !blocked(task) ? (
-                <ul className="mb-1 ml-8 mr-2 max-h-40 overflow-y-auto rounded-md border border-edge bg-fill-subtle px-2 py-1 text-2xs text-fg-muted">
-                    {scan.unusedAssets.assets.map(asset => (
-                        <li key={asset.id} className="truncate py-0.5">{asset.name}</li>
-                    ))}
-                    {scan.unusedAssets.withheld ? (
-                        <li className="py-0.5 text-fg-subtle">{t("actions.cleanup.assetsUnverified")}</li>
+                <div className="mb-1 ml-8 mr-2 max-h-56 overflow-y-auto rounded-md border border-edge bg-fill-subtle px-1 py-1">
+                    {scan.unusedAssets.assets.filter(asset => !asset.inDoubt).map(assetRow)}
+                    {scan.unusedAssets.assets.some(asset => asset.inDoubt) ? (
+                        <p className="px-1 pb-0.5 pt-1.5 text-2xs leading-4 text-warning">{t("actions.cleanup.assetsInDoubt")}</p>
                     ) : null}
-                </ul>
+                    {scan.unusedAssets.assets.filter(asset => asset.inDoubt).map(assetRow)}
+                    {scan.unusedAssets.withheld ? (
+                        <p className="px-1 py-1 text-2xs text-fg-subtle">{t("actions.cleanup.assetsUnverified")}</p>
+                    ) : null}
+                </div>
             ) : null}
             {/* The one task nothing can take back, said where it is ticked. */}
             {task === "orphanTranslations" && ticked.has(task) && !blocked(task) ? (
@@ -184,7 +207,7 @@ function ProjectCleanupContent({
                 <Button
                     variant="primary"
                     disabled={runnable.size === 0}
-                    onClick={() => onRun(runnable, new Set(scan?.unusedAssets.assets.map(asset => asset.id)))}
+                    onClick={() => onRun(runnable, chosenAssets)}
                 >
                     {t("actions.cleanup.run")}
                 </Button>
@@ -220,9 +243,9 @@ export function openProjectCleanupDialog(workspace: Workspace): void {
             <ProjectCleanupContent
                 context={context}
                 onCancel={() => uiService.dialogs.close(dialogId)}
-                onRun={(tasks, listedAssets) => {
+                onRun={(tasks, chosenAssets) => {
                     uiService.dialogs.close(dialogId);
-                    void runProjectCleanup(context, tasks, listedAssets)
+                    void runProjectCleanup(context, tasks, chosenAssets)
                         .then(outcome => {
                             const summary = summarize(outcome);
                             uiService.showNotification(

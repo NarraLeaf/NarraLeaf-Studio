@@ -72,6 +72,7 @@ export const actions = {
         nothing: "対象なし",
         cacheBusy: "ビルドまたはプレビューで使用中",
         assetsUnverified: "使用中かどうか判断できないアセットがある",
+        assetsInDoubt: "ブループリントがゲームの実行中に選ぶ種類のアセット。使っていないと分かるものだけを選択する",
         storyUnreadable: "ストーリー「{story}」を読み込めない",
         noUndo: "元に戻せない",
         run: "整理",

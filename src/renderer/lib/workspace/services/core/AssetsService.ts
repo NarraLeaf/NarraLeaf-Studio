@@ -2585,16 +2585,17 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
     /**
      * Delete assets nothing uses as ONE undo step, and answer how many went.
      *
-     * Guarded like any other programmatic delete, and all together: one that is used after all stops
-     * the whole call rather than being skipped, since the caller's list is then out of date.
+     * For a list the author has been shown and ticked, doubtful ones named as such, so a gap in what
+     * the index covers does not refuse it. A use the index does know of still stops the whole call:
+     * the list is then out of date.
      */
     public async deleteUnusedAssets(assets: readonly Asset<AssetType, AssetSource>[]): Promise<number> {
         if (assets.length === 0) {
             return 0;
         }
-        const blocked = await this.findDeleteBlocker(assets);
-        if (blocked) {
-            throw new Error(blocked);
+        const report = await this.findAssetReferences(assets.map(asset => asset.id), assets.map(asset => asset.type));
+        if (report.references.size > 0) {
+            throw new Error(describeBlockedDelete({ ...report, checked: true }, new Map(assets.map(asset => [asset.id, asset.name]))));
         }
         const outer = this.assetDeletionBatch;
         const batch: AssetRestorePlan[] = [];

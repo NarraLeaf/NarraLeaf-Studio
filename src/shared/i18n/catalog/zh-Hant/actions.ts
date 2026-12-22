@@ -66,6 +66,7 @@ export const actions = {
         nothing: "無需處理",
         cacheBusy: "建置或預覽正在使用",
         assetsUnverified: "部分資產無法判斷是否被使用",
+        assetsInDoubt: "藍圖會在遊戲執行時選取以下類型的資產，請僅勾選確認不再使用的",
         storyUnreadable: "故事“{story}”無法讀取",
         noUndo: "無法復原",
         run: "整理",

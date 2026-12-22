@@ -87,6 +87,7 @@ export const actions = {
         nothing: "Nothing to do",
         cacheBusy: "In use by a build or preview",
         assetsUnverified: "Some assets could not be checked",
+        assetsInDoubt: "A blueprint picks assets of these kinds while the game runs. Tick only those it does not use.",
         storyUnreadable: "“{story}” could not be read",
         noUndo: "Cannot be undone",
         run: "Clean Up",
