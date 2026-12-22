@@ -38,7 +38,7 @@ import type {
     VcsWorkingTreeDiffResult,
 } from "@shared/types/vcs";
 import { readLocalRepository, readRemoteOrigin } from "../../vcs/localRepositories";
-import { requireServerSetupWindow, ServerSetupRefusedError } from "../../vcs/serverSetupWindows";
+import { requireServerManagementWindow, requireServerSetupWindow, ServerSetupRefusedError } from "../../vcs/serverSetupWindows";
 import { requireIdleRecentProject } from "../recentProjectGuard";
 import { WorkingFileRefusedError } from "../../vcs/workingFile";
 import {
@@ -962,6 +962,10 @@ export class VcsAddServerHandler extends IPCHandler<IPCEventType.vcsAddServer> {
  * in hand: what it writes is the server's own account of itself, never the account or the
  * addresses. A server that does not answer leaves its record as it was, so this is safe to
  * offer against a machine that may be off.
+ *
+ * Answered only to a window that manages servers - the launcher and Settings
+ * (`serverSetupWindows.ts`). It makes this machine go and ask a server, and no window that renders
+ * a project has a list of servers to bring up to date.
  */
 export class VcsRefreshServerHandler extends IPCHandler<IPCEventType.vcsRefreshServer> {
     readonly name = IPCEventType.vcsRefreshServer;
@@ -971,13 +975,21 @@ export class VcsRefreshServerHandler extends IPCHandler<IPCEventType.vcsRefreshS
         window: AppWindow,
         { remoteOrigin }: IPCEvents[IPCEventType.vcsRefreshServer]["data"],
     ): Promise<RequestStatus<{ servers: VcsServerSession[] }>> {
-        return this.tryUse(async () => ({
-            servers: await window.app.getVcsManager().refreshServer(remoteOrigin),
-        }));
+        return this.tryUse(async () => {
+            requireServerManagementWindow(window, "vcs.refreshServer");
+            return { servers: await window.app.getVcsManager().refreshServer(remoteOrigin) };
+        });
     }
 }
 
-/** Take a server off this machine. */
+/**
+ * Take a server off this machine.
+ *
+ * Answered only to a window that manages servers - the launcher and Settings
+ * (`serverSetupWindows.ts`). The sign-in goes, the session with the server ends and every project's
+ * answer about it is dropped, so this is not something a window rendering a project may ask for,
+ * and the refusal comes before any of it happens.
+ */
 export class VcsForgetServerHandler extends IPCHandler<IPCEventType.vcsForgetServer> {
     readonly name = IPCEventType.vcsForgetServer;
     readonly type = IPCMessageType.request;
@@ -987,6 +999,7 @@ export class VcsForgetServerHandler extends IPCHandler<IPCEventType.vcsForgetSer
         { remoteOrigin }: IPCEvents[IPCEventType.vcsForgetServer]["data"],
     ): Promise<RequestStatus<{ servers: VcsServerSession[] }>> {
         return this.tryUse(async () => {
+            requireServerManagementWindow(window, "vcs.forgetServer");
             // Not while a project that works with this server is open. Signing out underneath a
             // team project left it open and still reading as one, with nothing behind it; the
             // server's settings change between projects, not inside one.

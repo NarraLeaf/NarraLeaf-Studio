@@ -30,6 +30,15 @@
  * requests may do once it is let through is bounded where it is carried out - which addresses a
  * sign-in will open (`signInPageAt`), which certificate an authority install will accept
  * (`VcsManager.trustAuthority`).
+ *
+ * # The two that manage them
+ *
+ * Taking a server off this machine and asking one what it is now are narrower again. They are done
+ * where the servers are listed with no project behind the list - **the launcher** (its Servers tab,
+ * and the Team step of first-run setup) and **Settings** (the Servers panel) - and nowhere else: a
+ * workspace adds a server from its Team panel and manages none. Forgetting a server deletes the
+ * sign-in and every project's answer about it, so it is not given to a window that renders a
+ * project, whichever project that is.
  */
 import { WINDOW_SERVER_OFF_LIMITS_CODE, WindowAppType } from "@shared/types/window";
 
@@ -40,6 +49,12 @@ const SERVER_SETUP_WINDOWS: ReadonlySet<WindowAppType> = new Set<WindowAppType>(
     WindowAppType.Launcher,
     WindowAppType.Settings,
     WindowAppType.Workspace,
+]);
+
+/** The kinds of window in which a person takes a server off this machine or brings its record up to date. */
+const SERVER_MANAGEMENT_WINDOWS: ReadonlySet<WindowAppType> = new Set<WindowAppType>([
+    WindowAppType.Launcher,
+    WindowAppType.Settings,
 ]);
 
 /** Whether a window of this kind adds servers and signs in to them. */
@@ -56,7 +71,7 @@ export class ServerSetupRefusedError extends Error {
     readonly code = WINDOW_SERVER_OFF_LIMITS_CODE;
 
     constructor(request: string) {
-        super(`This window does not add servers or sign in to them, so ${request} was not carried out.`);
+        super(`This window does not add, manage or sign in to servers, so ${request} was not carried out.`);
     }
 }
 
@@ -67,6 +82,22 @@ export class ServerSetupRefusedError extends Error {
  */
 export function requireServerSetupWindow(window: Pick<AppWindow, "getWindowType">, request: string): void {
     if (!isServerSetupWindow(window.getWindowType())) {
+        throw new ServerSetupRefusedError(request);
+    }
+}
+
+/** Whether a window of this kind manages the servers this installation knows. */
+export function isServerManagementWindow(windowType: WindowAppType): boolean {
+    return SERVER_MANAGEMENT_WINDOWS.has(windowType);
+}
+
+/**
+ * Let a request through only from a window that manages servers: the launcher or Settings.
+ *
+ * @throws ServerSetupRefusedError for any other kind of window, a workspace included.
+ */
+export function requireServerManagementWindow(window: Pick<AppWindow, "getWindowType">, request: string): void {
+    if (!isServerManagementWindow(window.getWindowType())) {
         throw new ServerSetupRefusedError(request);
     }
 }

@@ -25,6 +25,7 @@ const {
     VcsDiffRevisionsHandler,
     VcsDiffWorkingTreeHandler,
     VcsFinishDeviceSignInHandler,
+    VcsForgetServerHandler,
     VcsGetChangedPathsHandler,
     VcsGetHistoryHandler,
     VcsGetInfoHandler,
@@ -44,6 +45,7 @@ const {
     VcsReadBlobHandler,
     VcsReadRevisionDocumentsHandler,
     VcsReadWorkingFileHandler,
+    VcsRefreshServerHandler,
     VcsResolveConflictsHandler,
     VcsRestartConflictsHandler,
     VcsRestoreRevisionHandler,
@@ -389,12 +391,23 @@ describe("the handlers that reach a server", () => {
             finishDeviceSignIn: vi.fn(async () => ({ ok: false, reason: "unknown" })),
             cancelDeviceSignIn: vi.fn(() => undefined),
             trustAuthority: vi.fn(async (_certificatePath: string, _promptWindow: object) => ({ installed: true, output: "" })),
+            refreshServer: vi.fn(async (_remoteOrigin: string) => []),
+            forgetServer: vi.fn(async (_remoteOrigin: string) => []),
+            // The Team session with a server, which forgetting the server ends first.
+            endTeamSession: vi.fn((_remoteOrigin: string) => undefined),
         };
         // The folders this window holds a write grant over - for the launcher, the one the wizard it
         // opened handed back. Compared resolved, the way the storage manager compares them.
         const isPathAllowed = vi.fn(async (_window: unknown, fsPath: string, mode: string) =>
             mode === "write" && writable.some(entry => path.resolve(entry) === path.resolve(fsPath)));
-        const app = { getVcsManager: () => manager, storageManager: { isPathAllowed } };
+        const app = {
+            getVcsManager: () => manager,
+            getTeamManager: () => ({ forget: manager.endTeamSession }),
+            storageManager: { isPathAllowed },
+            // No project is open on any server, so nothing but the window decides the answer.
+            openWorkspaceProjectPaths: () => [] as string[],
+            globalState: { recentlyOpened: { list: () => [] as Array<{ path: string; name: string }> } },
+        };
         const window = {
             app,
             getApp: () => app,
@@ -516,6 +529,77 @@ describe("the handlers that reach a server", () => {
             expect(manager.startDeviceSignIn.mock.calls[0]).toEqual([AUTH, window]);
             expect(manager.finishDeviceSignIn.mock.calls[0]).toEqual([window]);
             expect(manager.cancelDeviceSignIn.mock.calls[0]).toEqual([window]);
+        });
+    });
+
+    /**
+     * Taking a server off the machine and asking one what it is now are done where the servers are
+     * listed with no project behind them: the launcher and Settings. Neither handler asked who the
+     * window was, so a window running a project's own scripts could wipe a sign-in the author made,
+     * every project's answer about it included, or have this machine go and ask a server.
+     *
+     * Narrower than the windows that add a server: a workspace adds one from its Team panel, and
+     * manages none.
+     */
+    describe("managing the servers this machine knows", () => {
+        const ORIGIN = "lore://team.example.lan:41337";
+        const doors = [
+            {
+                name: "vcs.forgetServer",
+                run: (window: AppWindowLike) => new VcsForgetServerHandler().handle(window, { remoteOrigin: ORIGIN }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.forgetServer,
+            },
+            {
+                name: "vcs.refreshServer",
+                run: (window: AppWindowLike) => new VcsRefreshServerHandler().handle(window, { remoteOrigin: ORIGIN }),
+                called: (manager: ReturnType<typeof makeServerWindow>["manager"]) => manager.refreshServer,
+            },
+        ] as const;
+
+        for (const door of doors) {
+            it(`${door.name} answers the launcher and Settings`, async () => {
+                for (const type of [WindowAppType.Launcher, WindowAppType.Settings]) {
+                    const { window, manager } = makeServerWindow(undefined, [], type);
+
+                    const result = await door.run(window);
+
+                    expect(result, type).toMatchObject({ success: true, data: { servers: [] } });
+                    expect(door.called(manager).mock.calls, type).toEqual([[ORIGIN]]);
+                }
+            });
+
+            it(`${door.name} is refused to every other kind of window, a workspace included`, async () => {
+                for (const [type, project] of [
+                    [WindowAppType.DevMode, mine],
+                    [WindowAppType.Workspace, mine],
+                    [WindowAppType.ProjectWizard, undefined],
+                    [WindowAppType.ServerTrustPrompt, undefined],
+                    [WindowAppType.ProjectTrustPrompt, undefined],
+                    [WindowAppType.ServerSessionPrompt, undefined],
+                    [WindowAppType.AgentAccessPrompt, undefined],
+                    [WindowAppType.PluginPermissionPrompt, undefined],
+                    [WindowAppType.Raw, undefined],
+                ] as const) {
+                    const { window, manager } = makeServerWindow(project, [], type);
+
+                    const result = await door.run(window);
+
+                    expect(result, type).toMatchObject({ success: false, code: WINDOW_SERVER_OFF_LIMITS_CODE });
+                    expect(door.called(manager), type).not.toHaveBeenCalled();
+                    // Refused before anything else happens: the session with the server is not ended.
+                    expect(manager.endTeamSession, type).not.toHaveBeenCalled();
+                }
+            });
+        }
+
+        it("vcs.forgetServer ends the session with the server before the record goes", async () => {
+            const { window, manager } = makeServerWindow(undefined, [], WindowAppType.Settings);
+
+            await new VcsForgetServerHandler().handle(window, { remoteOrigin: ORIGIN });
+
+            expect(manager.endTeamSession.mock.calls).toEqual([[ORIGIN]]);
+            expect(manager.endTeamSession.mock.invocationCallOrder[0])
+                .toBeLessThan(manager.forgetServer.mock.invocationCallOrder[0]!);
         });
     });
 
