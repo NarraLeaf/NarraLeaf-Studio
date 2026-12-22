@@ -567,7 +567,7 @@ export function ServersTab({ onForget, deepLink, addRequest }: ServersTabProps =
                                     className="shrink-0"
                                     // A server that did not answer the list will not take a project
                                     // either, so the button waits for the list to arrive.
-                                    disabled={creating || reading || problem !== null}
+                                    disabled={creating || projects === null || problem !== null}
                                     onClick={() => void newProject()}
                                     data-servers-action="new-project"
                                 >
