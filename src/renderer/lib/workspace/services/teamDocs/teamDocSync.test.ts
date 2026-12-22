@@ -15,6 +15,7 @@ import { applyDictionaryOpToDocument, applyProjectOp, projectDocumentPath, proje
 import { TEAM_DOC_INTENT_LIMIT } from "@shared/types/team";
 import type { LiveDictionaryOp, LiveDocument } from "@shared/live/ops";
 import type { ProjectDictionaryDocument } from "@shared/types/dictionary";
+import { foldPath } from "@shared/vcs/workingSet";
 
 const STORY = "00000000-0000-4000-8000-000000000001";
 const NOW = "2026-11-14T00:00:00.000Z";
@@ -323,6 +324,19 @@ class Window {
     readonly collects: Array<{ path: string; transferId: string }> = [];
     reloads = 0;
     private readonly writes = new Set<(path: string) => void>();
+    /**
+     * Whether the folder is on a disk that keeps one file for two spellings of a name, as Windows
+     * and macOS do: a file is found by any spelling of its name, and is listed under the one it was
+     * made with. Off, the folder tells every spelling apart, as Linux does.
+     */
+    foldsNames = false;
+
+    /** The name the folder has for the file `path` reaches, or `path` itself where there is none. */
+    private spelled(path: string): string {
+        if (!this.foldsNames) return path;
+        const key = foldPath(path);
+        return [...this.disk.keys(), ...this.binary.keys()].find(held => foldPath(held) === key) ?? path;
+    }
 
     /** With `withUndo`: the window's undo stacks, and the team's undo over them. */
     history: HistoryService | null = null;
@@ -332,15 +346,18 @@ class Window {
         const encoder = new TextEncoder();
         const files: TeamFilePorts = {
             list: async () => [...new Set([...this.disk.keys(), ...this.binary.keys()])].sort(),
-            read: async path => {
-                this.reads.push(path);
+            read: async asked => {
+                this.reads.push(asked);
+                const path = this.spelled(asked);
                 return this.binary.get(path) ?? (this.disk.has(path) ? encoder.encode(this.disk.get(path)) : null);
             },
-            write: async (path, bytes) => {
+            write: async (asked, bytes) => {
+                const path = this.spelled(asked);
                 this.binary.delete(path);
                 this.disk.set(path, new TextDecoder().decode(bytes));
             },
-            remove: async path => {
+            remove: async asked => {
+                const path = this.spelled(asked);
                 this.disk.delete(path);
                 this.binary.delete(path);
             },
@@ -517,7 +534,8 @@ class Window {
     }
 
     /** The author's editor writes a file, as it would in a personal project. */
-    writeFile(path: string, text: string): void {
+    writeFile(asked: string, text: string): void {
+        const path = this.spelled(asked);
         this.binary.delete(path);
         this.disk.set(path, text);
         for (const listener of this.writes) listener(path);
@@ -2292,6 +2310,179 @@ describe("following a team project", () => {
                         { path: "scripts/draft.", reason: "trailing", part: "draft." },
                     ],
                 }]);
+            });
+        });
+
+        describe("two spellings of one file", () => {
+            const FIRST = "scripts/intro.ts";
+            const SECOND = "Scripts/INTRO.ts";
+            const unshared = (window: Window) => window.notices.filter(notice => notice.kind === "unshared");
+            const aside = [{ kind: "unshared", files: [{ path: SECOND, reason: "respelled", sharedAs: FIRST }] }];
+            /** Somebody else's file, straight to the server - which checks no path, as one from before it refused a second spelling did not. */
+            const put = (server: FakeServer, path: string, data: string | null) => server.call("carol", "doc.intent", {
+                clientId: `carol:${server.log.length}:${path}`,
+                document: { doc: "file", path },
+                op: { op: "put-file", content: data === null ? null : { encoding: "utf8", data } },
+            });
+            /** A window whose folder is on a disk that keeps one file for both names: Windows, macOS. */
+            const folding = (server: FakeServer, name = "ada") => {
+                const window = new Window(server, name, true);
+                window.foldsNames = true;
+                return window;
+            };
+
+            it("is not answered with deletions by a window whose disk keeps one file for both", async () => {
+                // The server holds two files and this folder has one. "Two were agreed, one is listed"
+                // read as one removed: its removal was sent, applying that removal here deleted the one
+                // file, and that file's removal was sent next. Both were gone for everybody.
+                const server = new FakeServer();
+                const ada = folding(server);
+                await ada.sync.start();
+                put(server, FIRST, "first");
+                await afterScan();
+                put(server, SECOND, "second");
+                await afterScan();
+                await afterScan();
+
+                expect(Object.fromEntries(server.files)).toEqual({ [FIRST]: "first", [SECOND]: "second" });
+                // Nor is the second written over the first: looked at next, that was the other file's
+                // bytes, sent to the server as an edit of this one.
+                expect(Object.fromEntries(ada.disk)).toEqual({ [FIRST]: "first" });
+                expect(ada.state?.files).toEqual({ [FIRST]: "d:first" });
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+                expect(unshared(ada)).toEqual(aside);
+
+                // Edits of either one go on being told apart, both ways.
+                put(server, SECOND, "second, edited");
+                put(server, FIRST, "first, edited");
+                await afterScan();
+                expect(Object.fromEntries(ada.disk)).toEqual({ [FIRST]: "first, edited" });
+                ada.writeFile(FIRST, "first, by ada");
+                await afterScan();
+                expect(Object.fromEntries(server.files)).toEqual({ [FIRST]: "first, by ada", [SECOND]: "second, edited" });
+                expect(unshared(ada)).toHaveLength(1);
+
+                // And when the one this window does not keep is removed, nothing is removed here.
+                put(server, SECOND, null);
+                await afterScan();
+                expect(Object.fromEntries(ada.disk)).toEqual({ [FIRST]: "first, by ada" });
+                expect(Object.fromEntries(server.files)).toEqual({ [FIRST]: "first, by ada" });
+            });
+
+            it("is two files to a window whose disk tells them apart, and removing one there is a removal", async () => {
+                const server = new FakeServer();
+                const bob = new Window(server, "bob", true);
+                await bob.sync.start();
+                put(server, FIRST, "first");
+                put(server, SECOND, "second");
+                await afterScan();
+                expect(Object.fromEntries(bob.disk)).toEqual({ [FIRST]: "first", [SECOND]: "second" });
+                expect(unshared(bob)).toEqual([]);
+
+                bob.disk.delete(SECOND);
+                bob.writeFile(SCHEMA, "{}");
+                await afterScan();
+                expect(Object.fromEntries(server.files)).toEqual({ [FIRST]: "first", [SCHEMA]: "{}" });
+                expect(unshared(bob)).toEqual([]);
+            });
+
+            it("sends no removal for a spelling an earlier Studio agreed and this disk never kept", async () => {
+                // What a window that closed halfway through the old behaviour left: both agreed, one file.
+                const server = new FakeServer();
+                server.files.set(FIRST, "first");
+                server.files.set(SECOND, "second");
+                const ada = folding(server);
+                ada.state = { seq: 0, files: { [FIRST]: "d:first", [SECOND]: "d:second" } };
+                ada.disk.set(FIRST, "first");
+                await ada.sync.start();
+                await afterScan();
+
+                expect(Object.fromEntries(server.files)).toEqual({ [FIRST]: "first", [SECOND]: "second" });
+                expect(Object.fromEntries(ada.disk)).toEqual({ [FIRST]: "first" });
+                expect(ada.state?.files).toEqual({ [FIRST]: "d:first" });
+                expect(unshared(ada)).toEqual(aside);
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            });
+
+            it("takes one of them from a version that holds both, and both where the disk tells them apart", async () => {
+                const server = new FakeServer();
+                for (const [path, text] of [[FIRST, "first"], [SECOND, "second"]]) {
+                    server.files.set(path, text);
+                    server.base.files.set(path, text);
+                }
+                const ada = folding(server);
+                await ada.sync.start();
+                await afterScan();
+                expect(ada.sync.getView().state).toBe("online");
+                expect(Object.fromEntries(ada.disk)).toEqual({ [FIRST]: "first" });
+                expect(unshared(ada)).toEqual(aside);
+
+                const bob = new Window(server, "bob", true);
+                await bob.sync.start();
+                await afterScan();
+                expect(Object.fromEntries(bob.disk)).toEqual({ [FIRST]: "first", [SECOND]: "second" });
+                expect(unshared(bob)).toEqual([]);
+                expect(Object.fromEntries(server.files)).toEqual({ [FIRST]: "first", [SECOND]: "second" });
+            });
+
+            it("takes a file a version spells another way under the version's spelling", async () => {
+                // Written before the old name was removed, the new file went with it on a disk that
+                // keeps one file for both names - and then its removal was sent.
+                const server = new FakeServer();
+                server.files.set(FIRST, "same");
+                const ada = folding(server);
+                ada.state = { seq: 0, files: { [FIRST]: "d:same" } };
+                ada.disk.set(FIRST, "same");
+                await ada.sync.start();
+                await afterScan();
+
+                server.restore("carol", new Map([[SECOND, "same"]]));
+                await afterScan();
+                await afterScan();
+                expect(Object.fromEntries(ada.disk)).toEqual({ [SECOND]: "same" });
+                expect(Object.fromEntries(server.files)).toEqual({ [SECOND]: "same" });
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+                expect(unshared(ada)).toEqual([]);
+            });
+
+            it("brings down the spelling it set aside once the file it kept is removed", async () => {
+                // A rename that changes only capitals, from a Studio that sends the new name first.
+                const server = new FakeServer();
+                const ada = folding(server);
+                await ada.sync.start();
+                put(server, FIRST, "same");
+                await afterScan();
+
+                put(server, SECOND, "same");
+                put(server, FIRST, null);
+                await afterScan();
+                expect(Object.fromEntries(ada.disk)).toEqual({ [SECOND]: "same" });
+                expect(ada.state?.files).toEqual({ [SECOND]: "d:same" });
+                // Both arrived together, so there was never anything to tell.
+                expect(unshared(ada)).toEqual([]);
+                await afterScan();
+                expect(Object.fromEntries(server.files)).toEqual({ [SECOND]: "same" });
+            });
+
+            it("does not send a second spelling made beside the first on a disk that tells them apart", async () => {
+                // The server now refuses it. Sent to one that does not, every teammate on a disk that
+                // keeps one file for both would have it land on the first.
+                const server = new FakeServer();
+                const bob = new Window(server, "bob", true);
+                const ada = folding(server);
+                await bob.sync.start();
+                await ada.sync.start();
+                bob.writeFile(FIRST, "first");
+                await afterScan();
+                bob.writeFile(SECOND, "second");
+                await afterScan();
+
+                expect(Object.fromEntries(server.files)).toEqual({ [FIRST]: "first" });
+                expect(Object.fromEntries(bob.disk)).toEqual({ [FIRST]: "first", [SECOND]: "second" });
+                expect(Object.fromEntries(ada.disk)).toEqual({ [FIRST]: "first" });
+                expect(unshared(bob)).toEqual(aside);
+                expect(unshared(ada)).toEqual([]);
+                expect(bob.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
             });
         });
     });

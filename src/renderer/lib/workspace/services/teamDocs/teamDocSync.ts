@@ -21,6 +21,7 @@ import {
     isAssetContentPath,
     isAssetOrderPath,
     manifestOf,
+    otherSpelling,
     PRESENT,
     surveySince,
     type TeamFileBytes,
@@ -28,6 +29,7 @@ import {
     type TeamFilePorts,
 } from "./teamFileSync";
 import { unsharedName, type TeamUnsharedFile } from "./teamFileNames";
+import { foldPath } from "@shared/vcs/workingSet";
 
 /** How long after a write to a project file this looks for whole files to send. */
 const SCAN_DELAY_MS = 400;
@@ -176,6 +178,11 @@ export class TeamDocSync {
     private mismatchTold = false;
     /** Files the author has been told are not kept in step, by path, with what was said of each. See {@link tellUnshared}. */
     private readonly unsharedTold = new Map<string, string>();
+    /**
+     * Files the server holds that this disk keeps no file of their own for, each with the spelling
+     * the one file is kept under here. See {@link heldUnder}.
+     */
+    private readonly respelled = new Map<string, string>();
     /** This window's edits drawn before the server answered, every document but the story. */
     private readonly early: TeamEarlyEdits | null;
     /** The ids minted while {@link collectSent} runs, innermost last. */
@@ -534,6 +541,7 @@ export class TeamDocSync {
                     : this.knownLoaded ? await surveySince(files, this.known, "whole") : null;
                 if (survey !== null) {
                     fileChanges = survey.changes;
+                    for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
                     this.tellUnshared(survey.unshared);
                 }
             }
@@ -1140,10 +1148,32 @@ export class TeamDocSync {
         const known = new Map<string, string>();
         let wrote = false;
         const disk = await manifestOf(port, "whole");
-        for (const [path, bytes] of wanted) {
+        // What the version does not have goes first. A version can spell a file another way than
+        // the folder does (a teammate changed its capitals), and on a disk that ignores case the two
+        // names are one file: written before the old name was removed, the new file went with it.
+        for (const path of disk.keys()) {
+            if (!wanted.has(path)) {
+                await port.remove(path);
+                wrote = true;
+            }
+        }
+        // One file for each name the disk tells apart, and the spelling the folder already has
+        // before any other. See `heldUnder`.
+        const held = new Map<string, string>();
+        this.respelled.clear();
+        for (const [path, bytes] of [...wanted].sort(([a], [b]) => Number(disk.has(b)) - Number(disk.has(a)))) {
             // Asked where the list was made as well. Asked again here because this is where a path
             // the server named becomes a file, and the list is not this method's to vouch for.
             if (!isWholeFilePath(path)) continue;
+            const key = foldPath(path);
+            const first = held.get(key);
+            if (first !== undefined && !disk.has(path) && (await port.read(path)) !== null) {
+                // The disk answers for this name with the file just brought to the version's
+                // `first`. Written, it would replace that file's content with this one's.
+                this.respelled.set(path, first);
+                continue;
+            }
+            if (first === undefined) held.set(key, path);
             const digest = await port.digest(bytes);
             known.set(path, digest);
             if (disk.get(path) !== digest) {
@@ -1151,14 +1181,9 @@ export class TeamDocSync {
                 wrote = true;
             }
         }
-        for (const path of disk.keys()) {
-            if (!wanted.has(path)) {
-                await port.remove(path);
-                wrote = true;
-            }
-        }
         this.known = known;
         this.knownLoaded = true;
+        this.tellRespelled();
         if (wrote) await port.reload();
     }
 
@@ -1538,6 +1563,9 @@ export class TeamDocSync {
                 this.pending.delete(next.seq);
                 this.appliedSeq = next.seq;
             }
+            // Once the batch is through: a spelling set aside by one effect of it and given the
+            // name by the next (a rename that arrives new name first) is nothing to tell.
+            this.tellRespelled();
             if (wrote) await files.reload();
             await this.persist();
             this.set({ seq: this.appliedSeq });
@@ -1608,13 +1636,25 @@ export class TeamDocSync {
         const mine = disk === null ? null : await files.digest(disk);
         const whole = isWholeFilePath(path);
         if (whole) {
+            const heldAs = this.isOwn(effect.clientId) ? undefined : this.heldUnder(path, disk);
+            if (heldAs !== undefined) {
+                // Not a file of its own here: what the disk answered with is the file kept as
+                // `heldAs`. Nothing of that file is compared, written or removed for this one.
+                if (bytes === null) this.respelled.delete(path);
+                else this.setAside(path, heldAs);
+                return false;
+            }
             const agreed = this.known.get(path) ?? null;
             if (this.sentFiles.get(path) === (theirs ?? "")) this.sentFiles.delete(path);
             if (mine !== agreed && mine !== theirs && this.sentFiles.get(path) !== mine && !isAssetOrderPath(path)) {
                 await this.addConflicts([{ kind: "file", path, mine: disk, reason: "conflict" }]);
             }
-            if (theirs === null) this.known.delete(path);
-            else this.known.set(path, theirs);
+            if (theirs === null) {
+                this.known.delete(path);
+                this.releaseRespelled(path);
+            } else {
+                this.known.set(path, theirs);
+            }
         }
         if (mine === theirs) {
             return false;
@@ -1652,6 +1692,15 @@ export class TeamDocSync {
                 at = current.seq;
                 await files.flush();
                 const disk = await files.read(path);
+                const heldAs = isWholeFilePath(path) ? this.heldUnder(path, disk) : undefined;
+                if (heldAs !== undefined) {
+                    // As in `applyFile`: the file the disk answers with is another one's.
+                    if (current.bytes !== null) {
+                        this.setAside(path, heldAs);
+                        this.tellRespelled();
+                    }
+                    return;
+                }
                 const same = disk !== null && current.bytes !== null
                     ? (await files.digest(disk)) === (await files.digest(current.bytes))
                     : disk === current.bytes;
@@ -1660,8 +1709,12 @@ export class TeamDocSync {
                     else await files.write(path, current.bytes);
                 }
                 if (isWholeFilePath(path)) {
-                    if (current.bytes === null) this.known.delete(path);
-                    else this.known.set(path, await files.digest(current.bytes));
+                    if (current.bytes === null) {
+                        this.known.delete(path);
+                        this.releaseRespelled(path);
+                    } else {
+                        this.known.set(path, await files.digest(current.bytes));
+                    }
                 }
                 if (!same) await files.reload();
                 await this.persist();
@@ -1738,6 +1791,7 @@ export class TeamDocSync {
             return;
         }
         const survey = await surveySince(files, this.known, "whole");
+        for (const [path, heldAs] of survey.merged) this.setAside(path, heldAs);
         this.tellUnshared(survey.unshared);
         for (const change of survey.changes) {
             const digest = change.bytes === null ? "" : await files.digest(change.bytes);
@@ -1762,6 +1816,55 @@ export class TeamDocSync {
             void this.putBack(change.path).catch(error => this.storageFailure(error));
         }
         await this.persist();
+    }
+
+    /**
+     * The spelling this window keeps a whole file under, when `path` is another spelling of that
+     * file and `disk` - what the folder answered for `path` - is therefore that file and not one of
+     * its own. Undefined for a path that is a file of its own here.
+     *
+     * ❗ **A disk that ignores case has one file for two spellings, and every name reaches it.** A
+     * server from before it refused a second spelling of a file can hold `scripts/intro.ts` and
+     * `Scripts/INTRO.ts`. Read by the second name, the folder answers with the first file; written
+     * by it, that file's content is replaced, and the look that follows sends the other file's
+     * bytes to the server as an edit of this one; removed by it, the one file is gone. So a spelling
+     * this window has not agreed, of a file it has agreed under another, for which the disk already
+     * answers, is set aside: nothing is compared, written or removed through it, and the author is
+     * told. On a disk that tells the names apart the folder answers nothing for a file that is not
+     * there yet, and the second file is written as any other.
+     */
+    private heldUnder(path: string, disk: TeamFileBytes): string | undefined {
+        if (disk === null || this.known.has(path)) return undefined;
+        return otherSpelling(this.known.keys(), path);
+    }
+
+    /** Note a file the server holds as one this disk keeps no file of its own for. Told by {@link tellRespelled}. */
+    private setAside(path: string, heldAs: string): void {
+        this.known.delete(path);
+        this.respelled.set(path, heldAs);
+        const agreed = this.offlineBase?.files;
+        if (this.offlineBase !== null && agreed !== undefined && path in agreed) {
+            const { [path]: _aside, ...rest } = agreed;
+            this.offlineBase = { ...this.offlineBase, files: rest };
+        }
+    }
+
+    /**
+     * The file kept as `heldAs` is gone from the project. A spelling set aside for it has the name
+     * to itself now, and is brought down from the server as any file put back is.
+     */
+    private releaseRespelled(heldAs: string): void {
+        for (const [path, held] of [...this.respelled]) {
+            if (held !== heldAs) continue;
+            this.respelled.delete(path);
+            this.unsharedTold.delete(path);
+            void this.putBack(path).catch(error => this.storageFailure(error));
+        }
+    }
+
+    /** Tell the author of every file set aside as another spelling of one this window keeps. */
+    private tellRespelled(): void {
+        this.tellUnshared([...this.respelled].map(([path, sharedAs]) => ({ path, reason: "respelled" as const, sharedAs })));
     }
 
     /**

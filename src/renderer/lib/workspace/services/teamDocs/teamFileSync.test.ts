@@ -210,3 +210,67 @@ describe("files the project folder holds that are not sent", () => {
         expect((await surveySince(folder(files), new Map(), "all")).unshared).toEqual([]);
     });
 });
+
+describe("two spellings of one file, in what a look at the folder finds", () => {
+    const text = (value: string) => new TextEncoder().encode(value);
+    const FIRST = "scripts/intro.ts";
+    const SECOND = "Scripts/INTRO.ts";
+    /** A folder: on a disk that keeps one file for two spellings of a name, or one that tells them apart. */
+    const folder = (files: ReadonlyMap<string, string>, foldsNames: boolean) => {
+        const spelled = (path: string) => (foldsNames ? [...files.keys()].find(held => held.toLowerCase().normalize("NFC") === path.toLowerCase().normalize("NFC")) ?? path : path);
+        return {
+            list: async () => [...files.keys()],
+            read: async (path: string) => (files.has(spelled(path)) ? text(files.get(spelled(path))!) : null),
+            digest: async (bytes: Uint8Array) => `d:${new TextDecoder().decode(bytes)}`,
+        } as unknown as TeamFilePorts;
+    };
+
+    it("does not read the spelling a disk keeps no file of its own for as a file that was removed", async () => {
+        const agreed = new Map([[FIRST, "d:first"], [SECOND, "d:second"]]);
+        const survey = await surveySince(folder(new Map([[FIRST, "first"]]), true), agreed, "whole");
+
+        expect(survey.changes).toEqual([]);
+        expect([...survey.merged]).toEqual([[SECOND, FIRST]]);
+        expect(survey.unshared).toEqual([{ path: SECOND, reason: "respelled", sharedAs: FIRST }]);
+        // Whichever of the two names the folder lists the one file under.
+        const other = await surveySince(folder(new Map([[SECOND, "second"]]), true), agreed, "all");
+        expect(other.changes).toEqual([]);
+        expect([...other.merged]).toEqual([[FIRST, SECOND]]);
+    });
+
+    it("reads it as removed on a disk that tells the two apart", async () => {
+        const agreed = new Map([[FIRST, "d:first"], [SECOND, "d:second"]]);
+        const survey = await surveySince(folder(new Map([[FIRST, "first"]]), false), agreed, "whole");
+
+        expect(survey.changes).toEqual([{ path: SECOND, bytes: null }]);
+        expect([...survey.merged]).toEqual([]);
+        expect(survey.unshared).toEqual([]);
+    });
+
+    it("does not send a new file that is a second spelling of one still in the folder", async () => {
+        const files = new Map([[FIRST, "first"], [SECOND, "second"]]);
+        const survey = await surveySince(folder(files, false), new Map([[FIRST, "d:first"]]), "whole");
+        expect(survey.changes).toEqual([]);
+        expect(survey.unshared).toEqual([{ path: SECOND, reason: "respelled", sharedAs: FIRST }]);
+
+        // Two made at once: the first is the file, the other a spelling of it.
+        const both = await surveySince(folder(files, false), new Map(), "whole");
+        expect(both.changes).toEqual([{ path: FIRST, bytes: text("first") }]);
+        expect(both.unshared).toEqual([{ path: SECOND, reason: "respelled", sharedAs: FIRST }]);
+
+        // Where both were agreed before, both go on being sent.
+        const held = await surveySince(folder(new Map([[FIRST, "first"], [SECOND, "edited"]]), false), new Map([[FIRST, "d:first"], [SECOND, "d:second"]]), "whole");
+        expect(held.changes).toEqual([{ path: SECOND, bytes: text("edited") }]);
+        expect(held.unshared).toEqual([]);
+    });
+
+    it("takes an accented letter composed and decomposed for one name, as macOS does", async () => {
+        const composed = "scripts/caf\u00e9.ts";
+        const decomposed = "scripts/cafe\u0301.ts";
+        const agreed = new Map([[composed, "d:first"], [decomposed, "d:second"]]);
+        const survey = await surveySince(folder(new Map([[composed, "first"]]), true), agreed, "whole");
+
+        expect(survey.changes).toEqual([]);
+        expect([...survey.merged]).toEqual([[decomposed, composed]]);
+    });
+});
