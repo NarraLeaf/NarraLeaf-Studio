@@ -173,7 +173,7 @@ export function OutlineRow(props: OutlineRowBase & { element: UIElement; depth: 
         : dropZone === "inside"
           ? "bg-primary/[0.14] text-fg ring-1 ring-primary/60"
           : "text-fg-muted hover:bg-fill-subtle";
-    const typeName = isRoot ? undefined : element.type.replace(/^nl\./, "");
+    const typeName = isRoot ? undefined : widgetModuleRegistry.get(element.type)?.displayName ?? element.type.replace(/^nl\./, "");
     const renaming = renamingId === element.id;
 
     // The eye and the lock: always shown while they are on (they are the row's state), and over the
