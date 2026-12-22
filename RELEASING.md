@@ -45,7 +45,7 @@ The workflow is [.github/workflows/release.yml](.github/workflows/release.yml). 
     gh workflow run release.yml -R NarraLeaf/NarraLeaf-Studio --ref vX.Y.Z -f publish=true
     ```
 
-    The `publish` job checks that both feeds are the ones the tag's build attested, then checks both signatures the way an installed Studio will, and only then takes the release out of draft. The copy to GitCode and the `narraleaf-studio` types package on npm follow it. The same run can be started from the Actions page: Run workflow, choose the tag, tick `publish`.
+    The `publish` job checks that both feeds are the ones the tag's build attested, then checks both signatures the way an installed Studio will, and only then takes the release out of draft. The copy to GitCode and the `narraleaf-studio` types package on npm follow it.
 
 A run started by hand without `publish` is a trial build: it produces installers as run artifacts and touches no release.
 
@@ -78,7 +78,7 @@ node scripts/sign-update-manifest.mjs verify <any file>
 ## After publishing
 
 - The release is no longer a draft. A stable version is marked Latest; a version with a suffix is marked Pre-release.
-- The release holds eight files: the `.exe`, the `.dmg`, a `.blockmap` for each, `latest.yml`, `latest-mac.yml`, `latest.yml.sig` and `latest-mac.yml.sig`.
+- The release holds ten files: the `.exe`, the `.dmg`, the `.zip`, a `.blockmap` for each of the three, `latest.yml`, `latest-mac.yml`, `latest.yml.sig` and `latest-mac.yml.sig`. The `.dmg` is the macOS installer people download; the `.zip` is what an installed Studio on macOS updates from.
 - The GitCode mirror holds the same files. In Beijing's daytime the copy often runs out of time; a nightly run finishes it, and "Mirror to GitCode" can be run by hand.
 - `narraleaf-studio` on npm shows the new version.
 
