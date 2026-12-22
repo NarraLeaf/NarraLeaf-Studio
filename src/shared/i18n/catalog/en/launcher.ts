@@ -102,6 +102,15 @@ export const launcher = {
             details: "Details",
             detailsTitle: "Project details",
             newOn: "New team project on {server}",
+            upload: {
+                action: "Upload to {server}…",
+                title: "Upload to {server}",
+                message: "{name} becomes a team project on {server}. Its content and version history are uploaded, and the folder on this machine stays in use",
+                note: "Members are added in the web console after the upload",
+                confirm: "Upload",
+                busy: "Uploading…",
+                failed: "The project could not be uploaded",
+            },
             clone: {
                 action: "Clone",
                 hint: "Clone {name}",

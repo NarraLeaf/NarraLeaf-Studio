@@ -94,6 +94,15 @@ export const launcher = {
             details: "查看详情",
             detailsTitle: "项目详情",
             newOn: "在 {server} 上新建团队项目",
+            upload: {
+                action: "上传到 {server}…",
+                title: "上传到 {server}",
+                message: "{name} 将成为 {server} 上的团队项目。内容与版本历史会一并上传，本机的项目文件夹继续使用",
+                note: "上传后可在网页控制台中添加成员",
+                confirm: "上传",
+                busy: "正在上传…",
+                failed: "未能上传项目",
+            },
             clone: {
                 action: "克隆",
                 hint: "克隆 {name}",

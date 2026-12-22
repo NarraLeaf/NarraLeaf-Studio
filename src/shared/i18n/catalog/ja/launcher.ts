@@ -88,6 +88,15 @@ export const launcher = {
             details: "詳細を表示",
             detailsTitle: "プロジェクトの詳細",
             newOn: "{server} に新しいチームプロジェクトを作成",
+            upload: {
+                action: "{server} にアップロード…",
+                title: "{server} にアップロード",
+                message: "{name} は {server} のチームプロジェクトになります。内容とバージョン履歴がアップロードされ、このマシンのフォルダーはそのまま使われます",
+                note: "メンバーはアップロード後に Web コンソールで追加できます",
+                confirm: "アップロード",
+                busy: "アップロード中…",
+                failed: "プロジェクトをアップロードできませんでした",
+            },
             clone: {
                 action: "クローン",
                 hint: "{name} をクローン",

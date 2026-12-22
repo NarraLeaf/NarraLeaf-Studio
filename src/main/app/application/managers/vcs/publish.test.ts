@@ -97,6 +97,10 @@ vi.mock("./localRepositories", async importOriginal => ({
     readRepositoryId: () => repositoryId.value,
 }));
 
+vi.mock("../../utils/projectConfigFile", () => ({
+    readProjectConfigFromDir: async () => ({ name: "Driftwood", identifier: "com.ada.driftwood" }),
+}));
+
 // The token is sealed by the OS keyring, which is not a thing this test has one of.
 vi.mock("./serverTokens", async importOriginal => ({
     ...(await importOriginal<Record<string, unknown>>()),
@@ -362,6 +366,56 @@ describe("publishing a project to a server", () => {
  * launcher it is the act of making a project for the server picked there, which is only good for a
  * project with no server yet.
  */
+describe("putting a project made for this machine alone on a server", () => {
+    const steps = () => {
+        const commit = vi.spyOn(manager as unknown as { commitWithKind: (...args: unknown[]) => Promise<unknown> }, "commitWithKind")
+            .mockImplementation(async () => { lore.calls.push("commit"); return {}; });
+        const init = vi.spyOn(manager, "initRepository").mockImplementation(async () => {
+            lore.calls.push("init");
+            repositoryId.value = REPOSITORY;
+            return {} as never;
+        });
+        return { commit, init };
+    };
+
+    it("records what no version holds yet before it sends, under the app id", async () => {
+        steps();
+        await expect(manager.publishLocalProject(PROJECT, ORIGIN)).resolves.toEqual({ ok: true });
+        expect(lore.calls).toEqual([
+            "commit",
+            "list",
+            "register",
+            `writeRemote ${ORIGIN}/com.ada.driftwood`,
+            `publishToRemote ${ORIGIN}/com.ada.driftwood ${REPOSITORY}`,
+            "push",
+        ]);
+    });
+
+    it("puts a project under version control when it is under none", async () => {
+        const { commit } = steps();
+        repositoryId.value = undefined;
+        await expect(manager.publishLocalProject(PROJECT, ORIGIN)).resolves.toEqual({ ok: true });
+        expect(lore.calls.slice(0, 3)).toEqual(["init", "list", "register"]);
+        expect(commit).not.toHaveBeenCalled();
+    });
+
+    it("goes on when there is nothing to record", async () => {
+        steps().commit.mockRejectedValue(Object.assign(new Error("Nothing to commit"), { name: "NothingToCommitError" }));
+        await expect(manager.publishLocalProject(PROJECT, ORIGIN)).resolves.toEqual({ ok: true });
+    });
+
+    it("leaves a project that has a server, or a server nobody is signed in to, as they are", async () => {
+        const { commit, init } = steps();
+        lore.remote.value = `${ORIGIN}/elsewhere`;
+        await expect(manager.publishLocalProject(PROJECT, ORIGIN)).rejects.toThrow(/already connected/);
+        lore.remote.value = null;
+        await expect(manager.publishLocalProject(PROJECT, "lore://other:1")).resolves.toEqual({ ok: false, problem: { kind: "no-token" } });
+        expect(commit).not.toHaveBeenCalled();
+        expect(init).not.toHaveBeenCalled();
+        expect(server.create).not.toHaveBeenCalled();
+    });
+});
+
 describe("whose sign-in publishing uses", () => {
     function sessionUses(): Array<{ userId: string | null }> {
         return (state.get("versionControl.serverSessionProjects") as Array<{ userId: string | null }>) ?? [];

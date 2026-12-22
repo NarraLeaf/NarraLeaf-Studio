@@ -22,12 +22,14 @@ import { forgetServerProject, serverCan, serverDisplayName, useServers } from "@
 import type { VcsServerProject, VcsServerSession } from "@shared/types/vcs";
 import { AddServerModal } from "@/apps/settings/panels";
 import { localCopyOf } from "./localCopy";
+import { SERVER_PROBLEM_KEYS } from "./serverProblemKeys";
 import { ServerProjectDetailView } from "./ServerProjectDetail";
 import {
     CloneProjectDialog,
     ProjectAction,
     isEmptyOnServer,
     lastVersionLine,
+    nameServerProject,
     openProjectPath,
     useLocalRepositories,
     useNewTeamProject,
@@ -79,6 +81,8 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
     // The team project whose server is being signed in to, which opens once that is done.
     const [signingIn, setSigningIn] = useState<{ project: RecentlyOpenedProject; team: TeamProjectFacts } | null>(null);
     const signedInTo = useRef(false);
+    // The project on this machine alone that is being put on the account's server.
+    const [uploadTarget, setUploadTarget] = useState<RecentlyOpenedProject | null>(null);
 
     // The Team server the account menu shows, and - under `team.projectsPlacement = "projects"`,
     // the default - the projects on it that this disk has no copy of yet, listed after the ones
@@ -361,6 +365,12 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
                 id: "details",
                 label: t("launcher.projects.team.details"),
                 onClick: () => setDetailTarget(serverProjectByPath.get(normalizeProjectPath(project.path)) ?? null),
+            }] : []),
+            // A project on this machine alone, and a server to put it on.
+            ...(!isMissing && team === undefined && teamSession !== null ? [{
+                id: "upload",
+                label: t("launcher.projects.team.upload.action", { server: serverDisplayName(teamSession) }),
+                onClick: () => setUploadTarget(project),
             }] : []),
             // The one place a team project's server is changed from: outside it.
             ...(team ? [{
@@ -791,6 +801,19 @@ export function ProjectsTab({ incomingError = null }: { incomingError?: { messag
                         setTeamGate(null);
                         void openRecent(project);
                     }}
+                />
+            )}
+
+            {uploadTarget && teamSession && (
+                <UploadProjectDialog
+                    project={uploadTarget}
+                    session={teamSession}
+                    onUploaded={project => {
+                        setUploadTarget(null);
+                        void reloadTeamProjects();
+                        void openRecent(project);
+                    }}
+                    onClose={() => setUploadTarget(null)}
                 />
             )}
 
@@ -1261,6 +1284,80 @@ function TeamProjectGateDialog({
                     {error}
                 </div>
             )}
+        </Modal>
+    );
+}
+
+/**
+ * Put a project on this machine on the account's server, and open it there.
+ *
+ * Everything about it goes: its content and the versions it has. It stays where it is on this
+ * disk and becomes the author's copy of the team project.
+ */
+function UploadProjectDialog({
+    project,
+    session,
+    onUploaded,
+    onClose,
+}: {
+    project: RecentlyOpenedProject;
+    session: VcsServerSession;
+    onUploaded: (project: RecentlyOpenedProject) => void;
+    onClose: () => void;
+}) {
+    const { t } = useTranslation();
+    const [busy, setBusy] = useState(false);
+    const [failure, setFailure] = useState<string | null>(null);
+    const server = serverDisplayName(session);
+
+    const upload = async () => {
+        setBusy(true);
+        setFailure(null);
+        // No name: it goes under its app id, which the main process reads out of the project.
+        const sent = await getInterface().vcs.publishProject(project.path, session.remoteOrigin, "").catch(() => null);
+        if (sent?.success && sent.data.ok) {
+            await nameServerProject(session.remoteOrigin, project.path, project.name);
+            onUploaded(project);
+            return;
+        }
+        setBusy(false);
+        if (sent?.success && !sent.data.ok) setFailure(t(SERVER_PROBLEM_KEYS[sent.data.problem.kind]));
+        else setFailure(t(sent?.code === "recent-project-open" ? "launcher.projects.team.errorOpen" : "launcher.projects.team.upload.failed"));
+    };
+
+    return (
+        <Modal
+            isOpen
+            // Not closed from outside while it is sending: closing it would read as stopping it.
+            onClose={() => { if (!busy) onClose(); }}
+            title={t("launcher.projects.team.upload.title", { server })}
+            size="sm"
+            footer={
+                <div className="flex items-center gap-2">
+                    <button
+                        type="button"
+                        className={dialogFooterButtonClass({ variant: "secondary", disabled: busy })}
+                        onClick={onClose}
+                        disabled={busy}
+                    >
+                        {t("common.cancel")}
+                    </button>
+                    <button
+                        type="button"
+                        className={dialogFooterButtonClass({ variant: "primary", disabled: busy })}
+                        onClick={() => void upload()}
+                        disabled={busy}
+                        data-projects-action="upload"
+                    >
+                        {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                        {t(busy ? "launcher.projects.team.upload.busy" : "launcher.projects.team.upload.confirm")}
+                    </button>
+                </div>
+            }
+        >
+            <p className="text-sm text-fg">{t("launcher.projects.team.upload.message", { name: project.name, server })}</p>
+            <p className="mt-2 text-sm text-fg-muted">{t("launcher.projects.team.upload.note")}</p>
+            {failure && <p className="mt-3 text-sm text-danger" role="alert">{failure}</p>}
         </Modal>
     );
 }

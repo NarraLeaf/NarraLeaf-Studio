@@ -53,6 +53,7 @@ import {
 import { BaseApp } from "../../baseApp";
 import { Manager } from "../manager";
 import { getVcsAvailability, requireVcsBackend, type VcsBackend } from "./backend";
+import { readProjectConfigFromDir } from "../../utils/projectConfigFile";
 import { directoryHoldsNothing } from "../../utils/directoryHoldsNothing";
 // Type-only: erased at compile time, so no Lore module is reachable from here
 // at load time. See backend.ts for why that matters.
@@ -3200,6 +3201,39 @@ export class VcsManager extends Manager {
         await this.push(projectPath);
         this.app.logger.info("[Vcs] Published", root, "to", remoteOrigin, "as", name);
         return { ok: true };
+    }
+
+    /**
+     * Put a project that was made for this machine alone on a server, from outside it.
+     *
+     * What {@link publishProject} sends is the project's history, so what is on disk has to be in
+     * it first: a project under no version control is put under it, and one with changes no version
+     * holds has them recorded. Nothing of that is done for a server this installation cannot reach
+     * or for a project that already has one, both of which `publishProject` would refuse after it.
+     *
+     * Named after its app id, as a project the wizard makes for a server is.
+     */
+    public async publishLocalProject(projectPath: string, remoteOrigin: string): Promise<VcsPublishOutcome> {
+        const root = projectRoot(projectPath);
+        this.refuseDistrustedServerUse(root);
+        if (this.serverCredentials(remoteOrigin) === null) {
+            return { ok: false, problem: { kind: "no-token" } };
+        }
+        const name = (await readProjectConfigFromDir(root))?.identifier?.trim() ?? "";
+        if (name === "") throw new Error(`${root} has no app id to publish it under`);
+        if (readRepositoryId(root) === undefined) {
+            await this.initRepository(projectPath);
+        } else {
+            if (await this.getRemote(root) !== null) {
+                throw new Error(`${root} is already connected to a server`);
+            }
+            try {
+                await this.commitWithKind(projectPath, "commit", DEFAULT_COMMIT_MESSAGE, {});
+            } catch (error) {
+                if (!isNothingToCommit(error)) throw error;
+            }
+        }
+        return this.publishProject(root, remoteOrigin, name, { newProject: true });
     }
 
     /**

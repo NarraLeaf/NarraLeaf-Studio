@@ -79,6 +79,15 @@ export const launcher = {
             details: "查看詳細資料",
             detailsTitle: "專案詳細資料",
             newOn: "在 {server} 上新建團隊專案",
+            upload: {
+                action: "上傳到 {server}…",
+                title: "上傳到 {server}",
+                message: "{name} 將成為 {server} 上的團隊專案。內容與版本歷史會一併上傳，本機的專案資料夾繼續使用",
+                note: "上傳後可在網頁控制台中新增成員",
+                confirm: "上傳",
+                busy: "正在上傳…",
+                failed: "未能上傳專案",
+            },
             clone: {
                 action: "複製",
                 hint: "複製 {name}",

@@ -5,7 +5,7 @@ import type { VcsLocalRepository, VcsServerProject, VcsServerSession } from "@sh
 
 /**
  * A team project in the launcher's list: marked as one, and asked about at the door while this
- * machine is not signed in to its server.
+ * machine is not signed in to its server - and a project on this machine alone, put on a server.
  */
 
 vi.mock("@/lib/i18n", async importOriginal => ({
@@ -174,6 +174,52 @@ describe("a team project in the launcher", () => {
 
         fireEvent.click(await screen.findByText("launcher.projects.team.deleteConfirm.confirm"));
         await waitFor(() => expect(bridge.trash).toHaveBeenCalledWith(PROJECT.path));
+    });
+});
+
+describe("a project on this machine alone", () => {
+    const upload = async () => {
+        bridge.servers = [signedIn()];
+        bridge.repositories = [{ ...PROJECT, repositoryId: SHARED_ID }];
+        bridge.settings = { "team.activeAccount": { remoteOrigin: ORIGIN, chosenAt: 1 } };
+        render(<ProjectsTab />);
+        await waitFor(() => expect(bridge.listServerProjects).toHaveBeenCalled());
+        fireEvent.contextMenu(row());
+        fireEvent.click(await screen.findByText("launcher.projects.team.upload.action(Blackwood Studio)"));
+        fireEvent.click(await screen.findByText("launcher.projects.team.upload.confirm"));
+    };
+
+    it("is put on the account's server, named there, and opened", async () => {
+        await upload();
+        await waitFor(() => expect(bridge.launch).toHaveBeenCalledWith({ projectPath: PROJECT.path }, true));
+        // No name: the main process reads the app id it goes under out of the project.
+        expect(bridge.publish).toHaveBeenCalledWith(PROJECT.path, ORIGIN, "");
+        expect(bridge.updated).toHaveBeenCalledWith({ project: SHARED_ID, title: PROJECT.name });
+    });
+
+    it("stays as it was when the server will not take it, and says why", async () => {
+        bridge.publish.mockResolvedValueOnce({ success: true, data: { ok: false, problem: { kind: "name-taken" } } });
+        await upload();
+        expect(await screen.findByText("launcher.servers.problem.nameTaken")).toBeTruthy();
+        expect(bridge.launch).not.toHaveBeenCalled();
+        expect(bridge.updated).not.toHaveBeenCalled();
+    });
+
+    it("is not offered one with no server signed in to, nor for a team project", async () => {
+        bridge.repositories = [{ ...PROJECT, repositoryId: SHARED_ID }];
+        const first = render(<ProjectsTab />);
+        fireEvent.contextMenu(row());
+        await screen.findByText("launcher.projects.removeFromRecent");
+        expect(document.body.textContent).not.toContain("launcher.projects.team.upload.action");
+        first.unmount();
+
+        bridge.servers = [signedIn()];
+        bridge.repositories = [{ ...PROJECT, repositoryId: SHARED_ID, remoteOrigin: ORIGIN }];
+        render(<ProjectsTab />);
+        await waitFor(() => expect(document.querySelector("[data-recent-team='connected']")).not.toBeNull());
+        fireEvent.contextMenu(row());
+        await screen.findByText("launcher.projects.team.gate.detach");
+        expect(document.body.textContent).not.toContain("launcher.projects.team.upload.action");
     });
 });
 
