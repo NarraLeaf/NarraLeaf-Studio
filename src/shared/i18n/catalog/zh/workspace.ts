@@ -887,6 +887,11 @@ export const workspace = {
             conflictFile: "{path}：团队同时修改过该文件，当前打开的是服务器版本",
             detachedHint: "本项目为团队项目的个人副本，重新连接后会将本地修改发回团队项目，团队同时修改过的内容会列出以供选择",
             reconnect: "重新连接到团队项目",
+            reconnecting: "正在重新连接，如弹出「服务器登录」窗口，请在其中选择后继续",
+            reconnectSignedOut: "未能重新连接：尚未登录该服务器",
+            reconnectUnused: "未能重新连接：未选择在该项目中使用此服务器的登录",
+            reconnectUnreachable: "未能重新连接：该服务器没有响应",
+            reconnectFailed: "未能重新连接，请检查与服务器的连接后重试",
         },
         // 产品名，写全称：作者是在这里认识它的。面板里其余各行仍称服务器为服务器。
         title: "NarraLeaf Team",
@@ -905,11 +910,6 @@ export const workspace = {
         // 向服务器问到的结果，只在有事可做时才画出来。一切正常的项目什么都不写：
         // 每天都在的一行「一切正常」没有人会读。
         notThere: "该服务器上没有此项目",
-            reconnecting: "正在重新连接，如弹出「服务器登录」窗口，请在其中选择后继续",
-            reconnectSignedOut: "未能重新连接：尚未登录该服务器",
-            reconnectUnused: "未能重新连接：未选择在该项目中使用此服务器的登录",
-            reconnectUnreachable: "未能重新连接：该服务器没有响应",
-            reconnectFailed: "未能重新连接，请检查与服务器的连接后重试",
         // 有响应、并且确实持有这个项目的服务器。在同步状态还无话可说时显示：
         // 地址旁边那个词会被读成是在说服务器，而工作区开始自己检查之后，
         //「未检查」就不再是事实了。
@@ -921,10 +921,9 @@ export const workspace = {
         presence: "协作",
         hereAlone: "只有本机",
         hereMany: "{count} 台设备",
-        commitTodos: {
-            title: "随该版本完成",
-            hint: "勾选的待办会在提交后标为完成，并记下是哪个版本完成的",
-            failed: "版本已提交，但有 {count} 条待办未能标为完成",
+        todos: {
+            title: "我的待办",
+            failed: "待办未能更新",
         },
         editingNotice: {
             here: "{name} 也在编辑此处（{since}）",

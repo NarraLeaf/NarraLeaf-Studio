@@ -13,6 +13,8 @@ import type { VersionSurface } from "../../hooks/useVersionSurface";
 import type { TeamProjectSurface } from "../../hooks/useTeamProject";
 import { TeamCollaboration } from "./TeamCollaboration";
 import { TeamRequestsSection } from "./TeamRequests";
+import { TeamTodos } from "./TeamTodos";
+import { useTeamDocuments } from "./TeamHistoryRail";
 import { teamServerFace } from "./teamFace";
 import { AuthorIdentity } from "../../components/layout/AuthorIdentity";
 
@@ -95,7 +97,10 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
     // row that puts the question rather than signing in again.
     const unused = remote !== null && serverSession === null && availableSession !== null;
     const noAccount = !unused && (surface.remoteNeedsSignIn || (!serverSession && remote !== null));
-    const verdict = teamServerFace(team.state, syncState);
+    // Followed through its server, the project has no commits to send or fetch: how a branch stands
+    // against the server is a question about something this project no longer does.
+    const followed = useTeamDocuments().view !== null;
+    const verdict = teamServerFace(team.state, followed ? null : syncState);
     // The name the server answers to, from whichever sign-in this machine holds for it - the one
     // this project uses, or the one it could. A server this machine has no account on is the
     // single case with no name to read, and its address is then all there is to call it by.
@@ -181,6 +186,8 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                         nothing at all until the server has confirmed it holds this project. */}
                     <TeamCollaboration team={team} />
 
+                    <TeamTodos />
+
                     {/* Who the next version is recorded as. Two shapes for two mechanisms, and the
                         dialog never shows both: a session's account wins over anything in settings
                         (`VcsManager.resolveIdentity`), so a name field beside a signed-in account
@@ -227,7 +234,7 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                             Team side, from an exported project package. Once a project is one, which
                             server it works with is changed from outside it: the launcher converts it,
                             and Settings signs out. */}
-                        {remote !== null && (
+                        {remote !== null && !followed && (
                             <TeamAction
                                 label={t("workspace.shell.versionControl.server.check")}
                                 onClick={surface.checkRemote}

@@ -945,6 +945,11 @@ export const workspace = {
             conflictFile: "{path}: also changed by the team; the server version is open",
             detachedHint: "This is a personal copy of a team project. Reconnecting sends later changes to the team project; anything the team also changed is listed to choose from.",
             reconnect: "Reconnect to the team project",
+            reconnecting: "Reconnecting. If a window asks whether this project uses your sign-in, answer it to continue",
+            reconnectSignedOut: "Not reconnected: Studio is not signed in to this server",
+            reconnectUnused: "Not reconnected: this project does not use the sign-in for this server",
+            reconnectUnreachable: "Not reconnected: the server is not answering",
+            reconnectFailed: "Not reconnected. Check the connection to the server and try again",
         },
         // The product name, said in full, because this is where an author meets it. Every other
         // line in the panel calls a server a server.
@@ -964,11 +969,6 @@ export const workspace = {
         // The project is pointed at a server this machine has no account on. Said as a state,
         // with the row that fixes it directly underneath.
         noAccountHere: "This machine has no account on that server.",
-            reconnecting: "Reconnecting. If a window asks whether this project uses your sign-in, answer it to continue",
-            reconnectSignedOut: "Not reconnected: Studio is not signed in to this server",
-            reconnectUnused: "Not reconnected: this project does not use the sign-in for this server",
-            reconnectUnreachable: "Not reconnected: the server is not answering",
-            reconnectFailed: "Not reconnected. Check the connection to the server and try again",
         // The machine has an account on that server and this project does not use it: never asked,
         // or answered no. Said as a state, with the row that changes it underneath.
         signInUnused: "This project does not use the sign-in for that server.",
@@ -1000,10 +1000,9 @@ export const workspace = {
         // How many installations have this project open, this one included.
         hereAlone: "Only this machine",
         hereMany: "{count} machines",
-        commitTodos: {
-            title: "Finished by this version",
-            hint: "Ticked to-dos are marked done after the commit, with the version that finished them",
-            failed: "The version was recorded, but {count} to-dos could not be marked done",
+        todos: {
+            title: "My to-dos",
+            failed: "The to-do was not updated",
         },
         editingNotice: {
             here: "{name} is editing this too ({since}).",

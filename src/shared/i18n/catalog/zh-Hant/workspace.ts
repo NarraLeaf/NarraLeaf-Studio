@@ -895,10 +895,9 @@ export const workspace = {
             presence: "協作",
             hereAlone: "只有本機",
             hereMany: "{count} 台裝置",
-            commitTodos: {
-                title: "隨該版本完成",
-                hint: "勾選的待辦會在提交後標為完成，並記下是哪個版本完成的",
-                failed: "版本已提交，但有 {count} 條待辦未能標為完成"
+            todos: {
+                title: "我的待辦",
+                failed: "待辦未能更新",
             },
             editingNotice: {
                 here: "{name} 也在編輯此處（{since}）",
