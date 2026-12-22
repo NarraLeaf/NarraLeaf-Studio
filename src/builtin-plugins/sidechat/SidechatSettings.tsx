@@ -516,6 +516,7 @@ function ModelCard({
                             />
                         </div>
                     </div>
+                    <div className="text-2xs leading-4 text-fg-subtle">{tr.t("tokensHint")}</div>
                     <div>
                         <div className="text-xs text-fg-muted">{tr.t("reasoningLevel")}</div>
                         <div className="mt-1 grid grid-cols-4 gap-1.5" role="group" aria-label={tr.t("reasoningLevel")}>
@@ -620,6 +621,7 @@ function ProviderEditor({
                     ]}
                     onChange={value => onChange({ protocol: value === "anthropic" ? "anthropic" : "openai" })}
                 />
+                <div className="mt-1 text-2xs leading-4 text-fg-subtle">{tr.t("protocolHint")}</div>
             </div>
             <div>
                 <div className="text-xs text-fg-muted">{tr.t("credentialLabel")}</div>
@@ -646,6 +648,7 @@ function ProviderEditor({
                         {credential === "set" ? tr.t("credentialReplace") : tr.t("credentialEnter")}
                     </ui.Button>
                 </div>
+                <div className="mt-1 text-2xs leading-4 text-fg-subtle">{tr.t("credentialHint")}</div>
             </div>
             <div>
                 <div className="text-xs text-fg-muted">{tr.t("baseUrl")}</div>
