@@ -155,7 +155,9 @@ function makeApp(options: { frozen?: boolean; storageFails?: boolean; secrets?: 
         remove: vi.fn(async (ref: { namespace: string; key: string }) => {
             return answer({ removed: storageDocuments.delete(ref.namespace + "/" + ref.key) });
         }),
-        list: vi.fn(async () => answer({ keys: [...storageDocuments.keys()] })),
+        list: vi.fn(async (namespace: string) => answer({
+            keys: [...storageDocuments.keys()].filter(id => id.startsWith(namespace + "/")).map(id => id.slice(namespace.length + 1)),
+        })),
     };
     const app = {
         services: {
@@ -800,6 +802,26 @@ describe("sending a message", () => {
         expect(sent[0].headers).toMatchObject({ "x-draft": "yes" });
     });
 
+    it("asks once for a list that is already on its way, and again after it has come", async () => {
+        const { app, written, sent } = makeApp();
+        written.settings = SETTINGS;
+        const session = new SidechatSession(app);
+        await session.load();
+        const [first, second] = await Promise.all([
+            session.fetchModels(SETTINGS.providers[0]),
+            session.fetchModels({ ...SETTINGS.providers[0] }),
+        ]);
+        expect(sent).toHaveLength(1);
+        expect(second).toEqual(first);
+        await session.fetchModels(SETTINGS.providers[0]);
+        expect(sent).toHaveLength(2);
+        await Promise.all([
+            session.fetchModels(SETTINGS.providers[0]),
+            session.fetchModels({ ...SETTINGS.providers[0], baseUrl: "https://other.example" }),
+        ]);
+        expect(sent).toHaveLength(4);
+    });
+
     it("has nothing that answers a write question: the host asks in its own window", async () => {
         const { app, agent } = makeApp();
         const session = new SidechatSession(app);
@@ -1051,5 +1073,64 @@ describe("several conversations", () => {
         expect(blank.getSnapshot().sessions).toHaveLength(1);
         await blank.open(openId!);
         expect(blank.getSnapshot().entries).toEqual(entries);
+    });
+});
+
+describe("conversations that will not read back", () => {
+    const said = async (options: Parameters<typeof makeApp>[0] = {}) => {
+        const made = makeApp({ secrets: [{ name: "api.anthropic.com", available: true }], ...options });
+        made.written.settings = SETTINGS;
+        const session = new SidechatSession(made.app);
+        await session.load();
+        await session.send("first");
+        await session.startNew();
+        await session.send("second");
+        return { ...made, ids: session.getSnapshot().sessions.map(summary => summary.id) };
+    };
+    const reopened = async (app: PluginApp) => {
+        const session = new SidechatSession(app);
+        await session.load();
+        return session;
+    };
+
+    it("are listed again from their own documents when the list is damaged, which is kept", async () => {
+        const { app, storageDocuments, ids } = await said();
+        storageDocuments.set("sessions/index", { version: 1, sessions: "gone" });
+        const session = await reopened(app);
+        expect(session.getSnapshot().sessions.map(summary => summary.title).sort()).toEqual(["first", "second"]);
+        await session.open(ids[1]);
+        expect(session.getSnapshot().entries[0]).toMatchObject({ kind: "user", text: "first" });
+        await session.send("more");
+        expect([...storageDocuments.entries()].filter(([id]) => id.startsWith("unreadable/")).map(([, value]) => value)).toEqual([{ version: 1, sessions: "gone" }]);
+        expect((storageDocuments.get("sessions/index") as { sessions: unknown[] }).sessions).toHaveLength(2);
+    });
+
+    it("say so when one is opened, and stay as they are", async () => {
+        const { app, storageDocuments, ids } = await said();
+        storageDocuments.set("sessions/session-" + ids[1], { version: 1, entries: "gone" });
+        const session = await reopened(app);
+        await session.open(ids[1]);
+        expect(session.getSnapshot().error?.kind).toBe("unreadable");
+        await session.send("more");
+        expect(storageDocuments.get("sessions/session-" + ids[1])).toEqual({ version: 1, entries: "gone" });
+        expect(session.getSnapshot().sessions.map(summary => summary.id)).toContain(ids[1]);
+    });
+
+    it("are not dropped from the list by a save made while the list could not be read", async () => {
+        const { app, storage, storageDocuments } = await said();
+        const read = storage.read.getMockImplementation()!;
+        let failures = 1;
+        storage.read.mockImplementation(async ref => {
+            if (ref.key === "index" && failures > 0) {
+                failures -= 1;
+                return { success: false as const, error: "the file is locked" } as never;
+            }
+            return read(ref);
+        });
+        const session = await reopened(app);
+        expect(session.getSnapshot()).toMatchObject({ sessions: [], error: { kind: "unreadable" } });
+        await session.send("third");
+        expect(session.getSnapshot().sessions.map(summary => summary.title).sort()).toEqual(["first", "second", "third"]);
+        expect((storageDocuments.get("sessions/index") as { sessions: unknown[] }).sessions).toHaveLength(3);
     });
 });

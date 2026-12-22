@@ -1288,6 +1288,8 @@ export const story = {
         }
     },
     pluginActionFallbackDetail: "外掛故事動作",
+    pluginActionFailed: "無法新增“{name}”",
+    pluginActionNoAnswer: "外掛沒有回應",
     command: {
         background: {
             label: "背景",

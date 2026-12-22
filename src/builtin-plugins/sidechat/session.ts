@@ -26,17 +26,20 @@ import type {
     PluginAgentToolSummary,
     PluginApp,
 } from "narraleaf-studio/plugin";
-import { messagesForRequest, runExchange, type SidechatTurnView, type ToolsBridge } from "./conversation";
+import { condenseToFit, messagesForRequest, runExchange, type SidechatTurnView, type ToolsBridge } from "./conversation";
 import {
     CONVERSATION_KEY,
     CONVERSATION_NAMESPACE,
     MAX_SESSIONS,
     SESSIONS_NAMESPACE,
     SESSION_INDEX_KEY,
+    SESSION_KEY_PREFIX,
+    UNREADABLE_NAMESPACE,
     createSessionId,
     restoreConversation,
     restoreSessionIndex,
     sessionKey,
+    sessionStartedAt,
     storeConversation,
     storeSessionIndex,
     titleOf,
@@ -90,6 +93,9 @@ export const DEFAULT_SETTINGS: SidechatSettings = {
     activeProviderId: "",
     activeModelId: "",
 };
+
+/** The largest a saved conversation is written: the store takes 4 MB per value. */
+const STORED_BYTES_MAX = 3.5 * 1024 * 1024;
 
 /** The namespace the settings are stored under; the file is `plugin__<id>__settings.json`. */
 const STORAGE_NAMESPACE = "settings";
@@ -419,6 +425,9 @@ export class SidechatSession {
     private entryCounter = 0;
     private disposed = false;
     private settingsQueue: Promise<unknown> = Promise.resolve();
+    /** The list on this machine is in `sessions`. Until it is, writing the list would drop what it names. */
+    private indexRead = false;
+    private readonly modelRequests = new Map<string, Promise<SidechatModelListing[]>>();
 
     constructor(private readonly app: PluginApp) {}
 
@@ -643,8 +652,22 @@ export class SidechatSession {
      * Fetch the models a provider offers, through the same relay and sealed credential. Takes the
      * provider from the dialog draft rather than saved settings, so models can be fetched before
      * the provider is saved.
+     *
+     * Asked again while the same list is on its way, it answers with that one: the address may be
+     * waiting for the author's permission, and a second request would ask for it a second time.
      */
-    public async fetchModels(provider: Pick<SidechatProviderConfig, "protocol" | "baseUrl" | "secretName" | "headers">): Promise<SidechatModelListing[]> {
+    public fetchModels(provider: Pick<SidechatProviderConfig, "protocol" | "baseUrl" | "secretName" | "headers">): Promise<SidechatModelListing[]> {
+        const key = JSON.stringify([provider.protocol, provider.baseUrl, provider.secretName, provider.headers]);
+        const underWay = this.modelRequests.get(key);
+        if (underWay) {
+            return underWay;
+        }
+        const request = this.requestModels(provider).finally(() => this.modelRequests.delete(key));
+        this.modelRequests.set(key, request);
+        return request;
+    }
+
+    private async requestModels(provider: Pick<SidechatProviderConfig, "protocol" | "baseUrl" | "secretName" | "headers">): Promise<SidechatModelListing[]> {
         if (provider.baseUrl.trim() === "") {
             throw new SidechatError("not_found", "The provider has no base URL yet.");
         }
@@ -748,6 +771,7 @@ export class SidechatSession {
                 id: `turn-${this.entryCounter}`,
                 signal: controller.signal,
                 supportsImage: modelConfig.supportsImage,
+                contextLength: modelConfig.contextLength,
                 startedAt,
                 titleOf: (toolName: string) => titles.get(toolName) ?? toolName,
                 onView: view => {
@@ -805,6 +829,10 @@ export class SidechatSession {
                 throw new Error(answer.error ?? "Studio refused the request");
             }
             const stored = answer.data.found ? restoreConversation(answer.data.value) : null;
+            if (answer.data.found && !stored) {
+                this.patch({ error: new SidechatError("unreadable", id) });
+                return;
+            }
             this.messages.length = 0;
             this.entryCounter = 0;
             if (stored) {
@@ -864,9 +892,13 @@ export class SidechatSession {
             return;
         }
         try {
+            const stored = (messages: readonly SidechatMessage[]) =>
+                storeConversation(this.snapshot.entries, messagesForRequest(messages), this.entryCounter);
+            const fits = (messages: readonly SidechatMessage[]) =>
+                new TextEncoder().encode(JSON.stringify(stored(messages))).length <= STORED_BYTES_MAX;
             const answer = await this.storage.write(
                 { namespace: SESSIONS_NAMESPACE, key: sessionKey(id) },
-                storeConversation(this.snapshot.entries, messagesForRequest(this.messages), this.entryCounter),
+                stored(fits(this.messages) ? this.messages : condenseToFit(this.messages, fits)),
             );
             if (!answer.success) {
                 throw new Error(answer.error ?? "Studio refused the request");
@@ -892,6 +924,12 @@ export class SidechatSession {
             return;
         }
         try {
+            if (!this.indexRead) {
+                const index = await this.readIndex();
+                const known = new Set(this.sessions.map(summary => summary.id));
+                this.sessions = [...this.sessions, ...(index?.sessions ?? []).filter(summary => !known.has(summary.id))];
+                this.patch({ sessions: [...this.sessions] });
+            }
             const answer = await this.storage.write(
                 { namespace: SESSIONS_NAMESPACE, key: SESSION_INDEX_KEY },
                 storeSessionIndex(this.activeId, this.sessions),
@@ -962,17 +1000,43 @@ export class SidechatSession {
                 return;
             }
             await this.adoptLegacyConversation();
-        } catch {
+        } catch (error) {
             // The conversation stays empty; sending a message starts a new one.
+            this.patch({ error: new SidechatError("unreadable", error instanceof Error ? error.message : String(error)) });
         }
     }
 
-    private async readIndex() {
+    private async readIndex(): Promise<SessionIndex | null> {
         const answer = await this.storage.read({ namespace: SESSIONS_NAMESPACE, key: SESSION_INDEX_KEY });
         if (!answer.success) {
             throw new Error(answer.error ?? "Studio refused the request");
         }
-        return answer.data.found ? restoreSessionIndex(answer.data.value) : null;
+        const index = answer.data.found
+            ? restoreSessionIndex(answer.data.value) ?? await this.rebuildIndex(answer.data.value)
+            : null;
+        this.indexRead = true;
+        return index;
+    }
+
+    /**
+     * The list made again from the conversations themselves, when the stored one is not a list. That
+     * one is put aside first, as the new one is written in its place.
+     */
+    private async rebuildIndex(unreadable: unknown): Promise<SessionIndex> {
+        const kept = await this.storage.write({ namespace: UNREADABLE_NAMESPACE, key: `index-${Date.now().toString(36)}` }, unreadable);
+        const listed = await this.storage.list(SESSIONS_NAMESPACE);
+        if (!kept.success || !listed.success) {
+            throw new Error((!kept.success ? kept.error : undefined) ?? (!listed.success ? listed.error : undefined) ?? "Studio refused the request");
+        }
+        const sessions: SidechatSessionSummary[] = [];
+        for (const key of listed.data.keys.filter(name => name.startsWith(SESSION_KEY_PREFIX))) {
+            const id = key.slice(SESSION_KEY_PREFIX.length);
+            const document = await this.storage.read({ namespace: SESSIONS_NAMESPACE, key });
+            const stored = document.success && document.data.found ? restoreConversation(document.data.value) : null;
+            const at = sessionStartedAt(id);
+            sessions.push({ id, title: stored ? titleOf(stored.entries) : "", createdAt: at, updatedAt: at });
+        }
+        return storeSessionIndex(null, sessions.sort((left, right) => right.updatedAt - left.updatedAt).slice(0, MAX_SESSIONS));
     }
 
     private async adoptLegacyConversation(): Promise<void> {
@@ -1007,6 +1071,7 @@ export class SidechatSession {
         }
         const stored = restoreConversation(answer.data.value);
         if (!stored) {
+            this.patch({ error: new SidechatError("unreadable", id) });
             return;
         }
         this.messages.length = 0;

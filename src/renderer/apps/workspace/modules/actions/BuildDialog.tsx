@@ -68,6 +68,7 @@ import type {
     DependencyStatus,
     ProjectDependencyResolution,
     ProjectDependencyTable,
+    ProjectPluginDependency,
 } from "@shared/types/pluginDependencies";
 import { getInterface } from "@/lib/app/bridge";
 import { openProjectPanel } from "../project";
@@ -219,13 +220,21 @@ export type BuildPluginEntry = {
  * names is actually installed here, and a plugin that is suppressed ships in a game that cannot use
  * it - which is the one fact about this list worth crossing a dialog for. The table alone is still
  * worth showing when no resolution exists yet: it names what ships.
+ *
+ * The table names more than ships. The build packages a plugin's runtime entry, and only where the
+ * project uses one of its types (`selectProjectRuntimePlugins`), so a plugin that works in the
+ * editor alone and one the project only keeps data for are left out here as they are there. One
+ * that is not installed stays: what it has cannot be read, and the author needs to see it is gone.
  */
 export function buildPluginEntries(
     resolution: ProjectDependencyResolution | null,
-    table?: ProjectDependencyTable | null,
+    table: ProjectDependencyTable | null | undefined,
+    installed: readonly { pluginId: string; manifest: { entries?: { runtime?: string } } }[],
 ): BuildPluginEntry[] {
+    const editorOnly = new Set(installed.filter(plugin => !plugin.manifest.entries?.runtime).map(plugin => plugin.pluginId));
+    const ships = (dependency: ProjectPluginDependency) => dependency.hard && !editorOnly.has(dependency.id);
     if (resolution) {
-        return resolution.entries.map(entry => ({
+        return resolution.entries.filter(entry => ships(entry.dependency)).map(entry => ({
             id: entry.dependency.id,
             label: entry.dependency.name?.trim() || entry.dependency.id,
             version: entry.dependency.authoredVersion,
@@ -236,7 +245,7 @@ export function buildPluginEntries(
             ...(entry.installedLocalized ? { localized: entry.installedLocalized } : {}),
         }));
     }
-    return (table?.plugins ?? []).map(plugin => ({
+    return (table?.plugins ?? []).filter(ships).map(plugin => ({
         id: plugin.id,
         label: plugin.name?.trim() || plugin.id,
         version: plugin.authoredVersion,
@@ -1874,6 +1883,7 @@ async function openBuildDialogNow(workspace: Workspace): Promise<void> {
     if (!installedPlugins.success) {
         console.warn("[build] installed plugins unavailable", installedPlugins.error);
     }
+    const pluginList = installedPlugins.success ? installedPlugins.data.plugins : [];
 
     const info: BuildDialogInfo = {
         hostPlatform,
@@ -1894,7 +1904,7 @@ async function openBuildDialogNow(workspace: Workspace): Promise<void> {
             publisherId: readPlayerProjectSettings(projectConfig.app).publisherId,
             author: projectConfig.metadata?.author ?? "",
         },
-        configurablePlugins: installedPlugins.success ? installedPlugins.data.plugins : [],
+        configurablePlugins: pluginList,
         locales: localization.sourceLocale
             ? localization.locales.map(locale => ({
                 name: locale.displayName || locale.code,
@@ -1919,6 +1929,7 @@ async function openBuildDialogNow(workspace: Workspace): Promise<void> {
     const initialPlugins = buildPluginEntries(
         dependencyService?.getResolution() ?? null,
         projectService.getDependencyTable(),
+        pluginList,
     );
 
     // A parked draft wins over the persisted selection: it is what the user was
@@ -2009,7 +2020,7 @@ async function openBuildDialogNow(workspace: Workspace): Promise<void> {
                     }
                     try {
                         // The author's Rescan, so it releases a plugin held back for its version.
-                        return buildPluginEntries(await rescanProjectDependencies(context));
+                        return buildPluginEntries(await rescanProjectDependencies(context), null, pluginList);
                     } catch (error) {
                         uiService.showNotification(error instanceof Error ? error.message : String(error), "error");
                         throw error;

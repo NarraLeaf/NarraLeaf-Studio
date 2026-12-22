@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetWindowOverlayHostForTests } from "@/lib/components/layout/windowOverlayHost";
-import { DRAWN_FOR_ATTRIBUTE, REALM_MENU_MAX_ROWS, StandInLayer, clampToFrame, sanitizeStandIn, standInOwner, standInTitle, type StandInState } from "./hostStandIns";
+import { DRAWN_FOR_ATTRIBUTE, REALM_MENU_MAX_ROWS, REALM_STANDIN_ICONS_MAX_LENGTH, StandInLayer, clampToFrame, sanitizeStandIn, standInOwner, standInTitle, type StandInState } from "./hostStandIns";
 import { REALM_STANDIN_MAX_ITEMS } from "./protocol";
 
 afterEach(cleanup);
@@ -79,6 +79,29 @@ describe("what a plugin asks Studio to draw, checked", () => {
         // Only the words field is cut to a part of its box.
         expect(sanitizeStandIn(ask("select", { options: [] }, { clip: { x: 0, y: 0, width: 1, height: 1 } }), noIcon).state.clip).toBeUndefined();
         expect(() => sanitizeStandIn(ask("wordsField", {}, { clip: "all of it" }), noIcon)).toThrow(/visible part/);
+    });
+
+    it("draws many rows of one icon from one image, and only so much of many different ones", () => {
+        const icon = vi.fn((raw: unknown) => (raw as { svg: string }).svg.slice(0, 8));
+        const folder = { svg: `<svg>${"x".repeat(16_000)}</svg>` };
+        const same = sanitizeStandIn(ask("select", { options: Array.from({ length: 1000 }, (_, index) => ({ value: index, icon: { ...folder } })) }), icon).state;
+        expect(icon).toHaveBeenCalledTimes(1);
+        expect((same.props as { options: Array<{ icon: unknown }> }).options.every(option => option.icon !== undefined)).toBe(true);
+
+        icon.mockClear();
+        const each = (index: number) => ({ svg: `<svg>${index}${"x".repeat(16_000)}</svg>` });
+        const different = sanitizeStandIn(ask("contextMenu", {
+            position: { x: 0, y: 0 },
+            items: Array.from({ length: 100 }, (_, index) => ({ id: `r${index}`, label: "row", icon: each(index) })),
+        }), icon).state;
+        const rows = (different.props as { items: Array<{ icon: unknown; label: string }> }).items;
+        expect(icon.mock.calls.length).toBeLessThanOrEqual(REALM_STANDIN_ICONS_MAX_LENGTH / 16_000);
+        // The rows are all there; what is past the limit goes without its icon.
+        expect(rows).toHaveLength(100);
+        expect(rows[0]!.icon).toBeDefined();
+        expect(rows[99]!.icon).toBeUndefined();
+        // And a select says so when what an option stands for is a document rather than a key.
+        expect(() => sanitizeStandIn(ask("select", { options: [{ value: "x".repeat(5000) }] }), icon)).toThrow(/longer than/);
     });
 
     it("caps how much it will draw", () => {
@@ -384,6 +407,17 @@ describe("where what floats over the window for a plugin is drawn", () => {
         expect(guest.previousElementSibling).toBe(dialog);
         expect(guest.parentElement).toBe(dialog.parentElement);
         expect(guest.style.zIndex).toBe("50");
+    });
+
+    it("lets a combobox's list out of the box its field is drawn in, into that same layer", () => {
+        const { root } = windowed([state("combobox", { value: "a", options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }] })]);
+        const field = root.querySelector("input")!;
+        fireEvent.focus(field);
+        const guest = screen.getByText("Beta").closest<HTMLElement>(".nl-guest-layer");
+        expect(guest?.parentElement).toBe(root);
+        // Whose it is stays readable on it, as on every list drawn for a plugin.
+        expect(guest!.getAttribute(DRAWN_FOR_ATTRIBUTE)).toBe("plugin-7");
+        expect(guest!.contains(field)).toBe(false);
     });
 
     it("takes the layer away with what was drawn in it", () => {

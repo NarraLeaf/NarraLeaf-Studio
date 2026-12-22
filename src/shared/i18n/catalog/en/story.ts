@@ -1515,6 +1515,9 @@ export const story = {
         },
     },
     pluginActionFallbackDetail: "Plugin story action",
+    /** A plugin's action picked from the menu that made no row; the reason is the detail. */
+    pluginActionFailed: "“{name}” could not be added",
+    pluginActionNoAnswer: "The plugin did not respond",
     /**
      * Labels for every command menu, keyed by command spec id (`story.command.<id>.label`).
      * The single source since A1: the sidebar's own `actionCommand` table (about 114 keys naming

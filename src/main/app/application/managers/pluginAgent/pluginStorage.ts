@@ -38,6 +38,12 @@ import { devModeProjectDirectoryName } from "../window/handlers/devModeSaveActio
  * the previous version rather than half of the new one. Writes to one file are serialised here,
  * because each is a read-modify-write of the same document.
  *
+ * ## A file that is not a store any more
+ *
+ * One cut short or edited by hand would refuse every read and write of its namespace from then on.
+ * It is renamed beside itself and the call that met it fails, saying so; the next one starts an
+ * empty store. A file a newer Studio wrote is whole and is left where it is.
+ *
  * Comments in English per project convention.
  */
 
@@ -93,14 +99,16 @@ export class PluginStorage {
 
     public async read(window: AppWindow, pluginId: string, ref: PluginStorageRef): Promise<PluginStorageReadResult> {
         const { namespace, key } = checkRef(ref);
-        const document = await this.load(await this.fileOf(window, pluginId, namespace));
+        const file = await this.fileOf(window, pluginId, namespace);
+        const document = await this.exclusive(file, () => this.load(file));
         return document && Object.prototype.hasOwnProperty.call(document.values, key)
             ? { found: true, value: document.values[key] }
             : { found: false };
     }
 
     public async list(window: AppWindow, pluginId: string, namespace: string): Promise<PluginStorageListResult> {
-        const document = await this.load(await this.fileOf(window, pluginId, checkNamespace(namespace)));
+        const file = await this.fileOf(window, pluginId, checkNamespace(namespace));
+        const document = await this.exclusive(file, () => this.load(file));
         return { keys: document ? Object.keys(document.values) : [] };
     }
 
@@ -161,14 +169,22 @@ export class PluginStorage {
             }
             throw error;
         }
+        let newer = false;
         try {
-            const parsed = JSON.parse(text) as Partial<StoreDocument>;
+            const parsed = JSON.parse(text) as Partial<Omit<StoreDocument, "version">> & { version?: unknown };
+            newer = typeof parsed?.version === "number" && parsed.version > 1;
             if (!parsed || parsed.version !== 1 || typeof parsed.values !== "object" || parsed.values === null || Array.isArray(parsed.values)) {
                 throw new Error("unexpected shape");
             }
             return { version: 1, values: parsed.values as Record<string, unknown> };
         } catch (error) {
-            throw new Error(`The plugin storage file could not be read: ${file}: ${error instanceof Error ? error.message : String(error)}`);
+            const reason = error instanceof Error ? error.message : String(error);
+            if (newer) {
+                throw new Error(`The plugin storage file could not be read: ${file} was written by a newer Studio.`);
+            }
+            const kept = `${file}.unreadable-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+            await fs.rename(file, kept);
+            throw new Error(`The plugin storage file could not be read: ${reason}. It was kept as ${kept}, and the store is empty from here on.`);
         }
     }
 

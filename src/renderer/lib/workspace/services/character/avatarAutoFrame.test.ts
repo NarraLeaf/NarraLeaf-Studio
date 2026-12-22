@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Character } from "./Character";
-import { applyAutoFrames, autoFrameAvatars, avatarKeysAfterArtChange, captureAvatarLooks, planAutoFrame } from "./avatarAutoFrame";
+import { applyAutoFrames, autoFrameAfterArtChange, autoFrameAvatars, avatarKeysAfterArtChange, captureAvatarLooks, planAutoFrame } from "./avatarAutoFrame";
 import { Services, type WorkspaceContext } from "../services";
 import { AssetType } from "../assets/assetTypes";
 
@@ -139,6 +139,40 @@ describe("autoFrameAvatars", () => {
 
 describe("framing avatars after an art edit", () => {
     afterEach(() => vi.unstubAllGlobals());
+
+    /** The run after p1's picture was replaced; `during` happens while the detector looks at the new one. */
+    async function afterReplacing(during: (character: Character) => void = () => undefined) {
+        const { ctx, detect } = setup({ "new-art": crop });
+        const character = preset();
+        character.profile.appearance.setAvatarPortrait("p1", null);
+        const before = Character.fromJSON(structuredClone(character.toJSON()));
+        character.profile.appearance.setPoseAsset("p1", "new-art");
+        const committed: { follows?: (earlier: Character) => boolean }[] = [];
+        const cast = {
+            getCharacter: () => character,
+            commitCharacterRecord: (_record: unknown, _label: unknown, follows?: (earlier: Character) => boolean) => { committed.push({ follows }); return true; },
+        };
+        const get = ctx.services.get.bind(ctx.services);
+        const withCast = { services: { get: (name: Services) => name === Services.Character ? cast : get(name) } } as unknown as WorkspaceContext;
+        const report = await autoFrameAfterArtChange(withCast, character, captureAvatarLooks(before), async layers => {
+            during(character);
+            return detect(layers);
+        });
+        return { committed, before, character, report };
+    }
+
+    it("belongs to the edit that changed the picture, and to no other", async () => {
+        const { committed, before, character } = await afterReplacing();
+        expect(committed).toHaveLength(1);
+        expect(committed[0].follows?.(before)).toBe(true);
+        expect(committed[0].follows?.(Character.fromJSON(structuredClone(character.toJSON())))).toBe(false);
+    });
+
+    it("writes nothing when the picture was taken back while the detector looked at it", async () => {
+        const { committed, report } = await afterReplacing(character => character.profile.appearance.setPoseAsset("p1", "a1"));
+        expect(committed).toEqual([]);
+        expect(report).toMatchObject({ framed: 0, noHead: 0, characters: [{ outcomes: [] }] });
+    });
 
     /** Pictures decode to a tag naming their asset, so the fake model can answer per picture. */
     function setup(model: Record<string, typeof crop | null>) {

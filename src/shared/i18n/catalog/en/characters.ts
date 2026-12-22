@@ -388,7 +388,7 @@ export const characters = {
         color: "Color",
         // Other spellings of the name a story line's speaker binds to this character by.
         aliases: "Aliases",
-        aliasesTip: "When a story is written through the command line or by an agent, a line whose speaker is an alias belongs to this character. The story editor recognizes only the name, and the game always shows the name.",
+        aliasesTip: "A line whose speaker is an alias belongs to this character. The game always shows the name.",
         addAliasPlaceholder: "Add alias…",
         aliasIsName: "\"{alias}\" is this character's name.",
         aliasTakenByName: "\"{alias}\" is the name of {names}. Lines spoken as \"{alias}\" belong to {names}.",

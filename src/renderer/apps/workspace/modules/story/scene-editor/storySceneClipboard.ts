@@ -2,6 +2,7 @@ import type {
     StoryBlock,
     StoryBlockId,
     StoryConditionRef,
+    StoryDialogueSpeaker,
     StoryExpr,
     StoryScene,
     StorySceneId,
@@ -9,6 +10,7 @@ import type {
     StoryVariableRef,
 } from "@shared/types/story";
 import type { Character } from "@/lib/workspace/services/character/Character";
+import { charactersNamed, speakerNamed } from "@/lib/story/characterNaming";
 import { describeBlock, getBlockBadgeInfo, getCharacterName } from "./storySceneBlockUtils";
 import type { SerializedStoryBlock, StoryBlockTarget, StoryClipboardPayload, VisibleStoryRow } from "./storySceneEditorTypes";
 
@@ -204,17 +206,21 @@ export function exportBlockPlainText(block: StoryBlock, characters: Character[],
     return `[${getBlockBadgeInfo(block).label}] ${describeBlock(block, characters, undefined, scenes)}`;
 }
 
-export function parseDialogueLine(line: string, characters: Character[]): { characterId: string; text: string } | null {
+/**
+ * One pasted line read as `Name: text`, or null when nobody in the cast answers to the name. An alias
+ * several characters share stays the speaker as written, for the author to say which one is meant.
+ */
+export function parseDialogueLine(line: string, characters: Character[]): { speaker: StoryDialogueSpeaker; text: string } | null {
     const match = line.match(/^([^:\uFF1A\-\u2014]{1,64})\s*[:\uFF1A\-\u2014]\s*(.+)$/);
     if (!match) {
         return null;
     }
-    const speaker = match[1].trim().toLowerCase();
-    const character = characters.find(item => {
-        const profile = item.profile;
-        return profile.getName().toLowerCase() === speaker || profile.getNicknames().some(name => name.toLowerCase() === speaker);
-    });
-    return character ? { characterId: character.profile.getId(), text: match[2] } : null;
+    const label = match[1].trim();
+    if (charactersNamed(characters, label).length === 0) {
+        return null;
+    }
+    const character = speakerNamed(characters, label);
+    return { speaker: character ? { characterId: character.profile.getId() } : { speakerName: label }, text: match[2] };
 }
 
 export function getPasteAnchorId(

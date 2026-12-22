@@ -6,15 +6,21 @@
  * to the author in Studio's own window before it runs, so a turn can pause for a person and the
  * plugin can take the question back.
  *
- * What is kept out of the model's context is decided here, by one rule per kind of thing:
+ * ## What the model is sent only grows
+ *
+ * A request repeats the one before it and adds to the end. Current Claude models sign their thinking
+ * together with everything that came before it and refuse a request in which that has changed; every
+ * provider's prompt cache is lost the same way. So nothing is trimmed on the way out. When the
+ * conversation outgrows its budget it is condensed once, in place, far enough that the next steps
+ * add to it again, by one rule per kind of thing:
  *
  * - **Tool schemas** are sent every turn. They are the largest fixed cost of a turn and cannot be
  *   trimmed, so the system prompt stays short and the guide stays a tool call away.
  * - **Old tool results** are replaced by a stub that says how to read them again. A scene the agent
  *   read ten turns ago is still on disk, and re-reading it costs a tool call, not a turn of context.
- * - **Tool images** are kept for the most recent two only. A screenshot the model looked at long
- *   ago describes a page that has since changed. The author's attached images keep the four most
- *   recent, while their files and words stay.
+ * - **Tool images** keep the most recent two. A screenshot the model looked at long ago describes a
+ *   page that has since changed. The author's attached images keep the four most recent, while
+ *   their files and words stay.
  * - **The author's own messages** are never dropped. They are the shortest part of a conversation
  *   and the only part that is not recoverable by calling a tool again.
  *
@@ -24,7 +30,9 @@
 import type { AgentCallResult, AgentContent, PluginAgentApprovalNotice, PluginAgentToolSummary } from "narraleaf-studio/plugin";
 import { MAX_MESSAGE_IMAGES } from "./attachments";
 import {
+    DEFAULT_CONTEXT_LENGTH,
     SidechatError,
+    withoutThinking,
     type SidechatMessage,
     type SidechatPart,
     type SidechatProtocol,
@@ -36,13 +44,26 @@ import {
     type SidechatUserAttachment,
 } from "./providers";
 
-/** How many tool results at the end of the conversation are sent as they are. */
-const RECENT_RESULTS_KEPT = 8;
+/** How many rounds of tool results condensing leaves as they are, tried in turn until it is enough. */
+const RECENT_RESULTS_KEPT = [8, 4, 2, 1] as const;
+
+/** How much of the model's context the conversation may fill before it is condensed. */
+const CONTEXT_SHARE = 0.6;
+
+/** The most tokens a conversation grows to, however large the model's context: each step pays for all of it. */
+const HISTORY_TOKENS_MAX = 150_000;
+
+/** How many images of either kind, and how much image data, the conversation may hold before it is condensed. */
+const IMAGES_MAX = 8;
+const IMAGE_DATA_MAX = 8 * 1024 * 1024;
+
+/** About what one image costs, whatever its file weighs. */
+const IMAGE_TOKENS = 1_600;
 
 /** A tool result longer than this is cut, whether it is recent or not. */
 const RESULT_TEXT_MAX = 60_000;
 
-/** How many tool-result screenshots stay in the context. */
+/** How many tool-result screenshots condensing leaves. */
 const TOOL_IMAGES_KEPT = 2;
 
 /** How many assistant turns may be dropped before the loop stops. A runaway model ends here. */
@@ -293,7 +314,13 @@ function cut(text: string, limit: number, what: string): string {
     return text.length <= limit ? text : `${text.slice(0, limit)}\n\n[${what} continues for ${text.length - limit} more characters, which were left out. Call the tool again with a narrower request to read the rest.]`;
 }
 
+const LEFT_OUT = "was left out to keep the conversation short.";
+
 function stubFor(result: SidechatToolResult): SidechatToolResult {
+    const [first] = result.content;
+    if (result.content.length === 1 && first.type === "text" && first.text.startsWith("[The ") && first.text.includes(LEFT_OUT)) {
+        return result;
+    }
     return {
         callId: result.callId,
         name: result.name,
@@ -301,16 +328,16 @@ function stubFor(result: SidechatToolResult): SidechatToolResult {
         content: [{
             type: "text",
             text: result.isError
-                ? `[The answer to this call was left out to keep the conversation short. Call ${result.name} again if you still need it.]`
-                : `[The result of ${result.name} was left out to keep the conversation short. It was ${result.content.length} part(s). Call ${result.name} again if you still need it.]`,
+                ? `[The answer to this call ${LEFT_OUT} Call ${result.name} again if you still need it.]`
+                : `[The result of ${result.name} ${LEFT_OUT} It was ${result.content.length} part(s). Call ${result.name} again if you still need it.]`,
         }],
     };
 }
 
-function elideOldResults(messages: readonly SidechatMessage[]): SidechatMessage[] {
+function elideOldResults(messages: readonly SidechatMessage[], kept: number): SidechatMessage[] {
     let seenResults = 0;
     const total = messages.reduce((count, message) => count + (message.role === "tool" ? 1 : 0), 0);
-    const keepFrom = Math.max(0, total - RECENT_RESULTS_KEPT);
+    const keepFrom = Math.max(0, total - kept);
     return messages.map(message => {
         if (message.role !== "tool") {
             return message;
@@ -336,25 +363,14 @@ function capImages(messages: readonly SidechatMessage[]): SidechatMessage[] {
     let userToDrop = Math.max(0, userImages - MAX_MESSAGE_IMAGES);
     return messages.map(message => {
         if (message.role === "user" && userToDrop > 0 && message.attachments) {
-            let dropped = 0;
-            const attachments: SidechatUserAttachment[] = [];
-            for (const attachment of message.attachments) {
-                if (attachment.kind === "image" && !attachment.omitted && attachment.content !== "" && userToDrop > 0) {
-                    userToDrop -= 1;
-                    dropped += 1;
-                } else {
-                    attachments.push(attachment);
+            const attachments = message.attachments.map((attachment): SidechatUserAttachment => {
+                if (attachment.kind !== "image" || attachment.omitted || attachment.content === "" || userToDrop === 0) {
+                    return attachment;
                 }
-            }
-            if (dropped > 0) {
-                const { attachments: _attachments, ...rest } = message;
-                const note = `[${dropped} earlier image${dropped === 1 ? "" : "s"} left out to keep the conversation within the context window.]`;
-                return {
-                    ...rest,
-                    text: message.text === "" ? note : `${message.text}\n\n${note}`,
-                    ...(attachments.length > 0 ? { attachments } : {}),
-                };
-            }
+                userToDrop -= 1;
+                return { ...attachment, content: "", omitted: true };
+            });
+            return { ...message, attachments };
         }
         if (message.role !== "tool" || toolToDrop === 0) {
             return message;
@@ -435,10 +451,122 @@ function omitUnsupportedImages(messages: readonly SidechatMessage[]): SidechatMe
     });
 }
 
-/** The conversation as it is sent: the author's words and files, old results as stubs, images capped. */
+/**
+ * The conversation as it is sent. A pure function of each message on its own, so that a message is
+ * sent the same way every time.
+ */
 export function messagesForRequest(messages: readonly SidechatMessage[], supportsImage = true): SidechatMessage[] {
-    const prepared = supportsImage ? messages : omitUnsupportedImages(messages);
-    return capImages(capResultText(elideOldResults(prepared)));
+    return capResultText(supportsImage ? messages : omitUnsupportedImages(messages));
+}
+
+/** The conversation with its old tool results and images taken out, by the rules at the top of this file. */
+export function condenseHistory(messages: readonly SidechatMessage[], resultsKept: number = RECENT_RESULTS_KEPT[0]): SidechatMessage[] {
+    return capImages(elideOldResults(messages, resultsKept));
+}
+
+/** The conversation condensed as little as makes it fit, or as far as it goes when nothing does. */
+export function condenseToFit(messages: readonly SidechatMessage[], fits: (messages: SidechatMessage[]) => boolean): SidechatMessage[] {
+    let condensed: SidechatMessage[] = [...messages];
+    for (const kept of RECENT_RESULTS_KEPT) {
+        condensed = condenseHistory(messages, kept);
+        if (fits(condensed)) {
+            break;
+        }
+    }
+    return condensed;
+}
+
+/** About how many tokens a text costs: four Latin characters to one, one or more for a CJK character. */
+function textTokens(text: string): number {
+    const wide = text.replace(/[\x00-\x7f]+/g, "").length;
+    return Math.ceil((text.length - wide) / 4) + wide;
+}
+
+function historySize(messages: readonly SidechatMessage[]): { tokens: number; toolImages: number; userImages: number; imageData: number } {
+    const size = { tokens: 0, toolImages: 0, userImages: 0, imageData: 0 };
+    for (const message of messages) {
+        if (message.role === "assistant") {
+            size.tokens += textTokens(JSON.stringify(message.raw ?? message.parts));
+        } else if (message.role === "user") {
+            size.tokens += textTokens(message.text);
+            for (const attachment of message.attachments ?? []) {
+                if (attachment.kind === "file") {
+                    size.tokens += textTokens(attachment.content);
+                } else if (attachment.content !== "") {
+                    size.userImages += 1;
+                    size.imageData += attachment.content.length;
+                }
+            }
+        } else {
+            for (const piece of message.results.flatMap(result => result.content)) {
+                if (piece.type === "text") {
+                    size.tokens += textTokens(piece.text);
+                } else {
+                    size.toolImages += 1;
+                    size.imageData += piece.data.length;
+                }
+            }
+        }
+    }
+    size.tokens += (size.toolImages + size.userImages) * IMAGE_TOKENS;
+    return size;
+}
+
+/**
+ * Condense the conversation in place once it outgrows its budget, to half of it: the steps after it
+ * then add to the end again instead of each one taking a little more out of the middle.
+ */
+function keepHistoryInBudget(messages: SidechatMessage[], fixedTokens: number, contextLength: number): void {
+    const budget = Math.min(contextLength * CONTEXT_SHARE, HISTORY_TOKENS_MAX);
+    const size = historySize(messagesForRequest(messages));
+    const within = size.tokens + fixedTokens <= budget
+        && size.toolImages <= IMAGES_MAX
+        && size.userImages <= IMAGES_MAX
+        && size.imageData <= IMAGE_DATA_MAX;
+    if (within) {
+        return;
+    }
+    const condensed = condenseToFit(messages, candidate =>
+        historySize(messagesForRequest(candidate)).tokens + fixedTokens <= budget / 2);
+    messages.splice(0, messages.length, ...condensed);
+}
+
+type SidechatCall = Extract<SidechatPart, { type: "tool_call" }>;
+
+const NOT_RUN = "This call was not run: the conversation stopped before it. Nothing was changed.";
+
+/**
+ * Every call of one step with its answer. No provider accepts a conversation in which a call has
+ * none, so one that never ran is answered with that.
+ */
+function answeredCalls(calls: readonly SidechatCall[], results: readonly SidechatToolResult[]): SidechatToolResult[] {
+    return calls.map(call => results.find(result => result.callId === call.id)
+        ?? { callId: call.id, name: call.name, isError: true, content: [{ type: "text", text: NOT_RUN }] });
+}
+
+/** A conversation read back, with an answer for every call an older version stopped in the middle of. */
+export function answerOpenCalls(messages: readonly SidechatMessage[]): SidechatMessage[] {
+    const out: SidechatMessage[] = [];
+    messages.forEach((message, index) => {
+        const previous = messages[index - 1];
+        const calls = previous?.role === "assistant" ? callsOf(previous.parts) : [];
+        if (calls.length > 0 && message.role !== "tool") {
+            out.push({ role: "tool", results: answeredCalls(calls, []) });
+        }
+        out.push(calls.length > 0 && message.role === "tool" && calls.some(call => !message.results.some(result => result.callId === call.id))
+            ? { role: "tool", results: answeredCalls(calls, message.results) }
+            : message);
+    });
+    const last = messages[messages.length - 1];
+    const open = last?.role === "assistant" ? callsOf(last.parts) : [];
+    if (open.length > 0) {
+        out.push({ role: "tool", results: answeredCalls(open, []) });
+    }
+    return out;
+}
+
+function callsOf(parts: readonly SidechatPart[]): SidechatCall[] {
+    return parts.filter((part): part is SidechatCall => part.type === "tool_call");
 }
 
 function lastText(parts: readonly SidechatPart[]): string {
@@ -464,6 +592,8 @@ export async function runExchange(options: {
     titleOf: (name: string) => string;
     /** False omits tool-result images and tells the model they were left out. */
     supportsImage?: boolean;
+    /** How many tokens the model reads at once, which decides when the conversation is condensed. */
+    contextLength?: number;
     /**
      * The id this turn's view is known by. The session passes one from its own counter, which
      * survives a restart with the conversation it saved; a caller that does not gets the next id
@@ -531,9 +661,21 @@ export async function runExchange(options: {
         }
         const summaries = listed.data.tools;
         const summariesByName = new Map(summaries.map(tool => [tool.name, tool]));
+        const fixedTokens = textTokens(SYSTEM_PROMPT) + textTokens(JSON.stringify(summaries));
+        /** End what the panel still shows as going on: it was stopped, or never came to run. */
+        const endOpenCalls = (message: string, code?: string) => {
+            for (const open of view.tools.filter(tool => tool.state === "running" || tool.state === "awaiting_approval")) {
+                open.state = "failed";
+                open.message = message;
+                if (code !== undefined) {
+                    open.code = code;
+                }
+            }
+        };
 
         for (let turn = 0; turn < MAX_TURNS; turn += 1) {
             if (signal.aborted) {
+                endOpenCalls(NOT_RUN, "declined");
                 view.state = "stopped";
                 view.pending = false;
                 publish();
@@ -544,6 +686,7 @@ export async function runExchange(options: {
                 view.activity = "thinking";
                 publish();
             }
+            keepHistoryInBudget(messages, fixedTokens, options.contextLength ?? DEFAULT_CONTEXT_LENGTH);
             let stepThinkingStarted = false;
             let answer: SidechatTurn;
             try {
@@ -579,6 +722,7 @@ export async function runExchange(options: {
                 view.pending = false;
                 if (signal.aborted) {
                     view.state = "stopped";
+                    endOpenCalls(NOT_RUN, "declined");
                 } else {
                     view.state = "failed";
                     view.error = error instanceof SidechatError ? error : new SidechatError("generic", error instanceof Error ? error.message : String(error));
@@ -587,21 +731,27 @@ export async function runExchange(options: {
                 return;
             }
 
+            if (answer.thinkingRefused) {
+                // The provider took the conversation only without the thinking in it, and what it
+                // thinks from here on is signed for the conversation without it.
+                messages.splice(0, messages.length, ...withoutThinking(messages));
+            }
             messages.push({ role: "assistant", protocol, parts: answer.parts, raw: answer.raw });
             view.usage = answer.usage;
-            const calls = answer.parts.filter((part): part is { type: "tool_call"; id: string; name: string; args: Record<string, unknown> } => part.type === "tool_call");
+            const calls = callsOf(answer.parts);
+            if (calls.length > 0 && (answer.stop === "max_tokens" || answer.stop === "refusal")) {
+                messages.push({ role: "tool", results: answeredCalls(calls, []) });
+            }
             if (answer.stop === "max_tokens" && calls.length > 0) {
                 // A call cut off by the output ceiling parses as a shorter call; it is not one.
-                for (const call of view.tools.filter(tool => tool.state === "running" || tool.state === "awaiting_approval")) {
-                    call.state = "failed";
-                    call.message = "The model stopped before it finished writing this call, so it was not run.";
-                }
+                endOpenCalls("The model stopped before it finished writing this call, so it was not run.");
                 view.state = "failed";
                 view.error = new SidechatError("generic", "The model stopped before it finished writing its answer. Send the message again.");
                 publish();
                 return;
             }
             if (answer.stop === "refusal") {
+                endOpenCalls(NOT_RUN, "declined");
                 view.state = "failed";
                 view.error = new SidechatError("generic", "The model declined to answer.");
                 publish();
@@ -615,51 +765,66 @@ export async function runExchange(options: {
             }
 
             const results: SidechatToolResult[] = [];
-            for (const call of calls) {
-                const shown = view.tools.find(tool => tool.id === call.id && tool.state === "running");
-                if (signal.aborted) {
-                    view.state = "stopped";
-                    view.pending = false;
-                    publish();
-                    return;
-                }
-                view.activity = activityForTool(summariesByName.get(call.name));
-                publish();
-                const answered = await tools.call({ name: call.name, args: call.args });
-                if (!answered.success || !answered.data) {
-                    if (shown) {
-                        shown.state = "failed";
-                        shown.message = answered.error ?? "Studio refused the request";
+            try {
+                for (const call of calls) {
+                    const shown = view.tools.find(tool => tool.id === call.id && tool.state === "running");
+                    if (signal.aborted) {
+                        endOpenCalls(NOT_RUN, "declined");
+                        view.state = "stopped";
+                        view.pending = false;
+                        publish();
+                        return;
                     }
-                    view.state = "failed";
-                    view.error = new SidechatError("host", answered.error ?? "Studio refused the request");
+                    view.activity = activityForTool(summariesByName.get(call.name));
                     publish();
-                    return;
-                }
-                const result = answered.data;
-                if (shown) {
-                    shown.state = result.ok ? "done" : "failed";
-                    if (!result.ok) {
-                        shown.code = result.error.code;
-                        shown.message = result.error.message;
-                    } else if (summariesByName.get(call.name)?.write) {
-                        const targets = modifiedTargets(result.structured, call.args, shown.title);
-                        if (targets.length > 0) {
-                            shown.targets = targets;
+                    const answered = await tools.call({ name: call.name, args: call.args });
+                    if (!answered.success || !answered.data) {
+                        if (signal.aborted) {
+                            // Stopped while it was running, so nobody can say how far it got.
+                            const message = `The conversation was stopped while this ran: ${answered.error ?? "Studio gave no answer"}. Check the project before you rely on it.`;
+                            if (shown) {
+                                shown.state = "failed";
+                                shown.message = message;
+                            }
+                            results.push({ callId: call.id, name: call.name, isError: true, content: [{ type: "text", text: message }] });
+                            continue;
+                        }
+                        if (shown) {
+                            shown.state = "failed";
+                            shown.message = answered.error ?? "Studio refused the request";
+                        }
+                        view.state = "failed";
+                        view.error = new SidechatError("host", answered.error ?? "Studio refused the request");
+                        publish();
+                        return;
+                    }
+                    const result = answered.data;
+                    if (shown) {
+                        shown.state = result.ok ? "done" : "failed";
+                        if (!result.ok) {
+                            shown.code = result.error.code;
+                            shown.message = result.error.message;
+                        } else if (summariesByName.get(call.name)?.write) {
+                            const targets = modifiedTargets(result.structured, call.args, shown.title);
+                            if (targets.length > 0) {
+                                shown.targets = targets;
+                            }
                         }
                     }
+                    publish();
+                    results.push({
+                        callId: call.id,
+                        name: call.name,
+                        isError: !result.ok,
+                        content: result.ok
+                            ? toolResultContent(result.content)
+                            : [{ type: "text", text: `${result.error.code}: ${result.error.message}${result.error.hint ? `\nHint: ${result.error.hint}` : ""}` }],
+                    });
                 }
-                publish();
-                results.push({
-                    callId: call.id,
-                    name: call.name,
-                    isError: !result.ok,
-                    content: result.ok
-                        ? toolResultContent(result.content)
-                        : [{ type: "text", text: `${result.error.code}: ${result.error.message}${result.error.hint ? `\nHint: ${result.error.hint}` : ""}` }],
-                });
+            } finally {
+                // However the step ended, or the author's next message is refused for the call it left open.
+                messages.push({ role: "tool", results: answeredCalls(calls, results) });
             }
-            messages.push({ role: "tool", results });
         }
 
         view.state = "failed";

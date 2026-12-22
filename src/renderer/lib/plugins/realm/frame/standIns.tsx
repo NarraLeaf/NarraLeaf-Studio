@@ -449,7 +449,9 @@ export function Combobox({
                     value={shown}
                     placeholder={placeholder ?? translate("dialogs.select.searchPlaceholder")}
                     disabled={disabled}
-                    className={comboboxInputClass(Boolean(shown))}
+                    // Out of sight while Studio's field, which is clear, is over it: what the author
+                    // types there would otherwise be read through what was chosen here.
+                    className={cn(comboboxInputClass(Boolean(shown)), open && "opacity-0")}
                     // On a press and on the keys that open a list - not on focus, which comes back
                     // here when the list closes and would open it again.
                     onClick={() => !disabled && setOpen(true)}

@@ -15,6 +15,7 @@ import React from "react";
 import { ContextMenu, type ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import { AlertModal, ConfirmModal, Modal } from "@/lib/components/elements/Modal";
 import { Combobox, Select, type SelectOption } from "@/lib/components/elements/Select";
+import { FLOATING_TAB_END_ATTRIBUTE, focusFirstInLayer } from "@/lib/components/layout/floatingLayer";
 import { FloatingPortalTarget } from "@/lib/components/layout/floatingPortalTarget";
 import { mountLayerOver } from "@/lib/components/layout/windowOverlayHost";
 import { WordsSourceField } from "@/lib/ui-editor/widget-modules/shared/text/WordsSourceField";
@@ -110,6 +111,8 @@ export type StandInState = {
 // --- what a plugin sent, checked ----------------------------------------------------------------
 
 const MAX_TEXT = 500;
+/** What a select option stands for, which is a key or an id and not a document. */
+const MAX_VALUE = 4000;
 /** Words a player reads may be a paragraph; still not unbounded. */
 const MAX_WORDS = 10_000;
 const MAX_COORDINATE = 100_000;
@@ -148,6 +151,35 @@ function list(value: unknown, what: string): unknown[] {
 
 type IconReader = (raw: unknown) => React.ReactNode;
 
+/**
+ * How much icon markup one list or menu is drawn with, all of its rows together. A few hundred
+ * different icons as Studio's own are drawn; what is past it goes without.
+ */
+export const REALM_STANDIN_ICONS_MAX_LENGTH = 256 * 1024;
+
+/**
+ * Reads the icons of one stand-in. An icon that many rows carry - every one a folder - is drawn from
+ * one image and counted once.
+ */
+function iconsOf(icon: IconReader): IconReader {
+    const drawn = new Map<string, React.ReactNode>();
+    let left = REALM_STANDIN_ICONS_MAX_LENGTH;
+    return raw => {
+        const svg = typeof raw === "object" && raw !== null ? (raw as { svg?: unknown }).svg : undefined;
+        if (typeof svg !== "string") {
+            return undefined;
+        }
+        if (!drawn.has(svg)) {
+            if (svg.length > left) {
+                return undefined;
+            }
+            left -= svg.length;
+            drawn.set(svg, icon(raw));
+        }
+        return drawn.get(svg);
+    };
+}
+
 function selectProps(raw: Record<string, unknown>, icon: IconReader): SelectStandInProps {
     const value = typeof raw.value === "string" || typeof raw.value === "number" ? raw.value : undefined;
     return {
@@ -155,6 +187,10 @@ function selectProps(raw: Record<string, unknown>, icon: IconReader): SelectStan
             const option = record(entry, "A select option");
             if (typeof option.value !== "string" && typeof option.value !== "number") {
                 throw new Error("A select option's value must be a string or a number");
+            }
+            // Not cut to a length, as words are: it is handed back as the plugin's own answer.
+            if (typeof option.value === "string" && option.value.length > MAX_VALUE) {
+                throw new Error("A select option's value is longer than Studio carries for a plugin; give it a key and look the rest up");
             }
             return {
                 value: option.value,
@@ -241,7 +277,7 @@ function assetProps(raw: Record<string, unknown>): AssetStandInProps {
         multiple: raw.multiple === true,
         selectedIds: raw.selectedIds === undefined
             ? []
-            : list(raw.selectedIds, "The selected assets").filter((id): id is string => typeof id === "string"),
+            : list(raw.selectedIds, "The selected assets").filter((id): id is string => typeof id === "string" && id.length <= MAX_TEXT),
         title: text(raw.title),
         // One of the families Studio has, or none: the picker is told which, and acts on it.
         modelFamily: MODEL_FAMILIES.find(family => family === raw.modelFamily),
@@ -303,6 +339,7 @@ export function sanitizeStandIn(raw: unknown, icon: IconReader): { view: number;
         throw new Error("A stand-in must name itself and its view");
     }
     const props = record(request.props, "A stand-in's props");
+    const icons = iconsOf(icon);
     const clip = kind === "wordsField" ? box(request.clip, "A stand-in's visible part") : null;
     const within = typeof request.within === "number" && Number.isInteger(request.within) ? request.within : undefined;
     return {
@@ -316,9 +353,9 @@ export function sanitizeStandIn(raw: unknown, icon: IconReader): { view: number;
             props: kind === "wordsField"
                 ? wordsProps(props)
                 : kind === "select" || kind === "combobox"
-                ? selectProps(props, icon)
+                ? selectProps(props, icons)
                 : kind === "contextMenu"
-                    ? menuProps(props, icon)
+                    ? menuProps(props, icons)
                     : kind === "assetSelector"
                         ? assetProps(props)
                         : kind === "dialog"
@@ -580,6 +617,14 @@ function Dialog(all: OneProps) {
                     sandbox="allow-same-origin"
                     style={{ display: "block", width: "100%", height: "100%", border: 0 }}
                 />
+                {/* Tab out of the contents comes here and goes round to the top of the dialog, rather
+                    than on into the window behind it. */}
+                <span
+                    tabIndex={0}
+                    aria-hidden="true"
+                    {...{ [FLOATING_TAB_END_ATTRIBUTE]: "" }}
+                    onFocus={event => focusFirstInLayer(event.currentTarget)}
+                />
                 <span ref={keysRef} contentEditable="true" suppressContentEditableWarning hidden />
                 <StandInLayer {...all} within={id} origin={frameRef} />
             </div>
@@ -715,6 +760,7 @@ function One(all: OneProps) {
                 return null;
             }
             return (
+                <InGuestLayer origin={origin} drawnFor={drawnFor}>
                 <Box rect={state.rect} drawnFor={drawnFor}>
                     <Combobox
                         options={props.options}
@@ -725,6 +771,9 @@ function One(all: OneProps) {
                         variant={props.variant}
                         filterOptions={props.filterOptions}
                         fullWidth
+                        // As for a select: the view ends at the panel's edge, and its list need not.
+                        portalMenu
+                        portalMenuMaxWidth={LIST_MAX_WIDTH_PX}
                         defaultOpen
                         onChange={value => emit(id, "change", value)}
                         onOpenChange={open => {
@@ -734,6 +783,7 @@ function One(all: OneProps) {
                         }}
                     />
                 </Box>
+                </InGuestLayer>
             );
         }
         case "contextMenu": {

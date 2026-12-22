@@ -236,9 +236,12 @@ describe("a select in a plugin's view", () => {
         fireEvent.focus(field);
         await settle();
         expect(host.shown).toHaveLength(0);
+        expect(field.className).not.toContain("opacity-0");
         fireEvent.keyDown(field, { key: "ArrowDown" });
         await settle();
         expect(host.last()).toMatchObject({ kind: "combobox", props: { value: "b", filterOptions: false } });
+        // Studio's field is clear and lies over this one: what was chosen is not read through it.
+        expect(field.className).toContain("opacity-0");
     });
 
     it("leaves a key an input method is using alone", async () => {

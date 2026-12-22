@@ -118,4 +118,33 @@ describe("what it protects", () => {
         await fs.writeFile(path.join(storageRoot, projectDirectory, PLUGIN, "a.json"), "{ not json");
         await expect(storage.read(window, PLUGIN, { namespace: "a", key: "one" })).rejects.toThrow(/could not be read/);
     });
+
+    it("keeps a damaged file under another name, and works again after saying so once", async () => {
+        const { window, storage } = harness();
+        const ref = { namespace: "a", key: "one" };
+        await storage.write(window, PLUGIN, ref, 1);
+        const storageRoot = path.join(userData, "plugin-storage");
+        const [projectDirectory] = await fs.readdir(storageRoot);
+        const directory = path.join(storageRoot, projectDirectory, PLUGIN);
+        await fs.writeFile(path.join(directory, "a.json"), "{ not json");
+        await expect(storage.write(window, PLUGIN, ref, 2)).rejects.toThrow(/kept as/);
+        await storage.write(window, PLUGIN, ref, 2);
+        expect(await storage.read(window, PLUGIN, ref)).toEqual({ found: true, value: 2 });
+        const kept = (await fs.readdir(directory)).filter(name => name.startsWith("a.json.unreadable-"));
+        expect(kept).toHaveLength(1);
+        expect(await fs.readFile(path.join(directory, kept[0]), "utf8")).toBe("{ not json");
+    });
+
+    it("leaves a file from a newer Studio where it is", async () => {
+        const { window, storage } = harness();
+        const ref = { namespace: "a", key: "one" };
+        await storage.write(window, PLUGIN, ref, 1);
+        const storageRoot = path.join(userData, "plugin-storage");
+        const [projectDirectory] = await fs.readdir(storageRoot);
+        const file = path.join(storageRoot, projectDirectory, PLUGIN, "a.json");
+        await fs.writeFile(file, '{"version":2,"values":[]}');
+        await expect(storage.write(window, PLUGIN, ref, 2)).rejects.toThrow(/newer Studio/);
+        await expect(storage.write(window, PLUGIN, ref, 2)).rejects.toThrow(/newer Studio/);
+        expect(await fs.readFile(file, "utf8")).toBe('{"version":2,"values":[]}');
+    });
 });
