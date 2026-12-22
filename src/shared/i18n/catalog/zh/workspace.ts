@@ -1870,7 +1870,7 @@ export const workspace = {
                 doubleClickOutlineItem: "双击大纲中的元素",
                 dragOutlineItem: "拖动大纲中的元素",
                 hoverElement: "悬停在图层上",
-                dragOutsideCorner: "在角的外侧拖动",
+                dragOutsideCorner: "在角或边中点的外侧拖动",
                 clickNode: "单击节点",
                 rightClickCanvas: "右键单击画布",
                 dragPinToCanvas: "从引脚拖到画布空白处",

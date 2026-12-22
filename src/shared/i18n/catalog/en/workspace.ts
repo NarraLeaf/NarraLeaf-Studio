@@ -2148,7 +2148,7 @@ export const workspace = {
                 doubleClickOutlineItem: "Double-click an outline item",
                 dragOutlineItem: "Drag an outline item",
                 hoverElement: "Hover a layer",
-                dragOutsideCorner: "Drag just outside a corner",
+                dragOutsideCorner: "Drag just outside a corner or edge midpoint",
                 clickNode: "Click a node",
                 rightClickCanvas: "Right-click the canvas",
                 dragPinToCanvas: "Drag from a pin onto empty canvas",

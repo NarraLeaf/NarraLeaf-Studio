@@ -167,7 +167,7 @@ export function useTransformController(config: TransformControllerConfig): Inter
         }),
         resizable: !isInlineTextEditing,
         rotatable: !isInlineTextEditing,
-        // Turned from just outside a corner, as in design tools, rather than from a handle on a stalk
+        // Turned from just outside a handle, as in design tools, rather than from a handle on a stalk
         // above the element: the stalk sat where the floating toolbar does on a narrow element, and
         // reaching for it meant leaving the corner the hand was already at.
         rotationPosition: "none",
