@@ -12,7 +12,7 @@ export const devMode = {
     agentHandBack: "再開",
     dismiss: "閉じる",
     surfaceUnavailable: "サーフェスが使えない",
-    waitingPayload: "開発モードのペイロードを待っている…",
+    waitingPayload: "ゲームを読み込んでいる…",
     surfaceNotFound: "サーフェスが見つからない：{surfaceId}",
     // 英語カタログを参照。行を Studio で開く 3 か所が同じラベルと同じ 1 文を使う。
     openInStudio: "Studio で開く",

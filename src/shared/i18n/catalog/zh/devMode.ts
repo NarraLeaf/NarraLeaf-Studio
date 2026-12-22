@@ -11,7 +11,7 @@ export const devMode = {
     agentHandBack: "继续",
     dismiss: "关闭",
     surfaceUnavailable: "界面不可用",
-    waitingPayload: "正在等待开发模式数据…",
+    waitingPayload: "正在载入游戏…",
     surfaceNotFound: "未找到界面：{surfaceId}",
     // See the English catalog: one label and one sentence for the three surfaces that open a row.
     openInStudio: "在 Studio 中打开",

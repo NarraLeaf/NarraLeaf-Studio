@@ -10,7 +10,7 @@ export const devMode = {
     agentHandBack: "Continue",
     dismiss: "Dismiss",
     surfaceUnavailable: "Surface not available",
-    waitingPayload: "Waiting for Dev Mode payload…",
+    waitingPayload: "Loading the game…",
     surfaceNotFound: "Surface not found: {surfaceId}",
     // Said by the three places that point Studio at a row: the Issues panel, the debug menu,
     // and a timeline row. Held once - three copies of one sentence is how they drift apart.
