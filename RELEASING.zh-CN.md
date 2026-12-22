@@ -45,7 +45,7 @@
     gh workflow run release.yml -R NarraLeaf/NarraLeaf-Studio --ref vX.Y.Z -f publish=true
     ```
 
-    `publish` 任务先确认两个清单就是这个 tag 的构建出具过证明的那两个，再按已安装 Studio 的方式验两个签名，都通过后才把草稿发布。随后同步到 GitCode，并发布 npm 上的 `narraleaf-studio` 类型包。也可以在 Actions 页面启动同一次运行：Run workflow，选这个 tag，勾上 `publish`。
+    `publish` 任务先确认两个清单就是这个 tag 的构建出具过证明的那两个，再按已安装 Studio 的方式验两个签名，都通过后才把草稿发布。随后同步到 GitCode，并发布 npm 上的 `narraleaf-studio` 类型包。
 
 不带 `publish` 的手动运行是试构建：只产出安装包作为运行产物，不碰任何 release。
 
@@ -78,7 +78,7 @@ node scripts/sign-update-manifest.mjs verify <任意文件>
 ## 发布之后
 
 - release 不再是草稿。稳定版标为 Latest，带后缀的版本标为 Pre-release。
-- release 上有八个文件：`.exe`、`.dmg`、它们各自的 `.blockmap`、`latest.yml`、`latest-mac.yml`、`latest.yml.sig`、`latest-mac.yml.sig`。
+- release 上有十个文件：`.exe`、`.dmg`、`.zip`、这三个文件各自的 `.blockmap`、`latest.yml`、`latest-mac.yml`、`latest.yml.sig`、`latest-mac.yml.sig`。`.dmg` 是供人下载的 macOS 安装包，`.zip` 是 macOS 上已安装的 Studio 更新时下载的文件。
 - GitCode 镜像上有同样的文件。北京时间白天同步常常超时，夜间任务会补齐，也可以手动运行「Mirror to GitCode」。
 - npm 上的 `narraleaf-studio` 显示新版本号。
 
