@@ -172,7 +172,9 @@ function VariableRowEditor(props: {
                 on thaw. `readOnly` rather than `disabled` on the two text boxes, matching what the
                 inspector framework does with its own text fields - the name and the default are
                 what the author came to READ, and a disabled input is dimmed past reading. */}
-            <div className={FIELD_SLOT_CLASS}>
+            {/* The name is what a row is found by, so it takes the larger share: a four-character name
+                was cut in the panel at its default width. */}
+            <div className={cn(FIELD_SLOT_CLASS, "flex-[1.25]")}>
                 <input
                     className={INPUT_CLASS}
                     value={displayedName}
@@ -195,15 +197,17 @@ function VariableRowEditor(props: {
                     aria-label={t("storyVars.row.nameAria")}
                 />
             </div>
-            <Select
-                options={valueTypeOptions}
-                value={props.row.valueType}
-                onChange={value => props.onRetype(String(value) as StoryVariableValueType)}
-                size="sm"
-                portalMenu
-                disabled={freeze.frozen}
-                className="w-24 shrink-0"
-            />
+            <div className="w-20 shrink-0">
+                <Select
+                    options={valueTypeOptions}
+                    value={props.row.valueType}
+                    onChange={value => props.onRetype(String(value) as StoryVariableValueType)}
+                    size="sm"
+                    portalMenu
+                    disabled={freeze.frozen}
+                    fullWidth
+                />
+            </div>
             <div className={FIELD_SLOT_CLASS}>
                 {props.row.valueType === "boolean" ? (
                     /* A boolean has two values, so it is picked rather than typed - in the words the
