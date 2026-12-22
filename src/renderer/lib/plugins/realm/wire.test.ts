@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeWire, encodeWire, RealmWireError, type WireExports, type WireImports } from "./wire";
+import { decodeWire, encodeWire, RealmWireError, WIRE_DEFAULT_MAX_VALUES, type WireExports, type WireImports } from "./wire";
 
 function tables() {
     const functions: Array<(...args: unknown[]) => unknown> = [];
@@ -129,5 +129,70 @@ describe("plugin realm wire format", () => {
 
     it("refuses a live function arriving where only data may", () => {
         expect(() => decodeWire({ run: () => 1 }, tables().imports)).toThrow(/live value/);
+    });
+
+    // What follows is about a message this module's own encoder never writes. The encoder turns
+    // whatever it is given into a tree; these arrive from a sender that posted something else.
+
+    it("refuses a message that holds the same object twice, rather than unfolding it", () => {
+        // Twenty objects as posted. Walked mention by mention they are a million.
+        let node: Record<string, unknown> = { leaf: 1 };
+        for (let layer = 0; layer < 20; layer += 1) {
+            node = { a: node, b: node };
+        }
+        const posted = structuredClone(node);
+        const started = performance.now();
+        expect(() => decodeWire(posted, tables().imports)).toThrow(/same object twice/);
+        expect(performance.now() - started).toBeLessThan(200);
+
+        const list = [1];
+        expect(() => decodeWire(structuredClone([list, list]), tables().imports)).toThrow(/same object twice/);
+        const inner = { x: 1 };
+        expect(() => decodeWire(structuredClone({ a: { __nlsWire: "object", value: inner }, b: inner }), tables().imports))
+            .toThrow(/same object twice/);
+    });
+
+    it("lets bytes and dates be mentioned twice, since nothing walks into them", () => {
+        const bytes = new Uint8Array([1, 2]);
+        const when = new Date(7);
+        expect(cross({ a: bytes, b: bytes, c: when, d: when })).toEqual({ a: bytes, b: bytes, c: when, d: when });
+    });
+
+    it("refuses a list whose length has nothing behind it, without counting to it", () => {
+        const sparse: unknown[] = [];
+        sparse.length = 20_000_000;
+        const posted = structuredClone({ list: sparse });
+        const started = performance.now();
+        expect(() => decodeWire(posted, tables().imports)).toThrow(RealmWireError);
+        expect(performance.now() - started).toBeLessThan(50);
+
+        const gap: unknown[] = [1, 2, 3];
+        delete gap[1];
+        expect(() => decodeWire(structuredClone(gap), tables().imports)).toThrow(/places left empty/);
+    });
+
+    it("holds one message to a number of values, and takes more where the receiver says so", () => {
+        const wide = Array.from({ length: WIRE_DEFAULT_MAX_VALUES }, (_unused, index) => index);
+        expect(() => decodeWire(wide, tables().imports)).toThrow(/more than one message may/);
+        expect(decodeWire(wide, tables().imports, { maxValues: WIRE_DEFAULT_MAX_VALUES * 2 })).toHaveLength(WIRE_DEFAULT_MAX_VALUES);
+
+        const many: Record<string, unknown> = {};
+        for (let index = 0; index < 600; index += 1) {
+            many[`k${index}`] = Array.from({ length: 500 }, () => ({ n: index }));
+        }
+        expect(() => decodeWire(many, tables().imports)).toThrow(/more than one message may/);
+        // Well inside it: a thousand actions of a dozen fields each.
+        const actions = Array.from({ length: 1000 }, (_unused, index) => ({
+            id: `p.a${index}`, label: "x", tooltip: "y", order: index, disabled: false, visible: true,
+            checked: false, shortcut: "ctrl+k", group: "p.g", badge: 1, icon: { svg: "<svg/>" }, when: "a == 1",
+        }));
+        expect(decodeWire(actions, tables().imports)).toHaveLength(1000);
+    });
+
+    it("unwraps an escaped object only when what it wraps is a plain object", () => {
+        const bytes = new Uint8Array(4);
+        expect(() => decodeWire({ __nlsWire: "object", value: bytes }, tables().imports)).toThrow(/malformed marker/);
+        expect(() => decodeWire({ __nlsWire: "object", value: new Map() }, tables().imports)).toThrow(/malformed marker/);
+        expect(() => decodeWire({ __nlsWire: "object", value: new Date(1) }, tables().imports)).toThrow(/malformed marker/);
     });
 });
