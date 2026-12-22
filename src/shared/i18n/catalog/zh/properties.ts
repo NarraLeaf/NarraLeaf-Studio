@@ -122,6 +122,7 @@ export const properties = {
         none: "未选择音乐",
         keep: "保持当前音乐",
         silent: "无音乐",
+        choose: "选择",
         choosePage: "选择页面音乐",
         chooseScene: "选择场景音乐",
         missing: "音乐缺失",
@@ -141,6 +142,7 @@ export const properties = {
         missing: "组件缺失",
         info: "关联实例，解除关联前仅可修改参数与位置、大小和旋转",
         reveal: "在组件库中显示",
+        open: "打开组件",
     },
     componentParams: {
         title: "参数",

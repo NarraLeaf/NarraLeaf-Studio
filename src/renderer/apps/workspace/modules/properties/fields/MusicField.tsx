@@ -55,6 +55,7 @@ export function MusicField({
     emptyActions,
     onClearEmpty,
     chooseLabel,
+    chooseActionLabel,
     readOnly,
 }: {
     music: MusicSetting | null;
@@ -67,6 +68,8 @@ export function MusicField({
     onClearEmpty?: () => void;
     /** The picker row's empty-state action and the picker's title. */
     chooseLabel: string;
+    /** The action alone, for a row that has more to say than its picker does; see `AssetPickerRow`. */
+    chooseActionLabel?: string;
     readOnly?: boolean;
 }) {
     const { t } = useTranslation();
@@ -75,6 +78,7 @@ export function MusicField({
             <AssetPickerRow
                 emptyLabel={emptyLabel ?? t("properties.music.none")}
                 chooseLabel={chooseLabel}
+                {...(chooseActionLabel ? { chooseActionLabel } : {})}
                 missingLabel={t("properties.music.missing")}
                 icon={Music}
                 assetType={AssetType.Audio}

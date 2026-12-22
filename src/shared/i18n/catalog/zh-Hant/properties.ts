@@ -122,6 +122,7 @@ export const properties = {
         none: "未選取音樂",
         keep: "保持目前音樂",
         silent: "無音樂",
+        choose: "選擇",
         choosePage: "選擇頁面音樂",
         chooseScene: "選擇場景音樂",
         missing: "音樂遺失",
@@ -140,7 +141,8 @@ export const properties = {
     linkedComponent: {
         missing: "元件遺失",
         info: "關聯實例，解除關聯前僅可修改參數與位置、大小和旋轉",
-        reveal: "在元件庫中顯示"
+        reveal: "在元件庫中顯示",
+        open: "開啟元件",
     },
     componentParams: {
         title: "參數",

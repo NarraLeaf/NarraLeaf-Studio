@@ -131,6 +131,7 @@ export const properties = {
         // A page's music row with no clip in it (it keeps what is playing), and the choice beside it.
         keep: "Keep current music",
         silent: "No music",
+        choose: "Choose",
         choosePage: "Choose page music",
         chooseScene: "Choose scene music",
         missing: "Missing music",
@@ -151,7 +152,8 @@ export const properties = {
     linkedComponent: {
         missing: "Missing component",
         info: "Linked instance. Only its params and its position, size and rotation can be changed before unlinking.",
-        reveal: "Show in Component Library",
+        reveal: "Show in library",
+        open: "Open",
     },
     componentParams: {
         title: "Params",

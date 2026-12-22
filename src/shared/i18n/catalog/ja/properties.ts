@@ -122,6 +122,7 @@ export const properties = {
         none: "音楽なし",
         keep: "今の音楽のまま",
         silent: "音楽なし",
+        choose: "選択",
         choosePage: "ページの音楽を選ぶ",
         chooseScene: "シーンの音楽を選ぶ",
         missing: "音楽が見つからない",
@@ -140,7 +141,8 @@ export const properties = {
     linkedComponent: {
         missing: "コンポーネントが見つからない",
         info: "リンクされたインスタンス。リンクを外すまで、変えられるのはパラメータと位置、大きさ、回転だけ",
-        reveal: "コンポーネントライブラリで表示",
+        reveal: "ライブラリで表示",
+        open: "開く",
     },
     componentParams: {
         title: "パラメータ",
