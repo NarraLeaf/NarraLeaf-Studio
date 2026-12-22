@@ -248,6 +248,34 @@ export class VcsSignInUnusedError extends Error {
 }
 
 /**
+ * A device sign-in asked for while another window's is still waiting to be approved.
+ *
+ * The sentence is for the log. The dialog that asked draws it as a sign-in that could not begin.
+ */
+export class VcsDeviceSignInElsewhereError extends Error {
+    constructor() {
+        super("Another window is waiting for a device sign-in to be approved; a second one was not begun.");
+        this.name = "VcsDeviceSignInElsewhereError";
+    }
+}
+
+/**
+ * A window, as far as a device sign-in is concerned: an identity, and a way to ask whether it has
+ * gone. The second is a second line - a closing window ends its sign-in (`endDeviceSignInOf`) - for
+ * a window that went without that being heard.
+ */
+export type DeviceSignInWindow = object & { isClosed?: () => boolean };
+
+function windowHasGone(window: DeviceSignInWindow): boolean {
+    try {
+        return window.isClosed?.() === true;
+    } catch {
+        // A window that cannot say is one that is no longer there to ask.
+        return true;
+    }
+}
+
+/**
  * A request about a server, from a project that is not trusted.
  *
  * The address such a request reaches is the one the project's own `.lore/config.toml` names, so it
@@ -2742,16 +2770,41 @@ export class VcsManager extends Manager {
         return { ok: true, token: outcome.token };
     }
 
-    /** The device sign-in under way, if one is: the wait for its approval. */
-    private deviceSignIn: { result: Promise<ServerOAuthResult>; abort: AbortController } | null = null;
+    /**
+     * The device sign-in under way, if one is: the wait for its approval, and whose it is.
+     *
+     * ⚠ **It belongs to the window that began it.** What collecting it answers with is the
+     * account's token, and the channels that reach here are answered to every window that adds
+     * servers - a workspace, which renders what its project supplies, among them. So the window is
+     * recorded when the sign-in begins, and collecting it, cancelling it and beginning another are
+     * each held to that window. Kept by the window object, as the trust requests are
+     * (`authorityTrustRequests.ts`): an identity nothing a window says can stand in for.
+     */
+    private deviceSignIn: {
+        owner: DeviceSignInWindow;
+        result: Promise<ServerOAuthResult>;
+        abort: AbortController;
+        /** The wait is over, whichever way: approved, refused, run out or given up. */
+        answered: boolean;
+    } | null = null;
 
     /**
      * Begin a device sign-in: answers the code to show as soon as the server has given one, and
      * keeps polling for the approval in the background until {@link finishDeviceSignIn} collects it.
-     * Starting another abandons the one before.
+     *
+     * A window beginning another abandons its own one before. A window beginning one while
+     * another window's is still waiting to be approved is refused: taking the place would end a
+     * sign-in somebody is in the middle of, from a window that had no part in it. A place whose
+     * sign-in has been answered, or whose window has gone, is free.
+     *
+     * @throws VcsDeviceSignInElsewhereError while another window's sign-in is waiting.
      */
-    public async startDeviceSignIn(authUrl: string): Promise<VcsDeviceSignInStart> {
-        this.deviceSignIn?.abort.abort();
+    public async startDeviceSignIn(authUrl: string, startedBy: DeviceSignInWindow): Promise<VcsDeviceSignInStart> {
+        const before = this.deviceSignIn;
+        if (before !== null && before.owner !== startedBy && !before.answered && !windowHasGone(before.owner)) {
+            throw new VcsDeviceSignInElsewhereError();
+        }
+        before?.abort.abort();
         const abort = new AbortController();
         let shown: (code: ServerDeviceCode) => void = () => undefined;
         const code = new Promise<ServerDeviceCode>(resolve => (shown = resolve));
@@ -2765,17 +2818,28 @@ export class VcsManager extends Manager {
             signal: abort.signal,
             onCode: (value) => shown(value),
         });
-        this.deviceSignIn = { result, abort };
+        const begun = { owner: startedBy, result, abort, answered: false };
+        const answered = (): void => {
+            begun.answered = true;
+        };
+        result.then(answered, answered);
+        this.deviceSignIn = begun;
         const first = await Promise.race([code, result]);
         if ("userCode" in first) return { ok: true, ...first };
-        this.deviceSignIn = null;
+        if (this.deviceSignIn === begun) this.deviceSignIn = null;
         return first.ok ? { ok: false, reason: "unknown" } : first;
     }
 
-    /** Wait for the device sign-in {@link startDeviceSignIn} began, and answer as a browser sign-in does. */
-    public async finishDeviceSignIn(): Promise<VcsBrowserSignInOutcome> {
+    /**
+     * Wait for the device sign-in {@link startDeviceSignIn} began, and answer as a browser sign-in does.
+     *
+     * Only for the window that began it. Any other window is answered at once and exactly as when
+     * nothing is under way, so asking neither collects the token nor says that somebody is signing
+     * in.
+     */
+    public async finishDeviceSignIn(askedBy: DeviceSignInWindow): Promise<VcsBrowserSignInOutcome> {
         const pending = this.deviceSignIn;
-        if (pending === null) return { ok: false, reason: "unknown" };
+        if (pending === null || pending.owner !== askedBy) return { ok: false, reason: "unknown" };
         const outcome = await pending.result;
         if (this.deviceSignIn === pending) this.deviceSignIn = null;
         this.app.logger.info("[Vcs] Device sign-in", outcome.ok ? "accepted" : outcome.reason);
@@ -2784,9 +2848,25 @@ export class VcsManager extends Manager {
         return { ok: true, token: outcome.token };
     }
 
-    /** Stop waiting for a device sign-in the person gave up on. */
-    public cancelDeviceSignIn(): void {
-        this.deviceSignIn?.abort.abort();
+    /**
+     * Stop waiting for a device sign-in the person gave up on.
+     *
+     * Only the window that began it gives it up; from any other window this does nothing, as it
+     * does when nothing is under way.
+     */
+    public cancelDeviceSignIn(askedBy: DeviceSignInWindow): void {
+        this.endDeviceSignInOf(askedBy);
+    }
+
+    /**
+     * A window has closed, or has given its sign-in up: the one it began stops waiting and the
+     * place is free. Nothing happens for a window that began none.
+     */
+    public endDeviceSignInOf(window: DeviceSignInWindow): void {
+        const pending = this.deviceSignIn;
+        if (pending === null || pending.owner !== window) return;
+        pending.abort.abort();
+        this.deviceSignIn = null;
     }
 
     /**

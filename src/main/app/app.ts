@@ -246,6 +246,10 @@ export class App extends BaseApp {
             // still holding the old one presents the new one rather than its refusal.
             (remoteOrigin) => this.teamManager.tokenChanged(remoteOrigin),
         );
+        // A device sign-in belongs to the window that began it, and ends with that window.
+        this.windowManager.events.on("window-closed", (window) => {
+            this.vcsManager.endDeviceSignInOf(window);
+        });
 
         // A server is now a place Studio holds a session with, and that is a thing of
         // its own rather than a corner of version control. It is given the list of

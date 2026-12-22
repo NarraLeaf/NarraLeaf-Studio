@@ -65,9 +65,11 @@ beforeEach(() => {
 });
 
 describe("the page a sign-in opens", () => {
+    // A device sign-in belongs to the window that began it; one window begins them all here.
+    const settings = {};
     for (const flow of ["browser", "device"] as const) {
         const begin = (authUrl: string) =>
-            flow === "browser" ? manager.signInWithBrowser(authUrl) : manager.startDeviceSignIn(authUrl);
+            flow === "browser" ? manager.signInWithBrowser(authUrl) : manager.startDeviceSignIn(authUrl, settings);
 
         it(`reaches the shell from the ${flow} flow when it is a page of the endpoint`, async () => {
             await begin(ENDPOINT);

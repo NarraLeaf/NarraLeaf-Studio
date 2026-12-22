@@ -503,6 +503,20 @@ describe("the handlers that reach a server", () => {
             // An untrusted answer raises a trust request, and a request belongs to a window.
             expect(manager.probeServer.mock.calls[0]).toEqual(["nlteam://team.example.lan", window]);
         });
+
+        it("the device sign-in channels tell the manager which window is asking", async () => {
+            const { window, manager } = makeServerWindow(undefined, [], WindowAppType.Settings);
+
+            await new VcsStartDeviceSignInHandler().handle(window, { authUrl: AUTH });
+            await new VcsFinishDeviceSignInHandler().handle(window);
+            await new VcsCancelDeviceSignInHandler().handle(window);
+
+            // The one under way belongs to the window that began it, and what collecting it answers
+            // with is a token: the manager can only hold a window to that if it is told the window.
+            expect(manager.startDeviceSignIn.mock.calls[0]).toEqual([AUTH, window]);
+            expect(manager.finishDeviceSignIn.mock.calls[0]).toEqual([window]);
+            expect(manager.cancelDeviceSignIn.mock.calls[0]).toEqual([window]);
+        });
     });
 
     /**

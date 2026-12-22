@@ -767,6 +767,9 @@ export class VcsCompleteBrowserSignInHandler extends IPCHandler<IPCEventType.vcs
  * The page is one the server names, which is why the flow holds it to the server's own pages
  * before anything is shown or opened - see `signInPageAt`. Answered only to a window that adds
  * servers.
+ *
+ * The window is handed to the manager with the address: the sign-in belongs to the window that
+ * began it, and the two channels below are held to that window, not just to its kind.
  */
 export class VcsStartDeviceSignInHandler extends IPCHandler<IPCEventType.vcsStartDeviceSignIn> {
     readonly name = IPCEventType.vcsStartDeviceSignIn;
@@ -778,7 +781,7 @@ export class VcsStartDeviceSignInHandler extends IPCHandler<IPCEventType.vcsStar
     ): Promise<RequestStatus<VcsDeviceSignInStart>> {
         return this.tryUse(async () => {
             requireServerSetupWindow(window, "vcs.startDeviceSignIn");
-            return window.app.getVcsManager().startDeviceSignIn(authUrl);
+            return window.app.getVcsManager().startDeviceSignIn(authUrl, window);
         });
     }
 }
@@ -786,7 +789,8 @@ export class VcsStartDeviceSignInHandler extends IPCHandler<IPCEventType.vcsStar
 /**
  * Wait for the device sign-in under way to be approved, refused or run out.
  *
- * What comes back is the token, so this is held to the same windows as starting one.
+ * What comes back is the token, so this is held to the same windows as starting one - and, by the
+ * manager, to the one window that started it. Any other is answered as though none were under way.
  */
 export class VcsFinishDeviceSignInHandler extends IPCHandler<IPCEventType.vcsFinishDeviceSignIn> {
     readonly name = IPCEventType.vcsFinishDeviceSignIn;
@@ -795,12 +799,12 @@ export class VcsFinishDeviceSignInHandler extends IPCHandler<IPCEventType.vcsFin
     public async handle(window: AppWindow): Promise<RequestStatus<VcsBrowserSignInOutcome>> {
         return this.tryUse(async () => {
             requireServerSetupWindow(window, "vcs.finishDeviceSignIn");
-            return window.app.getVcsManager().finishDeviceSignIn();
+            return window.app.getVcsManager().finishDeviceSignIn(window);
         });
     }
 }
 
-/** Stop waiting for the device sign-in under way. */
+/** Stop waiting for the device sign-in this window began. Another window's is left alone. */
 export class VcsCancelDeviceSignInHandler extends IPCHandler<IPCEventType.vcsCancelDeviceSignIn> {
     readonly name = IPCEventType.vcsCancelDeviceSignIn;
     readonly type = IPCMessageType.request;
@@ -808,7 +812,7 @@ export class VcsCancelDeviceSignInHandler extends IPCHandler<IPCEventType.vcsCan
     public async handle(window: AppWindow): Promise<RequestStatus<Record<string, never>>> {
         return this.tryUse(async () => {
             requireServerSetupWindow(window, "vcs.cancelDeviceSignIn");
-            window.app.getVcsManager().cancelDeviceSignIn();
+            window.app.getVcsManager().cancelDeviceSignIn(window);
             return {};
         });
     }
