@@ -802,6 +802,26 @@ describe("sending a message", () => {
         expect(sent[0].headers).toMatchObject({ "x-draft": "yes" });
     });
 
+    it("asks once for a list that is already on its way, and again after it has come", async () => {
+        const { app, written, sent } = makeApp();
+        written.settings = SETTINGS;
+        const session = new SidechatSession(app);
+        await session.load();
+        const [first, second] = await Promise.all([
+            session.fetchModels(SETTINGS.providers[0]),
+            session.fetchModels({ ...SETTINGS.providers[0] }),
+        ]);
+        expect(sent).toHaveLength(1);
+        expect(second).toEqual(first);
+        await session.fetchModels(SETTINGS.providers[0]);
+        expect(sent).toHaveLength(2);
+        await Promise.all([
+            session.fetchModels(SETTINGS.providers[0]),
+            session.fetchModels({ ...SETTINGS.providers[0], baseUrl: "https://other.example" }),
+        ]);
+        expect(sent).toHaveLength(4);
+    });
+
     it("has nothing that answers a write question: the host asks in its own window", async () => {
         const { app, agent } = makeApp();
         const session = new SidechatSession(app);

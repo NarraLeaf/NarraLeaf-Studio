@@ -427,6 +427,7 @@ export class SidechatSession {
     private settingsQueue: Promise<unknown> = Promise.resolve();
     /** The list on this machine is in `sessions`. Until it is, writing the list would drop what it names. */
     private indexRead = false;
+    private readonly modelRequests = new Map<string, Promise<SidechatModelListing[]>>();
 
     constructor(private readonly app: PluginApp) {}
 
@@ -651,8 +652,22 @@ export class SidechatSession {
      * Fetch the models a provider offers, through the same relay and sealed credential. Takes the
      * provider from the dialog draft rather than saved settings, so models can be fetched before
      * the provider is saved.
+     *
+     * Asked again while the same list is on its way, it answers with that one: the address may be
+     * waiting for the author's permission, and a second request would ask for it a second time.
      */
-    public async fetchModels(provider: Pick<SidechatProviderConfig, "protocol" | "baseUrl" | "secretName" | "headers">): Promise<SidechatModelListing[]> {
+    public fetchModels(provider: Pick<SidechatProviderConfig, "protocol" | "baseUrl" | "secretName" | "headers">): Promise<SidechatModelListing[]> {
+        const key = JSON.stringify([provider.protocol, provider.baseUrl, provider.secretName, provider.headers]);
+        const underWay = this.modelRequests.get(key);
+        if (underWay) {
+            return underWay;
+        }
+        const request = this.requestModels(provider).finally(() => this.modelRequests.delete(key));
+        this.modelRequests.set(key, request);
+        return request;
+    }
+
+    private async requestModels(provider: Pick<SidechatProviderConfig, "protocol" | "baseUrl" | "secretName" | "headers">): Promise<SidechatModelListing[]> {
         if (provider.baseUrl.trim() === "") {
             throw new SidechatError("not_found", "The provider has no base URL yet.");
         }
