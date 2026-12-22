@@ -386,6 +386,17 @@ describe("where what floats over the window for a plugin is drawn", () => {
         expect(guest.style.zIndex).toBe("50");
     });
 
+    it("lets a combobox's list out of the box its field is drawn in, into that same layer", () => {
+        const { root } = windowed([state("combobox", { value: "a", options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }] })]);
+        const field = root.querySelector("input")!;
+        fireEvent.focus(field);
+        const guest = screen.getByText("Beta").closest<HTMLElement>(".nl-guest-layer");
+        expect(guest?.parentElement).toBe(root);
+        // Whose it is stays readable on it, as on every list drawn for a plugin.
+        expect(guest!.getAttribute(DRAWN_FOR_ATTRIBUTE)).toBe("plugin-7");
+        expect(guest!.contains(field)).toBe(false);
+    });
+
     it("takes the layer away with what was drawn in it", () => {
         const { unmount } = windowed([state("contextMenu", MENU)]);
         expect(document.querySelectorAll(".nl-guest-layer")).toHaveLength(1);

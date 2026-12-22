@@ -15,6 +15,7 @@ import React from "react";
 import { ContextMenu, type ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import { AlertModal, ConfirmModal, Modal } from "@/lib/components/elements/Modal";
 import { Combobox, Select, type SelectOption } from "@/lib/components/elements/Select";
+import { FLOATING_TAB_END_ATTRIBUTE, focusFirstInLayer } from "@/lib/components/layout/floatingLayer";
 import { FloatingPortalTarget } from "@/lib/components/layout/floatingPortalTarget";
 import { mountLayerOver } from "@/lib/components/layout/windowOverlayHost";
 import { WordsSourceField } from "@/lib/ui-editor/widget-modules/shared/text/WordsSourceField";
@@ -580,6 +581,14 @@ function Dialog(all: OneProps) {
                     sandbox="allow-same-origin"
                     style={{ display: "block", width: "100%", height: "100%", border: 0 }}
                 />
+                {/* Tab out of the contents comes here and goes round to the top of the dialog, rather
+                    than on into the window behind it. */}
+                <span
+                    tabIndex={0}
+                    aria-hidden="true"
+                    {...{ [FLOATING_TAB_END_ATTRIBUTE]: "" }}
+                    onFocus={event => focusFirstInLayer(event.currentTarget)}
+                />
                 <span ref={keysRef} contentEditable="true" suppressContentEditableWarning hidden />
                 <StandInLayer {...all} within={id} origin={frameRef} />
             </div>
@@ -715,6 +724,7 @@ function One(all: OneProps) {
                 return null;
             }
             return (
+                <InGuestLayer origin={origin} drawnFor={drawnFor}>
                 <Box rect={state.rect} drawnFor={drawnFor}>
                     <Combobox
                         options={props.options}
@@ -725,6 +735,9 @@ function One(all: OneProps) {
                         variant={props.variant}
                         filterOptions={props.filterOptions}
                         fullWidth
+                        // As for a select: the view ends at the panel's edge, and its list need not.
+                        portalMenu
+                        portalMenuMaxWidth={LIST_MAX_WIDTH_PX}
                         defaultOpen
                         onChange={value => emit(id, "change", value)}
                         onOpenChange={open => {
@@ -734,6 +747,7 @@ function One(all: OneProps) {
                         }}
                     />
                 </Box>
+                </InGuestLayer>
             );
         }
         case "contextMenu": {
