@@ -846,14 +846,17 @@ export function createPluginRealmHost(
             if (typeof tabId !== "string") {
                 throw new TypeError("A tab is closed by its id");
             }
-            const group = typeof groupId === "string" ? groupId : undefined;
-            // Its own tab is closed wherever the author has moved it to. Any other is looked for
-            // where it always was: in the group named, or the first.
-            if (openedTabs.delete(tabId)) {
-                closeOwnTab(tabId, group);
-            } else {
-                services.ui.editors.close(tabId, group);
+            // A tab this plugin opened, and no other: the rest are Studio's and other plugins',
+            // with the author's work in them. Its own is closed wherever the author has moved it.
+            if (!openedTabs.delete(tabId)) {
+                // Nothing open under that id is a tab already gone - closed twice, or closed by
+                // the author first - and nothing is wrong.
+                if (options.tabs && !options.tabs.isOpen(tabId)) {
+                    return;
+                }
+                throw new Error(`The editor tab "${tabId}" was not opened by this plugin, and a plugin closes only the tabs it opened`);
             }
+            closeOwnTab(tabId, typeof groupId === "string" ? groupId : undefined);
         },
         ...views.methods,
 

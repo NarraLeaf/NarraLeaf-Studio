@@ -833,6 +833,15 @@ describe("a plugin app across a realm boundary", () => {
                     .rejects.toThrow(/already open under the id "studio.story", and it is not this plugin's/);
                 expect(store.getEditorTabs()).toEqual([before]);
 
+                // Asked to close it outright, it is refused: a plugin closes the tabs it opened.
+                await expect(realmEndpoint.call("ui.editors.close", "studio.story"))
+                    .rejects.toThrow(/was not opened by this plugin/);
+                await expect(realmEndpoint.call("ui.editors.close", "studio.story", "main"))
+                    .rejects.toThrow(/was not opened by this plugin/);
+                expect(store.getEditorTabs()).toEqual([before]);
+                // A tab that is not there at all is one already closed, and nothing is wrong.
+                await realmEndpoint.call("ui.editors.close", "com.example.demo.never-opened");
+
                 // Its own tab it may open again, which is how a tab's payload is updated.
                 await realmEndpoint.call("ui.editors.open", { id: "com.example.demo.t", title: "T", component: 1, payload: { n: 1 } });
                 await realmEndpoint.call("ui.editors.open", { id: "com.example.demo.t", title: "T", component: 1, payload: { n: 2 } });
