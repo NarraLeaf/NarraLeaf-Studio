@@ -4,8 +4,9 @@
  * One panel in the right dock, and the conversation it shows. The agent itself is this plugin's
  * own code: it calls the model through `app.privileged.agent.network` (main sends the request and
  * holds the credential), and it works on the project through `app.privileged.agent.tools` (main
- * carries each call through the same path an outside agent's takes, after asking the author in
- * the panel's inline approval card about a write).
+ * carries each call through the same path an outside agent's takes, after asking the author about
+ * a write in a window of Studio's own - never in this panel, which shares its page with every
+ * other enabled plugin).
  *
  * The panel is registered hidden. Nothing is sent anywhere, and no credential is asked for, until
  * the author opens it and connects a provider.

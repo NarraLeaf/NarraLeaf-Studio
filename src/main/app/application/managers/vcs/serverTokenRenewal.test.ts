@@ -142,6 +142,33 @@ describe("renewing a browser sign-in", () => {
         expect(tokens.refresh.has(ORIGIN)).toBe(false);
         expect(told).toEqual([]);
     });
+
+    /**
+     * The session says where a refresh token goes, and the token it renews says where it came
+     * from. `vcs.signIn` once wrote a session under a server's origin with an address of the
+     * caller's choosing and left that server's tokens beside it; the next renewal then sent the
+     * refresh token - a month of the account - to the new address.
+     */
+    it("does not send a refresh token to an address the token it renews does not name", async () => {
+        const claims = { sub: "u-ada", aud: [ADA.authUrl, ORIGIN], exp: Math.floor(Date.now() / 1000) + 60 };
+        const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+
+        tokens.stored.set(ORIGIN, token);
+        await manager.renewServerTokens();
+        expect(oauth.asked).toHaveLength(1);
+
+        // The same two tokens, under a session that now points somewhere else.
+        oauth.asked.length = 0;
+        tokens.stored.set(ORIGIN, token);
+        tokens.refresh.set(ORIGIN, "a-refresh-token");
+        state.set("versionControl.serverSessions", [{ ...ADA, authUrl: "https://evil.example:54080" }]);
+        await manager.renewServerTokens();
+
+        expect(oauth.asked).toEqual([]);
+        expect(tokens.stored.get(ORIGIN)).toBe(token);
+        expect(tokens.refresh.get(ORIGIN)).toBe("a-refresh-token");
+        expect(warnings.some((line) => line.includes("does not name") && line.includes("evil.example"))).toBe(true);
+    });
 });
 
 /** A token that says when it ends and nothing else; only `exp` is read, and nothing verifies it. */

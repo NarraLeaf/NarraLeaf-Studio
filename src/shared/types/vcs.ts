@@ -1116,41 +1116,6 @@ export type VcsSignInProblem =
     | { kind: "unknown"; detail: string };
 
 /**
- * What a completed sign-in came to, including whether the two ends can work together.
- *
- * The compatibility verdict is deliberately a word rather than a version string. Studio
- * pins a client library and a server runs whatever its operator installed; a pair of
- * numbers on screen asks the author to know which pairs are good, which is not knowledge
- * they have. So the sign-in ends by actually reaching the server's data port and reports
- * what happened.
- */
-export type VcsServerReach =
-    /** Signed in, and the server answered a repository read. */
-    | "ready"
-    /** Signed in, but the server will not give this account this project. */
-    | "notPermitted"
-    /** Signed in, and the data port did not answer. */
-    | "dataPortSilent";
-
-export interface VcsSignInResult {
-    session: VcsServerSession;
-    reach: VcsServerReach;
-}
-
-/**
- * What a sign-in attempt came to, success or refusal alike.
- *
- * A refusal is DATA rather than a thrown error, and that is the whole reason this shape
- * exists: an untrusted certificate and a token that has expired are ordinary answers a
- * person acts on, not faults, and each of them needs a different sentence. Carrying the
- * reason as a code lets the interface say that sentence in the reader's own language
- * instead of relaying an English one from the backend.
- */
-export type VcsSignInOutcome =
-    | ({ ok: true } & VcsSignInResult)
-    | { ok: false; problem: VcsSignInProblem };
-
-/**
  * What adding a server came to.
  *
  * The same refusals as a sign-in, because it is one: what differs is where the server

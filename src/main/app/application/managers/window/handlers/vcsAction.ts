@@ -28,7 +28,6 @@ import type {
     VcsPublishOutcome,
     VcsServerSession,
     VcsSessionUser,
-    VcsSignInOutcome,
     VcsSignInProblem,
     VcsStatus,
     VcsSyncResult,
@@ -105,7 +104,7 @@ import { IPCHandler } from "./IPCHandler";
  *
  * # Whose credential a request to a server spends
  *
- * `sync`, `push`, `signIn`, `getSyncState`, connecting with `setRemote` and
+ * `sync`, `push`, `getSyncState`, connecting with `setRemote` and
  * {@link VcsPublishProjectHandler} send a project, or an account's credentials, somewhere else.
  * Which project is one of the things a caller picks there; the others are bounded in the manager,
  * not here:
@@ -547,51 +546,14 @@ export class VcsGetServerSessionHandler extends IPCHandler<IPCEventType.vcsGetSe
     }
 }
 
-/**
- * Present a token to this project's server.
- *
- * **The token crosses this boundary once, inbound.** It is handed to the backend's own
- * per-user store and is not written to Studio's state, not logged and not returned - so
- * nothing that reads a log or an exported profile later has it.
- *
- * Failures carry a coded problem alongside the message: the backend answers an untrusted
- * certificate, a silent port, an unresolvable name and an endpoint speaking plain HTTP
- * with one identical sentence, and the interface has to tell an author which of those
- * four they are looking at.
- *
- * The project is the window's rather than the payload's: it is whose `.lore/config.toml` names the
- * server to sign in to, and it is the project the new sign-in is recorded as serving. Where the
- * token is sent is the token's own business - an `authUrl` it does not name is refused - and see
- * the note at the top of this file for the rest.
+/*
+ * There is no `vcs.signIn` here, and there was. It presented a token at an address the request
+ * named and wrote the session it got back under the project's server - while the tokens sealed for
+ * that server stayed, so whoever could send the request (any code in a workspace window) pointed
+ * the victim's own token and refresh token at a host of their choosing. Nothing in the interface
+ * had called it since adding a server became the one way to sign in; that way is
+ * {@link VcsAddServerHandler}, which replaces the tokens with the session.
  */
-export class VcsSignInHandler extends IPCHandler<IPCEventType.vcsSignIn> {
-    readonly name = IPCEventType.vcsSignIn;
-    readonly type = IPCMessageType.request;
-
-    public async handle(
-        window: AppWindow,
-        { projectPath, authUrl, token }: IPCEvents[IPCEventType.vcsSignIn]["data"],
-    ): Promise<RequestStatus<VcsSignInOutcome>> {
-        return this.tryUse(async () => {
-            // Outside the try, so that a refusal stays a failed call. Inside it, a mismatch would
-            // be one more thing the catch below has to tell from a transport problem, and the
-            // panel would be asked to draw a sentence for something no author can act on.
-            const own = requireWindowProject(window, projectPath);
-            try {
-                const result = await window.app.getVcsManager().signIn(own, { authUrl, token });
-                return { ok: true as const, ...result };
-            } catch (error) {
-                // A refused sign-in travels as a successful call carrying a refusal, not as a
-                // failed one: the message is thrown away by the layers between here and the
-                // panel, and the CODE is the only thing that lets the panel say which of four
-                // identical-looking transport failures this was.
-                const problem = (error as { problem?: unknown }).problem;
-                if (!problem) throw error;
-                return { ok: false as const, problem: problem as VcsSignInProblem };
-            }
-        });
-    }
-}
 
 /**
  * Put a server's certificate authority into this account's trust store.

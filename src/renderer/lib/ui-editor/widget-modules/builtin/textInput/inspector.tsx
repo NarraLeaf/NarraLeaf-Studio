@@ -31,6 +31,8 @@ import {
     TEXT_INPUT_PLACEHOLDER_LABEL,
     TEXT_INPUT_SITE,
     textInputButtonBaselineProps,
+    typographyPropsOf,
+    withPropsTypography,
     type TextInputWidgetProps,
 } from "./helpers";
 
@@ -57,7 +59,11 @@ function patchTextInput(data: UIInspectorData, partial: Partial<TextInputWidgetP
         }
     }
     if (Object.keys(rows).length > 0 && isAppearanceModel(next.appearance) && isUsableAppearanceModel(next.appearance)) {
-        const appearance = ensureButtonAppearanceHasAllKeys(next.appearance, textInputButtonBaselineProps(next));
+        const current = getTextInputProps(live);
+        const appearance = ensureButtonAppearanceHasAllKeys(
+            withPropsTypography(next.appearance, current),
+            textInputButtonBaselineProps(current),
+        );
         patch.appearance = patchTextAppearanceDefaultRows(appearance, rows);
     }
     data.documentService.updateElementProps(live.id, patch);
@@ -74,9 +80,10 @@ function TextInputAppearanceField(props: CustomFieldProps<UIInspectorData>) {
         if (props.readOnly || !isUsableAppearanceModel(appearance)) {
             return;
         }
+        const current = getTextInputProps(element);
         const next = ensureButtonAppearanceHasAllKeys(
-            appearance,
-            textInputButtonBaselineProps(getTextInputProps(element)),
+            withPropsTypography(appearance, current),
+            textInputButtonBaselineProps(current),
         );
         if (next !== appearance) {
             documentService.updateElementProps(element.id, { appearance: next }, { skipHistory: true });
@@ -89,7 +96,7 @@ function TextInputAppearanceField(props: CustomFieldProps<UIInspectorData>) {
             kind="button"
             appearance={appearance ?? null}
             onReplace={next => {
-                documentService.updateElementProps(element.id, { appearance: next });
+                documentService.updateElementProps(element.id, { ...typographyPropsOf(next), appearance: next });
             }}
             inspectorData={props.data}
             draftResetKey={element.id}

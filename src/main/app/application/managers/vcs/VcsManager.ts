@@ -32,10 +32,8 @@ import type {
     VcsRevisionKind,
     VcsServerDescription,
     VcsServerProbe,
-    VcsServerReach,
     VcsServerSession,
     VcsSessionUse,
-    VcsSignInResult,
     VcsStatus,
     VcsSyncResult,
     VcsSyncState,
@@ -110,6 +108,7 @@ import {
 } from "./serverTokens";
 import { completeBrowserSignIn, refreshWithServer, signInPageOpener, signInWithBrowser, signInWithDevice, tokenExpiry, type ServerDeviceCode, type ServerOAuthResult } from "./serverOAuth";
 import { portAnswers } from "./portAnswers";
+import { keptTokenIsFor } from "./tokenAddress";
 // Pure policy over the global state, with nothing of Lore's in it: which project may act as which
 // account. See that module's header for the rule.
 import {
@@ -1170,7 +1169,7 @@ export class VcsManager extends Manager {
         const remoteOrigin = signedIn.remoteOrigin;
         const session = this.storedServerSession(remoteOrigin);
         if (session === null || session.account.userId !== signedIn.account.userId) return false;
-        const token = recallServerToken(this.app.getGlobalState(), remoteOrigin);
+        const token = this.keptToken(session);
         if (token === null) return false;
         const backend = await requireVcsBackend().catch(() => null);
         if (backend === null) return false;
@@ -1355,6 +1354,33 @@ export class VcsManager extends Manager {
             { kind: "token" },
             `This installation signs in to ${remoteOrigin} at ${known.authUrl}, and this token is for`
             + ` ${authUrl}. Remove the server first to sign in to it somewhere else.`,
+        );
+    }
+
+    /**
+     * The token kept for a stored session, when it may be sent where that session points.
+     *
+     * Null for a token that names another address than the session's: the two records disagree,
+     * and neither the token nor the refresh token beside it leaves this machine until the server
+     * is added again. See `keptTokenIsFor`.
+     */
+    private keptToken(session: VcsServerSession): string | null {
+        const token = recallServerToken(this.app.getGlobalState(), session.remoteOrigin);
+        if (token === null) return null;
+        if (keptTokenIsFor(token, session.authUrl)) return token;
+        this.warnTokenAddress(session);
+        return null;
+    }
+
+    private readonly warnedTokenAddress = new Set<string>();
+
+    private warnTokenAddress(session: VcsServerSession): void {
+        const key = `${session.remoteOrigin}\n${session.authUrl}`;
+        if (this.warnedTokenAddress.has(key)) return;
+        this.warnedTokenAddress.add(key);
+        this.app.logger.warn(
+            "[Vcs] The token kept for", session.remoteOrigin, "does not name", session.authUrl,
+            "- it is not sent there. Add the server again to sign in.",
         );
     }
 
@@ -2284,69 +2310,6 @@ export class VcsManager extends Manager {
     }
 
     /**
-     * Present a token to this project's server and keep the session.
-     *
-     * There is no password exchange and deliberately none: whoever runs the server mints a
-     * token for a collaborator and hands it over, and the collaborator pastes it here. A token
-     * lasts weeks, so this is not something anybody does daily.
-     *
-     * The session is the machine's - the backend stores it per user, not per repository - and it
-     * becomes the sign-in held for that server. **It serves this project and no other until the
-     * author says so**: signing in here is this project's answer, and every other project pointed
-     * at the same server is asked the first time it needs it.
-     *
-     * **The token never comes back out of this method.** It goes to the backend's store and is
-     * not written to the global state, not logged and not returned.
-     *
-     * Ends by actually reaching the server, and the verdict is part of the answer. A sign-in
-     * that succeeds against an endpoint whose data port then refuses this account is the
-     * failure that otherwise turns up hours later as a push nobody can explain.
-     */
-    public async signIn(
-        projectPath: string,
-        options: { authUrl: string; token: string },
-    ): Promise<VcsSignInResult> {
-        this.refuseDistrustedServerUse(projectPath);
-        return this.serialize(projectPath, async () => {
-            const { session, backend } = await this.sessionFor(projectPath);
-            if (!session.remoteOrigin) {
-                throw new Error(
-                    "This project has no server yet. Connect it to one first, so there is somewhere"
-                    + " to sign in to.",
-                );
-            }
-            // The address the sign-in below resolves to, worked out by the same rule and ahead
-            // of it, so that a token for another machine is refused before it is sent anywhere.
-            this.refuseSignInElsewhere(
-                backend,
-                session.remoteOrigin,
-                backend.signInAddressFor(backend.readSignInToken(options.token), options.authUrl),
-            );
-
-            const signedIn = await backend.signInToServer(
-                { ...session.globals, offline: false },
-                {
-                    remoteUrl: session.remoteOrigin,
-                    authUrl: options.authUrl,
-                    token: options.token,
-                    userDataDir: this.app.getUserDataDir(),
-                },
-            );
-
-            const others = this.storedServerSessions()
-                .filter((stored) => stored.remoteOrigin !== signedIn.remoteOrigin);
-            this.writeStoredServerSessions([...others, signedIn]);
-            this.recordSessionUse(session.root, signedIn.remoteOrigin, signedIn.account.userId);
-            this.app.logger.info(
-                "[Vcs] Signed in", signedIn.remoteOrigin, "at", signedIn.authUrl,
-                "as", signedIn.account.username || signedIn.account.displayName,
-            );
-
-            return { session: signedIn, reach: await this.reachServer(backend, session, signedIn) };
-        });
-    }
-
-    /**
      * Tell this account's trust store to believe a server's certificate authority.
      *
      * **This is the only method in Studio that changes a setting belonging to the
@@ -2532,10 +2495,13 @@ export class VcsManager extends Manager {
      * Sign in to the server a token names, rather than to a project's server.
      *
      * **This is what makes a server a thing of its own rather than a property of a
-     * project.** `signIn` above is told where to present the token, because a project
-     * knows its own address; here nothing does, so the token is read first and its own
+     * project.** Nothing tells this where to present the token: it is read first and its own
      * audience says both where to sign in and which server the session is for. Pasting a
      * token is then the whole of adding a server.
+     *
+     * It is also the only way a stored session is written with a token, and it writes the two
+     * together: the session, the sealed token and the refresh token for a server are replaced in
+     * one go, so none of them is ever left beside another sign-in's address.
      *
      * The two addresses are corrections rather than fields: a plain `loreserver` mints
      * tokens that name neither, and for those the panel asks once, after this has answered
@@ -2903,6 +2869,12 @@ export class VcsManager extends Manager {
         for (const session of this.storedServerSessions()) {
             if (recallServerRefreshToken(state, session.remoteOrigin) === null) continue;
             const token = recallServerToken(state, session.remoteOrigin);
+            // A refresh token names nothing, so it is held to what the token it renews names: it
+            // is the longer-lived of the two, and it goes to the same address.
+            if (token !== null && !keptTokenIsFor(token, session.authUrl)) {
+                this.warnTokenAddress(session);
+                continue;
+            }
             const expires = token === null ? null : tokenExpiry(token);
             if (expires !== null && expires - now > RENEW_BEFORE_MS) continue;
             await this.renewServerSession(session);
@@ -3039,7 +3011,7 @@ export class VcsManager extends Manager {
     ): { authUrl: string; token: string; userDataDir: string } | null {
         const session = this.storedServerSession(remoteOrigin);
         if (!session) return null;
-        const token = recallServerToken(this.app.getGlobalState(), remoteOrigin);
+        const token = this.keptToken(session);
         if (token === null) return null;
         return { authUrl: session.authUrl, token, userDataDir: this.app.getUserDataDir() };
     }
@@ -3269,38 +3241,6 @@ export class VcsManager extends Manager {
         );
         this.app.logger.info("[Vcs] The stored sign-in for", stored.remoteOrigin, "is no longer held by the backend");
         return null;
-    }
-
-    /**
-     * Whether this Studio and that server can actually work together, said as a word.
-     *
-     * Signing in proves only that the sign-in endpoint accepted the token. The work happens on
-     * a different port, over a different protocol, against a server running whatever version
-     * its operator installed - so the question is settled by reaching it, once, at the moment
-     * somebody connects.
-     *
-     * Deliberately not a pair of version numbers on screen. Studio pins a client library and a
-     * server runs a build nobody here chose; asking an author to compare two numbers asks them
-     * to know which pairs work, which is not knowledge they have and not knowledge this
-     * interface should require.
-     */
-    private async reachServer(
-        backend: VcsBackend,
-        session: VcsSession,
-        signedIn: VcsServerSession,
-    ): Promise<VcsServerReach> {
-        try {
-            const state = await this.tellRefusalApart(await backend.readSyncState({
-                ...session.globals,
-                offline: false,
-                identity: signedIn.account.userId,
-            }), signedIn.remoteOrigin);
-            if (!state.remoteAvailable) return "dataPortSilent";
-            return state.remoteAuthorized ? "ready" : "notPermitted";
-        } catch (error) {
-            this.app.logger.warn("[Vcs] Could not reach the server after signing in", error);
-            return "dataPortSilent";
-        }
     }
 
     /**

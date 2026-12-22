@@ -91,8 +91,7 @@ import type {
     PrivilegedPermissionRequestPayload,
 } from "./privileged";
 import type {
-    PluginAgentApprovalRequest,
-    PluginAgentApprovalResponsePayload,
+    PluginAgentApprovalNotice,
     PluginAgentToolCallPayload,
     PluginAgentToolCallResult,
     PluginAgentToolsCancelPayload,
@@ -164,7 +163,6 @@ import type {
     VcsStatus,
     VcsSyncResult,
     VcsAddServerOutcome,
-    VcsSignInOutcome,
     VcsSyncState,
     VcsThreeWayResult,
     VcsWorkingFileRead,
@@ -488,8 +486,7 @@ export enum IPCEventType {
     pluginAgentSecretForget = "pluginAgent.secret.forget",
     pluginAgentToolsList = "pluginAgent.tools.list",
     pluginAgentToolsCall = "pluginAgent.tools.call",
-    pluginAgentToolsApproval = "pluginAgent.tools.approval",
-    pluginAgentToolsApprovalResponse = "pluginAgent.tools.approvalResponse",
+    pluginAgentToolsAwaiting = "pluginAgent.tools.awaiting",
     pluginAgentToolsState = "pluginAgent.tools.state",
     pluginAgentToolsFullAccess = "pluginAgent.tools.fullAccess",
     pluginAgentToolsCancel = "pluginAgent.tools.cancel",
@@ -561,7 +558,6 @@ export enum IPCEventType {
     vcsGetSyncState = "vcs.getSyncState",
     vcsGetServerSession = "vcs.getServerSession",
     vcsUseServerSession = "vcs.useServerSession",
-    vcsSignIn = "vcs.signIn",
     vcsSignOut = "vcs.signOut",
     vcsProbeServer = "vcs.probeServer",
     vcsListServers = "vcs.listServers",
@@ -1812,18 +1808,6 @@ export type IPCVcsEvents = {
         consumer: IPCType.Host,
         data: { projectPath: string; remoteOrigin?: string },
         response: VcsProjectServerSession;
-    };
-    /**
-     * **Goes to the network**, twice: the sign-in endpoint and then the server itself.
-     *
-     * The token travels one way only. It is handed to the backend's own store and is never
-     * written to Studio's state, logged, or returned in the response.
-     */
-    [IPCEventType.vcsSignIn]: {
-        type: IPCMessageType.request,
-        consumer: IPCType.Host,
-        data: { projectPath: string; authUrl: string; token: string },
-        response: VcsSignInOutcome;
     };
     /**
      * **Changes a setting of the operating system**, and is the only event here that does.
@@ -4884,9 +4868,9 @@ export type IPCPluginAgentEvents = {
     };
     /**
      * Call one tool. A tool that changes the project is put to the author first, so this may wait
-     * for a person; a refusal is a result the caller reads, never a transport failure. Studio's
-     * built-in Sidechat is asked with {@link IPCEventType.pluginAgentToolsApproval} in its own panel;
-     * every other plugin gets Studio's native agent access window.
+     * for a person; a refusal is a result the caller reads, never a transport failure. The author
+     * is asked in Studio's own agent access window, whichever plugin the call is from, and the
+     * answer is that window's close result: there is no channel that carries one.
      */
     [IPCEventType.pluginAgentToolsCall]: {
         type: IPCMessageType.request,
@@ -4894,19 +4878,15 @@ export type IPCPluginAgentEvents = {
         data: PluginAgentToolCallPayload,
         response: PluginAgentToolCallResult;
     };
-    /** Main asks the trusted built-in Sidechat panel to draw one write approval card. */
-    [IPCEventType.pluginAgentToolsApproval]: {
+    /**
+     * Main tells the page that one of a plugin's calls is waiting for the author. A notice and
+     * nothing more: it names the plugin and the tool, and nothing in it can be sent back.
+     */
+    [IPCEventType.pluginAgentToolsAwaiting]: {
         type: IPCMessageType.message,
         consumer: IPCType.Client,
-        data: PluginAgentApprovalRequest;
+        data: PluginAgentApprovalNotice;
         response: never;
-    };
-    /** The panel's answer to one approval card. Main checks the actor, window and one-time id. */
-    [IPCEventType.pluginAgentToolsApprovalResponse]: {
-        type: IPCMessageType.request,
-        consumer: IPCType.Host,
-        data: PluginAgentApprovalResponsePayload,
-        response: void;
     };
     [IPCEventType.pluginAgentToolsState]: {
         type: IPCMessageType.request,

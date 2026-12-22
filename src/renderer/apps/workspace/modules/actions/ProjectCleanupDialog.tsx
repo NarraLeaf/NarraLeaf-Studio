@@ -38,6 +38,8 @@ const detectHeadFrame: HeadFrameDetector = async layers =>
 /** Rows above the rule, then the ones that move or delete what the author wrote. */
 const REGENERATE: readonly ProjectCleanupTask[] = ["avatars", "projectCache"];
 const REWRITE: readonly ProjectCleanupTask[] = ["blueprintLayout", "danglingNodes", "orphanComments", "orphanTranslations"];
+/** Rows about something whose story row is gone, which only a project whose stories all open can say. */
+const NEEDS_EVERY_STORY: ReadonlySet<ProjectCleanupTask> = new Set(["orphanComments", "orphanTranslations"]);
 const TICKED_BY_DEFAULT: ReadonlySet<ProjectCleanupTask> = new Set(["avatars", "projectCache"]);
 
 const LABEL_KEYS: Record<ProjectCleanupTask, TranslationKey> = {
@@ -96,15 +98,20 @@ function ProjectCleanupContent({
         };
     }, [context]);
 
-    /** A task the author cannot run right now: nothing to do, or the cache is in use. */
+    const unreadableStory = (task: ProjectCleanupTask): string | undefined =>
+        NEEDS_EVERY_STORY.has(task) ? scan?.unreadableStories[0] : undefined;
+
+    /** A task the author cannot run right now: nothing to do, the cache is in use, or a story will not open. */
     const blocked = (task: ProjectCleanupTask): boolean =>
-        !scan || amountOf(scan, task, overwriteAvatars) === 0 || (task === "projectCache" && scan.projectCache.busy);
+        !scan || unreadableStory(task) !== undefined || amountOf(scan, task, overwriteAvatars) === 0 || (task === "projectCache" && scan.projectCache.busy);
 
     const runnable = new Set([...ticked].filter(task => !blocked(task)));
 
     const amountText = (task: ProjectCleanupTask): string => {
         if (!scan) return "";
         if (task === "projectCache" && scan.projectCache.busy) return t("actions.cleanup.cacheBusy");
+        const story = unreadableStory(task);
+        if (story !== undefined) return t("actions.cleanup.storyUnreadable", { story });
         const amount = amountOf(scan, task, overwriteAvatars);
         if (amount === 0) return t("actions.cleanup.nothing");
         switch (task) {

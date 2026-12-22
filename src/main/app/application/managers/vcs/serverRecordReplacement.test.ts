@@ -211,28 +211,6 @@ describe("adding a server this installation already signs in to", () => {
     });
 });
 
-describe("signing in from a project whose server is already signed in to", () => {
-    it("refuses a token for another machine, before it goes anywhere", async () => {
-        await expect(manager.signIn(PROJECT, {
-            authUrl: "",
-            token: tokenFor(["https://attacker.example:54080", ORIGIN]),
-        })).rejects.toMatchObject({ problem: { kind: "token" } });
-
-        expect(lore.signIns).toEqual([]);
-        expect(stored()).toEqual([HONEST]);
-    });
-
-    it("signs in again at the machine it was signed in to", async () => {
-        const result = await manager.signIn(PROJECT, {
-            authUrl: "",
-            token: tokenFor(["https://team.example.lan:54080", ORIGIN], "u-grace"),
-        });
-
-        expect(lore.signIns).toHaveLength(1);
-        expect(result.session).toMatchObject({ remoteOrigin: ORIGIN, account: { userId: "u-grace" } });
-    });
-});
-
 describe("asking a known server what it is now", () => {
     const description = (name: string) => ({
         protocol: 2,

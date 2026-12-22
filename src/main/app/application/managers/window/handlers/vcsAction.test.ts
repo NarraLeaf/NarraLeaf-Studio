@@ -50,7 +50,6 @@ const {
     VcsRestartConflictsHandler,
     VcsRestoreRevisionHandler,
     VcsSetRemoteHandler,
-    VcsSignInHandler,
     VcsSignInWithBrowserHandler,
     VcsSignInWithPasswordHandler,
     VcsSignOutHandler,
@@ -249,7 +248,6 @@ describe("the version-control writers take their project from the window", () =>
             abortMerge: writer(),
             sync: writer(),
             push: writer(),
-            signIn: writer(),
             publishProject: writer(),
         };
         const app = { getVcsManager: () => manager };
@@ -355,7 +353,7 @@ describe("the version-control writers take their project from the window", () =>
  * The handlers that send a project, or an account's credentials, to a server.
  *
  * Two of them take their project from the window and one deliberately does not, and the split is
- * about who calls them rather than about what they cost. `push` and `signIn` are reached only from
+ * about who calls them rather than about what they cost. `push` is reached only from
  * the workspace's version rail, which has never had a project to name but its own. `publishProject`
  * is also reached from the launcher's server tab, which has the wizard write a project and then
  * sends it - from a window holding no project at all, so an assertion there would refuse the only
@@ -377,7 +375,6 @@ describe("the handlers that reach a server", () => {
         const call = () => vi.fn(async (_projectPath: string, ..._rest: unknown[]) => ({}));
         const manager = {
             push: call(),
-            signIn: call(),
             publishProject: call(),
             addServer: vi.fn(async (_options: Record<string, unknown>) => ({ session: {}, servers: [] })),
             cloneRepository: call(),
@@ -661,41 +658,6 @@ describe("the handlers that reach a server", () => {
             expect(result.success).toBe(false);
             expect(result.code).toBe(WINDOW_PROJECT_MISMATCH_CODE);
             expect(manager.push).not.toHaveBeenCalled();
-        });
-    });
-
-    describe("vcs.signIn", () => {
-        it("signs in against the window's own project", async () => {
-            const { window, manager } = makeServerWindow(mine);
-
-            const result = await new VcsSignInHandler().handle(window, {
-                projectPath: mine + path.sep,
-                authUrl: "https://auth.example",
-                token: "t",
-            });
-
-            expect(result.success).toBe(true);
-            expect(manager.signIn.mock.calls[0][0]).toBe(mine);
-        });
-
-        /**
-         * The refusal has to stay a FAILED call. A sign-in refused by the server travels as a
-         * successful one carrying a coded problem, and the panel draws a sentence per code; a
-         * mismatch folded into that shape would be drawn as a transport failure the author is
-         * invited to fix, when what happened is a renderer naming a project it does not have.
-         */
-        it("refuses a project this window does not have open, without presenting the token", async () => {
-            const { window, manager } = makeServerWindow(mine);
-
-            const result = await new VcsSignInHandler().handle(window, {
-                projectPath: theirs,
-                authUrl: "https://auth.example",
-                token: "t",
-            });
-
-            expect(result.success).toBe(false);
-            expect(result.code).toBe(WINDOW_PROJECT_MISMATCH_CODE);
-            expect(manager.signIn).not.toHaveBeenCalled();
         });
     });
 
