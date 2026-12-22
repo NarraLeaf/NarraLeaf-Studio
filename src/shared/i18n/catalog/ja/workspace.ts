@@ -913,6 +913,7 @@ export const workspace = {
         destination: "サーバー",
         noAccountHere: "この端末はこのサーバーのアカウントを持っていない",
         signInUnused: "このプロジェクトはこのサーバーのサインインを使っていない",
+        signInUnusedHint: "このプロジェクトは {server} のサインインをまだ使っていません。変更はこのマシンだけに保存されます",
         useSignIn: "{name} のサインインを使う…",
         serverLocked: "サーバーの変更、サインアウト、個人プロジェクトへの変換は、このプロジェクトを閉じてから行う",
         // 設定を開く。サーバーの追加とサインアウトはそこで行う。

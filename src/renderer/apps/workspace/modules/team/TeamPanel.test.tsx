@@ -107,6 +107,7 @@ function panel(overrides: Partial<VersionSurface> = {}, server: TeamProjectSurfa
         // all now, and the cases without one are their own below.
         serverSession: session("ada", "Blackwood Studio"),
         availableSession: null,
+        availableDeclined: false,
         syncState: null,
         checkRemote: vi.fn(),
         setRemote: vi.fn(() => Promise.resolve(true)),

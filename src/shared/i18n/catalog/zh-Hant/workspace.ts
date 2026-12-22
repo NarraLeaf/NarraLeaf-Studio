@@ -887,6 +887,7 @@ export const workspace = {
             destination: "伺服器",
             noAccountHere: "本機在該伺服器上沒有帳號",
             signInUnused: "該專案未使用此伺服器的登入",
+            signInUnusedHint: "該專案尚未使用 {server} 的登入，修改僅儲存在本機",
             useSignIn: "使用 {name} 的登入…",
             serverLocked: "如需更換伺服器、結束登入或轉為個人專案，請先關閉此專案",
             manage: "管理伺服器…",

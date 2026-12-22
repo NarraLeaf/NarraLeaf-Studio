@@ -79,6 +79,7 @@ function cell(overrides: Partial<VersionSurface> = {}, { agent = false }: { agen
         syncState: null,
         serverSession: null,
         availableSession: null,
+        availableDeclined: false,
         signIn: null,
         checkRemote: vi.fn(),
         setRemote: vi.fn(() => Promise.resolve(true)),

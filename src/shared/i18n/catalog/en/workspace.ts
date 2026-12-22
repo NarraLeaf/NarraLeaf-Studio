@@ -972,6 +972,7 @@ export const workspace = {
         // The machine has an account on that server and this project does not use it: never asked,
         // or answered no. Said as a state, with the row that changes it underneath.
         signInUnused: "This project does not use the sign-in for that server.",
+        signInUnusedHint: "This project does not use the sign-in for {server} yet. Changes are saved on this machine only",
         // Opens the sign-in question for this project. The ellipsis marks a control that opens a
         // window of its own.
         useSignIn: "Use the sign-in as {name}…",

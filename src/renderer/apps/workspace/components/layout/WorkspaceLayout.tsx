@@ -59,6 +59,7 @@ import {
     TeamHistoryRail,
     TeamConflictBar,
     TeamReconnectBar,
+    TeamSignInUnusedBar,
     useTeamDocuments,
 } from "../../modules/team/TeamHistoryRail";
 import { registerTeamHistoryBridge } from "../../modules/team/teamHistoryController";
@@ -997,6 +998,7 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
 
                 <ExperimentalNotice />
                 <TeamReconnectBar surface={teamDocuments} />
+                {teamDocuments.detached === null && <TeamSignInUnusedBar surface={versionSurface} />}
                 <TeamRoleNotice />
                 <TeamAssetLockNotice />
                 {teamHistoryCollapsed && (

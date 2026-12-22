@@ -18,7 +18,9 @@ import type { TranslationKey, Translator } from "@shared/i18n";
 import { liveDocumentPath } from "@shared/live/sharedDocuments";
 import { teamProjectDocTopic } from "@shared/types/team";
 import type { VcsServerRevision } from "@shared/types/vcs";
+import { serverDisplayName } from "@/lib/vcs/servers";
 import { useWorkspace } from "../../context";
+import type { VersionSurface } from "../../hooks/useVersionSurface";
 import { VERSION_RAIL_COLLAPSED_WIDTH, VERSION_RAIL_EXPANDED_WIDTH } from "../../components/layout/versionRailModel";
 import { conflictIds, useConflictAuthors } from "./teamConflictTheirs";
 import { teamPersonName, useTeamProfiles } from "./teamProfiles";
@@ -680,6 +682,32 @@ export function TeamReconnectBar({ surface }: { surface: TeamDocumentsSurface })
             </div>
             <Button size="sm" variant="primary" disabled={busy} onClick={() => void reconnect()}>
                 {t("workspace.shell.team.docs.reconnect")}
+            </Button>
+        </div>
+    );
+}
+
+/**
+ * A project on a server this machine is signed in to, where nobody has said it uses that sign-in:
+ * after signing in again, or with another account. It looks like the team project it is and sends
+ * nothing, so what that means and the way out stand on screen until the author has answered. Gone
+ * once the answer is no - the Team panel still offers it then.
+ */
+export function TeamSignInUnusedBar({ surface }: {
+    surface: Pick<VersionSurface, "remote" | "serverSession" | "availableSession" | "availableDeclined" | "useServerSession" | "busy">;
+}) {
+    const { t } = useTranslation();
+    const { remote, serverSession, availableSession, availableDeclined } = surface;
+    if (remote === null || serverSession !== null || availableSession === null || availableDeclined) {
+        return null;
+    }
+    return (
+        <div data-team-sign-in-unused className="flex items-center gap-3 px-3 py-1.5 border-b border-edge bg-surface text-xs">
+            <span className="flex-1 text-fg-muted">
+                {t("workspace.shell.team.signInUnusedHint", { server: serverDisplayName(availableSession) })}
+            </span>
+            <Button size="sm" variant="primary" disabled={surface.busy !== null} onClick={() => void surface.useServerSession()}>
+                {t("workspace.shell.team.useSignIn", { name: availableSession.account.displayName })}
             </Button>
         </div>
     );

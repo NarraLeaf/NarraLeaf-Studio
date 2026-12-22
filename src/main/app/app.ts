@@ -1928,8 +1928,12 @@ export class App extends BaseApp {
     public async askServerSessionUse(projectPath: string, session: VcsServerSession): Promise<boolean | null> {
         const config = await readProjectConfigFromDir(projectPath).catch(() => null);
         const configuredName = typeof config?.name === "string" ? config.name.trim() : "";
-        // The address without its scheme: `team.example.lan:41337`, the way every server row reads.
-        const host = session.remoteOrigin.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\/+$/, "");
+        // The address people add the server by, the way every server row reads, and not the origin
+        // versions are kept at.
+        const auth = URL.canParse(session.authUrl) ? new URL(session.authUrl) : null;
+        const host = auth?.protocol === "https:"
+            ? `nlteam://${auth.hostname}:${auth.port || "443"}`
+            : session.remoteOrigin.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\/+$/, "");
         const props: WindowProps[WindowAppType.ServerSessionPrompt] = {
             projectName: configuredName || path.basename(projectPath),
             projectPath,

@@ -904,6 +904,7 @@ export const workspace = {
         destination: "服务器",
         noAccountHere: "本机在该服务器上没有账号",
         signInUnused: "该项目未使用此服务器的登录",
+        signInUnusedHint: "该项目尚未使用 {server} 的登录，修改仅保存在本机",
         useSignIn: "使用 {name} 的登录…",
         // 团队项目打开时，服务器相关的设置一律不可修改，只能关闭项目之后在启动器或设置中改。
         serverLocked: "如需更换服务器、退出登录或转为个人项目，请先关闭此项目",
