@@ -1302,9 +1302,9 @@ input[type="radio"]:focus {
 
 /* What says a corner turns the selection. It is part of the zone it marks, so pressing it turns the
    element too. One corner is enough; the bottom-right one is where an element with a single handle
-   has its zone. */
-.moveable.narraleaf-moveable .moveable-around-control[data-direction="ne"]::after,
-.moveable.narraleaf-moveable .moveable-control-box:not(:has([data-direction="ne"])) .moveable-around-control[data-direction="se"]::after {
+   has its zone. Moveable puts this class on the control box itself, with no `.moveable` on it. */
+.narraleaf-moveable .moveable-around-control[data-direction="ne"]::after,
+.narraleaf-moveable:not(:has(.moveable-around-control[data-direction="ne"])) .moveable-around-control[data-direction="se"]::after {
     content: "";
     position: absolute;
     right: 0;
@@ -1314,16 +1314,12 @@ input[type="radio"]:focus {
     mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8'/%3E%3Cpath d='M21 3v5h-5'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
-.moveable.narraleaf-moveable .moveable-around-control[data-direction="ne"]::after {
+.narraleaf-moveable .moveable-around-control[data-direction="ne"]::after {
     top: 0;
 }
 
-.moveable.narraleaf-moveable .moveable-around-control[data-direction="se"]::after {
+.narraleaf-moveable .moveable-around-control[data-direction="se"]::after {
     bottom: 0;
-}
-
-.moveable.narraleaf-moveable--inline-text-target .moveable-around-control::after {
-    content: none;
 }
 
 .moveable.narraleaf-moveable--inline-text-target .moveable-control-box,
