@@ -190,6 +190,27 @@ export function framedEntrance(sprite: PixelSize, stage: PixelSize, measure?: Sp
 export type EntranceMatch = { name: string; props: StoryTransformProps };
 
 /**
+ * What a character fitted by itself takes from a same-sized cast member: her scale and her baseline,
+ * which come from the size the art was exported at. Where she stands across the stage, which way she
+ * faces and how opaque she is are choices about her, and copying them put two characters on one spot.
+ */
+export function sharedCastScale(props: StoryTransformProps): StoryTransformProps {
+    const { yalign, yoffset } = props.position ?? {};
+    const scaleX = Math.abs(props.scaleX ?? 1);
+    const scaleY = Math.abs(props.scaleY ?? 1);
+    return {
+        position: {
+            xalign: 0.5,
+            ...(yalign !== undefined ? { yalign } : {}),
+            ...(yoffset !== undefined ? { yoffset } : {}),
+        },
+        ...(props.zoom !== undefined ? { zoom: props.zoom } : {}),
+        ...(scaleX !== 1 ? { scaleX } : {}),
+        ...(scaleY !== 1 ? { scaleY } : {}),
+    };
+}
+
+/**
  * The entrance defaults a character takes when its first art lands, or `undefined` to leave them.
  *
  * Only a character that had no art and states no defaults is fitted: its first picture would
@@ -215,7 +236,7 @@ export function entranceForFirstArt(input: {
         return undefined;
     }
     if (input.match) {
-        return structuredClone(input.match.props);
+        return sharedCastScale(input.match.props);
     }
     return framedEntrance(input.sprite, input.stage, input.measure ?? undefined);
 }
