@@ -987,8 +987,9 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
                                 </div>
                             ))}
                         </Section>
-                        {/* The pose the preview is drawing, which is the one the list marks. */}
-                        {previewPose ? <FrameSequenceEditor pose={previewPose} appearance={appearance} /> : null}
+                        {/* Only for a pose that already plays one, so it can be changed back to a still
+                            picture: a new frame sequence is not offered. */}
+                        {previewPose?.sequence ? <FrameSequenceEditor pose={previewPose} appearance={appearance} /> : null}
                         </>
                         ) : (
                         <>
