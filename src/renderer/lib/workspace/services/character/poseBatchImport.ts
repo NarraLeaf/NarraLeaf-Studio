@@ -3,7 +3,7 @@
  * is called.
  *
  * Pure on purpose. The dialog that uses this reads a folder, hashes files and imports them; none of
- * that is needed to decide that `Miki_Seifuku_Frown.png` is Miki's "Seifuku Frown", and the rule is
+ * that is needed to decide that `Miki_Seifuku_Frown.png` is Miki's "Seifuku_Frown", and the rule is
  * the part an author tunes, so it is the part that has to be easy to test.
  *
  * ## The rule
@@ -12,7 +12,8 @@
  * run of whitespace. When the name starts with one of the character's prefixes, followed by a
  * separator or nothing at all, the prefix is taken off first. The remaining segments are joined with
  * the joiner. `Miki_Seifuku_Frown` with the prefix `Miki` and the separators `_-` is
- * `Seifuku Frown`.
+ * `Seifuku_Frown`: joined with an underscore, a name is one word in a story command and needs no
+ * quotes there.
  *
  * Prefixes are compared without regard to case - `miki_smile.png` is Miki's as well - and must end at
  * a separator, so the prefix `Miki` does not claim `Mikiko_smile.png`. The longest matching prefix
@@ -31,11 +32,11 @@ export interface PoseNamingRule {
 }
 
 export const DEFAULT_POSE_SEPARATORS = "_-";
-export const POSE_NAMING_JOINERS: readonly PoseNamingJoiner[] = [" ", "_", "-", ""];
+export const POSE_NAMING_JOINERS: readonly PoseNamingJoiner[] = ["_", "-", " ", ""];
 
 export function defaultPoseNamingRule(characterName: string): PoseNamingRule {
     const name = characterName.trim();
-    return { prefixes: name ? [name] : [], separators: DEFAULT_POSE_SEPARATORS, joiner: " " };
+    return { prefixes: name ? [name] : [], separators: DEFAULT_POSE_SEPARATORS, joiner: "_" };
 }
 
 /** A stored rule made safe to use: unknown joiners and blank prefixes dropped, duplicates folded. */
@@ -178,7 +179,7 @@ export function planPoseFiles(paths: readonly string[], rule: PoseNamingRule, fi
 }
 
 /**
- * `names` made distinct from each other and from `taken`, in order: the second `Smile` is `Smile 2`.
+ * `names` made distinct from each other and from `taken`, in order: the second `Smile` is `Smile_2`.
  * Compared without regard to case, the way an author reads two pose names as the same.
  */
 export function uniquePoseNames(names: readonly string[], taken: readonly string[]): string[] {
@@ -187,7 +188,7 @@ export function uniquePoseNames(names: readonly string[], taken: readonly string
         const base = raw.trim();
         let name = base;
         for (let n = 2; used.has(name.toLowerCase()); n++) {
-            name = `${base} ${n}`;
+            name = `${base}_${n}`;
         }
         used.add(name.toLowerCase());
         return name;

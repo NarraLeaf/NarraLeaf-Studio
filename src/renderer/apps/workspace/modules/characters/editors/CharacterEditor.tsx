@@ -28,7 +28,6 @@ import {
     Eye,
     EyeOff,
     FileImage,
-    FolderSearch,
     Grid3x3,
     ImagePlus,
     Images,
@@ -203,7 +202,7 @@ function captureArtBefore(character: Character | null | undefined): ArtBefore | 
 }
 
 export function CharacterEditor({ tabId, payload, active }: EditorComponentProps<CharacterEditorPayload>) {
-    const { t } = useTranslation();
+    const { t, tn } = useTranslation();
     const { context, isInitialized } = useWorkspace();
     /**
      * A differential can be answered by an asset set as well as by a file.
@@ -261,6 +260,7 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
     const [grid, setGrid] = useState(false);
     const [psdOpen, setPsdOpen] = useState(false);
     const [poseBatch, setPoseBatch] = useState<PoseBatchSource | null>(null);
+    const poseBatchButtonRef = useRef<HTMLButtonElement>(null);
     const poseBatchBeforeRef = useRef<ArtBefore | null>(null);
     const [cropping, setCropping] = useState(false);
     /**
@@ -678,11 +678,11 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
     // an account of what a run changed, and a line reporting that a run changed nothing is a line
     // that appears when there is nothing to report.
     const bakeReceipt = bakeSummary && (bakeSummary.written || bakeSummary.unresolved || bakeSummary.removed)
-        ? t("characters.editor.bakeReceipt", {
-            written: String(bakeSummary.written),
-            unresolved: String(bakeSummary.unresolved),
-            removed: String(bakeSummary.removed),
-        })
+        ? [
+            bakeSummary.written ? tn("characters.editor.bakeWritten", bakeSummary.written) : null,
+            bakeSummary.unresolved ? tn("characters.editor.bakeUnresolved", bakeSummary.unresolved) : null,
+            bakeSummary.removed ? tn("characters.editor.bakeRemoved", bakeSummary.removed) : null,
+        ].filter(Boolean).join(" · ")
         : null;
 
     // An accent that all but matches one theme's surface is unreadable there, so it degrades to the
@@ -907,27 +907,18 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
                         <Section
                             title={t("characters.editor.poses")}
                             actions={(
-                                <>
-                                    <button
-                                        className={ICON_BTN}
-                                        onClick={event => openSlot({ kind: "poses" }, event.currentTarget)}
-                                        aria-label={t("characters.editor.poseBatch.batchTitle")}
-                                        {...freeze.writes(false, t("characters.editor.poseBatch.batchTitle"))}
-                                    >
-                                        <Images className="w-3.5 h-3.5" />
-                                    </button>
-                                    <button
-                                        className={ICON_BTN}
-                                        onClick={() => {
-                                            poseBatchBeforeRef.current = captureArtBefore(character);
-                                            setPoseBatch({ kind: "folder" });
-                                        }}
-                                        aria-label={t("characters.editor.poseBatch.autoTitle")}
-                                        {...freeze.writes(false, t("characters.editor.poseBatch.autoTitle"))}
-                                    >
-                                        <FolderSearch className="w-3.5 h-3.5" />
-                                    </button>
-                                </>
+                                <button
+                                    ref={poseBatchButtonRef}
+                                    className={ICON_BTN}
+                                    onClick={() => {
+                                        poseBatchBeforeRef.current = captureArtBefore(character);
+                                        setPoseBatch({ kind: "folder" });
+                                    }}
+                                    aria-label={t("characters.editor.poseBatch.title")}
+                                    {...freeze.writes(false, t("characters.editor.poseBatch.title"))}
+                                >
+                                    <Images className="w-3.5 h-3.5" />
+                                </button>
                             )}
                             onAdd={() => appearance.createPose(
                                 nextAutoName(n => t("characters.editor.defaultPoseName", { n: String(n) }), poses),
@@ -1306,6 +1297,10 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
             <PoseBatchDialog
                 source={poseBatch}
                 onClose={() => setPoseBatch(null)}
+                onPickImages={() => {
+                    setPoseBatch(null);
+                    if (poseBatchButtonRef.current) openSlot({ kind: "poses" }, poseBatchButtonRef.current);
+                }}
                 characterId={character.profile.getId()}
                 characterName={character.profile.getProfile().name}
                 appearance={appearance}

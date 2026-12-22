@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo, useState } from "react";
 import { X } from "lucide-react";
-import { Checkbox, Input, Select } from "@/lib/components/elements";
+import { Button, Checkbox, Input, Select } from "@/lib/components/elements";
 import { FieldLabel } from "@/lib/components/elements/FieldLabel";
 import { Modal, dialogFooterButtonClass } from "@/lib/components/elements/Modal";
 import { useTranslation } from "@/lib/i18n";
@@ -30,9 +30,10 @@ import { getPoseFolder, getPoseNamingRule, setPoseFolder, setPoseNamingRule } fr
 /**
  * Where the poses come from. Either way they are images already in the library.
  *
- * `folder` is the automatic path: the author picks a library folder in the dialog, and of the images
- * under it (sub-folders included) only those named after the character are offered. `assets` is the
- * batch path: images the author ticked in the library picker, every one of which is offered.
+ * `folder` is where the dialog opens: the author picks a library folder in it, and of the images
+ * under it (sub-folders included) only those named after the character are offered. `assets` is what
+ * its Choose images button comes back with: images ticked in the library picker, every one of which
+ * is offered.
  */
 export type PoseBatchSource =
     | { kind: "folder" }
@@ -51,9 +52,9 @@ type Row = {
 };
 
 const JOINER_LABEL_KEYS = {
-    " ": "characters.editor.poseBatch.joinerSpace",
     "_": "characters.editor.poseBatch.joinerUnderscore",
     "-": "characters.editor.poseBatch.joinerHyphen",
+    " ": "characters.editor.poseBatch.joinerSpace",
     "": "characters.editor.poseBatch.joinerNone",
 } as const satisfies Record<PoseNamingJoiner, string>;
 
@@ -95,6 +96,8 @@ export function PoseBatchDialog(props: {
     /** Mounted only while open: a new source is a new review, with nothing carried over. */
     source: PoseBatchSource;
     onClose: () => void;
+    /** Pick the images by hand instead of by folder. The dialog closes for the picker. */
+    onPickImages: () => void;
     characterId: string;
     characterName: string;
     appearance: CharacterAppearance;
@@ -247,7 +250,7 @@ export function PoseBatchDialog(props: {
         <Modal
             isOpen
             onClose={props.onClose}
-            title={t(isFolder ? "characters.editor.poseBatch.autoTitle" : "characters.editor.poseBatch.batchTitle")}
+            title={t("characters.editor.poseBatch.title")}
             helpTopic="appearances"
             size="lg"
             closeOnOverlayClick={!busy}
@@ -291,6 +294,9 @@ export function PoseBatchDialog(props: {
                             ]}
                             onChange={value => chooseFolder(String(value))}
                         />
+                        <Button size="sm" variant="secondary" className="shrink-0" onClick={props.onPickImages}>
+                            {t("characters.editor.poseBatch.pickImages")}
+                        </Button>
                     </div>
                 )}
 

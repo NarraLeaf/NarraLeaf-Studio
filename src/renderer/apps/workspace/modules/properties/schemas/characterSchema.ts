@@ -145,6 +145,7 @@ export const characterPropertySchema = (t: TranslateFn) =>
             id: "entranceTransform",
             type: "custom",
             label: t("characters.properties.entrance"),
+            tip: t("characters.properties.entranceTip"),
             component: CharacterEntranceField,
             order: 80,
         },
