@@ -13,7 +13,7 @@
 
 import type { PluginApp } from "@/plugin";
 import { createRealmEndpoint, type RealmPort } from "./endpoint";
-import { createPluginRealmHost, type PluginRealmHost } from "./host";
+import { createPluginRealmHost, type PluginRealmHost, type PluginRealmHostTabs } from "./host";
 import { REALM_HANDSHAKE, REALM_LOAD, REALM_UNLOAD, type RealmHandshake } from "./protocol";
 
 /** How long a plugin's entry may take to import and finish `setup` before the load is given up. */
@@ -38,6 +38,8 @@ export type FramedPluginOptions = {
     entryUrl: string;
     testProtocolVersion: number;
     log?: (level: "info" | "warning" | "error", message: string) => void;
+    /** The workspace's editor tabs, so those the plugin draws in close with it wherever they are. */
+    tabs?: PluginRealmHostTabs;
     document?: Document;
 };
 
@@ -97,6 +99,7 @@ export async function loadFramedPlugin(options: FramedPluginOptions): Promise<Fr
         // else there (`pluginFrame.ts`).
         viewUrl: new URL("view.html", target).href,
         log: options.log,
+        tabs: options.tabs,
     });
 
     const teardown = (): void => {

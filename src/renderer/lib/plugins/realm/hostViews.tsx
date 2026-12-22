@@ -17,6 +17,8 @@
 import React from "react";
 import { Puzzle } from "lucide-react";
 import { WorkspacePanelErrorBoundary } from "@/apps/workspace/components/WorkspacePanelErrorBoundary";
+import { ErrorBoundary } from "@/lib/app/errorHandling/ErrorBoundary";
+import { reportRendererError } from "@/lib/app/errorHandling/crashRecovery";
 import { createPortal } from "react-dom";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { TOOLTIP_BUBBLE_CLASS, getTooltipDelay, onTooltipDelayChange, placeTooltip } from "@/lib/tooltip";
@@ -58,12 +60,19 @@ import {
 /** Whatever props Studio gives the panel, tab or preview; they are passed to the plugin as they are. */
 type ViewComponent = React.FunctionComponent<object>;
 
+/** One view's stand-in component, what the view is called now, and who draws it and is told when that changes. */
+type ViewWrapper = { View: ViewComponent; label: string; renamed: Set<() => void> };
+
 export type PluginViewHost = {
     /**
-     * The component Studio registers in place of the plugin's. The same one for the same number
-     * and label, so React keeps a view alive across the renders around it.
+     * The component Studio registers in place of the plugin's.
+     *
+     * The same one for the same number in the same place - `place` says which panel, tab or
+     * preview this is - so React keeps a view alive across the renders around it, and across a
+     * registration that says the same thing again. `label` is what the view is called; asked for
+     * again with other words, the view that is up is renamed where it stands.
      */
-    component(ref: unknown, label: string): ViewComponent;
+    component(ref: unknown, label: string, place: string): ViewComponent;
     /** The icon a plugin sent, drawn in the colour of the text around it; nothing if it sent none. */
     icon(raw: unknown): React.ReactNode;
     /** What a panel shows on the rail when its plugin gave it no icon that could be drawn. */
@@ -84,6 +93,24 @@ function ambientChanged(): void {
     }
 }
 
+function Nothing(): null {
+    return null;
+}
+
+/**
+ * Around what Studio draws for a plugin in a place that is not a panel's: the icon on a rail or a
+ * bar, the dialogs opened from no view. Those places sit outside every panel's own boundary, so a
+ * failure there would otherwise replace the whole window with the crash screen - and, coming from
+ * something registered as the plugin loads, do it again each time the project is opened. Here the
+ * one thing that failed is left out and the failure is recorded.
+ */
+function PluginDrawnBoundary({ label, children }: { label: string; children: React.ReactNode }) {
+    const onError = React.useCallback((error: Error, info: { componentStack: string }): void => {
+        reportRendererError({ source: "panel", label, error, componentStack: info.componentStack });
+    }, [label]);
+    return <ErrorBoundary fallback={Nothing} onError={onError}>{children}</ErrorBoundary>;
+}
+
 /** Mounted once in the workspace. Draws nothing until a plugin opens a dialog from an action. */
 export function PluginAmbientLayers() {
     const layers = React.useSyncExternalStore(
@@ -95,7 +122,12 @@ export function PluginAmbientLayers() {
     );
     return (
         <>
-            {layers.map(([key, Layer], index) => <Layer key={ambientKeys.get(key) ?? index} />)}
+            {layers.map(([key, Layer], index) => (
+                // One around each, so a plugin whose dialog failed takes down no other plugin's.
+                <PluginDrawnBoundary key={ambientKeys.get(key) ?? index} label="plugin dialogs">
+                    <Layer />
+                </PluginDrawnBoundary>
+            ))}
         </>
     );
 }
@@ -394,11 +426,24 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
     );
 }
 
-function PluginIcon({ svg }: { svg: string }) {
+/**
+ * The image a plugin's icon is drawn through, or null for text that cannot be written as an
+ * address. Worked out where the icon is accepted, not where it is drawn: text can be a string and
+ * still not be encodable - half of a surrogate pair is enough - and finding that out while
+ * drawing would fail the bar or the rail the icon sits on.
+ */
+function iconMask(svg: string): string | null {
+    try {
+        return `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`;
+    } catch {
+        return null;
+    }
+}
+
+function PluginIcon({ image }: { image: string }) {
     // As a mask, so the icon takes the colour of the text around it the way Studio's own icons
     // do - and as an image, which neither runs script nor loads anything, rather than as markup
     // in Studio's page.
-    const image = `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`;
     return (
         <span
             aria-hidden="true"
@@ -523,7 +568,7 @@ export function createPluginViewHost(
             entry.showStandIns([...entry.standIns.values()]);
         }
     };
-    const wrappers = new Map<string, ViewComponent>();
+    const wrappers = new Map<string, ViewWrapper>();
     let nextView = 1;
     let disposed = false;
     let observer: MutationObserver | null = null;
@@ -630,7 +675,15 @@ export function createPluginViewHost(
         if (typeof svg !== "string" || svg.length > REALM_ICON_MAX_LENGTH || !/^<svg[\s>]/.test(svg)) {
             return undefined;
         }
-        return <PluginIcon svg={svg} />;
+        const image = iconMask(svg);
+        if (image === null) {
+            return undefined;
+        }
+        return (
+            <PluginDrawnBoundary label="plugin icon">
+                <PluginIcon image={image} />
+            </PluginDrawnBoundary>
+        );
     };
 
     /**
@@ -649,30 +702,47 @@ export function createPluginViewHost(
     ambientChanged();
 
     return {
-        component: (ref, label) => {
+        component: (ref, label, place) => {
             if (typeof ref !== "number" || !Number.isInteger(ref) || ref <= 0) {
                 throw new Error("A view must name the component the plugin holds for it");
             }
-            // A plugin may use one component for a panel and for any number of tabs; each is
-            // named, to the author and to a screen reader, by what it was registered as.
-            const key = `${ref}:${label}`;
+            // A plugin may use one component for a panel and for any number of tabs; each is a
+            // view of its own, told apart by where it was registered and not by what it is called.
+            // What it is called can change while it is up - a title follows the editor language -
+            // and a component made anew for the new words would be another view to React: the one
+            // on screen taken down, with whatever the author had open and scrolled to in it.
+            const key = JSON.stringify([place, ref]);
             const known = wrappers.get(key);
             if (known) {
-                return known;
+                if (known.label !== label) {
+                    known.label = label;
+                    for (const renamed of [...known.renamed]) {
+                        renamed();
+                    }
+                }
+                return known.View;
             }
-            const FramedView: ViewComponent = props => (
-                controller.disposed ? null : (
-                    <WorkspacePanelErrorBoundary regionLabel={label} isolationKey={`plugin-view:${ref}`}>
+            const renamed = new Set<() => void>();
+            const onRenamed = (listener: () => void): (() => void) => {
+                renamed.add(listener);
+                return () => void renamed.delete(listener);
+            };
+            const FramedView: ViewComponent = props => {
+                // Named, to the author and to a screen reader, by what it was last registered as.
+                const title = React.useSyncExternalStore(onRenamed, () => wrapper.label);
+                return controller.disposed ? null : (
+                    <WorkspacePanelErrorBoundary regionLabel={title} isolationKey={`plugin-view:${ref}`}>
                         <FramedPluginView
                             controller={controller}
                             component={ref}
-                            title={label}
+                            title={title}
                             viewProps={props as Record<string, unknown>}
                         />
                     </WorkspacePanelErrorBoundary>
-                )
-            );
-            wrappers.set(key, FramedView);
+                );
+            };
+            const wrapper: ViewWrapper = { View: FramedView, label, renamed };
+            wrappers.set(key, wrapper);
             return FramedView;
         },
         icon,

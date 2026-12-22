@@ -24,6 +24,28 @@ const MARK = "__nlsWire";
 
 const MAX_DEPTH = 64;
 
+/**
+ * How many values one message may hold when nobody says otherwise: every object, every list and
+ * every entry of either counts as one.
+ *
+ * The count is taken while decoding, which is the work the receiving page does for whoever sent
+ * the message. Studio's page decodes what a plugin sends, so the default is what Studio is
+ * willing to walk for one message of a plugin's; a plugin's own frame, which decodes Studio's
+ * catalogues, asks for more.
+ */
+export const WIRE_DEFAULT_MAX_VALUES = 250_000;
+
+/**
+ * What a plugin's frame allows a message of Studio's. Not a defence - the frame has nothing to
+ * defend from Studio - only a number large enough for the catalogues of any project.
+ */
+export const WIRE_FROM_STUDIO_MAX_VALUES = 20_000_000;
+
+export type WireDecodeLimits = {
+    /** In place of {@link WIRE_DEFAULT_MAX_VALUES}. */
+    maxValues?: number;
+};
+
 type FunctionMarker = { [MARK]: "fn"; id: number };
 type SignalMarker = { [MARK]: "signal"; id: number; aborted: boolean };
 type ErrorMarker = { [MARK]: "error"; name: string; message: string };
@@ -157,17 +179,50 @@ function readMarker(object: Record<string, unknown>): Marker | null {
     if (kind === "error" && typeof object.name === "string" && typeof object.message === "string") {
         return object as ErrorMarker;
     }
-    if (kind === "object" && typeof object.value === "object" && object.value !== null && !Array.isArray(object.value)) {
+    // A plain object and nothing else: anything the structured clone carries whole - bytes, a
+    // `Map` - is not what the sender's encoder wraps, and would be walked here key by key.
+    if (kind === "object" && typeof object.value === "object" && object.value !== null && !Array.isArray(object.value)
+        && isPlainObject(object.value)) {
         return object as EscapedMarker;
     }
     throw new RealmWireError("A malformed marker arrived from the other realm", "");
 }
 
-export function decodeWire(value: unknown, imports: WireImports): unknown {
-    return decode(value, imports, 0);
+/** What one call to {@link decodeWire} has left to spend, and what it has already walked. */
+type DecodeState = {
+    imports: WireImports;
+    remaining: number;
+    /**
+     * Every object and list walked so far. A message is a tree by the time the sender's encoder
+     * is done with it; one that names the same object twice was not made by it, and walking each
+     * mention would cost the receiver work the sender never did - a few dozen objects that hold
+     * each other twice over unfold into millions.
+     */
+    seen: Set<object>;
+};
+
+function spend(state: DecodeState, count: number): void {
+    state.remaining -= count;
+    if (state.remaining < 0) {
+        throw new RealmWireError("The value from the other realm holds more than one message may", "");
+    }
 }
 
-function decode(value: unknown, imports: WireImports, depth: number): unknown {
+/**
+ * @param limits How much one message may hold. Left out on Studio's side, where the message is a
+ *   plugin's; see {@link WIRE_DEFAULT_MAX_VALUES}.
+ */
+export function decodeWire(value: unknown, imports: WireImports, limits: WireDecodeLimits = {}): unknown {
+    const state: DecodeState = {
+        imports,
+        remaining: limits.maxValues ?? WIRE_DEFAULT_MAX_VALUES,
+        seen: new Set(),
+    };
+    return decode(value, state, 0);
+}
+
+function decode(value: unknown, state: DecodeState, depth: number): unknown {
+    spend(state, 1);
     if (value === null || typeof value !== "object") {
         if (typeof value === "function" || typeof value === "symbol") {
             // Unreachable through postMessage; a same-realm transport must not smuggle one in.
@@ -181,8 +236,12 @@ function decode(value: unknown, imports: WireImports, depth: number): unknown {
     if (isCloneableLeaf(value)) {
         return value;
     }
+    if (state.seen.has(value)) {
+        throw new RealmWireError("A value arrived from the other realm that holds the same object twice", "");
+    }
+    state.seen.add(value);
     if (Array.isArray(value)) {
-        return value.map(item => decode(item, imports, depth + 1));
+        return decodeList(value, state, depth);
     }
     if (!isPlainObject(value)) {
         throw new RealmWireError("A live object arrived where only data may", "");
@@ -191,27 +250,49 @@ function decode(value: unknown, imports: WireImports, depth: number): unknown {
     if (marker) {
         switch (marker[MARK]) {
             case "fn":
-                return imports.importFunction(marker.id);
+                return state.imports.importFunction(marker.id);
             case "signal":
-                return imports.importSignal(marker.id, marker.aborted);
+                return state.imports.importSignal(marker.id, marker.aborted);
             case "error": {
                 const error = new Error(marker.message);
                 error.name = marker.name;
                 return error;
             }
             case "object":
-                return decodeProperties(marker.value, imports, depth);
+                if (state.seen.has(marker.value)) {
+                    throw new RealmWireError("A value arrived from the other realm that holds the same object twice", "");
+                }
+                state.seen.add(marker.value);
+                return decodeProperties(marker.value, state, depth);
         }
     }
-    return decodeProperties(value, imports, depth);
+    return decodeProperties(value, state, depth);
 }
 
-function decodeProperties(source: Record<string, unknown>, imports: WireImports, depth: number): Record<string, unknown> {
+function decodeList(source: unknown[], state: DecodeState, depth: number): unknown[] {
+    const length = source.length;
+    // Checked before the first entry is read. A list's length is one number in the message,
+    // whatever it claims, so a claim of twenty million is refused here rather than counted to.
+    if (length > state.remaining) {
+        spend(state, length);
+    }
+    const decoded: unknown[] = [];
+    for (let index = 0; index < length; index += 1) {
+        // The sender's encoder fills every place; a gap is a length with nothing behind it.
+        if (!Object.hasOwn(source, index)) {
+            throw new RealmWireError("A list arrived from the other realm with places left empty", "");
+        }
+        decoded.push(decode(source[index], state, depth + 1));
+    }
+    return decoded;
+}
+
+function decodeProperties(source: Record<string, unknown>, state: DecodeState, depth: number): Record<string, unknown> {
     const decoded: Record<string, unknown> = {};
     for (const key of Object.keys(source)) {
         // `__proto__` as an own data key would otherwise set the prototype of `decoded`.
         Object.defineProperty(decoded, key, {
-            value: decode(source[key], imports, depth + 1),
+            value: decode(source[key], state, depth + 1),
             enumerable: true,
             writable: true,
             configurable: true,

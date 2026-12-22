@@ -31,7 +31,7 @@ import type { RuntimePluginHost } from "@/lib/ui-editor/runtime/plugins/runtimeP
 import { i18nStore } from "@/lib/i18n/store";
 import { workspacePluginSession } from "./workspacePluginSession";
 import { isActionMenuAction, isActionMenuSeparator } from "@/apps/workspace/components/ui/actionMenuModel";
-import type { ActionDefinition, ActionGroup, ActionMenuItem } from "@/apps/workspace/registry/types";
+import type { ActionDefinition, ActionGroup, ActionMenuItem, PanelDefinition } from "@/apps/workspace/registry/types";
 import { guardPluginAction, guardPluginActionGroup, guardPluginPanel } from "./pluginWorkspaceGuard";
 import { createPluginWhenScope, readsContextKeys, type PluginActionDefinition } from "./pluginWhen";
 import { guardPluginWidgetModule } from "./pluginWidgetGuard";
@@ -262,6 +262,7 @@ async function runPluginEntry(
     app: PluginApp,
 ): Promise<() => Promise<void>> {
     if (descriptor.frameUrl) {
+        const uiStore = ctx.services.get<UIService>(Services.UI).getStore();
         const framed = await loadFramedPlugin({
             app,
             frameUrl: descriptor.frameUrl,
@@ -269,6 +270,10 @@ async function runPluginEntry(
             testProtocolVersion: TEST_PROTOCOL_VERSION,
             log: (level, message) => {
                 (level === "error" ? console.error : level === "warning" ? console.warn : console.info)(message);
+            },
+            tabs: {
+                isOpen: tabId => uiStore.getEditorTabs().some(tab => tab.id === tabId),
+                close: tabId => uiStore.closeEditorTab(tabId),
             },
         });
         // The catalogue is too large to compare on every exchange, so its changes are announced.
@@ -745,6 +750,23 @@ export function createPluginApp(
         }
     };
 
+    // Which registration a panel's id stands for now. The store holds one panel per id and takes it
+    // out by id, so the cleanup of a registration the plugin has since made again would take out its
+    // replacement - which is how a panel in a frame of its own is given a new title in place.
+    const panelRegistrations = new Map<string, object>();
+    const registerPanel = (panel: PanelDefinition): PluginCleanup => {
+        assertOwnedId(descriptor.plugin.id, panel.id, "panel");
+        const unregister = ui.panels.register(guardPluginPanel(descriptor.plugin.id, panel) as any);
+        const registration = {};
+        panelRegistrations.set(panel.id, registration);
+        return trackReturn(() => {
+            if (panelRegistrations.get(panel.id) === registration) {
+                panelRegistrations.delete(panel.id);
+                unregister();
+            }
+        });
+    };
+
     // The reloader the plugin registered, kept here as well as with the reload service: undoing an
     // agent tool's edit puts the plugin's stores back and must then have the plugin re-read them,
     // and only this plugin's reader - not the whole project's reload pass.
@@ -954,14 +976,8 @@ export function createPluginApp(
             },
             ui: {
                 panels: {
-                    register: panel => {
-                        assertOwnedId(descriptor.plugin.id, panel.id, "panel");
-                        return trackReturn(ui.panels.register(guardPluginPanel(descriptor.plugin.id, panel) as any));
-                    },
-                    registerMany: panels => combine(panels.map(panel => {
-                        assertOwnedId(descriptor.plugin.id, panel.id, "panel");
-                        return trackReturn(ui.panels.register(guardPluginPanel(descriptor.plugin.id, panel) as any));
-                    })),
+                    register: panel => registerPanel(panel as PanelDefinition),
+                    registerMany: panels => combine(panels.map(panel => registerPanel(panel as PanelDefinition))),
                 },
                 actions: {
                     register: registerAction,
