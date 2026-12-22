@@ -2774,8 +2774,13 @@ export function InsertRow(props: {
                             ? t("story.rows.insertPlaceholderExit", { trigger: props.slashAtAlias ? "@" : "/", enter: formatKeybinding("enter", isMacPlatform()), container: props.emptyEnter.container })
                             : t("story.rows.insertPlaceholder", { trigger: props.slashAtAlias ? "@" : "/" })}
                     onChange={event => {
-                        const typed = event.target.value;
-                        const typedCaret = event.target.selectionStart ?? typed.length;
+                        const entered = event.target.value;
+                        // A whole line pasted after the trigger a command-only slot opens with brings
+                        // its own trigger: one of the two is dropped, as it is when it is typed.
+                        const doubled = Boolean(props.commandScope) && value === ALT_ACTION_TRIGGER
+                            && entered.length > 2 && entered.startsWith(ALT_ACTION_TRIGGER + ALT_ACTION_TRIGGER);
+                        const typed = doubled ? entered.slice(1) : entered;
+                        const typedCaret = Math.max(0, (event.target.selectionStart ?? entered.length) - (doubled ? 1 : 0));
                         setInputMethodLine(null);
                         // `@@` on a speaker's line asks for every command, not just theirs. Only the
                         // "@" alias doubles: with "/" as the trigger, `//` is already the note command.

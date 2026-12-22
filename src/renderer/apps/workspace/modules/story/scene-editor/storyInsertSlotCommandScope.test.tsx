@@ -82,6 +82,8 @@ describe("a command-only slot", () => {
         const field = renderSlot("@", SCOPE, true).container.querySelector("textarea")!;
         fireEvent.change(field, { target: { value: "@@" } });
         expect(field.value).toBe("@");
+        fireEvent.change(field, { target: { value: "@@transform Alice" } });
+        expect(field.value).toBe("@transform Alice");
     });
 
     it("offers only the commands in its scope", () => {
