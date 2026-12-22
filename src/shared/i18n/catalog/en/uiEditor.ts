@@ -265,7 +265,7 @@ export const uiEditor = {
     },
     snap: {
         label: "Smart snap",
-        tip: "Smart snap to guides and neighbors (hold Alt to temporarily disable)",
+        tip: "Smart snap to guides and neighbors (hold {key} to pause)",
         settings: "Snap settings",
         targets: "Snap targets",
         canvasLayout: "Canvas layout (edges & center)",

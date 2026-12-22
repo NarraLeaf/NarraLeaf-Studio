@@ -240,7 +240,7 @@ export const uiEditor = {
     },
     snap: {
         label: "智能吸附",
-        tip: "智能吸附至参考线与相邻元素（按住 Alt 可临时禁用）",
+        tip: "智能吸附至参考线与相邻元素（按住 {key} 可暂停吸附）",
         settings: "吸附设置",
         targets: "吸附目标",
         canvasLayout: "画布布局（边缘与中心）",

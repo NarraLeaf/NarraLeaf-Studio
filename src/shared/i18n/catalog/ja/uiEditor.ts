@@ -242,7 +242,7 @@ export const uiEditor = {
     },
     snap: {
         label: "スマートスナップ",
-        tip: "ガイドと隣の要素に吸着する。Alt を押している間は一時的に切れる",
+        tip: "ガイドと隣の要素に吸着する。{key} を押している間は吸着しない",
         settings: "スナップの設定",
         targets: "吸着の対象",
         canvasLayout: "キャンバスの基準線（端と中心）",

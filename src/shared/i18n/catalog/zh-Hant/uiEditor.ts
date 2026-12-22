@@ -238,7 +238,7 @@ export const uiEditor = {
     },
     snap: {
         label: "智慧吸附",
-        tip: "智慧吸附至參考線與相鄰元素（按住 Alt 可暫存停用）",
+        tip: "智慧吸附至參考線與相鄰元素（按住 {key} 可暫停吸附）",
         settings: "吸附設定",
         targets: "吸附目標",
         canvasLayout: "畫布佈局（邊緣與中心）",
