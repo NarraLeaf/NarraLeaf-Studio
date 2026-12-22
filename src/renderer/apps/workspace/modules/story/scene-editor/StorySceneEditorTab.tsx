@@ -2846,7 +2846,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                                         nextDepth={row.nextRowDepth ?? 0}
                                         density={editor.density}
                                         characters={editor.characters}
-                                        commandContext={editor.commandContext}
+                                        commandContext={editor.slotCommandContext}
                                         inputRef={editor.insertInputRef}
                                         draftRef={editor.insertDraftRef}
                                         onValueChange={editor.handleInsertValueChange}
