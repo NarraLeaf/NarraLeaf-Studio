@@ -355,6 +355,11 @@ export const characters = {
         // A preset writes ordinary command rows, shown and editable in the list; its numbers are relative to the entrance defaults
         behaviourPresets: "Apply preset",
         behaviourPresetAll: "Apply to all characters",
+        behaviourPresetApplied: {
+            one: "Applied \"{preset}\" to {count} character",
+            other: "Applied \"{preset}\" to {count} characters",
+        },
+        behaviourPresetUnchanged: "Every character already has \"{preset}\"",
         behaviourPreset: {
             dimWhenSilent: "Dim when not speaking",
             fadeWhenSilent: "Fade when not speaking",

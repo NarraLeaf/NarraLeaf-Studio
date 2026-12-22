@@ -149,15 +149,15 @@ export const characterPropertySchema = (t: TranslateFn) =>
             order: 80,
         },
         {
-            // Under the entrance defaults: both are staging the character carries so the script does
-            // not have to restate it - one for the moment she comes on, this for every line after.
+            // Under who the character is and above how she is drawn. It was the last thing in the panel,
+            // under the avatar, the voice track and the entrance defaults, and authors did not find it.
             // A section of its own with the help `?`: what a behaviour is cannot be read off the
             // controls, and the empty state draws only the add row.
             id: "behaviours",
             type: "section",
             title: t("characters.properties.behaviours"),
             helpTopic: "characterBehaviours",
-            order: 90,
+            order: 45,
             fields: [
                 {
                     id: "behaviours.editor",

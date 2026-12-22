@@ -89,7 +89,7 @@ import { EnhancedInput } from "@/lib/components/inputs/EnhancedInput";
 import { NumericDraftEnhancedInput } from "@/lib/components/inputs/NumericDraftEnhancedInput";
 import type { Character } from "@/lib/workspace/services/character/Character";
 import { isPuppetAppearanceKind } from "@shared/utils/characterAppearanceKinds";
-import { FieldLabel, Select, Slider, useSliderDraft, type SelectOption } from "@/lib/components/elements";
+import { Button, FieldLabel, Select, Slider, useSliderDraft, type SelectOption } from "@/lib/components/elements";
 import { ColorPickerTrigger } from "@/apps/workspace/modules/properties/framework/fields/ColorPickerField";
 import { colorValueToCss, parseColorValue } from "@/apps/workspace/modules/properties/framework/utils/colorUtils";
 import { isImeKeyEvent } from "@/lib/utils/imeComposition";
@@ -97,6 +97,10 @@ import type { ColorValue } from "@/apps/workspace/modules/properties/framework/t
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import type { Asset } from "@/lib/workspace/services/assets/types";
 import { AssetsService } from "@/lib/workspace/services/core/AssetsService";
+import type { CharacterService } from "@/lib/workspace/services/core/CharacterService";
+import type { UIService } from "@/lib/workspace/services/core/UIService";
+import { characterBehavioursReveal } from "@/apps/workspace/modules/properties/fields/characterBehavioursReveal";
+import { PROPERTIES_PANEL_ID } from "@/apps/workspace/modules/properties/propertiesPanelId";
 import { Services } from "@/lib/workspace/services/services";
 import { LocalBlueprintService } from "@/lib/workspace/services/ui-editor/LocalBlueprintService";
 import type { BlueprintOpenOptions } from "@/apps/workspace/modules/blueprint-lite/hooks/useOpenBlueprintTarget";
@@ -711,6 +715,32 @@ function CharacterBehavioursToggle(props: {
     );
 }
 
+/**
+ * From a line to its speaker's behaviours. The line is where an author sees what the rest of the cast
+ * does while someone speaks; where that is written is the character's own panel.
+ */
+function SpeakerBehavioursLink(props: { characterId: string }) {
+    const { t } = useTranslation();
+    const { context, isInitialized } = useWorkspace();
+    const open = () => {
+        const character = context && isInitialized
+            ? context.services.get<CharacterService>(Services.Character).getCharacter(props.characterId)
+            : null;
+        if (!context || !character) {
+            return;
+        }
+        const uiService = context.services.get<UIService>(Services.UI);
+        uiService.getStore().setSelection({ type: "character", data: character });
+        uiService.panels.show(PROPERTIES_PANEL_ID);
+        characterBehavioursReveal.request({ characterId: props.characterId });
+    };
+    return (
+        <div>
+            <Button size="sm" variant="ghost" onClick={open}>{t("storyInspector.editBehaviours")}</Button>
+        </div>
+    );
+}
+
 function InspectorFields(props: {
     block: StoryBlock;
     document: StoryDocument;
@@ -768,6 +798,7 @@ function InspectorFields(props: {
                         <TextIdReadout text={payload.text} />
                     </FieldGrid>
                     <CharacterBehavioursToggle characters={props.characters} payload={payload} onUpdatePayload={props.onUpdatePayload} />
+                    {payload.characterId && <SpeakerBehavioursLink characterId={payload.characterId} />}
                     <VoiceInspectorSection block={block} />
                 </div>
             );
