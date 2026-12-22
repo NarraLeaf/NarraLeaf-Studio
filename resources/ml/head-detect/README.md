@@ -1,22 +1,26 @@
 # Head detector
 
-The model Studio frames a dialog avatar with when an author (or an agent) asks for it: the
-"Auto-frame" button beside a character's portrait framing, the Characters panel's "Auto-frame all
-dialog avatars", and the `character_avatars_autoframe` agent tool. The avatar bake that runs on its
-own never loads it - that one keeps the silhouette heuristic in `src/renderer/lib/utils/headCrop.ts`.
+What Studio frames a dialog avatar with when an author (or an agent) asks for it: the "Auto-frame"
+button beside a character's portrait framing, the Characters panel's "Auto-frame all dialog avatars",
+the character editor after art is added, and the `character_avatars_autoframe` agent tool. The avatar
+bake that runs on its own never uses it - that one keeps the silhouette heuristic in
+`src/renderer/lib/utils/headCrop.ts`.
 
-- Source: [deepghs/anime_head_detection](https://huggingface.co/deepghs/anime_head_detection),
-  folder `head_detect_v2.0_n_yv11` (YOLO11 nano, one class `head`), MIT - see `LICENSE`.
-- Input `images` float32 `[1, 3, 640, 640]`: RGB in 0-1, the picture letterboxed onto grey 114 and
-  composited onto white where it is transparent. Output `output0` `[1, 5, 8400]`: centre x, centre y,
-  width, height in input pixels, then the head score. The model card's threshold is 0.365.
-- Shipped dynamically quantized to uint8 weights (onnxruntime `quantize_dynamic`,
-  `weight_type=QUInt8`): 10.0 MB -> 2.8 MB. Over a 43-sprite comparison the quantized boxes overlap
-  the float ones at IoU 0.95 or better (median 0.988), with no head found or lost that the float
-  model did not, and the same speed. The signed-weight variant does not load in onnxruntime-web's
-  WebAssembly build (no `ConvInteger` kernel for it).
-- Runs in the workspace window on onnxruntime-web's WebAssembly backend, single-threaded; the
-  runtime files are served next to it at `app://windows/ml/` (see the main process's `mlAssets.ts`).
-  About 0.25 s per picture on an Apple M1.
+- Source: [nagadomi/lbpcascade_animeface](https://github.com/nagadomi/lbpcascade_animeface),
+  `lbpcascade_animeface.xml`, MIT - see `LICENSE` here, which ships with Studio.
+  sha256 of the file: `9376d30ac38db6bda2a68b88b3b76bbd7e6aa33af47f7f5c76bc88ca75f1ce30`.
+- `src/renderer/lib/workspace/services/character/faceCascade.json` is that file's numbers, unchanged,
+  as JSON: the features a classifier uses (`[x, y, cell width, cell height]`), and per stage its
+  threshold and classifiers (`[feature, value if the pattern is in the set, value if not, ...the set
+  as eight 32-bit words]`).
+- `faceCascade.ts` beside it does the scan. It needs no inference runtime. The detector knows upright
+  faces only, so a picture where none is found is looked at again turned by 18 and 34 degrees each way.
+- It finds the face, brow to chin. `headDetection.ts` works out the head around it, reading its top off
+  the sprite's outline.
+- It does not find a face seen fully from the side or from behind. Those avatars keep the automatic crop.
 
-sha256 of `model.onnx`: `a9e9e4bc791889c0a05de4eea87146cba8d4b77bde136d5428baa2f07540d9e8`
+## Replacing it
+
+Read the metadata inside a model file, not only the page it is downloaded from. Models trained with
+Ultralytics YOLO are offered under AGPL-3.0 or a commercial licence by Ultralytics, whatever licence the
+page that hosts them names, so they are not used here.
