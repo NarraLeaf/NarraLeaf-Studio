@@ -212,7 +212,6 @@ export type AppSettingGroupKey =
     | "update"
     | "story"
     | "spellcheck"
-    | "snapshots"
     | "textEditor"
     | "blueprint"
     | "editorTabs"

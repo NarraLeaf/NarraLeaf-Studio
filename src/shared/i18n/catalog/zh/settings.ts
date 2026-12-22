@@ -34,7 +34,6 @@ export const settings = {
         update: "更新",
         story: "故事编辑器",
         spellcheck: "拼写检查",
-        snapshots: "场景快照",
         textEditor: "文本编辑器",
         blueprint: "蓝图",
         editorTabs: "标签与窗口",
@@ -299,15 +298,7 @@ export const settings = {
         },
         autoSnapshotEnabled: {
             label: "场景自动快照",
-            description: "按固定间隔为有改动的场景保存副本，可在「场景历史」面板中查看",
-        },
-        autoSnapshotInterval: {
-            label: "自动快照间隔",
-            description: "自首次未记录的改动起，经过该时长后保存快照",
-        },
-        autoSnapshotKeep: {
-            label: "保留的近期自动快照数",
-            description: "按场景计算；更早的自动快照每天保留一份、保留两周，手动快照不会被清理",
+            description: "编辑期间每 10 分钟为有改动的场景保存副本，可在「场景历史」面板中查看",
         },
         checkpointInterval: {
             label: "自动检查点间隔",

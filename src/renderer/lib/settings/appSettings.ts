@@ -913,6 +913,22 @@ export const AppSettings: AppSettingDefinition[] = [
         defaultValue: GROUP_SUBMENUS_DEFAULT,
     },
     {
+        // Read by SceneHistoryService on every timer beat, so a change applies without a restart.
+        // Automatic scene snapshots are local history under `.nlstudio/`, separate from version
+        // control: they are taken only for scenes that changed, and never while the workspace is
+        // frozen.
+        key: "story.autoSnapshot.enabled",
+        category: "editor",
+        group: "story",
+        scope: SettingScope.Global,
+        type: SettingValueType.Boolean,
+        label: "Automatic scene snapshots",
+        labelKey: "settings.items.autoSnapshotEnabled.label",
+        description: "While you edit, keeps a copy of each changed scene every 10 minutes, shown in the Scene History panel.",
+        descriptionKey: "settings.items.autoSnapshotEnabled.description",
+        defaultValue: true,
+    },
+    {
         /**
          * Applied by `DictionaryService`, which sends the project's source language and its own
          * words to the main process; main turns the pair into the language it checks in
@@ -1611,53 +1627,6 @@ export const AppSettings: AppSettingDefinition[] = [
         labelKey: "settings.items.downloadRewrites.label",
         description: "",
         defaultValue: null,
-    },
-    {
-        // Read by SceneHistoryService on every timer beat, so a change applies without a restart.
-        // Automatic scene snapshots are local history under `.nlstudio/`, separate from version
-        // control: they are taken only for scenes that changed, and never while the workspace is
-        // frozen.
-        key: "story.autoSnapshot.enabled",
-        category: "editor",
-        group: "snapshots",
-        scope: SettingScope.Global,
-        type: SettingValueType.Boolean,
-        label: "Automatic scene snapshots",
-        labelKey: "settings.items.autoSnapshotEnabled.label",
-        description: "Keeps a copy of every changed scene at a regular interval, shown in the Scene History panel.",
-        descriptionKey: "settings.items.autoSnapshotEnabled.description",
-        defaultValue: true,
-    },
-    {
-        key: "story.autoSnapshot.intervalMinutes",
-        category: "editor",
-        group: "snapshots",
-        scope: SettingScope.Global,
-        type: SettingValueType.Integer,
-        label: "Automatic snapshot interval",
-        labelKey: "settings.items.autoSnapshotInterval.label",
-        description: "How long after the first unrecorded change a snapshot is taken.",
-        descriptionKey: "settings.items.autoSnapshotInterval.description",
-        defaultValue: 10,
-        min: 1,
-        max: 240,
-        step: 1,
-        unit: "min",
-    },
-    {
-        key: "story.autoSnapshot.keepRecent",
-        category: "editor",
-        group: "snapshots",
-        scope: SettingScope.Global,
-        type: SettingValueType.Integer,
-        label: "Recent automatic snapshots kept",
-        labelKey: "settings.items.autoSnapshotKeep.label",
-        description: "Per scene. Older automatic snapshots are thinned to one a day for two weeks; manual snapshots are never removed.",
-        descriptionKey: "settings.items.autoSnapshotKeep.description",
-        defaultValue: 20,
-        min: 1,
-        max: 200,
-        step: 1,
     },
     {
         // Read by the renderer's CheckpointScheduler (VersionControlService) on every

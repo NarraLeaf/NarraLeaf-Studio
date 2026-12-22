@@ -379,7 +379,7 @@ export const help = {
                 "The Scene History panel lists content snapshots of the current scene. Snapshots are kept on this "
                 + "computer, outside version control, and are not part of the finished game.\n"
                 + "\n"
-                + "- Automatic snapshots: while editing, one per changed scene at the interval set in Settings.\n"
+                + "- Automatic snapshots: while editing, one per changed scene every 10 minutes.\n"
                 + "- Manual snapshots: Save snapshot keeps the current content now. They are never removed automatically.\n"
                 + "- Older automatic snapshots are thinned to one a day and kept for two weeks.\n"
                 + "- Compare with current lists changed, added and removed lines.\n"

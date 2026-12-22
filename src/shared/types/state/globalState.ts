@@ -467,10 +467,6 @@ export interface GlobalStateType extends Record<string, any> {
      */
     /** Automatic scene content snapshots (SceneHistoryService). */
     "story.autoSnapshot.enabled": boolean;
-    /** Minutes from the first unrecorded change to the automatic snapshot. */
-    "story.autoSnapshot.intervalMinutes": number;
-    /** Newest automatic snapshots kept per scene before thinning to one a day. */
-    "story.autoSnapshot.keepRecent": number;
     "versionControl.checkpointIntervalMinutes": number;
     /**
      * Record a checkpoint when a workspace window is closed.
@@ -686,8 +682,6 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "uiTemplates.registryUrl": "",
     "project.defaultAuthor": "",
     "story.autoSnapshot.enabled": true,
-    "story.autoSnapshot.intervalMinutes": 10,
-    "story.autoSnapshot.keepRecent": 20,
     "versionControl.checkpointIntervalMinutes": 15,
     "versionControl.checkpointOnClose": true,
     [QUIT_CHECKPOINT_TIMEOUT_KEY]: QUIT_CHECKPOINT_TIMEOUT_DEFAULT_SECONDS,
@@ -751,6 +745,10 @@ export const RETIRED_GLOBAL_STATE_KEYS: readonly string[] = [
     // plus `ui.backgroundEditorOpacity`. A value the author lowered is carried there first (see
     // `carriedRetiredValues`); the default of 100 most profiles hold is the new plate's default too.
     "editor.surfaceOpacity",
+    // How often a scene is snapshotted and how many are kept: Studio's own numbers now, with only
+    // the switch left to the author.
+    "story.autoSnapshot.intervalMinutes",
+    "story.autoSnapshot.keepRecent",
 ];
 
 /**

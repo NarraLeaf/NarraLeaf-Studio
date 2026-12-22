@@ -41,7 +41,6 @@ export const settings = {
         update: "アップデート",
         story: "ストーリーエディタ",
         spellcheck: "スペルチェック",
-        snapshots: "シーンのスナップショット",
         textEditor: "テキストエディタ",
         blueprint: "ブループリント",
         editorTabs: "タブとウィンドウ",
@@ -312,15 +311,7 @@ export const settings = {
         },
         autoSnapshotEnabled: {
             label: "シーンの自動スナップショット",
-            description: "変更のあったシーンのコピーを一定間隔で保存し、「シーン履歴」パネルに表示します",
-        },
-        autoSnapshotInterval: {
-            label: "自動スナップショットの間隔",
-            description: "最初の未記録の変更からこの時間が経過するとスナップショットを保存します",
-        },
-        autoSnapshotKeep: {
-            label: "保持する最近の自動スナップショット数",
-            description: "シーンごとの数です。それより古い自動スナップショットは 2 週間、1 日 1 件に間引かれます。手動スナップショットは削除されません",
+            description: "編集中、変更のあったシーンのコピーを 10 分ごとに保存し、「シーン履歴」パネルに表示します",
         },
         checkpointInterval: {
             label: "自動チェックポイントの間隔",

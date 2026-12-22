@@ -42,7 +42,6 @@ export const settings = {
         update: "Updates",
         story: "Story editor",
         spellcheck: "Spell checking",
-        snapshots: "Scene snapshots",
         textEditor: "Text editor",
         blueprint: "Blueprints",
         editorTabs: "Tabs and windows",
@@ -318,15 +317,7 @@ export const settings = {
         },
         autoSnapshotEnabled: {
             label: "Automatic scene snapshots",
-            description: "Keeps a copy of every changed scene at a regular interval, shown in the Scene History panel.",
-        },
-        autoSnapshotInterval: {
-            label: "Automatic snapshot interval",
-            description: "How long after the first unrecorded change a snapshot is taken.",
-        },
-        autoSnapshotKeep: {
-            label: "Recent automatic snapshots kept",
-            description: "Per scene. Older automatic snapshots are thinned to one a day for two weeks; manual snapshots are never removed.",
+            description: "While you edit, keeps a copy of each changed scene every 10 minutes, shown in the Scene History panel.",
         },
         checkpointInterval: {
             label: "Automatic checkpoint interval",

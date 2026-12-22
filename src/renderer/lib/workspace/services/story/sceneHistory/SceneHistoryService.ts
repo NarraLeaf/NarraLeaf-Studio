@@ -33,7 +33,6 @@ import type { VersionControlService } from "../../core/VersionControlService";
 import { EventEmitter } from "../../ui/EventEmitter";
 import {
     applyRetention,
-    DEFAULT_RETENTION_POLICY,
     extractRowVersions,
     hashString,
     sceneWithRowRestored,
@@ -45,14 +44,15 @@ import {
 } from "./sceneHistoryModel";
 
 export const AUTO_SNAPSHOT_ENABLED_SETTING = "story.autoSnapshot.enabled";
-export const AUTO_SNAPSHOT_INTERVAL_SETTING = "story.autoSnapshot.intervalMinutes";
-export const AUTO_SNAPSHOT_KEEP_SETTING = "story.autoSnapshot.keepRecent";
 export const AUTO_SNAPSHOT_DEFAULT_ENABLED = true;
-export const AUTO_SNAPSHOT_DEFAULT_INTERVAL_MINUTES = 10;
-export const AUTO_SNAPSHOT_DEFAULT_KEEP = DEFAULT_RETENTION_POLICY.keepRecent;
+/**
+ * Minutes from the first unrecorded change to the snapshot. Studio's own number, like how many are
+ * kept (`DEFAULT_RETENTION_POLICY`): an author decides whether scenes are recorded, not how often.
+ */
+export const AUTO_SNAPSHOT_INTERVAL_MINUTES = 10;
 const SCENE_HISTORY_WRITE = storeWrite("sceneHistory.panelTitle", "notRetried");
 
-/** How often the timer checks the clock. Independent of the interval so a changed setting applies on the next beat. */
+/** How often the timer checks the clock. */
 const HEARTBEAT_MS = 30_000;
 /** How many past revisions "view this row's history" reads from version control at most. */
 export const ROW_HISTORY_REVISION_LIMIT = 10;
@@ -189,7 +189,7 @@ export class SceneHistoryService extends Service<SceneHistoryService> {
         }
         this.scheduler = new SceneHistoryScheduler({
             enabled: () => this.setting<boolean>(AUTO_SNAPSHOT_ENABLED_SETTING, AUTO_SNAPSHOT_DEFAULT_ENABLED) !== false,
-            intervalMinutes: () => Number(this.setting(AUTO_SNAPSHOT_INTERVAL_SETTING, AUTO_SNAPSHOT_DEFAULT_INTERVAL_MINUTES)),
+            intervalMinutes: () => AUTO_SNAPSHOT_INTERVAL_MINUTES,
             isFrozen: () => getProjectWriteFreeze() !== null,
             run: storyIds => this.snapshotStories(storyIds, true),
             onError: error => console.warn("[SceneHistory] automatic snapshot failed", error),
@@ -210,7 +210,6 @@ export class SceneHistoryService extends Service<SceneHistoryService> {
         if (this.settings?.onChange) {
             this.stopSettingsListening = [
                 this.settings.onChange(AUTO_SNAPSHOT_ENABLED_SETTING, settingsChanged),
-                this.settings.onChange(AUTO_SNAPSHOT_INTERVAL_SETTING, settingsChanged),
             ];
         }
     }
@@ -483,12 +482,7 @@ export class SceneHistoryService extends Service<SceneHistoryService> {
             if (!wrote.ok) return { status: "save-reported" };
             if (wrote.refused) return { status: "failed" };
             if (!this.canContinueAutoWrite(report)) return { status: "failed" };
-            const keepRecent = Math.max(1, Number(this.setting(AUTO_SNAPSHOT_KEEP_SETTING, AUTO_SNAPSHOT_DEFAULT_KEEP)) || AUTO_SNAPSHOT_DEFAULT_KEEP);
-            const { keep, drop } = applyRetention([...index.entries, entry], {
-                ...DEFAULT_RETENTION_POLICY,
-                keepRecent,
-                maxAuto: Math.max(DEFAULT_RETENTION_POLICY.maxAuto, keepRecent + DEFAULT_RETENTION_POLICY.keepDaily),
-            });
+            const { keep, drop } = applyRetention([...index.entries, entry]);
             const written = await this.writeIndex(storyId, sceneId, { version: 1, entries: keep }, report);
             if (written.status !== "ok") return written;
             for (const gone of drop) {
@@ -543,9 +537,7 @@ export class SceneHistoryService extends Service<SceneHistoryService> {
     }
 
     private autoSnapshotEnabled(): boolean {
-        const enabled = this.setting<boolean>(AUTO_SNAPSHOT_ENABLED_SETTING, AUTO_SNAPSHOT_DEFAULT_ENABLED) !== false;
-        const minutes = Number(this.setting(AUTO_SNAPSHOT_INTERVAL_SETTING, AUTO_SNAPSHOT_DEFAULT_INTERVAL_MINUTES));
-        return enabled && Number.isFinite(minutes) && minutes > 0;
+        return this.setting<boolean>(AUTO_SNAPSHOT_ENABLED_SETTING, AUTO_SNAPSHOT_DEFAULT_ENABLED) !== false;
     }
 
     private canContinueAutoWrite(report?: FsWriteReport): boolean {
