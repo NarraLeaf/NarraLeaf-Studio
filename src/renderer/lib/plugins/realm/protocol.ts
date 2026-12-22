@@ -93,7 +93,7 @@ export const REALM_UNLOAD = "realm.unload";
  * The two `app.privileged` members that subscribe rather than ask. They answer with a token the
  * plugin cancels, synchronously, so the realm side builds that token itself.
  */
-export const PRIVILEGED_SUBSCRIPTIONS: readonly string[] = ["agent.network.onFrame", "agent.tools.onApproval"];
+export const PRIVILEGED_SUBSCRIPTIONS: readonly string[] = ["agent.network.onFrame", "agent.tools.onAwaitingApproval"];
 
 /**
  * Views: where a plugin draws.

@@ -1,3 +1,4 @@
+import type { UIElement } from "@shared/types/ui-editor/document";
 import type {
     AppearanceModel,
     AppearancePropertyGroup,
@@ -18,6 +19,37 @@ import { isUsableAppearanceModel } from "@/lib/ui-editor/widget-modules/shared/a
  */
 
 type Json = Record<string, unknown>;
+
+/**
+ * What the write about to be made is about, when its field showed that the selection differs there.
+ *
+ * Comparing the write with what the first element held cannot tell: choosing the very value that one
+ * already has moves nothing on it, and is still an answer for all of them.
+ */
+export type SelectionTouched =
+    /** A value read off the element's own fields. */
+    | { kind: "value"; read: (element: UIElement) => unknown }
+    /** Properties of an appearance, in one variant: their default rows, or their rows for a single state. */
+    | { kind: "rows"; variantId: string; keys: readonly string[]; state: string | null };
+
+export type SelectionTouch = {
+    /** Holds for the writes made right after it, in the same turn. */
+    set(touched: SelectionTouched): void;
+    current(): SelectionTouched | null;
+};
+
+export function createSelectionTouch(): SelectionTouch {
+    let held: SelectionTouched | null = null;
+    return {
+        set: touched => {
+            held = touched;
+            queueMicrotask(() => {
+                if (held === touched) held = null;
+            });
+        },
+        current: () => held,
+    };
+}
 
 function isRecord(value: unknown): value is Json {
     return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -184,6 +216,103 @@ function applyAppearanceChange(
     return next;
 }
 
+/** The parts of an element a value may be read from. An appearance is compared by its rows instead. */
+const READ_FROM = ["props", "extra", "animation", "navigation"] as const;
+
+/** Every place `a` and `b` hold differently, as paths; two records of one shape are looked into. */
+function differingPaths(a: unknown, b: unknown, path: readonly string[] = []): string[][] {
+    if (same(a, b)) {
+        return [];
+    }
+    if (!isRecord(a) || !isRecord(b) || !sameShape(a, b)) {
+        return [[...path]];
+    }
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])]
+        .filter(key => !(path.length === 1 && path[0] === "props" && key === "appearance"))
+        .flatMap(key => differingPaths(a[key], b[key], [...path, key]));
+}
+
+function valueAt(root: unknown, path: readonly string[]): unknown {
+    return path.reduce<unknown>((at, key) => (isRecord(at) ? at[key] : undefined), root);
+}
+
+function withValueAt(root: Json, [key, ...rest]: readonly string[], value: unknown): Json {
+    if (key === undefined) {
+        return root;
+    }
+    const next = { ...root };
+    if (rest.length > 0) {
+        next[key] = withValueAt(isRecord(root[key]) ? root[key] : {}, rest, value);
+    } else if (value === undefined) {
+        delete next[key];
+    } else {
+        next[key] = value;
+    }
+    return next;
+}
+
+/** Differs from every value a row can hold, so the row it stands in counts as moved. */
+const UNSETTLED = "\u0000unsettled";
+
+function withRowsUnsettled(model: AppearanceModel, { variantId, keys, state }: Extract<SelectionTouched, { kind: "rows" }>): AppearanceModel {
+    const next = structuredClone(model);
+    let variant = next.variants.find(item => item.id === variantId);
+    if (!variant) {
+        // The state gets its variant with this write, as a copy of the default one.
+        const resting = next.variants.find(item => item.id === next.defaultVariantId) ?? next.variants[0];
+        variant = { ...structuredClone(resting), id: variantId };
+        next.variants.push(variant);
+    }
+    const conditions = state === null ? null : { [state]: true };
+    for (const key of keys) {
+        const group = groupFor(variant, key);
+        if (!group) {
+            continue;
+        }
+        const row = rowFor(group, conditionKey({ conditions } as AppearanceValueRow));
+        if (row) {
+            row.value = UNSETTLED;
+        } else {
+            group.rows.push({ conditions, value: UNSETTLED } as AppearanceValueRow);
+        }
+    }
+    return next;
+}
+
+/**
+ * `before`, the element a write is made on, as it has to look for the write to count as a change for
+ * `other`: where the two differ in what was touched, it holds what `other` does.
+ */
+export function beforeTouched(before: UIElement, other: UIElement, touched: SelectionTouched): UIElement {
+    if (touched.kind === "rows") {
+        const own = (before.props ?? {}) as Json;
+        const model = own.appearance as AppearanceModel | null | undefined;
+        if (!isUsableAppearanceModel(model)) {
+            return before;
+        }
+        const props: Json = { ...own, appearance: withRowsUnsettled(model, touched) };
+        // A widget that keeps a property beside its appearance as well writes both.
+        for (const key of touched.keys) {
+            if (key in own) {
+                props[key] = (other.props as Json | undefined)?.[key];
+            }
+        }
+        return { ...before, props } as UIElement;
+    }
+    const shown = touched.read(before);
+    let next = before as unknown as Json;
+    for (const part of READ_FROM) {
+        for (const path of differingPaths(before[part] ?? {}, other[part] ?? {}, [part])) {
+            const value = valueAt(other, path);
+            // Only what the field reads: the rest of what differs is not what the author answered for.
+            if (!same(touched.read(withValueAt(before as unknown as Json, path, value) as unknown as UIElement), shown)) {
+                next = withValueAt(next, path, value);
+            }
+        }
+    }
+    return next as unknown as UIElement;
+}
+
 /** The default rows that moved, for an element that has no appearance and is painted from its props. */
 function movedDefaultRows(before: AppearanceModel, after: AppearanceModel): [string, unknown][] {
     const variantOf = (model: AppearanceModel) => model.variants.find(item => item.id === model.defaultVariantId);
@@ -216,14 +345,18 @@ export function patchForOtherElement(
             next[key] = own;
         }
     }
-    if (!("appearance" in patch) || same(before.appearance, appearance)) {
+    const moved = !same(before.appearance, appearance);
+    // Not moved, a row may still have to follow a prop: the value chosen was the first element's own.
+    if (!("appearance" in patch) || (!moved && Object.keys(next).length === 0)) {
         return next;
     }
     const was = before.appearance as AppearanceModel | null | undefined;
     const now = appearance as AppearanceModel | null | undefined;
     const own = target.appearance as AppearanceModel | null | undefined;
     if (!isUsableAppearanceModel(now)) {
-        next.appearance = appearance;
+        if (moved) {
+            next.appearance = appearance;
+        }
         return next;
     }
     if (!isUsableAppearanceModel(own)) {

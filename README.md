@@ -153,8 +153,8 @@ yarn verify --checks   # everything but the tests, in under a minute
 `yarn verify` runs `scripts/verify.mjs`, which is also what CI runs its checks through, so
 the two cannot drift apart: the five typechecks (`yarn lint`), oxlint (`yarn lint:oxc`), the
 design-system debt counter (`yarn style:ratchet`), the generated script and plugin API
-declarations, the starter-template translations and the game runtime bundle, then `yarn test`.
-Each of those still runs on its own by the name in brackets.
+declarations, the starter-template translations, and the game runtime and plugin frame bundles,
+then `yarn test`. Each of those still runs on its own by the name in brackets.
 
 The typechecks run on [tsrs](https://github.com/oxc-project/tsrs), a Rust port of the
 TypeScript 7 compiler: all five take about fifteen seconds from cold and stay under 1 GB,

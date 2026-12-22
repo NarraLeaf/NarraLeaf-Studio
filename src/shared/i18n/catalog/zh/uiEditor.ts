@@ -240,7 +240,7 @@ export const uiEditor = {
     },
     snap: {
         label: "智能吸附",
-        tip: "智能吸附至参考线与相邻元素（按住 Alt 可临时禁用）",
+        tip: "智能吸附至参考线与相邻元素（按住 {key} 可暂停吸附）",
         settings: "吸附设置",
         targets: "吸附目标",
         canvasLayout: "画布布局（边缘与中心）",
@@ -346,7 +346,7 @@ export const uiEditor = {
         surfaceNotAdded: "无法粘贴该界面",
     },
     designImport: {
-        open: "导入设计稿",
+        open: "导入设计稿（Figma 导出文件、PSD 或图片）",
         pickerTitle: "选择设计稿或图片",
         title: "导入 Figma 设计稿",
         titlePsd: "导入 PSD",
@@ -366,6 +366,7 @@ export const uiEditor = {
             other: "将导入 {count} 个游戏界面",
         },
         willReplace: "将替换项目中现有的游戏界面：{names}",
+        replacedSurface: "{slot}（“{name}”）",
         target: {
             label: "导入为",
             gameUi: "游戏界面",
@@ -526,11 +527,6 @@ export const uiEditor = {
         },
         openForPage: "在页面总览中查看{label}",
         pages: "页面",
-        modeLabel: "显示",
-        mode: {
-            current: "当前页面",
-            all: "全部页面",
-        },
         showJumps: "跳转连线",
         showOwnership: "所属连线",
         showAllElements: "全部元素",
@@ -551,12 +547,10 @@ export const uiEditor = {
         group: {
             expand: "展开{name}",
             collapse: "折叠{name}",
-            logic: "逻辑",
-            properties: "属性",
             noLogic: "还没有逻辑",
             addLogic: "添加逻辑",
             editInBlueprint: "在蓝图中编辑",
-            moreProperties: "更多属性",
+            editInProperties: "在属性面板中编辑",
             target: "跳转到",
             targetTip: "修改跳转到哪个页面，其他逻辑请在蓝图中编辑",
             scriptLayer: "脚本层里的跳转不在这里显示",

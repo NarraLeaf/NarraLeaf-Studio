@@ -765,6 +765,9 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
             case "diverged":
                 notifications.warning(translate("workspace.shell.team.docs.diverged"), notice.detail);
                 return;
+            case "files-owed":
+                notifications.warning(translate("workspace.shell.team.docs.filesOwed"));
+                return;
             case "kernel-mismatch":
                 notifications.warning(
                     translate("workspace.shell.team.docs.kernelMismatch", { ours: String(notice.ours), theirs: notice.theirs === undefined ? "?" : String(notice.theirs) }),

@@ -15,6 +15,36 @@ export interface IPCWindow {
  */
 export const IPC_PAGE_GONE = "IPC_PAGE_GONE";
 
+/** The `code` of the rejection a frame inside a window gets for any request. */
+export const IPC_NOT_THE_PAGE = "IPC_NOT_THE_PAGE";
+
+/** As much of an IPC event as says which frame sent it. */
+export type IPCSenderLike = {
+    senderFrame?: { parent?: unknown } | null;
+};
+
+/**
+ * Whether an IPC message came from a frame inside a window rather than from the window's page.
+ *
+ * Every handler answers to `event.sender`, which is the window - so a message from any frame in
+ * it would be answered as the page's. No frame has the bridge to send one: the preload does not
+ * run in them (`windowWebPreferences`) and gives them nothing if it ever did. This is the main
+ * process not taking that on trust.
+ *
+ * A frame that can no longer be named - the page's own, in its last moments as the window closes
+ * or reloads - is not called a frame inside the page: what a closing page sends is its last
+ * writes, and they are the author's work.
+ */
+export function isFromFrameInsidePage(event: IPCSenderLike): boolean {
+    let frame: IPCSenderLike["senderFrame"];
+    try {
+        frame = event.senderFrame;
+    } catch {
+        return false;
+    }
+    return frame !== null && frame !== undefined && frame.parent !== null && frame.parent !== undefined;
+}
+
 export class IPCHost extends IPC<IPCEvents, IPCType.Host> {
     public static readonly DefaultInvokeTimeoutMs = 10_000;
 
@@ -31,7 +61,15 @@ export class IPCHost extends IPC<IPCEvents, IPCType.Host> {
         key: K,
         handler: (sender: Electron.WebContents, data: IPCEvents[K]["data"]) => Promise<RequestStatus<any>>,
     ): void {
-        ipcMain.handle(this.getEventName(key), (event, data) => handler(event.sender, data));
+        ipcMain.handle(this.getEventName(key), (event, data) => {
+            if (isFromFrameInsidePage(event)) {
+                return Promise.resolve(this.failed<never>(Object.assign(
+                    new Error("Only a window's own page may make this request"),
+                    { code: IPC_NOT_THE_PAGE },
+                )));
+            }
+            return handler(event.sender, data);
+        });
     }
 
     /**
@@ -43,7 +81,12 @@ export class IPCHost extends IPC<IPCEvents, IPCType.Host> {
         key: K,
         handler: (sender: Electron.WebContents, data: IPCEvents[K]["data"]) => void,
     ): void {
-        ipcMain.on(this.getEventName(key), (event, data) => handler(event.sender, data));
+        ipcMain.on(this.getEventName(key), (event, data) => {
+            if (isFromFrameInsidePage(event)) {
+                return;
+            }
+            handler(event.sender, data);
+        });
     }
 
     invoke<K extends keyof OnlyRequest<IPCEvents, IPCType.Host>>(

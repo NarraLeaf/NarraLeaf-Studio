@@ -19,6 +19,7 @@ import * as ReactJsxDevRuntime from "react/jsx-dev-runtime";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "../endpoint";
 import { REALM_CLIPBOARD_WRITE, REALM_HANDSHAKE, REALM_LOAD, REALM_UNLOAD, type RealmConstants } from "../protocol";
 import { createRealmPluginApp } from "../realmApp";
+import { WIRE_FROM_STUDIO_MAX_VALUES } from "../wire";
 import { setKitWords } from "./kitWords";
 import { frameUi } from "./ui";
 import { createRealmViews } from "./views";
@@ -143,6 +144,7 @@ function start(): void {
         const port = event.ports[0];
         const endpoint = createRealmEndpoint(port as unknown as RealmPort, {
             label: "plugin frame",
+            maxIncomingValues: WIRE_FROM_STUDIO_MAX_VALUES,
             onError: (what, error) => console.error(`[plugin frame] ${what}:`, error),
         });
         serve(endpoint);

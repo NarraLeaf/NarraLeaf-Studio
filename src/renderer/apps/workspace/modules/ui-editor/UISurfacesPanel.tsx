@@ -55,7 +55,7 @@ import { ComponentLibraryPanel } from "./panel/ComponentLibraryPanel";
 import { InputActionLibraryPanel } from "./input/InputActionLibraryPanel";
 import { getComponentEditorSurfaceId, getComponentTabId } from "./editors/componentEditorAdapter";
 import { showUiSurfaceEditorTab } from "./openUiSurfaceEditorTab";
-import { useDetachUiSurfaceEditor } from "@/apps/workspace/detached/detachUiSurfaceEditor";
+import { UI_SURFACE_EDITOR_WINDOWS_OFFERED, useDetachUiSurfaceEditor } from "@/apps/workspace/detached/detachUiSurfaceEditor";
 import {
     isEditorDetached,
     releaseDetachedEditor,
@@ -577,13 +577,15 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
                     label: t("uiEditor.panel.openSurface", { label }),
                     onClick: () => handleOpenSurface(surface),
                 },
-                {
-                    // Where the card's editor is already in a window, this brings that window
-                    // forward instead of opening a second view onto the surface.
-                    id: "open-surface-window",
-                    label: t("uiEditor.editor.detach"),
-                    onClick: () => detachSurfaceEditor({ surfaceId: surface.id, title: surface.name }),
-                },
+                ...(UI_SURFACE_EDITOR_WINDOWS_OFFERED
+                    ? [{
+                        // Where the card's editor is already in a window, this brings that window
+                        // forward instead of opening a second view onto the surface.
+                        id: "open-surface-window",
+                        label: t("uiEditor.editor.detach"),
+                        onClick: () => detachSurfaceEditor({ surfaceId: surface.id, title: surface.name }),
+                    }]
+                    : []),
                 ...(surface.kind === "appSurface" && context
                     ? [{
                         id: "page-overview",

@@ -1,7 +1,12 @@
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { HintPopover } from "@/lib/components/elements";
-import type { BaseFieldDefinition } from "../types";
+import type { BaseFieldDefinition, FieldType } from "../types";
 import { useComparisonFieldMark } from "./comparisonFieldMarks";
+import { useMixedValue } from "@/lib/components/elements/mixedValue";
+import { useTranslation } from "@/lib/i18n";
+
+/** Fields whose control has no way of its own to show that the selected elements differ. */
+const SAYS_NOTHING_ITSELF: ReadonlySet<FieldType> = new Set<FieldType>(["custom", "tags", "iconButtonGroup"]);
 
 interface FieldLabelRowProps {
     field: BaseFieldDefinition;
@@ -25,7 +30,9 @@ interface FieldLabelRowProps {
  * it is not only available to a pointer.
  */
 export function FieldLabelRow({ field, htmlFor, onScrubPointerDown }: FieldLabelRowProps) {
+    const { t } = useTranslation();
     const mark = useComparisonFieldMark(field.id);
+    const mixed = useMixedValue();
     if (!field.label) {
         return null;
     }
@@ -46,6 +53,9 @@ export function FieldLabelRow({ field, htmlFor, onScrubPointerDown }: FieldLabel
                     data-comparison-differs
                     className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"
                 />
+            ) : null}
+            {mixed && SAYS_NOTHING_ITSELF.has(field.type) ? (
+                <span className="text-2xs text-fg-subtle">{t("properties.layout.mixed")}</span>
             ) : null}
             {field.tip ? <HintPopover text={field.tip} /> : null}
         </div>

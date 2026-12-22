@@ -197,7 +197,8 @@ export function resolveNewElementParent(
     return settleAddTarget(document, surfaceId, aim, ONE_NEW_ELEMENT)?.parentId ?? null;
 }
 
-function nextSiblingId(document: UIDocument, element: UIElement): UIElementId | null {
+/** The sibling right after `element`, or null when it is the last. */
+export function nextSiblingId(document: UIDocument, element: UIElement): UIElementId | null {
     const siblings = element.parentId ? document.elements[element.parentId]?.childrenIds ?? [] : [];
     const index = siblings.indexOf(element.id);
     return index >= 0 && index < siblings.length - 1 ? siblings[index + 1] : null;
