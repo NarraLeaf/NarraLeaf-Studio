@@ -202,6 +202,25 @@ describe("asking a server after the sign-in has ended", () => {
         expect(told).toEqual([ORIGIN]);
     });
 
+    it("sends no refresh token to an address the ended token does not name", async () => {
+        // The session's address and the token beside it are two records. A call renews with the
+        // refresh token kept under the server's name, and that goes where the token it renews
+        // says or nowhere - the rule the renewal pass is held to, whoever asks for the renewal.
+        const claims = { sub: "u-ada", aud: [ADA.authUrl, ORIGIN], exp: Math.floor(Date.now() / 1000) - 3600 };
+        const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+        tokens.stored.set(ORIGIN, token);
+        const elsewhere = { ...ADA, authUrl: "https://evil.example:54080" };
+        state.set("versionControl.serverSessions", [elsewhere]);
+
+        const answer = await (manager as unknown as Wrapped).withServerSession(elsewhere, async () => "asked");
+
+        expect(answer).toBe("asked");
+        expect(oauth.asked).toEqual([]);
+        expect(tokens.stored.get(ORIGIN)).toBe(token);
+        expect(tokens.refresh.get(ORIGIN)).toBe("a-refresh-token");
+        expect(warnings.some((line) => line.includes("does not name") && line.includes("evil.example"))).toBe(true);
+    });
+
     it("asks for nothing while the sign-in still has time on it", async () => {
         tokens.stored.set(ORIGIN, tokenEnding(24 * 3600));
         await ask(async () => "pushed");

@@ -2957,6 +2957,14 @@ export class VcsManager extends Manager {
         // `session.authUrl`, so the record has to be the one that address came from. A caller that
         // looked a while ago may be holding the sign-in that was there before.
         if (!this.isStillSignedInAs(session)) return false;
+        // A refresh token names nothing, so it is held to what the token it renews names, whoever
+        // asks for the renewal - the pass, or a call that found its token ended. Asked here, where
+        // the refresh token is sent from, so that no way of reaching this skips it.
+        const kept = recallServerToken(state, session.remoteOrigin);
+        if (kept !== null && !keptTokenIsFor(kept, session.authUrl)) {
+            this.warnTokenAddress(session);
+            return false;
+        }
         const refreshToken = recallServerRefreshToken(state, session.remoteOrigin);
         if (refreshToken === null) return false;
         const renewed = await refreshWithServer({
