@@ -622,10 +622,10 @@ describe("the plugins page", () => {
  */
 describe("OutputSection's artifact prediction", () => {
     const windowsZip = { ...initialDialogState(null, "windows", "x64") };
-    const render = (variant: ProjectAppTag) => renderToStaticMarkup(
+    const render = (variant: ProjectAppTag, state = windowsZip) => renderToStaticMarkup(
         <OutputSection
             info={info}
-            state={windowsZip}
+            state={state}
             variant={variant}
             identity={resolveAppTagIdentity(variant, info.baseIdentity)}
             findings={[]}
@@ -635,6 +635,13 @@ describe("OutputSection's artifact prediction", () => {
 
     it("names release's artifacts from the project alone", () => {
         expect(render(RELEASE_APP_TAG)).toContain("My-Game-1.0.0-win-x64.zip");
+    });
+
+    it("lists the checksum file, which the report and the console count as well", () => {
+        expect(render(RELEASE_APP_TAG)).toContain("SHA256SUMS");
+
+        const folderOnly = { ...windowsZip, formats: { ...windowsZip.formats, windows: new Set(["dir" as const]) } };
+        expect(render(RELEASE_APP_TAG, folderOnly)).not.toContain("SHA256SUMS");
     });
 
     it("carries the variant's name, even where the variant overrides nothing", () => {

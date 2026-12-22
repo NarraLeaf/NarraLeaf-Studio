@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils/cn";
 import { basename, join } from "@shared/utils/path";
 import { translate, useTranslation } from "@/lib/i18n";
 import {
+    ARTIFACT_DIGEST_FILE_NAME,
     deriveGameAppId,
     GAME_BUILD_ARCHS_BY_PLATFORM,
     gameBuildArtifactBaseName,
@@ -20,6 +21,7 @@ import {
     hostCanBuildTarget,
     platformFromSystem,
     predictGameBuildArtifacts,
+    predictsArtifactDigests,
     type BuildPreflightCode,
     type BuildPreflightFinding,
     type BuildPreflightSection,
@@ -1611,6 +1613,10 @@ export function OutputSection({
                                 {artifact.name}
                             </span>
                         ))}
+                        {/* No platform's own, so it follows them all, as it does in the report. */}
+                        {predictsArtifactDigests(artifacts) && (
+                            <span className="font-mono text-2xs text-fg-muted">{ARTIFACT_DIGEST_FILE_NAME}</span>
+                        )}
                     </div>
                 )}
             </div>

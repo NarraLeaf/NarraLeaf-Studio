@@ -23,6 +23,7 @@ import {
     normalizeGameBuildArch,
     normalizeIosBundleId,
     predictGameBuildArtifacts,
+    predictsArtifactDigests,
     webExportZipName,
     type GameBuildPlatform,
 } from "./gameBuild";
@@ -44,6 +45,24 @@ describe("deriveGameAppId", () => {
  * pinned against electron-builder's actual macro expansion (macroExpander.ts +
  * builder-util's getArtifactArchName) rather than against what looks plausible.
  */
+describe("predictsArtifactDigests", () => {
+    const predict = (formats: ("dir" | "zip")[]) => predictsArtifactDigests(predictGameBuildArtifacts({
+        artifactBaseName: "MyGame",
+        version: "1.2.0",
+        targets: [{ platform: "windows", formats }],
+    }));
+
+    it("expects the checksum file wherever the build writes a file to check", () => {
+        expect(predict(["zip"])).toBe(true);
+        expect(predict(["dir", "zip"])).toBe(true);
+    });
+
+    it("expects none from a build of folders alone, or of nothing", () => {
+        expect(predict(["dir"])).toBe(false);
+        expect(predict([])).toBe(false);
+    });
+});
+
 describe("predictGameBuildArtifacts", () => {
     const base = { artifactBaseName: "MyGame", version: "1.2.0" };
 

@@ -1061,6 +1061,18 @@ export function predictGameBuildArtifacts(input: {
     return predicted;
 }
 
+/** The checksum file a build writes over the files it produced. */
+export const ARTIFACT_DIGEST_FILE_NAME = "SHA256SUMS";
+
+/**
+ * Whether a build producing `artifacts` writes a {@link ARTIFACT_DIGEST_FILE_NAME} beside them.
+ *
+ * It lists files, so a build that produces only folders has nothing to put in one and writes none.
+ */
+export function predictsArtifactDigests(artifacts: readonly PredictedGameBuildArtifact[]): boolean {
+    return artifacts.some(artifact => artifact.kind === "file");
+}
+
 /** The platform value describing the machine Studio itself runs on. */
 export function currentGameBuildPlatform(): GameBuildDesktopPlatform {
     return platformFromSystem(process.platform);
