@@ -5,7 +5,9 @@ import {
     freezeProjectWrites,
     getProjectWriteFreeze,
     holdDerivedProjectWrites,
+    holdProjectWritesForReload,
     isFrozenProjectData,
+    isProjectWriteWithheld,
     isTakenOver,
     observeProjectWriteFreeze,
     observeRefusedWrites,
@@ -151,6 +153,42 @@ describe("writeFreeze latch", () => {
         // A second thaw is not a second event.
         thawProjectWrites();
         expect(seen).toEqual(["manual", null]);
+        stop();
+    });
+
+    it("refuses a write made while the project is re-read, and does not announce it as the author's", () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        const refusals: RefusedWrite[] = [];
+        const stop = observeRefusedWrites(refusal => refusals.push(refusal));
+        freezeProjectWrites({ projectPath: PROJECT, reason: { kind: "revision", revision: "aa", label: "#12" } });
+
+        const release = holdProjectWritesForReload(PROJECT);
+        // A document brought up to the current format as it is read, which is the loader's write.
+        expect(refuseFrozenWrite(`${PROJECT}/editor/ui/uidoc.json`)?.reason.kind).toBe("revision");
+        expect(refusals).toEqual([]);
+
+        release();
+        // The version is open now, and what is written from here on is the author's.
+        expect(refuseFrozenWrite(`${PROJECT}/editor/ui/uidoc.json`)).not.toBeNull();
+        expect(refusals).toHaveLength(1);
+        stop();
+        warn.mockRestore();
+    });
+
+    it("answers whether a write is withheld without announcing anything", () => {
+        const refusals: RefusedWrite[] = [];
+        const stop = observeRefusedWrites(refusal => refusals.push(refusal));
+        const shard = `${PROJECT}/assets/assets.metadata.image.json`;
+        expect(isProjectWriteWithheld(shard)).toBe(false);
+
+        const release = holdProjectWritesForReload(PROJECT);
+        expect(isProjectWriteWithheld(shard)).toBe(true);
+        release();
+
+        freezeProjectWrites({ projectPath: PROJECT, reason: { kind: "manual" } });
+        expect(isProjectWriteWithheld(shard)).toBe(true);
+        expect(isProjectWriteWithheld(`${PROJECT}/.nlstudio/editor.json`)).toBe(false);
+        expect(refusals).toEqual([]);
         stop();
     });
 

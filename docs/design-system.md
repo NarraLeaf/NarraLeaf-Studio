@@ -167,13 +167,13 @@ token 定义在 [tailwind.config.js](../tailwind.config.js),值在 [src/renderer
 
 - **hover**：行 / 图标按钮一律 `hover:bg-fill`——共享 `Button` 的 ghost 变体内部就是它,手写行照抄这一档才与组件对齐;要更轻一档(密集列表、已有底色上再叠一层)用 `hover:bg-fill-subtle`。**hover 底不写 `edge` 系**:`edge` 只给 `border-`/`divide-`(见 §1),本条早先误写成 `hover:bg-edge-subtle` / `hover:bg-edge`,全仓没有一处是照它写的。
 - **focus**：按元素分两种写法。
-  - **原生控件**（`<button>` / `<input>` / `<select>` / `<textarea>`）：`focus:border-primary`,共享组件就是这么写的;要可见焦点圈用 `.nl-focus-ring`。**不写 `focus:ring-*`**,原因见下面的警告框,ratchet 的 `native-control-ring` 会拦。
+  - **原生控件**（`<button>` / `<input>` / `<select>` / `<textarea>`）：`focus:border-primary`,共享组件就是这么写的;要可见焦点圈用 `.nl-focus-ring`（只在键盘移到该控件时出现,鼠标点过不留圈）。**不写 `focus:ring-*`**,原因见下面的警告框,ratchet 的 `native-control-ring` 会拦。
   - **非原生元素**（`<div tabIndex>` / `<span role="button">`、容器型输入的 `focus-within:`）：`focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50`。
   - 两种都禁止裸 hex ring。
 - **selected / active**：填充式 `bg-primary/15 text-fg`;导航类列表可加左竖条 `border-l-2 border-primary`;tab 用底部下划线 `bg-primary`。
 - **disabled**：统一 `disabled:opacity-50 disabled:cursor-not-allowed`。
 
-> ⚠️ **focus 那条在原生控件上是够不着的。** `styles.css` 里 `input:focus, textarea:focus, button:focus, select:focus { outline: none !important; box-shadow: none !important }` 会把 Tailwind 的 `focus:ring-*` / `focus-visible:ring-*` 整个吃掉（ring 就是 box-shadow）。所以 `<button>` / `<input>` / `<select>` / `<textarea>` 上写 ring 是**静默无效**的死代码,共享组件里改用 `focus:border-primary`（border-color 不受那条规则管）。真要给某个控件一个可见焦点圈,用 `.nl-focus-ring`（同样 `!important` 的 outline）。非原生控件（`<div>` / `<span role="button">`）不受影响,ring 照常生效。
+> ⚠️ **focus 那条在原生控件上是够不着的。** `styles.css` 里 `input:focus, textarea:focus, button:focus, select:focus { outline: none !important; box-shadow: none !important }` 会把 Tailwind 的 `focus:ring-*` / `focus-visible:ring-*` 整个吃掉（ring 就是 box-shadow）。所以 `<button>` / `<input>` / `<select>` / `<textarea>` 上写 ring 是**静默无效**的死代码,共享组件里改用 `focus:border-primary`（border-color 不受那条规则管）。真要给某个控件一个可见焦点圈,用 `.nl-focus-ring`（`:focus-visible` 上同样 `!important` 的 outline）。非原生控件（`<div>` / `<span role="button">`）不受影响,ring 照常生效。
 
 ## 6. 间距与动效
 

@@ -425,13 +425,13 @@ export const documentDiff = {
         showing: "已顯示 {shown} / {total}"
     },
     rail: {
-        compareWithPrevious: "與上一個版本對比"
+        compareWithPrevious: "與上一個版本比較"
     },
     presenter: {
         before: "變更前",
         after: "變更後",
         image: {
-            modeLabel: "對比方式",
+            modeLabel: "比較方式",
             sideBySide: "並排",
             swipe: "滑動分割",
             difference: "差異",
@@ -539,13 +539,13 @@ export const documentDiff = {
     tab: {
         workingTree: "改動",
         between: "{from} → {to}",
-        comparingWorkingTree: "目前專案與 {version} 對比",
-        comparingWorkingTreeUnknown: "目前專案與上一個版本對比",
-        comparingRevisions: "{from} 與 {to} 對比",
+        comparingWorkingTree: "目前專案與 {version} 比較",
+        comparingWorkingTreeUnknown: "目前專案與上一個版本比較",
+        comparingRevisions: "{from} 與 {to} 比較",
         refresh: "重新讀取",
         empty: "兩個版本之間沒有差異",
         emptyWorkingTree: "自上一個版本以來沒有改動",
-        readFailure: "無法讀取本次對比：{error}",
+        readFailure: "無法讀取本次比較：{error}",
         incomplete: "{total} 份變更文件中比較了 {shown} 份",
         documentsOmitted: {
             other: "另有 {count} 份文件沒有列出"

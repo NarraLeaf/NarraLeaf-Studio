@@ -1487,6 +1487,8 @@ export const workspace = {
             // control that is itself unavailable. Which settings a session does leave writable is
             // said where the session is started or joined, not on every greyed control.
             unavailableLive: "Unavailable during a live session. Leave the session to use it.",
+            // And for a past version, which is left with `returnToCurrent` - named here as it reads there.
+            unavailableRevision: "Unavailable while viewing history. Stop viewing history to use it.",
             unavailableTeam: "Not shared through the team server, so it cannot be edited in a team project (offline, only stories can be edited)",
         },
         // Hover text on every control switched off because the project is not trusted. One
