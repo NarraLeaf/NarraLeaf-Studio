@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BuildPreflightSection, GameBuildPlatform } from "@shared/types/gameBuild";
-import { findMediaFormatGaps } from "@/lib/lint/rules/portability";
+import type { PlatformGaps } from "@/lib/lint/rules/portability";
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import type { SigningCredential } from "@shared/types/signing";
 import { APP_TAG_ID_RELEASE, RELEASE_APP_TAG, resolveAppTagIdentity, type ProjectAppTag } from "@shared/types/appTag";
@@ -67,7 +67,6 @@ const info: BuildDialogInfo = {
     appTags: [RELEASE_APP_TAG],
     baseIdentity: { displayName: "My Game", identifier: "com.example.game", version: "1.0.0" },
     configurablePlugins: [],
-    mediaAssets: [],
     locales: [],
     defaultOutputDir: "/tmp/dist",
     electronMirror: "",
@@ -376,17 +375,20 @@ describe("ContentSection", () => {
     });
 
     it("names the media the ticked platforms cannot play, before any build of them", () => {
-        const audio = (name: string) => ({ type: AssetType.Audio, name, ext: "ogg" });
-        const songs = ["a.ogg", "b.ogg", "c.ogg", "d.ogg"].map(audio);
-        const gaps = (platforms: GameBuildPlatform[], assets = songs) => findMediaFormatGaps(assets, platforms);
+        const asset = (name: string, type = AssetType.Audio) => ({ id: name, type, name, meta: {}, tags: [] });
+        const songs = ["a.ogg", "b.ogg", "c.ogg", "d.ogg"].map(name => asset(name));
+        const gaps = (platforms: GameBuildPlatform[], assets = songs): PlatformGaps => ({
+            media: assets.map(entry => ({ asset: entry, platforms, gap: "someSafari" })),
+        });
 
-        expect(render({ mediaGaps: gaps(["windows"]) })).not.toContain("Safari");
-        expect(render({ mediaGaps: gaps(["windows", "web"], songs.slice(0, 1)) }))
+        expect(render()).not.toContain("Safari");
+        expect(render({ platformGaps: gaps(["web"], songs.slice(0, 1)) }))
             .toContain("a.ogg does not play in some versions of Safari (Web).");
         // The first few by name and the rest by the count: this is a line in a dialog, not a report.
-        expect(render({ mediaGaps: gaps(["web", "ios"]) }))
+        expect(render({ platformGaps: gaps(["web", "ios"]) }))
             .toContain("4 files do not play in some versions of Safari (Web, iOS): a.ogg, b.ogg, c.ogg…");
-        expect(render({ mediaGaps: gaps(["windows"], [{ type: AssetType.Video, name: "cut.ogv", ext: "ogv" }]) }))
+        const clip = { asset: asset("cut.ogv", AssetType.Video), platforms: ["windows" as const], gap: "never" as const };
+        expect(render({ platformGaps: { media: [clip] } }))
             .toContain("cut.ogv does not play on Windows.");
     });
 
@@ -447,6 +449,7 @@ describe("the variant page", () => {
             initialPlugins={[]}
             appTagService={null}
             loadStoryUsage={null}
+            loadPlatformGaps={null}
             onChange={noop}
             onPersistContent={async () => undefined}
             onRescanPlugins={async () => []}
@@ -507,6 +510,7 @@ describe("the variant page", () => {
                 initialPlugins={[]}
                 appTagService={null}
             loadStoryUsage={null}
+            loadPlatformGaps={null}
                 onChange={noop}
                 onPersistContent={async () => undefined}
                 onRescanPlugins={async () => []}
@@ -570,6 +574,7 @@ describe("the plugins page", () => {
             initialPlugins={[]}
             appTagService={options.service ?? stubService()}
             loadStoryUsage={null}
+            loadPlatformGaps={null}
             onChange={noop}
             onPersistContent={async () => undefined}
             onRescanPlugins={async () => []}

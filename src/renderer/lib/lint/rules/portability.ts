@@ -1,7 +1,8 @@
 import { GAME_BUILD_FORMATS_BY_PLATFORM, type GameBuildPlatform } from "@shared/types/gameBuild";
 import { AssetType } from "../../workspace/services/assets/assetTypes";
-import type { LintAlphaProbe, LintAssetEntry } from "../context";
+import type { LintAlphaProbe, LintAssetEntry, LintContext } from "../context";
 import type { LintFinding, LintRule } from "../types";
+import { isKnownUnused } from "./assets";
 import { blockTarget, eachScene, liveBlocks, storyLocation } from "./story";
 
 /**
@@ -141,26 +142,56 @@ const UNPLAYABLE_EXTENSIONS: Readonly<Record<string, MediaFormatEntry>> = {
 
 const MEDIA_ASSET_TYPES: ReadonlySet<AssetType> = new Set([AssetType.Audio, AssetType.Video]);
 
-/** What the format check reads of an asset. */
-export type MediaFormatSubject = Pick<LintAssetEntry, "type" | "name" | "ext">;
+/** A media file some platforms cannot play, and on which of them. */
+type UnplayableMedia = { asset: LintAssetEntry; platforms: GameBuildPlatform[]; gap: MediaFormatGap };
 
 /**
- * The media files among `assets` that some of `platforms` cannot play, and on which of them.
+ * The project's media that some of `platforms` cannot play.
  *
- * The one reading of the table. The sweep asks it about the platforms of the most recent build; the
- * build dialog asks it about the ones ticked right now, which is the only moment an author choosing
- * a platform for the first time can be told.
+ * Only what a build would carry. A file nothing uses is left out of the package, so no player can
+ * fail to hear it, and an author told to re-encode one does work that changes no game.
  */
-export function findMediaFormatGaps<Subject extends MediaFormatSubject>(
-    assets: readonly Subject[],
+function findUnplayableMedia(
+    ctx: Pick<LintContext, "assets" | "referencedAssetIds" | "assetIndex">,
     platforms: readonly GameBuildPlatform[],
-): { asset: Subject; platforms: GameBuildPlatform[]; gap: MediaFormatGap }[] {
+): UnplayableMedia[] {
     const selected = new Set(platforms);
-    return assets.flatMap(asset => {
+    return ctx.assets.flatMap(asset => {
         const entry = MEDIA_ASSET_TYPES.has(asset.type) ? UNPLAYABLE_EXTENSIONS[assetExtension(asset)] : undefined;
         const affected = entry?.platforms.filter(platform => selected.has(platform)) ?? [];
-        return entry && affected.length > 0 ? [{ asset, platforms: affected, gap: entry.gap }] : [];
+        return entry && affected.length > 0 && !isKnownUnused(ctx, asset)
+            ? [{ asset, platforms: affected, gap: entry.gap }]
+            : [];
     });
+}
+
+/**
+ * What the project's content comes up short on, for every platform a build can target at once.
+ *
+ * The sweep judges the platforms of the most recent build, so it has nothing to say about one the
+ * author is ticking for the first time - and the build dialog is the only moment they can be told
+ * before the build is made. It reads this once and narrows it to the ticked platforms as they change.
+ */
+export type PlatformGaps = { media: readonly UnplayableMedia[] };
+
+export const NO_PLATFORM_GAPS: PlatformGaps = { media: [] };
+
+/** Read {@link PlatformGaps} off a sweep's context. A rule the project turned off finds nothing here either. */
+export function findPlatformGaps(ctx: LintContext): PlatformGaps {
+    const checks = (rule: LintFinding["ruleId"]) => ctx.config.severities[rule] !== "off";
+    return {
+        media: checks("portability/media-format") ? findUnplayableMedia(ctx, EVERY_BUILD_PLATFORM) : [],
+    };
+}
+
+/** The part of `gaps` that a build for `platforms` runs into. */
+export function platformGapsFor(gaps: PlatformGaps, platforms: readonly GameBuildPlatform[]): PlatformGaps {
+    const narrow = <Gap extends { platforms: GameBuildPlatform[] }>(list: readonly Gap[]): Gap[] =>
+        list.flatMap(gap => {
+            const affected = gap.platforms.filter(platform => platforms.includes(platform));
+            return affected.length > 0 ? [{ ...gap, platforms: affected }] : [];
+        });
+    return { media: narrow(gaps.media) };
 }
 
 /**
@@ -232,7 +263,7 @@ export const PORTABILITY_LINT_RULES: readonly LintRule[] = [
             if (ctx.buildPlatforms.length === 0) {
                 return [];
             }
-            return findMediaFormatGaps(ctx.assets, ctx.buildPlatforms).map(({ asset, platforms, gap }) =>
+            return findUnplayableMedia(ctx, ctx.buildPlatforms).map(({ asset, platforms, gap }) =>
                 portabilityFinding(
                     "portability/media-format",
                     gap === "someSafari"

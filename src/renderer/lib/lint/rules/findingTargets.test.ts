@@ -469,7 +469,7 @@ const FIXTURES: Record<RegisteredLintRuleId, Case[]> = {
 
     // --- portability ---
     "portability/media-format": [{
-        context: () => createTestLintContext({ assets: [asset("bgm", { type: AssetType.Audio, name: "theme.ogg", ext: "ogg" })], buildPlatforms: ["ios"] }),
+        context: () => createTestLintContext({ assets: [asset("bgm", { type: AssetType.Audio, name: "theme.ogg", ext: "ogg" })], referencedAssetIds: new Set(["bgm"]), buildPlatforms: ["ios"] }),
     }],
     "portability/vfx-alpha": [{
         context: () => createTestLintContext({
