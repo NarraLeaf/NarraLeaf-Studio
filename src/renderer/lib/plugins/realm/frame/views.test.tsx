@@ -9,7 +9,6 @@ import {
     REALM_VIEW_FREEZE,
     REALM_VIEW_KEY,
     REALM_VIEW_MOUNT,
-    REALM_VIEW_PRESSED,
     REALM_VIEW_TIP,
     REALM_VIEW_UNMOUNT,
     REALM_VIEW_UPDATE,
@@ -40,7 +39,6 @@ function connect() {
     const heard: Array<[string, ...unknown[]]> = [];
     hostEndpoint.expose({
         [REALM_VIEW_FAILED]: (view: number, message: string) => void heard.push(["failed", view, message]),
-        [REALM_VIEW_PRESSED]: (view: number) => void heard.push(["pressed", view]),
         [REALM_VIEW_KEY]: (view: number, key: unknown) => void heard.push(["key", view, key]),
         [REALM_VIEW_TIP]: (view: number, tip: unknown) => void heard.push(["tip", view, tip]),
     });
@@ -146,19 +144,14 @@ describe("drawing a plugin's component into a view", () => {
         expect(view.doc.getElementById("root")?.innerHTML).toBe("");
     });
 
-    it("tells Studio about a press inside the view", async () => {
-        const { registry, frames, mount, heard, hostEndpoint } = connect();
+    it("says nothing to Studio of a press inside the view", async () => {
+        // Studio learns of a press from the main process, which saw it. A frame that reported its
+        // own would be a plugin saying the author had pressed something.
+        const { registry, frames, mount, heard } = connect();
         const view = viewFrame();
         frames.set("v1", view.window);
         await mount({ view: 2, frame: "v1", component: registry.component(Greeting) });
         view.doc.getElementById("greeting")?.dispatchEvent(new Event("pointerdown", { bubbles: true }));
-        await vi.waitFor(() => expect(heard).toContainEqual(["pressed", 2]));
-        // Not after the view is gone.
-        await act(async () => {
-            await hostEndpoint.call(REALM_VIEW_UNMOUNT, 2);
-        });
-        heard.length = 0;
-        view.doc.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
         await new Promise(resolve => setTimeout(resolve, 20));
         expect(heard).toEqual([]);
     });

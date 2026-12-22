@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import React from "react";
 import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createAuthorInput } from "./authorInput";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
 import { PluginAmbientLayers, createPluginViewHost, sanitizeTip } from "./hostViews";
 import { TOOLTIP_BUBBLE_CLASS, setTooltipDelay } from "@/lib/tooltip";
@@ -19,7 +20,6 @@ import {
     REALM_VIEW_FREEZE,
     REALM_VIEW_KEY,
     REALM_VIEW_MOUNT,
-    REALM_VIEW_PRESSED,
     REALM_TIP_MAX_LENGTH,
     REALM_VIEW_TIP,
     REALM_VIEW_UNMOUNT,
@@ -54,10 +54,13 @@ function connect(options: { refuseMount?: string } = {}) {
         [REALM_STANDIN_EVENT]: (standIn: number, name: string, args: unknown[]) => void told.push(["event", standIn, name, args]),
         [REALM_VIEW_FREEZE]: (view: number, next: unknown) => void told.push(["freeze", view, next]),
     });
-    const views = createPluginViewHost(hostEndpoint, VIEW_URL, { useFreeze: () => freeze });
+    // What the main process would report of the author's input, said here by the test.
+    const input = createAuthorInput();
+    const acts = { count: 0 };
+    const views = createPluginViewHost(hostEndpoint, VIEW_URL, { useFreeze: () => freeze, input, onAuthorAct: () => void (acts.count += 1) });
     hostEndpoint.expose(views.methods);
     const heard = (kind: string) => told.filter(entry => entry[0] === kind);
-    return { views, hostEndpoint, frameEndpoint, told, heard };
+    return { views, hostEndpoint, frameEndpoint, told, heard, input, acts };
 }
 
 /**
@@ -133,7 +136,8 @@ describe("the frame Studio puts where a framed plugin's component goes", () => {
         rerender(<View tabId="t" active={false} />);
         await vi.waitFor(() => expect(heard("update")).toHaveLength(1));
         expect(heard("update")[0]).toEqual(["update", view, { tabId: "t", active: false }]);
-        await frameEndpoint.call(REALM_VIEW_PRESSED, -1);
+        // A round trip, so anything else on its way has arrived.
+        await frameEndpoint.call(REALM_VIEW_TIP, -1, null);
         expect(heard("update")).toHaveLength(1);
     });
 
@@ -190,21 +194,29 @@ describe("the frame Studio puts where a framed plugin's component goes", () => {
         expect(container.textContent).toContain("Achievements");
     });
 
+    /** jsdom has no pointer: which frame it is in, is said here. */
+    const pointerIn = (frame: Element | null) => {
+        vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+            return selector === ":hover" ? this === frame : false;
+        });
+    };
+
     it("repeats a press inside a view on the frame, so what closes on a press elsewhere closes", async () => {
-        const { views, heard, frameEndpoint } = connect();
+        const { views, heard, input } = connect();
         const View = standIn(views, 1, "Tab");
         const { container } = render(<View tabId="t" />);
         fireEvent.load(frameOf(container));
         await vi.waitFor(() => expect(heard("mount")).toHaveLength(1));
-        const view = (heard("mount")[0][1] as RealmViewMount).view;
         const presses: EventTarget[] = [];
         const onPress = (event: Event): void => void presses.push(event.target as EventTarget);
         document.addEventListener("mousedown", onPress);
         try {
-            await frameEndpoint.call(REALM_VIEW_PRESSED, view);
+            pointerIn(frameOf(container));
+            input.tell({ kind: "press" });
             expect(presses).toEqual([frameOf(container)]);
-            // A number that names no view of this plugin does nothing.
-            await frameEndpoint.call(REALM_VIEW_PRESSED, view + 100);
+            // A press with the pointer somewhere else in the window is not one in this view.
+            pointerIn(document.body);
+            input.tell({ kind: "press" });
             expect(presses).toHaveLength(1);
         } finally {
             document.removeEventListener("mousedown", onPress);
@@ -212,7 +224,7 @@ describe("the frame Studio puts where a framed plugin's component goes", () => {
     });
 
     it("counts a press inside a view as a click on it, so the panel around it becomes the one in focus", async () => {
-        const { views, heard, frameEndpoint } = connect();
+        const { views, heard, frameEndpoint, input } = connect();
         const View = standIn(views, 1, "Panel");
         const clicked = vi.fn();
         // As a dock does: it learns the author is working in a panel from a click inside it.
@@ -220,14 +232,20 @@ describe("the frame Studio puts where a framed plugin's component goes", () => {
         fireEvent.load(frameOf(container));
         await vi.waitFor(() => expect(heard("mount")).toHaveLength(1));
         const view = (heard("mount")[0]![1] as RealmViewMount).view;
-        await act(async () => {
-            await frameEndpoint.call(REALM_VIEW_PRESSED, view);
-        });
+        pointerIn(frameOf(container));
+        act(() => input.tell({ kind: "press" }));
         expect(clicked).toHaveBeenCalledTimes(1);
         // A press inside a dialog's contents is not a click on the panel underneath.
         await act(async () => {
-            await frameEndpoint.call(REALM_VIEW_PRESSED, view, 9);
+            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 9, kind: "dialog", rect: null, props: { title: "Edit" } });
         });
+        const contents = document.querySelector<HTMLIFrameElement>("iframe[name^='nls-plugin-dialog-']");
+        expect(contents).not.toBeNull();
+        const pressedInDialog = vi.fn();
+        contents!.addEventListener("mousedown", pressedInDialog);
+        pointerIn(contents);
+        act(() => input.tell({ kind: "press" }));
+        expect(pressedInDialog).toHaveBeenCalledTimes(1);
         expect(clicked).toHaveBeenCalledTimes(1);
     });
 
@@ -736,6 +754,133 @@ describe("the tooltip of a control inside a view", () => {
         });
         expect(bubble()!.querySelector("b")).toBeNull();
         expect(bubble()!.textContent).toContain("<b>Bold</b>");
+    });
+});
+
+describe("whether the author did something in what a plugin shows", () => {
+    async function mounted() {
+        const connection = connect();
+        const View = standIn(connection.views, 3, "Achievements");
+        const { container } = render(<View panelId="p" />);
+        const frame = frameOf(container);
+        fireEvent.load(frame);
+        await waitFor(() => expect(connection.heard("mount")).toHaveLength(1));
+        const view = (connection.heard("mount")[0]![1] as RealmViewMount).view;
+        const seen: string[] = [];
+        for (const name of ["pointerdown", "mousedown", "click"]) {
+            frame.addEventListener(name, () => void seen.push(name));
+        }
+        return { ...connection, frame, view, seen };
+    }
+    /** jsdom has no pointer: where it is, is said here. Only Studio's page can ask this of a frame. */
+    const pointerIn = (frame: HTMLIFrameElement | null) => {
+        vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector: string) {
+            return selector === ":hover" ? this === frame : false;
+        });
+    };
+    const focusIn = (frame: HTMLIFrameElement | null) => {
+        vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        vi.spyOn(document, "activeElement", "get").mockReturnValue(frame ?? document.body);
+    };
+    const KEY = { kind: "key" as const, key: "c", code: "KeyC", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false, repeat: false };
+
+    it("takes a press for the author's when the main process saw one and the pointer is in the view", async () => {
+        const { input, acts, frame, seen } = await mounted();
+        // A press somewhere else in the window: not in this plugin's view, nothing of its.
+        pointerIn(null);
+        input.tell({ kind: "press" });
+        expect(acts.count).toBe(0);
+        expect(seen).toEqual([]);
+
+        pointerIn(frame);
+        input.tell({ kind: "press" });
+        expect(acts.count).toBe(1);
+        // Repeated on the frame, where what closes on a press elsewhere is listening.
+        expect(seen).toEqual(["pointerdown", "mousedown", "click"]);
+    });
+
+    it("takes nothing the plugin's frame says for a press", async () => {
+        const { frameEndpoint, acts, frame, view, seen } = await mounted();
+        pointerIn(frame);
+        focusIn(frame);
+        // What a frame used to send to say the author had pressed in it. Nobody is listening.
+        await expect(frameEndpoint.call("ui.views.pressed", view)).rejects.toThrow();
+        // And a key it says was pressed is, at most, a key: not the author using the plugin.
+        await frameEndpoint.call(REALM_VIEW_KEY, view, { key: "c", code: "KeyC", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false, repeat: false });
+        expect(acts.count).toBe(0);
+        expect(seen).toEqual([]);
+    });
+
+    it("takes a key for the author's only in a frame they put focus in themselves", async () => {
+        const { input, acts, frame } = await mounted();
+        // Focus is in the view, and nobody pressed there: a frame can take focus for itself.
+        focusIn(frame);
+        pointerIn(null);
+        input.tell(KEY);
+        expect(acts.count).toBe(0);
+
+        // They pressed in it: what is typed there now is typed at the plugin.
+        pointerIn(frame);
+        input.tell({ kind: "press" });
+        expect(acts.count).toBe(1);
+        input.tell(KEY);
+        expect(acts.count).toBe(2);
+
+        // They pressed somewhere else in Studio; the frame has focus again, by its own doing.
+        pointerIn(null);
+        input.tell({ kind: "press" });
+        input.tell(KEY);
+        expect(acts.count).toBe(2);
+
+        // Tab brought them in: the keyboard's way of doing what a press does.
+        input.tabbed();
+        input.tell(KEY);
+        expect(acts.count).toBe(3);
+
+        // A key typed while focus is in Studio's own page is not told at all; one told while it
+        // is in none of this plugin's frames is somebody else's.
+        focusIn(null);
+        input.tell(KEY);
+        expect(acts.count).toBe(3);
+    });
+
+    it("never takes what is shown from no view for something the author pressed", async () => {
+        const { input, acts } = connect();
+        render(<PluginAmbientLayers />);
+        const hidden = document.querySelector<HTMLIFrameElement>("iframe[hidden]");
+        expect(hidden).not.toBeNull();
+        pointerIn(hidden);
+        focusIn(hidden);
+        input.tell({ kind: "press" });
+        input.tabbed();
+        input.tell(KEY);
+        expect(acts.count).toBe(0);
+    });
+
+    it("takes a choice in what Studio drew for the plugin, and not its closing", async () => {
+        const { frameEndpoint, acts, view, heard } = await mounted();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 5, kind: "confirm", rect: null, props: { message: "Delete it?" } });
+        });
+        // Closed with nothing chosen - which a plugin can bring about by itself.
+        fireEvent.click(screen.getByRole("button", { name: /cancel/i }));
+        await waitFor(() => expect(heard("event").some(entry => entry[2] === "close")).toBe(true));
+        expect(acts.count).toBe(0);
+
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, { view, standIn: 6, kind: "confirm", rect: null, props: { message: "Delete it?", confirmText: "Delete" } });
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+        await waitFor(() => expect(heard("event").some(entry => entry[1] === 6 && entry[2] === "confirm")).toBe(true));
+        expect(acts.count).toBe(1);
+    });
+
+    it("stops listening when the plugin is gone", async () => {
+        const { input, acts, frame, views } = await mounted();
+        pointerIn(frame);
+        act(() => views.dispose());
+        input.tell({ kind: "press" });
+        expect(acts.count).toBe(0);
     });
 });
 

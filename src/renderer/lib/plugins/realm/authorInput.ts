@@ -18,13 +18,28 @@ export type AuthorInput = {
     onPress(listener: () => void): () => void;
     /** A key went down while focus was inside a frame of the page. */
     onKey(listener: (key: RealmViewKey) => void): () => void;
+    /**
+     * The author pressed Tab with focus in Studio's own page, and focus has gone where that took
+     * it - into a frame, perhaps. The one way the keyboard carries focus into a frame.
+     */
+    onTab(listener: () => void): () => void;
 };
 
 /** An {@link AuthorInput} fed by hand: for the window's own one below, and for tests. */
-export function createAuthorInput(): AuthorInput & { tell(notice: FrameInputNotice): void } {
+export function createAuthorInput(): AuthorInput & { tell(notice: FrameInputNotice): void; tabbed(): void } {
     const presses = new Set<() => void>();
     const keys = new Set<(key: RealmViewKey) => void>();
+    const tabs = new Set<() => void>();
     return {
+        onTab: listener => {
+            tabs.add(listener);
+            return () => void tabs.delete(listener);
+        },
+        tabbed: () => {
+            for (const listener of [...tabs]) {
+                listener();
+            }
+        },
         onPress: listener => {
             presses.add(listener);
             return () => void presses.delete(listener);
@@ -61,6 +76,16 @@ export function windowAuthorInput(): AuthorInput {
     } catch {
         // No main process to hear from (a test, a page opened on its own): nothing is ever
         // reported, so nothing a plugin's frame claims is ever borne out.
+    }
+    if (typeof window !== "undefined") {
+        // Only a key the browser itself delivered: one made by script - Studio's own repeating of
+        // a key pressed inside a frame included - moves no focus and says nothing here.
+        window.addEventListener("keydown", event => {
+            if (event.isTrusted && event.key === "Tab") {
+                // Focus moves once the key has been handled.
+                setTimeout(() => input.tabbed(), 0);
+            }
+        }, true);
     }
     ofWindow = input;
     return input;

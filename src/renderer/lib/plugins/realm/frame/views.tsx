@@ -27,7 +27,6 @@ import {
     REALM_AMBIENT_VIEW,
     REALM_VIEW_KEY,
     REALM_VIEW_MOUNT,
-    REALM_VIEW_PRESSED,
     REALM_VIEW_TIP,
     REALM_VIEW_UNMOUNT,
     REALM_VIEW_UPDATE,
@@ -151,15 +150,14 @@ export function createRealmViews(
 
     /**
      * Start drawing in a document Studio put on screen. Studio's page hears nothing of what
-     * happens inside a frame, so two things are passed on from here: a press, which is what
-     * closes a menu left open outside, and the keys Studio may want.
+     * happens inside a frame, so the keys Studio may want are passed on from here. A press is
+     * not: Studio learns of one from the main process, which saw it, and takes nobody's word.
      */
     const adopt = (doc: Document, view: number, standIn?: number): (() => void) => {
         documents.add(doc);
         if (appearance) {
             applyAppearance(doc, appearance);
         }
-        const onPress = (): void => endpoint.send(REALM_VIEW_PRESSED, view, standIn);
         const onKey = (event: KeyboardEvent): void => {
             // After the plugin's own handlers, which may have answered the key themselves.
             if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
@@ -184,7 +182,6 @@ export function createRealmViews(
             };
             endpoint.send(REALM_VIEW_KEY, view, key, standIn);
         };
-        doc.addEventListener("pointerdown", onPress, true);
         doc.addEventListener("keydown", onKey);
         // Tooltips: which control, and when, is decided here, by the code Studio's own window
         // runs; the bubble is Studio's to draw, since nothing drawn here can leave the view.
@@ -208,7 +205,6 @@ export function createRealmViews(
         return () => {
             stopTips();
             documents.delete(doc);
-            doc.removeEventListener("pointerdown", onPress, true);
             doc.removeEventListener("keydown", onKey);
         };
     };

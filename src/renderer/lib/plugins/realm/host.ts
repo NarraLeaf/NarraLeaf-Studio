@@ -212,6 +212,8 @@ export function createPluginRealmHost(
 
     // When the author last pressed, typed or chose something of this plugin's: in one of its
     // views, in what Studio draws for them, or an action, a key or a rail button of its own.
+    // Set only from what Studio saw for itself - its own components being used, and the input
+    // the main process reports - and never from anything the plugin's frame sends.
     let actedAt = 0;
     const acted = (): void => {
         actedAt = Date.now();

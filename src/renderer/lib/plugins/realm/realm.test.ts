@@ -599,6 +599,12 @@ describe("a plugin app across a realm boundary", () => {
         // Nothing pressed: a plugin cannot put something on the clipboard by itself.
         await expect(realmEndpoint.call(REALM_CLIPBOARD_WRITE, "unasked")).rejects.toThrow(/only just after the author/);
         expect(written).toEqual([]);
+        // Nor by saying the author pressed or typed something: what a frame says of its own
+        // views is not what Studio goes by. The view that stands for no view is on every plugin.
+        await realmEndpoint.call("ui.views.pressed", 0).catch(() => undefined);
+        await realmEndpoint.call("ui.views.key", 0, { key: "c", code: "KeyC", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false, repeat: false });
+        await expect(realmEndpoint.call(REALM_CLIPBOARD_WRITE, "unasked")).rejects.toThrow(/only just after the author/);
+        expect(written).toEqual([]);
 
         const copied: unknown[] = [];
         app.services.ui.actions.register({

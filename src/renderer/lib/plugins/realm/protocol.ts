@@ -113,8 +113,12 @@ export const PRIVILEGED_SUBSCRIPTIONS: readonly string[] = ["agent.network.onFra
  *
  *  - `ui.views.failed`: the component threw while rendering; Studio shows what it shows for a
  *    panel of its own that failed.
- *  - `ui.views.pressed`: a pointer went down inside the view. Studio's page sees nothing of what
- *    happens in a frame, so this is what closes a menu left open outside it.
+ *
+ * A press inside a view is not among them. Studio's page sees nothing of what happens in a frame,
+ * and has to know of a press - it is what closes a menu left open outside the view, and what
+ * says the author is using the plugin - but it learns of one from the main process, which saw
+ * the input itself (`FrameInputNotice`), and not from the frame, which could say so at any time.
+ *
  *  - `ui.views.key`: see the stand-ins, below.
  *  - `ui.views.tip`: the pointer has come to rest on a control in the view that has a tooltip
  *    (`data-tip`), or has left it. The view works out which control and when, with the same
@@ -127,7 +131,6 @@ export const REALM_VIEW_UPDATE = "realm.view.update";
 export const REALM_VIEW_UNMOUNT = "realm.view.unmount";
 export const REALM_VIEW_APPEARANCE = "realm.view.appearance";
 export const REALM_VIEW_FAILED = "ui.views.failed";
-export const REALM_VIEW_PRESSED = "ui.views.pressed";
 export const REALM_VIEW_TIP = "ui.views.tip";
 
 /**
@@ -220,7 +223,12 @@ export const REALM_AMBIENT_VIEW = 0;
 /** What may be shown from no view: only what Studio draws over the whole window. */
 export const REALM_AMBIENT_KINDS: readonly RealmStandInKind[] = ["dialog", "confirm", "alert", "assetSelector"];
 
-/** Frame to Studio: put this text on the clipboard. Answered only just after the author acted. */
+/**
+ * Frame to Studio: put this text on the clipboard. Answered only just after the author acted -
+ * pressed or typed in one of the plugin's views, chose something in what Studio drew for it, or
+ * used an action, a key or a rail button of its own. Studio decides whether they did from what
+ * it saw itself; nothing the frame sends counts as the author having done anything.
+ */
 export const REALM_CLIPBOARD_WRITE = "ui.clipboard.writeText";
 export const REALM_CLIPBOARD_MAX_LENGTH = 1_000_000;
 /**

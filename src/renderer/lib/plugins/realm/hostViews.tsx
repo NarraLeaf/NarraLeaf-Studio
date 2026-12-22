@@ -22,6 +22,7 @@ import { reportRendererError } from "@/lib/app/errorHandling/crashRecovery";
 import { createPortal } from "react-dom";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { TOOLTIP_BUBBLE_CLASS, getTooltipDelay, onTooltipDelayChange, placeTooltip } from "@/lib/tooltip";
+import { windowAuthorInput, type AuthorInput } from "./authorInput";
 import type { RealmEndpoint, RealmMethod } from "./endpoint";
 import {
     StandInLayer,
@@ -46,7 +47,6 @@ import {
     REALM_VIEW_FREEZE,
     REALM_VIEW_KEY,
     REALM_VIEW_MOUNT,
-    REALM_VIEW_PRESSED,
     REALM_VIEW_TIP,
     REALM_VIEW_UNMOUNT,
     REALM_VIEW_UPDATE,
@@ -168,6 +168,8 @@ type ViewController = {
     /** A hook: whether writing controls are off where the view is drawn, and the sentence for it. */
     useFreeze(): RealmViewFreeze;
     freeze(view: number, freeze: RealmViewFreeze): void;
+    /** Studio itself put focus back in one of the plugin's frames, where the author had it. */
+    focusReturned(frame: HTMLIFrameElement): void;
     detach(view: number): void;
 };
 
@@ -366,6 +368,7 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
         const doc = frame.ownerDocument;
         if (doc.activeElement === null || doc.activeElement === doc.body) {
             frame.focus();
+            controller.focusReturned(frame);
         }
     }, [controller, standIns]);
 
@@ -526,10 +529,25 @@ export type PluginViewHostOptions = {
     pluginName?: string;
     /** Told when the author presses, types or chooses something in what this plugin shows. */
     onAuthorAct?: () => void;
+    /** In place of what the main process reports for this window. */
+    input?: AuthorInput;
 };
 
-/** What Studio's components report on their own, with nobody having touched them. */
-const QUIET_STANDIN_EVENTS: ReadonlySet<string> = new Set(["size", "ready", "wheel"]);
+/**
+ * What the author does in one of Studio's own components that is a choice of theirs: picking an
+ * option, a row of a menu, the button that says yes. The rest a component reports - its size,
+ * that it closed - happens with nobody having chosen anything; closing above all, which a plugin
+ * brings about itself by taking its component away.
+ */
+const AUTHOR_CHOICES: ReadonlySet<string> = new Set(["change", "item", "confirm"]);
+
+/** A frame of a plugin's that the author can press and type in: a view's, or a dialog's contents. */
+type AuthorTarget = StandInDialogTarget & { dialog: boolean };
+
+/** Whether the pointer is inside a frame. Only the page knows, and no frame can change the answer. */
+function isUnderPointer(frame: HTMLIFrameElement): boolean {
+    return frame.isConnected && frame.matches(":hover");
+}
 
 function useWorkspaceFreezeForView(): RealmViewFreeze {
     const guard = useFreezeGuard();
@@ -613,7 +631,9 @@ export function createPluginViewHost(
             if (endpoint.closed || !entries.get(view)?.standIns.has(standIn)) {
                 return;
             }
-            if (!QUIET_STANDIN_EVENTS.has(name)) {
+            // Only what they chose in a component that is there to be chosen from. A words field
+            // reports every change to what it holds, its own tidying of it included.
+            if (AUTHOR_CHOICES.has(name) && entries.get(view)?.standIns.get(standIn)?.kind !== "wordsField") {
                 options.onAuthorAct?.();
             }
             endpoint.send(REALM_STANDIN_EVENT, standIn, name, args);
@@ -645,6 +665,9 @@ export function createPluginViewHost(
             if (entries.has(view) && !endpoint.closed) {
                 endpoint.send(REALM_VIEW_FREEZE, view, freeze);
             }
+        },
+        focusReturned: frame => {
+            focusGivenTo = frame;
         },
         loaded: (view, frameName, component, props, freeze) => {
             const entry = entries.get(view);
@@ -687,14 +710,76 @@ export function createPluginViewHost(
     };
 
     /**
-     * Whether the author is in this frame right now: Studio's window has focus, and within it the
-     * frame does. Keys are only repeated from a frame that passes, so a plugin cannot press
-     * Studio's shortcuts while the author is working somewhere else.
+     * Whether focus is in this frame right now: Studio's window has it, and within the window the
+     * frame does. Not whether the author put it there - a frame can take focus for itself, with
+     * nobody having pressed anything (measured on Electron 38) - so this says where a key the
+     * author pressed went, and nothing about whether they meant it for the plugin.
      */
     const holdsFocus = (frame: HTMLIFrameElement): boolean => {
         const doc = frame.ownerDocument;
         return frame.isConnected && doc.hasFocus() && doc.activeElement === frame;
     };
+
+    /** Every frame of this plugin's the author can reach. What is shown from no view has none of its own. */
+    const authorTargets = (): AuthorTarget[] => {
+        const targets: AuthorTarget[] = [];
+        for (const [view, entry] of entries) {
+            if (view !== REALM_AMBIENT_VIEW) {
+                targets.push({ frame: entry.frame, keys: entry.keys, dialog: false });
+            }
+            for (const dialog of entry.dialogs.values()) {
+                targets.push({ ...dialog, dialog: true });
+            }
+        }
+        return targets;
+    };
+
+    /**
+     * The frame of this plugin's that holds focus because the author put it there: they pressed
+     * inside it, came to it with Tab, or Studio gave it back after a list of the frame's closed.
+     * A key typed there is the author using the plugin. A key typed in a frame that took focus
+     * for itself is the author typing at whatever they were working on - the plugin hears it, as
+     * the browser has it, and is owed nothing for it.
+     */
+    let focusGivenTo: HTMLIFrameElement | null = null;
+    const input = options.input ?? windowAuthorInput();
+    // A press inside a frame never reaches this page; the main process says there was one, and
+    // which frame the pointer is in is this page's own to know.
+    const stopPresses = input.onPress(() => {
+        const pressed = disposed ? undefined : authorTargets().find(target => isUnderPointer(target.frame));
+        focusGivenTo = pressed?.frame ?? null;
+        if (!pressed) {
+            return;
+        }
+        options.onAuthorAct?.();
+        // A menu or a popover left open in this page would stay open over the frame. Repeat the
+        // press on the frame itself, where everything that closes on a press elsewhere is
+        // listening.
+        const frame = pressed.frame;
+        if (typeof PointerEvent === "function") {
+            frame.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+        }
+        frame.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+        // And a click, for a view's own frame: it is by a click inside it that a dock or an
+        // editor group learns the author is working there - which is what `focus.area` answers
+        // in a `when`, and what decides which shortcuts are live. Without it a plugin's panel
+        // could be typed in and never be the focused one.
+        if (!pressed.dialog) {
+            frame.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+        }
+    });
+    const stopKeys = input.onKey(() => {
+        const typedIn = disposed ? undefined : authorTargets().find(target => holdsFocus(target.frame));
+        if (typedIn && typedIn.frame === focusGivenTo) {
+            options.onAuthorAct?.();
+        }
+    });
+    const stopTabs = input.onTab(() => {
+        const entered = disposed ? undefined : authorTargets().find(target => holdsFocus(target.frame));
+        if (entered) {
+            focusGivenTo = entered.frame;
+        }
+    });
 
     const Ambient = (): React.ReactElement | null => (controller.disposed ? null : <AmbientLayer controller={controller} />);
     ambientKeys.set(controller, nextAmbientKey++);
@@ -752,28 +837,6 @@ export function createPluginViewHost(
                 const text = String(message ?? "").slice(0, REALM_NOTIFICATION_MAX_LENGTH);
                 entries.get(view as number)?.fail(text || "The view could not be drawn");
             },
-            [REALM_VIEW_PRESSED]: (view: unknown, standIn?: unknown) => {
-                // A press inside a frame never reaches this page, so a menu or a popover left open
-                // here would stay open over it. Repeat the press on the frame itself, where
-                // everything that closes on a press elsewhere is listening.
-                const entry = entries.get(view as number);
-                const frame = typeof standIn === "number" ? entry?.dialogs.get(standIn)?.frame : entry?.frame;
-                if (!frame?.isConnected) {
-                    return;
-                }
-                options.onAuthorAct?.();
-                if (typeof PointerEvent === "function") {
-                    frame.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
-                }
-                frame.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
-                // And a click, for the view's own frame: it is by a click inside it that a dock or
-                // an editor group learns the author is working there - which is what `focus.area`
-                // answers in a `when`, and what decides which shortcuts are live. Without it a
-                // plugin's panel could be typed in and never be the focused one.
-                if (typeof standIn !== "number") {
-                    frame.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
-                }
-            },
             [REALM_VIEW_TIP]: (view: unknown, raw: unknown, standIn?: unknown) => {
                 const entry = entries.get(view as number);
                 if (!entry) {
@@ -793,9 +856,6 @@ export function createPluginViewHost(
                 entry.showTip({ ...tip, frame });
             },
             [REALM_VIEW_KEY]: (view: unknown, raw: unknown, standIn?: unknown) => {
-                if (entries.has(view as number)) {
-                    options.onAuthorAct?.();
-                }
                 // A key pressed inside a frame never reaches this page either. Repeated here it
                 // closes the dialog or menu it was pressed over, and reaches Studio's shortcuts -
                 // from an element that reads as a text field, so only the shortcuts Studio allows
@@ -875,6 +935,10 @@ export function createPluginViewHost(
             observer = null;
             appearanceOf = null;
             stopFollowingDelay();
+            stopPresses();
+            stopKeys();
+            stopTabs();
+            focusGivenTo = null;
             for (const entry of entries.values()) {
                 entry.showTip(null);
             }
