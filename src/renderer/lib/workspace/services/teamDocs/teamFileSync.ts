@@ -7,6 +7,8 @@ import {
 } from "@shared/authority/project";
 import { REMOTE_ASSET_MAX_BYTES } from "@shared/constants/remoteAsset";
 import { TEAM_DOC_INTENT_LIMIT } from "@shared/types/team";
+import { foldPath } from "@shared/vcs/workingSet";
+import { unsharedName, type TeamUnsharedFile } from "./teamFileNames";
 
 /**
  * The files of a team project that have no finer operations, kept in step with the server whole.
@@ -69,7 +71,16 @@ export function isTransferId(value: unknown): value is string {
 }
 
 /** One file whose content differs from what this window and the server last agreed. */
-export type TeamFileChange = { path: string; bytes: TeamFileBytes };
+export type TeamFileChange = {
+    path: string;
+    bytes: TeamFileBytes;
+    /**
+     * On a file put under a new spelling of its name: the spelling it was agreed under. That one's
+     * removal is the change just before this one, and this one is not sent unless it landed - see
+     * {@link surveySince}.
+     */
+    respells?: string;
+};
 
 /**
  * The most a file the server holds itself - a document, or a file small enough to travel inline -
@@ -175,15 +186,88 @@ export function isReplayedWhole(path: string): boolean {
  * {@link PRESENT} without being read: their name is their digest.
  */
 export async function manifestOf(ports: TeamFilePorts, scope: "whole" | "all"): Promise<Map<string, string>> {
-    const out = new Map<string, string>();
+    return (await look(ports, scope)).manifest;
+}
+
+/**
+ * One walk of the project folder: the digest of every file `scope` admits, and every file it found
+ * that is not shared because of what it is called (see `unsharedName`).
+ */
+async function look(ports: TeamFilePorts, scope: "whole" | "all"): Promise<{ manifest: Map<string, string>; unshared: TeamUnsharedFile[] }> {
+    const manifest = new Map<string, string>();
+    const unshared: TeamUnsharedFile[] = [];
     for (const path of await ports.list(scope)) {
-        if (scope === "whole" ? !isWholeFilePath(path) : !isReplayedWhole(path)) continue;
+        if (scope === "whole" ? !isWholeFilePath(path) : !isReplayedWhole(path)) {
+            // Left out of what is compared, and so never sent. Most of what is left out travels
+            // another way; a file left out for its name travels no way at all, which is said.
+            const fault = unsharedName(path);
+            if (fault !== null) unshared.push({ path, ...fault });
+            continue;
+        }
         if (isAssetContentPath(path)) {
-            out.set(path, PRESENT);
+            manifest.set(path, PRESENT);
             continue;
         }
         const bytes = await ports.read(path);
-        if (bytes !== null) out.set(path, await ports.digest(bytes));
+        if (bytes !== null) manifest.set(path, await ports.digest(bytes));
+    }
+    return { manifest, unshared };
+}
+
+/** What one look at the project folder found, held against what was agreed. */
+export type TeamFileSurvey = {
+    /** What differs from what was agreed, in the order it is to be sent. */
+    changes: TeamFileChange[];
+    /** Files that are in the folder and are not sent, each with the reason. */
+    unshared: TeamUnsharedFile[];
+    /**
+     * Agreed files this disk keeps no file of their own for: each by its path, with the spelling the
+     * folder lists the one file under. Not removed - see {@link surveySince} - and no longer this
+     * window's to compare.
+     */
+    merged: Map<string, string>;
+    /**
+     * Files of their own in the folder that are not sent: each a second spelling made beside a file
+     * the project shares, on a disk that tells the two apart. Also in {@link unshared}, with the reason.
+     *
+     * ❗ **Not sent is not the same as not there.** Such a file is in no change, so nothing that
+     * keeps "what was written here and has not gone out" keeps it, and it is in the folder, so
+     * whatever brings the folder to a version removes it. It is this machine's only copy: whoever
+     * replaces the folder leaves it where it is.
+     */
+    heldBack: string[];
+};
+
+/**
+ * Another spelling of `path` among `paths`: one that a disk which ignores case and form keeps as the
+ * same file (`Scripts/INTRO.ts` beside `scripts/intro.ts`, an accented letter composed and not).
+ */
+export function otherSpelling(paths: Iterable<string>, path: string): string | undefined {
+    const key = foldPath(path);
+    for (const other of paths) {
+        if (other !== path && foldPath(other) === key) return other;
+    }
+    return undefined;
+}
+
+/** Whether two paths are in the same folder, spelled the same way: they differ in the file's own name at most. */
+export function inSameFolder(a: string, b: string): boolean {
+    return a.slice(0, a.lastIndexOf("/") + 1) === b.slice(0, b.lastIndexOf("/") + 1);
+}
+
+/** A file's own name: the last part of its path. */
+export function nameOf(path: string): string {
+    return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/** Paths by the name a disk that ignores case and form knows them by. */
+function bySpelling(paths: Iterable<string>): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    for (const path of paths) {
+        const key = foldPath(path);
+        const held = out.get(key);
+        if (held === undefined) out.set(key, [path]);
+        else held.push(path);
     }
     return out;
 }
@@ -198,23 +282,155 @@ export async function changesSince(
     reference: ReadonlyMap<string, string>,
     scope: "whole" | "all",
 ): Promise<TeamFileChange[]> {
-    const now = await manifestOf(ports, scope);
-    const changes: TeamFileChange[] = [];
-    for (const [path, digest] of now) {
-        if (reference.get(path) === digest) continue;
-        if (digest === PRESENT && reference.has(path)) continue;
-        changes.push({ path, bytes: await ports.read(path) });
-    }
+    return (await surveySince(ports, reference, scope)).changes;
+}
+
+/**
+ * {@link changesSince}, with what the same walk of the folder found that will not be sent at all.
+ * Whoever sends the changes is who can tell the author about the rest: it is the only place the
+ * folder is read with the question "what of this goes to the team" in hand.
+ *
+ * ❗ **A project shares one spelling of a file, and two spellings are never read as one file removed.**
+ * A server from before it refused a second spelling can hold `scripts/intro.ts` and
+ * `Scripts/INTRO.ts`. On Linux those are two files; on Windows and macOS the folder has one, listed
+ * under one name. Held against "two were agreed", the one name that is not listed looked removed, its
+ * removal was sent, and applying that removal here deleted the one file - whose own removal was sent
+ * next. The file was gone for everybody. So:
+ *
+ * - an agreed path that is not listed, while another agreed spelling of it is and the disk answers
+ *   for both, is not removed: it is reported ({@link TeamFileSurvey.merged}) and left to the server;
+ * - a new file that is a second spelling of one still in the folder (which only a disk that tells
+ *   the two apart can hold) is not sent: every teammate on a disk that does not would write it over
+ *   the first. It is reported as not shared.
+ *
+ * Spellings are compared as `foldPath` compares them: case, and the composed and decomposed forms
+ * of a letter, which are one name on macOS.
+ *
+ * ❗ **A file given another spelling of its name is removed under the old one before it is put under
+ * the new.** `intro.ts` renamed `Intro.ts` is one agreed path that is not listed and one listed path
+ * that is not agreed. Sent new name first, the server - which holds one spelling of a file - refuses
+ * the put while the old name stands, and the look after it sends the same again: the rename never
+ * arrived, and nothing behind it in the list did either. So the two are one change in two steps,
+ * old name first, and the put says which removal it waits for ({@link TeamFileChange.respells}).
+ *
+ * ❗ **Where only a folder on the way is spelled another way, and the disk answers for the agreed
+ * path, nothing was renamed that can be sent.** A folder keeps the name it was made with for as long
+ * as it exists, and nothing here renames one: files a teammate put under `Scripts/` land in this
+ * disk's `scripts/` and are listed there. Read as a rename, that listing was sent back, landed in the
+ * teammate's `Scripts/` the same way, and came back again - for good. Such a file is the agreed one
+ * under this disk's own spelling of the folder: it is compared, and sent when edited, by the path
+ * that was agreed.
+ *
+ * ❗ **That is said of the folders on the way, and never of the file's own name.** `Scripts/intro.ts`
+ * listed as `scripts/Intro.ts` is a file the author renamed, in a folder this disk spells its own
+ * way. Taken whole for "the folder's spelling", the rename was not sent - while a file edited in
+ * the same look to name it `./Intro` was, and on a teammate's disk that tells names apart the two
+ * no longer met. So the file's name is held against the agreed one by itself: where it differs the
+ * file was renamed, and it is sent under the folder the project has with the name it was given
+ * (`Scripts/Intro.ts`), old name first as any rename is.
+ */
+export async function surveySince(
+    ports: TeamFilePorts,
+    reference: ReadonlyMap<string, string>,
+    scope: "whole" | "all",
+): Promise<TeamFileSurvey> {
+    const { manifest: now, unshared } = await look(ports, scope);
+    const merged = new Map<string, string>();
+    const heldBack: string[] = [];
+    const removed: string[] = [];
+    // A listed spelling that is not agreed, with the agreed path whose file it is: the same file
+    // under this disk's spelling of a folder (`to` is then the agreed path itself), or one the
+    // author gave another name, which the project is to have it under as `to`.
+    const respelt = new Map<string, { from: string; to: string }>();
+    // Worked out only when something was made or removed, which is on few of the looks.
+    let listed: Map<string, string[]> | null = null;
+    let agreed: Map<string, string[]> | null = null;
     for (const path of reference.keys()) {
         if (now.has(path) || isAssetContentPath(path)) continue;
-        // A path the scope no longer admits is not a file that was removed. What was agreed may
-        // have been written by a Studio that shared more than this one does (a name Windows reads
+        // Compared only among the files this manifest covers: a path outside it may be on disk (a
+        // path the kernel stopped sharing as a whole file, because a disk that folds case reads it
         // as another file, say); it is absent from `now` because it is not looked at, and reporting
         // it would send its deletion to everybody who still holds it.
         if (scope === "whole" ? !isWholeFilePath(path) : !isReplayedWhole(path)) continue;
-        changes.push({ path, bytes: null });
+        listed ??= bySpelling(now.keys());
+        const others = listed.get(foldPath(path)) ?? [];
+        // Asked of the disk, which is what knows: one that tells the two names apart answers
+        // nothing for a file that was removed, and that removal is sent as any other is.
+        const answers = others.length > 0 && (await ports.read(path)) !== null;
+        const kept = others.find(other => reference.has(other));
+        if (kept !== undefined) {
+            if (answers) {
+                merged.set(path, kept);
+                unshared.push({ path, reason: "respelled", sharedAs: kept });
+            } else {
+                removed.push(path);
+            }
+            continue;
+        }
+        const under = others.find(other => !respelt.has(other));
+        if (under === undefined) {
+            // Every listed spelling is another agreed path's file already. Where one of those is
+            // that path under this disk's name for a folder, this is a second agreed spelling of
+            // it, which the disk keeps no file for.
+            const keeper = answers ? others.map(other => respelt.get(other)).find(was => was !== undefined && was.to === was.from) : undefined;
+            if (keeper !== undefined) {
+                merged.set(path, keeper.from);
+                unshared.push({ path, reason: "respelled", sharedAs: keeper.from });
+            } else if (!answers) {
+                removed.push(path);
+            }
+            continue;
+        }
+        if (!answers || inSameFolder(path, under)) {
+            respelt.set(under, { from: path, to: under });
+            continue;
+        }
+        // Only folders on the way are spelled another way, as far as the disk's answer says.
+        if (nameOf(under) === nameOf(path)) {
+            respelt.set(under, { from: path, to: path });
+            continue;
+        }
+        // The file's own name differs too. It is another agreed spelling's file where there is
+        // one of that very name (a server from before it refused a second spelling holds both):
+        // this path is then one the disk keeps no file for, as above.
+        const namesake = (agreed ??= bySpelling(reference.keys())).get(foldPath(path))?.find(other => other !== path && nameOf(other) === nameOf(under));
+        if (namesake !== undefined) {
+            merged.set(path, namesake);
+            unshared.push({ path, reason: "respelled", sharedAs: namesake });
+            continue;
+        }
+        respelt.set(under, { from: path, to: `${path.slice(0, path.lastIndexOf("/") + 1)}${nameOf(under)}` });
     }
-    return changes;
+    const changes: TeamFileChange[] = [];
+    const made = new Map<string, string>();
+    for (const [path, digest] of now) {
+        if (reference.get(path) === digest) continue;
+        if (digest === PRESENT && reference.has(path)) continue;
+        if (!reference.has(path)) {
+            const key = foldPath(path);
+            const was = respelt.get(path);
+            if (was !== undefined && was.to === was.from) {
+                if (reference.get(was.from) !== digest) changes.push({ path: was.from, bytes: await ports.read(path) });
+                continue;
+            }
+            if (was !== undefined) {
+                made.set(key, path);
+                changes.push({ path: was.from, bytes: null }, { path: was.to, bytes: await ports.read(path), respells: was.from });
+                continue;
+            }
+            agreed ??= bySpelling(reference.keys());
+            const beside = agreed.get(key)?.find(other => now.has(other)) ?? made.get(key);
+            if (beside !== undefined) {
+                unshared.push({ path, reason: "respelled", sharedAs: beside });
+                heldBack.push(path);
+                continue;
+            }
+            made.set(key, path);
+        }
+        changes.push({ path, bytes: await ports.read(path) });
+    }
+    for (const path of removed) changes.push({ path, bytes: null });
+    return { changes, unshared, merged, heldBack };
 }
 
 /**

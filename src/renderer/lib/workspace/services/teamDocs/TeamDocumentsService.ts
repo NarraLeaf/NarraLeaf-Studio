@@ -25,6 +25,8 @@ import { FsRejectErrorCode } from "@shared/types/os";
 import { ProjectNameConvention } from "../../project/nameConvention";
 import { TeamDocSync, type TeamDocNotice, type TeamDocState, type TeamDocView } from "./teamDocSync";
 import { TeamDocWiring } from "./teamDocWiring";
+import type { TeamUnsharedFile, TeamUnsharedReason } from "./teamFileNames";
+import { NotificationType } from "../ui/types";
 import { createTeamFilePorts, resumeTeamTransfers } from "./teamFilePorts";
 import { openTeamDocState } from "./teamDocOpening";
 import { writeTeamDocStore } from "./teamDocStateStore";
@@ -778,6 +780,13 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
             case "local-keep-failed":
                 notifications.warning(translate("workspace.shell.team.docs.localKeepFailed"), notice.detail);
                 return;
+            case "unshared": {
+                const said = unsharedNotice(notice.files);
+                // Keyed by the files it names: the same is found again whenever the project is
+                // opened, and saying it again moves the one entry up instead of adding another.
+                notifications.show({ type: NotificationType.Warning, ...said, coalesceKey: `team-unshared|${notice.files.map(file => file.path).join("|")}` });
+                return;
+            }
             case "version-saved":
                 return;
         }
@@ -802,4 +811,40 @@ function refusalDetail(reason: string, detail: string | undefined): string {
     if (key === undefined) return detail ?? reason;
     const said = translate(key);
     return detail === undefined || detail === reason ? said : `${said}: ${detail}`;
+}
+
+/** Why a file is not kept in step with the team, as the author reads it. */
+const UNSHARED_REASON_KEYS: Readonly<Record<TeamUnsharedReason, TranslationKey>> = {
+    "short-name": "workspace.shell.team.docs.unsharedReasons.shortName" as TranslationKey,
+    "device-name": "workspace.shell.team.docs.unsharedReasons.deviceName" as TranslationKey,
+    trailing: "workspace.shell.team.docs.unsharedReasons.trailing" as TranslationKey,
+    characters: "workspace.shell.team.docs.unsharedReasons.characters" as TranslationKey,
+    reserved: "workspace.shell.team.docs.unsharedReasons.reserved" as TranslationKey,
+    name: "workspace.shell.team.docs.unsharedReasons.name" as TranslationKey,
+    respelled: "workspace.shell.team.docs.unsharedReasons.respelled" as TranslationKey,
+};
+
+/** How many files a notice about several lists by name; the rest are counted. */
+const UNSHARED_LISTED = 4;
+
+/**
+ * The notice for files that are not kept in step: one file is named in the message with its reason
+ * under it; several are counted in the message and listed under it, each with its own reason.
+ */
+export function unsharedNotice(files: readonly TeamUnsharedFile[]): { message: string; detail: string } {
+    const reasonOf = (file: TeamUnsharedFile): string =>
+        translate(UNSHARED_REASON_KEYS[file.reason], { name: file.part ?? file.path, sharedAs: file.sharedAs ?? "" });
+    if (files.length === 1) {
+        return {
+            message: translate("workspace.shell.team.docs.unshared", { path: files[0].path }),
+            detail: reasonOf(files[0]),
+        };
+    }
+    const lines = files.slice(0, UNSHARED_LISTED).map(file => translate("workspace.shell.team.docs.unsharedLine", { path: file.path, reason: reasonOf(file) }));
+    const more = files.length - UNSHARED_LISTED;
+    if (more > 0) lines.push(translate("workspace.shell.team.docs.unsharedMore", { count: String(more) }));
+    return {
+        message: translate("workspace.shell.team.docs.unsharedMany", { count: String(files.length) }),
+        detail: lines.join("\n"),
+    };
 }
