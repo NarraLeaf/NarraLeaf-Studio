@@ -31,6 +31,8 @@ export const help = {
         searchPlaceholder: "ヘルプを検索",
         noResults: "一致するトピックがない",
         allTopics: "すべてのトピック",
+        enlarge: "操作の短い動画を拡大：{title}",
+        enlargeTip: "クリックで拡大",
         related: "関連",
         shortcuts: "ショートカット",
         learnMore: "全文のページを開く",

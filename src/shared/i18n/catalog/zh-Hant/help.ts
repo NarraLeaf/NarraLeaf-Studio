@@ -18,6 +18,8 @@ export const help = {
         searchPlaceholder: "搜尋幫助",
         noResults: "沒有相符的主題",
         allTopics: "全部主題",
+        enlarge: "放大操作短片：{title}",
+        enlargeTip: "點擊放大",
         related: "相關",
         shortcuts: "快速鍵",
         learnMore: "開啟完整頁面",

@@ -29,6 +29,8 @@ export const help = {
         searchPlaceholder: "Search help",
         noResults: "No topic matches",
         allTopics: "All topics",
+        enlarge: "Enlarge the recording: {title}",
+        enlargeTip: "Click to enlarge",
         related: "See also",
         shortcuts: "Shortcuts",
         learnMore: "Open the full page",

@@ -26,6 +26,8 @@ export const help = {
         searchPlaceholder: "搜索帮助",
         noResults: "没有匹配的主题",
         allTopics: "全部主题",
+        enlarge: "放大操作短片：{title}",
+        enlargeTip: "点击放大",
         related: "相关",
         shortcuts: "快捷键",
         learnMore: "打开完整页面",
