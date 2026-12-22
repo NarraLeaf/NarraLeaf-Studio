@@ -20,6 +20,7 @@ import { mountLayerOver } from "@/lib/components/layout/windowOverlayHost";
 import { WordsSourceField } from "@/lib/ui-editor/widget-modules/shared/text/WordsSourceField";
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import { APP_DISPLAY_NAME } from "@shared/constants/app";
+import { MODEL_FAMILIES, type ModelFamily } from "@shared/utils/modelImportScan";
 import type { TranslationKey } from "@shared/i18n";
 import {
     REALM_NOTIFICATION_MAX_LENGTH,
@@ -69,7 +70,7 @@ type AssetStandInProps = {
     multiple: boolean;
     selectedIds: string[];
     title?: string;
-    modelFamily?: string;
+    modelFamily?: ModelFamily;
 };
 
 type MessageStandInProps = {
@@ -242,7 +243,8 @@ function assetProps(raw: Record<string, unknown>): AssetStandInProps {
             ? []
             : list(raw.selectedIds, "The selected assets").filter((id): id is string => typeof id === "string"),
         title: text(raw.title),
-        modelFamily: text(raw.modelFamily, 80),
+        // One of the families Studio has, or none: the picker is told which, and acts on it.
+        modelFamily: MODEL_FAMILIES.find(family => family === raw.modelFamily),
     };
 }
 
@@ -326,10 +328,14 @@ export function sanitizeStandIn(raw: unknown, icon: IconReader): { view: number;
     };
 }
 
-/** Keeps a stand-in's box inside the frame it is anchored in: what Studio draws starts there. */
+/**
+ * Keeps a stand-in's box inside the frame it is anchored in: what Studio draws starts there.
+ * With no frame to hold it to there is no place for it at all - a rectangle that cannot be
+ * checked against anything is not passed on as it came.
+ */
 export function clampToFrame(rect: RealmRect | null, frame: HTMLElement | null | undefined): RealmRect | null {
     if (!rect || !frame) {
-        return rect;
+        return null;
     }
     const width = frame.clientWidth;
     const height = frame.clientHeight;
@@ -464,7 +470,7 @@ function Box({ rect, boxRef, drawnFor, children }: BoxProps) {
         <div
             ref={boxRef}
             {...(drawnFor === undefined ? {} : { [DRAWN_FOR_ATTRIBUTE]: drawnFor })}
-            style={{ position: "absolute", left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
+            style={{ position: "absolute", left: rect.x, top: rect.y, width: rect.width, height: rect.height, pointerEvents: "auto" }}
         >
             {children}
         </div>
@@ -508,7 +514,7 @@ function AssetPicker({ state, emit, pluginName }: OneProps) {
                         selectedIds={props.selectedIds}
                         anchorRef={state.rect ? anchor : undefined}
                         title={standInHeading(props.title, pluginName)}
-                        modelFamily={props.modelFamily as never}
+                        modelFamily={props.modelFamily}
                         onClose={() => emit(state.id, "close")}
                         onConfirm={assets => emit(state.id, "confirm", assets)}
                     />
@@ -633,6 +639,7 @@ function WordsBox({ state, emit, registerBox }: OneProps) {
                 left: rect.x,
                 top: rect.y,
                 width: rect.width,
+                pointerEvents: "auto",
                 // Kept in the page while out of sight, so words being typed are not lost to a scroll.
                 visibility: hidden ? "hidden" : undefined,
                 clipPath: hidden || !clip
@@ -807,12 +814,28 @@ function One(all: OneProps) {
     }
 }
 
+/** What is drawn in the view's own rectangle, over the place the plugin named for it. */
+const BOXED_KINDS: ReadonlySet<RealmStandInKind> = new Set(["select", "combobox", "assetSelector", "wordsField"]);
+
 export function StandInLayer(props: StandInLayerProps) {
     const { standIns, within, ...rest } = props;
+    const here = standIns.filter(state => state.within === within);
+    const boxed = here.filter(state => BOXED_KINDS.has(state.kind));
     return (
         <>
-            {standIns
-                .filter(state => state.within === within)
+            {/* The frame's rectangle, and nothing drawn in it leaves it. A box is put where the
+                plugin said, and that place is held to the frame - but what Studio draws in the
+                box is as tall as Studio's control is, whatever height the plugin gave: a field
+                on the frame's last pixel would otherwise hang below the view, over whatever
+                is under it. A list that opens out of a box goes to the plugin's layer instead.
+                Only there when there is something to hold, and never in the way of the frame. */}
+            {boxed.length > 0 ? (
+                <div data-nl-standin-boxes="" style={{ position: "absolute", inset: 0, overflow: "hidden", pointerEvents: "none" }}>
+                    {boxed.map(state => <One key={state.id} {...rest} standIns={standIns} state={state} />)}
+                </div>
+            ) : null}
+            {here
+                .filter(state => !BOXED_KINDS.has(state.kind))
                 .map(state => <One key={state.id} {...rest} standIns={standIns} state={state} />)}
         </>
     );

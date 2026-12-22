@@ -122,6 +122,18 @@ describe("what a plugin asks Studio to draw, checked", () => {
         expect(clampToFrame({ x: 250, y: 190, width: 120, height: 28 }, frame)).toEqual({ x: 250, y: 190, width: 50, height: 10 });
         expect(clampToFrame({ x: -40, y: 900, width: 120, height: 28 }, frame)).toEqual({ x: 0, y: 200, width: 120, height: 0 });
         expect(clampToFrame(null, frame)).toBeNull();
+        // With no frame to hold it to, a rectangle is not passed on as it came.
+        expect(clampToFrame({ x: 250, y: 190, width: 120, height: 28 }, undefined)).toBeNull();
+        expect(clampToFrame({ x: 250, y: 190, width: 120, height: 28 }, null)).toBeNull();
+    });
+
+    it("tells the asset picker a family of model Studio has, or none", () => {
+        const family = (value: unknown) =>
+            (sanitizeStandIn(ask("assetSelector", { assetType: "image", modelFamily: value }), noIcon).state.props as { modelFamily?: string }).modelFamily;
+        expect(family("live2d")).toBe("live2d");
+        expect(family("spine")).toBe("spine");
+        expect(family("anything at all")).toBeUndefined();
+        expect(family({ toString: () => "live2d" })).toBeUndefined();
     });
 });
 
@@ -144,7 +156,7 @@ describe("Studio's own components, drawn for a plugin", () => {
             value: "a",
             options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }],
         })]);
-        const box = container.querySelector<HTMLElement>("div[style*='absolute']");
+        const box = container.querySelector<HTMLElement>("div[style*='left:']");
         expect(box?.style.left).toBe("10px");
         expect(box?.style.top).toBe("20px");
         expect(box?.style.width).toBe("120px");
@@ -159,7 +171,7 @@ describe("Studio's own components, drawn for a plugin", () => {
             rect: { x: 10, y: 100, width: 200, height: 68 },
             clip: { x: 10, y: 120, width: 200, height: 48 },
         })]);
-        const box = container.querySelector<HTMLElement>("div[style*='absolute']")!;
+        const box = container.querySelector<HTMLElement>("div[style*='left:']")!;
         expect(box.style.left).toBe("10px");
         expect(box.style.top).toBe("100px");
         expect(box.style.width).toBe("200px");
@@ -182,9 +194,33 @@ describe("Studio's own components, drawn for a plugin", () => {
             rect: { x: 10, y: -400, width: 200, height: 68 },
             clip: { x: 10, y: 0, width: 200, height: 0 },
         })]);
-        const box = container.querySelector<HTMLElement>("div[style*='absolute']")!;
+        const box = container.querySelector<HTMLElement>("div[style*='left:']")!;
         expect(box.style.visibility).toBe("hidden");
         expect(screen.getByDisplayValue("File")).toBeTruthy();
+    });
+
+    it("keeps what it draws in a box inside the frame's rectangle, and out of the frame's way", () => {
+        // A field on the frame's last pixel: its place is inside the frame, and the field Studio
+        // draws there is as tall as Studio's field is.
+        const { container } = layer([
+            state("wordsField", { text: "File", key: null }, { rect: { x: 10, y: 399, width: 200, height: 0 } }),
+            { ...state("select", { value: "a", options: [{ value: "a", label: "Alpha" }] }, { rect: { x: 0, y: 399, width: 100, height: 0 } }), id: 8 },
+            { ...state("alert", { message: "Saved." }), id: 9 },
+        ]);
+        const holder = container.querySelector<HTMLElement>("[data-nl-standin-boxes]")!;
+        expect(holder.style.position).toBe("absolute");
+        expect(holder.style.inset).toBe("0px");
+        expect(holder.style.overflow).toBe("hidden");
+        // Both boxes are inside it...
+        expect(holder.contains(screen.getByDisplayValue("File"))).toBe(true);
+        expect(holder.querySelectorAll(":scope > div")).toHaveLength(2);
+        // ...and it takes no press meant for the view under it, while the boxes take their own.
+        expect(holder.style.pointerEvents).toBe("none");
+        for (const box of holder.querySelectorAll<HTMLElement>(":scope > div")) {
+            expect(box.style.pointerEvents).toBe("auto");
+        }
+        // A dialog is not drawn in the view's rectangle, and is not held to it.
+        expect(holder.contains(screen.getByText("Saved."))).toBe(false);
     });
 
     it("draws a context menu and reports the chosen row by its id, submenus included", () => {

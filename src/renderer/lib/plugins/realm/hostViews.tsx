@@ -1064,11 +1064,18 @@ export function createPluginViewHost(
             }
         }
         const origin = state.within === undefined ? entry.frame : entry.dialogs.get(state.within)?.frame;
+        if (!origin) {
+            // Opened from inside a dialog that is not up: there is no frame to say where it goes.
+            turnAway(entry, state.id);
+            throw new Error("A component opened from inside a dialog is drawn only while that dialog is up");
+        }
+        // From no view there is no rectangle that is the plugin's: what it opens is centred.
+        const placeless = view === REALM_AMBIENT_VIEW && state.within === undefined;
         entry.standIns.set(state.id, state.kind === "wordsField"
             // It sits where the view says, scrolled half out of the frame included; what
             // is held to the frame is the part of it that is drawn.
-            ? { ...state, clip: clampToFrame(state.clip ?? state.rect, origin) ?? undefined }
-            : { ...state, rect: clampToFrame(state.rect, origin) });
+            ? { ...state, clip: clampToFrame(state.clip ?? state.rect, origin) ?? { x: 0, y: 0, width: 0, height: 0 } }
+            : { ...state, rect: placeless ? null : clampToFrame(state.rect, origin) });
         entry.showStandIns([...entry.standIns.values()]);
     }
 

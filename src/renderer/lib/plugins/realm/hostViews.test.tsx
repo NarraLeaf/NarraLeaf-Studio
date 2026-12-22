@@ -425,6 +425,14 @@ describe("what a plugin's view asks Studio to draw over it", () => {
                 // A dialog that asks to have no way out.
                 props: { title: "Stay", closeOnEscape: false, showCloseButton: false, closeOnOverlayClick: false },
             });
+        });
+        // Asked for from inside a dialog that is not up, there is no frame to say where it goes.
+        await expect(frameEndpoint.call(REALM_STANDIN_SHOW, {
+            view, standIn: 60, kind: "select", within: 77, rect: { x: 0, y: 0, width: 80, height: 28 },
+            props: { options: [{ value: "x", label: "Nowhere" }] },
+        })).rejects.toThrow(/only while that dialog is up/);
+        expect(screen.queryByText("Nowhere")).toBeNull();
+        await act(async () => {
             await frameEndpoint.call(REALM_STANDIN_SHOW, {
                 view,
                 standIn: 6,
