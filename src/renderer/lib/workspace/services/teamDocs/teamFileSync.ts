@@ -5,6 +5,7 @@ import {
     isWholeFilePath,
     type TeamFileContent,
 } from "@shared/authority/project";
+import { TEAM_DOC_INTENT_LIMIT } from "@shared/types/team";
 
 /**
  * The files of a team project that have no finer operations, kept in step with the server whole.
@@ -61,6 +62,8 @@ export const PRESENT = "*";
 /** The largest text a file travels inline as; larger, or binary past {@link INLINE_BINARY}, goes as a transfer. */
 const INLINE_TEXT = 64 * 1024;
 const INLINE_BINARY = 48 * 1024;
+/** And the most that text may come to once written as JSON, which is how an edit is measured: quotes and line ends grow. */
+const INLINE_TEXT_AS_JSON = TEAM_DOC_INTENT_LIMIT - 8 * 1024;
 
 /** Whether a path is one of the asset library's content files. */
 export function isAssetContentPath(path: string): boolean {
@@ -140,7 +143,7 @@ export async function contentFor(ports: TeamFilePorts, path: string, bytes: Team
     if (document) {
         return text === null ? "unsendable" : { encoding: "utf8", data: text };
     }
-    if (text !== null && bytes.length <= INLINE_TEXT) return { encoding: "utf8", data: text };
+    if (text !== null && bytes.length <= INLINE_TEXT && new TextEncoder().encode(JSON.stringify(text)).length <= INLINE_TEXT_AS_JSON) return { encoding: "utf8", data: text };
     if (bytes.length <= INLINE_BINARY) return { encoding: "base64", data: encodeBase64(bytes) };
     const offered = await ports.offer(path, bytes);
     return offered === null ? "unsendable" : { blob: offered };

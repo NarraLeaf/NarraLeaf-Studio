@@ -1,4 +1,4 @@
-import { collectTransfer, listTransfers, offerTransfer } from "@/lib/team/teamTransfer";
+import { collectTransfer, listTransfers, offerTransfer, resumeTransfers, teamTransfer } from "@/lib/team/teamTransfer";
 import { isVersioned } from "@shared/vcs/workingSet";
 import { ASSET_CONTENT_ROOT, isTeamFilePath } from "@shared/authority/project";
 import { FsRejectErrorCode } from "@shared/types/os";
@@ -14,6 +14,8 @@ const SCRATCH = ".nlstudio/team";
 const NOT_WHOLE = [ASSET_CONTENT_ROOT, "editor/story/stories"];
 /** How long a file coming down from the server may take before it is given up on. */
 const COLLECT_TIMEOUT_MS = 10 * 60_000;
+/** How often a file going up is asked after, to clear its copy once the server has all of it. */
+const SENT_CHECK_MS = 5_000;
 /**
  * What a transfer is called: the UUID a Studio mints for one (`crypto.randomUUID()`), and nothing
  * else. The name of a file coming down arrives in an operation the server sent and becomes a file
@@ -111,7 +113,11 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
             const written = await BaseFileSystemService.writeRaw(absolute(scratch), bytes);
             if (!written.ok) return null;
             const answered = await offerTransfer({ ...target, transferId, label: path, source: absolute(scratch) });
-            if (!answered.ok || answered.kind !== "offered") return null;
+            if (!answered.ok || answered.kind !== "offered") {
+                await BaseFileSystemService.deleteFile(absolute(scratch));
+                return null;
+            }
+            void clearOnceSent(transferId, absolute(scratch)).catch(() => undefined);
             return { transferId, digest: answered.digest, size: answered.size };
         },
         collect: async (path, transfer) => {
@@ -145,4 +151,40 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
             if (path !== null) listener(path);
         }),
     };
+}
+
+/**
+ * Remove a sent file's copy once the server has every byte. One whose sending stops short keeps its
+ * copy: {@link resumeTeamTransfers} goes on from it.
+ */
+async function clearOnceSent(transferId: string, scratch: string): Promise<void> {
+    for (;;) {
+        await new Promise(resolve => setTimeout(resolve, SENT_CHECK_MS));
+        const view = (await listTransfers()).find(entry => entry.transferId === transferId);
+        if (view === undefined || view.state === "failed") return;
+        if (view.state === "done") {
+            await BaseFileSystemService.deleteFile(scratch);
+            return;
+        }
+    }
+}
+
+/**
+ * Go on with the files an earlier window of this project left half-carried - an effect naming one is
+ * already in everybody's log, and nobody else has its bytes - and clear the copies nothing carries
+ * any more.
+ */
+export async function resumeTeamTransfers(ctx: WorkspaceContext, target: { remoteOrigin: string; project: string }): Promise<void> {
+    const outbox = `${ctx.project.getConfig().projectPath.replace(/[\\/]+$/, "")}/${SCRATCH}/outbox`;
+    const listed = await BaseFileSystemService.list(outbox);
+    const status = await teamTransfer({ action: "status" });
+    if (listed.ok && status.ok && status.kind === "transfers") {
+        const carried = new Set(status.transfers.filter(entry => entry.state !== "done").map(entry => entry.transferId));
+        for (const entry of listed.data) {
+            if (entry.type !== "directory" && !carried.has(entry.fileName)) {
+                await BaseFileSystemService.deleteFile(`${outbox}/${entry.fileName}`);
+            }
+        }
+    }
+    await resumeTransfers(target.remoteOrigin, target.project);
 }

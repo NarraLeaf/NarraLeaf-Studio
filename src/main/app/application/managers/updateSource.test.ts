@@ -89,6 +89,36 @@ describe("channelFile", () => {
     });
 });
 
+describe("askGitCode and pre-releases", () => {
+    const LIST = GITCODE_API.replace(/\/latest$/, "");
+
+    it("takes the newest finished version when the latest one is a pre-release", async () => {
+        const { fetcher } = fakeFetch({
+            [GITCODE_API]: JSON.stringify({ tag_name: "v2.0.0-Beta", prerelease: false }),
+            [LIST]: JSON.stringify([{ tag_name: "v1.8.0" }, { tag_name: "v2.0.0-Beta" }, { tag_name: "v1.10.0" }, { tag_name: "v1.9.0" }, { tag_name: "v3.0.0", prerelease: true }]),
+            [gitcodeFeed("v2.0.0-Beta")]: feed("2.0.0-Beta"),
+            [gitcodeFeed("v3.0.0")]: feed("3.0.0"),
+            [gitcodeFeed("v1.10.0")]: feed("1.10.0"),
+        });
+        expect((await askGitCode(fetcher))?.version).toBe("1.10.0");
+    });
+
+    it("offers nothing when every release is a pre-release, or the list does not answer", async () => {
+        const beta = { [GITCODE_API]: JSON.stringify({ tag_name: "v2.0.0-Beta" }), [gitcodeFeed("v2.0.0-Beta")]: feed("2.0.0-Beta") };
+        expect(await askGitCode(fakeFetch({ ...beta, [LIST]: JSON.stringify([{ tag_name: "v2.0.0-Beta" }]) }).fetcher)).toBeNull();
+        expect(await askGitCode(fakeFetch(beta).fetcher)).toBeNull();
+    });
+
+    it("does not ask for the list when the latest release is a finished one, or the API refuses", async () => {
+        const stable = fakeFetch({ [GITCODE_API]: JSON.stringify({ tag_name: "v1.9.0" }), [gitcodeFeed("v1.9.0")]: feed("1.9.0") });
+        expect((await askGitCode(stable.fetcher))?.version).toBe("1.9.0");
+        expect(stable.asked).not.toContain(LIST);
+        const refused = fakeFetch({ [GITCODE_API]: 429 });
+        expect(await askGitCode(refused.fetcher)).toBeNull();
+        expect(refused.asked).toEqual([GITCODE_API]);
+    });
+});
+
 describe("readFeed", () => {
     it("reads the version and the installer from a latest.yml", () => {
         expect(readFeed(feed("1.4.4"))).toEqual({ version: "1.4.4", path: "NarraLeaf-Studio-Setup-1.4.4-x64.exe" });
