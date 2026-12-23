@@ -522,6 +522,11 @@ class Window {
                 },
                 adoptFiles: async files => {
                     this.document = JSON.parse(files.get(BASE_PATH) as string) as StoryDocument;
+                    // Every other document goes onto the disk, as in a workspace. Of those, only
+                    // the asset records are read back by anything here.
+                    for (const [path, text] of files) {
+                        if (path.startsWith("assets/assets.metadata.")) this.disk.set(path, text);
+                    }
                 },
             },
 
@@ -2143,6 +2148,136 @@ describe("following a team project", () => {
                 // Her own file, back from the server, is the one she has: nothing is written over it.
                 expect(ada.disk.get(CONTENT)).toBe("new pixels");
                 expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            });
+
+            describe("held against what its record states", () => {
+                // Not every way a record changes brings the bytes with it: a version put back, a
+                // version taken whole, a transfer that could not be collected. The file is then
+                // asked of the server, like one that is missing.
+                const flushTurns = async () => { for (let i = 0; i < 300; i += 1) await Promise.resolve(); };
+                const versionReads = (server: FakeServer) => server.asked.filter(ask => ask.method === "doc.files").length;
+                const putsRecord = (server: FakeServer, pixels: string) => server.call("bob", "doc.intent", {
+                    clientId: `bob:record:${pixels}`,
+                    document: { doc: "file", path: IMAGES },
+                    op: { op: "put-file", content: { encoding: "utf8", data: records(pixels) } },
+                });
+                beforeEach(() => void vi.useFakeTimers());
+                afterEach(() => void vi.useRealTimers());
+
+                it("is brought down again when a version put back records other bytes for it", async () => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    holding(server, ada);
+                    await ada.sync.start();
+                    await flushTurns();
+
+                    server.saved.set(CONTENT, "restored pixels");
+                    server.restore("bob", new Map([[IMAGES, records("restored pixels")]]));
+                    await flushTurns();
+                    expect(ada.disk.get(IMAGES)).toBe(records("restored pixels"));
+                    expect(ada.disk.get(CONTENT)).toBe("restored pixels");
+                    expect(ada.state?.owed).toBeUndefined();
+                    expect(ada.notices.filter(notice => notice.kind === "files-owed")).toEqual([]);
+                });
+
+                it("is not asked for when the version records the bytes that are here", async () => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    holding(server, ada);
+                    await ada.sync.start();
+                    await flushTurns();
+
+                    server.restore("bob", new Map([[IMAGES, records("old pixels", { [OTHER]: { id: OTHER, type: "image", name: "corridor" } })]]));
+                    await flushTurns();
+                    expect(ada.sync.getView().seq).toBe(1);
+                    expect(versionReads(server)).toBe(0);
+                    expect(ada.disk.get(CONTENT)).toBe("old pixels");
+                    expect(ada.state?.owed).toBeUndefined();
+                });
+
+                it("is asked for again while the server does not hold what the record states, and let go after a few times", async () => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    holding(server, ada);
+                    await ada.sync.start();
+                    await flushTurns();
+
+                    // The version records bytes it does not hold yet: a transfer still on its way to it.
+                    server.restore("bob", new Map([[IMAGES, records("restored pixels")]]));
+                    await flushTurns();
+                    expect(ada.disk.get(CONTENT)).toBe("old pixels");
+                    expect(ada.state?.owed).toEqual([CONTENT]);
+                    expect(versionReads(server)).toBeGreaterThan(0);
+
+                    server.saved.set(CONTENT, "restored pixels");
+                    await vi.advanceTimersByTimeAsync(31_000);
+                    await flushTurns();
+                    expect(ada.disk.get(CONTENT)).toBe("restored pixels");
+                    expect(ada.state?.owed).toBeUndefined();
+
+                    // And one the server never comes to hold is not asked for without end.
+                    const eve = new Window(server, "eve", true);
+                    eve.disk.set(IMAGES, records("restored pixels"));
+                    eve.disk.set(CONTENT, "old pixels");
+                    eve.state = { seq: 1 };
+                    await eve.sync.start();
+                    await flushTurns();
+                    server.restore("bob", new Map([[IMAGES, records("never sent")]]));
+                    await flushTurns();
+                    expect(eve.state?.owed).toEqual([CONTENT]);
+                    await vi.advanceTimersByTimeAsync(31_000 + 121_000 + 601_000);
+                    await flushTurns();
+                    expect(eve.state?.owed).toBeUndefined();
+                    // What the server does hold is what a teammate opening the project gets: taken.
+                    expect(eve.disk.get(CONTENT)).toBe("restored pixels");
+                    const before = versionReads(server);
+                    await vi.advanceTimersByTimeAsync(601_000);
+                    expect(versionReads(server)).toBe(before);
+                });
+
+                it("is asked of the server when its record arrives and the bytes did not", async () => {
+                    // A transfer that could not be collected, or a teammate's Studio from before
+                    // replaced content was sent at all.
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    holding(server, ada);
+                    await ada.sync.start();
+                    await flushTurns();
+
+                    server.saved.set(CONTENT, "bob pixels");
+                    putsRecord(server, "bob pixels");
+                    await flushTurns();
+                    expect(ada.disk.get(IMAGES)).toBe(records("bob pixels"));
+                    expect(ada.disk.get(CONTENT)).toBe("old pixels");
+                    await vi.advanceTimersByTimeAsync(31_000);
+                    await flushTurns();
+                    expect(ada.disk.get(CONTENT)).toBe("bob pixels");
+                    expect(ada.state?.owed).toBeUndefined();
+                    expect(ada.notices.filter(notice => notice.kind === "files-owed")).toEqual([]);
+                });
+
+                it("is asked of nobody when its bytes came just ahead of its record", async () => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    holding(server, ada);
+                    await ada.sync.start();
+                    await flushTurns();
+
+                    server.call("bob", "doc.intent", {
+                        clientId: "bob:content",
+                        document: { doc: "file", path: CONTENT },
+                        op: { op: "put-file", content: { encoding: "utf8", data: "bob pixels" } },
+                    });
+                    putsRecord(server, "bob pixels");
+                    await flushTurns();
+                    expect(ada.disk.get(CONTENT)).toBe("bob pixels");
+                    expect(ada.state?.owed).toBeUndefined();
+                    ada.reads.length = 0;
+                    await vi.advanceTimersByTimeAsync(31_000);
+                    await flushTurns();
+                    expect(ada.reads).not.toContain(CONTENT);
+                    expect(versionReads(server)).toBe(0);
+                });
             });
 
             it("is not sent again for a state a Studio before this one saved, which says only that it was there", async () => {

@@ -18,11 +18,13 @@ import {
     decodeBase64,
     encodeBase64,
     isAssetContentPath,
+    isAssetMetadataPath,
     isAssetOrderPath,
     manifestOf,
     nameOf,
     otherSpelling,
     PRESENT,
+    recordedDigests,
     surveySince,
     type TeamFileBytes,
     type TeamFileChange,
@@ -39,6 +41,14 @@ const SCAN_EVERY_MS = 10_000;
 const FOLLOW_AGAIN_MS = 15_000;
 /** How long until files that could not be brought down are asked for again, by how often they have been. */
 const OWED_AGAIN_MS = [30_000, 2 * 60_000, 10 * 60_000];
+/**
+ * How often an asset's content is asked for while the server's bytes are not the ones its record
+ * states, before it is left as the server has it: a version saved while the transfer was still on
+ * its way holds them a snapshot later, and one that never will is not downloaded without end.
+ */
+const UNMATCHED_TRIES = 3;
+/** Every file that holds asset records, one for each type of asset. */
+const ASSET_RECORD_PATHS = [...new Set(Object.values(ASSET_CATEGORY_TYPE_NAMES).flat())].map(assetType => projectDocumentPath({ doc: "assets", assetType }));
 
 type WriteAnswer = "landed" | "refused" | "timeout";
 
@@ -199,10 +209,23 @@ export class TeamDocSync {
     private scanTimer: ReturnType<typeof setTimeout> | null = null;
     private scanInterval: ReturnType<typeof setInterval> | null = null;
     private stopObserving: (() => void) | null = null;
-    /** Files the server has and this window could not bring down, asked for again until they are here. */
+    /**
+     * Files the server has and this window could not bring down, asked for again until they are here.
+     *
+     * ❗ **For an asset's content, "here" is the bytes its record states, not a file at its path.**
+     * The path is the asset's id and stays when the bytes are replaced, so a file being there said
+     * nothing: one whose transfer could not be collected, or whose record changed with a version
+     * taken whole, was struck off this list for existing and stayed the old bytes for good. Such a
+     * file is put here whenever its record comes to state another digest and the bytes did not come
+     * with it ({@link noteRecords}), and {@link bringOwed} holds the file against the record.
+     */
     private readonly owed = new Set<string>();
     private owedTimer: ReturnType<typeof setTimeout> | null = null;
     private owedTries = 0;
+    /** Asset files written here as the server sent them, each with the digest of those bytes. */
+    private readonly taken = new Map<string, string>();
+    /** How often each asset file came from the server as other bytes than its record states. See {@link UNMATCHED_TRIES}. */
+    private readonly unmatched = new Map<string, number>();
     /** Whether {@link bringOwed} is running. */
     private bringing = false;
     /** Whether the folder has been looked through for asset files its records name and it lacks. */
@@ -1193,8 +1216,18 @@ export class TeamDocSync {
             }
             // The last thing before the folder is replaced, in whatever state this window is.
             const own = await this.keepUnsentFiles();
+            // The asset records as they are here, to tell which assets the version's describe otherwise.
+            const records: Array<{ before: Uint8Array | null; after: Uint8Array }> = [];
+            for (const [path, text] of this.ports.files === undefined ? [] : documents) {
+                if (isAssetMetadataPath(path)) records.push({ before: await this.ports.files!.read(path), after: new TextEncoder().encode(text) });
+            }
             await this.ports.story.adoptFiles(documents);
             await this.writeWholeFiles(wanted, own);
+            // ❗ **A version taken whole brings records and no asset files.** The edits between this
+            // copy and the version are never applied here, so an image replaced in one of them
+            // stayed the old image under the new record. Each asset the version records other bytes
+            // for is asked of the server, as one that is missing is.
+            for (const { before, after } of records) this.noteRecords(before, after);
             this.appliedSeq = read.seq;
             this.diverged = false;
             this.pending.clear();
@@ -1612,6 +1645,8 @@ export class TeamDocSync {
             this.restoredThrough = Math.max(this.restoredThrough, seq);
             await this.persist();
             this.set({ seq: this.appliedSeq });
+            // The assets the version describes otherwise than this folder holds them: now, not after a wait.
+            if (this.owed.size > 0) void this.bringOwed();
             return true;
         }
         this.restoreMissed = true;
@@ -1795,6 +1830,8 @@ export class TeamDocSync {
             // are written over any others. No conflict is kept for what they replace: which of two
             // replacements stands is the record's to say, and the record is kept when it is refused.
             if (bytes === null) return false;
+            // Known to be here from now on, so its record arriving next asks nobody for it.
+            this.taken.set(path, theirs!);
             const disk = await files.read(path);
             if (disk !== null && (await files.digest(disk)) === theirs) return false;
             await files.write(path, bytes);
@@ -1844,7 +1881,42 @@ export class TeamDocSync {
         }
         if (bytes === null) await files.remove(path);
         else await files.write(path, bytes);
+        if (bytes !== null && isAssetMetadataPath(path)) this.noteRecords(disk, bytes);
         return true;
+    }
+
+    /**
+     * Asset records were replaced with the server's: every asset whose record states another digest
+     * than it did is one whose bytes may not have come with it, and is held against the server
+     * ({@link owed}). Not one whose bytes arrived just before, which is how a replacement travels.
+     *
+     * Asked for a little later rather than now: the bytes may be the very next effect.
+     */
+    private noteRecords(before: Uint8Array | null, after: Uint8Array): void {
+        const was = before === null ? new Map<string, string>() : recordedDigests(before);
+        for (const [file, digest] of recordedDigests(after)) {
+            if (was.get(file) === digest) continue;
+            if (this.taken.get(file) === digest) {
+                this.taken.delete(file);
+                continue;
+            }
+            this.owed.add(file);
+        }
+        this.bringOwedLater();
+    }
+
+    /** The digest this window's asset records state for each asset's content file, by that file's path. */
+    private async statedDigests(files: TeamFilePorts): Promise<Map<string, string>> {
+        // A record an editor holds and has not saved yet is the record: read before it is on disk,
+        // an asset replaced a moment ago looked like one that differs from what is stated for it.
+        await files.flush();
+        const stated = new Map<string, string>();
+        for (const path of ASSET_RECORD_PATHS) {
+            const bytes = await files.read(path);
+            if (bytes === null) continue;
+            for (const [file, digest] of recordedDigests(bytes)) stated.set(file, digest);
+        }
+        return stated;
     }
 
     /**
@@ -1905,6 +1977,10 @@ export class TeamDocSync {
                     if (disk !== null && isWholeFilePath(path)) await this.keepDisplaced(files, path, disk);
                     if (current.bytes === null) await files.remove(path);
                     else await files.write(path, current.bytes);
+                    // Records that did not come down when they changed: neither did what they describe.
+                    // Not records put back after this window's own were refused - what those describe
+                    // is the author's until the conflict is answered. See `overrideConflict`.
+                    if (owed && current.bytes !== null && isAssetMetadataPath(path)) this.noteRecords(disk, current.bytes);
                 }
                 if (isWholeFilePath(path)) {
                     if (current.bytes === null) {
@@ -1969,29 +2045,60 @@ export class TeamDocSync {
                 for (const path of await files.missingAssets()) missing.add(path);
                 this.lookedForMissing = true;
             }
+            // Read once for however many assets are asked after, and only if one is here to be held against it.
+            let stated: Map<string, string> | null = null;
             for (const path of new Set([...this.owed, ...missing])) {
                 if (!ready()) break;
                 if (!isTeamFilePath(path)) {
                     this.owed.delete(path);
-                } else if (!isAssetContentPath(path)) {
+                    continue;
+                }
+                if (!isAssetContentPath(path)) {
                     await this.putBack(path, true);
-                } else if ((await files.read(path)) !== null) {
+                    continue;
+                }
+                const disk = await files.read(path);
+                const mine = disk === null ? null : await files.digest(disk);
+                const wanted = disk === null ? undefined : (stated ??= await this.statedDigests(files)).get(path);
+                if (disk !== null && (wanted === undefined || wanted === mine)) {
+                    // Here, and the bytes its record states - or nothing states what they should be.
                     this.owed.delete(path);
-                } else {
-                    const bytes = await this.readAsset(path);
-                    if (bytes === "none") {
-                        this.owed.delete(path);
-                    } else if (bytes === "unavailable") {
-                        this.owed.add(path);
-                    } else if (ready()) {
-                        await this.enqueue(() => files.write(path, bytes));
+                    this.unmatched.delete(path);
+                    continue;
+                }
+                const bytes = await this.readAsset(path);
+                if (bytes === "none") {
+                    this.owed.delete(path);
+                    this.unmatched.delete(path);
+                } else if (bytes === "unavailable") {
+                    this.owed.add(path);
+                } else if (ready()) {
+                    const theirs = await files.digest(bytes);
+                    if (theirs !== mine) {
+                        let replaced = false;
+                        await this.enqueue(async () => {
+                            // Replaced here while the server's was coming down: the next pass asks what it is then.
+                            const now = await files.read(path);
+                            replaced = (now === null ? null : await files.digest(now)) !== mine;
+                            if (!replaced) await files.write(path, bytes);
+                        });
                         // A write this workspace turned away (it is frozen, say) reads as nothing there.
-                        if ((await files.read(path)) === null) {
+                        if (replaced || (await files.read(path)) === null) {
                             this.owed.add(path);
-                        } else {
-                            this.owed.delete(path);
-                            wrote = true;
+                            continue;
                         }
+                        wrote = true;
+                    }
+                    // The server's bytes are not the ones the record states either: a version saved
+                    // before the transfer reached it. What it holds is what a teammate opening the
+                    // project gets, so it is taken, and asked for again a few times.
+                    const tries = wanted !== undefined && theirs !== wanted ? (this.unmatched.get(path) ?? 0) + 1 : UNMATCHED_TRIES;
+                    if (tries < UNMATCHED_TRIES) {
+                        this.unmatched.set(path, tries);
+                        this.owed.add(path);
+                    } else {
+                        this.unmatched.delete(path);
+                        this.owed.delete(path);
                     }
                 }
             }
