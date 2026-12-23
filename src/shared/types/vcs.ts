@@ -502,6 +502,14 @@ export interface VcsFileChange {
     /** A conflict nobody has resolved yet - the only kind that blocks a commit. */
     conflictUnresolved: boolean;
     /**
+     * The file differs only in what Studio stamps for itself, so there is nothing in it the author
+     * changed - see `DocumentSpec.sameToAuthor`. Absent where that is not known to be so.
+     *
+     * Reported rather than left out, because the file IS going into the next version and
+     * {@link VcsStatus.clean} is about files. A list of what the author changed skips it.
+     */
+    stampsOnly?: boolean;
+    /**
      * The backend reconciled this path on its own, without anyone choosing.
      *
      * The first of three flags that say HOW a conflict was settled, as opposed to the two
@@ -620,7 +628,13 @@ export interface VcsServerProjectHistory {
 export interface VcsServerProject {
     /** The repository id, as the server and `loreserver` both hold it. */
     id: string;
+    /** What it is addressed by - the last part of {@link remote}. */
     name: string;
+    /**
+     * What it is called, which is what a list shows. Absent where nobody has said, and then the
+     * title the server read inside the project, or {@link name}, stands in for it.
+     */
+    title?: string;
     description: string;
     /** The account that made it, by username; absent for one since deleted. */
     createdBy?: string;
@@ -870,7 +884,14 @@ export type VcsServerCapability = TeamCapability;
  * server of this kind. Only the second is a question for the author.
  */
 export type VcsServerProbe =
-    /** It answered and this machine already trusts it. */
+    /**
+     * It answered and this machine already trusts it.
+     *
+     * `discovery` is the server's description of itself: its sign-in address and its data address
+     * name one host, and that host is the one `address` names. `address` is usually the one that
+     * was typed, and is the described one where they differ - a server reached by one name that
+     * describes itself by another is asked again under the name it gave, and this is that answer.
+     */
     | { kind: "ready"; address: string; discovery: VcsServerDiscovery }
     /**
      * It answered, and its certificate chains to an authority this machine does not
@@ -882,7 +903,14 @@ export type VcsServerProbe =
     /** Nothing answered at that address. */
     | { kind: "unreachable"; detail: string }
     /** Something answered and it was not a NarraLeaf Team server. */
-    | { kind: "not-a-server"; detail: string };
+    | { kind: "not-a-server"; detail: string }
+    /**
+     * What was typed is not a server address, and no machine was asked anything: another scheme
+     * (a browser's `https://`), no scheme, or a path after the host. Told apart from
+     * `not-a-server` because what the author corrects is different - the address, where that one
+     * says the address reached the wrong thing.
+     */
+    | { kind: "not-an-address" };
 
 /**
  * A signed-in session, as Studio holds it.
@@ -1107,41 +1135,6 @@ export type VcsSignInProblem =
     | { kind: "refused"; detail: string }
     /** Anything else, with whatever the backend said. */
     | { kind: "unknown"; detail: string };
-
-/**
- * What a completed sign-in came to, including whether the two ends can work together.
- *
- * The compatibility verdict is deliberately a word rather than a version string. Studio
- * pins a client library and a server runs whatever its operator installed; a pair of
- * numbers on screen asks the author to know which pairs are good, which is not knowledge
- * they have. So the sign-in ends by actually reaching the server's data port and reports
- * what happened.
- */
-export type VcsServerReach =
-    /** Signed in, and the server answered a repository read. */
-    | "ready"
-    /** Signed in, but the server will not give this account this project. */
-    | "notPermitted"
-    /** Signed in, and the data port did not answer. */
-    | "dataPortSilent";
-
-export interface VcsSignInResult {
-    session: VcsServerSession;
-    reach: VcsServerReach;
-}
-
-/**
- * What a sign-in attempt came to, success or refusal alike.
- *
- * A refusal is DATA rather than a thrown error, and that is the whole reason this shape
- * exists: an untrusted certificate and a token that has expired are ordinary answers a
- * person acts on, not faults, and each of them needs a different sentence. Carrying the
- * reason as a code lets the interface say that sentence in the reader's own language
- * instead of relaying an English one from the backend.
- */
-export type VcsSignInOutcome =
-    | ({ ok: true } & VcsSignInResult)
-    | { ok: false; problem: VcsSignInProblem };
 
 /**
  * What adding a server came to.

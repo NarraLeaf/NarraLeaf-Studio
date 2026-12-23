@@ -137,7 +137,8 @@ describe("inspectLive2DSdkArchive", () => {
     });
 
     it("refuses to write outside the target directory even when a name gets through", () => {
-        const base = path.join(path.sep, "tmp", "nls-unpack");
+        // Resolved, so that on Windows it carries the drive the answer comes back with.
+        const base = path.resolve(path.sep, "tmp", "nls-unpack");
         expect(archivePathInside(base, "math/a.ts")).toBe(path.join(base, "math", "a.ts"));
         expect(() => archivePathInside(base, "../a.ts")).toThrow(/outside/);
         expect(() => archivePathInside(base, "x/../../a.ts")).toThrow(/outside/);

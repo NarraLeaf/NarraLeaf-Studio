@@ -30,7 +30,7 @@ import {
     VcsInitRepositoryHandler,
     VcsGetStatusHandler, VcsCommitHandler, VcsCheckpointHandler, VcsRestoreRevisionHandler,
     VcsGetRemoteHandler, VcsSetRemoteHandler, VcsGetSyncStateHandler, VcsPushHandler, VcsSyncHandler, VcsCloneHandler,
-    VcsGetServerSessionHandler, VcsSignInHandler, VcsSignOutHandler, VcsTrustAuthorityHandler,
+    VcsGetServerSessionHandler, VcsSignOutHandler, VcsTrustAuthorityHandler,
     VcsProbeServerHandler, VcsListServersHandler, VcsAddServerHandler, VcsRefreshServerHandler, VcsForgetServerHandler,
     VcsSignInWithPasswordHandler, VcsSignInWithBrowserHandler, VcsCompleteBrowserSignInHandler,
     VcsStartDeviceSignInHandler,
@@ -232,6 +232,24 @@ import {
     AgentRequestFolderAccessHandler,
     AgentRevealExportedSkillHandler,
 } from "./handlers/agentQuickAction";
+import {
+    PluginStorageListHandler,
+    PluginStorageReadHandler,
+    PluginStorageRemoveHandler,
+    PluginStorageWriteHandler,
+} from "./handlers/pluginStorageAction";
+import {
+    PluginAgentNetworkCancelHandler,
+    PluginAgentNetworkRequestHandler,
+    PluginAgentSecretForgetHandler,
+    PluginAgentSecretListHandler,
+    PluginAgentSecretSetHandler,
+    PluginAgentToolsCallHandler,
+    PluginAgentToolsCancelHandler,
+    PluginAgentToolsFullAccessHandler,
+    PluginAgentToolsListHandler,
+    PluginAgentToolsStateHandler,
+} from "./handlers/pluginAgentAction";
 
 /**
  * All default IPC handlers. Handlers are stateless - they receive the target
@@ -502,6 +520,22 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new PrivilegedPermissionRevokePluginHandler(),
         new PrivilegedBashExecuteHandler(),
 
+        // What a plugin may ask main to do for an agent it runs itself
+        new PluginAgentNetworkRequestHandler(),
+        new PluginAgentNetworkCancelHandler(),
+        new PluginAgentSecretListHandler(),
+        new PluginAgentSecretSetHandler(),
+        new PluginAgentSecretForgetHandler(),
+        new PluginAgentToolsListHandler(),
+        new PluginAgentToolsCallHandler(),
+        new PluginAgentToolsStateHandler(),
+        new PluginAgentToolsFullAccessHandler(),
+        new PluginAgentToolsCancelHandler(),
+        new PluginStorageReadHandler(),
+        new PluginStorageWriteHandler(),
+        new PluginStorageRemoveHandler(),
+        new PluginStorageListHandler(),
+
         // File system handlers
         new FsStatHandler(),
         new FsListHandler(),
@@ -559,7 +593,6 @@ export function createDefaultIPCHandlers(): IPCHandler<IPCEventType>[] {
         new VcsSetRemoteHandler(),
         new VcsGetServerSessionHandler(),
         new VcsUseServerSessionHandler(),
-        new VcsSignInHandler(),
         new VcsProbeServerHandler(),
         new VcsListServersHandler(),
         // The Team protocol, whole. See ./handlers/teamAction.ts for why this is five

@@ -1,4 +1,14 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { KERNEL_VERSION } from "@shared/authority/kernel";
+import { uiEditorNudge } from "@/lib/ui-editor/commands/uiEditorNudge";
+import { AgentBridgeService } from "./AgentBridgeService";
+import { AgentFollowService } from "./AgentFollowService";
+import { AGENT_WRITE_WAIT_MS } from "./awaitLanded";
+import { TeamDocumentsService } from "../teamDocs/TeamDocumentsService";
+import { TeamDocSync } from "../teamDocs/teamDocSync";
+import { TeamDocWiring } from "../teamDocs/teamDocWiring";
+import { TeamUndo } from "../teamDocs/teamUndo";
+import { createTeamUndoReaders } from "../teamDocs/teamUndoReaders";
 import type { BlueprintDocument } from "@shared/types/blueprint/document";
 import { BLUEPRINT_DOCUMENT_SCHEMA_VERSION } from "@shared/types/blueprint/schema";
 import { UI_DOCUMENT_SCHEMA_VERSION, type UIDocument, type UIElement, type UILayout } from "@shared/types/ui-editor/document";
@@ -98,7 +108,7 @@ function createHarness() {
     (uidoc as any).scheduleAutoSave = () => undefined;
     const steps = (scopeId: string) => history.describe().find(stack => stack.scopeId === scopeId)?.undo ?? 0;
     const snapshot = () => JSON.parse(JSON.stringify(uidoc.getDocument().elements)) as Record<string, UIElement>;
-    return { uidoc, history, context, steps, snapshot };
+    return { uidoc, history, uiHistory, context, steps, snapshot };
 }
 
 /**
@@ -191,6 +201,694 @@ function defaultRow(target: UIElement, key: string): unknown {
     const group = variant.propertyGroups.find((item: { key?: string }) => item.key === key);
     return group.rows.find((row: { conditions: unknown }) => row.conditions === null).value;
 }
+
+/** The workspace tool and editor, with a controllable reply to each real sync intent. */
+async function patchClient(teamProject = true) {
+    const h = createHarness();
+    const bridge = new AgentBridgeService();
+    const follow = new AgentFollowService();
+    const team = new TeamDocumentsService();
+    const get = h.context.services.get;
+    h.context.services.get = (id: Services) => {
+        if (id === Services.AgentFollow) return follow;
+        if (id === Services.TeamDocuments) return team;
+        return get(id);
+    };
+    bridge.setContext(h.context);
+    onTestFinished(() => follow.dispose(h.context));
+    await bridge.getToolNames();
+    const scope = uiSurfaceHistoryScope("page");
+    let calls = 0;
+    const patch = (...ops: unknown[]) => bridge.handle({
+        tool: "ui_patch", args: { surface: "Title", ops }, callId: `patch-${++calls}`, clientName: "test",
+        policy: { writesEnabled: true, allowedImportRoots: [] }, deadline: Date.now() + 30_000,
+    });
+    type Reply = boolean | "permission";
+    const replies: Array<(accepted: Reply) => void> = [];
+    let seq = 0;
+    let areas: string[] | undefined;
+    let sync: TeamDocSync | undefined;
+
+    if (teamProject) {
+        // Only the UI document has a sink in this workspace.
+        const wiring = new TeamDocWiring({ ...h.context, services: {
+            get: (id: Services) => id === Services.UIDocument || id === Services.History ? get(id) : { setOperationSink() {} },
+        } as any }, "test", "project");
+        const undo = new TeamUndo({
+            self: "test", history: h.history, read: createTeamUndoReaders(h.context),
+            send: (doc, op, derived) => sync!.sendStep(doc, op, derived),
+            applyLocally: (doc, op, derived) => wiring.apply(doc, op, derived),
+            notify: () => undefined, translate: key => key,
+        });
+        sync = new TeamDocSync({
+            instance: "test", kernel: KERNEL_VERSION, link: () => "session", isOnline: () => true,
+            local: { settle: async () => {}, keep: async () => ({ revision: null }) },
+            listen: () => () => {}, onConnection: () => () => {}, notify: () => {},
+            state: { load: async () => ({ seq }), save: async () => {} },
+            story: { snapshot: () => ({}), restore: () => {}, adoptFiles: async () => {} },
+            undo,
+            documents: {
+                install(handler) {
+                    wiring.install(handler);
+                    undo.setActive(handler !== null);
+                },
+                apply: (...args) => wiring.apply(...args),
+                abandoned: (...args) => wiring.abandoned(...args),
+            },
+            async call(method, params) {
+                if (method === "doc.head") return { ok: true, value: { seq, kernel: KERNEL_VERSION, compatible: true, session: "session", mayEdit: true, areas } };
+                if (method === "doc.effects") return { ok: true, value: { effects: [], more: false } };
+                if (method !== "doc.intent") throw new Error(method);
+                const accepted = await new Promise<Reply>(resolve => replies.push(resolve));
+                if (accepted === "permission") {
+                    return { ok: false, problem: { code: "refused", detail: "you may not edit the ui of this project" } };
+                }
+                return { ok: true, value: accepted
+                    ? { kind: "effect", effect: { ...params, seq: ++seq, by: "test" } }
+                    : { kind: "refusal", clientId: params.clientId, reason: "conflict" } };
+            },
+        });
+        (team as any).sync = sync;
+        await sync.start();
+        onTestFinished(() => sync?.stop());
+    }
+    const refreshAreas = async (allowed: boolean) => {
+        if (!sync) throw new Error("Area changes require a team project");
+        sync.stop();
+        areas = allowed ? ["characters", "ui"] : ["characters"];
+        await sync.start();
+        expect(sync.getView().areas).toContain("characters");
+        expect(sync.getView().areas?.includes("ui")).toBe(allowed);
+    };
+    const answer = async (accepted: Reply, index = 0) => {
+        await vi.waitFor(() => expect(replies.length).toBeGreaterThan(index), { interval: 1 });
+        replies.splice(index, 1)[0](accepted);
+        await new Promise<void>(resolve => setImmediate(resolve));
+    };
+    return { ...h, patch, scope, answer, replies, follow, refreshAreas, depth: () => h.steps(scope) };
+}
+
+describe("ui_patch through the workspace bridge", () => {
+    const move = (element: string, x: number) => ({ op: "layout", element, x });
+
+    async function historyClient() {
+        const h = await patchClient();
+        const edit = async (x: number) => {
+            const call = h.patch(move("title", x));
+            await h.answer(true);
+            expect(await call).toMatchObject({ ok: true });
+            expect(h.snapshot().title.layout.x).toBe(x);
+        };
+        const step = async (direction: "undo" | "redo", x: number, box = 100) => {
+            expect(h.history[direction](h.scope), `${direction} to ${x}`).toBe(true);
+            await h.answer(true);
+            const page = h.snapshot();
+            expect([page.title.layout.x, page.box.layout.x]).toEqual([x, box]);
+            expect(h.replies).toHaveLength(0);
+        };
+        const attempt = async (accepted: boolean) => {
+            const before = h.snapshot();
+            const lastWrite = h.follow.getState().lastWrite;
+            const call = h.patch(move("title", 200), move("box", 50));
+            await vi.waitFor(() => expect(h.snapshot().box.layout.x).toBe(50));
+            expect(h.snapshot().title.layout.x).toBe(200);
+            await h.answer(accepted);
+            const result = await call;
+            if (accepted) {
+                expect(result).toMatchObject({ ok: true });
+                expect(h.snapshot()).toMatchObject({ title: { layout: { x: 200 } }, box: { layout: { x: 50 } } });
+            } else {
+                expect(result).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringMatching(/refused/i) } });
+                expect(h.snapshot()).toEqual(before);
+                expect(h.follow.getState().lastWrite).toEqual(lastWrite);
+            }
+        };
+        return { ...h, edit, step, attempt };
+    }
+
+    async function patchAndNudge(h: Awaited<ReturnType<typeof historyClient>>, count = 1) {
+        const call = h.patch(move("title", 47));
+        const selection = { editor: "ui" as const, surfaceId: "page", elementIds: ["title"], primaryId: "title" };
+        await vi.waitFor(() => expect(h.snapshot().title.layout.x).toBe(47), { interval: 1 });
+        for (let i = 1; i <= count; i++) {
+            expect(uiEditorNudge(h.uidoc, "page", selection, 1, 0)).toBe(true);
+            await vi.waitFor(() => expect(h.snapshot().title.layout.x).toBe(47 + i), { interval: 1 });
+        }
+        return { call };
+    }
+
+    it("follows effect order when a history listener edits during transaction registration", async () => {
+        const h = await historyClient();
+        await h.edit(20);
+        const change = (x: number) => h.uidoc.runAtomicSurfaceTransaction("page", () => {
+            h.uidoc.updateElementLayouts({ title: { x } });
+        });
+        const stop = h.history.on("changed", event => {
+            if (event.scopeId !== h.scope || event.cause !== "record") return;
+            stop();
+            change(49);
+        });
+        change(48);
+        expect(h.replies).toHaveLength(2);
+        await h.answer(true);
+        await h.answer(true);
+        expect(h.snapshot().title.layout.x).toBe(48);
+        for (const x of [49, 20, 10]) await h.step("undo", x);
+        for (const x of [20, 49, 48]) await h.step("redo", x);
+    });
+
+    it.each(["undo", "redo"] as const)("keeps the %s branch while the UI area is restricted", async direction => {
+        const h = await historyClient();
+        await h.edit(20);
+        if (direction === "redo") await h.step("undo", 10);
+        const before = h.snapshot();
+        const lastWrite = h.follow.getState().lastWrite;
+        await h.refreshAreas(false);
+        const result = await h.patch(move("title", 47));
+        expect(result).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringMatching(/refused/i) } });
+        expect(h.follow.getState().lastWrite).toEqual(lastWrite);
+        h.uidoc.updateElementLayouts({ title: { x: 21 } });
+        expect(h.history[direction](h.scope)).toBe(false);
+        expect(h.snapshot()).toEqual(before);
+        expect(h.depth()).toBe(direction === "undo" ? 1 : 0);
+        expect(h.replies).toHaveLength(0);
+        await h.refreshAreas(true);
+        expect(h.replies).toHaveLength(0);
+        await h.step(direction, direction === "undo" ? 10 : 20);
+        await h.edit(47);
+        await h.step("undo", direction === "undo" ? 10 : 20);
+        await h.step("redo", 47);
+    });
+
+    it.each([false, "permission"] as const)("traverses separate nudges in effect order after a refusal (%s)", async refusal => {
+        const h = await historyClient();
+        await h.edit(20);
+        const lastWrite = h.follow.getState().lastWrite;
+        const { call } = await patchAndNudge(h);
+        h.history.breakMerge(h.scope);
+        const selection = { editor: "ui" as const, surfaceId: "page", elementIds: ["title"], primaryId: "title" };
+        expect(uiEditorNudge(h.uidoc, "page", selection, 1, 0)).toBe(true);
+        await vi.waitFor(() => expect(h.replies).toHaveLength(3), { interval: 1 });
+        expect(h.snapshot().title.layout.x).toBe(49);
+        await h.answer(refusal);
+        expect(await call).toMatchObject({ ok: false, error: { code: "unavailable" } });
+        expect(h.follow.getState().lastWrite).toEqual(lastWrite);
+        // The server assigns seq when it accepts each request, here 49 before 48.
+        await h.answer(true, 1);
+        await h.answer(true);
+        expect(h.snapshot().title.layout.x).toBe(48);
+        expect(h.depth()).toBe(3);
+        for (const x of [49, 20, 10]) await h.step("undo", x);
+        expect(h.history.undo(h.scope)).toBe(false);
+        for (const x of [20, 49, 48]) await h.step("redo", x);
+        expect(h.history.redo(h.scope)).toBe(false);
+    });
+
+    it("undoes a confirmed edit while an earlier transaction on another element awaits refusal", async () => {
+        const h = await historyClient();
+        await h.edit(20);
+        const call = h.patch(move("box", 53));
+        await vi.waitFor(() => expect(h.snapshot().box.layout.x).toBe(53), { interval: 1 });
+        h.uidoc.updateElementLayouts({ title: { x: 21 } });
+        await h.answer(true, 1);
+        expect(h.history.undo(h.scope)).toBe(true);
+        await h.answer(true, 1);
+        expect(h.snapshot().title.layout.x).toBe(20);
+        await h.answer("permission");
+        expect(await call).toMatchObject({ ok: false, error: { code: "unavailable" } });
+        expect(h.snapshot().box.layout.x).toBe(100);
+        expect(h.depth()).toBe(1);
+        await h.step("redo", 21);
+    });
+
+    it("retries each inverse in effect order when a patch lands before an earlier edit", async () => {
+        const h = await historyClient();
+        await h.edit(20);
+        h.uidoc.updateElementLayouts({ title: { x: 21 } });
+        const call = h.patch(move("title", 47));
+        await vi.waitFor(() => expect(h.replies).toHaveLength(2), { interval: 1 });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        onTestFinished(() => { vi.useRealTimers(); });
+        await h.answer(true, 1);
+        await h.answer(true);
+        await vi.advanceTimersByTimeAsync(AGENT_WRITE_WAIT_MS);
+        vi.useRealTimers();
+        expect(await call).toMatchObject({ ok: true });
+        expect(h.snapshot().title.layout.x).toBe(21);
+        for (const direction of ["undo", "redo"] as const) {
+            const x = h.snapshot().title.layout.x;
+            expect(h.history[direction](h.scope)).toBe(true);
+            expect(h.history.undo(h.scope)).toBe(false);
+            expect(h.history.redo(h.scope)).toBe(false);
+            expect(h.replies).toHaveLength(1);
+            await h.answer("permission");
+            expect(h.snapshot().title.layout.x).toBe(x);
+            await h.step(direction, direction === "undo" ? 47 : 21);
+        }
+        const title = h.snapshot().title;
+        title.layout.y = 500;
+        h.uidoc.applyLiveOp({ op: "write-ui", parts: { elements: { title } } });
+        expect(h.history.undo(h.scope)).toBe(false);
+        expect(h.replies).toHaveLength(0);
+        expect(h.snapshot().title).toEqual(title);
+        expect(h.depth()).toBe(3);
+    });
+
+    it.each([true, false])("withdraws an RPC permission denial at capacity (nudge accepted %s)", async accepted => {
+        const h = await historyClient();
+        h.uiHistory.setLimit(2);
+        await h.edit(20);
+        await h.edit(30);
+        const lastWrite = h.follow.getState().lastWrite;
+        const { call } = await patchAndNudge(h);
+        expect(h.history.undo(h.scope)).toBe(false);
+        expect(h.replies).toHaveLength(2);
+        await h.answer("permission");
+        expect(await call).toMatchObject({ ok: false, error: { code: "unavailable", message: expect.stringMatching(/refused/i) } });
+        expect(h.follow.getState().lastWrite).toEqual(lastWrite);
+        await h.answer(accepted ? true : "permission");
+        expect(h.snapshot().title.layout.x).toBe(accepted ? 48 : 30);
+        expect(h.depth()).toBe(2);
+        if (accepted) await h.step("undo", 30);
+        await h.step("undo", 20);
+        if (!accepted) await h.step("undo", 10);
+        expect(h.history.undo(h.scope)).toBe(false);
+        if (!accepted) await h.step("redo", 20);
+        await h.step("redo", 30);
+        if (accepted) await h.step("redo", 48);
+        expect(h.history.redo(h.scope)).toBe(false);
+    });
+
+    it.each(["undo", "redo"] as const)("preserves the %s direction after an RPC permission denial", async direction => {
+        const h = await historyClient();
+        await h.edit(20);
+        if (direction === "redo") await h.step("undo", 10);
+        expect(h.history[direction](h.scope)).toBe(true);
+        await h.answer("permission");
+        expect(h.snapshot().title.layout.x).toBe(direction === "undo" ? 20 : 10);
+        await h.step(direction, direction === "undo" ? 10 : 20);
+        expect(h.history[direction](h.scope)).toBe(false);
+    });
+
+    it("keeps a pending predecessor out of the inverse and retries from the confirmed value", async () => {
+        const h = await historyClient();
+        await h.edit(20);
+        const { call } = await patchAndNudge(h);
+        expect(h.history.undo(h.scope)).toBe(false);
+        expect(h.replies).toHaveLength(2);
+        expect(h.snapshot().title.layout.x).toBe(48);
+        await h.answer(false);
+        expect(await call).toMatchObject({ ok: false, error: { code: "unavailable" } });
+        await h.answer(true);
+        await h.step("undo", 20);
+        await h.step("undo", 10);
+        expect(h.history.undo(h.scope)).toBe(false);
+        await h.step("redo", 20);
+        await h.step("redo", 48);
+        expect(h.history.redo(h.scope)).toBe(false);
+    });
+
+    it.each(["undo", "redo"] as const)("retries a refused %s before continuing the redo branch", async direction => {
+        const h = await historyClient();
+        await h.edit(20);
+        await h.edit(30);
+        await h.step("undo", 20);
+        if (direction === "redo") await h.step("undo", 10);
+        for (let attempt = 0; attempt < 2; attempt++) {
+            expect(h.history[direction](h.scope)).toBe(true);
+            await h.answer(false);
+            expect(h.snapshot().title.layout.x).toBe(direction === "undo" ? 20 : 10);
+            expect(h.history[direction === "undo" ? "canUndo" : "canRedo"](h.scope)).toBe(true);
+        }
+        await h.step(direction, direction === "undo" ? 10 : 20);
+        if (direction === "undo") await h.step("redo", 20);
+        await h.step("redo", 30);
+        expect(h.history.redo(h.scope)).toBe(false);
+    });
+
+    it.each([0, 1])("leaves no undo or redo after both writes are refused (first reply %i)", async first => {
+        const h = await historyClient();
+        const { call } = await patchAndNudge(h);
+        await h.answer(false, first);
+        await h.answer(false);
+        expect(await call).toMatchObject({ ok: false, error: { code: "unavailable" } });
+        expect(h.snapshot().title.layout.x).toBe(10);
+        expect(h.depth()).toBe(0);
+        expect(h.history.undo(h.scope)).toBe(false);
+        expect(h.history.redo(h.scope)).toBe(false);
+        expect(h.replies).toHaveLength(0);
+    });
+
+    it("preserves a redo branch after refusing the patch and both folded nudges", async () => {
+        const h = await historyClient();
+        for (const x of [20, 34, 40]) await h.edit(x);
+        await h.step("undo", 34);
+        await h.step("undo", 20);
+        const { call } = await patchAndNudge(h, 2);
+        await h.answer(false);
+        expect(await call).toMatchObject({ ok: false });
+        await h.answer(false);
+        expect(h.history.canRedo(h.scope)).toBe(false);
+        await h.answer(false);
+        expect(h.depth()).toBe(1);
+        await h.step("redo", 34);
+        await h.step("redo", 40);
+        expect(h.history.redo(h.scope)).toBe(false);
+    });
+
+    it.each([1, 100])("retains every confirmed step after two refusals at capacity %i", async limit => {
+        const h = await historyClient();
+        h.uiHistory.setLimit(limit);
+        for (let x = 11; x <= 10 + limit; x++) await h.edit(x);
+        const { call } = await patchAndNudge(h);
+        await h.answer(false);
+        expect(await call).toMatchObject({ ok: false });
+        await h.answer(false);
+        expect(h.depth()).toBe(limit);
+        for (let x = 9 + limit; x >= 10; x--) await h.step("undo", x);
+        expect(h.history.undo(h.scope)).toBe(false);
+        await h.step("redo", 11);
+    });
+
+    it("undoes only the nudges after a collaborator changed the same record", async () => {
+        const h = await historyClient();
+        await h.edit(20);
+        const denied = h.patch(move("title", 47));
+        await h.answer("permission");
+        expect(await denied).toMatchObject({ ok: false, error: { code: "unavailable" } });
+        await h.edit(47);
+        const selection = { editor: "ui" as const, surfaceId: "page", elementIds: ["title"], primaryId: "title" };
+        expect(uiEditorNudge(h.uidoc, "page", selection, 1, 0)).toBe(true);
+        await h.answer(true);
+        expect(h.snapshot().title.layout.x).toBe(48);
+        const title = h.snapshot().title;
+        title.layout.x = 77;
+        h.uidoc.applyLiveOp({ op: "write-ui", parts: { elements: { title } } });
+        expect(uiEditorNudge(h.uidoc, "page", selection, 1, 0)).toBe(true);
+        await h.answer(true);
+        expect(h.snapshot().title.layout.x).toBe(78);
+        await h.step("undo", 77);
+        expect(h.history.undo(h.scope)).toBe(false);
+        expect(h.replies).toHaveLength(0);
+        expect(h.depth()).toBe(3);
+        await h.step("redo", 78);
+    });
+
+    it.each([
+        { first: 48, last: 49, limit: 100 },
+        { first: 49, last: 48, limit: 100 },
+        { first: 48, last: 49, limit: 1 },
+    ])("keeps a confirmed patch between nudges in effect order $first, 47, $last at capacity $limit", async ({ first, last, limit }) => {
+        const h = await historyClient();
+        h.uiHistory.setLimit(limit);
+        await h.edit(20);
+        const denied = h.patch(move("title", 47));
+        await h.answer("permission");
+        expect(await denied).toMatchObject({ ok: false, error: { code: "unavailable" } });
+        const { call } = await patchAndNudge(h, 2);
+        expect(h.history.undo(h.scope)).toBe(false);
+        expect(h.replies).toHaveLength(3);
+        await h.answer(true, first === 48 ? 1 : 2);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        onTestFinished(() => { vi.useRealTimers(); });
+        await h.answer(true);
+        await h.answer(true);
+        await vi.advanceTimersByTimeAsync(AGENT_WRITE_WAIT_MS);
+        expect(await call).toMatchObject({ ok: true });
+        expect(h.snapshot().title.layout.x).toBe(last);
+        for (const x of [47, first, 20, 10].slice(0, limit)) await h.step("undo", x);
+        expect(h.history.undo(h.scope)).toBe(false);
+        for (const x of [20, first, 47, last].slice(-limit)) await h.step("redo", x);
+        expect(h.history.redo(h.scope)).toBe(false);
+        expect(h.replies).toHaveLength(0);
+    });
+
+    it.each([
+        { first: 0, acceptFirst: true, acceptLast: false, end: 48 },
+        { first: 0, acceptFirst: false, acceptLast: true, end: 49 },
+        { first: 1, acceptFirst: true, acceptLast: true, end: 48 },
+        { first: 1, acceptFirst: false, acceptLast: true, end: 48 },
+    ])("keeps the landed parts of a folded gesture %j", async ({ first, acceptFirst, acceptLast, end }) => {
+        const h = await historyClient();
+        await h.edit(20);
+        const { call } = await patchAndNudge(h, 2);
+        await h.answer(false);
+        expect(await call).toMatchObject({ ok: false });
+        await h.answer(acceptFirst, first);
+        await h.answer(acceptLast);
+        expect(h.snapshot().title.layout.x).toBe(end);
+        expect(h.depth()).toBe(2);
+        await h.step("undo", 20);
+        await h.step("undo", 10);
+        await h.step("redo", 20);
+        await h.step("redo", end);
+        expect(h.history.redo(h.scope)).toBe(false);
+    });
+
+    it.each([true, false])("settles an already undone gesture without losing valid redo steps (accepted = %s)", async accepted => {
+        const h = await historyClient();
+        await h.edit(20);
+        await h.edit(34);
+        await h.step("undo", 20);
+        const { call } = await patchAndNudge(h);
+        await h.answer(false);
+        expect(await call).toMatchObject({ ok: false });
+        expect(h.history.undo(h.scope)).toBe(true);
+        await h.answer(accepted);
+        await h.answer(true);
+        expect(h.snapshot().title.layout.x).toBe(20);
+        await h.step("redo", accepted ? 48 : 34);
+        expect(h.history.redo(h.scope)).toBe(false);
+    });
+
+    it.each([false, true])("branches from an existing redo history only on confirmation (accepted = %s)", async accepted => {
+        const h = await historyClient();
+        for (const x of [20, 30, 40]) await h.edit(x);
+        await h.step("undo", 30);
+        await h.step("undo", 20);
+        expect(h.history.canRedo(h.scope)).toBe(true);
+        await h.attempt(accepted);
+        expect(h.depth()).toBe(accepted ? 2 : 1);
+        expect.soft(h.history.canRedo(h.scope)).toBe(!accepted);
+        if (accepted) {
+            expect(h.history.redo(h.scope)).toBe(false);
+            await h.step("undo", 20);
+            await h.step("redo", 200, 50);
+        } else {
+            await h.step("redo", 30);
+            await h.step("redo", 40);
+            for (const x of [30, 20, 10]) await h.step("undo", x);
+            expect(h.history.undo(h.scope)).toBe(false);
+            for (const x of [20, 30, 40]) await h.step("redo", x);
+        }
+        expect(h.history.redo(h.scope)).toBe(false);
+        expect(h.replies).toHaveLength(0);
+    });
+
+    it.each([false, true])("trims a full undo history only on confirmation (accepted = %s)", async accepted => {
+        const h = await historyClient();
+        const limit = h.history.getLimit();
+        for (let x = 11; x <= 10 + limit; x++) await h.edit(x);
+        expect(h.depth()).toBe(limit);
+        await h.attempt(accepted);
+        expect.soft(h.depth()).toBe(limit);
+        const oldest = accepted ? 11 : 10;
+        for (let x = oldest + limit - 1; x >= oldest; x--) await h.step("undo", x);
+        expect(h.history.undo(h.scope)).toBe(false);
+        for (let x = oldest + 1; x <= 10 + limit; x++) await h.step("redo", x);
+        if (accepted) await h.step("redo", 200, 50);
+        expect(h.history.redo(h.scope)).toBe(false);
+        expect(h.replies).toHaveLength(0);
+    });
+
+    it.each([
+        { edit: "nudge", receipt: "edit first" },
+        { edit: "nudge", receipt: "refusal first" },
+        { edit: "absolute", receipt: "edit first" },
+        { edit: "merged nudges", receipt: "edit first" },
+        { edit: "merged nudges", receipt: "refusal first" },
+        { edit: "merged nudges", receipt: "accepted" },
+    ])("undoes a concurrent $edit from the server's baseline ($receipt)", async ({ edit, receipt }) => {
+        const h = await historyClient();
+        await h.edit(20);
+        await h.edit(30);
+        await h.step("undo", 20);
+        expect(h.history.canRedo(h.scope)).toBe(true);
+        const accepted = receipt === "accepted";
+        const call = h.patch(move("title", 25), move("box", 50));
+        await vi.waitFor(() => expect(h.snapshot().box.layout.x).toBe(50));
+        const selection = { editor: "ui" as const, surfaceId: "page", elementIds: ["title"], primaryId: "title" };
+        const moves = edit === "merged nudges" ? 2 : 1;
+        for (let i = 1; i <= moves; i++) {
+            if (edit === "absolute") h.uidoc.updateElementLayouts({ title: { x: 26 } });
+            else expect(uiEditorNudge(h.uidoc, "page", selection, 1, 0)).toBe(true);
+            await vi.waitFor(() => expect(h.snapshot().title.layout.x).toBe(25 + i), { interval: 1 });
+        }
+        if (receipt === "edit first") await h.answer(true, 1);
+        if (accepted) {
+            // The later nudge already covers the accepted patch on screen.
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            onTestFinished(() => { vi.useRealTimers(); });
+        }
+        await h.answer(accepted);
+        if (accepted) await vi.advanceTimersByTimeAsync(AGENT_WRITE_WAIT_MS);
+        expect(await call).toMatchObject(accepted ? { ok: true } : { ok: false, error: { code: "unavailable" } });
+        for (let i = receipt === "edit first" ? 1 : 0; i < moves; i++) await h.answer(true);
+        expect(h.replies).toHaveLength(0);
+        const box = accepted ? 50 : 100;
+        expect(h.snapshot()).toMatchObject({ title: { layout: { x: 25 + moves } }, box: { layout: { x: box } } });
+        expect(h.depth()).toBe(accepted ? 3 : 2);
+        expect(h.history.redo(h.scope)).toBe(false);
+        if (accepted) await h.step("undo", 25, 50);
+        await h.step("undo", 20);
+        await h.step("undo", 10);
+        expect(h.history.undo(h.scope)).toBe(false);
+        await h.step("redo", 20);
+        if (accepted) await h.step("redo", 25, 50);
+        await h.step("redo", 25 + moves, box);
+        expect(h.history.redo(h.scope)).toBe(false);
+    });
+
+    it("can undo a redrawn edit while its own confirmation is still pending", async () => {
+        const h = await historyClient();
+        await h.edit(20);
+        const call = h.patch(move("title", 25), move("box", 50));
+        await vi.waitFor(() => expect(h.snapshot().box.layout.x).toBe(50));
+        h.uidoc.updateElementLayouts({ title: { x: 26 } });
+        await h.answer(false);
+        expect(await call).toMatchObject({ ok: false });
+        expect(h.snapshot()).toMatchObject({ title: { layout: { x: 26 } }, box: { layout: { x: 100 } } });
+        expect(h.history.undo(h.scope)).toBe(true);
+        await h.answer(true);
+        await h.answer(true);
+        expect(h.snapshot().title.layout.x).toBe(20);
+        await h.step("undo", 10);
+        expect(h.history.undo(h.scope)).toBe(false);
+        await h.step("redo", 20);
+        await h.step("redo", 26);
+        expect(h.history.redo(h.scope)).toBe(false);
+    });
+
+    it("rebases each record first touched in a folded gesture", async () => {
+        const h = await historyClient();
+        await h.edit(20);
+        const call = h.patch(move("title", 25), move("box", 50));
+        await vi.waitFor(() => expect(h.snapshot().box.layout.x).toBe(50));
+        const gesture = { mergeKey: "drag" };
+        h.uidoc.updateElementLayouts({ title: { x: 26 } }, gesture);
+        await vi.waitFor(() => expect(h.snapshot().title.layout.x).toBe(26), { interval: 1 });
+        h.uidoc.updateElementLayouts({ title: { x: 27 }, box: { x: 55 } }, gesture);
+        await h.answer(false);
+        expect(await call).toMatchObject({ ok: false });
+        await h.answer(true);
+        await h.answer(true);
+        expect(h.depth()).toBe(2);
+        await h.step("undo", 20);
+        await h.step("undo", 10);
+        expect(h.history.undo(h.scope)).toBe(false);
+        await h.step("redo", 20);
+        await h.step("redo", 27, 55);
+        expect(h.history.redo(h.scope)).toBe(false);
+    });
+
+    it("keeps a later confirmed branch when the earlier tool transaction is refused", async () => {
+        const h = await historyClient();
+        await h.edit(20);
+        await h.edit(30);
+        await h.step("undo", 20);
+        const call = h.patch(move("title", 25), move("box", 50));
+        await vi.waitFor(() => expect(h.snapshot().box.layout.x).toBe(50));
+        h.uidoc.runAtomicSurfaceTransaction("page", () => h.uidoc.updateElementLayouts({ title: { x: 40 } }));
+        await h.answer(true, 1);
+        await h.answer(false);
+        expect(await call).toMatchObject({ ok: false });
+        expect(h.snapshot()).toMatchObject({ title: { layout: { x: 40 } }, box: { layout: { x: 100 } } });
+        expect(h.history.redo(h.scope)).toBe(false);
+        await h.step("undo", 20);
+        await h.step("undo", 10);
+        expect(h.history.undo(h.scope)).toBe(false);
+        await h.step("redo", 20);
+        await h.step("redo", 40);
+        expect(h.history.redo(h.scope)).toBe(false);
+        expect(h.replies).toHaveLength(0);
+    });
+
+    it("reports a refused transaction as a failure and drops its undo after rolling the page back", async () => {
+        const h = await patchClient();
+        const before = h.snapshot();
+        const call = h.patch(move("title", 20), move("box", 50));
+        await vi.waitFor(() => expect(h.snapshot().box.layout.x).toBe(50));
+        expect(h.replies).toHaveLength(1);
+        await h.answer(false);
+        const result = await call;
+        expect(h.snapshot()).toEqual(before);
+        expect.soft(result.ok ? result.content : result.error).toMatchObject({ code: "unavailable", message: expect.stringMatching(/refused/i) });
+        expect.soft(result.ok).toBe(false);
+        expect.soft(h.depth()).toBe(0);
+        expect.soft(h.history.canRedo(h.scope)).toBe(false);
+        expect.soft(h.follow.getState().lastWrite).toBeNull();
+    });
+
+    it("keeps confirmed steps on both sides of a refused transaction in the same stack", async () => {
+        const h = await patchClient();
+        const first = h.patch(move("title", 20));
+        await h.answer(true);
+        expect(await first).toMatchObject({ ok: true, content: [{ text: expect.not.stringContaining("10 seconds") }] });
+        expect(h.depth()).toBe(1);
+        const refused = h.patch(move("box", 50), move("title", 25));
+        await vi.waitFor(() => expect(h.snapshot().box.layout.x).toBe(50));
+        h.uidoc.runAtomicSurfaceTransaction("page", () => h.uidoc.updateElementLayouts({ title: { x: 30 } }));
+        await h.answer(true, 1);
+        await h.answer(false);
+        expect.soft(await refused).toMatchObject({ ok: false });
+        expect(h.snapshot().box.layout.x).toBe(100);
+        expect(h.snapshot().title.layout.x).toBe(30);
+        expect.soft(h.depth()).toBe(2);
+        for (const x of [20, 10]) {
+            expect(h.history.undo(h.scope)).toBe(true);
+            await h.answer(true);
+            expect(h.snapshot().title.layout.x).toBe(x);
+        }
+        expect(h.depth()).toBe(0);
+        expect(h.history.redo(h.scope)).toBe(true);
+        await h.answer(true);
+        expect(h.snapshot().title.layout.x).toBe(20);
+    });
+
+    it.each([true, false])("keeps a timed-out write pending until its reply (accepted = %s)", async accepted => {
+        const h = await patchClient();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        onTestFinished(() => { vi.useRealTimers(); });
+        const call = h.patch(move("box", 50));
+        await vi.advanceTimersByTimeAsync(AGENT_WRITE_WAIT_MS);
+        expect(await call).toMatchObject({ ok: true, content: [{ text: expect.stringMatching(/10 seconds/) }] });
+        expect(h.snapshot().box.layout.x).toBe(50);
+        expect(h.depth()).toBe(1);
+        await h.answer(accepted);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.snapshot().box.layout.x).toBe(accepted ? 50 : 100);
+        expect(h.depth()).toBe(accepted ? 1 : 0);
+    });
+
+    it("sends nothing and records nothing on an atomic failure", async () => {
+        const h = await patchClient();
+        const before = h.snapshot();
+        expect(await h.patch(move("title", 20), { op: "delete", element: "missing" })).toMatchObject({ ok: false, error: { code: "not_found" } });
+        expect(h.replies).toHaveLength(0);
+        expect(h.snapshot()).toEqual(before);
+        expect(h.depth()).toBe(0);
+    });
+
+    it("applies a local patch as one undoable step", async () => {
+        const h = await patchClient(false);
+        const before = h.snapshot();
+        expect(await h.patch(move("title", 20), move("box", 50))).toMatchObject({ ok: true });
+        expect(h.snapshot().box.layout.x).toBe(50);
+        expect(h.depth()).toBe(1);
+        expect(h.history.undo(h.scope)).toBe(true);
+        expect(h.snapshot()).toEqual(before);
+    });
+});
 
 describe("applyUiPatch", () => {
     it("lands every operation through the editor's methods, as one undo step", () => {

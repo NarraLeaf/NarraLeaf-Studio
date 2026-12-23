@@ -390,3 +390,37 @@ describe("buildStoryCommandContext - runtime-drawn characters", () => {
         expect(offered("/motion Hiyori Tap").map(candidate => candidate.value)).toEqual(["TapBody_0"]);
     });
 });
+
+describe("a character's aliases on a command line", () => {
+    function castMember(id: string, name: string, ...aliases: string[]): Character {
+        const profile = CharacterProfile.create(id, name);
+        aliases.forEach(alias => profile.addNickname(alias));
+        return Character.fromJSON({ profile: profile.toJSON() });
+    }
+
+    /** 饼姐 is one character's alias, 小编 two characters', and 主编 one's alias and another's name. */
+    const ALIASED_CAST = [castMember("editor", "责编", "饼姐", "小编", "主编"), castMember("intern", "实习生", "小编"), castMember("chief", "主编")];
+    const context = buildStoryCommandContext({ assets: undefined, characters: ALIASED_CAST, document: null, sceneId: null, scene: null });
+    const resolve = (line: string) => resolveCommandLine(parseCommandLine(line), context);
+    const candidates = (line: string) => getCommandCandidates(getCommandCursor(line, line.length), context).map(item => [item.label, item.detail ?? null]);
+
+    it("name the speaker of a line, after names, and refuse one that is shared", () => {
+        expect(resolve("/say 饼姐 开会了").args.character).toEqual({ kind: "character", characterId: "editor" });
+        expect(resolve("/say 主编 散会").args.character).toEqual({ kind: "character", characterId: "chief" });
+        expect(resolve("/say 小编 收到").issues.map(issue => issue.code)).toEqual(["ambiguousName"]);
+        expect(resolve("/say 路人 散会").args.character).toEqual({ kind: "speakerName", speakerName: "路人" });
+    });
+
+    it("name whom a command acts on, unless something on stage goes by that name", () => {
+        expect(resolve("/hide 饼姐").args.target).toMatchObject({ kind: "target", target: { type: "character", characterId: "editor", name: "责编" } });
+        expect(resolve("/hide 小编").issues.map(issue => issue.code)).toContain("ambiguousName");
+        const document = documentWith({ b1: { action: "image", operation: "create", objectName: "饼姐", assetId: "img-1" } });
+        const staged = buildStoryCommandContext({ assets: undefined, characters: ALIASED_CAST, document, sceneId: "scene-1", scene: document.scenes["scene-1"] });
+        expect(resolveCommandLine(parseCommandLine("/hide 饼姐"), staged).args.target).toMatchObject({ target: { type: "stageObject", objectKind: "image", name: "饼姐" } });
+    });
+
+    it("list the character by name, with the alias beside it", () => {
+        expect(candidates("/say 饼")[0]).toEqual(["责编", "饼姐"]);
+        expect(candidates("/hide 饼")[0]).toEqual(["责编", "饼姐"]);
+    });
+});

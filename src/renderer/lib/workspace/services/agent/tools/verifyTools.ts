@@ -35,7 +35,7 @@ import { isProjectTrusted } from "@/lib/workspace/projectTrust";
 import { Services, type WorkspaceContext } from "../../services";
 import type { LintService } from "../../core/LintService";
 import type { ConsoleService, ConsoleLogLevel } from "../../core/ConsoleService";
-import type { DevModeService } from "../../core/DevModeService";
+import { DevModeAuthorSessionError, type DevModeService } from "../../core/DevModeService";
 import type { BuildService } from "../../core/BuildService";
 import {
     answer,
@@ -146,6 +146,17 @@ async function requireTrusted(ctx: WorkspaceContext): Promise<void> {
     }
 }
 
+/** Run a start or stop of Dev Mode, wording main's refusal to touch a window the author has open. */
+async function refusedWhileAuthorPlays<T>(act: () => Promise<T>): Promise<T> {
+    try {
+        return await act();
+    } catch (error) {
+        throw error instanceof DevModeAuthorSessionError
+            ? playtestRefusal({ error: error.message, code: error.code })
+            : error;
+    }
+}
+
 function delay(ms: number): Promise<void> {
     return new Promise(resolve => window.setTimeout(resolve, ms));
 }
@@ -187,8 +198,13 @@ export const playtestStart: AgentToolHandler = async (args, { ctx, request, foll
     const entriesBefore = before.success && before.data.kind === "state" && before.data.state.ready
         ? before.data.state.entries
         : -1;
-    // As the agent: the window opens hidden and read-only, and closes after five idle minutes.
-    let status = await service.launch(entry, { agent: true, ...(request.clientName ? { agentClient: request.clientName } : {}) });
+    // As the agent: the window comes up without taking the author's focus - or stays off screen when
+    // they do not have Studio follow the agent - is read-only, and closes after five idle minutes.
+    let status = await refusedWhileAuthorPlays(() => service.launch(entry, {
+        agent: true,
+        ...(request.clientName ? { agentClient: request.clientName } : {}),
+        ...(follow.getState().follow ? {} : { agentHidden: true }),
+    }));
     // The launch answers once the window is asked for; compiling follows. Wait (bounded) for the game
     // to be running so the next playtest call has something to act on.
     const deadline = Date.now() + 60_000;
@@ -409,7 +425,7 @@ export const playtestVariables: AgentToolHandler = async (args, { ctx }) => {
 };
 
 export const playtestStop: AgentToolHandler = async (_args, { ctx }) => {
-    const status = await devMode(ctx).stop({ agent: true });
+    const status = await refusedWhileAuthorPlays(() => devMode(ctx).stop({ agent: true }));
     return answer(`Dev Mode is ${status}.`, { status });
 };
 

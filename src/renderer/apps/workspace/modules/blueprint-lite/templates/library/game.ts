@@ -17,6 +17,7 @@ const TO_TITLE_TEXT: Readonly<Record<Locale, { question: string; confirm: string
         confirm: "タイトルへ",
         cancel: "キャンセル",
     },
+    "zh-Hant": { question: "返回標題畫面？未儲存的進度將會遺失。", confirm: "返回標題", cancel: "取消" },
 };
 
 /** `Show Confirm` asking whether to leave for the title, with Return as the first button and Cancel as the second. */
@@ -42,6 +43,7 @@ export const GAME_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Start the game", description: "Starts the story when clicked." },
             zh: { title: "开始游戏", description: "点击时开始故事" },
             ja: { title: "ゲームを始める", description: "クリックでストーリーを始める" },
+            "zh-Hant": { title: "開始遊戲", description: "點擊時開始故事" },
         },
         graph: facts => lines(
             "    click: blueprint.event.head.mouseClick @0,0",
@@ -63,6 +65,7 @@ export const GAME_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             },
             zh: { title: "继续游戏", description: "点击时读取最新的自动存档，没有自动存档时不执行任何操作" },
             ja: { title: "続きから始める", description: "クリックで最新の自動セーブを読み込み、自動セーブがなければ何もしない" },
+            "zh-Hant": { title: "繼續遊戲", description: "點擊時讀取最新的自動存檔，沒有自動存檔時不執行任何操作" },
         },
         // Auto saves only. While auto saving is on, the game writes one every few seconds of play,
         // so the newest is where the player left off; finding the newest manual save would take a
@@ -89,6 +92,7 @@ export const GAME_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             },
             zh: { title: "返回标题", description: "点击时询问确认，确认后结束当前游戏并返回标题画面" },
             ja: { title: "タイトルに戻る", description: "クリックで確認を求め、承認されると現在のゲームを終了してタイトル画面に戻る" },
+            "zh-Hant": { title: "返回標題", description: "點擊時詢問確認，確認後結束目前遊戲並返回標題畫面" },
         },
         // Quit Game, not Quit Application: it ends the playthrough and opens the page it names,
         // which is the title page here, where Quit Application closes the window.
@@ -109,6 +113,7 @@ export const GAME_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Auto forward button", description: "Turns auto forward on or off when clicked." },
             zh: { title: "自动前进按钮", description: "点击时开启或关闭自动前进" },
             ja: { title: "自動送りボタン", description: "クリックで自動送りのオンとオフを切り替える" },
+            "zh-Hant": { title: "自動下一頁按鈕", description: "點擊時開啟或關閉自動下一頁" },
         },
         graph: () => lines(
             "    click: blueprint.event.head.mouseClick @0,0",
@@ -128,6 +133,7 @@ export const GAME_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Skip button", description: "Turns skipping on or off when clicked." },
             zh: { title: "跳过按钮", description: "点击时开启或关闭持续跳过" },
             ja: { title: "スキップボタン", description: "クリックで連続スキップのオンとオフを切り替える" },
+            "zh-Hant": { title: "略過按鈕", description: "點擊時開啟或關閉持續略過" },
         },
         // Read back rather than remembered: skipping turns itself off when it stops on its own - at
         // a line not yet read, or when a page opens over the story - so the next click starts it.
@@ -149,6 +155,7 @@ export const GAME_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Hide dialog button", description: "Hides or shows the dialog box when clicked." },
             zh: { title: "隐藏对话框按钮", description: "点击时隐藏或显示对话框" },
             ja: { title: "ダイアログ非表示ボタン", description: "クリックでダイアログの表示と非表示を切り替える" },
+            "zh-Hant": { title: "隱藏對話方塊按鈕", description: "點擊時隱藏或顯示對話方塊" },
         },
         graph: () => lines(
             "    click: blueprint.event.head.mouseClick @0,0",
@@ -164,6 +171,7 @@ export const GAME_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Back one line", description: "Returns the story to the previous line when clicked." },
             zh: { title: "回到上一行", description: "点击时让故事回到上一行" },
             ja: { title: "一つ前の行に戻る", description: "クリックでストーリーを一つ前の行に戻す" },
+            "zh-Hant": { title: "回到上一行", description: "點擊時讓故事回到上一行" },
         },
         graph: () => lines(
             "    click: blueprint.event.head.mouseClick @0,0",
@@ -182,6 +190,7 @@ export const GAME_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             },
             zh: { title: "下一行按钮", description: "点击时让故事前进一行，对话框被隐藏时改为让它重新显示" },
             ja: { title: "次の行へ進むボタン", description: "クリックでストーリーを一行進め、ダイアログが非表示のときは再び表示する" },
+            "zh-Hant": { title: "下一行按鈕", description: "點擊時讓故事下一頁一行，對話方塊被隱藏時改為讓它重新顯示" },
         },
         // The starter's dialogue page answers its Advance action the same way, so a line never goes
         // by while the box that would show it is hidden.

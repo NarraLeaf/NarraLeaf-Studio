@@ -16,7 +16,7 @@ import { MENU_BAR_MODE_DEFAULT, MENU_BAR_MODE_KEY, MenuBarMode, resolveMenuBarMo
 import { ProjectSwitcher } from "./ProjectSwitcher";
 import { ControlBar } from "./ControlBar";
 import { UpdateIndicator } from "./UpdateIndicator";
-import { StoryCommentsTeamSyncMount, TeamAccountAvatar, TeamNotificationsBell, TeamEditingNotice, TeamAssetLockNotice, TeamProjectProvider, TeamRoleNotice, TeamAssetRequestPrompt, TeamPlaytestFeedbackPrompt } from "../../modules/team";
+import { StoryCommentsTeamSyncMount, TeamAccountAvatar, TeamNotificationsProvider, TeamEditingPeers, TeamAssetLockNotice, TeamProjectProvider, TeamRoleNotice, TeamAssetRequestPrompt, TeamPlaytestFeedbackPrompt } from "../../modules/team";
 import { NotificationContainer } from "../ui/NotificationContainer";
 import { DialogContainer } from "../ui/DialogContainer";
 import { ResizableHandle } from "../ui/ResizableHandle";
@@ -57,7 +57,9 @@ import {
     readTeamHistoryCollapsed,
     teamHistoryWidth,
     TeamHistoryRail,
+    TeamConflictBar,
     TeamReconnectBar,
+    TeamSignInUnusedBar,
     useTeamDocuments,
 } from "../../modules/team/TeamHistoryRail";
 import { registerTeamHistoryBridge } from "../../modules/team/teamHistoryController";
@@ -915,12 +917,11 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
 
     return (
         <TeamProjectProvider surface={versionSurface}>
+        <TeamNotificationsProvider>
             <StoryCommentsTeamSyncMount />
-            <TeamRoleNotice />
             <TeamAssetRequestPrompt />
             <TeamPlaytestFeedbackPrompt />
-            <TeamEditingNotice />
-            <TeamAssetLockNotice />
+            <TeamEditingPeers />
             <div
                 {...windowRootProps}
                 className={`relative isolate h-screen w-screen flex flex-col bg-surface text-fg${backgroundUrl ? " nl-has-workspace-bg" : ""}`}
@@ -975,8 +976,6 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
                     }
                     controlBar={
                         <>
-                            {/* Team notifications, left of the window's own controls. */}
-                            <TeamNotificationsBell />
                             {/* The software update, directly left of the dock toggles, while there
                                 is one to show. */}
                             <UpdateIndicator />
@@ -999,6 +998,12 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
 
                 <ExperimentalNotice />
                 <TeamReconnectBar surface={teamDocuments} />
+                {teamDocuments.detached === null && <TeamSignInUnusedBar surface={versionSurface} />}
+                <TeamRoleNotice />
+                <TeamAssetLockNotice />
+                {teamHistoryCollapsed && (
+                    <TeamConflictBar surface={teamDocuments} onOpen={() => setTeamHistoryCollapsed(false)} />
+                )}
 
                 {/* Main Content. `isolate` seals every z-index inside the docks and the editors into
                     this row, so the window-level layers above it - the floating story preview, the
@@ -1164,10 +1169,12 @@ export function WorkspaceLayout({ title, iconSrc }: WorkspaceLayoutProps) {
                 <WorkspaceHistoryMenu />
                 {/* The toast stack is told what it may not reach over. The right selector rail is a
                     permanent column of controls and the status bar is a permanent row of them; a
-                    card parked on either takes it away for as long as the card is up. */}
-                <NotificationContainer rightInset={RAIL_SELECTOR_WIDTH} bottomInset={statusBarHeight} />
+                    card parked on either takes it away for as long as the card is up. The lines above
+                    the content area - reconnecting, what an account may edit - are the same. */}
+                <NotificationContainer rightInset={RAIL_SELECTOR_WIDTH} bottomInset={statusBarHeight} areaRef={contentAreaRef} />
                 <DialogContainer />
             </div>
+        </TeamNotificationsProvider>
         </TeamProjectProvider>
     );
 }

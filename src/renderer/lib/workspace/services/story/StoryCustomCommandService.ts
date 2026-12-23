@@ -113,6 +113,11 @@ export class StoryCustomCommandService extends Service<StoryCustomCommandService
         return this.document;
     }
 
+    /** The file is on disk and could not be read, so the list is empty without the project having none. */
+    public isUnreadable(): boolean {
+        return this.unreadable !== null;
+    }
+
     public documentOrNull(): StoryCustomCommandDocument | null {
         return this.document;
     }

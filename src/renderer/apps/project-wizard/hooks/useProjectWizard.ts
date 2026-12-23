@@ -77,6 +77,8 @@ export function useProjectWizard() {
      * choice they just made as though it had not been made.
      */
     const [addressGiven, setAddressGiven] = useState(false);
+    /** What the project this window was handed is called, while it is still the one being cloned. */
+    const [givenTitle, setGivenTitle] = useState<string | null>(null);
 
     const [projectData, setProjectData] = useState<ProjectData>(defaultProjectData);
 
@@ -156,6 +158,7 @@ export function useProjectWizard() {
                     // author's to choose, and it is chosen through the native picker there.
                     setCurrentStep("source");
                     setAddressGiven(true);
+                    setGivenTitle(props.data?.remoteTitle ?? null);
                     setProjectData(prev => ({ ...prev, remoteUrl }));
                     return;
                 }
@@ -406,6 +409,7 @@ export function useProjectWizard() {
         // Changing it is the author saying the project they were handed is not the one they
         // meant, so the list of projects to choose from comes back.
         setAddressGiven(false);
+        setGivenTitle(null);
     }, []);
 
     /**
@@ -512,6 +516,8 @@ export function useProjectWizard() {
             return;
         }
         setCurrentStep(target);
+        // Back at the question this window came with answered: it is being asked again.
+        if (target === "origin") setAddressGiven(false);
         // Clear location validation errors when leaving the page that owns the location field
         if (ownsLocation(currentStep) && !ownsLocation(target)) {
             setValidationErrors(prev => ({
@@ -556,6 +562,7 @@ export function useProjectWizard() {
             return;
         }
         setCurrentStep(target);
+        if (target === "origin") setAddressGiven(false);
         if (ownsLocation(currentStep) && !ownsLocation(target)) {
             setValidationErrors(prev => ({ ...prev, location: undefined, directory: undefined }));
             setLocationInputDirty(false);
@@ -726,6 +733,7 @@ export function useProjectWizard() {
         importFailure,
         publishTo,
         addressGiven,
+        givenTitle,
         locationInputDirty,
         locationInputFocused,
         appIdManuallyEdited,

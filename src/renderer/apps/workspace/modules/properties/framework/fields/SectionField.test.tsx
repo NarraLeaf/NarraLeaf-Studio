@@ -68,4 +68,26 @@ describe("SectionField", () => {
         expect(container.querySelector("[data-help-topic]")).toBeNull();
         expect(queryByRole("button", { name: "help.ui.openTopic" })).toBeNull();
     });
+
+    it("folds and opens from the heading, whose row holds the space around it", () => {
+        const { getByRole, queryByTestId } = render(<SectionField field={section()} data={{}} onSaving={() => {}} />);
+        const toggle = getByRole("button", { name: "Navigation" });
+        const row = toggle.parentElement!;
+
+        // The toggle's cover is laid out against the row, so the row's padding is what it answers for.
+        expect(row.classList).toContain("relative");
+        expect(toggle.classList).toContain("after:inset-0");
+        // Open: up to its own divider, and down to just above the first field.
+        expect(row.classList).toContain("pt-4");
+        expect(row.classList).toContain("pb-2");
+
+        fireEvent.click(toggle);
+        expect(queryByTestId("inside")).toBeNull();
+        expect(toggle.getAttribute("aria-expanded")).toBe("false");
+        // Folded: the row runs down to the next section's divider.
+        expect(row.classList).toContain("pb-4");
+
+        fireEvent.click(toggle);
+        expect(queryByTestId("inside")).not.toBeNull();
+    });
 });

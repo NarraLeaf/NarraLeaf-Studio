@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { StoryScene } from "@shared/types/story";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useTextEditorViewOptions } from "../../assets/editors/text/useTextEditorViewOptions";
@@ -13,7 +14,8 @@ import {
     shouldAdoptNarralangPrint,
 } from "./narralangEdit";
 import { narralangReasonText, type NarralangIssueRow } from "./narralangIo";
-import type { NarralangCommitOutcome } from "./useNarralangCommit";
+import type { ScriptRecovery } from "@/lib/workspace/services/story/StoryService";
+import type { NarralangCommitOutcome, WatchScriptRejection } from "./useNarralangCommit";
 
 /**
  * Breathing room above the first line and below the last.
@@ -69,6 +71,8 @@ function loadNarralangMonaco(): Promise<typeof NarralangMonaco> {
  */
 export type NarralangScriptViewProps = {
     text: string;
+    base: StoryScene | null;
+    flushRef: { current: (() => boolean) | null };
     rows: readonly NarralangIssueRow[];
     /** False until the first print lands, which is the only time this view has nothing to show. */
     ready: boolean;
@@ -76,9 +80,13 @@ export type NarralangScriptViewProps = {
     editable: boolean;
     /** What Monaco says when it refuses a keystroke. The gate's reason, or the freeze's. */
     readOnlyReason: string;
-    commit: (text: string) => NarralangCommitOutcome;
+    commit: (text: string, base: StoryScene | null) => NarralangCommitOutcome;
+    watchRejection: WatchScriptRejection;
     breakMerge: () => void;
 };
+
+type ScriptPrint = Pick<NarralangScriptViewProps, "base" | "text">;
+type SaveFailure = "conflict" | "unavailable" | null;
 
 export function NarralangScriptView(props: NarralangScriptViewProps) {
     const { t, tn } = useTranslation();
@@ -86,6 +94,8 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
     const editorRef = useRef<NarralangMonaco.monaco.editor.IStandaloneCodeEditor | null>(null);
     const monacoRef = useRef<typeof NarralangMonaco | null>(null);
     const [mounted, setMounted] = useState(false);
+    const [recoveries, setRecoveries] = useState<ScriptRecovery[]>([]);
+    const [failure, setFailure] = useState<SaveFailure>(null);
     const [diagnostics, setDiagnostics] = useState<readonly NarralangParseDiagnostic[]>([]);
     /** The header names another scene. Held until the header agrees again, or the buffer is replaced. */
     const [renameIgnored, setRenameIgnored] = useState(false);
@@ -95,8 +105,8 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
      * effect's dependency list. The editor is created once for the life of the view; listing any of
      * them would dispose and rebuild it on the next print, which is every few seconds while writing.
      */
-    const textRef = useRef(props.text);
-    textRef.current = props.text;
+    const printRef = useRef<ScriptPrint>(props);
+    printRef.current = props;
     const viewOptions = useTextEditorViewOptions();
     const viewOptionsRef = useRef(viewOptions);
     viewOptionsRef.current = viewOptions;
@@ -110,15 +120,16 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
     breakMergeRef.current = props.breakMerge;
 
     /** The last text this view is answerable for: a print it adopted, or a buffer it committed. */
-    const settledRef = useRef(props.text);
+    const settledRef = useRef<ScriptPrint>(props);
     /** A print that arrived while the author was in the editor, waiting for them to leave. */
-    const pendingPrintRef = useRef<string | null>(null);
+    const pendingPrintRef = useRef<ScriptPrint | null>(null);
+    const retryRef = useRef(false);
     const focusedRef = useRef(false);
     /** True while this component is the one writing the model, so its own write is not an edit. */
     const applyingRef = useRef(false);
     const commitTimerRef = useRef<number | null>(null);
     /** Set once Monaco is up; the print effect below is the only other caller. */
-    const adoptRef = useRef<((text: string) => void) | null>(null);
+    const adoptRef = useRef<((print: ScriptPrint) => void) | null>(null);
 
     useEffect(() => {
         const host = hostRef.current;
@@ -137,9 +148,10 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
 
         // The last commit runs from the teardown, by which time this component is on its way out and
         // has nowhere to put a diagnostic.
-        const report = (next: readonly NarralangParseDiagnostic[], renamed = false): void => {
+        const report = (next: readonly NarralangParseDiagnostic[], renamed = false, reason: SaveFailure = null): void => {
             if (!cancelled) {
                 setDiagnostics(next);
+                setFailure(reason);
                 setRenameIgnored(renamed);
             }
         };
@@ -154,26 +166,33 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
         const runCommit = (): NarralangCommitOutcome => {
             clearTimer();
             const model = editorRef.current?.getModel();
-            if (!model || !editableRef.current) {
-                return { kind: "unavailable", diagnostics: [], renameIgnored: false };
-            }
-            const text = model.getValue();
-            if (text === settledRef.current) {
+            const text = model?.getValue();
+            if (text === undefined || (!retryRef.current && text === settledRef.current.text)) {
+                if (text !== undefined) report([]);
                 return { kind: "unchanged", diagnostics: [], renameIgnored: false };
             }
-            const outcome = commitRef.current(text);
-            if (outcome.kind === "refused") {
-                report(outcome.diagnostics, outcome.renameIgnored);
-                return outcome;
+            let outcome: NarralangCommitOutcome = { kind: "unavailable", diagnostics: [], renameIgnored: false };
+            if (editableRef.current) {
+                try {
+                    outcome = commitRef.current(text, settledRef.current.base);
+                } catch {
+                    // Keep the draft dirty for a retry if the document or sink failed during the write.
+                }
             }
-            report([], outcome.renameIgnored);
-            if (outcome.kind !== "unavailable") {
-                settledRef.current = text;
-                // Whatever print was waiting describes the document before this write, so applying it
-                // on blur would put the author's own paragraph back the way it was.
-                pendingPrintRef.current = null;
+            const { kind } = outcome;
+            report(outcome.diagnostics, outcome.renameIgnored, kind === "unavailable" || kind === "conflict" ? kind : null);
+            if (kind === "committed" || kind === "unchanged") {
+                retryRef.current = false;
+                settledRef.current = { text, base: outcome.base ?? settledRef.current.base };
+                if (kind === "committed") pendingPrintRef.current = null;
             }
             return outcome;
+        };
+
+        const { flushRef } = props;
+        flushRef.current = () => {
+            const { kind } = runCommit();
+            return kind === "committed" || kind === "unchanged";
         };
 
         void loadNarralangMonaco().then(studio => {
@@ -183,7 +202,7 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
             studio.defineStudioMonacoTheme();
             const editor = studio.monaco.editor.create(host, {
                 ...studio.WORKER_FREE_EDITOR_OPTIONS,
-                value: textRef.current,
+                value: printRef.current.text,
                 language: studio.installNarralangLanguage(),
                 theme: studio.STUDIO_MONACO_THEME,
                 automaticLayout: true,
@@ -209,13 +228,14 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
             // The model was seeded with whatever the latest print was at this moment, which is not
             // necessarily the one the first render saw. Without this the buffer would look dirty
             // before a key had been pressed, and no print would ever be allowed to replace it.
-            settledRef.current = textRef.current;
+            settledRef.current = printRef.current;
 
-            const adopt = (text: string): void => {
+            const adopt = (print: ScriptPrint): void => {
+                const { text } = print;
                 const model = editor.getModel();
                 if (!model || model.getValue() === text) {
                     pendingPrintRef.current = null;
-                    settledRef.current = text;
+                    settledRef.current = print;
                     return;
                 }
                 const state = editor.saveViewState();
@@ -228,7 +248,7 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
                 if (state) {
                     editor.restoreViewState(state);
                 }
-                settledRef.current = text;
+                settledRef.current = print;
                 pendingPrintRef.current = null;
                 report([]);
                 // The document moved without this buffer, so the next thing typed is a separate step.
@@ -256,15 +276,15 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
                 // `committed`: a print of this scene is already on its way and the one being held
                 // describes the document before the write, so applying it would put the author's own
                 // paragraph back the way it was for as long as it takes the next print to land.
-                if (outcome.kind === "committed" || pending === null || !model) {
+                if (retryRef.current || outcome.kind === "committed" || pending === null || !model) {
                     return;
                 }
                 // The same predicate as on arrival, and it is load-bearing here: a commit that was
                 // REFUSED leaves the buffer dirty, and adopting over it would throw away the text the
                 // author has to come back and fix.
                 if (shouldAdoptNarralangPrint(
-                    { settled: settledRef.current, buffer: model.getValue(), focused: false },
-                    pending,
+                    { settled: settledRef.current.text, buffer: model.getValue(), focused: false },
+                    pending.text,
                 )) {
                     adopt(pending);
                 }
@@ -273,11 +293,22 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
             monacoRef.current = studio;
             editorRef.current = editor;
             adoptRef.current = adopt;
+            const stopWatching = props.watchRejection(draft => {
+                // A newer keystroke wins over a late refusal. Restore the exact submitted text
+                // only in a clean model, including one just created after closing the panel.
+                if (editor.getModel()?.getValue() === settledRef.current.text) {
+                    adopt({ text: draft.text, base: draft.local });
+                }
+                pendingPrintRef.current = null;
+                retryRef.current = true;
+                report([], false, "unavailable");
+            }, setRecoveries);
             setMounted(true);
 
             dispose = () => {
                 // The last thing the author typed, on the way out. `runCommit` is a no-op when the
                 // buffer already matches the document, so closing a view nobody edited writes nothing.
+                stopWatching();
                 runCommit();
                 breakMergeRef.current();
                 clearTimer();
@@ -294,6 +325,7 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
         });
 
         return () => {
+            flushRef.current = null;
             cancelled = true;
             clearTimer();
             dispose?.();
@@ -306,7 +338,7 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
     useEffect(() => {
         const editor = editorRef.current;
         const model = editor?.getModel();
-        if (!editor || !model) {
+        if (!editor || !model || retryRef.current) {
             return;
         }
         const adopt = adoptRef.current;
@@ -314,17 +346,20 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
             return;
         }
         const allowed = shouldAdoptNarralangPrint(
-            { settled: settledRef.current, buffer: model.getValue(), focused: focusedRef.current },
+            { settled: settledRef.current.text, buffer: model.getValue(), focused: focusedRef.current },
             props.text,
         );
         if (allowed) {
-            adopt(props.text);
+            adopt(props);
             return;
         }
-        if (props.text !== model.getValue()) {
-            pendingPrintRef.current = props.text;
+        if (props.text === model.getValue()) {
+            pendingPrintRef.current = null;
+            if (props.text === settledRef.current.text) settledRef.current = props;
+        } else {
+            pendingPrintRef.current = props;
         }
-    }, [mounted, props.ready, props.text]);
+    }, [props.ready, props.text, props.base]);
 
     useEffect(() => {
         editorRef.current?.updateOptions({
@@ -403,9 +438,23 @@ export function NarralangScriptView(props: NarralangScriptViewProps) {
                     </div>
                 )}
             </div>
-            {/* The two things the marked lines cannot say for themselves: that nothing was written,
-                and that one edit was read and not obeyed. Present only while each is true, and
-                statements rather than instructions — the marks already say which lines and why. */}
+            {recoveries.length > 0 && (
+                <details className="max-h-40 shrink-0 overflow-auto border-t border-edge bg-warning/10 px-3 py-1 text-2xs">
+                    <summary className="cursor-pointer text-warning">{t("workspace.shell.statusBar.saveFailed")}</summary>
+                    {recoveries.map(({ text, dismiss }) => (
+                        <div key={text}>
+                            <textarea readOnly className="w-full select-text font-mono" rows={4} value={text}
+                                aria-label={t("workspace.shell.statusBar.saveFailed")} />
+                            <button type="button" onClick={dismiss}>{t("workspace.shell.team.docs.dismiss")}</button>
+                        </div>
+                    ))}
+                </details>
+            )}
+            {failure && (
+                <div role="alert" className="shrink-0 border-t border-edge bg-warning/10 px-3 py-1 text-2xs text-warning">
+                    {failure === "conflict" ? t("story.structuralOps.moveRows.refused") : t("workspace.shell.statusBar.saveFailed")}
+                </div>
+            )}
             {props.editable && (diagnostics.length > 0 || renameIgnored) ? (
                 <div className="flex shrink-0 flex-col gap-0.5 border-t border-edge bg-warning/10 px-3 py-1 text-2xs text-warning">
                     {diagnostics.length > 0 ? (

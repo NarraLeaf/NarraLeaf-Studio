@@ -55,8 +55,13 @@ export interface HistoryScope<S = any> {
     label: HistoryLabel;
     /** The state as it stands, or null when it cannot be read right now (document not loaded). */
     capture: () => S | null;
-    /** Put the state back. Must not itself record history - the service suppresses that anyway. */
-    apply: (snapshot: S) => void;
+    /**
+     * Put the state back. Must not itself record history - the service suppresses that anyway.
+     *
+     * `from` is the side of the step being left. A snapshot that also holds state other stacks edit
+     * needs it to tell what this step changed from what somebody else did since.
+     */
+    apply: (snapshot: S, from: S) => void;
     /** Overrides {@link DEFAULT_HISTORY_LIMIT} for this scope only. */
     limit?: number;
 }
@@ -163,6 +168,17 @@ type HeldGroupMember = {
     state: { applied: boolean };
 };
 
+/**
+ * Edits an editor has already made and not yet recorded: it is waiting for a run of them to go quiet
+ * before it leaves one step. See {@link HistoryService.registerOpenEdit}.
+ */
+export type HistoryOpenEdit = {
+    /** Whether anything is waiting to be recorded. */
+    isOpen(): boolean;
+    /** Record it now. A no-op when nothing is waiting. */
+    close(): void;
+};
+
 export class HistoryService extends Service<HistoryService> implements IHistoryService {
     private readonly scopes = new Map<HistoryScopeId, HistoryScope>();
     private readonly stacks = new Map<HistoryScopeId, HistoryStack>();
@@ -171,6 +187,7 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
     /** Stacks something still needs, by how many holders; never evicted. See {@link hold}. */
     private readonly holds = new Map<HistoryScopeId, number>();
     private readonly events = new EventEmitter<HistoryEvents>();
+    private readonly openEdits = new Map<HistoryScopeId, Set<HistoryOpenEdit>>();
     private activeScopeId: HistoryScopeId | null = null;
     private defaultLimit = DEFAULT_HISTORY_LIMIT;
     /**
@@ -289,6 +306,21 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
         );
     }
 
+    /**
+     * Tell the service about an editor that records a run of edits only once it has gone quiet, so
+     * the run is recorded before anything else happens on that stack. An undo pressed while it was
+     * still waiting used to take back the step before it and leave the run in no step at all; a step
+     * pushed meanwhile would have gone under it. Returns the disposer.
+     */
+    public registerOpenEdit(scopeId: HistoryScopeId, edit: HistoryOpenEdit): () => void {
+        const edits = this.openEdits.get(scopeId) ?? new Set<HistoryOpenEdit>();
+        edits.add(edit);
+        this.openEdits.set(scopeId, edits);
+        return () => {
+            edits.delete(edit);
+        };
+    }
+
     /** Record an edit whose end state is already known. Skipped when the two sides are equal. */
     public pushSnapshot<S>(
         scopeId: HistoryScopeId,
@@ -365,6 +397,33 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
             }),
             request,
         );
+    }
+
+    /** Keep send order for a team transaction whose server reply is still outstanding. */
+    public reserveTeamCommand(
+        scopeId: HistoryScopeId,
+        request: HistoryPushRequest & {
+            undo: HistoryCommandBody["undo"];
+            redo: HistoryCommandBody["redo"];
+            dispose?: () => void;
+            fold?: HistoryCommandBody["fold"];
+            payload?: unknown;
+        },
+    ): (landed: boolean, prefix?: HistoryCommandBody) => void {
+        if (this.suppressionDepth > 0) {
+            request.dispose?.();
+            return () => {};
+        }
+        const entry = createCommandEntry({ ...request, scopeId, now: Date.now(), waitsOnly: true });
+        const stack = this.ensureStack(scopeId);
+        const retained = stack.reserveCommand(entry, { now: entry.createdAt, mergeWindowMs: request.mergeWindowMs });
+        this.touch(scopeId);
+        this.events.emit("changed", { scopeId, cause: "record" });
+        return (landed, prefix) => {
+            if (stack.settleCommand(retained, landed, prefix)) {
+                this.events.emit("changed", { scopeId, cause: landed ? "record" : "clear" });
+            }
+        };
     }
 
     /**
@@ -536,7 +595,7 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
 
     public canUndo(scopeId?: HistoryScopeId): boolean {
         const id = scopeId ?? this.activeScopeId;
-        return !!id && !!this.stacks.get(id)?.canUndo();
+        return !!id && (!!this.stacks.get(id)?.canUndo() || this.hasOpenEdit(id));
     }
 
     public canRedo(scopeId?: HistoryScopeId): boolean {
@@ -664,6 +723,7 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
         this.stacks.clear();
         this.touchOrder.length = 0;
         this.holds.clear();
+        this.openEdits.clear();
         this.activeScopeId = null;
         this.suppressionDepth = 0;
         this.pending = null;
@@ -718,6 +778,7 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
             // A snapshot of a document a team server owns: see {@link managed}.
             return false;
         }
+        this.closeOpenEdits(entry.scopeId);
         const stack = this.ensureStack(entry.scopeId);
         stack.push(entry, { now: entry.createdAt, mergeWindowMs: request.mergeWindowMs });
         this.touch(entry.scopeId);
@@ -725,11 +786,26 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
         return true;
     }
 
+    private hasOpenEdit(scopeId: HistoryScopeId): boolean {
+        return [...(this.openEdits.get(scopeId) ?? [])].some(edit => edit.isOpen());
+    }
+
+    /** While recording is off the edits would be closed into nothing, so they are left waiting. */
+    private closeOpenEdits(scopeId: HistoryScopeId): void {
+        if (this.suppressionDepth > 0) {
+            return;
+        }
+        for (const edit of [...(this.openEdits.get(scopeId) ?? [])]) {
+            edit.close();
+        }
+    }
+
     private step(direction: "undo" | "redo", scopeId?: HistoryScopeId): boolean {
         const id = scopeId ?? this.activeScopeId;
         if (!id || this.pending || getProjectWriteFreeze()) {
             return false;
         }
+        this.closeOpenEdits(id);
         const stack = this.stacks.get(id);
         if (!stack) {
             return false;
@@ -838,7 +914,12 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
         }
 
         if (entry.body.kind === "snapshot") {
-            scope.apply(direction === "undo" ? entry.body.before.value : entry.body.after.value);
+            const { before, after } = entry.body;
+            if (direction === "undo") {
+                scope.apply(before.value, after.value);
+            } else {
+                scope.apply(after.value, before.value);
+            }
             return;
         }
 
@@ -848,13 +929,13 @@ export class HistoryService extends Service<HistoryService> implements IHistoryS
             const present = scope.capture();
             if (present === null) throw new Error(`Cannot capture history scope "${entry.scopeId}"`);
             entry.body.after = { value: present };
-            scope.apply(entry.body.before.value);
+            scope.apply(entry.body.before.value, present);
             return;
         }
         if (!entry.body.after) {
             throw new Error(`Nothing to redo for history entry ${entry.id}`);
         }
-        scope.apply(entry.body.after.value);
+        scope.apply(entry.body.after.value, entry.body.before.value);
     }
 
     private ensureStack(scopeId: HistoryScopeId): HistoryStack {

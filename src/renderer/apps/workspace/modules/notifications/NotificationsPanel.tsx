@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { AlertTriangle, CheckCircle2, Info, Trash2, XCircle } from "lucide-react";
 import { useWorkspace } from "../../context";
+import { TeamNotificationList, useTeamNotifications } from "../team/TeamNotifications";
 import { useTranslation } from "@/lib/i18n";
 import { Services } from "@/lib/workspace/services/services";
 import { UIService } from "@/lib/workspace/services/core/UIService";
@@ -23,9 +24,10 @@ function formatTime(timestamp: number, locale: string): string {
 }
 
 /**
- * Notification center as a right-dock panel: the ring-buffered toast history (dismissed ones
- * included) with a one-click clear. Being mounted marks the history as seen, so the bell badge
- * resets however the panel was reached (bell click or rail icon).
+ * Notifications as a right-dock panel. The team's first, where the project is on a server that keeps
+ * them, and then the workspace's own: the ring-buffered toast history (dismissed ones
+ * included) with a one-click clear. Being mounted marks the history as seen, so the status-bar
+ * entry's badge resets however the panel was reached (status-bar entry or rail icon).
  */
 export function NotificationsPanel() {
     const { t, tn, locale } = useTranslation();
@@ -44,9 +46,13 @@ export function NotificationsPanel() {
         }
     }, [notifications, history]);
 
+    const team = useTeamNotifications();
+
     return (
-        <div className="flex h-full flex-col">
-            <div className="flex shrink-0 items-center justify-end px-3 pt-2 pb-1">
+        <div className="flex h-full flex-col overflow-y-auto">
+            {team !== null && <TeamNotificationList state={team} />}
+            <div className="flex min-h-9 shrink-0 items-center justify-between px-3 pt-2 pb-1">
+                <span className="text-2xs text-fg-subtle">{team !== null && t("workspace.shell.notifications.workspace")}</span>
                 {history.length > 0 && (
                     <button
                         type="button"
@@ -59,12 +65,12 @@ export function NotificationsPanel() {
                     </button>
                 )}
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="flex-1">
                 {/* Nothing has been notified. There is no action to offer — entries arrive on their
                     own — so the empty state is one quiet line saying the history is genuinely empty,
                     which beats a blank panel that reads as a failed render. */}
                 {history.length === 0 ? (
-                    <div className="flex h-full items-center justify-center px-3 text-center text-xs text-fg-subtle">
+                    <div className={team === null ? "flex h-full items-center justify-center px-3 text-center text-xs text-fg-subtle" : "px-3 pb-2 text-xs text-fg-subtle"}>
                         {t("workspace.shell.notifications.empty")}
                     </div>
                 ) : (

@@ -13,7 +13,7 @@ import { useIsDetachedHost } from "@/lib/components/layout";
 import { EditorComponentProps } from "../../types";
 import { useWorkspace } from "../../../context";
 import { Services } from "@/lib/workspace/services/services";
-import { useKeybindings, whenEditorFocused } from "@/apps/workspace/hooks";
+import { useCanvasDeleteKeys, useKeybindings, whenEditorFocused } from "@/apps/workspace/hooks";
 import { isDeferredWriteAllowed, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { useRegistry } from "@/apps/workspace/registry";
 import type { EditorLayout } from "@/apps/workspace/registry/types";
@@ -174,6 +174,7 @@ import {
 } from "@/lib/workspace/services/ui-editor/blueprint/fnCatalog";
 import { readBlueprintElementRefParams } from "@/lib/ui-editor/blueprint-nodes/built-in/elementRefUtils";
 import { UISurfaceEditorTab } from "@/apps/workspace/modules/ui-editor/editors/UISurfaceEditorTab";
+import { showUiSurfaceEditorTab } from "@/apps/workspace/modules/ui-editor/openUiSurfaceEditorTab";
 import { FileCode2, PanelsTopLeft, SquareArrowOutUpRight } from "lucide-react";
 import {
     clearElementBindingCompletion,
@@ -1488,7 +1489,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
             const tabPayload = isComponentDefinitionGraph && payload.componentId
                 ? { componentId: payload.componentId }
                 : { surfaceId: surface.id };
-            openEditorTab({
+            showUiSurfaceEditorTab({
                 id: isComponentDefinitionGraph && payload.componentId ? getComponentTabId(payload.componentId) : getSurfaceTabId(surface.id),
                 title: surface.name,
                 icon: <PanelsTopLeft className="w-4 h-4" />,
@@ -1496,7 +1497,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
                 payload: tabPayload,
                 closable: true,
                 modified: false,
-            });
+            }, openEditorTab);
         },
         [
             blueprintDocumentService,
@@ -2482,6 +2483,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
     }, [freeze.frozen, historyService, localBp, payload.blueprintId]);
 
     const [memberPanelFocusContained, setMemberPanelFocusContained] = useState(false);
+    const deleteKeys = useCanvasDeleteKeys(tabId);
 
     useEffect(() => {
         setMemberPanelState(
@@ -2597,7 +2599,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
                         dragConnectCreate={dragConnectCreate}
                         onAddNodeAtFlowPositionAndConnect={onAddGraphNodeAtFlowPositionAndConnect}
                         paletteContext={paletteContext}
-                        deleteKeyCode={memberPanelFocusContained ? null : undefined}
+                        deleteKeyCode={memberPanelFocusContained ? null : deleteKeys}
                         dynamicSelectOptions={dynamicSelectOptions}
                         dynamicSelectOptionsByNodeId={dynamicSelectOptionsByNodeId}
                         diagnostics={diagnostics}

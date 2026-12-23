@@ -39,6 +39,8 @@ function setup(options: {
     editorMode?: EditorMode;
     showConfirm?: () => Promise<boolean>;
     scene?: StoryScene;
+    selection?: string[];
+    activeBlockId?: string;
     /** Where the rows land. A second editor on a second scene is what moving a line looks like. */
     sceneId?: string;
     localizationService?: unknown;
@@ -85,8 +87,8 @@ function setup(options: {
         projectPath: "D:/projects/here",
         projectName: "Here",
         projectIdentifier: "com.example.here",
-        selectedBlockIds: new Set<string>(options.scene ? Object.keys(options.scene.blocks) : []),
-        activeBlockId: null,
+        selectedBlockIds: new Set<string>(options.selection ?? Object.keys(options.scene?.blocks ?? {})),
+        activeBlockId: options.activeBlockId ?? null,
         visibleRows: [],
         editorMode: options.editorMode ?? ({ kind: "idle" } as EditorMode),
         insertInputRef: { current: null },
@@ -98,8 +100,106 @@ function setup(options: {
         ...spies,
     };
     const { result } = renderHook(() => useStorySceneClipboardHandlers(params));
-    return { result, storyService, frozen, plainPasteRequestedRef, showNotification, ...spies };
+    return {
+        result, storyService, frozen, plainPasteRequestedRef, showNotification, ...spies,
+        setActiveBlockId: params.setActiveBlockId, setSelectedBlockIds: params.setSelectedBlockIds,
+    };
 }
+
+function copyEvent() {
+    const written = new Map<string, string>();
+    return {
+        written,
+        event: {
+            preventDefault: () => undefined,
+            clipboardData: { setData: (mime: string, value: string) => void written.set(mime, value) },
+        } as unknown as ClipboardEvent<HTMLDivElement>,
+    };
+}
+
+function blocksPasteEvent(payload: string): ClipboardEvent<HTMLDivElement> {
+    return {
+        target: document.body,
+        preventDefault: () => undefined,
+        nativeEvent: { shiftKey: false },
+        clipboardData: { getData: (mime: string) => (mime === STORY_ACTIONS_MIME ? payload : "") },
+    } as unknown as ClipboardEvent<HTMLDivElement>;
+}
+
+describe("pasting a selection after a branch heading", () => {
+    const scene: StoryScene = {
+        ...SCENE,
+        rootBlockIds: ["condition", "line"],
+        blocks: {
+            condition: { id: "condition", kind: "control", payload: { control: "condition" }, parentId: null, childrenIds: ["branch"] },
+            branch: { id: "branch", kind: "control", payload: { control: "conditionBranch", branch: "if" }, parentId: "condition", childrenIds: [] },
+            line: { id: "line", kind: "nodeAction", parentId: null, childrenIds: [],
+                payload: { action: "narration", text: { textId: "text", role: "narration", value: "Outside" } } },
+        },
+    };
+
+    function paste(selection: string[], activeBlockId = "branch", source = scene) {
+        const copied = copyEvent();
+        setup({ scene: source, selection }).result.current.copySelectionToClipboard(copied.event);
+        const target = setup({ scene, selection: [], activeBlockId });
+        const payload = copied.written.get(STORY_ACTIONS_MIME)!;
+        expect(JSON.parse(payload).roots.map(({ block }: { block: StoryBlock }) => block.id)).toEqual(selection);
+        const event = blocksPasteEvent(payload);
+        event.preventDefault = vi.fn();
+        target.result.current.handlePaste(event);
+        expect(event.preventDefault).toHaveBeenCalledOnce();
+        return target;
+    }
+
+    it.each([["branch", "line"], ["line", "branch"]])("refuses %s then %s before recording an undo step", (first, second) => {
+        const target = paste([first, second]);
+        expect(target.storyService.insertBlocks).not.toHaveBeenCalled();
+        expect(target.recordHistory).not.toHaveBeenCalled();
+        expect(target.setActiveBlockId).not.toHaveBeenCalled();
+        expect(target.setSelectedBlockIds).not.toHaveBeenCalled();
+    });
+
+    it("skips a plain paste if the target scene was removed before insertion", () => {
+        const target = setup({ scene, selection: [], activeBlockId: "branch", stories: [{ id: "story-1", document: { scenes: {} } }] });
+        target.result.current.handlePaste(pasteEvent("Outside"));
+        expect(target.storyService.insertBlocks).not.toHaveBeenCalled();
+        expect(target.recordHistory).not.toHaveBeenCalled();
+    });
+
+    it("refuses a branch at scene level", () => {
+        const target = paste(["branch"], "line");
+        expect(target.storyService.insertBlocks).not.toHaveBeenCalled();
+        expect(target.recordHistory).not.toHaveBeenCalled();
+    });
+
+    it("checks nested rows before inserting even a valid root", () => {
+        const broken = structuredClone(scene);
+        broken.blocks.condition.childrenIds.push("line");
+        broken.blocks.line.parentId = "condition";
+        broken.rootBlockIds = ["condition"];
+        const target = paste(["condition"], "line", broken);
+        expect(target.storyService.insertBlocks).not.toHaveBeenCalled();
+        expect(target.recordHistory).not.toHaveBeenCalled();
+    });
+
+    it.each([["branch", "condition"], ["line", "branch"]])("places a single %s under %s", (id, parentId) => {
+        const target = paste([id]);
+        expect(target.recordHistory).toHaveBeenCalledOnce();
+        expect(target.storyService.insertBlocks.mock.calls[0][2]).toMatchObject([{ target: { parentId } }]);
+    });
+
+    it("preserves order and rebinds the subtree in one undo step", () => {
+        const target = paste(["condition", "line"], "line");
+        expect(target.recordHistory).toHaveBeenCalledOnce();
+        expect(target.storyService.insertBlocks).toHaveBeenCalledOnce();
+        const inserts = target.storyService.insertBlocks.mock.calls[0][2];
+        expect(inserts).toMatchObject([
+            { block: { payload: { control: "condition" } }, target: { parentId: null } },
+            { block: { payload: { control: "conditionBranch" } }, target: { parentId: inserts[0].block.id } },
+            { block: { payload: { action: "narration" } }, target: { parentId: null } },
+        ]);
+    });
+});
 
 /** An insert slot with a line in it, which is what has a candidate popover open over the editor. */
 const INSERT_MODE: EditorMode = {
@@ -223,26 +323,6 @@ describe("translations travelling with copied rows", () => {
                 },
             },
         };
-    }
-
-    function copyEvent() {
-        const written = new Map<string, string>();
-        return {
-            written,
-            event: {
-                preventDefault: () => undefined,
-                clipboardData: { setData: (mime: string, value: string) => void written.set(mime, value) },
-            } as unknown as ClipboardEvent<HTMLDivElement>,
-        };
-    }
-
-    function blocksPasteEvent(payload: string): ClipboardEvent<HTMLDivElement> {
-        return {
-            target: document.body,
-            preventDefault: () => undefined,
-            nativeEvent: { shiftKey: false },
-            clipboardData: { getData: (mime: string) => (mime === STORY_ACTIONS_MIME ? payload : "") },
-        } as unknown as ClipboardEvent<HTMLDivElement>;
     }
 
     /** The text id the paste minted, read off the block it handed the story service. */

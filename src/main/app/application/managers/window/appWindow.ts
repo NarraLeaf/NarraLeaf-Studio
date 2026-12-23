@@ -1,5 +1,5 @@
 import fs from "fs";
-import { dialog } from "electron";
+import { dialog, type WebFrameMain } from "electron";
 import { AppEventToken } from "@shared/types/app";
 import type { CommandLineRunEvent } from "@shared/types/commandLineRun";
 import { Namespace } from "@shared/types/ipc";
@@ -758,6 +758,7 @@ export class AppWindow<T extends WindowAppType = any> extends WindowProxy {
                 isMainFrame: event.isMainFrame,
                 windowType: this.getWindowType(),
                 appEntryPath: this.getApp().getAppEntry(this.getWindowType()),
+                pluginFrame: { initiatedByMainFrame: isSameFrame(event.initiator, webContents.mainFrame) },
             });
             if (decision.allowed) {
                 return;
@@ -1029,4 +1030,12 @@ function detachedWindowStatus(window: Electron.BrowserWindow): WindowVisibilityS
         return "minimized";
     }
     return window.isMaximized() ? "maximized" : "normal";
+}
+
+/**
+ * Whether two frame handles name the same frame. Compared by what identifies a frame rather than
+ * by object, so the answer does not depend on Electron handing back the same wrapper twice.
+ */
+function isSameFrame(a: WebFrameMain | null | undefined, b: WebFrameMain | null | undefined): boolean {
+    return Boolean(a && b && a.processId === b.processId && a.routingId === b.routingId);
 }

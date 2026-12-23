@@ -582,4 +582,116 @@ describe("SigningVault", () => {
             await expect(vault.pluginSecretAvailable("anything")).resolves.toBe(false);
         });
     });
+
+    /**
+     * Secrets a plugin's own agent authenticates with. Unlike a build secret these say whose they
+     * are, so the properties here are about one plugin never reaching another's, a value never
+     * being on disk in the clear, and a machine that cannot seal saying so rather than pretending.
+     */
+    describe("plugin runtime secrets", () => {
+        const KEY = "sk-author-typed-this";
+        const indexText = () => fs.readFile(path.join(root, "credentials.json"), "utf8");
+
+        it("seals the value, answers its state without it, and gives it back only to the plugin that stored it", async () => {
+            const vault = makeVault();
+            const stored = await vault.setPluginRuntimeSecret("narraleaf.sidechat", "anthropic", KEY);
+
+            expect(stored).toEqual({ name: "anthropic", state: "set", updatedAt: "2026-07-28T00:00:00.000Z" });
+            expect(await indexText()).not.toContain(KEY);
+            await expect(vault.resolvePluginRuntimeSecret("narraleaf.sidechat", "anthropic")).resolves.toBe(KEY);
+            await expect(vault.resolvePluginRuntimeSecret("narraleaf.other", "anthropic")).resolves.toBeNull();
+            await expect(vault.listPluginRuntimeSecrets("narraleaf.other")).resolves.toEqual([]);
+        });
+
+        it("replaces a value rather than keeping the old one behind the name", async () => {
+            const vault = makeVault();
+            await vault.setPluginRuntimeSecret("narraleaf.sidechat", "anthropic", KEY);
+            await vault.setPluginRuntimeSecret("narraleaf.sidechat", "anthropic", "sk-the-second");
+
+            await expect(vault.resolvePluginRuntimeSecret("narraleaf.sidechat", "anthropic")).resolves.toBe("sk-the-second");
+            await expect(vault.listPluginRuntimeSecrets("narraleaf.sidechat")).resolves.toEqual([
+                { name: "anthropic", state: "set", updatedAt: "2026-07-28T00:00:00.000Z" },
+            ]);
+        });
+
+        it("keeps one plugin's names apart, even where they could be read as another's", async () => {
+            const vault = makeVault();
+            await vault.setPluginRuntimeSecret("narraleaf", "sidechat.anthropic", "one");
+            await vault.setPluginRuntimeSecret("narraleaf.sidechat", "anthropic", "two");
+
+            await expect(vault.resolvePluginRuntimeSecret("narraleaf", "sidechat.anthropic")).resolves.toBe("one");
+            await expect(vault.resolvePluginRuntimeSecret("narraleaf.sidechat", "anthropic")).resolves.toBe("two");
+        });
+
+        it("records the name without the value on a machine whose keyring will not seal, and says so", async () => {
+            const vault = makeVault(fakeSealer(false));
+            const stored = await vault.setPluginRuntimeSecret("narraleaf.sidechat", "anthropic", KEY);
+
+            expect(stored.state).toBe("unavailable");
+            expect(await indexText()).not.toContain(KEY);
+            await expect(vault.resolvePluginRuntimeSecret("narraleaf.sidechat", "anthropic")).resolves.toBeNull();
+            await expect(vault.listPluginRuntimeSecrets("narraleaf.sidechat")).resolves.toEqual([
+                { name: "anthropic", state: "unavailable", updatedAt: "2026-07-28T00:00:00.000Z" },
+            ]);
+        });
+
+        it("reports a record this machine can no longer unseal as unavailable, not as set", async () => {
+            const vault = makeVault();
+            await vault.setPluginRuntimeSecret("narraleaf.sidechat", "anthropic", KEY);
+            const later = makeVault(fakeSealer(false));
+
+            await expect(later.listPluginRuntimeSecrets("narraleaf.sidechat")).resolves.toEqual([
+                { name: "anthropic", state: "unavailable", updatedAt: "2026-07-28T00:00:00.000Z" },
+            ]);
+        });
+
+        it("forgets one name and answers whether there was a record to forget", async () => {
+            const vault = makeVault();
+            await vault.setPluginRuntimeSecret("narraleaf.sidechat", "anthropic", KEY);
+
+            await expect(vault.forgetPluginRuntimeSecret("narraleaf.sidechat", "openai")).resolves.toBe(false);
+            await expect(vault.forgetPluginRuntimeSecret("narraleaf.other", "anthropic")).resolves.toBe(false);
+            await expect(vault.forgetPluginRuntimeSecret("narraleaf.sidechat", "anthropic")).resolves.toBe(true);
+            await expect(vault.resolvePluginRuntimeSecret("narraleaf.sidechat", "anthropic")).resolves.toBeNull();
+            expect(await indexText()).not.toContain(KEY);
+        });
+
+        it("leaves the file as it was for a machine that has none", async () => {
+            const vault = makeVault();
+            await vault.import(pfxImport());
+
+            expect(JSON.parse(await indexText())).not.toHaveProperty("pluginRuntimeSecrets");
+        });
+
+        it("drops a record whose key is not the one its own fields spell", async () => {
+            const vault = makeVault();
+            await vault.setPluginRuntimeSecret("narraleaf.sidechat", "anthropic", KEY);
+            const file = JSON.parse(await indexText());
+            await fs.writeFile(
+                path.join(root, "credentials.json"),
+                JSON.stringify({
+                    ...file,
+                    pluginRuntimeSecrets: [{ ...file.pluginRuntimeSecrets[0], key: "narraleaf.other@anthropic" }],
+                }),
+            );
+
+            // Found by neither name: a record whose key and fields disagree could be reached by
+            // one plugin and answered with another's value.
+            await expect(vault.resolvePluginRuntimeSecret("narraleaf.other", "anthropic")).resolves.toBeNull();
+            await expect(vault.resolvePluginRuntimeSecret("narraleaf.sidechat", "anthropic")).resolves.toBeNull();
+        });
+
+        it("keeps the credentials when the stored runtime list is unusable", async () => {
+            const vault = makeVault();
+            const credential = await vault.import(pfxImport());
+            const file = JSON.parse(await indexText());
+            await fs.writeFile(
+                path.join(root, "credentials.json"),
+                JSON.stringify({ ...file, pluginRuntimeSecrets: "nonsense" }),
+            );
+
+            await expect(vault.list()).resolves.toEqual([expect.objectContaining({ id: credential.id })]);
+            await expect(vault.listPluginRuntimeSecrets("narraleaf.sidechat")).resolves.toEqual([]);
+        });
+    });
 });

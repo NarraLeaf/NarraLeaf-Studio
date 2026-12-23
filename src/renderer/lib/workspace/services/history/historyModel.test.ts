@@ -86,12 +86,19 @@ describe("HistoryStack", () => {
     it("merges a command only when the older one folds the newer in", () => {
         const stack = new HistoryStack();
         const taken: unknown[] = [];
-        const command = (payload: string, now: number, fold?: (incoming: { payload?: unknown }) => boolean) =>
+        const command = (payload: string, now: number, fold?: (incoming: { payload?: unknown }) => boolean | "keep-label") =>
             createCommandEntry({ scopeId: "s", label: LABEL, undo: () => {}, redo: () => {}, mergeKey: "k", now, payload, fold });
         stack.push(command("a", 0, incoming => { taken.push(incoming.payload); return true; }), { now: 0 });
         stack.push(command("b", 10), { now: 10 });
         expect(stack.undoDepth).toBe(1);
         expect(taken).toEqual(["b"]);
+
+        // One that takes in a consequence of itself keeps its own name.
+        const kept = new HistoryStack();
+        kept.push({ ...command("a", 0, () => "keep-label"), label: { ...LABEL, params: { name: "edit" } } }, { now: 0 });
+        kept.push(command("b", 100), { now: 100 });
+        expect(kept.undoDepth).toBe(1);
+        expect(kept.peekUndo()?.label.params).toEqual({ name: "edit" });
 
         // A fold that declines keeps them apart, and so does the merge window.
         stack.breakMerge();
@@ -151,6 +158,37 @@ describe("HistoryStack", () => {
 
         stack.push(checkpoint("b", 10, "typing"), { now: 10 });
         expect(stack.undoDepth).toBe(2);
+    });
+
+    it("brings a pending tail back after the confirmed entry it merged into was trimmed", () => {
+        const stack = new HistoryStack(2);
+        const disposed: string[] = [];
+        const command = (payload: string, now: number, fold?: (incoming: { payload?: unknown }) => boolean) =>
+            createCommandEntry({
+                scopeId: "s", label: LABEL, undo: () => {}, redo: () => {}, mergeKey: "k", now, payload, fold,
+                dispose: () => disposed.push(payload),
+            });
+        const payloads = () => stack.listUndo().map(entry => (entry.body as { payload?: unknown }).payload);
+
+        const first = command("a", 0, () => true);
+        expect(stack.reserveCommand(first, { now: 0, mergeWindowMs: 800 })).toBe(first);
+        expect(stack.settleCommand(first, true)).toBe(true);
+        // The second reservation folds into the confirmed entry, so it has no group of its own.
+        expect(stack.reserveCommand(command("b", 10), { now: 10, mergeWindowMs: 800 })).toBe(first);
+        expect(payloads()).toEqual(["a"]);
+
+        // Confirmed steps carry the entry past the limit before the server answers the fold.
+        stack.push(command("c", 1000), { now: 1000 });
+        stack.push(command("d", 2000), { now: 2000 });
+        expect(payloads()).toEqual(["c", "d"]);
+
+        expect(stack.settleCommand(first, true)).toBe(true);
+        // Back below the steps sent after it; the next ordinary push trims it if still full.
+        expect(payloads()).toEqual(["a", "c", "d"]);
+
+        stack.clear();
+        // Trimmed once while it was reserved; being put back and cleared must not release it twice.
+        expect(disposed).toEqual(["a", "c", "d"]);
     });
 });
 

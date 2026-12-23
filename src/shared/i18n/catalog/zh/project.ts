@@ -489,9 +489,11 @@ export const project = {
         // 不叫「移动端方向」：它就在「移动端」小标题底下，重复那个词还会让标签在 318px 面板里换行。
         orientationTitle: "屏幕方向",
         orientationDescription: "移动端构建启动时锁定的屏幕方向",
+        playerDescription: "用于由 NarraLeaf Player 安装的 .nlgame 文件，其他构建不使用这些设置",
         publisherTitle: "发行者 ID",
-        publisherDescription: "游戏 ID 的前半段；留空时按作者名生成",
-        publisherPlaceholder: "mewbaka",
+        publisherDescription: "游戏 ID 的前半段；留空时按作者名生成。发布后修改会使它成为另一个游戏，原有存档不再可用",
+        publisherMissing: "发行者 ID 与作者均未填写时，标识符相同的他人游戏会在 NarraLeaf Player 中与本游戏互相覆盖",
+        publisherPlaceholder: "my-studio",
         playerGameIdPreview: "游戏 ID：{gameId}",
         playerWideTileTitle: "宽磁贴",
         playerWideTileDescription: "在 NarraLeaf Player 中按 2:1 显示；留空时使用项目图标",

@@ -2,7 +2,7 @@
 
 studio entry 的完整 host API（`PluginApp`）。系统协议与加载链路见 [plugin.md](./plugin.md)，创建手册见 [create-plugin.md](./create-plugin.md)，runtime entry 的 API 见 [runtime-api.md](./runtime-api.md)。
 
-studio entry 只在 workspace 窗口加载。插件 API 是一份显式白名单：`app.services` 只包含下面「app.services 一览」里的这些接口，不暴露宿主的 service registry；任何越界能力（工作区之外的文件系统、bash、权限授予）都必须经由 `app.privileged`，由主进程按插件身份逐次校验。插件通过白名单 API 完成的注册由宿主自动记录，插件卸载时会被强制回收，即使插件自身的 cleanup 遗漏了它们。
+studio entry 只在 workspace 窗口加载，第三方插件的在插件自己的帧里执行（[plugin.md](./plugin.md#studio-entry-在自己的帧里运行) 有边界说明和一张「在页面里曾经可以／在帧里」的对照表）。本页每一节写的都是两种情况下相同的 API；只在帧里不同的地方单独注明。插件 API 是一份显式白名单：`app.services` 只包含下面「app.services 一览」里的这些接口，不暴露宿主的 service registry；任何越界能力（工作区之外的文件系统、bash、权限授予）都必须经由 `app.privileged`，由主进程按插件身份逐次校验。插件通过白名单 API 完成的注册由宿主自动记录，插件卸载时会被强制回收，即使插件自身的 cleanup 遗漏了它们。
 
 ## 公共导入
 
@@ -81,7 +81,7 @@ workspace 卸载时会执行返回的 cleanup，并撤销该插件 renderer 会�
 | `workspace` | `frozen`、`freezeReason`、`onFreezeChange(listener)`、`registerReloader(reload)` |
 | `assets` | `getMap()`、`list(type)`、`get(type, id)`、`fetch(asset)`、`createObjectUrl(asset)`、`revokeObjectUrl(url)` |
 | `i18n` | `locale`、`onLocaleChange(listener)`、`formatNumber` / `formatDate` / `formatList`、`createTranslator(bundle)` |
-| `ui` | `panels`、`actions`、`editors`、`keybindings`、`notifications` |
+| `ui` | `panels`、`actions`、`editors`、`keybindings`、`context`、`notifications` |
 | `widgets` | `register`、`registerMany`、`get`、`list`、`has` |
 | `inlineTextEffects` | `register`、`registerMany` |
 | `blueprintNodes` | `register`、`registerMany`、`registerDynamicSelectOptionsSource`、`notifyDynamicSelectOptionsChanged` |
@@ -229,7 +229,7 @@ type ActionDefinition = {
   order?: number;
   disabled?: boolean;
   visible?: boolean;
-  when?: (context: FocusContext) => boolean;
+  when?: string; // 条件表达式，见下文「when 与上下文键」
   badge?: string | number;
   group?: string;
   allowInEditable?: boolean;
@@ -256,6 +256,10 @@ app.services.ui.editors.open(tab, groupId);
 app.services.ui.editors.close(tabId, groupId);
 ```
 
+A plugin that runs in its own frame closes only the tabs it opened: `close` with the id of any
+other tab is refused. Its own tab is closed wherever the author has moved it to, so `groupId` is
+not needed to find it.
+
 ```ts
 type EditorTabDefinition<TPayload = unknown> = {
   id: string;
@@ -268,7 +272,7 @@ type EditorTabDefinition<TPayload = unknown> = {
 };
 ```
 
-已打开的 tab 不会在插件卸载时被强制关闭（用户可见状态）。
+在帧里运行的插件停用或卸载时，它打开的 tab 一起关闭：里面的内容是插件的帧画的。内建插件在 workspace 页面里运行，打开的 tab 不会被强制关闭（用户可见状态）。
 
 ### Keybindings
 
@@ -283,7 +287,7 @@ type Keybinding = {
   key: string;
   description?: string;
   handler: (context: FocusContext) => void | Promise<void>;
-  when?: (context: FocusContext) => boolean;
+  when?: string; // 条件表达式，见下文「when 与上下文键」
   allowInEditable?: boolean;
 };
 
@@ -295,6 +299,51 @@ type FocusContext = {
 
 `key` 用 `+` 连接修饰键与按键，例如 `"mod+shift+r"`。**`mod` 在 macOS 上是 Cmd、在其他平台是 Ctrl；`cmd` / `meta`
 在所有平台都表示 Meta 键**，写 `cmd+…` 的快捷键在 Windows 与 Linux 上按不出来。另有 `ctrl`、`alt`（`option`）、`shift`。
+
+### when 与上下文键
+
+动作、菜单项和快捷键的 `when` 是一条**表达式**：Studio 每次绘制工具栏、打开菜单或收到按键时自己求值，决定这一项此刻是否提供。
+
+```ts
+app.services.ui.actions.register({
+  id: "com.example.notes.export",
+  label: "Export notes",
+  when: "focus.area == 'editor' && notes.hasSelection",
+  onClick: () => exportNotes(),
+});
+
+// 表达式里用到的值由插件随时更新，Studio 之后按新值求值
+app.services.ui.context.set("notes.hasSelection", true);
+app.services.ui.context.set("notes.hasSelection", null); // null 清除这个键
+```
+
+表达式的写法：
+
+| 写法 | 含义 |
+| --- | --- |
+| `notes.open` | 键有值且不是 `false`、`0`、空文本时为真；没设过的键为假 |
+| `!notes.open` | 取反 |
+| `a == 'text'`、`a != 2`、`a == b` | 相等比较，不做类型转换（数字 `2` 不等于文本 `'2'`） |
+| `a && b`、`a \|\| b`、`( … )` | 与、或、分组；`!` 先于 `&&`，`&&` 先于 `\|\|` |
+
+值可以是单引号或双引号文本、数字、`true`、`false`。没有函数调用、属性访问和算术。写错的表达式在注册那一行抛出，错误信息指明是第几个字符。
+
+Studio 提供的键（只读，插件不能设置）：
+
+| 键 | 值 |
+| --- | --- |
+| `focus.area` | 作者当前所在的区域：`left-panel`、`right-panel`、`bottom-panel`、`editor`、`editor-tabs`、`action-bar`、`dialog`、`none` |
+| `focus.target` | 该区域里的面板 ID 或编辑器 tab ID；没有时未设置 |
+| `workspace.frozen` | 项目是否处于冻结状态 |
+
+其余的键都是插件自己的，用 `app.services.ui.context.set(key, value)` 设置：
+
+- 键由字母、数字、`_`、`.` 组成，以字母开头，最长 64 个字符；`focus.`、`workspace.`、`studio.` 开头的键属于 Studio，设置时抛错。
+- 值是文本（最长 200 个字符）、数字或布尔值；每个插件最多 64 个键。
+- 键只对本插件的表达式可见，别的插件读不到。
+- 表达式的结果不会回传给插件：插件无法借 `when` 得知作者的焦点在哪。
+
+第三方插件在独立帧里运行，`when` 只接受表达式，传函数会在注册时抛错。内建插件仍可传函数 `(context: FocusContext) => boolean`。
 
 ### Notifications
 
@@ -314,6 +363,8 @@ app.services.widgets.get(type);
 app.services.widgets.list();
 app.services.widgets.has(type);
 ```
+
+**在帧里运行的插件不能注册控件**：`register` / `registerMany` 调用即抛错（控件画在 Studio 的界面编辑器里，只有 Studio 自己的页面做得到）；`get` / `list` / `has` 照常。游戏里画控件的那一半仍由 runtime entry 的 `app.game.widgets` 注册。下面写的是内建插件的情况。
 
 `PluginWidgetModule` 定义 UI 编辑器控件：`type`（插件 ID 前缀，且必须在 manifest `contributes.widgets` 中声明）、`displayName`、`icon`、`createDefaultElement`、`render`、可选的 inspector/docker bar/context menu/floating toolbar 工厂，以及三条声明：`acceptsChildren`（作者能不能往里放别的元素，像 Container 那样）、`partSlots`（只装自己造的部件，像 Slider 那样；部件用 `extra.partSlot` 说自己填哪个槽位）和 `logicApi`（它发哪些事件、每个事件从哪些头节点开始）。写法与限制见 [create-plugin.md](./create-plugin.md)。
 
@@ -511,9 +562,26 @@ Bash：
 app.privileged.bash.execute(command, cwd); // 权限检查已接入；handler 当前返回未实现
 ```
 
+机器本地存储（`storage.use`）：
+
+```ts
+app.privileged.storage.read(ref);      // { found: false } | { found: true, value }
+app.privileged.storage.write(ref, value);
+app.privileged.storage.remove(ref);
+app.privileged.storage.list(namespace);
+```
+
+`ref` 是 `{ namespace, key }`。存储按「插件 × 当前工程」隔离，保存在用户数据目录而不是工程里，所以不会跟着提交走；细节见 [create-plugin.md](./create-plugin.md#机器本地存储appprivilegedstorage)。
+
 ## Studio UI kit（`ui`）
 
 插件边栏、编辑器 tab 和弹窗内容应使用 `ui` 组件，不要 import `@/lib/components/...` 或 workspace 内部路径。
+
+在帧里运行的插件拿到的是同一张清单。其中会盖出视图的那些——`Select`、`Combobox` 的列表、`ContextMenu`、`Modal`、`ConfirmModal`、`AlertModal`、`AssetSelector`、`WordsField`、带 `data-tip` 的 tooltip——由 Studio 在自己的页面里画，props 是数据（不能带函数和元素，`icon` 除外），结果以回调的形式回来。几条因此不同的行为：
+
+- `Modal` 的 `closeOnEscape`、`showCloseButton` 恒为开；作者一关，Studio 立刻撤掉对话框再通知 `onClose`，`onClose` 不能把它留住。标题后面带插件名。
+- `Modal`、`ConfirmModal`、`AlertModal`、`AssetSelector` 可以在任何视图之外渲染（例如 action 的 `onClick` 打开的对话框，渲染在插件自建的 root 里）；别的组件在视图之外不显示。
+- `WordsField` 是 Studio 画在视图留出的位置上的：翻译键的清单、新建键、改源文都不经过插件，插件只收到 `{ text, key }`。
 
 | namespace | 接口 |
 | --- | --- |

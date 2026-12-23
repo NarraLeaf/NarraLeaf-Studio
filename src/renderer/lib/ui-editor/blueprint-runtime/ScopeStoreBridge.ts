@@ -1,3 +1,4 @@
+import { translate } from "../../i18n/store";
 import { isUnchangedStateWrite, SurfaceStateStore } from "./SurfaceStateStore";
 import {
     announceBlueprintStateWrite,
@@ -6,9 +7,22 @@ import {
     persistentStateKey,
 } from "./blueprintStateWrites";
 
+function copyValue(value: unknown): unknown {
+    if (!value || typeof value !== "object") return value;
+    return typeof structuredClone === "function" ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+}
+
+/** getValue can encode both a missing key and stored null as null. */
+function storedValue(values: Record<string, unknown>, key: string): unknown {
+    return Object.prototype.hasOwnProperty.call(values, key) ? values[key] : undefined;
+}
+
 type ScopeMapListener = () => void;
 
+type MutationKind = "save" | "delete" | "set" | "remove";
+
 export type BlueprintPersistentStoreAdapter = {
+    observeMutation?(kind: MutationKind, target: string, start: () => Promise<void>): Promise<void>;
     getAll(): Promise<Record<string, unknown>>;
     getValue(key: string): Promise<unknown>;
     setValue(key: string, value: unknown): Promise<void>;
@@ -44,6 +58,13 @@ export class ScopeStoreBridge {
     private readonly sessionOnlyValues = new Map<string, unknown>();
     private persistenceAdapter: BlueprintPersistentStoreAdapter | null = null;
     private persistenceAdapterVersion = 0;
+    // The live map is editable by scripts. Keep receipts and host reads isolated from those objects.
+    private readonly confirmed = new Map<string, unknown>();
+    private readonly uncertain = new Set<string>();
+    private readonly writes = new Map<string, Promise<void>>();
+    private readonly revisions = new Map<string, number>();
+    private clock = 0;
+    private latestReload = 0;
 
     public constructor(options: ScopeStoreBridgeOptions = {}) {
         this.persistentDefaults = new Map(
@@ -108,7 +129,9 @@ export class ScopeStoreBridge {
      * declared default. For the tools that show the difference; a game has no reason to ask.
      */
     public persistenceIsStored(key: string): boolean {
-        return this.persistenceValues.has(key);
+        return this.persistenceAdapter
+            ? this.confirmed.has(key) && !this.uncertain.has(key)
+            : this.persistenceValues.has(key);
     }
 
     private persistentDefaultOf(key: string): unknown {
@@ -128,30 +151,89 @@ export class ScopeStoreBridge {
         return copy;
     }
 
-    /**
-     * Write a persistent value: into the map now, into the store as soon as it will take it.
-     *
-     * There used to be two setters here, one word apart, and only one of them reached the store.
-     * The same confusion shipped three times — story-written persistent variables that no blueprint
-     * could see, a playtime total that never survived a relaunch, and a read-text record that made
-     * skip-read-text skip nothing on every playthrough after the first. Each read back perfectly
-     * within the session that wrote it, which is why none of them was caught by a test and two took
-     * driving the real app to find.
-     *
-     * They are one method now, and the order below is what makes that possible. The map is updated
-     * **synchronously, before anything is awaited**, so a caller whose very next line reads the
-     * value still sees it; the durable write follows. That ordering is the whole reason call sites
-     * used to write twice, and removing the reason is what removes the mistake.
-     *
-     * Returns the durable half, so a caller that must know it landed can await it. Most do not: the
-     * value is already readable, and a failed disk write is not something a story can act on.
-     */
+    /** Attach the shell's failure observer to the outer promise a script can choose to ignore. */
+    public observeMutation(kind: MutationKind, target: string, start: () => Promise<void>): Promise<void> {
+        if (this.persistenceAdapter?.observeMutation) return this.persistenceAdapter.observeMutation(kind, target, start);
+        const result = start();
+        void result.catch(error => console.warn("Blueprint mutation failed", kind, target, error));
+        return result;
+    }
+
+    /** Scripts read their edit immediately. Awaiting checks durability and preserves the host error. */
     public persistenceSet(key: string, value: unknown): Promise<void> {
-        // A durable write is the game's own answer for this key from now on, so a session-only value
-        // that stood in for it steps aside rather than coming back on the next re-read.
         this.sessionOnlyValues.delete(key);
+        const adapter = this.persistenceAdapter;
+        if (!adapter) {
+            this.applyPersistenceLocally(key, value);
+            return Promise.resolve();
+        }
+        const version = this.persistenceAdapterVersion;
+        const previous = this.writes.get(key);
+        this.revisions.set(key, ++this.clock);
+        // Reserve the key before notifying listeners, which can themselves write the same key.
+        const write = (async () => {
+            // Snapshot this call's arguments now, but even a local validation failure takes its turn.
+            let submitted: unknown;
+            try {
+                submitted = copyValue(value);
+            } finally {
+                if (previous) await previous.then(() => undefined, () => undefined);
+            }
+            if (version !== this.persistenceAdapterVersion) throw new Error(translate("blueprint.runtimeError.persistenceSessionChanged"));
+            await this.writePersistenceThrough(adapter, key, submitted);
+            if (version === this.persistenceAdapterVersion) this.confirm(key, submitted);
+        })();
+        this.writes.set(key, write);
+        const settle = () => this.settleWrite(key, write, adapter, version);
+        const result = adapter.observeMutation?.(value === undefined ? "remove" : "set", key, settle) ?? settle();
+        void result.catch(error => console.error("Failed to persist runtime state", error));
         this.applyPersistenceLocally(key, value);
-        return this.writePersistenceThrough(key, value);
+        return result;
+    }
+
+    private confirm(key: string, value: unknown): void {
+        this.uncertain.delete(key);
+        if (value === undefined) this.confirmed.delete(key);
+        else this.confirmed.set(key, copyValue(value));
+    }
+
+    private async settleWrite(
+        key: string, write: Promise<void>, adapter: BlueprintPersistentStoreAdapter, version: number,
+    ): Promise<void> {
+        try {
+            await write;
+        } catch (error) {
+            if (this.persistenceAdapterVersion === version) this.uncertain.add(key);
+            if (this.writes.get(key) === write) {
+                // A lost reply can follow a committed write. Only a fresh host read can resolve it.
+                // Bound the read separately so the original rejection can always reach its caller.
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                try {
+                    const values = await Promise.race([
+                        adapter.getAll(),
+                        new Promise<never>((_, reject) => {
+                            timer = setTimeout(() => reject(new Error(translate("blueprint.runtimeError.persistenceReadTimeout"))), 2000);
+                        }),
+                    ]);
+                    if (this.writes.get(key) === write) this.confirm(key, storedValue(values, key));
+                } catch (readError) {
+                    console.warn("Could not verify persisted state", readError);
+                } finally {
+                    clearTimeout(timer);
+                }
+                if (version === this.persistenceAdapterVersion && this.writes.get(key) === write
+                    && !this.sessionOnlyValues.has(key)) {
+                    this.applyPersistenceLocally(key, copyValue(this.confirmed.get(key)));
+                }
+            }
+            throw error;
+        } finally {
+            if (this.writes.get(key) === write) {
+                this.writes.delete(key);
+                this.revisions.set(key, ++this.clock);
+                this.notifyPersistence();
+            }
+        }
     }
 
     /**
@@ -195,26 +277,21 @@ export class ScopeStoreBridge {
         }
     }
 
-    private async writePersistenceThrough(key: string, value: unknown): Promise<void> {
-        const adapter = this.persistenceAdapter;
-        if (!adapter) {
-            return;
-        }
-        if (value === undefined && adapter.removeValue) {
-            await adapter.removeValue(key);
-            return;
-        }
-        await adapter.setValue(key, value);
+    private async writePersistenceThrough(
+        adapter: BlueprintPersistentStoreAdapter, key: string, value: unknown,
+    ): Promise<void> {
+        if (value === undefined && adapter.removeValue) await adapter.removeValue(key);
+        else await adapter.setValue(key, value);
     }
 
     public setPersistenceAdapter(adapter: BlueprintPersistentStoreAdapter | null): void {
-        this.persistenceAdapter = adapter;
-        this.persistenceAdapterVersion++;
-        if (!adapter) {
+        if (this.persistenceAdapter !== adapter || !adapter) {
+            this.persistenceAdapter = adapter;
             this.resetPersistenceToDefaults();
-            return;
         }
-        void this.reloadPersistenceSnapshot().catch(() => undefined);
+        if (adapter) {
+            void this.reloadPersistenceSnapshot().catch(error => console.warn("Could not load persisted state", error));
+        }
     }
 
     /**
@@ -223,6 +300,11 @@ export class ScopeStoreBridge {
      * that keeps its persistent values in memory and starts over (the story preview, per row).
      */
     public resetPersistenceToDefaults(): void {
+        this.persistenceAdapterVersion++;
+        this.writes.clear();
+        this.confirmed.clear();
+        this.uncertain.clear();
+        this.revisions.clear();
         this.persistenceValues.clear();
         this.sessionOnlyValues.clear();
         this.persistentDefaultCopies.clear();
@@ -236,20 +318,18 @@ export class ScopeStoreBridge {
         if (!adapter) {
             return;
         }
+        const revision = this.latestReload = ++this.clock;
         const values = await adapter.getAll();
-        if (this.persistenceAdapter !== adapter || this.persistenceAdapterVersion !== version) {
-            return;
-        }
-        this.persistenceValues.clear();
-        this.persistentDefaultCopies.clear();
-        for (const [key, value] of Object.entries(values)) {
-            if (value !== undefined) {
-                this.persistenceValues.set(key, value);
-            }
-        }
-        // Over the store, because that is what they were written to be: see `sessionOnlyValues`.
-        for (const [key, value] of this.sessionOnlyValues) {
-            this.persistenceValues.set(key, value);
+        if (this.persistenceAdapterVersion !== version || this.latestReload !== revision) return;
+        const keys = new Set([...this.persistenceValues.keys(), ...this.confirmed.keys(), ...Object.keys(values)]);
+        for (const key of keys) {
+            if (this.writes.has(key) || (this.revisions.get(key) ?? 0) > revision) continue;
+            const value = storedValue(values, key);
+            this.confirm(key, value);
+            if (this.sessionOnlyValues.has(key)) continue;
+            this.persistentDefaultCopies.delete(key);
+            if (value === undefined) this.persistenceValues.delete(key);
+            else this.persistenceValues.set(key, copyValue(value));
         }
         this.notifyPersistence();
         announceBlueprintStateWrite(EVERY_PERSISTENT_STATE_KEY);
@@ -272,17 +352,20 @@ export class ScopeStoreBridge {
         if (!adapter) {
             return this.persistenceValues.get(key);
         }
-        const value = await adapter.getValue(key);
-        // The store's answer is returned either way; it only refreshes the cache where no
-        // session-only value is standing over it.
-        if (this.persistenceAdapter === adapter && !this.sessionOnlyValues.has(key)) {
-            if (value === undefined) {
-                this.persistenceValues.delete(key);
-            } else {
-                this.persistenceValues.set(key, value);
+        const version = this.persistenceAdapterVersion;
+        const revision = ++this.clock;
+        this.revisions.set(key, revision);
+        let value = await adapter.getValue(key);
+        if (value === null) value = storedValue(await adapter.getAll(), key);
+        if (version !== this.persistenceAdapterVersion) throw new Error(translate("blueprint.runtimeError.persistenceSessionChanged"));
+        if (!this.writes.has(key) && this.revisions.get(key) === revision && this.latestReload < revision) {
+            this.confirm(key, value);
+            if (!this.sessionOnlyValues.has(key)) {
                 this.persistentDefaultCopies.delete(key);
+                if (value === undefined) this.persistenceValues.delete(key);
+                else this.persistenceValues.set(key, copyValue(value));
+                this.notifyPersistence();
             }
-            this.notifyPersistence();
         }
         return value;
     }
@@ -293,7 +376,12 @@ export class ScopeStoreBridge {
 
     /** What the store holds - written values only, never a declared default. */
     public getPersistenceSnapshot(): ReadonlyMap<string, unknown> {
-        return new Map(this.persistenceValues);
+        if (!this.persistenceAdapter) return new Map(this.persistenceValues);
+        const snapshot = new Map<string, unknown>();
+        for (const [key, value] of this.confirmed) {
+            if (!this.uncertain.has(key)) snapshot.set(key, copyValue(value));
+        }
+        return snapshot;
     }
 
     public subscribeGlobals(listener: ScopeMapListener): () => void {
@@ -317,11 +405,8 @@ export class ScopeStoreBridge {
     public clearAll(): void {
         this.surfaceStores.clear();
         this.globalValues.clear();
-        this.persistenceValues.clear();
-        this.persistentDefaultCopies.clear();
+        this.resetPersistenceToDefaults();
         this.notifyGlobals();
-        this.notifyPersistence();
-        announceBlueprintStateWrite(EVERY_PERSISTENT_STATE_KEY);
     }
 
     private notifyGlobals(): void {

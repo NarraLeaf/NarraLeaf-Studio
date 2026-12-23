@@ -53,6 +53,7 @@ const CHARACTERS = [
         profile: {
             getId: () => "char-alice",
             getName: () => "爱丽丝",
+            getNicknames: () => [],
             getColor: () => null,
             appearance: {
                 getKind: () => "preset" as const,
@@ -65,6 +66,7 @@ const CHARACTERS = [
         profile: {
             getId: () => "char-doll",
             getName: () => "人偶",
+            getNicknames: () => ["小人", "旧友"],
             getColor: () => null,
             appearance: {
                 getKind: () => "layered" as const,
@@ -180,6 +182,20 @@ describe("the NarraLang reference tables", () => {
     for (const [axis, check] of Object.entries(ROUND_TRIPS)) {
         it(`spells a ${axis} and reads the same one back`, check);
     }
+
+    it("reads a character's alias, a name before an alias, and refuses a shared one", () => {
+        expect(parseLookups.characterId?.("小人")).toBe("char-doll");
+        const [first, second] = CHARACTERS;
+        const cast = {
+            get: (id: Services) => id !== Services.Character ? SERVICES.get(id) : { listCharacter: () => [
+                { profile: { ...first.profile, getNicknames: () => ["旧友", "人偶"] } },
+                second,
+            ] },
+        } as unknown as WorkspaceContext["services"];
+        const read = narralangReferences(cast, DOCUMENT).parseLookups.characterId;
+        expect(read?.("旧友")).toBe("ambiguous");
+        expect(read?.("人偶")).toBe("char-doll");
+    });
 
     it("refuses to pick between two things answering to one name", () => {
         const twins = {

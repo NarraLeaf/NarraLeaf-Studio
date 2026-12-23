@@ -28,6 +28,9 @@ export function initializeRendererBridge(): RendererPreloadedInterface {
 
     // The only copy of the bridge on the page lives in this module from here on: the preload hands
     // it out once, and `hardenRendererBridge` closes the global before any plugin module loads.
+    // "This module" is out of a plugin's reach only in a window built as one classic script - as an
+    // ES module chunk it had an address anyone could import (see SINGLE_FILE_APPS in
+    // project/build/rendererChunks.js).
     const api = bridge.acquire();
     globalBridge = bridge;
     rendererInterface = api;

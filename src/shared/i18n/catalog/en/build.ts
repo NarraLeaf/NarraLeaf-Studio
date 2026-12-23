@@ -19,7 +19,7 @@ export const build = {
         macos: "macOS",
         linux: "Linux",
         web: "Web",
-        player: "Player",
+        player: "NarraLeaf Player",
         android: "Android",
         ios: "iOS",
     },
@@ -105,6 +105,7 @@ export const build = {
         productName: "Product name",
         productNameSource: "From the project name",
         appId: "App ID",
+        playerGameId: "Player game id",
         copyright: "Copyright",
         icons: "Icons",
         iconsHint: "Click an icon to change it in Project ▸ App",
@@ -134,6 +135,22 @@ export const build = {
             off: "The packaged game refuses every HTTP and HTTPS request.",
             allowlist: "The packaged game reaches only the addresses on the project allowlist.",
             any: "The packaged game can reach any address over HTTP or HTTPS.",
+        },
+        // Media a platform ticked on Targets cannot play. {names} is the first few file names.
+        mediaGap: {
+            someSafari: {
+                one: "{names} does not play in some versions of Safari ({platforms}).",
+                other: "{count} files do not play in some versions of Safari ({platforms}): {names}",
+            },
+            never: {
+                one: "{names} does not play on {platforms}.",
+                other: "{count} files do not play on {platforms}: {names}",
+            },
+        },
+        // Overlay clips (/vfx) whose transparency a platform ticked on Targets does not draw.
+        opaqueOverlay: {
+            one: "{names} loses its transparency in Safari and covers the stage ({platforms}).",
+            other: "{count} overlay clips lose their transparency in Safari and cover the stage ({platforms}): {names}",
         },
     },
     /**
@@ -252,6 +269,7 @@ export const build = {
         generateKeyTitle: "Save the Player publisher key",
         generateKeyHint: "Studio saves the private key where you choose, as your backup, then adds it to this machine's vault. Keep that file safe: installed copies of your games pin this key, and replacing it shows every player a warning on the next update.",
         generateKeyNeedsLabel: "Enter a name first",
+        generateKeyInProject: "The key cannot be saved inside the project: anyone the project is shared with could sign as you. Choose a folder outside it.",
         kind: {
             "windows-pfx": "Certificate file",
             "windows-store": "Windows certificate store",
@@ -293,6 +311,7 @@ export const build = {
         artifacts: "Artifacts",
         artifactsEmpty: "Select a target to list the files it produces.",
             includeDlc: "Build this variant's DLC too",
+            includeDlcDesktopOnly: "DLC is built with the Windows, macOS and Linux games only.",
             includeDlcHint: {
                 one: "{count} DLC, into its own folder beside the installers.",
                 other: "{count} DLC, each into its own folder beside the installers.",
@@ -338,6 +357,7 @@ export const build = {
         "version-invalid": "Version {version} is not a valid semantic version; the build will fail.",
         "version-missing": "No version set; the game builds as 0.0.0.",
         "identifier-missing": "No project identifier; using the app id {appId}.",
+        "player-publisher-missing": "There is no publisher ID and no author, so the game id starts with @narraleaf. In NarraLeaf Player, a game by someone else with the same identifier would replace this one. Enter a publisher ID in Project ▸ Settings ▸ NarraLeaf Player.",
         // The build refuses the same file, so this says what stopped rather than what was assumed.
         "variants-unreadable": "The project's build variants could not be read: {reason}",
         // Platform-neutral: a mobile build falls back to the shell's own
@@ -420,7 +440,8 @@ export const build = {
         "output-not-empty": "The output folder is not empty. This build overwrites files with matching names.",
     },
     webStaticNotice: "The Web build is a static site for any web server. Asset encryption and the HTTP restriction do not apply to it.",
-    playerStaticNotice: "The Player build is a single .nlgame file that NarraLeaf Player installs. Asset encryption and the HTTP restriction do not apply to it.",
+    playerTargetHint: "One .nlgame file. Players install NarraLeaf Player first and open the file in it. It carries no DLC, and asset encryption and the network policy do not apply to it.",
+    playerStaticNotice: "Asset encryption and the network policy do not apply to the Player package.",
     toast: {
         submitted: "Build started. Progress is in the console.",
         done: "Build finished.",
@@ -428,7 +449,7 @@ export const build = {
         patchDone: "Patch exported.",
         patchFailed: "Patch export failed.",
         // Buttons on the notification. The message above each one stands without it: the
-        // notifications panel keeps the message and drops the button.
+        // workspace notifications panel keeps the message and drops the button.
         openReport: "Open report",
     },
     /**

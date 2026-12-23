@@ -5204,6 +5204,29 @@ describe("diagnostics carry their origin row", () => {
         expect(compiled.diagnostics[0]?.message).not.toContain("6f1b9d0e");
     });
 
+    it("says a row no list in the scene contains is never compiled", async () => {
+        // A parent that no longer lists its child leaves the child in the scene's rows with nothing
+        // pointing at it. The compile walks the tree from the roots, so the row and everything under
+        // it is left out without a word - the one loss an author cannot see.
+        const orphan = narrationBlock("orphan", "text-orphan", "lost");
+        orphan.parentId = "say";
+        const compiled = await compileStudioStoryToNlr({
+            document: baseDocument({
+                say: narrationBlock("say", "text-say", "kept"),
+                orphan,
+            }, ["say"]),
+            sceneId: "scene-1",
+        });
+
+        expect(compiled.diagnostics).toEqual([
+            {
+                level: "warning",
+                blockId: "orphan",
+                message: "This row is in neither the scene's root list nor any row's child list, so it is never compiled. Add it back to the scene or delete it.",
+            },
+        ]);
+    });
+
     it("compiles an unparseable command to nothing, and says nothing about it", async () => {
         const compiled = await compileStudioStoryToNlr({
             document: baseDocument({

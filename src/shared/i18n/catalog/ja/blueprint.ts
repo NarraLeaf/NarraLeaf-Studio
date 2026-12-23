@@ -279,6 +279,8 @@ export const blueprint = {
         needsGame: "「{node}」には実行中のゲームが必要",
         needsGameAny: "このノードには実行中のゲームが必要",
         needsSaves: "ここではセーブを使えない",
+        persistenceSessionChanged: "永続データのセッションが切り替わった",
+        persistenceReadTimeout: "永続データの読み込みがタイムアウトした",
         needsWindow: "ここではゲームウィンドウを操作できない",
         needsLayers: "ここではレイヤーを使えない",
         needsStory: "このノードはストーリーの中でしか動かない",

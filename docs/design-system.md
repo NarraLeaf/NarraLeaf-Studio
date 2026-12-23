@@ -158,6 +158,7 @@ token 定义在 [tailwind.config.js](../tailwind.config.js),值在 [src/renderer
 - **title、section、item 一律 `text-fg`**，只有 label 用 `fg-muted`、meta 用 `fg-subtle`。标题永远不比它统领的内容更暗。
 - **相邻两级至少两处不同**（字号、字重、颜色、间距、容器）。section 与 item 同字号时靠字重和上方分隔线区分。
 - **同一级只有一种样式。** 可折叠的分区是 section 加折叠箭头（`SectionTitle` 的 `onToggle`），不是灰底条。灰底条只留给 `SectionStack` 的分区头。
+  折叠头整行是一个目标：从上方分隔线到下一条分隔线（展开时到第一个字段上方 4px）、左右与分隔线对齐，hover 底与焦点圈都画在这个矩形上。标题周围的间距写成这一行的 padding（`SectionField` 的 `FOLD_ROW_CLASS`），不写成行外的 margin，否则那块空白点了没反应。
 - **容器最多两层**：面板本身一层，`SectionCard` 一层，卡片里不再套卡片。分区名写在框外。只读键值不加框、不加冒号（`InfoField`）。
 
 计数是名称后面的 meta 文本（`Backgrounds 4`），不加括号、不加「项」。
@@ -166,13 +167,13 @@ token 定义在 [tailwind.config.js](../tailwind.config.js),值在 [src/renderer
 
 - **hover**：行 / 图标按钮一律 `hover:bg-fill`——共享 `Button` 的 ghost 变体内部就是它,手写行照抄这一档才与组件对齐;要更轻一档(密集列表、已有底色上再叠一层)用 `hover:bg-fill-subtle`。**hover 底不写 `edge` 系**:`edge` 只给 `border-`/`divide-`(见 §1),本条早先误写成 `hover:bg-edge-subtle` / `hover:bg-edge`,全仓没有一处是照它写的。
 - **focus**：按元素分两种写法。
-  - **原生控件**（`<button>` / `<input>` / `<select>` / `<textarea>`）：`focus:border-primary`,共享组件就是这么写的;要可见焦点圈用 `.nl-focus-ring`。**不写 `focus:ring-*`**,原因见下面的警告框,ratchet 的 `native-control-ring` 会拦。
+  - **原生控件**（`<button>` / `<input>` / `<select>` / `<textarea>`）：`focus:border-primary`,共享组件就是这么写的;要可见焦点圈用 `.nl-focus-ring`（只在键盘移到该控件时出现,鼠标点过不留圈）。**不写 `focus:ring-*`**,原因见下面的警告框,ratchet 的 `native-control-ring` 会拦。
   - **非原生元素**（`<div tabIndex>` / `<span role="button">`、容器型输入的 `focus-within:`）：`focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/50`。
   - 两种都禁止裸 hex ring。
 - **selected / active**：填充式 `bg-primary/15 text-fg`;导航类列表可加左竖条 `border-l-2 border-primary`;tab 用底部下划线 `bg-primary`。
 - **disabled**：统一 `disabled:opacity-50 disabled:cursor-not-allowed`。
 
-> ⚠️ **focus 那条在原生控件上是够不着的。** `styles.css` 里 `input:focus, textarea:focus, button:focus, select:focus { outline: none !important; box-shadow: none !important }` 会把 Tailwind 的 `focus:ring-*` / `focus-visible:ring-*` 整个吃掉（ring 就是 box-shadow）。所以 `<button>` / `<input>` / `<select>` / `<textarea>` 上写 ring 是**静默无效**的死代码,共享组件里改用 `focus:border-primary`（border-color 不受那条规则管）。真要给某个控件一个可见焦点圈,用 `.nl-focus-ring`（同样 `!important` 的 outline）。非原生控件（`<div>` / `<span role="button">`）不受影响,ring 照常生效。
+> ⚠️ **focus 那条在原生控件上是够不着的。** `styles.css` 里 `input:focus, textarea:focus, button:focus, select:focus { outline: none !important; box-shadow: none !important }` 会把 Tailwind 的 `focus:ring-*` / `focus-visible:ring-*` 整个吃掉（ring 就是 box-shadow）。所以 `<button>` / `<input>` / `<select>` / `<textarea>` 上写 ring 是**静默无效**的死代码,共享组件里改用 `focus:border-primary`（border-color 不受那条规则管）。真要给某个控件一个可见焦点圈,用 `.nl-focus-ring`（`:focus-visible` 上同样 `!important` 的 outline）。非原生控件（`<div>` / `<span role="button">`）不受影响,ring 照常生效。
 
 ## 6. 间距与动效
 
@@ -280,11 +281,11 @@ ratchet 失败时会把升高那一项的**每一处**位置按文件列出来�
 
 **像素看这份文件,字看 [help-system.md](help-system.md)。** 那份是界面文案的**唯一事实来源**,地位与本文件对等;
 写任何标签、提示、确认或帮助条目前先读它。尤其是 §3(什么话一律不得出现)、§3a(语域)、§3b(形状)、
-§3c(三种语言)。
+§3c(四种语言)。
 
 一句话的规矩：**界面只说当前状态、作者该做什么、做完会得到什么。不说机制,不说路线图,不跟人聊天。**
 
-破折号已经进了测试：[noDashes.test.ts](../src/shared/i18n/catalog/noDashes.test.ts) 拦三种语言 catalog 里的 `—`（区间用的 en dash `–` 不拦）,唯一放行的是粘贴向导分隔符的格式示例;中文句尾句号由 [zhPunctuation.test.ts](../src/shared/i18n/catalog/zhPunctuation.test.ts) 拦。
+破折号已经进了测试：[noDashes.test.ts](../src/shared/i18n/catalog/noDashes.test.ts) 拦四种语言 catalog 里的 `—`（区间用的 en dash `–` 不拦）,唯一放行的是粘贴向导分隔符的格式示例;中文句尾句号由 [zhPunctuation.test.ts](../src/shared/i18n/catalog/zhPunctuation.test.ts) 拦。
 
 描述实现的说法**没有进门禁**：真实 catalog 里有不少合理的 `because`（说明某项为什么没生效）,机械拦截只会制造豁免清单。写完文案手动跑一次,命中要逐条看：
 

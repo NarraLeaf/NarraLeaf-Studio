@@ -23,6 +23,9 @@ describe("createTranslator", () => {
         const { tn } = createTranslator("zh");
         expect(tn("launcher.recentCount", 1)).toBe("1 个最近项目");
         expect(tn("launcher.recentCount", 5)).toBe("5 个最近项目");
+        const hant = createTranslator("zh-Hant");
+        expect(hant.tn("launcher.recentCount", 1)).toBe("1 個最近專案");
+        expect(hant.tn("launcher.recentCount", 5)).toBe("5 個最近專案");
     });
 
     it("falls back to the source locale for keys missing in a partial locale", () => {
@@ -57,10 +60,18 @@ describe("createTranslator", () => {
 describe("normalizeLocale", () => {
     it("passes supported locales through", () => {
         expect(normalizeLocale("zh")).toBe("zh");
+        expect(normalizeLocale("zh-Hant")).toBe("zh-Hant");
     });
 
-    it("matches region-tagged inputs on their primary subtag", () => {
+    it("matches region and script tags to the built-in Chinese catalog that serves them", () => {
         expect(normalizeLocale("zh-CN")).toBe("zh");
+        expect(normalizeLocale("zh-Hans")).toBe("zh");
+        expect(normalizeLocale("zh-Hans-CN")).toBe("zh");
+        expect(normalizeLocale("zh-TW")).toBe("zh-Hant");
+        expect(normalizeLocale("zh-HK")).toBe("zh-Hant");
+        expect(normalizeLocale("zh-MO")).toBe("zh-Hant");
+        expect(normalizeLocale("zh-Hant-TW")).toBe("zh-Hant");
+        expect(normalizeLocale("zh_Hant_HK")).toBe("zh-Hant");
         expect(normalizeLocale("en_GB")).toBe("en");
     });
 

@@ -55,8 +55,17 @@ import type { StageCaptureRequest } from "@shared/utils/stageCapture";
 import type { SaveCompatibilityStamp } from "@shared/types/saveCompatibility";
 import type { PreviewStudioBlueprintOpenPayload } from "@shared/types/previewStudioBlueprintOpen";
 import type { PluginPermissionDecision, PluginPermissionRequest } from "@shared/types/pluginPermissions";
+import type { FrameInputNotice } from "@shared/types/frameInput";
 import type { ServerTrustPromptProps } from "@shared/types/serverTrust";
 import type { PrivilegedActor, PrivilegedWriteBatchEntry } from "@shared/types/privileged";
+import type {
+    PluginAgentApprovalNotice,
+    PluginAgentToolCall,
+    PluginNetworkFrame,
+    PluginNetworkRequest,
+    PluginSecretSetRequest,
+    PluginStorageRef,
+} from "@shared/types/pluginCapabilities";
 import type { RemoteAssetValidators } from "@shared/types/remoteAsset";
 import type { AssetExportEntry, AssetExportFileEntry } from "@shared/types/assetExport";
 import type { AssetTransferEntry } from "@shared/types/assetTransfer";
@@ -76,7 +85,7 @@ import type {
     TeamSubscribeOutcome,
 } from "@shared/types/team";
 import type { TeamTransferOutcome, TeamTransferRequest } from "@shared/types/teamTransfer";
-import type { RevisionId, VcsAddServerOutcome, VcsLocalRepository, VcsServerDescription, VcsAvailability, VcsCheckpointReason, VcsCommitOptions, VcsCommitResult, VcsConflictChoice, VcsHistoryEntry, VcsInitOptions, VcsMergeCompletion, VcsMergeDecision, VcsMergeDocument, VcsMergeResolveResult, VcsMergeState, VcsPasswordSignInOutcome, VcsBrowserSignInOutcome, VcsDeviceSignInStart, VcsBrowserCallbackOutcome, VcsProjectServerSession, VcsPublishOutcome, VcsRepositoryInfo, VcsPushResult, VcsRestoreOptions, VcsRestoreResult, VcsRevisionDiffResult, VcsServerSession, VcsSignInOutcome, VcsStatus, VcsSyncResult, VcsSyncState, VcsThreeWayResult, VcsWorkingFileRead, VcsWorkingTreeDiffResult } from "@shared/types/vcs";
+import type { RevisionId, VcsAddServerOutcome, VcsLocalRepository, VcsServerDescription, VcsAvailability, VcsCheckpointReason, VcsCommitOptions, VcsCommitResult, VcsConflictChoice, VcsHistoryEntry, VcsInitOptions, VcsMergeCompletion, VcsMergeDecision, VcsMergeDocument, VcsMergeResolveResult, VcsMergeState, VcsPasswordSignInOutcome, VcsBrowserSignInOutcome, VcsDeviceSignInStart, VcsBrowserCallbackOutcome, VcsProjectServerSession, VcsPublishOutcome, VcsRepositoryInfo, VcsPushResult, VcsRestoreOptions, VcsRestoreResult, VcsRevisionDiffResult, VcsServerSession, VcsStatus, VcsSyncResult, VcsSyncState, VcsThreeWayResult, VcsWorkingFileRead, VcsWorkingTreeDiffResult } from "@shared/types/vcs";
 import type {
     RendererAgentBridgeBootstrapInterface,
     RendererAgentBridgeInterface,
@@ -180,6 +189,49 @@ function createPrivilegedBridge(guarded: boolean): RendererPrivilegedInterface {
             execute: (actor: PrivilegedActor, command: string, cwd?: string) =>
                 invoke(IPCEventType.privilegedBashExecute, { actor, command, cwd }),
         },
+        agent: {
+            network: {
+                request: (actor: PrivilegedActor, request: PluginNetworkRequest) =>
+                    invoke(IPCEventType.pluginAgentNetworkRequest, { actor, request }),
+                cancel: (actor: PrivilegedActor, requestId: string) =>
+                    invoke(IPCEventType.pluginAgentNetworkCancel, { actor, requestId }),
+                /**
+                 * Every frame of every plugin's requests reaches this listener; the plugin's own
+                 * binding of the facade keeps the ones that are its own. A plugin has no way to
+                 * subscribe to the raw channel itself: the preload world is isolated from the page.
+                 */
+                onFrame: (handler: (frame: PluginNetworkFrame) => void) =>
+                    ipcClient.onMessage(IPCEventType.pluginAgentNetworkFrame, handler),
+            },
+            secrets: {
+                list: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentSecretList, { actor }),
+                set: (actor: PrivilegedActor, request: PluginSecretSetRequest) =>
+                    invoke(IPCEventType.pluginAgentSecretSet, { actor, request }),
+                forget: (actor: PrivilegedActor, name: string) =>
+                    invoke(IPCEventType.pluginAgentSecretForget, { actor, name }),
+            },
+            tools: {
+                list: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentToolsList, { actor }),
+                call: (actor: PrivilegedActor, call: PluginAgentToolCall) =>
+                    invoke(IPCEventType.pluginAgentToolsCall, { actor, call }),
+                onAwaitingApproval: (handler: (notice: PluginAgentApprovalNotice) => void) =>
+                    ipcClient.onMessage(IPCEventType.pluginAgentToolsAwaiting, handler),
+                state: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentToolsState, { actor }),
+                setFullAccess: (actor: PrivilegedActor, on: boolean) =>
+                    invoke(IPCEventType.pluginAgentToolsFullAccess, { actor, on }),
+                cancel: (actor: PrivilegedActor) => invoke(IPCEventType.pluginAgentToolsCancel, { actor }),
+            },
+        },
+        storage: {
+            read: (actor: PrivilegedActor, ref: PluginStorageRef) =>
+                invoke(IPCEventType.pluginStorageRead, { actor, ref }),
+            write: (actor: PrivilegedActor, ref: PluginStorageRef, value: unknown) =>
+                invoke(IPCEventType.pluginStorageWrite, { actor, ref, value }),
+            remove: (actor: PrivilegedActor, ref: PluginStorageRef) =>
+                invoke(IPCEventType.pluginStorageRemove, { actor, ref }),
+            list: (actor: PrivilegedActor, namespace: string) =>
+                invoke(IPCEventType.pluginStorageList, { actor, namespace }),
+        },
     };
 }
 
@@ -209,7 +261,9 @@ const privilegedBootstrapBridge: RendererPrivilegedBootstrapInterface = {
  * agent call, arguments and all, and main took whichever reply came first; `reportPluginTools`
  * let it advertise tools under any name; `requestFolderAccess` let it ask for folders on an agent's
  * behalf. None of the three is on the global bridge any more, and the one copy of them lives in a
- * module plugin code cannot import.
+ * module plugin code cannot import - which is true only while that window is built as one classic
+ * script: an ES module chunk can be imported by its address. `SINGLE_FILE_APPS` in
+ * `project/build/rendererChunks.js` and `pluginHostBundles.test.ts` hold that.
  */
 let agentBridgeAcquired = false;
 let agentBridgeHardened = false;
@@ -529,12 +583,13 @@ export const IPCInterface: RendererPreloadedInterface = {
     },
 
     devMode: {
-        launch: (projectPath: string, entry: DevModeEntry, options?: { agent?: boolean; agentClient?: string }) =>
+        launch: (projectPath: string, entry: DevModeEntry, options?: { agent?: boolean; agentClient?: string; agentHidden?: boolean }) =>
             ipcClient.invoke(IPCEventType.devModeLaunch, {
                 projectPath,
                 entry,
                 ...(options?.agent ? { agent: true } : {}),
                 ...(options?.agent && options.agentClient ? { agentClient: options.agentClient } : {}),
+                ...(options?.agent && options.agentHidden ? { agentHidden: true } : {}),
             }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
         takeOverFromAgent: (projectPath: string) =>
             ipcClient.invoke(IPCEventType.devModeAgentTakeOver, { projectPath }) as Promise<RequestStatus<{ takenOver: boolean }>>,
@@ -548,8 +603,8 @@ export const IPCInterface: RendererPreloadedInterface = {
             ipcClient.invoke(IPCEventType.devModeAgentTakeoverEnd, { projectPath }) as Promise<RequestStatus<{ ended: boolean }>>,
         reveal: (projectPath: string) =>
             ipcClient.invoke(IPCEventType.devModeReveal, { projectPath }) as Promise<RequestStatus<{ revealed: boolean }>>,
-        stop: (projectPath: string) =>
-            ipcClient.invoke(IPCEventType.devModeStop, { projectPath }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
+        stop: (projectPath: string, options?: { agent?: boolean }) =>
+            ipcClient.invoke(IPCEventType.devModeStop, { projectPath, ...(options?.agent ? { agent: true } : {}) }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
         reload: (projectPath: string) =>
             ipcClient.invoke(IPCEventType.devModeReload, { projectPath }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
         getStatus: (projectPath: string) =>
@@ -819,9 +874,6 @@ export const IPCInterface: RendererPreloadedInterface = {
                 IPCEventType.vcsUseServerSession,
                 remoteOrigin === undefined ? { projectPath } : { projectPath, remoteOrigin },
             ) as Promise<RequestStatus<VcsProjectServerSession>>,
-        /** Goes to the network. The token is not stored here and does not come back. */
-        signIn: (projectPath: string, authUrl: string, token: string) =>
-            ipcClient.invoke(IPCEventType.vcsSignIn, { projectPath, authUrl, token }) as Promise<RequestStatus<VcsSignInOutcome>>,
         /** Changes the machine's trust store. Only a certificate Studio wrote is eligible. */
         trustAuthority: (certificatePath: string) =>
             ipcClient.invoke(IPCEventType.vcsTrustAuthority, { certificatePath }) as Promise<RequestStatus<{ installed: boolean; output: string }>>,
@@ -1107,6 +1159,8 @@ export const IPCInterface: RendererPreloadedInterface = {
             ipcClient.invoke(IPCEventType.pluginLocaleList, {}),
         onLocalesChanged: (handler: (change: { version: number }) => void) =>
             ipcClient.onMessage(IPCEventType.pluginLocalesChanged, handler),
+        onFrameInput: (handler: (notice: FrameInputNotice) => void) =>
+            ipcClient.onMessage(IPCEventType.pluginFrameInput, handler),
         registryFetch: () =>
             ipcClient.invoke(IPCEventType.pluginRegistryFetch, {}),
         registryIcon: (pluginId: string) =>

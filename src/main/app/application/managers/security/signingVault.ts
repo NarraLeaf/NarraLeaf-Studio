@@ -116,7 +116,42 @@ type CredentialsFile = {
     credentials: StoredCredential[];
     /** Plugin build-config secrets. Separate array; see the module comment. */
     pluginSecrets: StoredPluginSecret[];
+    /** Secrets a plugin's own agent authenticates with. Separate array; see {@link StoredPluginRuntimeSecret}. */
+    pluginRuntimeSecrets: StoredPluginRuntimeSecret[];
 };
+
+/**
+ * One secret a plugin's own agent authenticates with, as it sits on disk.
+ *
+ * Unlike a build secret, this record says whose it is: a plugin id and the name the plugin refers
+ * to it by, which together are the key. The value is never named here and never written in the
+ * clear - a machine whose keyring is unavailable stores the record without it and reports
+ * `unavailable`, so the author can see that something was set and that this machine cannot read
+ * it.
+ */
+type StoredPluginRuntimeSecret = {
+    /** `${pluginId}@${name}`. Neither part may contain `@`, so the key cannot be split two ways. */
+    key: string;
+    pluginId: string;
+    name: string;
+    createdAt: string;
+    updatedAt: string;
+    /** safeStorage ciphertext, base64. Absent when the keyring was unavailable. */
+    sealed?: string;
+};
+
+/** What is known about one of a plugin's secrets. Never the value. */
+export type PluginRuntimeSecretInfo = {
+    name: string;
+    /** `set`: sealed here and readable. `not_set`: nothing stored. `unavailable`: stored, not readable here. */
+    state: "set" | "not_set" | "unavailable";
+    updatedAt: string | null;
+};
+
+/** The key one of a plugin's secrets is kept under. */
+export function pluginRuntimeSecretKey(pluginId: string, name: string): string {
+    return `${pluginId}@${name}`;
+}
 
 /** What setting a plugin secret answers: the handle to store, and whether it sealed. */
 export type PluginSecretSetResult = {
@@ -385,6 +420,83 @@ export class SigningVault {
         return stored ? this.unseal(stored.sealed) : null;
     }
 
+    // ── Plugin runtime secrets ────────────────────────────────────────────────────────────────
+    //
+    // A plugin that runs an agent of its own needs a credential, and a credential is the one thing
+    // plugin storage cannot hold: that is plain JSON in the versioned project tree. These records
+    // live here instead, under the same sealing, file mode and protected root as everything else in
+    // this vault, and are keyed by plugin so that one plugin can never read another's.
+    //
+    // The value is written from Studio's own window and read by main when it sends a request. It
+    // crosses no IPC in either direction after the author typed it.
+
+    /**
+     * Seal one of a plugin's secrets, or record that this machine could not.
+     *
+     * A machine whose keyring is unavailable keeps the record without the value, so the author is
+     * told `unavailable` rather than being led to believe a credential is there. An existing value
+     * is replaced, never merged.
+     */
+    public async setPluginRuntimeSecret(pluginId: string, name: string, value: string): Promise<PluginRuntimeSecretInfo> {
+        return this.serialize(async () => {
+            if (typeof value !== "string" || !value) {
+                throw new Error("A plugin secret needs a value");
+            }
+            const key = pluginRuntimeSecretKey(pluginId, name);
+            const now = this.now().toISOString();
+            const sealed = this.encryptionAvailable() ? this.sealer.encryptString(value).toString("base64") : undefined;
+            const file = await this.readIndex();
+            const existing = file.pluginRuntimeSecrets.find(secret => secret.key === key);
+            if (existing) {
+                existing.updatedAt = now;
+                if (sealed) {
+                    existing.sealed = sealed;
+                } else {
+                    delete existing.sealed;
+                }
+            } else {
+                file.pluginRuntimeSecrets.push({ key, pluginId, name, createdAt: now, updatedAt: now, ...(sealed ? { sealed } : {}) });
+            }
+            await this.writeIndex(file);
+            return { name, state: sealed ? "set" : "unavailable", updatedAt: now };
+        });
+    }
+
+    /** One of a plugin's secrets, unsealed. **Main process only** - the value must not cross IPC. */
+    public async resolvePluginRuntimeSecret(pluginId: string, name: string): Promise<string | null> {
+        const stored = await this.findPluginRuntimeSecret(pluginId, name);
+        return stored ? this.unseal(stored.sealed) : null;
+    }
+
+    /** Every secret one plugin has a record of, with whether it can be read here. Never a value. */
+    public async listPluginRuntimeSecrets(pluginId: string): Promise<PluginRuntimeSecretInfo[]> {
+        const file = await this.readIndex();
+        return file.pluginRuntimeSecrets
+            .filter(secret => secret.pluginId === pluginId)
+            .map(secret => ({ name: secret.name, state: this.unseal(secret.sealed) !== null ? "set" as const : "unavailable" as const, updatedAt: secret.updatedAt }));
+    }
+
+    /** Forget one of a plugin's secrets. Answers whether there was a record to forget. */
+    public async forgetPluginRuntimeSecret(pluginId: string, name: string): Promise<boolean> {
+        return this.serialize(async () => {
+            const key = pluginRuntimeSecretKey(pluginId, name);
+            const file = await this.readIndex();
+            const kept = file.pluginRuntimeSecrets.filter(secret => secret.key !== key);
+            if (kept.length === file.pluginRuntimeSecrets.length) {
+                return false;
+            }
+            file.pluginRuntimeSecrets = kept;
+            await this.writeIndex(file);
+            return true;
+        });
+    }
+
+    private async findPluginRuntimeSecret(pluginId: string, name: string): Promise<StoredPluginRuntimeSecret | null> {
+        const key = pluginRuntimeSecretKey(pluginId, name);
+        const file = await this.readIndex();
+        return file.pluginRuntimeSecrets.find(secret => secret.key === key) ?? null;
+    }
+
     /** Absolute path of a credential's material directory. Useful to the inspector. */
     public materialDir(id: string): string {
         return path.join(this.root, MATERIAL_DIR, safeIdSegment(id));
@@ -481,11 +593,13 @@ export class SigningVault {
         // that nothing else records, and losing those to a bad neighbouring field
         // would cost far more than re-entering a token.
         const pluginSecrets = (parsed as CredentialsFile | null)?.pluginSecrets;
+        const pluginRuntimeSecrets = (parsed as CredentialsFile | null)?.pluginRuntimeSecrets;
         // One unusable record must not cost the author the rest of them.
         return {
             version: FORMAT_VERSION,
             credentials: credentials.filter(isUsableCredential),
             pluginSecrets: Array.isArray(pluginSecrets) ? pluginSecrets.filter(isUsablePluginSecret) : [],
+            pluginRuntimeSecrets: Array.isArray(pluginRuntimeSecrets) ? pluginRuntimeSecrets.filter(isUsablePluginRuntimeSecret) : [],
         };
     }
 
@@ -509,6 +623,7 @@ export class SigningVault {
             version: file.version,
             credentials: file.credentials,
             ...(file.pluginSecrets.length > 0 ? { pluginSecrets: file.pluginSecrets } : {}),
+            ...(file.pluginRuntimeSecrets.length > 0 ? { pluginRuntimeSecrets: file.pluginRuntimeSecrets } : {}),
         };
         await fs.writeFile(temporary, JSON.stringify(payload, null, 2), { mode: FILE_MODE });
         await fs.rename(temporary, target);
@@ -516,7 +631,7 @@ export class SigningVault {
 }
 
 function emptyIndex(): CredentialsFile {
-    return { version: FORMAT_VERSION, credentials: [], pluginSecrets: [] };
+    return { version: FORMAT_VERSION, credentials: [], pluginSecrets: [], pluginRuntimeSecrets: [] };
 }
 
 /** Strip the sealed secrets. Everything that leaves the vault goes through here. */
@@ -544,6 +659,22 @@ function isUsableCredential(value: unknown): value is StoredCredential {
 function isUsablePluginSecret(value: unknown): value is StoredPluginSecret {
     const secret = value as Partial<StoredPluginSecret> | null;
     return Boolean(secret && typeof secret.handle === "string" && secret.handle.length > 0);
+}
+
+/**
+ * A runtime record is kept only if its key is the one its own fields spell: a record whose `key`
+ * says one thing and whose `pluginId` / `name` say another would be found by one lookup and
+ * answer another plugin's, so it is dropped rather than repaired. A record with no `sealed` is
+ * kept, for the same reason a build secret's is: that is "set here, the keyring would not open it".
+ */
+function isUsablePluginRuntimeSecret(value: unknown): value is StoredPluginRuntimeSecret {
+    const secret = value as Partial<StoredPluginRuntimeSecret> | null;
+    return Boolean(
+        secret
+        && typeof secret.pluginId === "string" && secret.pluginId.length > 0
+        && typeof secret.name === "string" && secret.name.length > 0
+        && secret.key === pluginRuntimeSecretKey(secret.pluginId, secret.name),
+    );
 }
 
 /**

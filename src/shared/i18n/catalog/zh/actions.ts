@@ -41,14 +41,14 @@ export const actions = {
         previewAsShippedDetail: "预览按玩家收到的受保护形式运行，启动更慢",
         // 同一个选择在 Run 按钮上的写法，避免封库的预览被当成普通预览。
         asShipped: "生产环境",
-        // 清除一次运行留下的存档与持久化数据，用于游戏自身让该状态出错、启动即崩溃时。开发模式与预览各存各的，
+        // 清除一次运行留下的存档与持久变量，用于游戏自身让该状态出错、启动即崩溃时。开发模式与预览各存各的，
         // 子菜单只重置其中一个，不影响另一个。
         resetData: "重置玩家数据",
         // 正在运行的那个模式对应的行，置灰:在运行进程之下重置会与它的下一次写入发生竞争。
         resetWhileRunning: "停止后可重置其数据",
         resetDevModeConfirm: "重置开发模式的玩家数据",
         resetPreviewConfirm: "重置预览的玩家数据",
-        resetDetail: "该项目的所有存档与持久化数据将被清除",
+        resetDetail: "该项目的所有存档与持久变量的值将被清除",
         flushFailed: "界面的最新修改未能保存，开发模式运行的是上次保存的版本",
         resetDone: "玩家数据已重置",
         resetFailed: "无法重置玩家数据",
@@ -59,24 +59,23 @@ export const actions = {
         scanning: "正在检查项目",
         scanFailed: "无法检查项目：{message}",
         task: {
-            avatars: "自动截取对白头像",
             projectCache: "清除项目缓存",
-            blueprintLayout: "格式化全部蓝图",
+            unusedAssets: "删除未使用的资产",
             danglingNodes: "删除未连线的蓝图节点",
             orphanComments: "删除失效批注",
             orphanTranslations: "删除孤立译文",
         },
-        // 头像一项下方：已有取景的差分是否重新截取。
-        avatarsOverwrite: "覆盖已有取景",
         amount: {
-            differentials: { other: "{count} 个差分" },
-            blueprints: { other: "{count} 个蓝图" },
+            assets: { other: "{count} 个资产" },
             nodes: { other: "{count} 个节点" },
             comments: { other: "{count} 条批注" },
             translations: { other: "{count} 条译文" },
         },
         nothing: "无需处理",
         cacheBusy: "构建或预览正在使用",
+        assetsUnverified: "部分资产无法判断是否被使用",
+        assetsInDoubt: "蓝图会在游戏运行时选取以下类型的资产，请仅勾选确认不再使用的",
+        storyUnreadable: "故事“{story}”无法读取",
         noUndo: "无法撤销",
         run: "整理",
         failed: "整理未完成：{message}",
@@ -84,9 +83,8 @@ export const actions = {
             title: "项目整理完成：{summary}",
             nothing: "项目整理完成，无需更改",
             separator: "，",
-            avatars: "截取 {count} 个头像",
             projectCache: "清除 {size} 缓存",
-            blueprintLayout: "格式化 {count} 个蓝图",
+            unusedAssets: "删除 {count} 个资产",
             danglingNodes: "删除 {count} 个节点",
             orphanComments: "删除 {count} 条批注",
             orphanTranslations: "删除 {count} 条译文",

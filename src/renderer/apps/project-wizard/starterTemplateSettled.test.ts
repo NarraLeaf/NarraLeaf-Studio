@@ -14,10 +14,10 @@
  * uncommitted 1.5 MB change of somebody else's making, and spent an afternoon deciding it was not
  * a defect. This is what stops a new project starting there.
  *
- * Each assertion below is one of the reasons `load` saves. The two it cannot reach need a service
- * container, and both are pinned by their observable precondition instead: the entry page - the main
- * surface, since the template names no other - has to exist with a root element, or
- * `ensureEntrySurface` mints one.
+ * The last block runs that `load` itself over the document in every language, and is the one that
+ * decides. The assertions before it each name one of the reasons `load` saves, so a failure says
+ * which. They were all there was once, and could not see the step nobody had listed: the default
+ * appearance `load` gives a container or a text without one, which forty-one widgets were missing.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -28,14 +28,18 @@ import { normalizeUIInputActionLibrary, normalizeUISurfaceActionEnablements } fr
 import { UI_IMAGE_ELEMENT_TYPE, foldLegacyImageProps } from "@shared/types/ui-editor/legacyImageProps";
 import { readUITextSite, uiTextSiteOf } from "@shared/types/ui-editor/textSource";
 import { LEGACY_UI_TEXT_UNIT_PROP } from "@shared/types/ui-editor/textSourceMigration";
+import { Services } from "@/lib/workspace/services/services";
+import { UIDocumentService } from "@/lib/workspace/services/ui-editor/UIDocumentService";
 import { normalizeFlowChildLayouts } from "@/lib/workspace/services/ui-editor/uiDocumentTreeMove";
 
-const document = JSON.parse(
-    fs.readFileSync(
-        path.join(process.cwd(), "resources/templates/skeleton/content/editor/ui/uidoc.json"),
-        "utf-8",
-    ),
-) as UIDocument;
+const ROOT = path.join(process.cwd(), "resources/templates/skeleton");
+const TREES = ["content", "content.zh", "content.ja"];
+
+function read(tree: string): UIDocument {
+    return JSON.parse(fs.readFileSync(path.join(ROOT, tree, "editor/ui/uidoc.json"), "utf-8")) as UIDocument;
+}
+
+const document = read("content");
 
 /** Elements live in the document's own map and in each component's; a load walks both. */
 const pools: { label: string; elements: Record<string, UIElement> }[] = [
@@ -120,5 +124,46 @@ describe("the shipped starter template opens without being rewritten", () => {
     it("has every flow child laid out where a load would put it", () => {
         // Mutates, so it is handed a copy: the point is the answer, not the document.
         expect(normalizeFlowChildLayouts(structuredClone(document))).toBe(false);
+    });
+});
+
+describe.each(TREES)("loading the interface document of %s", tree => {
+    it("writes nothing and changes nothing", async () => {
+        const writes: string[] = [];
+        const files = {
+            isFileExists: async () => ({ ok: true, data: true }),
+            isDirExists: async () => ({ ok: true, data: true }),
+            readJSON: async () => ({ ok: true, data: read(tree) }),
+            writeFileNoFollowOrCreate: async (file: string) => {
+                writes.push(file);
+                return { ok: true };
+            },
+        };
+        const service = new UIDocumentService();
+        service.setContext({
+            project: { resolve: (parts: string | string[]) => [parts].flat().join("/") },
+            services: {
+                get(id: Services) {
+                    switch (id) {
+                        case Services.FileSystem:
+                            return files;
+                        case Services.Project:
+                            return { getProjectConfig: () => ({ metadata: { resolution: { width: 1920, height: 1080 } } }) };
+                        case Services.UIGraph:
+                            return { flushPendingChanges: async () => undefined };
+                        case Services.Uuid:
+                            return { generate: () => { throw new Error("Loading the template asked for a random id"); } };
+                        default:
+                            throw new Error(`Loading the template asked for a service this test does not stand in for: ${String(id)}`);
+                    }
+                },
+            },
+            commandLineRun: false,
+        } as never);
+
+        const loaded = await service.load();
+
+        expect(writes).toEqual([]);
+        expect(JSON.stringify(loaded)).toBe(JSON.stringify(read(tree)));
     });
 });

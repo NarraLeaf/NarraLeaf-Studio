@@ -290,6 +290,9 @@ export function SliderRenderer(props: WidgetRendererProps) {
             event.preventDefault();
             event.stopPropagation();
             dragDisposeRef.current?.();
+            // The window this slider is drawn in: a detached editor's canvas is a second document,
+            // and the pointer that keeps dragging over there never reaches this realm's `window`.
+            const view = event.currentTarget.ownerDocument.defaultView ?? window;
 
             const dragPointerOffset =
                 hitPartId === handleElement?.id
@@ -317,9 +320,9 @@ export function SliderRenderer(props: WidgetRendererProps) {
                     return;
                 }
                 disposed = true;
-                window.removeEventListener("pointermove", onMove);
-                window.removeEventListener("pointerup", onUp);
-                window.removeEventListener("pointercancel", onUp);
+                view.removeEventListener("pointermove", onMove);
+                view.removeEventListener("pointerup", onUp);
+                view.removeEventListener("pointercancel", onUp);
                 if (dragDisposeRef.current === cancel) {
                     dragDisposeRef.current = null;
                 }
@@ -349,9 +352,9 @@ export function SliderRenderer(props: WidgetRendererProps) {
                 scheduleSliderFlush();
             };
             dragDisposeRef.current = cancel;
-            window.addEventListener("pointermove", onMove, { passive: false });
-            window.addEventListener("pointerup", onUp, { once: true });
-            window.addEventListener("pointercancel", onUp, { once: true });
+            view.addEventListener("pointermove", onMove, { passive: false });
+            view.addEventListener("pointerup", onUp, { once: true });
+            view.addEventListener("pointercancel", onUp, { once: true });
         },
         [
             blueprintRuntime,

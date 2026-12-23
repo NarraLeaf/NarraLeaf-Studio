@@ -80,11 +80,16 @@ export interface ServerEndpoint {
  * Host and port and nothing else: a path, a query or a user name in an address means the
  * author has pasted something that is not the address they were given - a browser URL, most
  * likely - and quietly ignoring the extra would connect somewhere they did not name.
+ *
+ * `host:port` with no scheme is the same address with its first word left off, and is read as one:
+ * there is nothing else a host typed where a server is asked for could be. Another scheme is not:
+ * `https://` names another port than `nlteam://` does when none is written.
  */
 export function parseServerAddress(address: string): ServerEndpoint | null {
     let parsed: URL;
     try {
-        parsed = new URL(address.trim());
+        const typed = address.trim();
+        parsed = new URL(typed === "" || typed.includes("://") ? typed : `${SERVER_SCHEME}//${typed}`);
     } catch {
         return null;
     }
@@ -129,11 +134,71 @@ export function serverAddressForAuthUrl(authUrl: string): string | null {
     return `${SERVER_SCHEME}//${hostname}:${parsed.port || DEFAULT_PORT}`;
 }
 
+/**
+ * A host name in the one spelling two of them are compared in, or null when it is not one.
+ *
+ * Read through the URL parser as an `https` host, whatever scheme it arrived under: that folds
+ * case and rewrites an international name the way a connection would, where `lore://` and
+ * `nlteam://` - schemes the parser does not know - are handed back as typed. Brackets come off an
+ * IPv6 literal, which is how an address spells one and not how a host is named.
+ */
+export function canonicalHost(host: string): string | null {
+    const bare = host.trim().replace(/^\[(.*)\]$/, "$1");
+    if (bare === "") return null;
+    try {
+        const parsed = new URL(`https://${bare.includes(":") ? `[${bare}]` : bare}`);
+        return parsed.hostname.replace(/^\[(.*)\]$/, "$1").toLowerCase() || null;
+    } catch {
+        return null;
+    }
+}
+
+/** The host an address in a server's description names, in {@link canonicalHost}'s spelling. */
+export function hostOfDescribedAddress(address: string): string | null {
+    try {
+        return canonicalHost(new URL(address.trim()).hostname);
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Where a description says its server is, set against the address it was fetched from.
+ *
+ * **A description is the description of the address it came from, or of nothing.** Everything
+ * after a probe is done at the addresses the description names - the sign-in, the stored session,
+ * the data remote - so a description is only acted on where the machine it names is the machine
+ * that was asked:
+ *
+ *  - `here`: it names the host that was probed. Ports are its own business; the data plane has
+ *    one of its own.
+ *  - `elsewhere`: it names another host - a server behind a public address describes itself by
+ *    that address, whichever name it was reached by. That is not believed on this server's word:
+ *    the address it names is asked instead, and has to describe itself.
+ *  - `nowhere`: it names another host and no sign-in address to ask at.
+ */
+export function placeDiscoveryDocument(
+    endpoint: ServerEndpoint,
+    document: VcsServerDiscovery,
+): { kind: "here" } | { kind: "elsewhere"; address: string } | { kind: "nowhere" } {
+    if (hostOfDescribedAddress(document.data.url) === canonicalHost(endpoint.host)) {
+        return { kind: "here" };
+    }
+    const address = document.auth.url ? serverAddressForAuthUrl(document.auth.url) : null;
+    return address === null ? { kind: "nowhere" } : { kind: "elsewhere", address };
+}
+
 /** What one attempt at the document came back with. */
 interface Answer {
     status: number;
     body: string;
 }
+
+/** Fetch an endpoint's document over a connection that verified it. Replaced in tests. */
+export type DiscoveryReach = (endpoint: ServerEndpoint, userDataDir: string) => Promise<Answer>;
+
+const reachDiscovery: DiscoveryReach = (endpoint, userDataDir) =>
+    reachThroughTrustStores(userDataDir, (ca) => fetchDiscovery(endpoint, { ca }));
 
 /**
  * Fetch the document once, and let the failure through as it is.
@@ -270,6 +335,19 @@ export function readDiscoveryDocument(answer: Answer): VcsServerDiscovery | stri
     if (auth.required && !auth.url.trim()) {
         return "that server asks for a token and does not say where to present one";
     }
+    // One machine, named once. The data address is what a session is filed under and the
+    // sign-in address is where that session's token is sent, so a description free to name a
+    // different host for each could file a sign-in at one server under another server's
+    // projects - and every project on that other server would then take its account from the
+    // first. A Team server composes both from the one host it is reached at.
+    const dataHost = hostOfDescribedAddress(data.url);
+    if (dataHost === null) {
+        return "that server's description does not say where its projects live";
+    }
+    if (auth.url.trim() && hostOfDescribedAddress(auth.url) !== dataHost) {
+        return "that server's description names one machine to sign in at and another for its"
+            + " projects, which is not something a NarraLeaf Team server says";
+    }
 
     return {
         name: document.name.trim() || auth.url.trim(),
@@ -345,27 +423,45 @@ function classifyFailure(error: NodeJS.ErrnoException): Failure {
  * on disk before anybody is asked anything - the file is half of what makes that answer
  * actionable, since the fingerprint on screen has to be that file's and on Linux the printed
  * command names it.
+ *
+ * **`ready` is answered only about a server that describes itself.** A description that names
+ * another host is not taken at this server's word: the address it names is probed in its place,
+ * once, and whatever that comes to is the answer - `ready` at that address if the server there
+ * says the same of itself, and otherwise its own refusal. See {@link placeDiscoveryDocument}.
+ * `address` in the answer is therefore the server that was described, which is not always the
+ * one that was typed.
  */
 export async function probeVcsServer(
     address: string,
-    options: { userDataDir: string },
+    options: { userDataDir: string; reach?: DiscoveryReach },
+): Promise<VcsServerProbe> {
+    return probeEndpoint(address, options, false);
+}
+
+async function probeEndpoint(
+    address: string,
+    options: { userDataDir: string; reach?: DiscoveryReach },
+    referred: boolean,
 ): Promise<VcsServerProbe> {
     const endpoint = parseServerAddress(address);
     if (!endpoint) {
-        return {
-            kind: "not-a-server",
-            detail: "A server address looks like nlteam://team.example.lan, with an optional"
-                + " :port after it.",
-        };
+        // What the author typed is answered as what it is. An address a server's description
+        // named is that server's to get right: it answered, and is not one that can be added.
+        return referred
+            ? { kind: "not-a-server", detail: "the server describes itself at an address that is not a server address" }
+            : { kind: "not-an-address" };
     }
 
+    let placed: ReturnType<typeof placeDiscoveryDocument>;
     try {
-        const document = readDiscoveryDocument(
-            await reachThroughTrustStores(options.userDataDir, (ca) => fetchDiscovery(endpoint, { ca })),
-        );
-        return typeof document === "string"
-            ? { kind: "not-a-server", detail: document }
-            : { kind: "ready", address: endpoint.address, discovery: document };
+        const document = readDiscoveryDocument(await (options.reach ?? reachDiscovery)(endpoint, options.userDataDir));
+        if (typeof document === "string") {
+            return { kind: "not-a-server", detail: document };
+        }
+        placed = placeDiscoveryDocument(endpoint, document);
+        if (placed.kind === "here") {
+            return { kind: "ready", address: endpoint.address, discovery: document };
+        }
     } catch (error) {
         const failure = classifyFailure(error as NodeJS.ErrnoException);
         const message = error instanceof Error ? error.message : String(error);
@@ -378,6 +474,17 @@ export async function probeVcsServer(
         }
         return await describeUntrusted(endpoint, options.userDataDir);
     }
+
+    // The description names another machine. One step and no further: a server arrived at this
+    // way has to describe itself, or two of them could hand a probe back and forth indefinitely.
+    if (placed.kind === "elsewhere" && !referred) {
+        return probeEndpoint(placed.address, options, true);
+    }
+    return {
+        kind: "not-a-server",
+        detail: `the server at ${endpoint.host}:${endpoint.port} does not describe itself: its description`
+            + " names a different machine",
+    };
 }
 
 /**

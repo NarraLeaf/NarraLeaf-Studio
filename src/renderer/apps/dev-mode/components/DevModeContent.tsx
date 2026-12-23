@@ -1,6 +1,7 @@
 import {
     useCallback,
     useEffect,
+    useLayoutEffect,
     useMemo,
     useRef,
     useState,
@@ -1132,12 +1133,6 @@ export function DevModeContent(props: DevModeContentProps) {
             console.warn("[DevMode] failed to forward blueprint debug event", error);
         }
     }, [projectPath, reportIssue, t]);
-    useEffect(() => {
-        setRuntimeIssues([]);
-        setAcknowledgedKeys(NO_ACKNOWLEDGED_KEYS);
-        setAcknowledgedSessionError(null);
-    }, [bundle?.bundleId, bundle?.revision]);
-
     /**
      * Pictures the running game asked for and did not get, from every widget on every surface.
      *
@@ -1152,7 +1147,7 @@ export function DevModeContent(props: DevModeContentProps) {
     const assetIssueKeysRef = useRef<ReadonlySet<string>>(new Set());
     const translateRef = useRef(t);
     translateRef.current = t;
-    const publishAssetIssues = useCallback((listWasCleared: boolean) => {
+    const publishAssetIssues = useCallback(() => {
         const current = bundleRef.current;
         if (!current) {
             return;
@@ -1162,7 +1157,7 @@ export function DevModeContent(props: DevModeContentProps) {
             current.storyLibrary?.assetNames,
             translateRef.current,
         ).map(issue => locateRuntimeIssue(current, issue, ""));
-        const previous = listWasCleared ? new Set<string>() : assetIssueKeysRef.current;
+        const previous = assetIssueKeysRef.current;
         const next = new Map(located.map(issue => [runtimeIssueKey(issue), issue]));
         assetIssueKeysRef.current = new Set(next.keys());
         const retired = new Set([...previous].filter(key => !next.has(key)));
@@ -1178,15 +1173,29 @@ export function DevModeContent(props: DevModeContentProps) {
         }
         setRuntimeIssues(list => reconcileRuntimeIssues(list, retired, arrived));
     }, [assetLedger]);
+    /**
+     * A new bundle starts with an empty list.
+     *
+     * A layout effect, because the game below reports while its own effects run: a script that did
+     * not compile is reported the moment the new bundle is mounted. Children's effects run before
+     * their parent's, so a reset in an ordinary effect came after that report and wiped it, and a
+     * script broken by a save was in the list only once Dev Mode had been stopped and started.
+     * Every layout effect in the tree runs before any ordinary one.
+     */
+    useLayoutEffect(() => {
+        setRuntimeIssues([]);
+        setAcknowledgedKeys(NO_ACKNOWLEDGED_KEYS);
+        setAcknowledgedSessionError(null);
+        assetIssueKeysRef.current = new Set();
+    }, [bundle?.bundleId, bundle?.revision]);
     const reportAssetResolution = useCallback<AssetResolutionReporter>(report => {
         if (assetLedger.apply(report)) {
-            publishAssetIssues(false);
+            publishAssetIssues();
         }
     }, [assetLedger, publishAssetIssues]);
     /**
-     * After the reset above, on the same bundle change and so after it: put back what is still
-     * failing on screen. Declared after that effect on purpose - effects run in order, and the other
-     * way round the reset would wipe this.
+     * After the reset above, on the same bundle change: put back what is still failing on screen. An
+     * ordinary effect, so the drawings the new bundle took down have been released by now.
      *
      * A drawing that is still failing does not report again (nothing about it changed), so without
      * this a hot reload - every save in Studio - would silently drop a picture that is still blank.
@@ -1194,7 +1203,7 @@ export function DevModeContent(props: DevModeContentProps) {
      */
     useEffect(() => {
         assetLedger.forgetReleased();
-        publishAssetIssues(true);
+        publishAssetIssues();
     }, [assetLedger, bundle?.bundleId, bundle?.revision, publishAssetIssues]);
     const dismissIssue = useCallback((id: string) => {
         setRuntimeIssues(previous => previous.filter(issue => issue.id !== id));

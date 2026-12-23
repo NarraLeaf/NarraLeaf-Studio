@@ -103,7 +103,12 @@ type ReferenceAxis<T> = {
  * `keyOf` exists for the references that are not plain ids - a variable is addressed by a scope and
  * an id together - and is what lets one list key the forward direction as well as the reverse.
  */
-function referenceAxis<T>(load: () => readonly (readonly [T, string])[], keyOf: (id: T) => string): ReferenceAxis<T> {
+function referenceAxis<T>(
+    load: () => readonly (readonly [T, string])[],
+    keyOf: (id: T) => string,
+    /** Further words that resolve to a reference, where nothing goes by that word as its name. */
+    loadAliases?: () => readonly (readonly [T, string])[],
+): ReferenceAxis<T> {
     let byId: Map<string, string> | null = null;
     let byName: Map<string, T[]> | null = null;
     const build = (): void => {
@@ -112,6 +117,10 @@ function referenceAxis<T>(load: () => readonly (readonly [T, string])[], keyOf: 
         }
         byId = new Map();
         byName = new Map();
+        const byAlias = new Map<string, T[]>();
+        for (const [id, alias] of loadAliases?.() ?? []) {
+            byAlias.set(alias, [...(byAlias.get(alias) ?? []), id]);
+        }
         for (const [id, name] of load()) {
             const key = keyOf(id);
             if (!byId.has(key)) {
@@ -122,6 +131,11 @@ function referenceAxis<T>(load: () => readonly (readonly [T, string])[], keyOf: 
                 held.push(id);
             } else {
                 byName.set(name, [id]);
+            }
+        }
+        for (const [alias, ids] of byAlias) {
+            if (!byName.has(alias)) {
+                byName.set(alias, ids);
             }
         }
     };
@@ -169,6 +183,7 @@ export function narralangReferences(
     const character = referenceAxis(
         () => characters.map(entry => [entry.profile.getId(), entry.profile.getName()] as const),
         asString,
+        () => characters.flatMap(entry => [...new Set(entry.profile.getNicknames())].map(alias => [entry.profile.getId(), alias] as const)),
     );
     // The accent the row list paints a speaker's name with. Off the axis on purpose: it is not part
     // of the name and nothing reads it back, so it rides the printer's field alone.

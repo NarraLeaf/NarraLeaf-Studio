@@ -1,7 +1,12 @@
 import type { BoundPrivilegedFacade } from "@/lib/app/privilegedFacade";
 import { PanelPosition } from "@/apps/workspace/registry/types";
-import type { PanelDefinition, ActionDefinition, ActionGroup, EditorTabDefinition } from "@/apps/workspace/registry/types";
-import type { Keybinding } from "@/lib/workspace/services/ui/types";
+import type { PanelDefinition, EditorTabDefinition } from "@/apps/workspace/registry/types";
+import type {
+    PluginActionDefinition,
+    PluginActionGroup,
+    PluginContextService,
+    PluginKeybinding,
+} from "@/lib/plugins/pluginWhen";
 import type {
     StoryPluginActionCreateInput,
     StoryPluginActionParamDef,
@@ -276,6 +281,56 @@ export type {
     PluginAgentToolRefusal,
     PluginAgentToolResult,
 } from "@shared/agent/pluginTools";
+
+/**
+ * What a plugin may ask main to do beyond the file system (`app.privileged.agent` and
+ * `app.privileged.storage`): run an agent, keep a secret, and keep its own documents on this
+ * machine.
+ *
+ * Listed one name at a time, like the block above: the types package is generated with
+ * `exportReferencedTypes: false`, so a type that is only reachable *through* another export is
+ * emitted without being exported and silently disappears from `narraleaf-studio/plugin`.
+ */
+export type {
+    PluginAgentApprovalNotice,
+    PluginAgentToolCall,
+    PluginAgentToolCallResult,
+    PluginAgentToolsState,
+    PluginAgentToolSummary,
+    PluginCapability,
+    PluginNetworkFrame,
+    PluginNetworkRequest,
+    PluginNetworkResponse,
+    PluginSecretSetRequest,
+    PluginSecretSetResult,
+    PluginSecretSummary,
+    PluginStorageListResult,
+    PluginStorageReadResult,
+    PluginStorageRef,
+    PluginStorageRemoveResult,
+    PluginStorageWriteResult,
+} from "@shared/types/pluginCapabilities";
+/** What a tool call answers, and the pieces a plugin narrows on to read it. */
+export type { AgentCallResult, AgentContent, AgentError, AgentErrorCode } from "@shared/agent/protocol";
+/** What `app.privileged.agent.network.onFrame` hands back. */
+export type { AppEventToken } from "@shared/types/app";
+export type { BoundPrivilegedFacade } from "@/lib/app/privilegedFacade";
+
+/**
+ * `when` as a plugin writes it, the definitions that carry it, and the keys it reads. Listed one
+ * name at a time for the reason given above: a type reachable only through another export is
+ * dropped from the generated package.
+ */
+export type {
+    PluginActionDefinition,
+    PluginActionGroup,
+    PluginActionMenuItem,
+    PluginActionSubmenu,
+    PluginContextService,
+    PluginContextValue,
+    PluginKeybinding,
+    PluginWhen,
+} from "@/lib/plugins/pluginWhen";
 
 export type PluginCleanup = () => void | Promise<void>;
 
@@ -685,10 +740,14 @@ export type PluginServices = {
             register<TPayload = unknown>(panel: PanelDefinition<TPayload>): PluginCleanup;
             registerMany(panels: PanelDefinition[]): PluginCleanup;
         };
+        /**
+         * `when`, on an action or a menu row, is an expression over context keys
+         * ({@link PluginWhen}): Studio evaluates it each time it draws the bar or the menu.
+         */
         actions: {
-            register(action: ActionDefinition): PluginCleanup;
-            registerMany(actions: ActionDefinition[]): PluginCleanup;
-            registerGroup(group: ActionGroup): PluginCleanup;
+            register(action: PluginActionDefinition): PluginCleanup;
+            registerMany(actions: PluginActionDefinition[]): PluginCleanup;
+            registerGroup(group: PluginActionGroup): PluginCleanup;
         };
         editors: {
             /**
@@ -700,9 +759,11 @@ export type PluginServices = {
             close(tabId: string, groupId?: string): void;
         };
         keybindings: {
-            register(keybinding: Keybinding): PluginCleanup;
-            registerMany(keybindings: Keybinding[]): PluginCleanup;
+            register(keybinding: PluginKeybinding): PluginCleanup;
+            registerMany(keybindings: PluginKeybinding[]): PluginCleanup;
         };
+        /** The values your `when` expressions read; see {@link PluginContextService}. */
+        context: PluginContextService;
         notifications: {
             info(message: string): void;
             success(message: string): void;
@@ -718,7 +779,13 @@ export type PluginServices = {
      * "which types exist" is the whole of what a plugin can act on.
      */
     widgets: {
+        /**
+         * Only for the plugins that come with Studio. In a plugin that runs in a frame of its own,
+         * which is every other, it throws: a widget is drawn in Studio's own page. What draws one
+         * in the game is `app.game.widgets` in the runtime entry.
+         */
         register(module: PluginWidgetModule): PluginCleanup;
+        /** As {@link register}: only for the plugins that come with Studio. */
         registerMany(modules: PluginWidgetModule[]): PluginCleanup;
         get(type: string): PluginWidgetTypeInfo | undefined;
         list(): PluginWidgetTypeInfo[];

@@ -6,8 +6,13 @@ name: Mirror to GitCode
 # the copy. The script's header (.github/scripts/mirror-release-to-gitcode.mjs) says what GitCode
 # expects and in what order the files go.
 #
-# Only release files are copied - installers, blockmaps, update feeds - never code. The GitCode
-# repository holds a README and nothing else.
+# Only release files are copied - installers, blockmaps, update feeds and their signatures - never
+# code. The GitCode repository holds a README and nothing else.
+#
+# A feed is copied only with its signature (latest.yml.sig): Studio refuses an unsigned feed,
+# wherever it is served from. release.yml publishes a release only once both feeds are signed, so
+# the copy it starts finds the signatures there. One published by hand without them, or an old tag
+# from before signing, has its feeds left out with a warning.
 #
 # Called by release.yml once the GitHub release is published, and runnable by hand for a tag whose
 # copy failed or never happened (Actions > Mirror to GitCode > Run workflow). Re-running skips the
@@ -95,6 +100,11 @@ jobs:
         run: |
           gh release download "$TAG" --repo "$REPO" --dir release-files \
             -p '*.exe' -p '*.dmg' -p '*.zip' -p '*.blockmap' -p 'latest*.yml'
+          # On their own, because a release from before signing has none, and asking for a
+          # pattern nothing matches must not fail the files above. The script leaves out any feed
+          # whose signature did not arrive.
+          gh release download "$TAG" --repo "$REPO" --dir release-files -p 'latest*.yml.sig' \
+            || echo "::warning::$TAG has no feed signatures on GitHub yet."
           ls -la release-files
 
       # BBR in place of the kernel's default, CUBIC, for the upload's connections. A congested route

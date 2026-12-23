@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { TeamHistoryRail, type TeamDocumentsSurface } from "./TeamHistoryRail";
+import { keepTeamHistoryCollapsed, readTeamHistoryCollapsed, TeamHistoryRail, type TeamDocumentsSurface } from "./TeamHistoryRail";
 
 const history = vi.hoisted(() => ({
     refresh: vi.fn(),
@@ -17,7 +17,7 @@ vi.mock("@/lib/team/useTeam", () => ({
     useTeamConnection: () => ({ remoteOrigin: "team" }),
     useTeamCapability: () => false,
 }));
-vi.mock("@/lib/team/teamCall", () => ({ listProjectHistory: history.list }));
+vi.mock("@/lib/team/teamCall", () => ({ listProjectHistory: history.list, teamCall: vi.fn() }));
 vi.mock("../../context", () => ({ useWorkspace: () => ({ context: null }), useOptionalWorkspace: () => null }));
 vi.mock("@/lib/components/elements/Modal", () => ({ Modal: () => null }));
 vi.mock("@/lib/vcs/DocumentChangeList", () => ({ DocumentChangeList: () => null }));
@@ -54,13 +54,31 @@ describe("team history", () => {
     });
 
     it("clears the name and refreshes after a saved version", async () => {
-        history.saveVersion.mockResolvedValue({ ok: true, value: {} });
+        history.saveVersion.mockResolvedValue({ ok: true, value: { revision: "v1" } });
         render(<TeamHistoryRail surface={surface()} collapsed={false} onCollapsedChange={() => undefined} />);
         const input = screen.getByPlaceholderText("workspace.shell.team.docs.versionLabel") as HTMLInputElement;
         fireEvent.change(input, { target: { value: "Release candidate" } });
         fireEvent.click(screen.getByText("workspace.shell.team.docs.saveVersion"));
         await waitFor(() => expect(input.value).toBe(""));
         expect(history.refresh).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole("status").textContent).toBe("workspace.shell.team.docs.savedNamed");
+    });
+
+    it("keeps the name and says why when nothing changed since the last version", async () => {
+        history.saveVersion.mockResolvedValue({ ok: true, value: {} });
+        render(<TeamHistoryRail surface={surface()} collapsed={false} onCollapsedChange={() => undefined} />);
+        const input = screen.getByPlaceholderText("workspace.shell.team.docs.versionLabel") as HTMLInputElement;
+        fireEvent.change(input, { target: { value: "Chapter one done" } });
+        fireEvent.click(screen.getByText("workspace.shell.team.docs.saveVersion"));
+        await waitFor(() => expect(screen.getByRole("status").textContent).toBe("workspace.shell.team.docs.nothingToSave"));
+        expect(input.value).toBe("Chapter one done");
+    });
+
+    it("is folded until the author opens it, and stays as they left it", () => {
+        globalThis.localStorage.clear();
+        expect(readTeamHistoryCollapsed()).toBe(true);
+        keepTeamHistoryCollapsed(false);
+        expect(readTeamHistoryCollapsed()).toBe(false);
     });
 
     it("uses the configured accent for the preview indicator", () => {

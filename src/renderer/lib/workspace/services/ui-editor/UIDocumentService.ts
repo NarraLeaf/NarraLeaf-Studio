@@ -81,9 +81,11 @@ import { DEFAULT_AUTOSAVE_DELAY_MS, DEFAULT_AUTOSAVE_MAX_WAIT_MS, DebouncedSaver
 import { registerAutoSaver } from "../autosave/SaveStatusService";
 import { storeWrite } from "../autosave/writeReport";
 import { LocalBlueprintService } from "./LocalBlueprintService";
-import { UIEditorHistoryService, cloneUIHistoryDocument } from "./UIEditorHistoryService";
+import { UIEditorHistoryService, cloneUIHistoryDocument, uiEditorHistoryScope } from "./UIEditorHistoryService";
 import {
     composeUITeamSteps,
+    uiRecordsJoin,
+    uiRecordsOverlap,
     uiDocumentHoldsParts,
     uiPartsToward,
     UITeamStep,
@@ -91,7 +93,7 @@ import {
 } from "./uiTeamUndo";
 import type { TranslationKey } from "@shared/i18n";
 import { HistoryService } from "../history/HistoryService";
-import type { HistoryLabel, HistoryScopeId } from "../history/historyModel";
+import type { HistoryCommandBody, HistoryLabel, HistoryScopeId } from "../history/historyModel";
 import { HistoryEntryTag, projectHistoryScope, uiSurfaceHistoryScope } from "../history/historyScopes";
 import type { UIGraphService } from "./UIGraphService";
 import {
@@ -297,6 +299,7 @@ type UIDocumentMutationHistoryOptions =
     | false;
 
 type UIDocumentMutationOptions = {
+    onStepSent?: UITransactionSent;
     history?: UIDocumentMutationHistoryOptions;
     /**
      * An effect arriving, rather than a gesture leaving.
@@ -306,6 +309,14 @@ type UIDocumentMutationOptions = {
      */
     live?: boolean;
 };
+
+/** The confirmed baseline may differ from what was on screen when another edit was pending. */
+export type UITransactionReply = (answer:
+    | { kind: "redrawn"; before: LiveUIParts }
+    | { kind: "landed"; before?: LiveUIParts }
+    | { kind: "refused" }
+) => void;
+export type UITransactionSent = (clientId: string) => UITransactionReply;
 
 /**
  * Somewhere for an interface edit to go instead of into the document.
@@ -324,9 +335,6 @@ type UIDocumentMutationOptions = {
  * gestures by construction**: the forty that exist and the forty-first that lands next month are all
  * carried, and none of them has to know a session exists.
  *
- * One method, for `StoryOpSink`'s reason: there are exactly two outcomes, and a second method would
- * be a second way to spell one of them.
- *
  * ⚠ **A guest's second gesture on one record inside a single round trip supersedes the first**, and
  * that is a property of every whole-record operation in this vocabulary rather than of this one: a
  * guest's document does not move until the host answers, so both deltas are computed against the same
@@ -338,12 +346,10 @@ type UIDocumentMutationOptions = {
  */
 export type UIOpSink = {
     /**
-     * Take one operation, or decline it.
-     *
-     * True means the sink has it and the document must not be touched. False means the sink is not
-     * speaking for this document and the mutation carries on as usual.
+     * True sends the edit, false leaves it to this document, and a local refusal keeps
+     * both the document and its history in place.
      */
-    handle(op: LiveUIOp): boolean;
+    handle(op: LiveUIOp, transaction?: UITransactionSent): boolean | "refused";
 };
 
 function createDefaultPageSurfaceSettings(settings?: UISurfaceSettings): UISurfaceSettings {
@@ -1070,6 +1076,12 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
      * knows whether "the document does not hold it" means "still on its way" or "never landed".
      */
     private readonly unsettledTeamSteps = new Set<UITeamStep>();
+    /** Folding redirects each receipt to the gesture that now owns its records. */
+    private readonly pendingWrites = new Set<UITeamStepParts>();
+    private readonly pendingGestures = new WeakMap<UITeamStepParts, {
+        receive?: (landed: boolean) => HistoryCommandBody | undefined;
+        settle?: (landed: boolean, prefix?: HistoryCommandBody) => void;
+    }>();
     /** What the edits inside the outermost history transaction sent, recorded as one team step at its end. */
     /**
      * The team half of a history transaction. `original` is set while a team server owns the
@@ -1079,7 +1091,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
      */
     private teamTransaction: { surfaceId: string; label?: HistoryLabel; parts: UITeamStepParts | null; original?: UIDocument } | null = null;
     /** What {@link collectSinkWrites} is collecting, while it runs. */
-    private sinkWriteCollector: LiveUIParts[] | null = null;
+    private sinkWriteCollector: { sent: LiveUIParts[]; refused: boolean } | null = null;
     /** How deep inside {@link runDetachedDraft} this is: edits then land on a private copy and nowhere else. */
     private draftDepth = 0;
     private readonly contentRevisions = new UIDocumentContentRevisions();
@@ -1188,6 +1200,10 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
      * Loaded documents use the same saver as automatic writes, so manual saves, retries and shutdown
      * flushes wait for each other. A seed written while the project opens is written directly, since
      * the saver has no current document yet and a failure must fail the open.
+     *
+     * The graphs go out with it. A page made here is one thing in two files, and left to the graphs'
+     * own auto-save its blueprints followed most of a second later: a project on disk with a page
+     * that does nothing until then, and a running Dev Mode that reloaded once for each file.
      */
     public async save(document: UIDocument): Promise<void> {
         if (document !== this.document) {
@@ -1196,7 +1212,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             return;
         }
         this.autoSaver.schedule();
-        await this.autoSaver.flush();
+        await Promise.all([this.autoSaver.flush(), this.getGraphService()?.flushPendingChanges()]);
     }
 
     private async writeDocument(document: UIDocument): Promise<void> {
@@ -2717,9 +2733,59 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         }
         const step = new UITeamStep(parts, "after", Date.now());
         this.unsettledTeamSteps.add(step);
+        // Effects define the confirmed order. The optimistic tail is drawn in send order and
+        // may still be rebased, including when the author undoes it before its own reply.
+        let confirmed: UITeamStepParts | undefined;
+        const pending = new Set<UITeamStepParts>();
+        const refresh = () => {
+            let parts = confirmed;
+            for (const edit of pending) parts = parts ? composeUITeamSteps(parts, edit) : edit;
+            if (parts) step.parts = parts;
+        };
+        const append = (edit: UITeamStepParts) => {
+            const receipt = this.pendingGestures.get(edit);
+            const accept = () => { confirmed = confirmed ? composeUITeamSteps(confirmed, edit) : edit; };
+            if (!receipt) {
+                accept();
+                return;
+            }
+            pending.add(edit);
+            receipt.receive = landed => {
+                pending.delete(edit);
+                // An intervening write can become visible only when we learn the effect's baseline.
+                // Seal the earlier run at its original position and keep pending edits on the tail.
+                if (landed && confirmed && !uiRecordsJoin(confirmed.after, edit.before)) {
+                    const earlier = new UITeamStep(confirmed, "after", null);
+                    confirmed = edit;
+                    refresh();
+                    return {
+                        kind: "command",
+                        payload: earlier,
+                        undo: () => this.takeTeamStep(earlier, "undo"),
+                        redo: () => this.takeTeamStep(earlier, "redo"),
+                        waitsOnly: true,
+                    };
+                }
+                if (landed) accept();
+                refresh();
+                return undefined;
+            };
+        };
+        append(parts);
+        const receipt = this.pendingGestures.get(parts);
         const recorded = historyService.recordCommand({
             surfaceId,
-            undo: () => this.takeTeamStep(step, "undo"),
+            onReserved: receipt ? settle => { receipt.settle = settle; } : undefined,
+            undo: () => {
+                refresh();
+                // A pending predecessor can still change the value this gesture would restore.
+                for (const earlier of this.pendingWrites) {
+                    if (pending.size && !pending.has(earlier) && uiRecordsOverlap(earlier.after, step.parts.before)) {
+                        this.refuseTeamStep("undo", "uiEditor.history.teamStepPending");
+                    }
+                }
+                return this.takeTeamStep(step, "undo");
+            },
             redo: () => this.takeTeamStep(step, "redo"),
             payload: step,
             // A run of keystrokes into one field is one step, as it is outside a team project.
@@ -2728,6 +2794,8 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 if (!(next instanceof UITeamStep) || step.holds !== "after") {
                     return false;
                 }
+                if (!pending.size && !uiRecordsJoin(step.parts.after, next.parts.before)) return false;
+                append(next.parts);
                 step.parts = composeUITeamSteps(step.parts, next.parts);
                 step.sentAt = next.sentAt;
                 this.unsettledTeamSteps.delete(next);
@@ -2754,7 +2822,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
      * or when the step has not landed yet. A step that never landed at all (the server refused it)
      * changed nothing, so taking it is quietly nothing.
      */
-    private takeTeamStep(step: UITeamStep, direction: "undo" | "redo"): void {
+    private takeTeamStep(step: UITeamStep, direction: "undo" | "redo"): void | Promise<void> {
         const from = direction === "undo" ? step.parts.after : step.parts.before;
         const to = direction === "undo" ? step.parts.before : step.parts.after;
         const toSide = direction === "undo" ? "before" : "after";
@@ -2773,7 +2841,25 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         }
         const parts = JSON.parse(JSON.stringify(uiPartsToward(document, to))) as LiveUIParts;
         // The ordinary door: to the server while one is listening, into this document when not.
-        this.mutateDocument(next => applyUIParts(next, parts));
+        let receipt: Promise<void> | undefined;
+        this.mutateDocument(next => applyUIParts(next, parts), {
+            onStepSent: () => {
+                const { promise, resolve, reject } = Promise.withResolvers<void>();
+                receipt = promise;
+                return answer => {
+                    if (answer.kind === "redrawn") return;
+                    if (answer.kind === "refused") {
+                        reject(new RendererError(`Team ${direction} refused by the server`));
+                        return;
+                    }
+                    step.holds = toSide;
+                    step.sentAt = null;
+                    this.unsettledTeamSteps.delete(step);
+                    resolve();
+                };
+            },
+        });
+        if (receipt) return receipt;
         step.holds = toSide;
         if (uiDocumentHoldsParts(this.getDocument(), to)) {
             step.sentAt = null;
@@ -2848,8 +2934,12 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             if (failed) {
                 return;
             }
-            const sent = this.stateThroughSink(transaction.original, draft);
-            if (sent.kind === "sent") {
+            let tracked = false;
+            const sent = this.stateThroughSink(transaction.original, draft, (_clientId, parts) => {
+                tracked = true;
+                return this.recordPendingTransaction(transaction.surfaceId, transaction.label, parts);
+            });
+            if (sent.kind === "sent" && !tracked) {
                 this.pushTeamStep(transaction.surfaceId, sent.step, { label: transaction.label });
             } else if (sent.kind === "declined") {
                 // The connection went: the edits are this copy's, replayed when it reconnects. The
@@ -2864,6 +2954,34 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         }
     }
 
+    /** An optimistic draw can match the step long before the server answers this transaction. */
+    private recordPendingTransaction(surfaceId: string, label: HistoryLabel | undefined, parts: UITeamStepParts): UITransactionReply {
+        const history = this.getContext().services.get<HistoryService>(Services.History);
+        const scope = uiEditorHistoryScope(surfaceId);
+        const step = new UITeamStep(parts, "after", Date.now());
+        let pending = true;
+        const settle = history.reserveTeamCommand(scope, {
+            label: label ?? { key: "workspace.history.entry.surfaceEdit" as TranslationKey },
+            undo: () => {
+                if (pending) this.refuseTeamStep("undo", "uiEditor.history.teamStepPending");
+                return this.takeTeamStep(step, "undo");
+            },
+            redo: () => this.takeTeamStep(step, "redo"),
+            dispose: () => { this.unsettledTeamSteps.delete(step); },
+        });
+        return answer => {
+            if (answer.kind === "redrawn") return;
+            if (answer.kind === "refused") {
+                settle(false);
+                return;
+            }
+            if (answer.before) step.parts.before = answer.before;
+            step.sentAt = null;
+            pending = false;
+            settle(true);
+        };
+    }
+
     /**
      * Hand the sink what turns `current` into `draft`, as one `write-ui`.
      *
@@ -2875,7 +2993,8 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
     private stateThroughSink(
         current: UIDocument,
         draft: UIDocument,
-    ): { kind: "unchanged" } | { kind: "declined"; parts: LiveUIParts } | { kind: "sent"; step: UITeamStepParts } {
+        transaction?: (clientId: string, parts: UITeamStepParts) => UITransactionReply,
+    ): { kind: "unchanged" } | { kind: "refused" } | { kind: "declined"; parts: LiveUIParts } | { kind: "sent"; step: UITeamStepParts } {
         const parts = diffUIParts(current, draft);
         if (parts === null || !this.opSink) {
             return { kind: "unchanged" };
@@ -2885,13 +3004,24 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
         // and applied blind the second of those puts a deleted element back on every screen in the
         // room with every machine agreeing about it.
         const updates = uiPartsUpdates(current, parts);
-        // Read before the send: the records as they stand now are what undo puts back.
-        const before = uiPartsBefore(current, parts);
-        if (!this.opSink.handle({ op: "write-ui", parts, ...(updates.length === 0 ? {} : { updates }) })) {
-            return { kind: "declined", parts };
+        // Use the visible baseline until the sink supplies the one this edit actually applied to.
+        const step = { before: uiPartsBefore(current, parts), after: parts };
+        const sent = transaction && ((id: string): UITransactionReply => {
+            const receive = transaction(id, step);
+            this.pendingWrites.add(step);
+            return answer => {
+                if (answer.kind !== "redrawn") this.pendingWrites.delete(step);
+                receive(answer);
+            };
+        });
+        const handled = this.opSink.handle({ op: "write-ui", parts, ...(updates.length === 0 ? {} : { updates }) }, sent);
+        if (handled === "refused") {
+            if (this.sinkWriteCollector) this.sinkWriteCollector.refused = true;
+            return { kind: "refused" };
         }
-        this.sinkWriteCollector?.push(parts);
-        return { kind: "sent", step: { before, after: parts } };
+        if (!handled) return { kind: "declined", parts };
+        this.sinkWriteCollector?.sent.push(parts);
+        return { kind: "sent", step };
     }
 
     /**
@@ -2899,15 +3029,18 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
      * the interface and every edit landed here. What an agent waits on before it answers (see
      * {@link sinkWritesLanded}): until the server's effects come back the document has not moved.
      */
-    public collectSinkWrites<T>(action: () => T): { result: T; sent: LiveUIParts[] } {
+    public collectSinkWrites<T>(action: () => T): { result: T; sent: LiveUIParts[]; refused: boolean } {
         const outer = this.sinkWriteCollector;
-        const sent: LiveUIParts[] = [];
-        this.sinkWriteCollector = sent;
+        const writes = { sent: [] as LiveUIParts[], refused: false };
+        this.sinkWriteCollector = writes;
         try {
-            return { result: action(), sent };
+            return { result: action(), ...writes };
         } finally {
             this.sinkWriteCollector = outer;
-            outer?.push(...sent);
+            if (outer) {
+                outer.sent.push(...writes.sent);
+                outer.refused ||= writes.refused;
+            }
         }
     }
 
@@ -2940,7 +3073,26 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             const current = this.getDocument();
             const draft = cloneUIHistoryDocument(current);
             mutator(draft);
-            const sent = this.stateThroughSink(current, draft);
+            // A pending transaction may be visible here and later be refused. Undo must follow
+            // the edit both when it is redrawn and when the server confirms it out of order.
+            const sent = this.stateThroughSink(current, draft, options.history ? (_id, step) => {
+                this.pendingGestures.set(step, {});
+                return answer => {
+                    if (answer.kind !== "refused" && answer.before) step.before = answer.before;
+                    if (answer.kind === "redrawn") return;
+                    const receipt = this.pendingGestures.get(step);
+                    this.pendingGestures.delete(step);
+                    const landed = answer.kind === "landed";
+                    const prefix = receipt?.receive?.(landed);
+                    receipt?.settle?.(landed, prefix);
+                };
+            } : options.onStepSent);
+            if (sent.kind === "refused" && options.onStepSent) {
+                // Silent: a sink only says "refused" after telling the author itself (the session's
+                // area or synchronization notice). What is left here is keeping the step, which the
+                // throw does - a returned step would be taken as applied.
+                throw new RendererError("Team session refused the history step");
+            }
             if (sent.kind === "sent") {
                 // Nothing changed here, so the snapshot below would record nothing: the step this edit
                 // leaves is the delta's own two sides instead. See `uiTeamUndo.ts`.

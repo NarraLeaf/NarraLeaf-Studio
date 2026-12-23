@@ -1,6 +1,7 @@
 import { protocol } from "electron";
 import { FileSystemHandler, FileSystemHashHandler } from "./protocol/fileSystemHandler";
 import { PluginApiHandler, PluginEntryHandler } from "./protocol/pluginHandler";
+import { PluginFrameHandler } from "./protocol/pluginFrame";
 import { createProjectCodePolicy } from "./protocol/projectCodePolicy";
 import { APP_SCHEME_PRIVILEGES, ProtocolHandler, ProtocolManager as IProtocolManager } from "./protocol/types";
 import { App } from "@/app/app";
@@ -8,7 +9,6 @@ import { AppHost, AppProtocol } from "@shared/types/constants";
 import path from "path";
 import { pathToFileURL } from "url";
 import { resolveWindowIcon } from "@shared/constants/windowIcon";
-import { ML_ROUTE_PREFIX, resolveMlAsset } from "./protocol/mlAssets";
 import { BaseApp } from "../baseApp";
 
 export class ProtocolManager implements IProtocolManager {
@@ -149,28 +149,6 @@ export class ProtocolManager implements IProtocolManager {
             AppHost.Windows,
             this.app.isDevMode()
         );
-        // The head detector's model and runtime, ahead of the bundle rule below - which would
-        // otherwise look for them in dist/windows. See mlAssets.ts.
-        windowsHandler.addRule({
-            include: (requested) => {
-                const url = new URL(requested);
-                return url.protocol === AppProtocol + ":" && url.hostname === AppHost.Windows
-                    && url.pathname.startsWith(ML_ROUTE_PREFIX);
-            },
-            handler: (requested) => {
-                const file = resolveMlAsset(new URL(requested).pathname, {
-                    resourcesDir: this.app.getResourcesDir(),
-                    appPath: this.app.getAppPath(),
-                    packaged: this.app.isPackaged(),
-                });
-                // A name outside the table maps to a path that does not exist, which the handler
-                // answers with a 404 - never to a file joined from the request.
-                return {
-                    path: pathToFileURL(file ?? path.join(this.app.getResourcesDir(), "ml", ".not-served")).toString(),
-                    noCache: false,
-                };
-            }
-        });
         windowsHandler.addRule({
             include: (requested) => {
                 const url = new URL(requested);
@@ -200,6 +178,16 @@ export class ProtocolManager implements IProtocolManager {
         this.registerHandler(pluginEntryHandler);
 
         this.registerHandler(new PluginApiHandler());
+
+        // The frame a third-party plugin's Studio entry runs in. Its script is Studio's own, built
+        // beside the windows rather than under them: nothing a frame may load lives in `windows/`.
+        this.registerHandler(new PluginFrameHandler(
+            AppProtocol,
+            APP_SCHEME_PRIVILEGES,
+            this.app.pluginManager,
+            () => path.resolve(this.app.getDistDir(), "plugin-frame", "index.js"),
+            () => path.resolve(this.app.getDistDir(), "windows", "workspace", "index.css"),
+        ));
     }
 
     private setupProtocolHandler(): void {

@@ -35,6 +35,15 @@ describe("loading a built-in catalog on demand", { timeout: 30_000 }, () => {
         setLocaleContributions([]);
     });
 
+    it("loads Traditional Chinese on demand in a lean window", async () => {
+        const { createTranslator, loadBuiltinCatalog, isBuiltinCatalogLoaded } = await import("../index");
+        expect(isBuiltinCatalogLoaded("zh-Hant")).toBe(false);
+        expect(createTranslator("zh-Hant").t("settings.categories.general.label")).toBe("General");
+        await loadBuiltinCatalog("zh-Hant");
+        expect(isBuiltinCatalogLoaded("zh-Hant")).toBe(true);
+        expect(createTranslator("zh-Hant").t("settings.categories.general.label")).toBe("常規");
+    });
+
     it("does nothing for English or a plugin-only language", async () => {
         const { loadBuiltinCatalog } = await import("../index");
         await expect(loadBuiltinCatalog("en")).resolves.toBeUndefined();

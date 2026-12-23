@@ -13,7 +13,7 @@ vi.mock("@/apps/workspace/context", () => ({
 vi.mock("@/lib/i18n", async importOriginal => ({
     ...(await importOriginal<Record<string, unknown>>()),
     useTranslation: () => ({
-        t: (key: string) => key,
+        t: (key: string, params?: Record<string, string>) => (params?.file ? `${key}:${params.file}` : key),
         tn: (key: string, count: number) => `${key}:${count}`,
     }),
 }));
@@ -70,6 +70,34 @@ describe("ProjectDlcSection", () => {
         expect(document.activeElement).not.toBe(field);
         expect(field.value).toBe("Bonus");
         expect(rename).not.toHaveBeenCalled();
+    });
+
+    it("shows the file an id would produce while it is being typed", async () => {
+        const dlcs = [
+            { id: "new_dlc", name: "Bonus", attachTo: "release" },
+            { id: "extra", name: "Extra", attachTo: "release" },
+        ];
+        const services = {
+            [Services.Dlc]: { list: () => dlcs, onDlcChanged: () => () => undefined, changeId: vi.fn() },
+            [Services.AppTags]: { listTags: () => [], onTagsChanged: () => () => undefined },
+            [Services.Story]: { listStories: () => [] },
+            [Services.UIGraph]: {},
+        } as Record<string, unknown>;
+        mocks.context = { services: { get: (id: string) => services[id] } };
+        render(<ProjectDlcSection {...({ uiService: null } as unknown as ProjectSectionProps)} />);
+
+        fireEvent.click(await screen.findByRole("button", { name: "Bonus" }));
+        // Both rows are mounted, folded or not.
+        const field = document.querySelector("[data-dlc-field=\"new_dlc:id\"]") as HTMLInputElement;
+        act(() => field.focus());
+        screen.getByText("project.dlc.idFile:new_dlc_DLC.pak");
+        fireEvent.change(field, { target: { value: "Side Story" } });
+        screen.getByText("project.dlc.idFile:side_story_DLC.pak");
+        // One already taken is numbered by the commit, so it is numbered here.
+        fireEvent.change(field, { target: { value: "extra" } });
+        screen.getByText("project.dlc.idFile:extra_2_DLC.pak");
+        act(() => { fireEvent.keyDown(field, { key: "Escape" }); });
+        screen.getByText("project.dlc.idFile:new_dlc_DLC.pak");
     });
 
     it("abandons an id edit without asking for confirmation", async () => {

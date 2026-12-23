@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ArrowLeft, Lock } from "lucide-react";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import { useReadOnlyInspection } from "@/apps/workspace/components/ui/readOnlyInspection";
 import { useWorkspaceFreezeReason } from "@/apps/workspace/hooks/useWorkspaceFrozen";
 import { HelpTrigger, type HelpTopicId } from "@/lib/help";
@@ -43,7 +44,7 @@ export function ProjectSubPage({
     // No scope, which is the unscoped guard's own meaning: blocked by any freeze at all. That is
     // exactly the project configuration's situation - it is in no session's writable set - and it
     // is what the sections writing it already ask.
-    const frozen = useFreezeGuard().frozen;
+    const frozen = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE).frozen;
     const inspecting = useReadOnlyInspection();
     const kind = useWorkspaceFreezeReason();
     // ⚠ The kind picks the SENTENCE and nothing else - the split `useFreezeUnavailableReason`

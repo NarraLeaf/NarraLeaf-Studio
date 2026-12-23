@@ -9,6 +9,7 @@ import type {
 import { VCS_DEFAULT_BRANCH } from "@shared/types/vcs";
 import type { TranslationKey, Translator } from "@shared/i18n";
 import { recogniseSystemRevisionMessage } from "@shared/vcs/systemRevisionMessage";
+import { revisionAuthorLabel } from "@/lib/vcs/identifierDisplay";
 import { RAIL_SELECTOR_WIDTH } from "./dockLayoutModel";
 
 /**
@@ -418,6 +419,30 @@ export function isCheckpoint(entry: Pick<FlatHistoryEntry, "kind">): boolean {
     return entry.kind === "checkpoint";
 }
 
+/**
+ * Whether anybody has submitted a version in the history that has been read.
+ *
+ * Decides how the list opens. Folding the checkpoints away assumes there are versions left to read
+ * once they are gone, and an author who has never submitted one has none: the list came down to the
+ * single row that says the project was created, over a day of their work it did not mention. Until
+ * they submit, the checkpoints are the history, and the list opens with them in it.
+ *
+ * Two rows that are not checkpoints do not count, because neither is a version anybody chose to
+ * record: the repository's first revision, which Studio writes when it starts one, and the row a
+ * restore leaves - an author who went back to a checkpoint once needs the checkpoints again next time.
+ *
+ * About what has been READ, not the whole history. A page with nothing submitted in it is the same
+ * empty list whether or not an older page would have something.
+ */
+export function hasSubmittedVersion(entries: readonly FlatHistoryEntry[]): boolean {
+    return entries.some(entry => entry.number > 1 && !isCheckpoint(entry) && !isRestore(entry));
+}
+
+function isRestore(entry: Pick<FlatHistoryEntry, "message">): boolean {
+    return recogniseSystemRevisionMessage(entry.message ?? "")?.key
+        === "workspace.shell.versionControl.systemMessage.restored";
+}
+
 export interface CollapseCheckpointsOptions {
     /** Default false: a checkpoint is not a commit, and an interval timer makes many of them. */
     showCheckpoints?: boolean;
@@ -435,7 +460,8 @@ export interface CollapseCheckpointsOptions {
  *
  * Collapsed by default because the two kinds answer different questions. A commit is a thing the
  * author decided to record; a checkpoint is the 15-minute timer catching their work, and on a
- * writing day there are dozens. A list where those are interleaved is a list nobody reads.
+ * writing day there are dozens. A list where those are interleaved is a list nobody reads. The rail
+ * opens with them shown when there is nothing else to read: see {@link hasSubmittedVersion}.
  */
 export function collapseCheckpoints(
     entries: readonly FlatHistoryEntry[],
@@ -602,7 +628,8 @@ export interface ChangeListView {
     /** Sorted rows the cap left out. Zero when the list is complete; never hidden from the author. */
     hidden: number;
     /**
-     * Files in the scan, directories excluded - the one number this surface shows.
+     * Files in the scan, directories and Studio's own stamps excluded - the one number this surface
+     * shows.
      *
      * Deliberately NOT `VcsStatus.counts`. Those are the backend's own totals and they COUNT
      * DIRECTORIES (one new folder with one file in it is two), so the two disagree on purpose
@@ -619,6 +646,11 @@ export interface ChangeListView {
  * rows an author actually sees: leaving them in would let a deep new folder spend the whole budget on
  * entries that name nothing the author wrote (`VcsFileChange.directory`).
  *
+ * A file that differs only in what Studio stamps for itself (`VcsFileChange.stampsOnly`) is dropped
+ * for the same reason, and the comparison leaves it out too - unless it is all there is. It is still
+ * a file the next version would record and a sync would ask to have submitted first, so a list that
+ * said "no changes" over it would leave the author refused for work they cannot see or submit.
+ *
  * Sorting happens BEFORE the cap, which is the whole reason the two live in one function. Capping a
  * scan-ordered list and sorting the survivors would be a list that can hide the conflict that is
  * blocking the commit.
@@ -627,7 +659,9 @@ export function buildChangeList(
     files: readonly VcsFileChange[],
     limit: number = VERSION_CHANGE_LIST_LIMIT,
 ): ChangeListView {
-    const sorted = sortFileChanges(files.filter(file => !file.directory));
+    const changed = files.filter(file => !file.directory);
+    const authored = changed.filter(file => !file.stampsOnly);
+    const sorted = sortFileChanges(authored.length > 0 ? authored : changed);
     const rows = sorted.slice(0, Math.max(0, limit));
     return { rows, hidden: sorted.length - rows.length, total: sorted.length };
 }
@@ -723,7 +757,8 @@ export function filterHistoryRows(
         return [
             headline.text,
             headline.original,
-            row.author,
+            // As the rail draws it: a name nobody can see on the row must not be what matched it.
+            revisionAuthorLabel(row.author),
             revisionLabel(row.number),
         ].some(field => field?.toLowerCase().includes(needle));
     });

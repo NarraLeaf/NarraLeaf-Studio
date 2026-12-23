@@ -11,6 +11,7 @@ import { StoryService } from "@/lib/workspace/services/story/StoryService";
 import { createStorySceneEditorTab } from "../story/scene-editor/openStorySceneEditorTab";
 import { openHelpTab } from "../help/openHelpTab";
 import { createSurfaceEditorTab } from "../ui-editor/UISurfacesPanel";
+import { showUiSurfaceEditorTab } from "../ui-editor/openUiSurfaceEditorTab";
 import { useStarterTitlePage } from "../ui-editor/panel/templates/useStarterTitlePage";
 import { useWorkspace } from "../../context";
 import { useFreezeGuard } from "../../components/ui/freezeGuard";
@@ -79,7 +80,7 @@ export function WelcomeEditor({ tabId, payload }: EditorComponentProps) {
         const surface = await starterTitlePage.add();
         if (surface && uiService) {
             uiService.getStore().setPanelVisibility(UI_PANEL_ID, true);
-            uiService.editor.open(createSurfaceEditorTab(surface));
+            showUiSurfaceEditorTab(createSurfaceEditorTab(surface), tab => uiService.editor.open(tab));
         }
     }, [starterTitlePage, uiService]);
 

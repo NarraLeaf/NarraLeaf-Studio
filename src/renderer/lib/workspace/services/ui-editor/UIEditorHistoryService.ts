@@ -506,17 +506,19 @@ export class UIEditorHistoryService
      */
     public recordCommand(options: {
         surfaceId: string;
-        undo: () => void;
-        redo: () => void;
+        undo: HistoryCommandBody["undo"];
+        redo: HistoryCommandBody["redo"];
         fold?: HistoryCommandBody["fold"];
         payload?: unknown;
+        onReserved?: (settle: (landed: boolean, prefix?: HistoryCommandBody) => void) => void;
         dispose?: () => void;
         mergeKey?: string;
         mergeWindowMs?: number;
         label?: HistoryLabel;
     }): boolean {
         this.ensureScope(options.surfaceId);
-        return this.history().pushCommand(uiEditorHistoryScope(options.surfaceId), {
+        const scope = uiEditorHistoryScope(options.surfaceId);
+        const command = {
             label: options.label ?? { key: "workspace.history.entry.surfaceEdit" as TranslationKey },
             undo: options.undo,
             redo: options.redo,
@@ -525,8 +527,12 @@ export class UIEditorHistoryService
             dispose: options.dispose,
             mergeKey: options.mergeKey,
             mergeWindowMs: options.mergeWindowMs ?? DEFAULT_MERGE_WINDOW_MS,
-            team: true,
-        });
+        };
+        if (options.onReserved) {
+            options.onReserved(this.history().reserveTeamCommand(scope, command));
+            return true;
+        }
+        return this.history().pushCommand(scope, { ...command, team: true, waitsOnly: true });
     }
 
     /** Whether an undo or redo is being applied right now, during which nothing is recorded. */

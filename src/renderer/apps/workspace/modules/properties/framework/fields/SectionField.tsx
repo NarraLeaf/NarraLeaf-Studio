@@ -8,6 +8,20 @@ import { FieldRenderer } from "./FieldRenderer";
 /** Whether this section sits inside another one, which draws it in the nested form. */
 const InsideSectionContext = createContext(false);
 
+/**
+ * The space around a folding section's heading, handed to the heading's row as padding so that all of
+ * it folds the section. The negative margins take back what the panel's own spacing already left
+ * there, which keeps the text exactly where a section that does not fold draws it.
+ *
+ * The row is as wide as the dividers and reaches up to its own. Folded, it reaches down to the next
+ * one; open, it stops just short of the first field, so its fill does not touch a control. Nested
+ * sections have no divider, so two folded neighbours split the gap between them in half.
+ */
+const FOLD_ROW_CLASS = {
+    outer: { base: "-mt-4 pt-4", folded: "-mb-4 pb-4", open: "-mb-2 pb-2" },
+    nested: { base: "-mt-2 pt-2", folded: "-mb-2 pb-2", open: "-mb-1 pb-1" },
+} as const;
+
 interface SectionFieldProps<TData> {
     field: SectionFieldDefinition<TData>;
     data: TData;
@@ -31,6 +45,9 @@ function SectionFieldInner<TData>({ field, data, onSaving }: SectionFieldProps<T
         setIsCollapsed((prev) => !prev);
     }, []);
 
+    const folded = Boolean(field.collapsible) && isCollapsed;
+    const foldRow = FOLD_ROW_CLASS[nested ? "nested" : "outer"];
+
     /*
      * A section with a topic answers `F1` from anywhere inside it, and shows the `?` when the pointer
      * is over its heading, as a panel header does. The `?` sits at the heading's far end, outside the
@@ -47,7 +64,10 @@ function SectionFieldInner<TData>({ field, data, onSaving }: SectionFieldProps<T
             data-help-topic={field.helpTopic}
         >
             <SectionTitle
-                className={field.helpTopic ? "group/help" : undefined}
+                className={cn(
+                    field.helpTopic && "group/help",
+                    field.collapsible && [foldRow.base, folded ? foldRow.folded : foldRow.open],
+                )}
                 collapsed={field.collapsible ? isCollapsed : undefined}
                 onToggle={field.collapsible ? toggleCollapse : undefined}
                 nested={nested}
@@ -55,7 +75,7 @@ function SectionFieldInner<TData>({ field, data, onSaving }: SectionFieldProps<T
             >
                 {field.title}
             </SectionTitle>
-            {!(field.collapsible && isCollapsed) && (
+            {!folded && (
                 <div className={nested ? "mt-2 space-y-3" : "mt-3 space-y-3"}>
                     <InsideSectionContext.Provider value={true}>
                         {field.fields.map((nestedField) => (

@@ -149,6 +149,12 @@ type PluginInstallPermission =
 | capability | 说明 |
 | --- | --- |
 | `bash.execute` | 授权检查已接入；V1 handler 当前仍返回未实现。 |
+| `network.request` | 由主进程向作者允许过的地址发送请求；凭据由主进程封存并作为请求头注入。 |
+| `secrets.use` | 在主进程封存凭据，插件只知道「是否已存」，读不到值。 |
+| `agentTools.call` | 调用 Studio 的 Agent 工具；会改工程的调用由主进程在 Studio 窗口中逐条向作者确认。 |
+| `storage.use` | 在机器本地保存插件的 JSON 文档（不进工程、不进版本库），按当前打开的工程与插件隔离。 |
+
+`network.request`、`secrets.use`、`agentTools.call` 是给「插件自带 Agent」的（`app.privileged.agent`），用途与边界见下面「自带 Agent」一节；`storage.use` 对应 `app.privileged.storage`，见「机器本地存储」一节。
 
 以下 capability 是 Studio 内部权限窗口和后续能力保留项，不要让普通插件声明：
 
@@ -297,6 +303,8 @@ Promise<() => void | Promise<void>>
 ```
 
 ## 贡献界面控件（`app.services.widgets`）
+
+> **第三方插件不能再从 studio 入口注册控件。** 第三方插件的 studio 入口在自己的帧里运行（见 [plugin.md](./plugin.md#studio-entry-在自己的帧里运行)），而控件的编辑面画在 Studio 的界面编辑器里，只有 Studio 自己的页面做得到：`app.services.widgets.register` 在帧里调用即抛错。本节的 studio 一半只适用于内建插件；runtime 一半（`app.game.widgets`）不变。
 
 一个 widget type 由 studio 入口注册作者化的那一半，runtime 入口注册游戏里画它的那一半，两边都要在
 manifest 的 `contributes.widgets` 里声明这个 type：
@@ -648,6 +656,66 @@ app.services.agent.registerTools([{
 - 工具随插件卸载而撤销；工具列表变化时，已连接的客户端会收到 `notifications/tools/list_changed`（打开了通知流的客户端），其余客户端下次 `tools/list` 时看到。
 
 内建的 Gallery（`src/builtin-plugins/gallery/agentTools.ts` 与 `agent/guide.md`）是完整的参考实现。
+
+## 自带 Agent（`app.privileged.agent`）
+
+「给 AI Agent 的工具」是插件**向**外部 Agent 提供工具；这一节相反，是插件**自己**运行一个 Agent，让它改当前工程。
+工作区渲染进程被关在网络笼子里，插件存储是工程里的明文 JSON，`AgentManager` 也没有任何 IPC 入口，
+所以联网、凭据、调工具三件事都只能由主进程代做，并各自按插件身份校验。
+
+在 `permissions` 里声明需要的 capability（见上文表格），然后：
+
+```ts
+const { network, secrets, tools } = app.privileged.agent;
+
+// 1. 读工具表：与 MCP 端点给外部 Agent 的是同一张表
+const listed = await tools.list();          // { success, data?: { tools }, error? }
+
+// 2. 凭据：作者在 Studio 自己的窗口里输入；插件只拿得到「是否已存」
+await secrets.set({ name: "api.anthropic.com", label: "Anthropic API key" });
+const stored = await secrets.list();        // [{ name, available }]
+
+// 3. 调工具：会改工程的调用先由主进程在 Studio 窗口里问作者
+const result = await tools.call({ name: "story_show", args: { scene: "hallway" } });
+// result.data 是 { ok: true, content } 或 { ok: false, error: { code, message, hint } }；拒绝是结果，不是传输失败
+```
+
+发请求要自己拼一个 `fetch` 交给模型 SDK（`network.request` / `network.cancel` / `network.onFrame`）：
+请求体以流式帧推回窗口，主进程会剥掉请求里的所有认证头再注入封存的凭据。
+
+边界（都会让调用失败，失败原因在 `error` 里）：
+
+- **地址**要经作者允许，按「插件 × 地址」记，只到关闭 Studio 为止；只发 GET / POST，请求体 16 MB。
+- **不跟随重定向**。开启「使用系统代理」时，Chromium 会把重定向直接报成失败，不会返回 3xx。
+- **工程**永远取调用窗口自己的，插件不能指定别的工程。
+- **写入确认**：每个 `write: true` 的调用逐条在 Studio 窗口里确认；`tools.setFullAccess(true)` 之后不再逐条问
+  （打开时同样要作者确认）；`tools.cancel()` 收回本插件在该窗口里还没被回答的问题。
+- **暂停 / 冻结 / 不可信工程 / 团队只读**照常拒绝，不受上面两个开关影响。
+
+内建的 Sidekick（`src/builtin-plugins/sidechat/`）是完整的参考实现。
+
+## 机器本地存储（`app.privileged.storage`）
+
+`storage.use` 给插件一块属于自己的机器本地 JSON 存储。它**不在工程目录里**：工程受版本控制，插件写进去的东西会跟着作者的提交一起走。文件在用户数据目录的 `plugin-storage/project-<hash>/<pluginId>/<namespace>.json`，`<hash>` 与 Dev Mode 存档用同一套工程身份，所以移动工程文件夹不会丢。
+
+```ts
+const ref = { namespace: "drafts", key: "current" };
+await app.privileged.storage.write(ref, { version: 1 });
+const answer = await app.privileged.storage.read(ref);
+if (answer.success && answer.data.found) {
+    // answer.data.value
+}
+await app.privileged.storage.list("drafts");  // { keys: string[] }
+await app.privileged.storage.remove(ref);           // { removed: boolean }
+```
+
+- **归谁**：插件 id 取自主进程解析的 actor，不在 payload 里，一个插件碰不到另一个插件的存储；工程永远是当前窗口打开的那个。
+- **值**：任意 JSON 值，序列化后最多 4 MB；一个 namespace 最多 64 个键。
+- **名字**：namespace 最多 64 字符、key 最多 128 字符，均为 `[A-Za-z0-9][A-Za-z0-9._-]*`。
+- **写入**：每个 namespace 一个文件，经临时文件原子替换；同一文件的写入在主进程里排队。
+- **失败**：读不到、写不进都以 `success: false` 返回，由插件决定怎么告诉作者。文件损坏时，遇到它的那次调用失败，文件改名为 `<namespace>.json.unreadable-<时间>` 留在原处，之后的调用从空存储开始。
+
+一个 namespace 里放多少份文档由插件自己决定。Sidekick 的会话列表把顺序和标题写进 `sessions/index`，每段会话各占 `sessions/session-<id>`，所以列出会话不必读正文。键数上限 64 是硬的，超出后写入失败。
 
 ## runtime.js（runtime entry）
 

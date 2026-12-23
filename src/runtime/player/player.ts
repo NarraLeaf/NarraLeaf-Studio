@@ -1,3 +1,5 @@
+import { observeRuntimeMutation, runtimeSaveNotices } from "../runtimeSaveFailures";
+import { createPlayerSaves } from "./playerSaves";
 import {
     GAME_RUNTIME_BRIDGE_KEY,
     type GameRuntimePackV1,
@@ -48,12 +50,12 @@ const host = (window as unknown as Record<string, unknown>)[PLAYER_HOST_GLOBAL] 
     | undefined;
 const hostCapabilities = new Set(host?.capabilities ?? []);
 
-function hostRequest<T>(method: string, params?: unknown): Promise<PlayerHostResponse<T>> {
+async function hostRequest<T>(method: string, params?: unknown): Promise<PlayerHostResponse<T>> {
     if (!host) {
-        return Promise.resolve({
+        return {
             ok: false,
             error: { code: "unsupported", message: "This page was not opened by NarraLeaf Player" },
-        });
+        };
     }
     return host.request<T>(method, params);
 }
@@ -79,6 +81,8 @@ function readPack(): Promise<GameRuntimePackV1> {
             throw new Error(`Failed to load pack.json (HTTP ${response.status})`);
         }
         const pack = await response.json() as GameRuntimePackV1;
+        // Only mutations need to wait for receipt support and target recovery.
+        void saves.initialize();
         loadedPack = pack;
         return pack;
     })();
@@ -222,16 +226,15 @@ const bridge: GameRuntimePreloadBridge = {
     claimSession: async () => "granted",
     storageDurability: async () => "durable",
     save: {
-        write: async (id, savedGame, capture, metadata, compatibility, playtimeSeconds) => {
-            await requireHost(PLAYER_HOST_METHOD.savesWrite, {
+        write: (id, savedGame, capture, metadata, compatibility, playtimeSeconds) =>
+            observeRuntimeMutation("save", id, feedback => saves.write({
                 id,
                 savedGame,
                 ...(capture !== undefined ? { capture } : {}),
                 ...(metadata !== undefined ? { metadata } : {}),
                 ...(compatibility !== undefined ? { compatibility } : {}),
                 ...(playtimeSeconds !== undefined ? { playtimeSeconds } : {}),
-            });
-        },
+            }, feedback).then(() => undefined), bridge),
         read: async id => toSaveRecord(
             await requireHost<PlayerSaveRecord | null>(PLAYER_HOST_METHOD.savesRead, { id }),
         ),
@@ -240,17 +243,13 @@ const bridge: GameRuntimePreloadBridge = {
         listHeaders: async () => (await requireHost<PlayerSaveHeader[]>(PLAYER_HOST_METHOD.savesList))
             .map(toSaveHeader),
         readPreview: async id => requireHost<string | null>(PLAYER_HOST_METHOD.savesReadPreview, { id }),
-        delete: async id => requireHost<{ deleted: boolean }>(PLAYER_HOST_METHOD.savesDelete, { id }),
+        delete: id => observeRuntimeMutation("delete", id, feedback => saves.delete(id, feedback), bridge),
     },
     persistence: {
         getAll: async () => requireHost(PLAYER_HOST_METHOD.persistenceGetAll),
         getValue: async key => requireHost(PLAYER_HOST_METHOD.persistenceGetValue, { key }),
-        setValue: async (key, value) => {
-            await requireHost(PLAYER_HOST_METHOD.persistenceSetValue, { key, value });
-        },
-        removeValue: async key => {
-            await requireHost(PLAYER_HOST_METHOD.persistenceRemoveValue, { key });
-        },
+        setValue: (key, value) => observeRuntimeMutation("set", key, feedback => saves.setValue(key, value, feedback), bridge),
+        removeValue: key => observeRuntimeMutation("remove", key, feedback => saves.removeValue(key, feedback), bridge),
     },
     network: {
         fetch: async request => {
@@ -275,10 +274,13 @@ const bridge: GameRuntimePreloadBridge = {
                 console.warn(`[GameRuntime] Open Link refused: ${decision.result.error}`);
                 return decision.result;
             }
-            const opened = window.open(decision.url, "_blank", "noopener,noreferrer");
-            return opened
-                ? { outcome: "opened", error: null }
-                : { outcome: "failed", error: "The window did not open the link." };
+            // `noopener` makes `window.open` return null even when the page opened, so its return
+            // value says nothing about the outcome. The host answers the request by handing the
+            // address to the system browser and denying the Electron window, which leaves this
+            // call with no way to observe a failure: the address having passed the resolver and
+            // reached the host is the whole of what can be confirmed here.
+            window.open(decision.url, "_blank", "noopener,noreferrer");
+            return { outcome: "opened", error: null };
         },
         openForPlugin: async (pluginId, request) => {
             const pack = await readPack();
@@ -287,10 +289,8 @@ const bridge: GameRuntimePreloadBridge = {
                 console.warn(`[GameRuntime] Plugin Open Link refused: ${decision.result.error}`);
                 return decision.result;
             }
-            const opened = window.open(decision.url, "_blank", "noopener,noreferrer");
-            return opened
-                ? { outcome: "opened", error: null }
-                : { outcome: "failed", error: "The window did not open the link." };
+            window.open(decision.url, "_blank", "noopener,noreferrer");
+            return { outcome: "opened", error: null };
         },
     },
     progress: {
@@ -315,6 +315,13 @@ const bridge: GameRuntimePreloadBridge = {
 };
 
 window[GAME_RUNTIME_BRIDGE_KEY] = bridge;
+
+// After the bridge, because every notice it publishes is filed against that object - and it is
+// only reachable from here on, so a log line during construction would have nowhere to go.
+const saves = createPlayerSaves(hostRequest, (level, message) => bridge.log(level, message), (entry, check, state) => {
+    const kind = !entry ? "scan" : entry.method === "saves.write" ? "save" : "set";
+    runtimeSaveNotices(bridge).publish(kind, entry?.target ?? "", entry ? `write:${entry.operationId}` : "scan", check, state);
+});
 
 installHistoryGuard({
     readState: () => window.history.state,

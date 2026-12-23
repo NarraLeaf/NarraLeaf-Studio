@@ -67,6 +67,7 @@ export const SETTINGS_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Master volume slider", description: "Shows the master volume when the page opens and changes it when moved." },
             zh: { title: "总音量滑块", description: "页面打开时显示总音量，拖动时更改总音量" },
             ja: { title: "全体の音量スライダー", description: "ページを開くと全体の音量を表示し、動かすと変更する" },
+            "zh-Hant": { title: "總音量滑塊", description: "頁面開啟時顯示總音量，拖曳時變更總音量" },
         },
         graph: () => volumeSliderGraph("getGlobalVolume", "setGlobalVolume", "globalVolume"),
     },
@@ -79,6 +80,7 @@ export const SETTINGS_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Music volume slider", description: "Shows the music volume when the page opens and changes it when moved." },
             zh: { title: "音乐音量滑块", description: "页面打开时显示音乐音量，拖动时更改音乐音量" },
             ja: { title: "音楽の音量スライダー", description: "ページを開くと音楽の音量を表示し、動かすと変更する" },
+            "zh-Hant": { title: "音樂音量滑塊", description: "頁面開啟時顯示音樂音量，拖曳時變更音樂音量" },
         },
         graph: () => volumeSliderGraph("getBgmVolume", "setBgmVolume", "bgmVolume"),
     },
@@ -91,6 +93,7 @@ export const SETTINGS_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "SFX volume slider", description: "Shows the sound effect volume when the page opens and changes it when moved." },
             zh: { title: "音效音量滑块", description: "页面打开时显示音效音量，拖动时更改音效音量" },
             ja: { title: "効果音の音量スライダー", description: "ページを開くと効果音の音量を表示し、動かすと変更する" },
+            "zh-Hant": { title: "音效音量滑塊", description: "頁面開啟時顯示音效音量，拖曳時變更音效音量" },
         },
         graph: () => volumeSliderGraph("getSoundVolume", "setSoundVolume", "soundVolume"),
     },
@@ -102,6 +105,7 @@ export const SETTINGS_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Voice volume slider", description: "Shows the voice volume when the page opens and changes it when moved." },
             zh: { title: "语音音量滑块", description: "页面打开时显示语音音量，拖动时更改语音音量" },
             ja: { title: "ボイスの音量スライダー", description: "ページを開くとボイスの音量を表示し、動かすと変更する" },
+            "zh-Hant": { title: "語音音量滑塊", description: "頁面開啟時顯示語音音量，拖曳時變更語音音量" },
         },
         graph: () => volumeSliderGraph("getVoiceVolume", "setVoiceVolume", "voiceVolume"),
     },
@@ -114,6 +118,7 @@ export const SETTINGS_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Text speed slider", description: "Shows the text speed when the page opens and changes it when moved." },
             zh: { title: "文字速度滑块", description: "页面打开时显示文字速度，拖动时更改文字速度" },
             ja: { title: "文字表示の速さスライダー", description: "ページを開くと文字表示の速さを表示し、動かすと変更する" },
+            "zh-Hant": { title: "文字速度滑塊", description: "頁面開啟時顯示文字速度，拖曳時變更文字速度" },
         },
         // Characters per second, one for one on the slider's default 0 to 100. The game refuses a
         // speed of zero, so the bottom of the track writes one instead.
@@ -140,6 +145,7 @@ export const SETTINGS_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Auto forward wait slider", description: "Shows the auto forward wait when the page opens and changes it when moved." },
             zh: { title: "自动前进等待时间滑块", description: "页面打开时显示自动前进的等待时间，拖动时更改等待时间" },
             ja: { title: "自動送りの待ち時間スライダー", description: "ページを開くと自動送りの待ち時間を表示し、動かすと変更する" },
+            "zh-Hant": { title: "自動下一頁等待時間滑塊", description: "頁面開啟時顯示自動下一頁的等待時間，拖曳時變更等待時間" },
         },
         // The game holds the wait in milliseconds. Sixty to a step puts the slider's default 0 to 100
         // over 0 to 6 seconds, with the engine's own default of 3 seconds in the middle.
@@ -170,6 +176,7 @@ export const SETTINGS_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Fullscreen switch", description: "Shows whether the game is fullscreen and turns fullscreen on or off when switched." },
             zh: { title: "全屏开关", description: "显示游戏是否处于全屏，切换时进入或退出全屏" },
             ja: { title: "全画面スイッチ", description: "全画面かどうかを表示し、オンで全画面にし、オフで全画面をやめる" },
+            "zh-Hant": { title: "全螢幕開關", description: "顯示遊戲是否處於全螢幕，切換時進入或結束全螢幕" },
         },
         // Fullscreen also changes from a key, the window's own controls or another page, so the
         // switch follows On Fullscreen Changed as well as reading the window when it starts. That
@@ -204,6 +211,7 @@ export const SETTINGS_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             },
             zh: { title: "跳过已读文本开关", description: "页面打开时显示是否只跳过已读文本，切换时更改该设置" },
             ja: { title: "既読のみスキップのスイッチ", description: "ページを開くと既読のみスキップするかを表示し、切り替えると変更する" },
+            "zh-Hant": { title: "略過已讀文字開關", description: "頁面開啟時顯示是否只略過已讀文字，切換時變更該設定" },
         },
         graph: () => preferenceSwitchGraph("getSkipReadText", "setSkipReadText", "skipReadText"),
     },
@@ -219,6 +227,7 @@ export const SETTINGS_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             },
             zh: { title: "失去焦点时静音开关", description: "页面打开时显示游戏窗口不在前台时是否静音，切换时更改该设置" },
             ja: { title: "非アクティブ時ミュートのスイッチ", description: "ページを開くと非アクティブ時にミュートするかを表示し、切り替えると変更する" },
+            "zh-Hant": { title: "失去焦點時靜音開關", description: "頁面開啟時顯示遊戲視窗不在前台時是否靜音，切換時變更該設定" },
         },
         graph: () => preferenceSwitchGraph("getMuteOnWindowBlur", "setMuteOnWindowBlur", "muteOnWindowBlur"),
     },
@@ -234,6 +243,7 @@ export const SETTINGS_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             },
             zh: { title: "自动前进开关", description: "页面打开时显示自动前进是否开启，切换时开启或关闭自动前进" },
             ja: { title: "自動送りのスイッチ", description: "ページを開くと自動送りがオンかを表示し、切り替えるとオンとオフを変更する" },
+            "zh-Hant": { title: "自動下一頁開關", description: "頁面開啟時顯示自動下一頁是否開啟，切換時開啟或關閉自動下一頁" },
         },
         // Auto forward is kept with the player's settings, so what the switch sets is still set in
         // the next game, as it is when the A key or an auto forward button turns it on.
@@ -247,6 +257,7 @@ export const SETTINGS_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Skip speed slider", description: "Shows how fast skipping goes when the page opens and changes it when moved." },
             zh: { title: "跳过速度滑块", description: "页面打开时显示跳过的速度，拖动时更改速度" },
             ja: { title: "スキップ速度スライダー", description: "ページを開くとスキップの速さを表示し、動かすと変更する" },
+            "zh-Hant": { title: "略過速度滑塊", description: "頁面開啟時顯示略過的速度，拖曳時變更速度" },
         },
         // The game holds the time between two skipped lines in milliseconds, where less is faster, so
         // the slider runs the other way: its default 0 to 100 is 200 down to 0 milliseconds, with the

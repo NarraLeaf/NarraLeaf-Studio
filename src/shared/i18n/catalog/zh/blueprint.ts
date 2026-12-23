@@ -280,6 +280,8 @@ export const blueprint = {
         needsGame: "“{node}”需要运行中的游戏",
         needsGameAny: "该节点需要运行中的游戏",
         needsSaves: "此处无法使用存档",
+        persistenceSessionChanged: "持久化数据的会话已切换",
+        persistenceReadTimeout: "读取持久化数据超时",
         needsWindow: "此处无法访问游戏窗口",
         needsLayers: "此处无法使用叠加页面",
         needsStory: "该节点只能在故事中运行",

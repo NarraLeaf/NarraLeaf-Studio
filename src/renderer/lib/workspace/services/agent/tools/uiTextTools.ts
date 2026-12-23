@@ -311,7 +311,7 @@ export const uiApply: AgentToolHandler = async (args, { ctx, request, follow }) 
         const mutate = (document: UIDocument) => {
             applied = applyCompiledUi(document, compiled);
         };
-        const { result: { sent }, landed: answered } = await writeForAgent(ctx, () => uidoc.collectSinkWrites(() => {
+        const { result: { sent, refused: locallyRefused }, landed: answered, refused } = await writeForAgent(ctx, () => uidoc.collectSinkWrites(() => {
             if (single) {
                 uidoc.applyCompiledUi({
                     surfaceIds: single.kind === "surface" ? [single.surfaceId] : [],
@@ -323,6 +323,12 @@ export const uiApply: AgentToolHandler = async (args, { ctx, request, follow }) 
                 uidoc.applyAgentMutation(null, AGENT_HISTORY_LABEL, mutate);
             }
         }));
+        if (locallyRefused) {
+            throw refuse("unavailable", `The team session refused the edit to ${shown.length > 0 ? shown.map(name => `"${name}"`).join(", ") : translate("documentDiff.name.uiDocument")}.`, "Check UI edit access and wait for synchronization before retrying.");
+        }
+        if (refused) {
+            throw refuse("unavailable", `The team server refused the edit to ${shown.length > 0 ? shown.map(name => `"${name}"`).join(", ") : translate("documentDiff.name.uiDocument")}.`, "Call ui_show to read the current page before retrying.");
+        }
         landed = answered && await awaitUiWritesLanded(ctx, sent);
         changes = applied ?? preview;
         const first = targets.existing[0] ?? targets.added[0];
@@ -353,7 +359,7 @@ export const uiApply: AgentToolHandler = async (args, { ctx, request, follow }) 
     }
     return answer(capText(lines.join("\n"), "Apply one page per call."), {
         dryRun,
-        written: !dryRun,
+        written: !dryRun && landed,
         surfacesAdded: changes.surfacesAdded,
         surfacesReplaced: changes.surfacesReplaced,
         componentsAdded: changes.componentsAdded,

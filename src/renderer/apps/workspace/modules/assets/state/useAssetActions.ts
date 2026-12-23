@@ -25,6 +25,7 @@ import { InputDialog } from '@/lib/components/dialogs/InputDialog';
 import { ClipboardState } from './useClipboard';
 import { getInterface } from '@/lib/app/bridge';
 import { useTranslation } from '@/lib/i18n';
+import { getHeldAssets, heldAmong, heldUntil } from "@/lib/workspace/services/teamDocs/teamHeldAssets";
 import { useFreezeGuard } from '@/apps/workspace/components/ui/freezeGuard';
 import { assetLibraryFreezeScope } from '../assetFreezeScopes';
 import {
@@ -211,6 +212,20 @@ export function useAssetActions({
         const assetsService = ctx.services.get<AssetsService>(Services.Assets);
         return handler(assetsService);
     }, []);
+
+    /**
+     * Whether a teammate has one of these locked, said when they do. For the commands a key reaches
+     * without a menu row to grey, and for a selection that holds a locked file among others.
+     */
+    const refuseHeld = useCallback((rows: readonly Asset[]): boolean => {
+        const held = heldAmong(getHeldAssets(), rows.map(asset => asset.id));
+        if (held === null) return false;
+        contextRef.current?.services.get<UIService>(Services.UI).showNotification(
+            t("workspace.shell.team.docs.refusedReasons.assetHeld", { name: held.name, until: heldUntil(held.until) }),
+            "warning",
+        );
+        return true;
+    }, [t]);
 
     /**
      * The pending model-import wizard, and the group its result lands in.
@@ -956,6 +971,7 @@ export function useAssetActions({
 
     const handlePaste = useCallback(async () => {
         if (!context || !clipboard) return;
+        if (clipboard.type === 'cut' && refuseHeld(clipboard.assets)) return;
         notifyLoading(true);
 
         // The folder the paste lands in, and the category that folder belongs to.
@@ -1097,6 +1113,7 @@ export function useAssetActions({
             : targets.find(candidate => assetSelectionKey(candidate.item.id, candidate.isGroup) === focusedItemId);
 
         if (!target) return;
+        if (!target.isGroup && refuseHeld([target.item as Asset])) return;
 
         const initialName = (target.item as Asset | AssetGroup).name;
         const newName = await inputDialog.showRenameDialog(initialName, target.isGroup ? 'group' : 'asset');
@@ -1161,7 +1178,7 @@ export function useAssetActions({
         if (!ctx) return;
 
         const asset = target ?? resolveSingleAsset();
-        if (!asset) return;
+        if (!asset || refuseHeld([asset])) return;
 
         notifyLoading(true);
         try {
@@ -1195,7 +1212,7 @@ export function useAssetActions({
         if (!ctx || freeze.frozen) return;
 
         const asset = target ?? resolveSingleAsset();
-        if (!asset || asset.source !== AssetSource.Local) return;
+        if (!asset || asset.source !== AssetSource.Local || refuseHeld([asset])) return;
 
         const record = ctx.services.get<MediaSupportService>(Services.MediaSupport).peek(asset.id);
         if (!record || record.state !== "convertible" || !record.target) return;
@@ -1244,6 +1261,7 @@ export function useAssetActions({
             // group. Deleting a group cascades to its assets, so checking only the bare asset
             // targets let a whole folder of referenced material through without a warning.
             const affectedAssets = collectAffectedAssets(targets, assets, groups);
+            if (refuseHeld(affectedAssets)) return false;
 
             // The same reading the service's guard enforces — asked through the service rather than
             // looked up here, so the list the author is shown and the list the delete is checked
@@ -1495,7 +1513,7 @@ ${where}` : t("assets.delete.unverifiedMessage"),
         categoryMapping: Record<number, string>
     ) => {
         const ctx = contextRef.current;
-        if (!ctx) return;
+        if (!ctx || refuseHeld(selectedAssets)) return;
 
         notifyLoading(true);
         

@@ -27,7 +27,8 @@ import type { VcsServerSession } from "@shared/types/vcs";
  * Signed in to a Team server, the same document can also be kept there and read back on the next
  * computer. A restore from the server goes through the same preview as a file: it is a document
  * that could have been edited (the web console takes uploads too), so it is read before it is
- * applied, never applied blind.
+ * applied, never applied blind. It is also a document whoever runs the server could have written,
+ * so the settings that say where Studio downloads from are listed as skipped and left as they are.
  */
 export function SettingsTransferPanel() {
     const { t, tn } = useTranslation();
@@ -147,7 +148,9 @@ export function SettingsTransferPanel() {
         }
     }, [plan, t]);
 
-    const skipped = plan ? plan.entries.filter(entry => entry.verdict === "unknown" || entry.verdict === "invalid") : [];
+    const skipped = plan
+        ? plan.entries.filter(entry => entry.verdict === "unknown" || entry.verdict === "invalid" || entry.verdict === "withheld")
+        : [];
     const unchanged = plan ? plan.entries.filter(entry => entry.verdict === "same").length : 0;
 
     return (
@@ -218,7 +221,9 @@ export function SettingsTransferPanel() {
                                 <p key={entry.key} className="truncate text-2xs text-fg-subtle">
                                     {entry.verdict === "unknown"
                                         ? t("settings.transfer.skippedUnknown", { key: entry.key })
-                                        : t("settings.transfer.skippedInvalid", { key: entry.key, reason: entry.reason ?? "" })}
+                                        : entry.verdict === "withheld"
+                                            ? t("settings.transfer.skippedKept", { key: entry.key })
+                                            : t("settings.transfer.skippedInvalid", { key: entry.key, reason: entry.reason ?? "" })}
                                 </p>
                             ))}
                         </div>

@@ -14,6 +14,9 @@ import {
 } from "@/apps/workspace/modules/assets/dnd/assetDragContract";
 import type { WorkspaceAssetDragSession } from "@/apps/workspace/dnd/types";
 import { applyMultiAssetDragImage } from "@/apps/workspace/modules/assets/dnd/multiAssetDragImage";
+import { getHeldAssets, heldAmong, heldUntil } from "@/lib/workspace/services/teamDocs/teamHeldAssets";
+import { useTranslation } from "@/lib/i18n";
+import { UIService } from "@/lib/workspace/services/core/UIService";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { assetLibraryFreezeScope } from "../assetFreezeScopes";
 
@@ -92,6 +95,7 @@ export function useDragAndDrop({
     // and killing it would break a read-only gesture in the name of a freeze. So `handleDragStart` is
     // deliberately left alone and only the drop targets stop lighting up.
     const freeze = useFreezeGuard();
+    const { t } = useTranslation();
     /**
      * The asset library's own guard: filing rows, moving folders, and importing from the desktop.
      *
@@ -228,6 +232,16 @@ export function useDragAndDrop({
      * A payload naming this very panel is left alone: a drag that started here is `draggedItem`, and
      * answering it twice would file it twice.
      */
+    const refuseHeld = useCallback((rows: readonly Asset[]): boolean => {
+        const held = heldAmong(getHeldAssets(), rows.map(asset => asset.id));
+        if (held === null) return false;
+        context?.services.get<UIService>(Services.UI).showNotification(
+            t("workspace.shell.team.docs.refusedReasons.assetHeld", { name: held.name, until: heldUntil(held.until) }),
+            "warning",
+        );
+        return true;
+    }, [context, t]);
+
     const dropFromOtherPanel = useCallback(
         async (event: DragEvent, targetCategory: AssetCategory, targetGroup: AssetGroup | null) => {
             setDragOver(false);
@@ -239,7 +253,7 @@ export function useDragAndDrop({
             const assetsService = context.services.get<AssetsService>(Services.Assets);
             const candidates = resolveAssetsFromDragPayload(wire, assetsService.getAssets())
                 .filter(asset => categoryOfAssetType(asset.type) === targetCategory);
-            if (candidates.length === 0) {
+            if (candidates.length === 0 || refuseHeld(candidates)) {
                 return;
             }
             const status = await assetsService.moveAssetsToGroup(candidates, targetGroup?.id);
@@ -249,7 +263,7 @@ export function useDragAndDrop({
             onWorkspaceDragSessionEnd?.();
             onDropCompleted({ movedAssetIds: candidates.map(asset => asset.id), movedGroupIds: [] });
         },
-        [context, libraryFreeze, onDropCompleted, onWorkspaceDragSessionEnd, panelId],
+        [context, libraryFreeze, refuseHeld, onDropCompleted, onWorkspaceDragSessionEnd, panelId],
     );
 
     const handleDropOnItem = useCallback(
@@ -327,7 +341,7 @@ export function useDragAndDrop({
                     filteredAssets
                 ).filter(a => categoryOfAssetType(a.type) === targetCategory);
 
-                if (candidates.length === 0) {
+                if (candidates.length === 0 || refuseHeld(candidates)) {
                     setDragOver(false);
                     setDropTargetId(null);
                     return;
@@ -363,6 +377,7 @@ export function useDragAndDrop({
             libraryFreeze,
             groups,
             isDescendantGroup,
+            refuseHeld,
             onAssetSetDrop,
             onDropCompleted,
             onWorkspaceDragSessionEnd,

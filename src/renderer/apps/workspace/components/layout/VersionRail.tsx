@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
     ArchiveRestore,
     ChevronDown,
@@ -41,7 +41,7 @@ import { readableStoragePath, revisionAuthorLabel } from "@/lib/vcs/identifierDi
 import { useDocumentNames } from "@/lib/vcs/nameSources";
 import type { ComparisonSides } from "@/lib/vcs/presenters/comparisonSide";
 import { Input, TextArea } from "@/lib/components/elements/Input";
-import { serverDisplayName, serverHost } from "@/lib/vcs/servers";
+import { serverAddress, serverDisplayName, serverMachine } from "@/lib/vcs/servers";
 import { useWorkspace } from "../../context";
 import { openVcsChangesTab } from "../../modules/vcs-changes/openVcsChangesTab";
 import type { VersionSurface } from "../../hooks/useVersionSurface";
@@ -54,6 +54,7 @@ import {
     historyDayKey,
     historyDayLabel,
     historyRowHeadline,
+    isCheckpoint,
     isCommitFormPresent,
     isVersionSurfaceVisible,
     revisionLabel,
@@ -67,7 +68,6 @@ import {
 import { registerVersionRailBridge, VERSION_COMMIT_MESSAGE_ATTRIBUTE } from "./versionRailController";
 import { AuthorIdentity } from "./AuthorIdentity";
 import { openTeamPresence } from "../../modules/team/teamPresenceController";
-import { CommitTodoPicker, useCommitTodos } from "../../modules/team/CommitTodos";
 import { useOpenThreadsInChanges } from "../../modules/story-comments/precommitComments";
 import { openStoryCommentPopover } from "../../modules/story-comments/storyCommentsState";
 
@@ -818,8 +818,6 @@ const CHANGE_TINTS: Record<VcsChangeKind, string> = {
 export function CommitForm({ surface }: { surface: VersionSurface }) {
     const { t } = useTranslation();
     const [message, setMessage] = useState("");
-    const commitTodos = useCommitTodos();
-    const [todoProblem, setTodoProblem] = useState<number>(0);
     const frozen = surface.frozen !== null;
     const present = isCommitFormPresent({ state: surface.state, frozen });
     // The same count the section below draws, from the same builder - the two disagreeing about
@@ -839,12 +837,7 @@ export function CommitForm({ surface }: { surface: VersionSurface }) {
         if (!enabled) {
             return;
         }
-        setTodoProblem(0);
-        void surface.commit(message, result => {
-            // After the version exists and without holding the form: the to-dos are told which
-            // revision finished them, and any that refuse are said once below the button.
-            void commitTodos.finish(result.revision).then(setTodoProblem);
-        }).then(recorded => {
+        void surface.commit(message).then(recorded => {
             if (recorded) setMessage("");
         });
     };
@@ -893,7 +886,6 @@ export function CommitForm({ surface }: { surface: VersionSurface }) {
                 {...{ [VERSION_COMMIT_MESSAGE_ATTRIBUTE]: "" }}
                 className="text-2xs"
             />
-            <CommitTodoPicker controller={commitTodos} disabled={surface.busy === "commit"} />
             {openThreads.length > 0 && (
                 // A glance before recording, not a gate: often the change IS the answer.
                 <p data-commit-open-threads={openThreads.length} className="mt-2 flex items-center gap-1 text-2xs text-fg-subtle">
@@ -921,11 +913,6 @@ export function CommitForm({ surface }: { surface: VersionSurface }) {
                     : <GitCommitHorizontal className="h-3 w-3" />}
                 {t("workspace.shell.versionControl.commit")}
             </button>
-            {todoProblem > 0 && (
-                <p className="mt-1 text-2xs text-warning">
-                    {t("workspace.shell.team.commitTodos.failed", { count: String(todoProblem) })}
-                </p>
-            )}
         </div>
     );
 }
@@ -992,7 +979,7 @@ export function ServerSection({ surface }: { surface: VersionSurface }) {
     // somebody sent, or one that was signed out of - is the single case with no name to read: its
     // address is then all there is to call it by.
     const known = surface.serverSession ?? surface.availableSession;
-    const name = known ? serverDisplayName(known) : serverHost(remote);
+    const name = known ? serverDisplayName(known) : serverMachine(remote);
 
     return (
         <div data-vcs-seam="server" data-help-topic="versionServer" className="border-b border-edge px-3 py-2">
@@ -1007,7 +994,7 @@ export function ServerSection({ surface }: { surface: VersionSurface }) {
                     address on hover. */}
                 <span
                     data-vcs-seam="server-name"
-                    data-tip={remote}
+                    data-tip={known ? serverAddress(known) : remote}
                     className="min-w-0 truncate text-2xs text-fg"
                 >
                     {name}
@@ -1152,6 +1139,37 @@ function EnableVersionControl({ surface }: { surface: VersionSurface }) {
 }
 
 /**
+ * Publish the history header's height to the list as `--nl-history-header`, for the day separators
+ * that stick beneath it.
+ *
+ * Measured, because the header has no one height: it is a line of its own, plus a filter once the
+ * list is long enough to want one, plus a line for the version being compared against. A separator
+ * stuck at the height of the first of those was drawn entirely behind the header in the other cases,
+ * so scrolling a long list left nothing saying which day was on screen.
+ *
+ * A property on the element rather than state, so a header that grows does not redraw every row.
+ */
+function useStickyHeaderHeight(list: RefObject<HTMLElement | null>, header: RefObject<HTMLElement | null>): void {
+    useLayoutEffect(() => {
+        const listElement = list.current;
+        const headerElement = header.current;
+        if (!listElement || !headerElement) {
+            return undefined;
+        }
+        const publish = () => {
+            // Rounded down: a separator a fraction of a pixel under the header is hidden by it, and
+            // one a fraction below it leaves a line of the rows showing between the two.
+            const height = Math.floor(headerElement.getBoundingClientRect().height);
+            listElement.style.setProperty("--nl-history-header", `${height}px`);
+        };
+        publish();
+        const observer = new ResizeObserver(publish);
+        observer.observe(headerElement);
+        return () => observer.disconnect();
+    }, [list, header]);
+}
+
+/**
  * The linear history: one row per revision, newest first, click to show it in the editors.
  *
  * Linear by flattening the DAG on first parent, which is a VIEW decision and lives in
@@ -1173,8 +1191,10 @@ function EnableVersionControl({ surface }: { surface: VersionSurface }) {
  * The header is sticky because the collapse control lives in it: a project with fifty checkpoints
  * pushes "Hide checkpoints" off the top of the same scroller the rows are in, and that control is
  * the way to make the list short again.
+ *
+ * Exported for `VersionRailHistory.test.tsx`; nothing else mounts it on its own.
  */
-function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows: FlatHistoryEntry[] }) {
+export function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows: FlatHistoryEntry[] }) {
     const { t, tn, locale } = useTranslation();
     const { context } = useWorkspace();
     const { state, compareBase: base } = surface;
@@ -1198,9 +1218,12 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
     // query is in it - taking the box away because the query emptied the list is how a filter
     // becomes a trap.
     const filterable = allRows.length >= HISTORY_FILTER_THRESHOLD || query !== "";
+    const listRef = useRef<HTMLDivElement>(null);
+    const headerRef = useRef<HTMLDivElement>(null);
+    useStickyHeaderHeight(listRef, headerRef);
 
     return (
-        <div data-vcs-seam="history-list">
+        <div ref={listRef} data-vcs-seam="history-list">
             {/* Opaque, not ruled: the rows slide under it because it carries the panel's own
                 background, and a line under a sticky header is a border that appears from nowhere
                 the moment the list is scrolled.
@@ -1209,12 +1232,14 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
                 reachable while the list is scrolled: the collapse, the filter, and the way to drop a
                 comparison base. Each of the three can leave the list looking empty, so each of them
                 has to be visible from wherever the author ended up. */}
-            <div className="nl-frame-sticky sticky top-0 z-10 bg-surface-sunken px-3 pb-1 pt-2">
+            <div ref={headerRef} className="nl-frame-sticky sticky top-0 z-10 bg-surface-sunken px-3 pb-1 pt-2">
                 <div className="flex items-center justify-between gap-2">
                     <span className="text-2xs text-fg-muted">
                         {t("workspace.shell.versionControl.history")}
                     </span>
-                    {(surface.hiddenCheckpoints > 0 || surface.showCheckpoints) && (
+                    {/* Hiding is offered only while there is a checkpoint to hide: a new project
+                        opens with them shown and has none yet. */}
+                    {(surface.hiddenCheckpoints > 0 || (surface.showCheckpoints && allRows.some(isCheckpoint))) && (
                         <button
                             type="button"
                             onClick={() => surface.setShowCheckpoints(!surface.showCheckpoints)}
@@ -1324,9 +1349,10 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
                         it on Tuesday" - and every row already carried a full timestamp that had to
                         be read one at a time to find the boundary. The separator makes the boundary
                         the thing the eye lands on. Sticky under the header so the day the author is
-                        reading stays named while they scroll through it. */}
+                        reading stays named while they scroll through it - under it at whatever
+                        height it has, see `useStickyHeaderHeight`. */}
                     {day && (
-                        <div className="nl-frame-sticky sticky top-7 z-[5] bg-surface-sunken px-3 pb-0.5 pt-1.5 text-2xs text-fg-subtle">
+                        <div className="nl-frame-sticky sticky top-[var(--nl-history-header)] z-[5] bg-surface-sunken px-3 pb-0.5 pt-1.5 text-2xs text-fg-subtle">
                             {day}
                         </div>
                     )}
@@ -1415,7 +1441,10 @@ function HistoryList({ surface, rows: allRows }: { surface: VersionSurface; rows
                                 "nl-frame-sticky absolute right-2 top-1 z-10 rounded-md bg-surface-sunken",
                                 "opacity-0 transition-opacity",
                                 "pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100",
-                                "focus-within:pointer-events-auto focus-within:opacity-100",
+                                // The keyboard only, as the ring on the two buttons: a pressed one
+                                // keeps the focus, and `focus-within` left the chip on that row after
+                                // the pointer had gone.
+                                "has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100",
                             )}>
                             <div className={cn(
                                 "flex items-center gap-0.5 rounded-md p-0.5",

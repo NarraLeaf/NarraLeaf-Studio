@@ -21,6 +21,7 @@ export const MOTION_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Pulse", description: "Slowly dims and returns to full opacity, repeating for as long as it is shown." },
             zh: { title: "呼吸效果", description: "显示期间反复缓慢变淡再恢复" },
             ja: { title: "ゆっくり明滅", description: "表示中はゆっくり薄くなっては元に戻るのを繰り返す" },
+            "zh-Hant": { title: "呼吸效果", description: "顯示期間反復緩慢變淡再恢復" },
         },
         // The way back names 100 rather than leaving `to` empty: an empty `to` means the opacity the
         // widget has now, which after the first pass is the dimmed one. Nothing in the graph ends the
@@ -50,6 +51,7 @@ export const MOTION_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Float", description: "Drifts slowly up and down, repeating for as long as it is shown." },
             zh: { title: "上下浮动", description: "显示期间反复缓慢地上下浮动" },
             ja: { title: "上下に浮遊", description: "表示中はゆっくり上下に揺れ続ける" },
+            "zh-Hant": { title: "上下浮動", description: "顯示期間反復緩慢地上下浮動" },
         },
         // An offset rather than Y, so the widget moves about where it was placed instead of to a
         // position written into the graph. Like the pulse, the loop ends with the page.
@@ -77,6 +79,7 @@ export const MOTION_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Sway", description: "Tilts slowly from side to side, repeating for as long as it is shown." },
             zh: { title: "左右摇摆", description: "显示期间反复缓慢地左右摇摆" },
             ja: { title: "左右に揺れる", description: "表示中はゆっくり左右に傾き続ける" },
+            "zh-Hant": { title: "左右搖擺", description: "顯示期間反復緩慢地左右搖擺" },
         },
         // A few degrees either way around where the widget was placed, for a hanging sign or a leaf.
         // The first pass starts from upright, so the widget eases into the swing rather than jumping.
@@ -104,6 +107,7 @@ export const MOTION_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Spin", description: "Turns round at a steady speed for as long as it is shown." },
             zh: { title: "旋转", description: "显示期间匀速不停地旋转" },
             ja: { title: "回転", description: "表示中は一定の速さで回り続ける" },
+            "zh-Hant": { title: "旋轉", description: "顯示期間勻速不停地旋轉" },
         },
         // Two half turns handing back to each other, the shape of the other loops here. The second
         // ends on 360, which is the angle the first starts from, so the seam does not show.
@@ -133,6 +137,7 @@ export const MOTION_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Slow zoom", description: "Grows a little and shrinks back very slowly, repeating for as long as it is shown." },
             zh: { title: "缓慢缩放", description: "显示期间反复极其缓慢地略微放大再缩回" },
             ja: { title: "ゆっくり拡大縮小", description: "表示中はごくゆっくり少し拡大しては元に戻るのを繰り返す" },
+            "zh-Hant": { title: "緩慢縮放", description: "顯示期間反復極其緩慢地略微放大再縮回" },
         },
         // For a title screen's background picture, which reads as still at a glance but alive. Scale
         // is a factor and grows the widget about its middle, so 1.08 is eight per cent larger.
@@ -162,6 +167,7 @@ export const MOTION_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Shake when clicked", description: "Shakes briefly from side to side when clicked, as something locked does." },
             zh: { title: "点击时抖动", description: "点击时短暂地左右抖动，适合表示尚未解锁" },
             ja: { title: "クリックで揺れる", description: "クリックすると短く左右に揺れ、まだ使えないことを示す" },
+            "zh-Hant": { title: "點擊時抖動", description: "點擊時短暫地左右抖動，適合表示尚未解鎖" },
         },
         // An offset, so the shake is about where the widget stands, and each step names where it goes
         // so a second click during a shake finishes back at rest.

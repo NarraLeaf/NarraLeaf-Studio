@@ -21,6 +21,7 @@ import { useCallback, useMemo, useState } from "react";
 import { Button } from "@/lib/components/elements";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import { normalizeDistributionConfiguration } from "@/lib/workspace/project/configuration";
 import { SettingsGroup } from "../components/SettingsGroup";
 import { rotateDistributionKey } from "../distributionKeyAction";
@@ -28,7 +29,7 @@ import type { ProjectSectionProps } from "./types";
 
 export function ProjectDistributionSection({ projectService, uiService, config, onConfigChange }: ProjectSectionProps) {
     const { t } = useTranslation();
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const [busy, setBusy] = useState(false);
     const distribution = useMemo(
         () => normalizeDistributionConfiguration(config.app?.distribution),

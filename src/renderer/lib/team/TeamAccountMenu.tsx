@@ -5,7 +5,7 @@ import { getInterface } from "@/lib/app/bridge";
 import { useTranslation } from "@/lib/i18n";
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
 import { cn } from "@/lib/utils/cn";
-import { serverDisplayName, serverHost, useServers } from "@/lib/vcs/servers";
+import { serverDisplayName, serverMachine, useServers } from "@/lib/vcs/servers";
 import type { GlobalStateType } from "@shared/types/state/globalState";
 import type { TeamAccountProfile } from "@shared/types/team";
 import type { VcsServerSession } from "@shared/types/vcs";
@@ -111,7 +111,7 @@ export function TeamAccountMenu({
     // bar and the account rows below name it, so the three read the same.
     const organisation = stored
         ? serverDisplayName(stored)
-        : connection.serverName?.trim() || serverHost(remoteOrigin);
+        : connection.serverName?.trim() || serverMachine(remoteOrigin);
 
     return (
         <div ref={root} className={cn("relative", className)}>

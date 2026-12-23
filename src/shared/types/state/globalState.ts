@@ -258,22 +258,16 @@ export interface GlobalStateType extends Record<string, any> {
     "editor.storyRowHighlight": "none" | "script" | "command";
     /**
      * How the cast is arranged wherever a character is picked: filed under its groups the way the
-     * Characters panel files it, or one flat list of every character.
-     *
-     * Grouped by default, and a project with no cast groups cannot tell the two apart - with nothing
-     * to file under, the grouped list is the flat one. See lib/settings/characterListOptions.
-     */
-    "editor.characterListGrouping": "grouped" | "all";
-    /**
-     * Whether the story editor's candidate menus show each cast group and asset folder as one entry
-     * whose contents open in a column beside it, or list everything in one column.
+     * Characters panel files it, or one flat list of every character. `submenus` files it and shows
+     * each cast group and asset folder in the story editor's candidate menus as one entry whose
+     * contents open in a column beside it.
      *
      * Submenus by default: a sizeable cast or library is the reason a project files it, and a menu is
      * opened to pick one name. Typing a name lists every match regardless, since a search that
-     * stopped at a folder would answer "nothing" about something that is there. See
-     * lib/settings/characterListOptions.
+     * stopped at a folder would answer "nothing" about something that is there. A project with no cast
+     * groups and no asset folders cannot tell the three apart. See lib/settings/characterListOptions.
      */
-    "editor.groupSubmenus": boolean;
+    "editor.characterListGrouping": "submenus" | "grouped" | "all";
     /**
      * How tall, in CSS pixels, the story inspector draws the preview of a character's appearance.
      *
@@ -339,14 +333,15 @@ export interface GlobalStateType extends Record<string, any> {
      * last-window handling takes over: Studio stays resident (the Dock on macOS, the tray
      * elsewhere) rather than quitting.
      *
-     * On by default. With a second workspace still open the home screen is not raised whatever
+     * Off by default: closing a window is not asking for another one, and File ▸ Back to Launcher is
+     * there for that. With a second workspace still open the home screen is not raised whatever
      * this says - the author already has somewhere to work, and a launcher appearing beside it is
      * a window they did not ask for.
      *
-     * A new key rather than the retired `workspace.returnToLauncherOnClose`, which every older
-     * profile still carries and `sweepRetiredKeys` deletes on each start.
+     * A new key rather than the retired `workspace.closeShowsLauncher`, which was on by default in
+     * 2.0.0-Beta and is therefore on in every profile that ran it, chosen or not.
      */
-    "workspace.closeShowsLauncher": boolean;
+    "workspace.launcherAfterLastClose": boolean;
     /**
      * Open a workspace window maximized rather than at the frame it was placed at.
      *
@@ -466,10 +461,6 @@ export interface GlobalStateType extends Record<string, any> {
      */
     /** Automatic scene content snapshots (SceneHistoryService). */
     "story.autoSnapshot.enabled": boolean;
-    /** Minutes from the first unrecorded change to the automatic snapshot. */
-    "story.autoSnapshot.intervalMinutes": number;
-    /** Newest automatic snapshots kept per scene before thinning to one a day. */
-    "story.autoSnapshot.keepRecent": number;
     "versionControl.checkpointIntervalMinutes": number;
     /**
      * Record a checkpoint when a workspace window is closed.
@@ -666,13 +657,12 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "editor.localizedCommands": true,
     "editor.hideParamNames": false,
     "editor.storyRowHighlight": "none",
-    "editor.characterListGrouping": "grouped",
-    "editor.groupSubmenus": true,
+    "editor.characterListGrouping": "submenus",
     "editor.spellcheckLanguage": SPELLCHECK_LANGUAGE_DEFAULT,
     "editor.detachedEditorOnClose": "restoreTab",
     "workspace.confirmBeforeClose": false,
     "workspace.reopenLastProject": false,
-    "workspace.closeShowsLauncher": true,
+    "workspace.launcherAfterLastClose": false,
     "workspace.maximizeOnOpen": false,
     "workspace.recentProjectsLimit": 10,
     "dashboard.openOnWorkspaceOpen": true,
@@ -685,8 +675,6 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
     "uiTemplates.registryUrl": "",
     "project.defaultAuthor": "",
     "story.autoSnapshot.enabled": true,
-    "story.autoSnapshot.intervalMinutes": 10,
-    "story.autoSnapshot.keepRecent": 20,
     "versionControl.checkpointIntervalMinutes": 15,
     "versionControl.checkpointOnClose": true,
     [QUIT_CHECKPOINT_TIMEOUT_KEY]: QUIT_CHECKPOINT_TIMEOUT_DEFAULT_SECONDS,
@@ -720,8 +708,9 @@ export const GLOBAL_STATE_DEFAULTS: Partial<GlobalStateType> = {
  * `workspace.returnToLauncherOnClose` is the switch that used to make closing a workspace and
  * returning to the home screen the same exit. Both are now available at once - the close box and
  * File ▸ Back to Launcher - so nothing reads it, and every profile that predates the split is
- * carrying it. Its successor is `workspace.closeShowsLauncher`, a fresh key so that the value an
- * old profile carries is not read as the author's answer to the new question.
+ * carrying it. Its successor was `workspace.closeShowsLauncher`, on by default for one beta; the
+ * question is asked again under `workspace.launcherAfterLastClose`, off by default. Both are fresh
+ * keys so that the value an old profile carries is not read as the author's answer to the new one.
  *
  * Swept off disk once, at startup, by `GlobalStateManager.sweepRetiredKeys`.
  */
@@ -737,6 +726,7 @@ export const RETIRED_GLOBAL_STATE_KEYS: readonly string[] = [
     "workspace.autoSave",
     "workspace.confirmOnClose",
     "workspace.returnToLauncherOnClose",
+    "workspace.closeShowsLauncher",
     "sync.autoBackup",
     "sync.backupIntervalMinutes",
     "sync.backupPath",
@@ -748,6 +738,13 @@ export const RETIRED_GLOBAL_STATE_KEYS: readonly string[] = [
     // plus `ui.backgroundEditorOpacity`. A value the author lowered is carried there first (see
     // `carriedRetiredValues`); the default of 100 most profiles hold is the new plate's default too.
     "editor.surfaceOpacity",
+    // How often a scene is snapshotted and how many are kept: Studio's own numbers now, with only
+    // the switch left to the author.
+    "story.autoSnapshot.intervalMinutes",
+    "story.autoSnapshot.keepRecent",
+    // Half of one question about how groups are shown; folded into `editor.characterListGrouping`
+    // (see `carriedRetiredValues`).
+    "editor.groupSubmenus",
 ];
 
 /**
@@ -779,6 +776,14 @@ export function carriedRetiredValues(stored: Readonly<Record<string, unknown>>):
             carried["ui.backgroundEditorFill"] = true;
             carried["ui.backgroundEditorOpacity"] = Math.round(surfaceOpacity);
         }
+    }
+
+    // `editor.groupSubmenus` was a switch beside `editor.characterListGrouping`, whose "grouped" now
+    // means headings alone. Both were written into every profile as defaults, so the pair is read
+    // together: a flat list stays flat, and grouped goes to whichever of the two forms was showing.
+    const groupSubmenus = stored["editor.groupSubmenus"];
+    if (typeof groupSubmenus === "boolean" && stored["editor.characterListGrouping"] !== "all") {
+        carried["editor.characterListGrouping"] = groupSubmenus ? "submenus" : "grouped";
     }
 
     return carried;

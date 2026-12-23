@@ -3,7 +3,7 @@ import path from "path";
 import { BrowserWindow, session } from "electron";
 import { pathToFileURL } from "url";
 import { unpatchedFsPromises as fs } from "../../../../../utils/unpatchedFs";
-import { DOCX_PARTS, isXlsxPart, readDocxParagraphs, readXlsxSheets, type OfficeReadResult } from "@shared/manuscript/officeRead";
+import { DOCX_PARTS, OfficeTooLargeError, isXlsxPart, readDocxParagraphs, readXlsxSheets, type OfficeReadResult } from "@shared/manuscript/officeRead";
 import { IPCMessageType } from "@shared/types/ipc";
 import { IPCEventType, IPCEvents, RequestStatus } from "@shared/types/ipcEvents";
 import { FsRejectErrorCode } from "@shared/types/os";
@@ -61,8 +61,8 @@ export function readOfficeArchive(bytes: Buffer): OfficeReadResult {
         return kind === "docx"
             ? { ok: true, kind, paragraphs: readDocxParagraphs(parts) }
             : { ok: true, kind, sheets: readXlsxSheets(parts) };
-    } catch {
-        return { ok: false, reason: "unreadable" };
+    } catch (error) {
+        return { ok: false, reason: error instanceof OfficeTooLargeError ? "tooLarge" : "unreadable" };
     }
 }
 

@@ -497,15 +497,18 @@ export function useImageCropMoveableHandlers(config: ImageCropHandlersConfig) {
             endNativeDrag(event, false);
         };
 
-        window.addEventListener("pointermove", handlePointerMove, true);
-        window.addEventListener("pointerup", handlePointerUp, true);
-        window.addEventListener("pointercancel", handlePointerCancel, true);
+        // The window the crop is drawn in: a detached editor's canvas is a second document, and the
+        // pointer that keeps dragging over there never reaches this realm's bare `window`.
+        const view = container?.ownerDocument.defaultView ?? window;
+        view.addEventListener("pointermove", handlePointerMove, true);
+        view.addEventListener("pointerup", handlePointerUp, true);
+        view.addEventListener("pointercancel", handlePointerCancel, true);
         return () => {
-            window.removeEventListener("pointermove", handlePointerMove, true);
-            window.removeEventListener("pointerup", handlePointerUp, true);
-            window.removeEventListener("pointercancel", handlePointerCancel, true);
+            view.removeEventListener("pointermove", handlePointerMove, true);
+            view.removeEventListener("pointerup", handlePointerUp, true);
+            view.removeEventListener("pointercancel", handlePointerCancel, true);
         };
-    }, [endNativeDrag]);
+    }, [container, endNativeDrag]);
 
     useEffect(() => {
         if (!container || !imageTarget || !elementId) {

@@ -16,6 +16,7 @@ import { blueprintJumpOpenTarget } from "./blueprintJumpTarget";
 import { openAssetPreviewTabsInEditor } from "../assets/dnd/openDraggedAssetsInEditor";
 import { requestAssetReveal, requestAssetSetReveal } from "../assets/assetSetReveal";
 import { createComponentEditorTab, createSurfaceEditorTab } from "../ui-editor/UISurfacesPanel";
+import { showUiSurfaceEditorTab } from "../ui-editor/openUiSurfaceEditorTab";
 import { openSceneFlowTab } from "../story-flow/openSceneFlowTab";
 import { createCharacterEditorTab } from "../characters/state/useCharacterFocus";
 import { STORY_VARIABLES_PANEL_ID, storyVariableReveal } from "../story-variables/storyVariablesPanelId";
@@ -190,7 +191,7 @@ export function jumpToSearchTarget(target: SearchJumpTarget, deps: SearchJumpDep
             if (target.elementId) {
                 selectUIElement(context, surface.id, target.elementId);
             }
-            deps.openEditorTab(createSurfaceEditorTab(surface));
+            showUiSurfaceEditorTab(createSurfaceEditorTab(surface), deps.openEditorTab);
             return true;
         }
         case "uiComponent": {
@@ -207,7 +208,7 @@ export function jumpToSearchTarget(target: SearchJumpTarget, deps: SearchJumpDep
             if (target.elementId) {
                 selectUIElement(context, buildUIComponentEditorSurfaceId(component.id), target.elementId);
             }
-            deps.openEditorTab(createComponentEditorTab(component));
+            showUiSurfaceEditorTab(createComponentEditorTab(component), deps.openEditorTab);
             return true;
         }
         case "blueprint": {

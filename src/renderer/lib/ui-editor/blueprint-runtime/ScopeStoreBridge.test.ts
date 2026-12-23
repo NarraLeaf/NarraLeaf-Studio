@@ -182,3 +182,96 @@ describe("ScopeStoreBridge global state", () => {
         expect(announced).toBe(2);
     });
 });
+
+describe("host-backed persistence ordering", () => {
+    it("keeps pending values out of snapshots, orders deletion and accepts a write with a lost reply only on readback", async () => {
+        const host: Record<string, unknown> = { theme: "navy", font: "normal" };
+        const gate = Promise.withResolvers<void>();
+        const removeValue = vi.fn(async () => { throw new Error("pending"); });
+        const scope = await bridgeWith(adapterSpy({
+            getAll: async () => ({ ...host }),
+            setValue: async (key, value) => {
+                if (key === "theme") await gate.promise;
+                host[key] = value;
+            }, removeValue,
+        }).adapter);
+        const write = scope.persistenceSet("theme", "yellow");
+        expect(scope.getPersistenceSnapshot().get("theme")).toBe("navy");
+        const remove = scope.persistenceSet("theme", undefined);
+        await scope.persistenceSet("font", "large");
+        await scope.reloadPersistenceSnapshot();
+        expect(scope.persistenceGet("theme")).toBeUndefined();
+        expect(removeValue).not.toHaveBeenCalled();
+        gate.resolve();
+        await write;
+        await expect(remove).rejects.toThrow("pending");
+        expect(scope.persistenceGet("theme")).toBe("yellow");
+        expect(scope.persistenceGet("font")).toBe("large");
+        expect(removeValue).toHaveBeenCalledTimes(1);
+    });
+
+    it("distinguishes an absent key from stored null after a lost reply without replay", async () => {
+        const host: Record<string, unknown> = { theme: "navy" };
+        const lost = new Error("lost reply");
+        const setValue = vi.fn(async (key: string, value: unknown) => { host[key] = value; throw lost; });
+        const removeValue = vi.fn(async (key: string) => { delete host[key]; throw lost; });
+        const scope = new ScopeStoreBridge({ persistentDefaults: { theme: "white" } });
+        scope.setPersistenceAdapter(adapterSpy({ getAll: async () => ({ ...host }), getValue: async () => null, setValue, removeValue }).adapter);
+        await scope.reloadPersistenceSnapshot();
+        await expect(scope.persistenceSet("theme", null)).rejects.toBe(lost);
+        expect(scope.persistenceGet("theme")).toBeNull();
+        expect(scope.persistenceIsStored("theme")).toBe(true);
+        await expect(scope.persistenceSet("theme", undefined)).rejects.toBe(lost);
+        expect(await scope.persistenceGetAsync("theme")).toBe("white");
+        expect(scope.persistenceIsStored("theme")).toBe(false);
+        expect(setValue).toHaveBeenCalledTimes(1);
+        expect(removeValue).toHaveBeenCalledTimes(1);
+    });
+
+    it("isolates mutable confirmed values and bounds a silent reconciliation read", async () => {
+        const getAll = vi.fn().mockResolvedValue({ item: { n: 1 } });
+        const scope = await bridgeWith(adapterSpy({ getAll, setValue: async () => { throw new Error("offline"); } }).adapter);
+        const item = scope.persistenceGet("item") as { n: number };
+        item.n++;
+        getAll.mockImplementation(() => new Promise(() => undefined));
+        vi.useFakeTimers();
+        try {
+            const result = expect(scope.persistenceSet("item", item)).rejects.toThrow("offline");
+            await vi.advanceTimersByTimeAsync(3000);
+            await result;
+            expect(scope.persistenceGet("item")).toEqual({ n: 1 });
+            expect(scope.persistenceIsStored("item")).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("guards later edits against late old reads, delayed failures, session overrides and a game switch", async () => {
+        const read = Promise.withResolvers<string>();
+        const first = Promise.withResolvers<void>();
+        const scope = await bridgeWith(adapterSpy({
+            getAll: async () => ({ theme: "blue" }), getValue: () => read.promise,
+            setValue: vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue(undefined),
+        }).adapter);
+        const oldRead = scope.persistenceGetAsync("theme");
+        const oldWrite = scope.persistenceSet("theme", "red");
+        const latest = scope.persistenceSet("theme", "green");
+        first.reject(new Error("offline"));
+        await expect(oldWrite).rejects.toThrow("offline");
+        await latest;
+        read.resolve("blue");
+        await oldRead;
+        expect(scope.persistenceGet("theme")).toBe("green");
+        const late = Promise.withResolvers<void>();
+        scope.setPersistenceAdapter(adapterSpy({ setValue: () => late.promise }).adapter);
+        const stale = scope.persistenceSet("theme", "red");
+        scope.persistenceSetSessionOnly("theme", "session");
+        await scope.reloadPersistenceSnapshot();
+        expect(scope.persistenceGet("theme")).toBe("session");
+        scope.setPersistenceAdapter(adapterSpy({ getAll: async () => ({ theme: "next game" }) }).adapter);
+        await scope.reloadPersistenceSnapshot();
+        late.reject(new Error("late"));
+        await expect(stale).rejects.toThrow("late");
+        expect(scope.persistenceGet("theme")).toBe("next game");
+    });
+});

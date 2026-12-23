@@ -8,6 +8,7 @@ import {
     KEYBINDING_OVERRIDES_SETTINGS_KEY,
 } from "@/lib/workspace/services/ui/KeybindingService";
 import { KEYBINDING_CATALOG } from "@/lib/workspace/services/ui/keybindingCatalog";
+import { findKeybindingConflicts } from "@/lib/workspace/services/ui/keybindingConflicts";
 import { isMacPlatform } from "@/lib/app/platform";
 import { SearchBox } from "@/apps/workspace/modules/assets/components/SearchBox";
 import { useGlobalSettingDraft } from "@/lib/settings/useGlobalSettingDraft";
@@ -21,11 +22,6 @@ interface BindingRow {
     defaultKey: string;
     effectiveKey: string;
     overridden: boolean;
-}
-
-/** Canonical chord for conflict grouping: lowercased, modifier order ignored. */
-function canonicalChord(binding: string): string {
-    return binding.toLowerCase().split("+").map(part => part.trim()).sort().join("+");
 }
 
 /**
@@ -124,33 +120,7 @@ export function KeybindingsPanel() {
         return result;
     }, [overrides, t]);
 
-    // Conflicts only matter within a category: the same chord in different editors (undo is
-    // mod+z everywhere) is scoped by focus and perfectly fine.
-    const conflicts = useMemo(() => {
-        const byScopeChord = new Map<string, BindingRow[]>();
-        for (const row of rows) {
-            const scopeKey = `${row.category}\u0000${canonicalChord(row.effectiveKey)}`;
-            const bucket = byScopeChord.get(scopeKey);
-            if (bucket) {
-                bucket.push(row);
-            } else {
-                byScopeChord.set(scopeKey, [row]);
-            }
-        }
-        const conflictNames = new Map<string, string[]>();
-        for (const bucket of byScopeChord.values()) {
-            if (bucket.length < 2) {
-                continue;
-            }
-            for (const row of bucket) {
-                conflictNames.set(
-                    row.id,
-                    bucket.filter(other => other.id !== row.id).map(other => other.name),
-                );
-            }
-        }
-        return conflictNames;
-    }, [rows]);
+    const conflicts = useMemo(() => findKeybindingConflicts(rows), [rows]);
 
     const trimmedQuery = query.trim().toLowerCase();
     const filteredRows = !trimmedQuery
@@ -258,7 +228,7 @@ export function KeybindingsPanel() {
                                             <span
                                                 className="flex shrink-0 items-center gap-1 text-2xs text-warning"
                                                 data-tip={t("workspace.shell.keybindings.conflict", {
-                                                    name: formatList(conflictWith, { style: "narrow" }),
+                                                    name: formatList(conflictWith.map(other => other.name), { style: "narrow" }),
                                                 })}
                                             >
                                                 <TriangleAlert className="h-3 w-3" />

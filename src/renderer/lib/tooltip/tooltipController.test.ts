@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+    onTooltipDelayChange,
     resolveTooltipSide,
     setTooltipDelay,
     startTooltipTracking,
@@ -195,6 +196,43 @@ describe("which way it opens", () => {
 
     it("opens above when nothing says otherwise", () => {
         expect(resolveTooltipSide(el("lonely"))).toBe("top");
+    });
+});
+
+describe("a document of another window", () => {
+    it("is watched the same way, though its elements are of that window's classes", () => {
+        const frame = document.createElement("iframe");
+        document.body.append(frame);
+        const inner = frame.contentDocument!;
+        inner.body.innerHTML = "<button id=\"inside\" data-tip=\"Inside\" data-tip-shortcut=\"F2\"></button>";
+        const button = inner.getElementById("inside")!;
+        // The premise: to this script's classes it is not an element at all.
+        expect(button instanceof HTMLElement).toBe(false);
+        let inside: TooltipTarget | null = null;
+        const stopInner = startTooltipTracking(inner, next => {
+            inside = next;
+        });
+        const Mouse = inner.defaultView!.MouseEvent;
+        button.dispatchEvent(new Mouse("pointermove", { bubbles: true, clientX: 1, clientY: 1 }));
+        vi.advanceTimersByTime(DELAY);
+        expect(inside).toEqual({ anchor: button, text: "Inside", side: "top", shortcut: "F2" });
+        stopInner();
+        frame.remove();
+    });
+});
+
+describe("the delay", () => {
+    it("is announced when it changes, and only then", () => {
+        const heard: number[] = [];
+        const stopHearing = onTooltipDelayChange(ms => void heard.push(ms));
+        setTooltipDelay(DELAY);
+        setTooltipDelay(120);
+        setTooltipDelay(120);
+        setTooltipDelay(Number.NaN);
+        setTooltipDelay(99999);
+        stopHearing();
+        setTooltipDelay(50);
+        expect(heard).toEqual([120, 2000]);
     });
 });
 

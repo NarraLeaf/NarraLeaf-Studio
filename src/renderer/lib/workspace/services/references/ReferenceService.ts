@@ -7,6 +7,8 @@ import { LocalBlueprintService } from "../ui-editor/LocalBlueprintService";
 import { BlueprintNodeCatalogService } from "../ui-editor/BlueprintNodeCatalogService";
 import { VoiceService } from "../voice/VoiceService";
 import { CharacterService } from "../core/CharacterService";
+import type { CharacterAppearance } from "../character/CharacterAppearance";
+import type { CharacterProfile } from "../character/CharacterProfile";
 import { BrandService } from "../brand/BrandService";
 import { ProjectService } from "../core/ProjectService";
 import { AssetsService } from "../core/AssetsService";
@@ -15,8 +17,10 @@ import { resolveAssetSetContents, type AssetSet, type AssetSetCandidate } from "
 import {
     assetNameGapToIndexGap,
     buildReferenceIndex,
+    CHARACTER_MODEL_FIELD,
     extractBlueprintAssetReferences,
     extractCharacterAssetReferences,
+    extractCustomCommandAssetReferences,
     extractLetterboxReferences,
     PROJECT_LETTERBOX_TARGET,
     extractPluginDataAssetReferences,
@@ -32,10 +36,12 @@ import {
     type ReferenceIndexGap,
     type ReferenceIndexResult,
     type ReferenceScannableCharacter,
+    type ReferenceScannableCharacterAsset,
     type ReferenceSliceKind,
 } from "./referenceModel";
 import { lookupAssetIdForToken } from "@/lib/workspace/assets/assetUrlTokens";
 import { uiAssetSlotAcceptsSets } from "@shared/build/uiAssetSlots";
+import { characterAvatarKeyLabel } from "@shared/utils/characterAvatar";
 import { BLUEPRINT_SET_LEGAL_PARAM_KEYS } from "@shared/build/blueprintAssetSlots";
 import { parsePluginStore, pluginStoreNamespace } from "@shared/utils/pluginStorage";
 import { FsRejectErrorCode } from "@shared/types/os";
@@ -45,6 +51,7 @@ import type { TranslationKey } from "@shared/i18n";
 import { normalizeLetterboxConfiguration } from "@shared/types/letterbox";
 import { pluginDisplayName } from "@shared/utils/pluginDisplayText";
 import { workspacePluginSession } from "@/lib/plugins/workspacePluginSession";
+import type { StoryCustomCommandService } from "../story/StoryCustomCommandService";
 import { ServiceAssetsService } from "../core/ServiceAssetsService";
 import { catalogAssetPins, createAssetNameDescriber } from "./assetNameCatalog";
 import {
@@ -73,6 +80,79 @@ function uiReferenceSlotKey(field: string | undefined): string {
     return cut >= 0 ? path.slice(cut + 1) : path;
 }
 
+/**
+ * Every asset an appearance names, one entry per place that names it.
+ *
+ * Exhaustive over the kinds rather than defaulted, so a new kind has to be given an answer here
+ * instead of quietly being read as another one: the kinds a runtime draws were once read as layered,
+ * had no layers, and so reported the model a character stands on as unused.
+ */
+function listAppearanceAssets(appearance: CharacterAppearance): ReferenceScannableCharacterAsset[] {
+    const kind = appearance.getKind();
+    switch (kind) {
+        case "preset":
+            return appearance.getPoses().flatMap(pose => [
+                { slot: `pose:${pose.id}`, detail: pose.name, assetId: pose.assetId },
+                // An animated pose keeps its first frame as its picture and names every frame.
+                ...(pose.sequence?.frameAssetIds ?? []).flatMap((assetId, index) =>
+                    assetId === pose.assetId
+                        ? []
+                        : [{ slot: `pose:${pose.id}:frame:${index}`, detail: pose.name, assetId }]),
+            ]);
+        case "layered":
+            // A layered character references one image per layer *per tag*, so the slot key has to
+            // name both — a layer alone would collide across its own options.
+            return appearance.getLayers().flatMap(layer => {
+                if (!layer.axisId) {
+                    return [{ slot: `layer:${layer.id}`, detail: layer.name, assetId: layer.assetId }];
+                }
+                const axis = appearance.getAxis(layer.axisId);
+                return Object.entries(layer.options ?? {}).map(([tagId, assetId]) => ({
+                    slot: `layer:${layer.id}:${tagId}`,
+                    detail: `${layer.name} › ${axis?.tags.find(tag => tag.id === tagId)?.name ?? tagId}`,
+                    assetId,
+                }));
+            });
+        case "puppet":
+        case "live2d":
+        case "spine":
+            // The model is the only library asset a puppet names. `entry` is a path inside that
+            // bundle, `backend` a folder of the project, and `options` is the runtime's own
+            // vocabulary, which Studio does not read.
+            return [{
+                slot: "model",
+                detail: translate(CHARACTER_MODEL_LABEL),
+                assetId: appearance.getPuppet()?.assetId,
+                field: CHARACTER_MODEL_FIELD,
+            }];
+    }
+}
+
+/**
+ * The pictures an author chose as a character's dialog avatars: the default, which is the only one a
+ * character drawn by a runtime has, and one per look that was given artwork of its own.
+ */
+function listAvatarAssets(profile: CharacterProfile): ReferenceScannableCharacterAsset[] {
+    const { appearance } = profile;
+    const looks = { poses: appearance.getPoses(), axes: appearance.getAxes() };
+    return [
+        {
+            slot: "avatar",
+            detail: translate(CHARACTER_DEFAULT_AVATAR_LABEL),
+            assetId: profile.getDefaultAvatarAssetId(),
+            field: "avatar",
+        },
+        ...Object.entries(appearance.getAvatars()).map(([key, entry]) => ({
+            slot: `avatar:${key}`,
+            detail: [characterAvatarKeyLabel(looks, key), translate(CHARACTER_AVATAR_LABEL)]
+                .filter(Boolean)
+                .join(" › "),
+            assetId: entry.overrideAssetId,
+            field: "avatar",
+        })),
+    ];
+}
+
 const REBUILD_DEBOUNCE_MS = 300;
 
 /**
@@ -87,6 +167,10 @@ const REBUILD_DEBOUNCE_MS = 300;
 const BLUEPRINT_SLICE_LOCATION: TranslationKey = "properties.references.kind.blueprint";
 const UI_SLICE_LOCATION: TranslationKey = "properties.references.kind.uiElement";
 const CHARACTER_SLICE_LOCATION: TranslationKey = "properties.references.kind.character";
+/** What the character editor calls the row a model is chosen in. */
+const CHARACTER_MODEL_LABEL: TranslationKey = "characters.editor.puppet.stepModel";
+const CHARACTER_DEFAULT_AVATAR_LABEL: TranslationKey = "characters.properties.defaultAvatar";
+const CHARACTER_AVATAR_LABEL: TranslationKey = "characters.editor.avatar";
 /** Project -> Design. One per project, named for the sub-page an author would go to. */
 const DESIGN_SLICE_LOCATION: TranslationKey = "properties.references.defaultFonts";
 /** What a failure to list the plugins names as its place: the panel an author would go to. */
@@ -151,6 +235,7 @@ export class ReferenceService extends Service<ReferenceService> {
      * their references can name a set.
      */
     private sliceSetReferences = new Map<string, AssetReference[]>();
+    private customCommandReferences: AssetReference[] = [];
     private designReferences: AssetReference[] = [];
     private projectSettingsReferences: AssetReference[] = [];
     /**
@@ -196,6 +281,7 @@ export class ReferenceService extends Service<ReferenceService> {
             ctx.services.get<VoiceService>(Services.Voice),
             ctx.services.get<CharacterService>(Services.Character),
             ctx.services.get<BrandService>(Services.Brand),
+            ctx.services.get<StoryCustomCommandService>(Services.StoryCustomCommands),
             ctx.services.get<ServiceAssetsService>(Services.ServiceAssets),
         ]);
     }
@@ -329,6 +415,7 @@ export class ReferenceService extends Service<ReferenceService> {
                 ...this.blueprintReferences,
                 ...this.uiReferences,
                 ...this.characterReferences,
+                ...this.customCommandReferences,
                 ...this.designReferences,
                 ...this.projectSettingsReferences,
                 ...this.pluginReferences,
@@ -367,6 +454,7 @@ export class ReferenceService extends Service<ReferenceService> {
         this.blueprintReferences = [];
         this.uiReferences = [];
         this.characterReferences = [];
+        this.customCommandReferences = [];
         this.designReferences = [];
         this.projectSettingsReferences = [];
         this.pluginStores = [];
@@ -486,6 +574,7 @@ export class ReferenceService extends Service<ReferenceService> {
         this.rebuildBlueprintSlice();
         this.rebuildUISlice();
         this.rebuildCharacterSlice();
+        this.rebuildCustomCommandSlice();
         this.rebuildDesignSlice();
         this.rebuildProjectSettingsSlice();
         await this.rebuildPluginSlice();
@@ -505,6 +594,7 @@ export class ReferenceService extends Service<ReferenceService> {
         const voiceService = ctx.services.get<VoiceService>(Services.Voice);
         const characterService = ctx.services.get<CharacterService>(Services.Character);
         const brandService = ctx.services.get<BrandService>(Services.Brand);
+        const customCommandService = ctx.services.get<StoryCustomCommandService>(Services.StoryCustomCommands);
 
         this.unsubs.push(
             storyService.onDocumentChanged(({ storyId }) => {
@@ -546,6 +636,12 @@ export class ReferenceService extends Service<ReferenceService> {
             characterService.subscribe(() => {
                 this.scheduleRebuild("character", () => {
                     this.rebuildCharacterSlice();
+                    this.emitChanged();
+                });
+            }),
+            customCommandService.onCommandsChanged(() => {
+                this.scheduleRebuild("customCommands", () => {
+                    this.rebuildCustomCommandSlice();
                     this.emitChanged();
                 });
             }),
@@ -675,6 +771,10 @@ export class ReferenceService extends Service<ReferenceService> {
             // grouped view cached against the answers it just replaced.
             this.scheduleRebuild("character", () => {
                 this.rebuildCharacterSlice();
+                this.emitChanged();
+            });
+            this.scheduleRebuild("customCommands", () => {
+                this.rebuildCustomCommandSlice();
                 this.emitChanged();
             });
             this.scheduleRebuild("blueprint", () => {
@@ -966,35 +1066,20 @@ export class ReferenceService extends Service<ReferenceService> {
         const characterService = this.getContext().services.get<CharacterService>(Services.Character);
         try {
             const characters: ReferenceScannableCharacter[] = characterService.listCharacter().map(character => {
-                const appearance = character.profile.appearance;
-                const appearanceAssets = appearance.getKind() === "preset"
-                    ? appearance.getPoses().map(pose => ({
-                        slot: `pose:${pose.id}`,
-                        detail: pose.name,
-                        assetId: pose.assetId,
-                    }))
-                    // A layered character references one image per layer *per tag*, so the slot key
-                    // has to name both — a layer alone would collide across its own options.
-                    : appearance.getLayers().flatMap(layer => {
-                        if (!layer.axisId) {
-                            return [{ slot: `layer:${layer.id}`, detail: layer.name, assetId: layer.assetId }];
-                        }
-                        const axis = appearance.getAxis(layer.axisId);
-                        return Object.entries(layer.options ?? {}).map(([tagId, assetId]) => ({
-                            slot: `layer:${layer.id}:${tagId}`,
-                            detail: `${layer.name} › ${axis?.tags.find(tag => tag.id === tagId)?.name ?? tagId}`,
-                            assetId,
-                        }));
-                    });
                 return {
                     id: character.profile.getId(),
                     name: character.profile.getName(),
-                    appearanceAssets,
+                    appearanceAssets: [
+                        ...listAppearanceAssets(character.profile.appearance),
+                        ...listAvatarAssets(character.profile),
+                    ],
+                    behaviours: character.profile.getBehaviours(),
                 };
             });
             const split = splitAssetSetReferences(
                 extractCharacterAssetReferences(characters),
                 this.assetSetExpander(),
+                reference => reference.field !== CHARACTER_MODEL_FIELD,
             );
             this.characterReferences = split.references;
             this.sliceSetReferences.set("character", split.setReferences);
@@ -1004,6 +1089,29 @@ export class ReferenceService extends Service<ReferenceService> {
             this.characterReferences = [];
             this.sliceSetReferences.set("character", []);
             this.setSliceGaps("character", [{ reason: "sliceFailed", slice: "character", location: translate(CHARACTER_SLICE_LOCATION) }]);
+        }
+    }
+
+    private rebuildCustomCommandSlice(): void {
+        const location = translate("story.customCommands.title");
+        try {
+            const service = this.getContext().services.get<StoryCustomCommandService>(Services.StoryCustomCommands);
+            const split = splitAssetSetReferences(
+                extractCustomCommandAssetReferences(service.listCommands(), location),
+                this.assetSetExpander(),
+            );
+            this.customCommandReferences = split.references;
+            this.sliceSetReferences.set("customCommands", split.setReferences);
+            if (service.isUnreadable()) {
+                this.setDocumentUnreadable("customCommands", "story", location);
+            } else {
+                this.setSliceGaps("customCommands", []);
+            }
+        } catch (error) {
+            console.warn("[ReferenceService] Failed to scan the custom commands:", error);
+            this.customCommandReferences = [];
+            this.sliceSetReferences.set("customCommands", []);
+            this.setSliceGaps("customCommands", [{ reason: "sliceFailed", slice: "story", location }]);
         }
     }
 

@@ -9,6 +9,7 @@ import crypto from "crypto";
 import type { FileHandle } from "fs/promises";
 import { app as electronApp } from "electron";
 import { unpatchedFsPromises as fs } from "../../../utils/unpatchedFs";
+import { loadKoffi } from "../../../utils/koffi";
 import { resolvePhysicalPath } from "../../../utils/physicalPath";
 import path from "path";
 import { PersistentState } from "../../../../shared/utils/persistentState";
@@ -24,7 +25,7 @@ let getWindowsHandlePath: ((fd: number) => string | null) | undefined;
 
 async function windowsPathFromFileHandle(fd: number): Promise<string | null> {
     if (!getWindowsHandlePath) {
-        const koffi = await import("koffi");
+        const koffi = await loadKoffi();
         const getOsHandle = koffi.load(null).func("uv_get_osfhandle", "intptr_t", ["int"]);
         const getFinalPath = koffi.load("kernel32.dll").func(
             "GetFinalPathNameByHandleW", "uint32_t", ["intptr_t", "void *", "uint32_t", "uint32_t"],
@@ -248,7 +249,7 @@ export class StorageManager extends Manager {
             let openedPath: string;
             if (process.platform === "darwin") {
                 if (!getDarwinHandlePath) {
-                    const koffi = await import("koffi");
+                    const koffi = await loadKoffi();
                     getDarwinHandlePath = koffi.load(null).func("fcntl", "int", ["int", "int", "..."]);
                 }
                 const buffer = Buffer.alloc(1024);
@@ -543,9 +544,9 @@ export class StorageManager extends Manager {
      * the same coin - a save that references an asset the author has since replaced 404s on that one
      * image, which is the truth rather than a stale picture of it.
      *
-     * Deriving a capability token is not a widening here: the only caller is the Dev Mode window,
-     * which already holds a declared recursive read grant over the whole project directory
-     * (`windowPermissionDeclarations`), so nothing becomes reachable that was not already.
+     * Deriving a capability token is not a widening here: the grant being re-keyed already exists
+     * and already names this file - the workspace issued it for one asset of the project this
+     * preview is of - and the only thing that changes is how long it lasts and who holds it.
      *
      * Returns null when the grant is missing, is not a read, or its target cannot be stat'd - the
      * caller keeps the original token in that case.
@@ -873,6 +874,10 @@ export class StorageManager extends Manager {
             // Reachable only through the signing IPC surface, which never hands
             // back a secret - the file-system facade must not be a way around it.
             path.join(this.app.getUserDataDir(), UserDataNamespace.Signing),
+            // Every plugin's own documents. Reachable only through `storage.use`, which hands a
+            // plugin its own directory and nobody else's - a file-system grant over this root
+            // would be a way around that.
+            path.join(this.app.getUserDataDir(), UserDataNamespace.PluginStorage),
             this.app.getBuiltInPluginsDir(),
         ];
     }

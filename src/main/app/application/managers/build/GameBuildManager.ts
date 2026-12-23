@@ -6,6 +6,7 @@ import crypto from "crypto";
 import os from "os";
 import { existsSync } from "fs";
 import { unpatchedFsPromises as fs } from "../../../../utils/unpatchedFs";
+import { readFile as readStudioFile } from "fs/promises";
 import path from "path";
 import { app as electronApp, safeStorage, shell, utilityProcess, type UtilityProcess } from "electron";
 import { ASSET_ARCHIVE_FILENAME, ARCHIVE_READER_FILENAME, wrapPackKey } from "@narraleaf/bindings";
@@ -20,6 +21,7 @@ import {
     buildPlayerIndexHtml,
     buildPlayerManifest,
     derivePlayerGameId,
+    derivePlayerPublisher,
     playerExportFileName,
     readPlayerProjectSettings,
 } from "@shared/player/playerPackage";
@@ -59,6 +61,8 @@ import {
 } from "./preflight";
 import { formatArtifactSizeReport, measureBuildArtifacts } from "./artifactSize";
 import { readLastGameBuildRun, writeLastGameBuildRun } from "./lastRunRecord";
+import { TrustedBuildOutputs, type TrustedBuildOutput } from "./trustedBuildOutput";
+import { planFolderReveal } from "../../utils/folderReveal";
 import { optimizeProjectImages } from "./optimizeAssetImages";
 import { findResizableImages } from "@shared/build/imageResizeEligibility";
 import { assembleDevModeBundleFromProjectPath } from "../devMode/pipeline/bundleAssembler";
@@ -102,6 +106,7 @@ import { PATCH_DIRECTORY_NAME, resolvePatchDeliveryPath } from "@shared/utils/pa
 import { dlcForAppTag, findDlc, type ProjectDlc } from "@shared/types/dlc";
 import { readProjectDlcFromDir } from "../../utils/dlcFile";
 import { openPayload, patchCarriesEntry } from "./patchPayload";
+import { describeSealedPatch, describeUnreadSaveStory } from "./patchReport";
 import { readBuildPayloadInWorker } from "./readBuildPayloadInWorker";
 import { readProjectConfigFromDir } from "../../utils/projectConfigFile";
 import { getMainLocale, getMainTranslator } from "../../i18n";
@@ -127,13 +132,14 @@ import { getWorkspaceFreeze, workspaceFrozenMessage } from "../../utils/workspac
 import { certificateContainer, certificateExpiry, inspectCertificateFile } from "../security/certificateInspect";
 import { SigningVault, type SecretSealer } from "../security/signingVault";
 import {
+    PLAYER_RUNTIME_FILE,
     type GameRuntimeArtifactCompileResult,
     type GameRuntimePluginSource,
     type OptimizedAssetFile,
 } from "../preview/compiler/gameRuntimeArtifactCompiler";
 import { compileGameRuntimeArtifactInWorker } from "../preview/compiler/compileGameRuntimeArtifactInWorker";
 import { buildWebIndexHtml, WEB_APPLE_TOUCH_FILENAME, WEB_FAVICON_FILENAME } from "../preview/compiler/webShell";
-import { copyPlayerTileImages } from "../../../../buildWorker/packagePlayerGame";
+import { resolvePlayerTileImages } from "../../../../buildWorker/packagePlayerGame";
 import { formatPreviewProcessOutput } from "../preview/PreviewManager";
 import { selectProjectRuntimePlugins, type RuntimePluginPackSelection } from "../preview/selectRuntimePlugins";
 import type {
@@ -178,6 +184,8 @@ type BuildSession = {
      */
     appTagId?: string;
     appTagName: string;
+    /** The checkpoint this run recorded, once it has; every snapshot after it carries it. */
+    recordedRevision?: string;
     /**
      * What the compile carried out of the asset library, held until the run finishes so the
      * published snapshot can carry it.
@@ -559,6 +567,12 @@ export class GameBuildManager {
     private commandLineSigning = new Map<SigningPlatform, CommandLineSigningCredential>();
     /** Build settings `--build-setting` gave this launch, read ahead of the profile's. */
     private commandLineSettings: Record<string, string> = {};
+    /**
+     * Where each project's last run wrote, in this process's own keeping; see `trustedBuildOutput.ts`.
+     * It asks for the data directory when a run first finishes, which a test double that finishes
+     * none has no reason to provide.
+     */
+    private readonly lastOutputs = new TrustedBuildOutputs(() => this.app.getUserDataDir());
 
     constructor(private readonly app: App) {}
 
@@ -722,6 +736,12 @@ export class GameBuildManager {
                 section: "identity",
                 detail: { appId: deriveGameAppId(undefined, derivedFrom) },
             });
+        }
+        if (targets.some(target => target.platform === "player") && !derivePlayerPublisher({
+            publisherId: readPlayerProjectSettings(projectConfig?.app).publisherId,
+            author: typeof projectConfig?.metadata?.author === "string" ? projectConfig.metadata.author : "",
+        })) {
+            findings.push({ code: "player-publisher-missing", severity: "warning", section: "identity" });
         }
         const appId = deriveGameAppId(identifier, derivedFrom);
         // Both mobile platforms normalize the app id, by opposite rules - the
@@ -1392,7 +1412,7 @@ export class GameBuildManager {
                 : `deliver it by zipping the ${folder} folder; a player extracts it into the game's own folder`,
         });
         if (request.openWhenDone !== false) {
-            this.revealOutput(outputDir);
+            void this.revealOutput(outputDir, [outputFile]);
         }
     }
 
@@ -1660,14 +1680,14 @@ export class GameBuildManager {
                     + `those saves will load, and what they remembered about these is dropped without a word (${describe(diff.loadsWithHazard)})`,
             });
         }
-        if (diff.incomplete) {
+        for (const unread of diff.unread) {
             this.emit(session, {
                 level: "warning",
                 source: "Build",
-                message: "a story could not be compiled while checking saves, so the two counts above are partial",
+                message: describeUnreadSaveStory(unread),
             });
         }
-        if (diff.refusesToLoad.length === 0 && diff.loadsWithHazard.length === 0 && !diff.incomplete) {
+        if (diff.refusesToLoad.length === 0 && diff.loadsWithHazard.length === 0 && diff.unread.length === 0) {
             this.emit(session, {
                 level: "info",
                 source: "Build",
@@ -1838,12 +1858,17 @@ export class GameBuildManager {
              * gets the whole pack, exactly as it always did.
              */
             const composesDeltas = (baselinePack?.addOns?.packDeltaVersion ?? 0) >= PACK_DELTA_VERSION;
+            // Counted for the last line beside the files, because a patch that rewrites a line of
+            // dialogue carries only these and one that swaps a picture carries only files. Null for
+            // a patch that carries its content as a file like any other.
+            let contentChanges: number | null = null;
             if (baselinePack && composesDeltas) {
                 const delta = diffPack(baselinePack, payload.pack);
                 await writer.add(
                     GAME_RUNTIME_BUNDLE_PACK_DELTA_ENTRY,
                     Buffer.from(JSON.stringify(delta), "utf-8"),
                 );
+                contentChanges = delta.ops.length;
                 this.emit(session, {
                     level: "info",
                     source: "Build",
@@ -1862,7 +1887,6 @@ export class GameBuildManager {
 
             let carried = 0;
             let skipped = 0;
-            let bytes = 0;
             for (const name of payload.names) {
                 if (name === OVERLAY_DESCRIPTOR_ENTRY || name === GAME_RUNTIME_BUNDLE_PACK_DELTA_ENTRY) {
                     // A payload cannot carry either name, but a future one that did
@@ -1884,9 +1908,9 @@ export class GameBuildManager {
                 }
                 await writer.add(name, data);
                 carried++;
-                bytes += data.byteLength;
             }
             await writer.finalize();
+            const { size: bytes } = await fs.stat(outputFile);
 
             // Entries the baseline had and this compile does not are left where
             // they are: a patch adds and shadows, it never removes. Harmless -
@@ -1902,9 +1926,8 @@ export class GameBuildManager {
                         message: `${dropped} entr${dropped === 1 ? "y" : "ies"} the build no longer uses stay in the installed copy; a patch adds, it does not remove`,
                     });
                 }
-                return `${carried} changed, ${skipped} unchanged, ${formatBytes(bytes)}`;
             }
-            return `${carried} entr${carried === 1 ? "y" : "ies"}, ${formatBytes(bytes)}`;
+            return describeSealedPatch({ contentChanges, carried, skipped: baseline ? skipped : null, bytes });
         } finally {
             await payload.close().catch(() => undefined);
         }
@@ -1937,6 +1960,8 @@ export class GameBuildManager {
         try {
             const result = await this.app.getVcsManager().checkpoint(session.projectPath, "build");
             if (result) {
+                session.recordedRevision = result.revision;
+                session.snapshot = this.stampRun(session, session.snapshot);
                 this.emit(session, {
                     level: "info",
                     source: "Build",
@@ -2280,23 +2305,22 @@ export class GameBuildManager {
                 .then(() => true)
                 .catch(() => false);
             /**
-             * Tile artwork is project content, not a game asset, so it is copied beside the
-             * compiled site for this package only. The paths in the manifest are package-relative
+             * Tile artwork is project content, not a game asset, so it goes into this package
+             * alone, read from where the project keeps it. The paths in the manifest are package-relative
              * and are what the launcher draws; a missing or unreadable file leaves that tile to the
              * launcher's generated fallback rather than failing an otherwise complete export.
              */
             const icons: { tile?: string; wide?: string; large?: string } = favicon
                 ? { tile: WEB_FAVICON_FILENAME }
                 : {};
-            const tileCopy = await copyPlayerTileImages({
+            const tiles = await resolvePlayerTileImages({
                 projectRoot: projectPath,
-                appDir: webArtifact.appDir,
                 ...(settings.tiles ? { tiles: settings.tiles } : {}),
             });
-            for (const warning of tileCopy.warnings) {
+            for (const warning of tiles.warnings) {
                 this.emit(session, { level: "warning", source: "Build", message: warning });
             }
-            Object.assign(icons, tileCopy.icons);
+            Object.assign(icons, tiles.icons);
             const manifest = buildPlayerManifest({
                 gameId,
                 title: identity.productName,
@@ -2314,6 +2338,9 @@ export class GameBuildManager {
                 fileName: playerExportFileName(identity.artifactBaseName, identity.version),
                 manifest,
                 indexHtml,
+                // Studio's own file, which an installed Studio keeps inside its archive.
+                playerScript: await readStudioFile(path.join(runtimeDistDir, PLAYER_RUNTIME_FILE), "utf-8"),
+                ...(Object.keys(tiles.files).length > 0 ? { extraFiles: tiles.files } : {}),
                 ...(playerSigning ? { signingKeyFile: playerSigning.keyFile } : {}),
             };
             this.emit(session, {
@@ -2479,7 +2506,7 @@ export class GameBuildManager {
         // Absent (older stored selections, non-UI callers) keeps the pre-setting
         // behaviour of always revealing.
         if (request.openWhenDone !== false) {
-            this.revealOutput(outputDir);
+            void this.revealOutput(outputDir, artifacts);
         }
     }
 
@@ -2488,35 +2515,76 @@ export class GameBuildManager {
      *
      * The session is gone by the time an author opens yesterday's report, and the record is what
      * outlives it.
+     *
+     * ⚠ **For showing, never for acting on.** The file sits inside the project, where the project's
+     * own window may write and where a file arriving from a server can land, so every path in it is
+     * something a person reads and nothing more. A path that is opened or uploaded comes from
+     * {@link lastBuildOutput}.
      */
     public readLastRun(projectPath: string): Promise<LastGameBuildRun | null> {
         return readLastGameBuildRun(path.resolve(projectPath));
     }
 
     /**
-     * Show the last run's output folder in the desktop's file manager.
+     * Where this project's last run wrote and what it produced, as this pipeline itself recorded it.
      *
-     * The folder comes from the record this pipeline wrote, and the caller names only the project.
-     * A window therefore cannot ask for an arbitrary directory to be opened - the only paths that
-     * reach the shell here are ones a build of this project chose for itself, which is the same
-     * folder the build already reveals when it finishes.
-     *
-     * False when there is no run, or the run wrote nowhere: a report with no folder to show is a
-     * button that does nothing rather than an error to report.
+     * Kept in Studio's own data rather than read out of the project, so it is the one account of a
+     * build that nothing but the pipeline could have written. Null for a project with no run on
+     * record - one never built, or last built by a Studio from before this record was kept - and
+     * every caller treats that the way it treats "no build yet".
      */
-    public async revealLastOutput(projectPath: string): Promise<boolean> {
-        const run = await this.readLastRun(projectPath);
-        const outputDir = run?.state.outputDir?.trim();
-        if (!outputDir) {
-            return false;
-        }
-        this.revealOutput(outputDir);
-        return true;
+    public lastBuildOutput(projectPath: string): Promise<TrustedBuildOutput | null> {
+        return this.lastOutputs.recall(projectPath);
     }
 
-    private revealOutput(outputDir: string): void {
-        // Best-effort: surfacing the output folder must never fail a build.
-        void shell.openPath(outputDir).catch(() => undefined);
+    /**
+     * Show the last run's output folder in the desktop's file manager.
+     *
+     * The caller names only the project, and the folder comes from {@link lastBuildOutput} - not
+     * from the record beside the project, which anything able to write into the project folder can
+     * rewrite. The only paths that reach the shell here are ones a build this process ran chose
+     * for itself, which is the same folder the build already reveals when it finishes.
+     *
+     * False when there is no run, the run wrote nowhere, or what it wrote is no longer a folder
+     * that may be shown: a report with no folder to show is a button that does nothing rather than
+     * an error to report.
+     */
+    public async revealLastOutput(projectPath: string): Promise<boolean> {
+        const output = await this.lastBuildOutput(projectPath);
+        const outputDir = output?.outputDir?.trim();
+        if (!output || !outputDir) {
+            return false;
+        }
+        return this.revealOutput(outputDir, output.artifacts);
+    }
+
+    /**
+     * Ask the desktop to show a build's output folder, and say whether it was asked.
+     *
+     * ⚠ **Never in a form the desktop might run.** The desktop *runs* a file it is told to open -
+     * an executable, a script, a shortcut - and on macOS it runs a folder that is an application
+     * bundle too. The folder is one the project's stored build settings chose, so what is asked of
+     * the desktop is worked out in `folderReveal.ts`: what the run produced is shown selected in the
+     * folder, which starts nothing anywhere, and the folder itself is opened only where there is
+     * nothing to select, only off macOS, and only as the real directory it is.
+     *
+     * Best effort beyond that: surfacing the output folder must never fail a build.
+     */
+    private async revealOutput(outputDir: string, artifacts: readonly string[]): Promise<boolean> {
+        const reveal = await planFolderReveal(outputDir, process.platform, artifacts);
+        if (reveal === null) {
+            return false;
+        }
+        try {
+            if (reveal.how === "select") {
+                shell.showItemInFolder(reveal.path);
+            } else {
+                void shell.openPath(reveal.path).catch(() => undefined);
+            }
+        } catch {
+            // Nothing was shown, and that is all there is to say about it.
+        }
+        return true;
     }
 
     /**
@@ -4111,12 +4179,30 @@ export class GameBuildManager {
      * window in which the finished run reads as "there is no report".
      */
     private async finishSession(session: BuildSession, snapshot: GameBuildStateSnapshot): Promise<void> {
-        const stamped = this.stampRunVariant(session, snapshot);
+        const stamped = this.stampRun(session, snapshot);
         if (stamped.status === "done") {
             await this.discardCodecScratch(session);
         }
-        await writeLastGameBuildRun(session.projectPath, this.runRecord(session, stamped));
+        await this.recordRun(session, stamped);
         session.snapshot = stamped;
+    }
+
+    /**
+     * Write a run down twice: the report beside the project, and what it produced in this
+     * process's own keeping.
+     *
+     * The second is what "show the output folder" and "upload this build" go by - see
+     * `trustedBuildOutput.ts` for why the first cannot be. Every terminal snapshot comes through
+     * here, so a run that failed replaces the output of the one before it with nothing, which is
+     * what the report beside the project says as well.
+     */
+    private async recordRun(session: BuildSession, snapshot: GameBuildStateSnapshot): Promise<void> {
+        const remembered = this.lastOutputs.remember(session.projectPath, {
+            outputDir: snapshot.outputDir?.trim() || null,
+            artifacts: snapshot.artifacts ?? [],
+        });
+        await writeLastGameBuildRun(session.projectPath, this.runRecord(session, snapshot));
+        await remembered;
     }
 
     /** Remember where one of this run's compiles produced its codec images; see `codecScratch`. */
@@ -4179,15 +4265,19 @@ export class GameBuildManager {
     }
 
     /**
-     * Carry the run's variant onto the snapshot it finishes with.
+     * Carry onto a snapshot what the run learned about itself: its variant and its checkpoint.
      *
-     * Done here rather than at each of the places that assemble a terminal snapshot: the variant is
-     * resolved once per run and recorded on the session, and every terminal snapshot goes through
-     * this or {@link failSession}. A run that never got as far as resolving one says nothing, which
-     * is the truthful answer for a build that failed on its first gate.
+     * Done here rather than at each of the places that assemble a terminal snapshot: each is settled
+     * once per run and recorded on the session, and every terminal snapshot goes through this or
+     * {@link failSession}. A run that never got as far as either says nothing, which is the truthful
+     * answer for a build that failed on its first gate.
      */
-    private stampRunVariant(session: BuildSession, snapshot: GameBuildStateSnapshot): GameBuildStateSnapshot {
-        return session.appTagName ? { ...snapshot, variant: session.appTagName } : snapshot;
+    private stampRun(session: BuildSession, snapshot: GameBuildStateSnapshot): GameBuildStateSnapshot {
+        return {
+            ...snapshot,
+            ...(session.appTagName ? { variant: session.appTagName } : {}),
+            ...(session.recordedRevision ? { recordedRevision: session.recordedRevision } : {}),
+        };
     }
 
     private runRecord(session: BuildSession, snapshot: GameBuildStateSnapshot): LastGameBuildRun {
@@ -4232,7 +4322,7 @@ export class GameBuildManager {
         if (session.snapshot.status === "done") {
             return;
         }
-        session.snapshot = this.stampRunVariant(session, {
+        session.snapshot = this.stampRun(session, {
             status: "error",
             // A run that stopped counts nothing. A fraction left over from the step it stopped in
             // would go on describing a pass that ended when the build did.
@@ -4252,7 +4342,7 @@ export class GameBuildManager {
         // Not awaited, unlike the finished path: this is reached from synchronous callers - the
         // cancel handler answers with the snapshot it just set - and a failed run is not one anybody
         // is about to open a report for in the same instant.
-        void writeLastGameBuildRun(session.projectPath, this.runRecord(session, session.snapshot));
+        void this.recordRun(session, session.snapshot);
     }
 
     /**
@@ -4451,7 +4541,7 @@ const SAVE_ANCHOR_PLACES_SHOWN = 4;
 type SaveAnchorDiff = {
     refusesToLoad: { anchor: string; where: string }[];
     loadsWithHazard: { anchor: string; where: string }[];
-    incomplete: boolean;
+    unread: { story: string; message: string; build: "previous" | "new" }[];
 };
 
 /**

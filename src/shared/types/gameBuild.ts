@@ -211,6 +211,9 @@ export type BuildPreflightCode =
     | "version-invalid"
     | "version-missing"
     | "identifier-missing"
+    // Neither a publisher id nor an author: every such game shares one publisher in NarraLeaf Player,
+    // where two with the same identifier replace each other.
+    | "player-publisher-missing"
     /**
      * The project's build variants are on disk but could not be read, so nothing here knows which
      * identity this build would carry. The build itself refuses the same file, so this is an error
@@ -502,11 +505,14 @@ export type GameBuildRunKind = "build" | "patch";
  * What the last run of this project's pipeline came to, kept on disk beside the build's own staging
  * directory.
  *
- * Written by the pipeline rather than assembled by whichever window happened to be watching, and
- * for two reasons. A report an author opens the morning after describes a run no session is holding
- * any more, so something has to have written it down. And the output directory in it is the one the
- * "show in the file manager" action reveals - a path the pipeline recorded, never one a window
- * handed over.
+ * Written by the pipeline rather than assembled by whichever window happened to be watching: a
+ * report an author opens the morning after describes a run no session is holding any more, so
+ * something has to have written it down.
+ *
+ * It is a report and nothing else. The file sits inside the project, where the project's own window
+ * may write and a file arriving from a server can land, so no path in it is opened or uploaded on
+ * its word: "show in the file manager" and "upload this build" go by the main process's own record
+ * of the run (`trustedBuildOutput.ts`), which names the same folder and files for an honest build.
  */
 export type LastGameBuildRun = {
     kind: GameBuildRunKind;
@@ -584,6 +590,14 @@ export type GameBuildStateSnapshot = {
      * Absent on the idle snapshot and on a run that failed before it resolved one.
      */
     variant?: string;
+    /**
+     * The version control checkpoint this run recorded before it started, when it recorded one.
+     *
+     * The main process records it, so the window has no other way to hear that the project now
+     * stands on a new version - and everything in it that states the version (the status bar, the
+     * version rail) went on naming the old one until the project was reopened.
+     */
+    recordedRevision?: string;
     /**
      * What this build carried out of the asset library, and what it left behind.
      *
@@ -1048,6 +1062,33 @@ export function predictGameBuildArtifacts(input: {
         }
     }
     return predicted;
+}
+
+/** The checksum file a build writes over the files it produced. */
+export const ARTIFACT_DIGEST_FILE_NAME = "SHA256SUMS";
+
+/** What the detached signature of a file is called: the file's whole name, and this. */
+export const DETACHED_SIGNATURE_SUFFIX = ".asc";
+
+/**
+ * The files a build writes over its artifacts once they are made, in the order its report lists
+ * them: the checksum file, then - where the project signs with GPG - a signature for each of the
+ * others, the checksum file included.
+ *
+ * All of them are about files, so a build that produces only folders writes none.
+ */
+export function predictArtifactCompanions(
+    artifacts: readonly PredictedGameBuildArtifact[],
+    options: { signed: boolean },
+): string[] {
+    const files = artifacts.filter(artifact => artifact.kind === "file").map(artifact => artifact.name);
+    if (files.length === 0) {
+        return [];
+    }
+    const signatures = options.signed
+        ? [...files, ARTIFACT_DIGEST_FILE_NAME].map(name => `${name}${DETACHED_SIGNATURE_SUFFIX}`)
+        : [];
+    return [ARTIFACT_DIGEST_FILE_NAME, ...signatures];
 }
 
 /** The platform value describing the machine Studio itself runs on. */

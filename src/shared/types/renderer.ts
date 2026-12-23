@@ -102,7 +102,26 @@ import type {
     PrivilegedBashExecuteResult,
     PrivilegedWriteBatchEntry,
 } from "./privileged";
+import type {
+    PluginAgentApprovalNotice,
+    PluginAgentToolCall,
+    PluginAgentToolCallResult,
+    PluginAgentToolsState,
+    PluginAgentToolSummary,
+    PluginNetworkFrame,
+    PluginNetworkRequest,
+    PluginNetworkResponse,
+    PluginSecretSetRequest,
+    PluginSecretSetResult,
+    PluginSecretSummary,
+    PluginStorageListResult,
+    PluginStorageReadResult,
+    PluginStorageRef,
+    PluginStorageRemoveResult,
+    PluginStorageWriteResult,
+} from "./pluginCapabilities";
 import { AppEventToken } from "./app";
+import type { FrameInputNotice } from "./frameInput";
 import type { LocaleContribution } from "@shared/i18n";
 import type { VcsServerProbe } from "./vcs";
 import type {
@@ -117,7 +136,7 @@ import type {
     TeamStudioConfigRequest,
 } from "./team";
 import type { TeamTransferOutcome, TeamTransferRequest } from "./teamTransfer";
-import type { RevisionId, VcsAddServerOutcome, VcsLocalRepository, VcsServerDescription, VcsAvailability, VcsCheckpointReason, VcsCommitOptions, VcsCommitResult, VcsConflictChoice, VcsHistoryEntry, VcsInitOptions, VcsMergeCompletion, VcsMergeDecision, VcsMergeDocument, VcsMergeResolveResult, VcsMergeState, VcsPasswordSignInOutcome, VcsBrowserSignInOutcome, VcsDeviceSignInStart, VcsBrowserCallbackOutcome, VcsProjectServerSession, VcsPublishOutcome, VcsRepositoryInfo, VcsPushResult, VcsRestoreOptions, VcsRestoreResult, VcsRevisionDiffResult, VcsServerSession, VcsSignInOutcome, VcsStatus, VcsSyncResult, VcsSyncState, VcsThreeWayResult, VcsWorkingFileRead, VcsWorkingTreeDiffResult } from "./vcs";
+import type { RevisionId, VcsAddServerOutcome, VcsLocalRepository, VcsServerDescription, VcsAvailability, VcsCheckpointReason, VcsCommitOptions, VcsCommitResult, VcsConflictChoice, VcsHistoryEntry, VcsInitOptions, VcsMergeCompletion, VcsMergeDecision, VcsMergeDocument, VcsMergeResolveResult, VcsMergeState, VcsPasswordSignInOutcome, VcsBrowserSignInOutcome, VcsDeviceSignInStart, VcsBrowserCallbackOutcome, VcsProjectServerSession, VcsPublishOutcome, VcsRepositoryInfo, VcsPushResult, VcsRestoreOptions, VcsRestoreResult, VcsRevisionDiffResult, VcsServerSession, VcsStatus, VcsSyncResult, VcsSyncState, VcsThreeWayResult, VcsWorkingFileRead, VcsWorkingTreeDiffResult } from "./vcs";
 
 export interface RendererPrivilegedInterface {
     fs: {
@@ -160,6 +179,48 @@ export interface RendererPrivilegedInterface {
     };
     bash: {
         execute(actor: PrivilegedActor, command: string, cwd?: string): Promise<RequestStatus<PrivilegedBashExecuteResult>>;
+    };
+    /**
+     * What a plugin may ask main to do for an agent it runs itself. Studio's own code does not use
+     * this: the plugin's binding of the facade reaches it, and each call carries the plugin's actor.
+     *
+     * `network.onFrame` is the one subscription here. Main pushes a response body to the window as
+     * it arrives, and Studio's bootstrap hands each frame to the plugin it is for.
+     */
+    agent: {
+        network: {
+            request(actor: PrivilegedActor, request: PluginNetworkRequest): Promise<RequestStatus<PluginNetworkResponse>>;
+            cancel(actor: PrivilegedActor, requestId: string): Promise<RequestStatus<void>>;
+            onFrame(handler: (frame: PluginNetworkFrame) => void): AppEventToken;
+        };
+        secrets: {
+            list(actor: PrivilegedActor): Promise<RequestStatus<{ secrets: PluginSecretSummary[] }>>;
+            set(actor: PrivilegedActor, request: PluginSecretSetRequest): Promise<RequestStatus<PluginSecretSetResult>>;
+            forget(actor: PrivilegedActor, name: string): Promise<RequestStatus<{ forgotten: boolean }>>;
+        };
+        tools: {
+            list(actor: PrivilegedActor): Promise<RequestStatus<{ tools: PluginAgentToolSummary[] }>>;
+            call(actor: PrivilegedActor, call: PluginAgentToolCall): Promise<RequestStatus<PluginAgentToolCallResult>>;
+            /**
+             * A call is waiting for the author in Studio's own window. There is no counterpart
+             * that answers: a page cannot allow a write.
+             */
+            onAwaitingApproval(handler: (notice: PluginAgentApprovalNotice) => void): AppEventToken;
+            state(actor: PrivilegedActor): Promise<RequestStatus<PluginAgentToolsState>>;
+            setFullAccess(actor: PrivilegedActor, on: boolean): Promise<RequestStatus<PluginAgentToolsState>>;
+            cancel(actor: PrivilegedActor): Promise<RequestStatus<{ cancelled: number }>>;
+        };
+    };
+    /**
+     * The plugin's own documents on this machine, under the project the window has open. Not
+     * project content: the store is outside the project tree. Every call carries the plugin's
+     * actor, and main keeps each plugin's documents apart by it.
+     */
+    storage: {
+        read(actor: PrivilegedActor, ref: PluginStorageRef): Promise<RequestStatus<PluginStorageReadResult>>;
+        write(actor: PrivilegedActor, ref: PluginStorageRef, value: unknown): Promise<RequestStatus<PluginStorageWriteResult>>;
+        remove(actor: PrivilegedActor, ref: PluginStorageRef): Promise<RequestStatus<PluginStorageRemoveResult>>;
+        list(actor: PrivilegedActor, namespace: string): Promise<RequestStatus<PluginStorageListResult>>;
     };
 }
 
@@ -741,7 +802,7 @@ export interface RendererPreloadedInterface {
 
     devMode: {
         /** `agent`: launched by an agent's play-test, which then holds the session (see `IPCEventType.devModeLaunch`). */
-        launch(projectPath: string, entry: DevModeEntry, options?: { agent?: boolean; agentClient?: string }): Promise<RequestStatus<{ status: DevModeStatus }>>;
+        launch(projectPath: string, entry: DevModeEntry, options?: { agent?: boolean; agentClient?: string; agentHidden?: boolean }): Promise<RequestStatus<{ status: DevModeStatus }>>;
         /** From the Dev Mode window: the author takes over the session an agent holds. */
         takeOverFromAgent(projectPath: string): Promise<RequestStatus<{ takenOver: boolean }>>;
         /** In the workspace: the author took this project's Dev Mode over from the agent. */
@@ -755,7 +816,7 @@ export interface RendererPreloadedInterface {
         /** Show the project's Dev Mode window and bring it forward. */
         reveal(projectPath: string): Promise<RequestStatus<{ revealed: boolean }>>;
         /** Dev Mode is per-project; these name the project rather than acting on "whatever runs". */
-        stop(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus }>>;
+        stop(projectPath: string, options?: { agent?: boolean }): Promise<RequestStatus<{ status: DevModeStatus }>>;
         reload(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus }>>;
         getStatus(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus; agentHeld: boolean }>>;
         /**
@@ -1142,19 +1203,6 @@ export interface RendererPreloadedInterface {
          * then about that server.
          */
         useServerSession(projectPath: string, remoteOrigin?: string): Promise<RequestStatus<VcsProjectServerSession>>;
-        /**
-         * Sign this installation in to this project's server with a token its operator
-         * issued.
-         *
-         * **Goes to the network**, and to two different places: the sign-in endpoint,
-         * then the server itself so the answer can say whether the two ends can work
-         * together. Failures carry a coded reason rather than a sentence, because the
-         * backend reports four unrelated transport problems with one string.
-         *
-         * The token is handed on and forgotten. It is not stored by Studio and does not
-         * come back in the response.
-         */
-        signIn(projectPath: string, authUrl: string, token: string): Promise<RequestStatus<VcsSignInOutcome>>;
         /**
          * Put a server's certificate authority into this account's trust store.
          *
@@ -1588,6 +1636,11 @@ export interface RendererPreloadedInterface {
         reportLoadError(pluginId: string, error: string | null): Promise<RequestStatus<PluginListItem>>;
         getLocaleContributions(): Promise<RequestStatus<{ contributions: LocaleContribution[] }>>;
         onLocalesChanged(handler: (change: { version: number }) => void): AppEventToken;
+        /**
+         * Input the page cannot see, because it landed inside a frame of another origin: told by
+         * the main process, which sees it before any page or frame does. See `FrameInputNotice`.
+         */
+        onFrameInput(handler: (notice: FrameInputNotice) => void): AppEventToken;
         registryFetch(): Promise<RequestStatus<PluginRegistryFetchResult>>;
         /** A store thumbnail as a `data:` URL, fetched and cached by main. Null when there is none. */
         registryIcon(pluginId: string): Promise<RequestStatus<{ icon: string | null }>>;

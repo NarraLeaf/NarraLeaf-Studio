@@ -3,6 +3,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { describe, expect, it } from "vitest";
 import { SOURCE_LOCALE, SUPPORTED_LOCALES } from "../i18n/locales";
+import { validatePluginIconBytes } from "./pluginIcon";
 import { validatePluginManifest } from "./pluginManifest";
 
 describe("validatePluginManifest", () => {
@@ -1288,7 +1289,7 @@ describe("validatePluginManifest contributes.agentTools / agentGuide", () => {
 });
 
 describe("built-in plugin manifests", () => {
-    const BUILT_INS = ["gallery", "menu-bar", "quick-save"];
+    const BUILT_INS = ["gallery", "menu-bar", "quick-save", "sidechat"];
     /** Every language Studio ships besides the one the plain fields are written in. */
     const TRANSLATED = SUPPORTED_LOCALES.filter(locale => locale !== SOURCE_LOCALE);
 
@@ -1306,6 +1307,24 @@ describe("built-in plugin manifests", () => {
             for (const text of [entry!.name!, entry!.description!]) {
                 expect(text).not.toMatch(/[。.]$/);
             }
+        }
+    });
+
+    it("ships an icon the installer will accept, when it declares one", async () => {
+        const root = fileURLToPath(new URL("../../builtin-plugins/", import.meta.url));
+        const dirs = (await fs.readdir(root, { withFileTypes: true }))
+            .filter(entry => entry.isDirectory())
+            .map(entry => entry.name);
+        for (const dir of dirs) {
+            const raw = JSON.parse(await fs.readFile(path.join(root, dir, "manifest.json"), "utf8")) as { icon?: unknown };
+            if (typeof raw.icon !== "string" || !raw.icon.trim()) {
+                continue;
+            }
+            // PluginManager refuses the whole manifest when a declared icon is
+            // missing or unreadable, so a bad icon here would surface as a
+            // built-in that will not install — not as a package with no picture.
+            const bytes = new Uint8Array(await fs.readFile(path.join(root, dir, raw.icon.trim())));
+            expect(validatePluginIconBytes(bytes, raw.icon.trim()), dir).toBeNull();
         }
     });
 });

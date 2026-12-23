@@ -266,15 +266,17 @@ export function SwitchRenderer(props: WidgetRendererProps) {
             let dragged = false;
             let releaseChecked: boolean | null = null;
             let disposed = false;
+            // The window this switch is drawn in - a detached editor's canvas is a second document.
+            const view = event.currentTarget.ownerDocument.defaultView ?? window;
 
             const endDrag = () => {
                 if (disposed) {
                     return;
                 }
                 disposed = true;
-                window.removeEventListener("pointermove", onMove);
-                window.removeEventListener("pointerup", onUp);
-                window.removeEventListener("pointercancel", onCancel);
+                view.removeEventListener("pointermove", onMove);
+                view.removeEventListener("pointerup", onUp);
+                view.removeEventListener("pointercancel", onCancel);
                 if (dragDisposeRef.current === endDrag) {
                     dragDisposeRef.current = null;
                 }
@@ -326,9 +328,9 @@ export function SwitchRenderer(props: WidgetRendererProps) {
 
             dragDisposeRef.current?.();
             dragDisposeRef.current = endDrag;
-            window.addEventListener("pointermove", onMove, { passive: false });
-            window.addEventListener("pointerup", onUp, { once: true });
-            window.addEventListener("pointercancel", onCancel, { once: true });
+            view.addEventListener("pointermove", onMove, { passive: false });
+            view.addEventListener("pointerup", onUp, { once: true });
+            view.addEventListener("pointercancel", onCancel, { once: true });
         },
         [applyChecked, canRunSwitchInteraction, toggle, trackRatioFromPointer],
     );

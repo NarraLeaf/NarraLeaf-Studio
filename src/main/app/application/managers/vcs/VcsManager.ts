@@ -1,4 +1,5 @@
 import { unpatchedFsPromises as fs } from "../../../../utils/unpatchedFs";
+import { X509Certificate } from "crypto";
 import os from "os";
 import path from "path";
 import { shell } from "electron";
@@ -31,10 +32,8 @@ import type {
     VcsRevisionKind,
     VcsServerDescription,
     VcsServerProbe,
-    VcsServerReach,
     VcsServerSession,
     VcsSessionUse,
-    VcsSignInResult,
     VcsStatus,
     VcsSyncResult,
     VcsSyncState,
@@ -54,6 +53,7 @@ import {
 import { BaseApp } from "../../baseApp";
 import { Manager } from "../manager";
 import { getVcsAvailability, requireVcsBackend, type VcsBackend } from "./backend";
+import { readProjectConfigFromDir } from "../../utils/projectConfigFile";
 import { directoryHoldsNothing } from "../../utils/directoryHoldsNothing";
 // Type-only: erased at compile time, so no Lore module is reachable from here
 // at load time. See backend.ts for why that matters.
@@ -66,6 +66,7 @@ import type { RevisionFileEntry } from "./revisionReader";
 // with the reader imported for types alone. `documentDiff` is also where the main process picks up
 // `@shared/documents/specs`, so this edge is what populates the document registry in this process.
 import { diffRevisions } from "./diff/revisionDiff";
+import { markStampOnlyChanges } from "./diff/stampOnlyChanges";
 import { diffWorkingTree } from "./diff/workingTreeDiff";
 // Value import, and safe to be one: this module only touches `fs` and the working-set predicate,
 // and imports the reader for types alone.
@@ -83,11 +84,12 @@ import {
     rememberAcceptedAuthority,
     runAuthorityInstall,
 } from "./authorityTrust";
+import { AuthorityTrustRequests, fingerprintKey, type AuthorityTrustRequest } from "./authorityTrustRequests";
 import { configureLoreAuthStore } from "./loreAuthStore";
 // Value import, and safe to be one for the same reason: `tls` and `https` and the module
 // above, with nothing of Lore's in it. It is not behind the plug either, because asking an
 // address what it is has to work on a host that has no backend to sign anything in.
-import { probeVcsServer, serverAddressForAuthUrl } from "./serverDiscovery";
+import { hostOfDescribedAddress, probeVcsServer, serverAddressForAuthUrl } from "./serverDiscovery";
 // Two plain file reads and nothing of Lore's, which is the whole reason it exists: the
 // repository id of a project that has not been opened has to be readable without taking
 // the exclusive lock on it.
@@ -106,8 +108,9 @@ import {
     rememberServerRefreshToken,
     rememberServerToken,
 } from "./serverTokens";
-import { completeBrowserSignIn, refreshWithServer, signInWithBrowser, signInWithDevice, tokenExpiry, type ServerDeviceCode, type ServerOAuthResult } from "./serverOAuth";
+import { completeBrowserSignIn, refreshWithServer, signInPageOpener, signInWithBrowser, signInWithDevice, tokenExpiry, type ServerDeviceCode, type ServerOAuthResult } from "./serverOAuth";
 import { portAnswers } from "./portAnswers";
+import { keptTokenIsFor } from "./tokenAddress";
 // Pure policy over the global state, with nothing of Lore's in it: which project may act as which
 // account. See that module's header for the rule.
 import {
@@ -125,6 +128,7 @@ import {
 } from "./serverSessionScope";
 import { projectDistrustedRefusal } from "../../utils/projectTrustGate";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
+import { UNCONFIGURED_IDENTITY } from "@shared/vcs/unconfiguredIdentity";
 
 /**
  * Owns Lore state for open projects.
@@ -246,6 +250,34 @@ export class VcsSignInUnusedError extends Error {
 }
 
 /**
+ * A device sign-in asked for while another window's is still waiting to be approved.
+ *
+ * The sentence is for the log. The dialog that asked draws it as a sign-in that could not begin.
+ */
+export class VcsDeviceSignInElsewhereError extends Error {
+    constructor() {
+        super("Another window is waiting for a device sign-in to be approved; a second one was not begun.");
+        this.name = "VcsDeviceSignInElsewhereError";
+    }
+}
+
+/**
+ * A window, as far as a device sign-in is concerned: an identity, and a way to ask whether it has
+ * gone. The second is a second line - a closing window ends its sign-in (`endDeviceSignInOf`) - for
+ * a window that went without that being heard.
+ */
+export type DeviceSignInWindow = object & { isClosed?: () => boolean };
+
+function windowHasGone(window: DeviceSignInWindow): boolean {
+    try {
+        return window.isClosed?.() === true;
+    } catch {
+        // A window that cannot say is one that is no longer there to ask.
+        return true;
+    }
+}
+
+/**
  * A request about a server, from a project that is not trusted.
  *
  * The address such a request reaches is the one the project's own `.lore/config.toml` names, so it
@@ -302,16 +334,6 @@ const RESTORE_MESSAGE_HASH_LENGTH = 12;
  * larger has to be asked for by path.
  */
 const DEFAULT_REVISION_DOCUMENT_MAX_BYTES = 8 * 1024 * 1024;
-
-/**
- * What a project with no configured author name records.
- *
- * Deliberately not the OS account name. The identity is written into revisions that
- * outlive the machine and travel to collaborators once there is a remote, and quietly
- * publishing the author's login as their name is not a decision Studio gets to make on
- * their behalf. Naming the tool is honest about what is known: nobody said.
- */
-export const UNCONFIGURED_IDENTITY = "NarraLeaf Studio";
 
 /**
  * "Nothing changed" told apart from a genuine failure.
@@ -546,6 +568,22 @@ const RENEW_FIRST_DELAY_MS = 15_000;
 const RENEW_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** A browser sign-in is renewed once its token has less than this left. */
 const RENEW_BEFORE_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * How close to its end a sign-in is taken as ended by a call about to use it. A call takes time
+ * to arrive, and a token with seconds left is refused by the time it does.
+ */
+const LAPSED_WITHIN_MS = 60 * 1000;
+
+/**
+ * What makes a sign-in the same one: the server, the address it was made at, and the account.
+ *
+ * A newline cannot occur in any of the three - two are URLs and the third is an identifier a server
+ * issued - so one sign-in cannot be spelled to read as another.
+ */
+function signInKey(session: VcsServerSession): string {
+    return `${session.remoteOrigin}\n${session.authUrl}\n${session.account.userId}`;
+}
+
 /** How long a refresh token waits for `addServer` before it is dropped. */
 const PENDING_REFRESH_MS = 10 * 60 * 1000;
 
@@ -661,6 +699,13 @@ export class VcsManager extends Manager {
      * thing both calls have; dropped after a few minutes either way.
      */
     private readonly pendingRefresh = new Map<string, { refreshToken: string; at: number }>();
+
+    /**
+     * The authorities waiting for an author's answer, as this process knows them: which probe found
+     * each, for which window, and which trust window was opened for it. An install goes by this
+     * record and by nothing a window says - see `authorityTrustRequests.ts`.
+     */
+    private readonly authorityTrustRequests = new AuthorityTrustRequests();
 
     /** Whether this host can run version control at all, and why not if it cannot. */
     public async getAvailability(): Promise<VcsAvailability> {
@@ -1086,6 +1131,7 @@ export class VcsManager extends Manager {
         run: () => Promise<T>,
         remoteOrigin: string | null = null,
     ): Promise<T> {
+        await this.renewLapsedSignIn(signedIn);
         try {
             return await run();
         } catch (error) {
@@ -1116,7 +1162,7 @@ export class VcsManager extends Manager {
         const remoteOrigin = signedIn.remoteOrigin;
         const session = this.storedServerSession(remoteOrigin);
         if (session === null || session.account.userId !== signedIn.account.userId) return false;
-        const token = recallServerToken(this.app.getGlobalState(), remoteOrigin);
+        const token = this.keptToken(session);
         if (token === null) return false;
         const backend = await requireVcsBackend().catch(() => null);
         if (backend === null) return false;
@@ -1269,6 +1315,66 @@ export class VcsManager extends Manager {
 
     private writeStoredServerSessions(sessions: VcsServerSession[]): void {
         this.app.getGlobalState().set("versionControl.serverSessions", sessions);
+    }
+
+    /**
+     * Refuse a sign-in that would hand a server this installation already knows to another machine.
+     *
+     * A stored sign-in is filed under the server's data address and records where its tokens go.
+     * Both halves of a new sign-in come from outside this process - a token's own claims, a
+     * server's description of itself, a window's request - so a sign-in at one machine could name
+     * another server's data address and replace that server's record: every project on it would
+     * then present the author's account to, and take its sign-in from, the wrong machine. A
+     * server that is already known is therefore signed in to where it was signed in to before.
+     *
+     * Moving a server to another machine is still possible, as two acts the author takes and can
+     * see: remove the server, then add it again.
+     *
+     * Asked before anything is opened, because the record in the global state is not the only
+     * one: the backend keeps its own, keyed the same way, and the sign-in itself writes it.
+     */
+    private refuseSignInElsewhere(backend: VcsBackend, remoteOrigin: string, authUrl: string): void {
+        const known = this.storedServerSession(remoteOrigin);
+        const knownHost = known ? hostOfDescribedAddress(known.authUrl) : null;
+        // A record whose sign-in address is not an address has nothing to be compared with.
+        if (known === null || knownHost === null) return;
+        if (hostOfDescribedAddress(authUrl) === knownHost) return;
+        this.app.logger.warn(
+            "[Vcs] Refused a sign-in for", remoteOrigin, "at", authUrl,
+            "- this installation signs in to that server at", known.authUrl,
+        );
+        throw new backend.VcsSignInError(
+            { kind: "token" },
+            `This installation signs in to ${remoteOrigin} at ${known.authUrl}, and this token is for`
+            + ` ${authUrl}. Remove the server first to sign in to it somewhere else.`,
+        );
+    }
+
+    /**
+     * The token kept for a stored session, when it may be sent where that session points.
+     *
+     * Null for a token that names another address than the session's: the two records disagree,
+     * and neither the token nor the refresh token beside it leaves this machine until the server
+     * is added again. See `keptTokenIsFor`.
+     */
+    private keptToken(session: VcsServerSession): string | null {
+        const token = recallServerToken(this.app.getGlobalState(), session.remoteOrigin);
+        if (token === null) return null;
+        if (keptTokenIsFor(token, session.authUrl)) return token;
+        this.warnTokenAddress(session);
+        return null;
+    }
+
+    private readonly warnedTokenAddress = new Set<string>();
+
+    private warnTokenAddress(session: VcsServerSession): void {
+        const key = `${session.remoteOrigin}\n${session.authUrl}`;
+        if (this.warnedTokenAddress.has(key)) return;
+        this.warnedTokenAddress.add(key);
+        this.app.logger.warn(
+            "[Vcs] The token kept for", session.remoteOrigin, "does not name", session.authUrl,
+            "- it is not sent there. Add the server again to sign in.",
+        );
     }
 
     /**
@@ -1550,11 +1656,20 @@ export class VcsManager extends Manager {
      * absolute ones, so a caller that turns a status entry into a stage or restore
      * has to convert. Both are `string`, and Lore answers an unconverted relative
      * path with success and no work done.
+     *
+     * A file that differs only in Studio's own stamps is marked rather than left out - see
+     * {@link markStampOnlyChanges}.
      */
     public async getStatus(projectPath: string): Promise<VcsStatus> {
         return this.serialize(projectPath, async () => {
             const { session, backend } = await this.sessionFor(projectPath);
-            return backend.getStatus(session.globals);
+            return markStampOnlyChanges(await backend.getStatus(session.globals), {
+                recorded: (revision, relative) => {
+                    backend.repositoryPath(session.root, relative);
+                    return backend.blobAt(session.globals, session.store, session.repositoryId, revision, relative);
+                },
+                working: (relative) => fs.readFile(backend.repositoryPath(session.root, relative)),
+            });
         });
     }
 
@@ -2056,6 +2171,10 @@ export class VcsManager extends Manager {
         await this.closeProject(projectPath);
         return this.serialize(projectPath, async () => {
             const backend = await this.requireBackend();
+            // A read that queued while the session was closing ran before this, and opened another
+            // on the address about to be replaced. Kept, it went on answering for the old one: a
+            // project just connected read as having no sign-in at its server.
+            await this.releaseOpened(projectKey(projectPath));
             await backend.writeRemote(root, url);
             if (!url || !repositoryId) {
                 this.app.logger.info("[Vcs] Disconnected from server", root);
@@ -2197,62 +2316,6 @@ export class VcsManager extends Manager {
     }
 
     /**
-     * Present a token to this project's server and keep the session.
-     *
-     * There is no password exchange and deliberately none: whoever runs the server mints a
-     * token for a collaborator and hands it over, and the collaborator pastes it here. A token
-     * lasts weeks, so this is not something anybody does daily.
-     *
-     * The session is the machine's - the backend stores it per user, not per repository - and it
-     * becomes the sign-in held for that server. **It serves this project and no other until the
-     * author says so**: signing in here is this project's answer, and every other project pointed
-     * at the same server is asked the first time it needs it.
-     *
-     * **The token never comes back out of this method.** It goes to the backend's store and is
-     * not written to the global state, not logged and not returned.
-     *
-     * Ends by actually reaching the server, and the verdict is part of the answer. A sign-in
-     * that succeeds against an endpoint whose data port then refuses this account is the
-     * failure that otherwise turns up hours later as a push nobody can explain.
-     */
-    public async signIn(
-        projectPath: string,
-        options: { authUrl: string; token: string },
-    ): Promise<VcsSignInResult> {
-        this.refuseDistrustedServerUse(projectPath);
-        return this.serialize(projectPath, async () => {
-            const { session, backend } = await this.sessionFor(projectPath);
-            if (!session.remoteOrigin) {
-                throw new Error(
-                    "This project has no server yet. Connect it to one first, so there is somewhere"
-                    + " to sign in to.",
-                );
-            }
-
-            const signedIn = await backend.signInToServer(
-                { ...session.globals, offline: false },
-                {
-                    remoteUrl: session.remoteOrigin,
-                    authUrl: options.authUrl,
-                    token: options.token,
-                    userDataDir: this.app.getUserDataDir(),
-                },
-            );
-
-            const others = this.storedServerSessions()
-                .filter((stored) => stored.remoteOrigin !== signedIn.remoteOrigin);
-            this.writeStoredServerSessions([...others, signedIn]);
-            this.recordSessionUse(session.root, signedIn.remoteOrigin, signedIn.account.userId);
-            this.app.logger.info(
-                "[Vcs] Signed in", signedIn.remoteOrigin, "at", signedIn.authUrl,
-                "as", signedIn.account.username || signedIn.account.displayName,
-            );
-
-            return { session: signedIn, reach: await this.reachServer(backend, session, signedIn) };
-        });
-    }
-
-    /**
      * Tell this account's trust store to believe a server's certificate authority.
      *
      * **This is the only method in Studio that changes a setting belonging to the
@@ -2260,25 +2323,42 @@ export class VcsManager extends Manager {
      * experience but an impossible one: the command an author was told to ask for names a
      * certificate file that lives on the server, so it could not be run on their machine.
      *
-     * What the author decided is settled before this is called. The interface has already
-     * shown them the authority, its fingerprint and the server it answers for, and has
-     * only offered the button where the token they pasted vouches for that fingerprint.
      * See `authorityTrust.ts` for what trusting an authority costs if that decision is
      * wrong.
      *
-     * **The path is checked against Studio's own directory rather than taken as given.**
-     * A renderer names a file here, and a renderer is where untrusted content ends up; a
-     * path passed straight to `certutil` would let a document decide which certificate
-     * this machine installs. Only files this process wrote are eligible, and it wrote
-     * them from a certificate an endpoint had just presented.
+     * ⚠ **The consent is this process's to establish, not the caller's to assert.** The author
+     * decides in a trust window, and a press there is the only thing that may reach this - so
+     * `promptWindow` has to be a trust window this process opened for a request it recorded
+     * itself ({@link putAuthorityTrustRequestTo}), and the certificate has to be that request's.
+     * That window was opened on the address and fingerprint recorded here, so what the author
+     * read is what gets installed. A caller that is any other window, or that names any other
+     * file, is refused: a probe writes a certificate for whatever host it is pointed at, and
+     * "it is a file Studio wrote" was never evidence that anybody had been asked.
+     *
+     * **The file is checked as well as the path.** It has to sit in Studio's own directory, and
+     * it has to still hold the certificate whose fingerprint was shown: the path is handed to
+     * the platform's install command, and what that command reads is what the account trusts.
      */
-    public async trustAuthority(certificatePath: string): Promise<{ installed: boolean; output: string }> {
+    public async trustAuthority(
+        certificatePath: string,
+        promptWindow: object,
+    ): Promise<{ installed: boolean; output: string }> {
+        const request = this.authorityTrustRequests.promptedIn(promptWindow);
+        if (request === null) {
+            throw new Error("No server is waiting to be trusted from this window.");
+        }
         const directory = authorityDirectory(this.app.getUserDataDir());
         const target = path.resolve(certificatePath);
-        if (path.dirname(target) !== path.resolve(directory) || !target.endsWith(".crt")) {
+        if (
+            target !== path.resolve(request.authority.path)
+            || path.dirname(target) !== path.resolve(directory)
+            || !target.endsWith(".crt")
+        ) {
             throw new Error("That certificate is not one this installation wrote.");
         }
-        await fs.access(target);
+        if (!(await this.holdsAuthority(target, request.authority.fingerprint))) {
+            throw new Error("That certificate is not one this installation wrote.");
+        }
 
         const outcome = await runAuthorityInstall(authorityInstallPlan(target));
         if (outcome.installed) {
@@ -2295,6 +2375,40 @@ export class VcsManager extends Manager {
             outcome.installed ? "" : `- ${outcome.output}`,
         );
         return outcome;
+    }
+
+    /** Whether the file at `target` is a certificate with this SHA-256 fingerprint. */
+    private async holdsAuthority(target: string, fingerprint: string): Promise<boolean> {
+        try {
+            const held = new X509Certificate(await fs.readFile(target));
+            const wanted = fingerprintKey(fingerprint);
+            return wanted !== "" && fingerprintKey(held.fingerprint256) === wanted;
+        } catch {
+            // Gone, unreadable, or not a certificate: none of them is the one that was shown.
+            return false;
+        }
+    }
+
+    /**
+     * Take the trust request a window's last probe raised, to put it to the author.
+     *
+     * `askedBy` is the window asking for the trust window to be raised, and `fingerprint` the
+     * authority it says it means. Null unless that is the authority this process's own probe found
+     * for that same window - see `authorityTrustRequests.ts`. What comes back is this process's
+     * record, and it is what the trust window is opened on.
+     */
+    public takeAuthorityTrustRequest(askedBy: object, fingerprint: string): AuthorityTrustRequest | null {
+        return this.authorityTrustRequests.take(askedBy, fingerprint);
+    }
+
+    /** Record that `promptWindow` is the trust window opened for `request`; only it may install it. */
+    public putAuthorityTrustRequestTo(promptWindow: object, request: AuthorityTrustRequest): void {
+        this.authorityTrustRequests.putTo(promptWindow, request);
+    }
+
+    /** A trust window has closed: whatever it was opened for can no longer be installed from it. */
+    public settleAuthorityTrustRequest(promptWindow: object): void {
+        this.authorityTrustRequests.settle(promptWindow);
     }
 
     /**
@@ -2328,9 +2442,17 @@ export class VcsManager extends Manager {
      * machine does not trust the server yet. That file is written before the author is asked
      * anything, because the fingerprint they are shown has to be that file's - it is the file
      * the install names.
+     *
+     * `askedBy` is the window the probe was made for, where it was made for one. An untrusted
+     * answer is then recorded as a trust request of that window's, which is the only way an
+     * authority becomes something the author can be asked about - and so the only way one is ever
+     * installed. A probe nobody's window asked for raises none.
      */
-    public async probeServer(address: string): Promise<VcsServerProbe> {
+    public async probeServer(address: string, askedBy?: object): Promise<VcsServerProbe> {
         const probe = await probeVcsServer(address, { userDataDir: this.app.getUserDataDir() });
+        if (askedBy !== undefined) {
+            this.authorityTrustRequests.noteProbe(askedBy, probe);
+        }
         // The address rather than the answer's, which a refused one does not carry.
         this.app.logger.info("[Vcs] Probed", address, "-", probe.kind);
         return probe;
@@ -2379,10 +2501,13 @@ export class VcsManager extends Manager {
      * Sign in to the server a token names, rather than to a project's server.
      *
      * **This is what makes a server a thing of its own rather than a property of a
-     * project.** `signIn` above is told where to present the token, because a project
-     * knows its own address; here nothing does, so the token is read first and its own
+     * project.** Nothing tells this where to present the token: it is read first and its own
      * audience says both where to sign in and which server the session is for. Pasting a
      * token is then the whole of adding a server.
+     *
+     * It is also the only way a stored session is written with a token, and it writes the two
+     * together: the session, the sealed token and the refresh token for a server are replaced in
+     * one go, so none of them is ever left beside another sign-in's address.
      *
      * The two addresses are corrections rather than fields: a plain `loreserver` mints
      * tokens that name neither, and for those the panel asks once, after this has answered
@@ -2423,6 +2548,14 @@ export class VcsManager extends Manager {
                 "This token does not say which server it is for, so the address has to be typed.",
             );
         }
+        // The record this would be written over, found under the key the sign-in files it by and
+        // set against the address the sign-in resolves to - both worked out by the backend's own
+        // rules, ahead of it, so that nothing has been sent anywhere when this refuses.
+        this.refuseSignInElsewhere(
+            backend,
+            parseVcsRemoteUrl(remoteUrl)?.origin ?? remoteUrl.trim(),
+            backend.signInAddressFor(read, options.authUrl),
+        );
 
         // No repository: the store this writes is per-user and outside any of them. The
         // backend wants the field, and an empty one is what the calls that have no project
@@ -2498,6 +2631,12 @@ export class VcsManager extends Manager {
         const probe = await probeVcsServer(address, { userDataDir: this.app.getUserDataDir() });
         if (probe.kind !== "ready") {
             this.app.logger.info("[Vcs] Asked", remoteOrigin, "what it is -", probe.kind);
+            return this.storedServerSessions();
+        }
+        // A probe answers about the machine a description names, which is not always the one that
+        // was asked. Only this server's account of itself belongs on this server's record.
+        if (probe.address !== address) {
+            this.app.logger.info("[Vcs] Asked", remoteOrigin, "what it is - it described", probe.address);
             return this.storedServerSessions();
         }
 
@@ -2600,7 +2739,9 @@ export class VcsManager extends Manager {
             authUrl,
             deviceName: `${os.hostname().replace(/\.local$/, "")}`,
             userDataDir: this.app.getUserDataDir(),
-            openExternal: (url) => shell.openExternal(url),
+            // Held to the endpoint's own pages: what is opened here is opened by the operating
+            // system, and the endpoint was named by a window.
+            openExternal: signInPageOpener(authUrl, (url) => shell.openExternal(url)),
         });
         this.app.logger.info("[Vcs] Browser sign-in", authUrl, outcome.ok ? "accepted" : outcome.reason);
         if (!outcome.ok) return outcome;
@@ -2612,16 +2753,41 @@ export class VcsManager extends Manager {
         return { ok: true, token: outcome.token };
     }
 
-    /** The device sign-in under way, if one is: the wait for its approval. */
-    private deviceSignIn: { result: Promise<ServerOAuthResult>; abort: AbortController } | null = null;
+    /**
+     * The device sign-in under way, if one is: the wait for its approval, and whose it is.
+     *
+     * ⚠ **It belongs to the window that began it.** What collecting it answers with is the
+     * account's token, and the channels that reach here are answered to every window that adds
+     * servers - a workspace, which renders what its project supplies, among them. So the window is
+     * recorded when the sign-in begins, and collecting it, cancelling it and beginning another are
+     * each held to that window. Kept by the window object, as the trust requests are
+     * (`authorityTrustRequests.ts`): an identity nothing a window says can stand in for.
+     */
+    private deviceSignIn: {
+        owner: DeviceSignInWindow;
+        result: Promise<ServerOAuthResult>;
+        abort: AbortController;
+        /** The wait is over, whichever way: approved, refused, run out or given up. */
+        answered: boolean;
+    } | null = null;
 
     /**
      * Begin a device sign-in: answers the code to show as soon as the server has given one, and
      * keeps polling for the approval in the background until {@link finishDeviceSignIn} collects it.
-     * Starting another abandons the one before.
+     *
+     * A window beginning another abandons its own one before. A window beginning one while
+     * another window's is still waiting to be approved is refused: taking the place would end a
+     * sign-in somebody is in the middle of, from a window that had no part in it. A place whose
+     * sign-in has been answered, or whose window has gone, is free.
+     *
+     * @throws VcsDeviceSignInElsewhereError while another window's sign-in is waiting.
      */
-    public async startDeviceSignIn(authUrl: string): Promise<VcsDeviceSignInStart> {
-        this.deviceSignIn?.abort.abort();
+    public async startDeviceSignIn(authUrl: string, startedBy: DeviceSignInWindow): Promise<VcsDeviceSignInStart> {
+        const before = this.deviceSignIn;
+        if (before !== null && before.owner !== startedBy && !before.answered && !windowHasGone(before.owner)) {
+            throw new VcsDeviceSignInElsewhereError();
+        }
+        before?.abort.abort();
         const abort = new AbortController();
         let shown: (code: ServerDeviceCode) => void = () => undefined;
         const code = new Promise<ServerDeviceCode>(resolve => (shown = resolve));
@@ -2629,21 +2795,34 @@ export class VcsManager extends Manager {
             authUrl,
             deviceName: `${os.hostname().replace(/\.local$/, "")}`,
             userDataDir: this.app.getUserDataDir(),
-            openExternal: (url) => shell.openExternal(url),
+            // Held to the endpoint's own pages: the address the device flow opens is one the server
+            // chose, and anything but a page of that server is refused before the system sees it.
+            openExternal: signInPageOpener(authUrl, (url) => shell.openExternal(url)),
             signal: abort.signal,
             onCode: (value) => shown(value),
         });
-        this.deviceSignIn = { result, abort };
+        const begun = { owner: startedBy, result, abort, answered: false };
+        const answered = (): void => {
+            begun.answered = true;
+        };
+        result.then(answered, answered);
+        this.deviceSignIn = begun;
         const first = await Promise.race([code, result]);
         if ("userCode" in first) return { ok: true, ...first };
-        this.deviceSignIn = null;
+        if (this.deviceSignIn === begun) this.deviceSignIn = null;
         return first.ok ? { ok: false, reason: "unknown" } : first;
     }
 
-    /** Wait for the device sign-in {@link startDeviceSignIn} began, and answer as a browser sign-in does. */
-    public async finishDeviceSignIn(): Promise<VcsBrowserSignInOutcome> {
+    /**
+     * Wait for the device sign-in {@link startDeviceSignIn} began, and answer as a browser sign-in does.
+     *
+     * Only for the window that began it. Any other window is answered at once and exactly as when
+     * nothing is under way, so asking neither collects the token nor says that somebody is signing
+     * in.
+     */
+    public async finishDeviceSignIn(askedBy: DeviceSignInWindow): Promise<VcsBrowserSignInOutcome> {
         const pending = this.deviceSignIn;
-        if (pending === null) return { ok: false, reason: "unknown" };
+        if (pending === null || pending.owner !== askedBy) return { ok: false, reason: "unknown" };
         const outcome = await pending.result;
         if (this.deviceSignIn === pending) this.deviceSignIn = null;
         this.app.logger.info("[Vcs] Device sign-in", outcome.ok ? "accepted" : outcome.reason);
@@ -2652,9 +2831,25 @@ export class VcsManager extends Manager {
         return { ok: true, token: outcome.token };
     }
 
-    /** Stop waiting for a device sign-in the person gave up on. */
-    public cancelDeviceSignIn(): void {
-        this.deviceSignIn?.abort.abort();
+    /**
+     * Stop waiting for a device sign-in the person gave up on.
+     *
+     * Only the window that began it gives it up; from any other window this does nothing, as it
+     * does when nothing is under way.
+     */
+    public cancelDeviceSignIn(askedBy: DeviceSignInWindow): void {
+        this.endDeviceSignInOf(askedBy);
+    }
+
+    /**
+     * A window has closed, or has given its sign-in up: the one it began stops waiting and the
+     * place is free. Nothing happens for a window that began none.
+     */
+    public endDeviceSignInOf(window: DeviceSignInWindow): void {
+        const pending = this.deviceSignIn;
+        if (pending === null || pending.owner !== window) return;
+        pending.abort.abort();
+        this.deviceSignIn = null;
     }
 
     /**
@@ -2678,39 +2873,143 @@ export class VcsManager extends Manager {
     public async renewServerTokens(now: number = Date.now()): Promise<void> {
         const state = this.app.getGlobalState();
         for (const session of this.storedServerSessions()) {
-            const refreshToken = recallServerRefreshToken(state, session.remoteOrigin);
-            if (refreshToken === null) continue;
+            if (recallServerRefreshToken(state, session.remoteOrigin) === null) continue;
             const token = recallServerToken(state, session.remoteOrigin);
-            const expires = token === null ? null : tokenExpiry(token);
-            if (expires !== null && expires - now > RENEW_BEFORE_MS) continue;
-
-            const renewed = await refreshWithServer({
-                authUrl: session.authUrl,
-                refreshToken,
-                userDataDir: this.app.getUserDataDir(),
-            });
-            if (!renewed.ok) {
-                if (renewed.reason === "refused") {
-                    forgetServerRefreshToken(state, session.remoteOrigin);
-                    this.app.logger.warn("[Vcs] The sign-in to", session.remoteOrigin, "was ended by the server");
-                } else {
-                    // Kept, and tried again on the next round. Said all the same: a renewal that
-                    // fails without a word is a sign-in that lapses with nothing in the log to
-                    // say it was ever attempted.
-                    this.app.logger.warn(
-                        "[Vcs] Could not renew the sign-in to", session.remoteOrigin,
-                        `(${renewed.reason}); trying again later`,
-                    );
-                }
+            // A refresh token names nothing, so it is held to what the token it renews names: it
+            // is the longer-lived of the two, and it goes to the same address.
+            if (token !== null && !keptTokenIsFor(token, session.authUrl)) {
+                this.warnTokenAddress(session);
                 continue;
             }
-            rememberServerRefreshToken(state, session.remoteOrigin, renewed.refreshToken);
-            rememberServerToken(state, session.remoteOrigin, renewed.token);
-            this.app.logger.info("[Vcs] Renewed the sign-in to", session.remoteOrigin);
-            this.onServerToken?.(session.remoteOrigin);
-            // The version-control backend holds a copy of its own; hand it the new one.
-            await this.presentStoredToken(session).catch(() => false);
+            const expires = token === null ? null : tokenExpiry(token);
+            if (expires !== null && expires - now > RENEW_BEFORE_MS) continue;
+            await this.renewServerSession(session);
         }
+    }
+
+    /**
+     * Renew the sign-in a call is about to use, when its token has already ended.
+     *
+     * {@link renewServerTokens} runs a little after start and then every few hours, which leaves
+     * one moment uncovered: Studio opened after the token ran out, and something asked the server
+     * before the first pass had its turn. A server that ends a version-control session when the
+     * sign-in behind it ends answers that call with a refusal, to somebody whose sign-in was a
+     * renewal away from working. The call is what notices, so the call renews.
+     *
+     * Only what can be told for certain: a token whose end cannot be read is left to the pass, and
+     * a sign-in with no refresh token (one made with a password) has nothing to renew with. Nothing
+     * here fails the call - whatever the renewal could not do, the call goes on and gives its own
+     * answer, which is the one there was before this existed.
+     */
+    private async renewLapsedSignIn(signedIn: VcsServerSession | null, now: number = Date.now()): Promise<void> {
+        if (signedIn === null) return;
+        const state = this.app.getGlobalState();
+        const token = recallServerToken(state, signedIn.remoteOrigin);
+        const expires = token === null ? null : tokenExpiry(token);
+        if (expires === null || expires - now > LAPSED_WITHIN_MS) return;
+        if (recallServerRefreshToken(state, signedIn.remoteOrigin) === null) return;
+        // Read again for the reason presentStoredToken reads it again: a sign-in replaced by
+        // another account since the caller looked is not the one the caller meant.
+        const session = this.storedServerSession(signedIn.remoteOrigin);
+        if (session === null || session.account.userId !== signedIn.account.userId) return;
+        await this.renewServerSession(session).catch(() => false);
+    }
+
+    /** Renewals under way, by sign-in: see {@link signInKey}. */
+    private readonly renewing = new Map<string, Promise<boolean>>();
+
+    /**
+     * Renew one sign-in, once however many ask.
+     *
+     * A refresh token is spent by its first use. Two renewals started together would present the
+     * same one, and a server takes the second as a refresh token that has leaked: it refuses, and
+     * may end the sign-in it belongs to. Whoever asks while one is under way waits for that one.
+     *
+     * ⚠ **Shared by sign-in, not by server.** A server signed in to again as somebody else while a
+     * renewal is out is a different sign-in under the same name, and a call made with it must not
+     * be handed the first account's renewal as its own.
+     */
+    private renewServerSession(session: VcsServerSession): Promise<boolean> {
+        const key = signInKey(session);
+        const underWay = this.renewing.get(key);
+        if (underWay !== undefined) return underWay;
+        const started = this.renewServerSessionOnce(session).finally(() => {
+            if (this.renewing.get(key) === started) this.renewing.delete(key);
+        });
+        this.renewing.set(key, started);
+        return started;
+    }
+
+    /**
+     * Whether what is kept for a server is still the sign-in a renewal is for: the same account at
+     * the same address, holding this refresh token (or, with none named, any).
+     *
+     * A renewal asks twice, either side of the request. The record is Studio's own and changes
+     * under a request that is out: the server is taken off the machine (`forgetServer`), or signed
+     * in to again (`addServer`) - as somebody else, or as the same person with a newer refresh
+     * token. What a renewal brings back belongs to the sign-in it set out from and to no other.
+     */
+    private isStillSignedInAs(session: VcsServerSession, refreshToken?: string): boolean {
+        const stored = this.storedServerSession(session.remoteOrigin);
+        if (stored === null || signInKey(stored) !== signInKey(session)) return false;
+        return refreshToken === undefined
+            || recallServerRefreshToken(this.app.getGlobalState(), session.remoteOrigin) === refreshToken;
+    }
+
+    /** True when the sign-in has a new token. */
+    private async renewServerSessionOnce(session: VcsServerSession): Promise<boolean> {
+        const state = this.app.getGlobalState();
+        // Before anything is sent: the refresh token kept under this server's name is presented to
+        // `session.authUrl`, so the record has to be the one that address came from. A caller that
+        // looked a while ago may be holding the sign-in that was there before.
+        if (!this.isStillSignedInAs(session)) return false;
+        // A refresh token names nothing, so it is held to what the token it renews names, whoever
+        // asks for the renewal - the pass, or a call that found its token ended. Asked here, where
+        // the refresh token is sent from, so that no way of reaching this skips it.
+        const kept = recallServerToken(state, session.remoteOrigin);
+        if (kept !== null && !keptTokenIsFor(kept, session.authUrl)) {
+            this.warnTokenAddress(session);
+            return false;
+        }
+        const refreshToken = recallServerRefreshToken(state, session.remoteOrigin);
+        if (refreshToken === null) return false;
+        const renewed = await refreshWithServer({
+            authUrl: session.authUrl,
+            refreshToken,
+            userDataDir: this.app.getUserDataDir(),
+        });
+        // And again now that the answer is here, before anything is written or dropped on the
+        // strength of it. Otherwise the answer is let go: its tokens are for a sign-in this
+        // machine no longer holds, and a refusal says nothing about the one it holds now.
+        if (!this.isStillSignedInAs(session, refreshToken)) {
+            this.app.logger.info(
+                "[Vcs] Let go of a renewal for", session.remoteOrigin,
+                "- the sign-in it was for was removed or replaced while it was out",
+            );
+            return false;
+        }
+        if (!renewed.ok) {
+            if (renewed.reason === "refused") {
+                forgetServerRefreshToken(state, session.remoteOrigin);
+                this.app.logger.warn("[Vcs] The sign-in to", session.remoteOrigin, "was ended by the server");
+            } else {
+                // Kept, and tried again on the next round. Said all the same: a renewal that
+                // fails without a word is a sign-in that lapses with nothing in the log to
+                // say it was ever attempted.
+                this.app.logger.warn(
+                    "[Vcs] Could not renew the sign-in to", session.remoteOrigin,
+                    `(${renewed.reason}); trying again later`,
+                );
+            }
+            return false;
+        }
+        rememberServerRefreshToken(state, session.remoteOrigin, renewed.refreshToken);
+        rememberServerToken(state, session.remoteOrigin, renewed.token);
+        this.app.logger.info("[Vcs] Renewed the sign-in to", session.remoteOrigin);
+        this.onServerToken?.(session.remoteOrigin);
+        // The version-control backend holds a copy of its own; hand it the new one.
+        await this.presentStoredToken(session).catch(() => false);
+        return true;
     }
 
     /**
@@ -2726,7 +3025,7 @@ export class VcsManager extends Manager {
     ): { authUrl: string; token: string; userDataDir: string } | null {
         const session = this.storedServerSession(remoteOrigin);
         if (!session) return null;
-        const token = recallServerToken(this.app.getGlobalState(), remoteOrigin);
+        const token = this.keptToken(session);
         if (token === null) return null;
         return { authUrl: session.authUrl, token, userDataDir: this.app.getUserDataDir() };
     }
@@ -2909,6 +3208,39 @@ export class VcsManager extends Manager {
     }
 
     /**
+     * Put a project that was made for this machine alone on a server, from outside it.
+     *
+     * What {@link publishProject} sends is the project's history, so what is on disk has to be in
+     * it first: a project under no version control is put under it, and one with changes no version
+     * holds has them recorded. Nothing of that is done for a server this installation cannot reach
+     * or for a project that already has one, both of which `publishProject` would refuse after it.
+     *
+     * Named after its app id, as a project the wizard makes for a server is.
+     */
+    public async publishLocalProject(projectPath: string, remoteOrigin: string): Promise<VcsPublishOutcome> {
+        const root = projectRoot(projectPath);
+        this.refuseDistrustedServerUse(root);
+        if (this.serverCredentials(remoteOrigin) === null) {
+            return { ok: false, problem: { kind: "no-token" } };
+        }
+        const name = (await readProjectConfigFromDir(root))?.identifier?.trim() ?? "";
+        if (name === "") throw new Error(`${root} has no app id to publish it under`);
+        if (readRepositoryId(root) === undefined) {
+            await this.initRepository(projectPath);
+        } else {
+            if (await this.getRemote(root) !== null) {
+                throw new Error(`${root} is already connected to a server`);
+            }
+            try {
+                await this.commitWithKind(projectPath, "commit", DEFAULT_COMMIT_MESSAGE, {});
+            } catch (error) {
+                if (!isNothingToCommit(error)) throw error;
+            }
+        }
+        return this.publishProject(root, remoteOrigin, name, { newProject: true });
+    }
+
+    /**
      * What one server says to do with a repository it already holds.
      *
      * Read off the session this installation stored when it last asked that server about
@@ -2956,38 +3288,6 @@ export class VcsManager extends Manager {
         );
         this.app.logger.info("[Vcs] The stored sign-in for", stored.remoteOrigin, "is no longer held by the backend");
         return null;
-    }
-
-    /**
-     * Whether this Studio and that server can actually work together, said as a word.
-     *
-     * Signing in proves only that the sign-in endpoint accepted the token. The work happens on
-     * a different port, over a different protocol, against a server running whatever version
-     * its operator installed - so the question is settled by reaching it, once, at the moment
-     * somebody connects.
-     *
-     * Deliberately not a pair of version numbers on screen. Studio pins a client library and a
-     * server runs a build nobody here chose; asking an author to compare two numbers asks them
-     * to know which pairs work, which is not knowledge they have and not knowledge this
-     * interface should require.
-     */
-    private async reachServer(
-        backend: VcsBackend,
-        session: VcsSession,
-        signedIn: VcsServerSession,
-    ): Promise<VcsServerReach> {
-        try {
-            const state = await this.tellRefusalApart(await backend.readSyncState({
-                ...session.globals,
-                offline: false,
-                identity: signedIn.account.userId,
-            }), signedIn.remoteOrigin);
-            if (!state.remoteAvailable) return "dataPortSilent";
-            return state.remoteAuthorized ? "ready" : "notPermitted";
-        } catch (error) {
-            this.app.logger.warn("[Vcs] Could not reach the server after signing in", error);
-            return "dataPortSilent";
-        }
     }
 
     /**
@@ -3652,17 +3952,23 @@ export class VcsManager extends Manager {
         // `sessionFor` yet, so both maps are still empty while a session is on its way.
         if (!session && !this.opening.has(key) && !this.operations.has(key)) return;
         this.sessions.delete(key);
-        return this.serialize(projectPath, async () => {
-            // An open that is in flight right now was started outside the queue, so it settles on
-            // its own rather than behind this task. Awaited for its settlement, not its value: a
-            // failed open has already released its own handle.
-            const opening = this.opening.get(key);
-            if (opening) await opening.catch(() => undefined);
-            const late = this.sessions.get(key);
-            this.sessions.delete(key);
-            if (session) await this.releaseSession(session);
-            if (late && late !== session) await this.releaseSession(late);
-        });
+        return this.serialize(projectPath, () => this.releaseOpened(key, session));
+    }
+
+    /**
+     * Release `known` and whatever else the project has open or opening. Run with exclusive access.
+     *
+     * An open that is in flight was started outside the queue, so it settles on its own rather than
+     * behind this. Awaited for its settlement, not its value: a failed open has already released
+     * its own handle.
+     */
+    private async releaseOpened(key: string, known?: VcsSession): Promise<void> {
+        const opening = this.opening.get(key);
+        if (opening) await opening.catch(() => undefined);
+        const late = this.sessions.get(key);
+        this.sessions.delete(key);
+        if (known) await this.releaseSession(known);
+        if (late && late !== known) await this.releaseSession(late);
     }
 
     /** The teardown itself, run with exclusive access to the project - see {@link closeProject}. */

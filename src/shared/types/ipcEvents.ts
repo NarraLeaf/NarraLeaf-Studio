@@ -47,6 +47,7 @@ import type {
 import type { SaveCompatibilityStamp } from "./saveCompatibility";
 import type { PreviewStudioBlueprintOpenPayload } from "./previewStudioBlueprintOpen";
 import type { PluginPermissionGrantPayload, PluginPermissionGrantResult, PluginPermissionPromptResult } from "./pluginPermissions";
+import type { FrameInputNotice } from "./frameInput";
 import type {
     PluginApproveResult,
     PluginInstallResult,
@@ -90,6 +91,34 @@ import type {
     PrivilegedPermissionRevokePluginPayload,
     PrivilegedPermissionRequestPayload,
 } from "./privileged";
+import type {
+    PluginAgentApprovalNotice,
+    PluginAgentToolCallPayload,
+    PluginAgentToolCallResult,
+    PluginAgentToolsCancelPayload,
+    PluginAgentToolsFullAccessPayload,
+    PluginAgentToolsListPayload,
+    PluginAgentToolsState,
+    PluginAgentToolsStatePayload,
+    PluginAgentToolSummary,
+    PluginNetworkCancelPayload,
+    PluginNetworkFrame,
+    PluginNetworkRequestPayload,
+    PluginNetworkResponse,
+    PluginSecretForgetPayload,
+    PluginSecretListPayload,
+    PluginSecretSetPayload,
+    PluginSecretSetResult,
+    PluginSecretSummary,
+    PluginStorageListPayload,
+    PluginStorageListResult,
+    PluginStorageReadPayload,
+    PluginStorageReadResult,
+    PluginStorageRemovePayload,
+    PluginStorageRemoveResult,
+    PluginStorageWritePayload,
+    PluginStorageWriteResult,
+} from "./pluginCapabilities";
 import type {
     EditMenuRole,
     MenuActionId,
@@ -135,7 +164,6 @@ import type {
     VcsStatus,
     VcsSyncResult,
     VcsAddServerOutcome,
-    VcsSignInOutcome,
     VcsSyncState,
     VcsThreeWayResult,
     VcsWorkingFileRead,
@@ -447,9 +475,27 @@ export enum IPCEventType {
     pluginReportLoadError = "plugin.reportLoadError",
     pluginLocaleList = "plugin.localeList",
     pluginLocalesChanged = "plugin.localesChanged",
+    pluginFrameInput = "plugin.frameInput",
     pluginRegistryFetch = "plugin.registryFetch",
     pluginRegistryIcon = "plugin.registryIcon",
     pluginInstallFromRegistry = "plugin.installFromRegistry",
+
+    pluginAgentNetworkRequest = "pluginAgent.network.request",
+    pluginAgentNetworkCancel = "pluginAgent.network.cancel",
+    pluginAgentNetworkFrame = "pluginAgent.network.frame",
+    pluginAgentSecretList = "pluginAgent.secret.list",
+    pluginAgentSecretSet = "pluginAgent.secret.set",
+    pluginAgentSecretForget = "pluginAgent.secret.forget",
+    pluginAgentToolsList = "pluginAgent.tools.list",
+    pluginAgentToolsCall = "pluginAgent.tools.call",
+    pluginAgentToolsAwaiting = "pluginAgent.tools.awaiting",
+    pluginAgentToolsState = "pluginAgent.tools.state",
+    pluginAgentToolsFullAccess = "pluginAgent.tools.fullAccess",
+    pluginAgentToolsCancel = "pluginAgent.tools.cancel",
+    pluginStorageRead = "pluginStorage.read",
+    pluginStorageWrite = "pluginStorage.write",
+    pluginStorageRemove = "pluginStorage.remove",
+    pluginStorageList = "pluginStorage.list",
 
     uiTemplateRegistryFetch = "uiTemplate.registryFetch",
     uiTemplateFetchBundle = "uiTemplate.fetchBundle",
@@ -514,7 +560,6 @@ export enum IPCEventType {
     vcsGetSyncState = "vcs.getSyncState",
     vcsGetServerSession = "vcs.getServerSession",
     vcsUseServerSession = "vcs.useServerSession",
-    vcsSignIn = "vcs.signIn",
     vcsSignOut = "vcs.signOut",
     vcsProbeServer = "vcs.probeServer",
     vcsListServers = "vcs.listServers",
@@ -1431,7 +1476,7 @@ export type IPCEvents = {
         data: { kind: LibraryExchangeKind };
         response: { canceled: boolean; filePath?: string; content?: string };
     };
-} & IPCMenuEvents & IPCFsEvents & IPCEditorEvents & IPCProjectWizardEvents & IPCWorkspaceEvents & IPCDevModeEvents & IPCPreviewEvents & IPCGameTestEvents & IPCGameBuildEvents & IPCSigningEvents & IPCPluginBuildSecretEvents & IPCBlueprintPersistenceEvents & IPCPluginPermissionEvents & IPCPluginManagerEvents & IPCUITemplateEvents & IPCAssetEvents & IPCPrivilegedEvents & IPCVcsEvents & IPCTeamEvents & IPCServerTrustEvents;
+} & IPCMenuEvents & IPCFsEvents & IPCEditorEvents & IPCProjectWizardEvents & IPCWorkspaceEvents & IPCDevModeEvents & IPCPreviewEvents & IPCGameTestEvents & IPCGameBuildEvents & IPCSigningEvents & IPCPluginBuildSecretEvents & IPCBlueprintPersistenceEvents & IPCPluginPermissionEvents & IPCPluginManagerEvents & IPCPluginAgentEvents & IPCUITemplateEvents & IPCAssetEvents & IPCPrivilegedEvents & IPCVcsEvents & IPCTeamEvents & IPCServerTrustEvents;
 
 /**
  * Version control. Nearly every event carries `projectPath`, because the VCS runtime is keyed per
@@ -1767,24 +1812,14 @@ export type IPCVcsEvents = {
         response: VcsProjectServerSession;
     };
     /**
-     * **Goes to the network**, twice: the sign-in endpoint and then the server itself.
-     *
-     * The token travels one way only. It is handed to the backend's own store and is never
-     * written to Studio's state, logged, or returned in the response.
-     */
-    [IPCEventType.vcsSignIn]: {
-        type: IPCMessageType.request,
-        consumer: IPCType.Host,
-        data: { projectPath: string; authUrl: string; token: string },
-        response: VcsSignInOutcome;
-    };
-    /**
      * **Changes a setting of the operating system**, and is the only event here that does.
      *
      * Puts a server's certificate authority into this account's trust store, having been
-     * asked to by somebody who was shown its fingerprint. Only a certificate this process
-     * wrote is eligible - the path is checked against Studio's own directory, because a
-     * renderer names it and a renderer is where untrusted content ends up.
+     * asked to by somebody who was shown its fingerprint. Answered only to the server-trust
+     * prompt, and only for the certificate that prompt was raised on: the main process opens
+     * that window on its own record of what a probe found, so the press in it is the consent
+     * and the file it names is the one whose fingerprint was shown. Any other window, and any
+     * other file, is refused.
      *
      * The one event in this table with no `projectPath`, because it is the one that is not
      * about a project: an authority is trusted for the account, and the window that asks is
@@ -3220,13 +3255,17 @@ export type IPCDevModeEvents = {
             entry: DevModeEntry;
             /**
              * Launched by an agent's `playtest_start`. The session is then held by the agent: its
-             * window opens hidden, takes no input from the author, hides rather than closes when the
-             * author closes it, and is stopped after {@link DEV_MODE_AGENT_IDLE_MS} without a
-             * play-test call. A launch without it hands the session back to the author.
+             * window opens without taking the focus, takes no input from the author, hides rather than
+             * closes when the author closes it, and is stopped after {@link DEV_MODE_AGENT_IDLE_MS}
+             * without a play-test call. Refused (`DevModeAgentErrorCode.authorSession`) while the author
+             * has a Dev Mode window of their own open. A launch without it hands the session back to
+             * the author.
              */
             agent?: boolean;
             /** The agent's client as it introduced itself (`clientInfo.name`), for the window's notice. */
             agentClient?: string;
+            /** Open the agent's window off screen: the author does not have Studio follow the agent. */
+            agentHidden?: boolean;
         },
         response: {
             status: DevModeStatus;
@@ -3242,6 +3281,8 @@ export type IPCDevModeEvents = {
         consumer: IPCType.Host,
         data: {
             projectPath: string;
+            /** Stopped by an agent's `playtest_stop`: refused for a session the author started. */
+            agent?: boolean;
         },
         response: {
             status: DevModeStatus;
@@ -4312,6 +4353,10 @@ export type IPCBlueprintPersistenceEvents = {
  * window is raised from Settings as readily as from a workspace. The response says what
  * the machine now believes rather than which button was pressed - the install can be
  * refused by the operating system after the author has agreed.
+ *
+ * `props` says which authority the asking window means, and the main process uses it for that
+ * alone: the window is raised on the main process's own record of what that window's last
+ * `vcs.probeServer` found, and is not raised at all where that probe found no such authority.
  */
 export type IPCServerTrustEvents = {
     [IPCEventType.serverTrustPrompt]: {
@@ -4439,6 +4484,13 @@ export type IPCPluginManagerEvents = {
         data: {
             version: number;
         },
+        response: never;
+    };
+    // Host -> workspace page: input the page cannot see, because it landed inside a frame.
+    [IPCEventType.pluginFrameInput]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Client,
+        data: FrameInputNotice;
         response: never;
     };
     // Store: fetch the registry index (configured URL, else the official default).
@@ -4770,6 +4822,132 @@ export type IPCPrivilegedEvents = {
         consumer: IPCType.Host,
         data: PrivilegedBashExecutePayload,
         response: PrivilegedBashExecuteResult;
+    };
+};
+
+/**
+ * What a plugin may ask main to do beyond reading and writing files: send a request to an address
+ * the author allowed, keep a secret the plugin never sees, call Studio's agent tools, and keep JSON
+ * documents of its own outside the project.
+ *
+ * Every one carries the plugin's own actor and is checked against that plugin's grants, so a
+ * window running several plugins tells them apart. See `@shared/types/pluginCapabilities`.
+ */
+export type IPCPluginAgentEvents = {
+    /**
+     * Send one request. Answers once the server has answered the head of it; the body follows as
+     * {@link IPCEventType.pluginAgentNetworkFrame} messages to the same window.
+     */
+    [IPCEventType.pluginAgentNetworkRequest]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginNetworkRequestPayload,
+        response: PluginNetworkResponse;
+    };
+    [IPCEventType.pluginAgentNetworkCancel]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginNetworkCancelPayload,
+        response: void;
+    };
+    [IPCEventType.pluginAgentNetworkFrame]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Client,
+        data: PluginNetworkFrame;
+        response: never;
+    };
+    [IPCEventType.pluginAgentSecretList]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginSecretListPayload,
+        response: { secrets: PluginSecretSummary[] };
+    };
+    /** The author types the value in Studio's own window; it never crosses to the plugin. */
+    [IPCEventType.pluginAgentSecretSet]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginSecretSetPayload,
+        response: PluginSecretSetResult;
+    };
+    [IPCEventType.pluginAgentSecretForget]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginSecretForgetPayload,
+        response: { forgotten: boolean };
+    };
+    [IPCEventType.pluginAgentToolsList]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginAgentToolsListPayload,
+        response: { tools: PluginAgentToolSummary[] };
+    };
+    /**
+     * Call one tool. A tool that changes the project is put to the author first, so this may wait
+     * for a person; a refusal is a result the caller reads, never a transport failure. The author
+     * is asked in Studio's own agent access window, whichever plugin the call is from, and the
+     * answer is that window's close result: there is no channel that carries one.
+     */
+    [IPCEventType.pluginAgentToolsCall]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginAgentToolCallPayload,
+        response: PluginAgentToolCallResult;
+    };
+    /**
+     * Main tells the page that one of a plugin's calls is waiting for the author. A notice and
+     * nothing more: it names the plugin and the tool, and nothing in it can be sent back.
+     */
+    [IPCEventType.pluginAgentToolsAwaiting]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Client,
+        data: PluginAgentApprovalNotice;
+        response: never;
+    };
+    [IPCEventType.pluginAgentToolsState]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginAgentToolsStatePayload,
+        response: PluginAgentToolsState;
+    };
+    [IPCEventType.pluginAgentToolsFullAccess]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginAgentToolsFullAccessPayload,
+        response: PluginAgentToolsState;
+    };
+    [IPCEventType.pluginAgentToolsCancel]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginAgentToolsCancelPayload,
+        response: { cancelled: number };
+    };
+    /**
+     * The plugin's own documents on this machine, under the project the window has open. Never
+     * inside the project tree: that is version controlled. See `PluginStorageRef`.
+     */
+    [IPCEventType.pluginStorageRead]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginStorageReadPayload,
+        response: PluginStorageReadResult;
+    };
+    [IPCEventType.pluginStorageWrite]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginStorageWritePayload,
+        response: PluginStorageWriteResult;
+    };
+    [IPCEventType.pluginStorageRemove]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginStorageRemovePayload,
+        response: PluginStorageRemoveResult;
+    };
+    [IPCEventType.pluginStorageList]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: PluginStorageListPayload,
+        response: PluginStorageListResult;
     };
 };
 

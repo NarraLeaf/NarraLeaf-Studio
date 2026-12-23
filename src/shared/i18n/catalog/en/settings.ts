@@ -42,7 +42,6 @@ export const settings = {
         update: "Updates",
         story: "Story editor",
         spellcheck: "Spell checking",
-        snapshots: "Scene snapshots",
         textEditor: "Text editor",
         blueprint: "Blueprints",
         editorTabs: "Tabs and windows",
@@ -231,16 +230,13 @@ export const settings = {
             },
         },
         characterListGrouping: {
-            label: "Character lists",
-            description: "How the cast is arranged where a character is picked.",
+            label: "Groups when picking a character",
+            description: "How character groups are shown where a character is picked. In the story editor's menus, asset folders follow it too.",
             options: {
-                grouped: "Group by cast group",
-                all: "Show all characters",
+                submenus: "Submenus",
+                grouped: "Headings",
+                all: "One list",
             },
-        },
-        groupSubmenus: {
-            label: "Show groups as submenus",
-            description: "In candidate menus, each character group and asset folder is one entry whose contents open in a column beside it.",
         },
         dictionaries: {
             label: "Spelling dictionaries",
@@ -318,15 +314,7 @@ export const settings = {
         },
         autoSnapshotEnabled: {
             label: "Automatic scene snapshots",
-            description: "Keeps a copy of every changed scene at a regular interval, shown in the Scene History panel.",
-        },
-        autoSnapshotInterval: {
-            label: "Automatic snapshot interval",
-            description: "How long after the first unrecorded change a snapshot is taken.",
-        },
-        autoSnapshotKeep: {
-            label: "Recent automatic snapshots kept",
-            description: "Per scene. Older automatic snapshots are thinned to one a day for two weeks; manual snapshots are never removed.",
+            description: "While you edit, keeps a copy of each changed scene every 10 minutes, shown in the Scene History panel.",
         },
         checkpointInterval: {
             label: "Automatic checkpoint interval",
@@ -360,7 +348,7 @@ export const settings = {
         },
         closeShowsLauncher: {
             label: "Show the launcher after closing a workspace",
-            description: "Turn this off to keep NarraLeaf Studio running in the background with no window open.",
+            description: "When off, closing the last workspace leaves NarraLeaf Studio running in the background with no window open.",
         },
         reopenLastProject: {
             label: "Reopen the last project on startup",
@@ -393,11 +381,10 @@ export const settings = {
         teamAvatarVisible: {
             label: "Show Team avatar",
             description: "Your Team account in the title bar, while a project is connected to a Team server.",
-            noServer: "Available once you are signed in to a Team server.",
         },
         teamLatencyVisible: {
             label: "Show Team server latency",
-            description: "The round trip to the Team server, beside its name in the status bar.",
+            description: "The round trip to the Team server, beside its name in the status bar while it is slow.",
         },
         titleBarSearchVisible: {
             label: "Show title bar search box",
@@ -417,7 +404,7 @@ export const settings = {
         },
         agentFollow: {
             label: "Follow the agent's edits",
-            description: "Open each page, scene or blueprint an agent changes, bring it to the front and outline the change.",
+            description: "Open each page, scene or blueprint an agent changes, bring it to the front and outline the change. Show the game window when an agent play-tests.",
         },
         projectTrust: {
             label: "Trusted projects",
@@ -524,7 +511,8 @@ export const settings = {
         // The one thing an author is handed. Every other address is behind it, including
         // the `lore://` remote, which is stored and never named to anybody.
         addressLabel: "Server address",
-        addressPlaceholder: "nlteam://studio.example.lan:54080",
+        addressPlaceholder: "studio.example.lan:54080",
+        addressHint: "The server administrator gives out this address. It begins with nlteam://, which can be left out",
         // What the address turned out to be, on the step that asks who you are there. It
         // names the server rather than narrating the request that found it: the reader is
         // deciding whether this is the one they meant, not reading a log of the attempt.
@@ -574,9 +562,10 @@ export const settings = {
         signInRefused: "The server did not accept that username and password.",
         signInUnavailable: "This installation cannot sign in with a password.",
         codeLabel: "Code",
-        codeLead: "This account also signs in with the 6-digit code from its authenticator app.",
-        signInBadCode: "That code is not right. Enter the one your authenticator shows now.",
-        signInNeedsEnrollment: "This server requires two-step sign-in. Set it up under Security in the web console, then sign in here.",
+        codeLead: "Enter the 6-digit code from the authenticator app of this account",
+        signInBadCode: "The code is not correct",
+        signInNeedsEnrollment: "This server requires two-step sign-in, and this account has not set it up",
+        openSecurity: "Set up in the web console",
         // The server answered but issues no accounts, and an account is what Studio stores.
         // Said rather than hidden: the absence of an entry afterwards is otherwise
         // indistinguishable from a failure.
@@ -596,6 +585,7 @@ export const settings = {
         probe: {
             unreachable: "Nothing answered at that address.",
             notAServer: "The server at that address is not a NarraLeaf Team server.",
+            notAnAddress: "Not a server address. A server address looks like nlteam://studio.example.lan:54080",
             untrusted: "The server at that address was not trusted.",
             failed: "That address could not be checked.",
         },
@@ -791,6 +781,7 @@ export const settings = {
         planSummary: "{change} to change, {same} already the same, {skipped} skipped.",
         skippedUnknown: "{key}: this version of Studio has no such setting",
         skippedInvalid: "{key}: {reason}",
+        skippedKept: "{key}: stays as set on this machine",
         team: {
             hint: "Signed in to Team, you can keep these settings on the server and restore them on another computer by signing in to the same account.",
             server: "Team server",

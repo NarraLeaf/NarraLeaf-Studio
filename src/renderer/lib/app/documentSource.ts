@@ -107,7 +107,8 @@ export function getProjectDocumentSource(): DocumentSource | null {
 /**
  * The gate. Answers `{text}` when `absolutePath` is versioned project data that a source
  * is standing in for - `text: null` meaning "not present at that version" - and `null`
- * when the caller should read the disk as usual.
+ * when the caller should read the disk as usual, which is also what a source asks for the
+ * paths it {@link DocumentSource.leavesToDisk leaves to it}.
  *
  * A source that throws is not caught here. A repository that cannot be reached must not
  * look like a project full of missing files: the load path's own error handling is what
@@ -120,7 +121,7 @@ export async function readProjectDataFromSource(absolutePath: string): Promise<{
         return null;
     }
     const relative = versionedProjectRelativePath(current.projectPath, absolutePath);
-    if (relative === null) {
+    if (relative === null || current.source.leavesToDisk?.(relative) === true) {
         return null;
     }
     return { text: await current.source.read(relative) };

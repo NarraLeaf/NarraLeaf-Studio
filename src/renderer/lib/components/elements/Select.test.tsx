@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Select } from "./Select";
+import { Combobox, Select } from "./Select";
 
 afterEach(cleanup);
 
@@ -154,5 +154,58 @@ describe("Select closing on outside input", () => {
 
         fireEvent.pointerDown(screen.getByTestId("canvas"));
         expect(screen.queryByText("Beta")).toBeNull();
+    });
+});
+
+/**
+ * A select that is put on screen because its list was asked for: the one Studio draws over a
+ * plugin's view, in place of the closed select the plugin drew there.
+ */
+describe("Select that starts open", () => {
+    it("shows its list at once, and says when it closes - but not that it started open", () => {
+        const onOpenChange = vi.fn();
+        const onChange = vi.fn();
+        render(<Select options={OPTIONS} value="a" defaultOpen onOpenChange={onOpenChange} onChange={onChange} />);
+        expect(screen.getByText("Beta")).toBeTruthy();
+        expect(onOpenChange).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByText("Beta"));
+        expect(onChange).toHaveBeenCalledWith("b");
+        expect(onOpenChange).toHaveBeenCalledTimes(1);
+        expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it("says when an ordinary select opens and closes", () => {
+        const onOpenChange = vi.fn();
+        render(<Select options={OPTIONS} value="a" onOpenChange={onOpenChange} />);
+        openMenu();
+        expect(onOpenChange).toHaveBeenLastCalledWith(true);
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+        expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    });
+});
+
+describe("Combobox whose list is portaled", () => {
+    it("draws the list outside the box the field sits in, takes a pick from it, and closes on a press elsewhere", () => {
+        const onChange = vi.fn();
+        const { container } = render(
+            <div style={{ overflow: "hidden", height: 20 }}>
+                <Combobox options={OPTIONS} value="a" onChange={onChange} portalMenu />
+            </div>,
+        );
+        const input = container.querySelector("input")!;
+        fireEvent.focus(input);
+        const row = screen.getByText("Beta");
+        expect(container.contains(row)).toBe(false);
+        // The press that picks lands in the list: it is not a press somewhere else.
+        fireEvent.mouseDown(row);
+        fireEvent.click(row);
+        expect(onChange).toHaveBeenCalledWith("b");
+
+        fireEvent.focus(input);
+        fireEvent.change(input, { target: { value: "zzz" } });
+        expect(screen.queryByText("Beta")).toBeNull();
+        fireEvent.mouseDown(document.body);
+        expect(input.value).toBe("Alpha");
     });
 });

@@ -502,9 +502,11 @@ export const project = {
         // ラベルが 2 行になる。
         orientationTitle: "画面の向き",
         orientationDescription: "モバイル向けのビルドが起動時に固定する向き",
+        playerDescription: "NarraLeaf Player がインストールする .nlgame ファイル用。ほかのビルドでは使わない",
         publisherTitle: "発行者 ID",
-        publisherDescription: "ゲーム ID の前半。空欄なら作者名から作る",
-        publisherPlaceholder: "mewbaka",
+        publisherDescription: "ゲーム ID の前半。空欄なら作者名から作る。公開後に変えると別のゲームとして扱われ、それまでのセーブは使えない",
+        publisherMissing: "発行者 ID も作者名もないと、NarraLeaf Player では同じ識別子を持つ他の人のゲームと互いに上書きされる",
+        publisherPlaceholder: "my-studio",
         playerGameIdPreview: "ゲーム ID: {gameId}",
         playerWideTileTitle: "ワイドタイル",
         playerWideTileDescription: "NarraLeaf Player では 2:1 のタイルとして表示する。空欄ならプロジェクトのアイコンを使う",

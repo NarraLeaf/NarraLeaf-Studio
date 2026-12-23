@@ -350,6 +350,7 @@ import type {
 import { useAutoSave } from "./useAutoSave";
 import { AutoSavePicture } from "./autoSavePicture";
 import { serializeGameSave } from "./saveWrite";
+import { createMutationQueue } from "./mutationQueue";
 import { SaveRecordReads } from "./saveRecordReads";
 import { usePlaytime } from "./usePlaytime";
 import { usePlaytimeSource } from "./usePlaytimeSource";
@@ -424,8 +425,8 @@ export type GameAppNavEntry = AppNavEntry;
 /** A page or layer that has been asked for and has not painted yet, for `nl.surface.mount`. */
 type SurfaceMountStart = { start: number; surfaceId: string; kind: "page" | "layer" };
 
-/** A save's picture as its writer asks for it: none, one taken now, or one already in hand. */
-type SaveScreenshot = boolean | { picture: string };
+/** A save's picture as its writer asks for it: none, one taken now, or one supplied by the autosave scheduler. */
+type SaveScreenshot = boolean | (() => Promise<string | undefined>);
 
 /** What a save's picture needs of the running game: its own captures, and the stage to read back. */
 type SavePictureLiveGame = SavePictureSource & {
@@ -3634,6 +3635,7 @@ export function GameApp(props: GameAppProps): ReactNode {
      * `saveRecordReads`). Writes and removals below drop what it holds for their slot.
      */
     const saveRecordReads = useMemo(() => new SaveRecordReads(host.saveStore), [host.saveStore]);
+    const queueSlot = useMemo(() => createMutationQueue(), [host.saveStore]);
     const captureStage = host.captureStage;
     /**
      * The picture a save into `id` takes now, at the size it keeps it (see `saveCapture`). Under a
@@ -3665,22 +3667,24 @@ export function GameApp(props: GameAppProps): ReactNode {
     }, [captureStage, readStageCoverPicture, reportSaveCaptureFailure]);
     const writeSaveNow = useCallback(async (id: string, metadata?: unknown, screenshot?: SaveScreenshot, onCaptured?: () => void, isCurrent?: () => boolean) => {
         const liveGame = requireActiveLiveGame("blueprint.node.saveGame");
-        const capture = typeof screenshot === "object"
-            ? screenshot.picture
+        const capture = typeof screenshot === "function"
+            ? await screenshot()
             : screenshot === true ? await takeSavePicture(id, liveGame) : undefined;
         saveRecordReads.forget(id);
         const savedGame = serializeGameSave(liveGame, onCaptured, isCurrent);
-        await host.saveStore.write(
-            id,
-            savedGame,
-            capture,
-            metadata,
-            currentSaveStamp() ?? undefined,
-            playtime.getRunSeconds(),
-        );
-        // Again after it landed: a screen that read the slot while the write was on its way holds the
-        // save this one replaced.
-        saveRecordReads.forget(id);
+        try {
+            await host.saveStore.write(
+                id,
+                savedGame,
+                capture,
+                metadata,
+                currentSaveStamp() ?? undefined,
+                playtime.getRunSeconds(),
+            );
+        } finally {
+            // A reply can be lost after the host replaced the record.
+            saveRecordReads.forget(id);
+        }
         // Host-side, after the write landed: every shell reports it the same way,
         // and a failed write never announces a save that does not exist.
         pluginHost?.emitSaveWritten(id);
@@ -3694,11 +3698,12 @@ export function GameApp(props: GameAppProps): ReactNode {
         takeSavePicture,
     ]);
     /** The write, as `nl.save.write` on the performance timeline - capture, serialize and file. */
-    const writeSave = useCallback((id: string, metadata?: unknown, screenshot?: SaveScreenshot, onCaptured?: () => void, isCurrent?: () => boolean) => timeGameSpan(
-        GameTimelineName.saveWrite,
-        () => writeSaveNow(id, metadata, screenshot, onCaptured, isCurrent),
-        outcome => ({ slot: id, screenshot: screenshot !== undefined && screenshot !== false, ok: outcome.ok }),
-    ), [writeSaveNow]);
+    const writeSave = useCallback((id: string, metadata?: unknown, screenshot?: SaveScreenshot, onCaptured?: () => void, isCurrent?: () => boolean) =>
+        queueSlot(id.trim(), () => timeGameSpan(
+            GameTimelineName.saveWrite,
+            () => writeSaveNow(id, metadata, screenshot, onCaptured, isCurrent),
+            outcome => ({ slot: id, screenshot: screenshot !== undefined && screenshot !== false, ok: outcome.ok }),
+        )), [queueSlot, writeSaveNow]);
 
     /**
      * The running playthrough as bytes, for a slot that names it.
@@ -4156,11 +4161,14 @@ export function GameApp(props: GameAppProps): ReactNode {
         return (await loadSave(id)).status === "loaded";
     }, [loadSave]);
 
-    const deleteSave = useCallback(async (id: string) => {
+    const deleteSave = useCallback((id: string) => queueSlot(id.trim(), async () => {
         saveRecordReads.forget(id);
-        await host.saveStore.remove(id);
-        saveRecordReads.forget(id);
-    }, [host.saveStore, saveRecordReads]);
+        try {
+            await host.saveStore.remove(id);
+        } finally {
+            saveRecordReads.forget(id);
+        }
+    }), [queueSlot, host.saveStore, saveRecordReads]);
 
     /**
      * Report a language-restart step to both channels a host has, on one call.
@@ -4510,12 +4518,8 @@ export function GameApp(props: GameAppProps): ReactNode {
             if (reason === "requested") {
                 return writeSave(id, null, true, captured, isCurrent);
             }
-            const picture = await autoSavePicture.pictureForWrite(id);
-            // The picture belongs to the playthrough that requested it.
-            if (!isCurrent()) {
-                return false;
-            }
-            return writeSave(id, null, picture === undefined ? false : { picture }, captured, isCurrent);
+            // Reserve the slot before waiting for a quiet frame, just like a manual capture.
+            return writeSave(id, null, () => autoSavePicture.pictureForWrite(id), captured, isCurrent);
         },
         listStored: listAutoSaves,
         subscribeStoryAdvanced: storyRuntime.subscribeCurrentAction,

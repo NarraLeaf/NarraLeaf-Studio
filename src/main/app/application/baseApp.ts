@@ -24,6 +24,7 @@ import { ONBOARDING_STATE_KEY, needsOnboarding } from "@shared/constants/onboard
 import { LAUNCHER_HOME_SIZE, applyLauncherWindowSize } from "./launcherWindow";
 import { FirstRunSetupGate } from "./firstRunSetupGate";
 import type { AppWindow } from "./managers/window/appWindow";
+import { windowsToldOfState } from "./utils/windowStateReach";
 import { ProtocolManager } from "./managers/protocolManager";
 import { StorageManager } from "./managers/storageManager";
 import { WindowManager } from "./managers/windowManager";
@@ -65,11 +66,12 @@ import { applyThemeMode, getWindowBackgroundColor } from "./theme";
 import { createCrashSequence, type CrashSaveOutcome, type CrashSequence } from "./crashSequence";
 import { describeFatalErrorForCommandLine, endCommandLineRunOnFailure } from "./commandLineRunEnd";
 import { decideStartupExtras, type StartupExtras } from "./startupExtras";
-import { markSessionRunning } from "./sessionMarker";
+import { claimProfileAndMarkSession } from "./sessionMarker";
 import { StudioDebugServer } from "./managers/debug/studioDebugServer";
 import { installFileLogSink } from "./logging/fileLogSink";
 import { getMainTranslator } from "./i18n";
 import { disableChromiumSpellchecker, disableChromiumSpellcheckerForAllSessions } from "./chromiumSpellcheck";
+import { guardSessionPermissions } from "./managers/window/sessionPermissions";
 import { APP_DISPLAY_NAME } from "@shared/constants/app";
 
 export interface AppDependencies {
@@ -269,8 +271,8 @@ export class BaseApp {
     }
 
     /**
-     * Persist a global-state value, fan it out to every open window, and run the
-     * main-process side effects the key carries.
+     * Persist a global-state value, fan it out to every open window that is told this
+     * key (`windowStateReach.ts`), and run the main-process side effects the key carries.
      *
      * The one write path for global state: the Settings window arrives here over
      * IPC, and the zoom shortcuts call it directly. Keeping it in one place is
@@ -279,10 +281,7 @@ export class BaseApp {
     public setGlobalStateAndBroadcast<K extends GlobalStateKeys>(key: K, value: GlobalStateValue<K>): void {
         this.globalState.set(key, value);
 
-        for (const window of this.windowManager.getWindows()) {
-            if (window.isClosed()) {
-                continue;
-            }
+        for (const window of windowsToldOfState(this.windowManager.getWindows(), key)) {
             try {
                 window.sendIpcEvent(IPCEventType.appGlobalStateChanged, { key, value });
             } catch (error) {
@@ -307,10 +306,7 @@ export class BaseApp {
     public deleteGlobalStateAndBroadcast<K extends GlobalStateKeys>(key: K): void {
         this.globalState.delete(key);
 
-        for (const window of this.windowManager.getWindows()) {
-            if (window.isClosed()) {
-                continue;
-            }
+        for (const window of windowsToldOfState(this.windowManager.getWindows(), key)) {
             try {
                 window.sendIpcEvent(IPCEventType.appGlobalStateChanged, { key, value: undefined });
             } catch (error) {
@@ -672,12 +668,35 @@ export class BaseApp {
      * instance starting before the old one has finished exiting would lose the lock and quit -
      * a dev loop that dies at random, in exchange for behaviour that only an installed app has
      * any use for.
+     *
+     * Once the profile is this process's, a file is left behind for as long as the session runs, so
+     * the next launch can tell a session that died apart from one that quit. The whole of it,
+     * including why a command-line run leaves none, is in `sessionMarker.ts`.
      */
     public acquireSingleInstanceLock(): boolean {
-        if (!this.electronApp.isPackaged) {
-            return true;
-        }
-        return this.electronApp.requestSingleInstanceLock();
+        return claimProfileAndMarkSession(
+            () => !this.electronApp.isPackaged || this.electronApp.requestSingleInstanceLock(),
+            { userDataDir: this.getUserDataDir(), wanted: this.getStartupExtras().sessionMarker },
+            {
+                exists: file => fs.existsSync(file),
+                write: (file, text) => {
+                    fs.mkdirSync(path.dirname(file), { recursive: true });
+                    fs.writeFileSync(file, text, "utf-8");
+                },
+                remove: file => fs.rmSync(file, { force: true }),
+                warn: (message, error) => {
+                    if (error === undefined) {
+                        this.logger.warn(message);
+                    } else {
+                        this.logger.warn(message, error);
+                    }
+                },
+                onWillQuit: handler => {
+                    this.electronApp.on("will-quit", handler);
+                },
+                now: () => new Date(),
+            },
+        );
     }
 
     /**
@@ -1125,37 +1144,6 @@ export class BaseApp {
                 + `${details.reason} (exit code ${details.exitCode})`,
             );
         });
-        this.markSessionRunning();
-    }
-
-    /**
-     * Leave a file behind for as long as this session is running, so the next launch can tell a
-     * session that died apart from one that quit. The whole of it, including why a command-line
-     * run leaves none, is in `sessionMarker.ts`.
-     */
-    private markSessionRunning(): void {
-        markSessionRunning(
-            { userDataDir: this.getUserDataDir(), wanted: this.getStartupExtras().sessionMarker },
-            {
-                exists: file => fs.existsSync(file),
-                write: (file, text) => {
-                    fs.mkdirSync(path.dirname(file), { recursive: true });
-                    fs.writeFileSync(file, text, "utf-8");
-                },
-                remove: file => fs.rmSync(file, { force: true }),
-                warn: (message, error) => {
-                    if (error === undefined) {
-                        this.logger.warn(message);
-                    } else {
-                        this.logger.warn(message, error);
-                    }
-                },
-                onWillQuit: handler => {
-                    this.electronApp.on("will-quit", handler);
-                },
-                now: () => new Date(),
-            },
-        );
     }
 
     /**
@@ -1360,6 +1348,9 @@ export class BaseApp {
         disableChromiumSpellcheckerForAllSessions(this.electronApp);
         await this.electronApp.whenReady();
         disableChromiumSpellchecker(electronSession.defaultSession);
+        // Before any window: a plugin's frame is granted no browser permission, from its first
+        // request on. See `sessionPermissions.ts`.
+        guardSessionPermissions(electronSession.defaultSession);
 
         // Resolve the persisted theme before any window exists, so the first
         // window already paints (backgroundColor + prefers-color-scheme) in

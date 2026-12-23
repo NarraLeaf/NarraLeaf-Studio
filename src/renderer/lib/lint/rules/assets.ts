@@ -55,6 +55,20 @@ function assetLabel(asset: LintAssetEntry): string {
     return asset.name.trim() || asset.id;
 }
 
+/**
+ * Whether the project is known not to use an asset, which is what keeps it out of a build.
+ *
+ * Known, not merely unseen: an asset whose kind an index gap could be hiding a use of is not one of
+ * these. The same judgement the delete guard makes, asset by asset, so a report and the guard cannot
+ * disagree - and a gap that can only be hiding a picture costs nobody the answer about their sounds.
+ */
+export function isKnownUnused(
+    ctx: Pick<LintContext, "referencedAssetIds" | "assetIndex">,
+    asset: Pick<LintAssetEntry, "id" | "type">,
+): boolean {
+    return !ctx.referencedAssetIds.has(asset.id) && referenceCoverageGapsFor(ctx.assetIndex, [asset.type]).length === 0;
+}
+
 function assetFinding(
     ruleId: LintFinding["ruleId"],
     messageKey: LintFinding["messageKey"],
@@ -230,13 +244,9 @@ export const ASSETS_LINT_RULES: readonly LintRule[] = [
                 location: { kind: "project" } as const,
                 ...(gap.target ? { target: gap.target } : {}),
             }));
-            // Per asset rather than all-or-nothing: a gap that can only be hiding a picture must not
-            // cost the author the answer about their sounds. `referenceCoverageGapsFor` is the same
-            // judgement the delete guard makes, so the report and the guard cannot disagree.
             findings.push(
                 ...ctx.assets
-                    .filter(asset => !ctx.referencedAssetIds.has(asset.id))
-                    .filter(asset => referenceCoverageGapsFor(ctx.assetIndex, [asset.type]).length === 0)
+                    .filter(asset => isKnownUnused(ctx, asset))
                     .map(asset => assetFinding("assets/unused", "lint.rule.assetsUnused.message", asset)),
             );
             return findings;

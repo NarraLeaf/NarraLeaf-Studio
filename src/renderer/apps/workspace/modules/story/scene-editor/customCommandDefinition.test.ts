@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { StoryBlock } from "@shared/types/story";
 import { customCommandLibrary, expandCustomCommandCall } from "@shared/story/customCommands";
+import { encodeCanonicalJson } from "@shared/documents/canonicalJson";
 import { buildCustomCommandRow, findCustomCommandPlaceholders } from "./customCommandDefinition";
 import { CUSTOM_COMMAND_BODY_COMMAND_IDS, customCommandParamType, publishCustomStoryCommands } from "./commands/customCommands";
 import { getCommandDef, getCommandSpec } from "./commands/registry";
@@ -106,6 +107,46 @@ describe("reading a custom command's line", () => {
         try {
             const { blocks } = expandCustomCommandCall(callBlock("/站位 Anyo 翻转=on 位置=right"), customCommandLibrary([command]));
             expect(blocks[0].payload).toEqual(builtIn("/transform Anyo flip=on pos=right"));
+        } finally {
+            publishCustomStoryCommands([]);
+        }
+    });
+});
+
+describe("saving a custom command", () => {
+    it("matches every value a switch and an option can take, the first one included", () => {
+        const result = buildCustomCommandRow("/transform <角色> flip=<翻转> pos=<位置>", context, { generateId });
+        expect(result.ok).toBe(true);
+        if (!result.ok) {
+            return;
+        }
+        for (const name of ["翻转", "位置"]) {
+            const tables = result.row.bindings.filter(binding => binding.param === name && binding.map.kind === "table");
+            expect(tables.length, name).toBeGreaterThan(0);
+            for (const { map } of tables) {
+                const matches = map.kind === "table" ? map.entries.map(entry => entry.match) : [];
+                expect(matches, name).not.toContain(undefined);
+                expect(new Set(matches.map(match => JSON.stringify(match))).size, name).toBe(matches.length);
+            }
+        }
+        expect(() => encodeCanonicalJson(result.row)).not.toThrow();
+    });
+
+    it("plays back the first value of a switch and of an option", () => {
+        const result = buildCustomCommandRow("/transform <角色> flip=<翻转> pos=<位置>", context, { generateId });
+        if (!result.ok) {
+            throw new Error(result.problem.code);
+        }
+        const command = { id: "cmd3", name: "首个", params: result.params, rows: [result.row] };
+        const position = [getCommandSpec("transform")!.params.pos.type].flat()
+            .flatMap(type => typeof type === "object" && type.kind === "enum" ? type.options.map(option => option.value) : []);
+        expect(position.length).toBeGreaterThan(1);
+        publishCustomStoryCommands([command]);
+        try {
+            for (const [flip, pos] of [["on", position[0]], ["off", position[1]]]) {
+                const { blocks } = expandCustomCommandCall(callBlock(`/首个 Anyo 翻转=${flip} 位置=${pos}`), customCommandLibrary([command]));
+                expect(blocks[0].payload).toEqual(builtIn(`/transform Anyo flip=${flip} pos=${pos}`));
+            }
         } finally {
             publishCustomStoryCommands([]);
         }

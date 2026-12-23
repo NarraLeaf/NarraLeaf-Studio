@@ -1,23 +1,38 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { randomUUID } from "node:crypto";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { TextEncodingId } from "@shared/types/textEncoding";
+import type { TextDocumentCommands } from "@/lib/workspace/services/ui/textDocumentStatus";
+import { TextDocumentStatusService } from "@/lib/workspace/services/ui/TextDocumentStatusService";
+import { TextEncodingEntry } from "../../../status-bar/textDocumentEntries";
+import { getTextEditorTabId } from "./textEditorTabId";
+import { decodeTextBytes, encodeTextBytes } from "../../../../../../../main/utils/textCodec";
+import { takeUnsavedText } from "./unsavedTextBuffers";
 import { TextEditor } from "./TextEditor";
+
+const textStatus = new TextDocumentStatusService();
 
 const env = vi.hoisted(() => {
     const state: {
-        text: string;
         change?: () => void;
-        model: unknown;
-        commands?: { reopenWith: (encoding: "gbk") => void };
-    } = { text: "", model: null };
+        model: { getValue(): string; setValue(value: string): void } | null;
+        readonly commands?: TextDocumentCommands;
+    } = {
+        model: null,
+        get commands() { return textStatus.get("text")?.commands; },
+    };
     const disposable = () => ({ dispose: () => undefined });
     const editor = {
         onDidChangeModelContent: (listener: () => void) => { state.change = listener; return disposable(); },
         onDidChangeCursorPosition: disposable,
         onDidChangeCursorSelection: disposable,
         getModel: () => state.model,
-        setModel: (model: unknown) => { state.model = model; },
+        setModel: (model: typeof state.model) => { state.model = model; },
         getPosition: () => ({ lineNumber: 1, column: 1 }),
         getSelections: () => [],
         updateOptions: () => undefined,
@@ -25,35 +40,51 @@ const env = vi.hoisted(() => {
         dispose: () => undefined,
     };
     const createModel = vi.fn((text: string) => {
-        state.text = text;
-        return { getValue: () => state.text, setEOL: () => undefined, dispose: () => undefined };
+        let version = 1;
+        return {
+            getValue: () => text,
+            getVersionId: () => version,
+            setValue(value: string) {
+                text = value;
+                version++;
+                state.change?.();
+            },
+            setEOL: () => undefined,
+            dispose: vi.fn(),
+        };
     });
-    const write = vi.fn(async (): Promise<{ success: boolean; error?: string }> => ({ success: true }));
-    const read = vi.fn(async () => ({ ok: true, data: "before" }));
+    const write = vi.fn<(_asset: unknown, text: string, encoding: TextEncodingId) => Promise<{
+        success: boolean; error?: string;
+    }>>(async () => ({ success: true }));
+    const read = vi.fn(async (_path: string, _encoding: TextEncodingId) => ({ ok: true, data: "before" }));
+    const readRaw = vi.fn(async () => ({ ok: true, data: new Uint8Array() }));
+    const patchAssetExtras = vi.fn();
+    const setModified = vi.fn();
+    const showNotification = vi.fn();
     const services = {
         get: (id: string) => {
             if (id === "fileSystem") return {
-                readRaw: async () => ({ ok: true, data: new Uint8Array() }),
+                readRaw,
                 read,
             };
             if (id === "assets") return {
                 writeAssetTextContent: write,
                 getAssets: () => ({}),
-                patchAssetExtras: vi.fn(),
+                patchAssetExtras,
             };
             return {
-                editor: { setModified: () => undefined, promote: () => undefined },
-                textDocumentStatus: {
-                    register: (_status: unknown, commands: typeof state.commands) => {
-                        state.commands = commands;
-                        return () => undefined;
-                    },
-                    update: () => undefined,
-                },
+                editor: { setModified, promote: () => undefined },
+                showNotification,
+                textDocumentStatus: textStatus,
+                getStore: () => ({ getEditorTabsByRecency: () => [{ id: getTextEditorTabId(asset.id) }] }),
+                getEvents: () => ({ on: () => () => undefined }),
             };
         },
     };
-    return { state, editor, createModel, write, read, context: { services, project: { resolve: () => "asset" } } };
+    return {
+        state, editor, createModel, write, read, readRaw, patchAssetExtras, setModified, showNotification,
+        context: { services, project: { resolve: () => "asset" } },
+    };
 });
 
 vi.mock("./studioMonaco", () => ({
@@ -87,44 +118,34 @@ vi.mock("./useTextEditorViewOptions", () => ({
     useTextEditorViewOptions: () => ({ lineNumbers: true, softWrap: false }),
 }));
 
+const asset = {
+    id: "0f8a2c4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b", type: "other", source: "local", name: "notes.txt",
+};
+
 afterEach(() => {
     cleanup();
-    env.createModel.mockClear();
-    env.write.mockReset();
-    env.write.mockResolvedValue({ success: true });
-    env.read.mockClear();
+    takeUnsavedText(asset.id);
+    vi.resetAllMocks();
     env.state.change = undefined;
-    env.state.commands = undefined;
+    vi.useRealTimers();
     env.state.model = null;
 });
 
 describe("text editor autosave", () => {
     it("writes a pending edit when the tab closes before the debounce", async () => {
-        const asset = {
-            id: "0f8a2c4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b", type: "other", source: "local", name: "notes.txt",
-        };
         const view = render(<TextEditor tabId="text" payload={{ asset } as never} active />);
         await waitFor(() => expect(env.createModel).toHaveBeenCalledWith("before", "plaintext"));
 
-        act(() => {
-            env.state.text = "latest edit";
-            env.state.change?.();
-        });
+        act(() => env.editor.getModel()!.setValue("latest edit"));
         view.unmount();
 
         expect(env.write).toHaveBeenCalledWith(asset, "latest edit", "utf8");
     });
 
     it("does not write the same edit twice after the tab is deactivated", async () => {
-        const asset = {
-            id: "0f8a2c4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b", type: "other", source: "local", name: "notes.txt",
-        };
         const view = render(<TextEditor tabId="text" payload={{ asset } as never} active />);
         await waitFor(() => expect(env.createModel).toHaveBeenCalledWith("before", "plaintext"));
-        act(() => {
-            env.state.text = "latest edit";
-            env.state.change?.();
-        });
+        act(() => env.editor.getModel()!.setValue("latest edit"));
 
         view.rerender(<TextEditor tabId="text" payload={{ asset } as never} active={false} />);
         await waitFor(() => expect(env.write).toHaveBeenCalledTimes(1));
@@ -138,43 +159,272 @@ describe("text editor autosave", () => {
         env.write
             .mockResolvedValueOnce({ success: false, error: "Could not save" })
             .mockResolvedValueOnce({ success: false, error: "Could not save" });
-        const asset = {
-            id: "0f8a2c4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b", type: "other", source: "local", name: "notes.txt",
-        };
         const view = render(<TextEditor tabId="text" payload={{ asset } as never} active />);
         await waitFor(() => expect(env.createModel).toHaveBeenCalledWith("before", "plaintext"));
-        act(() => {
-            env.state.text = "latest edit";
-            env.state.change?.();
-        });
+        act(() => env.editor.getModel()!.setValue("latest edit"));
 
         await act(async () => env.state.commands?.reopenWith("gbk"));
 
         expect(env.write).toHaveBeenCalledWith(asset, "latest edit", "utf8");
         expect(env.read).toHaveBeenCalledTimes(1);
-        expect(env.state.text).toBe("latest edit");
+        expect(env.editor.getModel()!.getValue()).toBe("latest edit");
         expect(view.getByText("Could not save")).toBeTruthy();
 
         await act(async () => env.state.commands?.reopenWith("gbk"));
         expect(env.write).toHaveBeenCalledTimes(2);
         expect(env.read).toHaveBeenCalledTimes(1);
-        expect(env.state.text).toBe("latest edit");
+        expect(env.editor.getModel()!.getValue()).toBe("latest edit");
     });
 
     it("reopens after saving a pending edit successfully", async () => {
-        const asset = {
-            id: "0f8a2c4e-1b3d-4e5f-8a9b-0c1d2e3f4a5b", type: "other", source: "local", name: "notes.txt",
-        };
         render(<TextEditor tabId="text" payload={{ asset } as never} active />);
         await waitFor(() => expect(env.createModel).toHaveBeenCalledWith("before", "plaintext"));
-        act(() => {
-            env.state.text = "latest edit";
-            env.state.change?.();
-        });
+        act(() => env.editor.getModel()!.setValue("latest edit"));
 
         await act(async () => env.state.commands?.reopenWith("gbk"));
 
         expect(env.write).toHaveBeenCalledWith(asset, "latest edit", "utf8");
         expect(env.read).toHaveBeenCalledTimes(2);
+    });
+});
+
+async function openEditor(expected: string) {
+    const previous = env.editor.getModel();
+    const view = render(<TextEditor tabId="text" payload={{ asset } as never} active />);
+    await waitFor(() => expect(env.editor.getModel()).not.toBe(previous));
+    expect(env.editor.getModel()!.getValue()).toBe(expected);
+    return view;
+}
+
+async function openGbkFile() {
+    const path = join(tmpdir(), `text-editor-${randomUUID()}.txt`);
+    const bytes = encodeTextBytes("中文", "gbk");
+    writeFileSync(path, bytes, { flag: "wx" });
+    onTestFinished(() => unlinkSync(path));
+    env.readRaw.mockImplementation(async () => ({ ok: true, data: new Uint8Array(readFileSync(path)) }));
+    env.read.mockImplementation(async (_, encoding) => ({ ok: true, data: decodeTextBytes(readFileSync(path), encoding) }));
+    env.write.mockImplementation(async (_, text, encoding) => {
+        writeFileSync(path, encodeTextBytes(text, encoding));
+        return { success: true };
+    });
+    const decoded = bytes.toString("utf8");
+    expect(decoded).toContain("\uFFFD");
+    const view = await openEditor(decoded);
+    expect(env.read).toHaveBeenCalledWith("asset", "utf8");
+    return { view, path, bytes, decoded };
+}
+
+describe("reopen with encoding", () => {
+    it.each(["edited", "restored"])("preserves the %s buffer after a lossy decode", async source => {
+        const { view, path, bytes, decoded } = await openGbkFile();
+        const edited = `${decoded}-EDIT`;
+        act(() => env.editor.getModel()!.setValue(edited));
+        expect(env.setModified).toHaveBeenLastCalledWith("text", true);
+        if (source === "restored") {
+            view.unmount();
+            expect(env.showNotification).toHaveBeenCalledWith("assets.textEditor.unsavedHeld", "warning", { sticky: true });
+            await openEditor(edited);
+            expect(env.setModified).toHaveBeenLastCalledWith("text", true);
+        }
+        const model = env.editor.getModel();
+        env.read.mockClear();
+        env.showNotification.mockClear();
+        await act(async () => env.state.commands!.reopenWith("gbk"));
+
+        expect.soft(env.editor.getModel()!.getValue()).toBe(edited);
+        expect.soft(env.editor.getModel()).toBe(model);
+        expect.soft(env.setModified).toHaveBeenLastCalledWith("text", true);
+        expect.soft(env.read).not.toHaveBeenCalled();
+        expect.soft(env.patchAssetExtras).not.toHaveBeenCalled();
+        expect.soft(env.write).not.toHaveBeenCalled();
+        expect.soft(readFileSync(path)).toEqual(bytes);
+        expect.soft(env.showNotification).toHaveBeenCalledWith("workspace.shell.statusBar.unsavedChanges", "warning", expect.anything());
+    });
+
+    it("keeps an edit from a plugin while the new decoding is being read", async () => {
+        const { path, bytes, decoded } = await openGbkFile();
+        const model = env.editor.getModel()!;
+        const pending = Promise.withResolvers<{ ok: boolean; data: string }>();
+        env.read.mockReturnValueOnce(pending.promise);
+        await act(async () => env.state.commands!.reopenWith("gbk"));
+        expect(env.read).toHaveBeenLastCalledWith("asset", "gbk");
+
+        act(() => model.setValue(`${decoded}-EDIT`));
+        await act(async () => pending.resolve({ ok: true, data: "中文" }));
+
+        expect(env.editor.getModel()!.getValue()).toBe(`${decoded}-EDIT`);
+        expect(env.editor.getModel()).toBe(model);
+        expect(env.setModified).toHaveBeenLastCalledWith("text", true);
+        expect(env.patchAssetExtras).not.toHaveBeenCalled();
+        expect(env.write).not.toHaveBeenCalled();
+        expect(readFileSync(path)).toEqual(bytes);
+        expect(env.showNotification).toHaveBeenCalledWith("workspace.shell.statusBar.unsavedChanges", "warning", expect.anything());
+    });
+
+    it("reopens an unedited lossy decode using GBK", async () => {
+        const { path, bytes } = await openGbkFile();
+        const model = env.editor.getModel();
+        await act(async () => env.state.commands!.reopenWith("gbk"));
+
+        expect(env.editor.getModel()).not.toBe(model);
+        expect(env.editor.getModel()!.getValue()).toBe("中文");
+        expect(env.patchAssetExtras).toHaveBeenCalledWith(asset, { textEncoding: "gbk" });
+        expect(env.setModified).toHaveBeenLastCalledWith("text", false);
+        expect(env.write).not.toHaveBeenCalled();
+        expect(readFileSync(path)).toEqual(bytes);
+    });
+
+    it("allows an explicit save with encoding and then reopens the saved text", async () => {
+        const { path, decoded } = await openGbkFile();
+        const edited = `${decoded}-EDIT`;
+        act(() => env.editor.getModel()!.setValue(edited));
+        await act(async () => env.state.commands!.saveWith("utf8bom"));
+        expect(env.write).toHaveBeenCalledWith(asset, edited, "utf8bom");
+        expect(readFileSync(path)).toEqual(encodeTextBytes(edited, "utf8bom"));
+        expect(env.setModified).toHaveBeenLastCalledWith("text", false);
+
+        await act(async () => env.state.commands!.reopenWith("utf8"));
+        expect(env.read).toHaveBeenCalledTimes(2);
+        expect(env.editor.getModel()!.getValue()).toBe(edited);
+        expect(env.write).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps edits made while the pre-reopen write is pending", async () => {
+        const pending = Promise.withResolvers<{ success: boolean }>();
+        env.write.mockReturnValueOnce(pending.promise);
+        await openEditor("before");
+        const model = env.editor.getModel()!;
+        act(() => model.setValue("first"));
+        act(() => env.state.commands!.reopenWith("gbk"));
+        expect(env.write).toHaveBeenCalledWith(asset, "first", "utf8");
+        act(() => model.setValue("first-EDIT"));
+        await act(async () => pending.resolve({ success: true }));
+
+        expect.soft(env.editor.getModel()!.getValue()).toBe("first-EDIT");
+        expect.soft(env.setModified).toHaveBeenLastCalledWith("text", true);
+        expect.soft(env.patchAssetExtras).not.toHaveBeenCalled();
+        expect.soft(env.read).toHaveBeenCalledTimes(1);
+    });
+});
+
+function reopenGbkFromMenu() {
+    fireEvent.click(screen.getByRole("button", { name: "assets.textEditor.encodingLabel" }));
+    fireEvent.click(screen.getByText("assets.textEditor.reopenWithEncoding"));
+    fireEvent.click(screen.getByText("GBK"));
+}
+
+async function runAutosave() {
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+}
+
+async function openWithDelayedSave() {
+    const path = join(tmpdir(), `text-editor-${randomUUID()}.txt`);
+    writeFileSync(path, "abc", { flag: "wx" });
+    onTestFinished(() => unlinkSync(path));
+    const first = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<void>();
+    env.read.mockImplementation(async (_, encoding) => {
+        if (encoding === "gbk") await read.promise;
+        return { ok: true, data: decodeTextBytes(readFileSync(path), encoding) };
+    });
+    env.write.mockImplementation(async (_, text, encoding) => {
+        if (text === "first") await first.promise;
+        writeFileSync(path, encodeTextBytes(text, encoding));
+        return { success: true };
+    });
+    const view = render(<>
+        <TextEditor tabId={getTextEditorTabId(asset.id)} payload={{ asset } as never} active />
+        <TextEncodingEntry />
+    </>);
+    await waitFor(() => expect(env.editor.getModel()?.getValue()).toBe("abc"));
+    vi.useFakeTimers();
+    const model = env.editor.getModel()!;
+    act(() => model.setValue("first"));
+    return { view, model, first, read, path };
+}
+
+describe("encoding menu during a save", () => {
+    it.each(["before", "during"])("keeps edits typed %s the reopen request", async timing => {
+        const { model, first, read, path } = await openWithDelayedSave();
+        if (timing === "before") {
+            await runAutosave();
+        } else {
+            reopenGbkFromMenu();
+        }
+        expect(env.write).toHaveBeenCalledWith(asset, "first", "utf8");
+        act(() => model.setValue("first-EDIT"));
+        if (timing === "before") reopenGbkFromMenu();
+        // Give the second debounce time to fire while the first write is blocked.
+        await runAutosave();
+        expect.soft(env.setModified).toHaveBeenLastCalledWith(getTextEditorTabId(asset.id), true);
+        expect.soft(env.read).toHaveBeenCalledTimes(1);
+        await act(async () => first.resolve());
+        await act(async () => read.resolve());
+
+        expect.soft(readFileSync(path, "utf8")).toBe("first-EDIT");
+        expect.soft(env.editor.getModel()!.getValue()).toBe("first-EDIT");
+        expect(env.write).toHaveBeenCalledTimes(2);
+        expect(env.setModified).toHaveBeenLastCalledWith(getTextEditorTabId(asset.id), false);
+        if (timing === "before") {
+            expect(env.editor.getModel()).not.toBe(model);
+            expect(env.patchAssetExtras).toHaveBeenCalledWith(asset, { textEncoding: "gbk" });
+        } else {
+            expect(env.editor.getModel()).toBe(model);
+            expect(env.read).toHaveBeenCalledTimes(1);
+            expect(env.patchAssetExtras).not.toHaveBeenCalled();
+            expect(env.showNotification).toHaveBeenCalledWith("workspace.shell.statusBar.unsavedChanges", "warning", expect.anything());
+        }
+    });
+
+    it("keeps a newer model version even if autosave finished during the read", async () => {
+        const { model, first, read, path } = await openWithDelayedSave();
+        await runAutosave();
+        reopenGbkFromMenu();
+        await act(async () => first.resolve());
+        expect(env.read).toHaveBeenLastCalledWith("asset", "gbk");
+
+        act(() => model.setValue("first-EDIT"));
+        await runAutosave();
+        expect(env.setModified).toHaveBeenLastCalledWith(getTextEditorTabId(asset.id), false);
+        await act(async () => read.resolve());
+
+        expect(env.editor.getModel()).toBe(model);
+        expect(readFileSync(path, "utf8")).toBe("first-EDIT");
+        expect(env.patchAssetExtras).not.toHaveBeenCalled();
+        expect(env.showNotification).toHaveBeenCalledWith("workspace.shell.statusBar.unsavedChanges", "warning", expect.anything());
+    });
+
+    it("holds the latest edit if its queued write and close retry fail", async () => {
+        const { view, model, first, path } = await openWithDelayedSave();
+        await runAutosave();
+        act(() => model.setValue("first-EDIT"));
+        env.write.mockRejectedValueOnce(new Error("disk full")).mockResolvedValueOnce({ success: false });
+        reopenGbkFromMenu();
+        await act(async () => first.resolve());
+
+        expect(env.editor.getModel()).toBe(model);
+        expect(model.getValue()).toBe("first-EDIT");
+        expect(readFileSync(path, "utf8")).toBe("first");
+        expect(env.setModified).toHaveBeenLastCalledWith(getTextEditorTabId(asset.id), true);
+        expect(env.read).toHaveBeenCalledTimes(1);
+        expect(env.patchAssetExtras).not.toHaveBeenCalled();
+        expect(view.getByText("assets.textEditor.saveFailed")).toBeTruthy();
+        await act(async () => view.unmount());
+        expect(takeUnsavedText(asset.id)).toBe("first-EDIT");
+    });
+
+    it("keeps a draft when the tab closes while the reopen write is still queued", async () => {
+        const { view, model, first } = await openWithDelayedSave();
+        await runAutosave();
+        act(() => model.setValue("first-EDIT"));
+        env.write.mockResolvedValueOnce({ success: false });
+        reopenGbkFromMenu();
+        view.unmount();
+        await act(async () => first.resolve());
+
+        expect(env.write).toHaveBeenCalledTimes(2);
+        expect(env.read).toHaveBeenCalledTimes(1);
+        expect(takeUnsavedText(asset.id)).toBe("first-EDIT");
+        expect(env.showNotification).toHaveBeenCalledWith("assets.textEditor.unsavedHeld", "warning", { sticky: true });
     });
 });

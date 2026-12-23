@@ -12,9 +12,14 @@
     "ja": {
       "name": "テキストエフェクト",
       "description": "台詞のテキストに付ける行内エフェクト。太字と同じくテキストツールバーで設定する。文字の揺れを含む"
+    },
+    "zh-Hant": {
+      "name": "文本效果",
+      "description": "對白文本的行內效果，像粗體一樣在文本工具列中設定，包括文字抖動"
     }
   },
   "publisher": "NarraLeaf Studio",
+  "icon": "icon.png",
   "entries": {
     "studio": "main.js",
     "runtime": "runtime.js"

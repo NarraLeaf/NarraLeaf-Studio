@@ -11,7 +11,7 @@ import { Character } from "./Character";
 import type { PortraitCrop, StoredCharacter } from "./types";
 
 /**
- * Framing dialog avatars on the head the model finds: the Characters panel's "Auto-frame all", the
+ * Framing dialog avatars on the head the detector finds: the Characters panel's "Auto-frame all", the
  * button beside a portrait's framing, the character editor after a picture is added or replaced, and
  * the `character_avatars_autoframe` agent tool all run this.
  *
@@ -22,7 +22,8 @@ import type { PortraitCrop, StoredCharacter } from "./types";
  * of framing that would need its own rank in the bake's order.
  *
  * Each character lands as one step of undo through `commitCharacterRecord`, shaped on a fresh copy of
- * the live record at that moment: detection takes seconds, and an edit made meanwhile is kept.
+ * the live record at that moment: detection takes seconds, and an edit made meanwhile is kept. The
+ * run that follows a picture the author added or replaced is part of that edit's step.
  */
 
 /** Locates a head in a stack of layers drawn centred; null when there is none. */
@@ -64,6 +65,8 @@ export type AutoFramePlanItem = {
     /** The asset ids to draw, bottom to top. */
     layers: string[];
     skip?: AutoFrameSkip;
+    /** The framing it had when the plan was read, null for none; what `autoFrameAvatars` writes over. */
+    framing: PortraitCrop | null;
 };
 
 /**
@@ -84,17 +87,28 @@ export function planAutoFrame(character: Character, overwrite: boolean): AutoFra
             ? appearance.getPose(target.selection.poseId)?.name ?? target.key
             : Object.values(target.selection.tags ?? {}).map(tag => tagNames.get(tag) ?? tag).join("+");
         const layers = appearance.resolveDrawList(target.selection).filter((asset): asset is string => Boolean(asset));
-        const ownFraming = Boolean(entry?.portrait)
-            || Boolean(target.selection.poseId && appearance.getPose(target.selection.poseId)?.portrait);
+        const framing = framingOf(character, target.key, target.selection);
         const skip: AutoFrameSkip | undefined = entry?.overrideAssetId?.trim()
             ? "override"
             : layers.length === 0
                 ? "empty"
-                : ownFraming && !overwrite
+                : framing && !overwrite
                     ? "framed"
                     : undefined;
-        return { key: target.key, label, selection: target.selection, layers, skip };
+        return { key: target.key, label, selection: target.selection, layers, skip, framing };
     });
+}
+
+/** The framing a differential has of its own: the bake's order, an avatar entry's before a pose's. */
+function framingOf(character: Character, key: string, selection: CharacterAvatarTarget["selection"]): PortraitCrop | null {
+    const appearance = character.profile.appearance;
+    return appearance.getAvatar(key)?.portrait
+        ?? (selection.poseId ? appearance.getPose(selection.poseId)?.portrait : undefined)
+        ?? null;
+}
+
+function sameFraming(a: PortraitCrop | null, b: PortraitCrop | null): boolean {
+    return a === null || b === null ? a === b : sameCrop(a, b);
 }
 
 /**
@@ -127,6 +141,8 @@ export type AutoFrameOptions = {
     overwrite: boolean;
     detect: HeadFrameDetector;
     onProgress?: (done: number, total: number) => void;
+    /** The run follows an edit of the pictures it looks at, and belongs to that edit's step of undo. */
+    followsArtEdit?: boolean;
     /** Asked before each character is written; throwing stops the run there. */
     beforeCommit?: () => void;
 };
@@ -139,7 +155,7 @@ async function decodeLayer(assets: AssetsService, assetId: string): Promise<Imag
     return createImageBitmap(new Blob([new Uint8Array((fetched.data as { data: Uint8Array }).data)])).catch(() => null);
 }
 
-/** Let the window paint between pictures: inference holds this thread for a quarter of a second. */
+/** Let the window paint between pictures: looking at one holds this thread for a fraction of a second. */
 const yieldToWindow = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 export async function autoFrameAvatars(ctx: WorkspaceContext, options: AutoFrameOptions): Promise<AutoFrameReport> {
@@ -195,11 +211,31 @@ export async function autoFrameAvatars(ctx: WorkspaceContext, options: AutoFrame
             options.beforeCommit?.();
             // The live record now, not the one the plan was read from.
             const live = cast.getCharacter(character.profile.getId());
-            if (live) {
+            // Looking at the pictures takes seconds. A framing the author placed meanwhile is theirs,
+            // and one found on a picture that was replaced or taken back since is of nothing.
+            const drawn = live ? captureAvatarLooks(live) : new Map<string, readonly string[]>();
+            for (const item of items) {
+                if (frames.has(item.key) && !sameLayers(drawn.get(item.key), item.layers)) {
+                    frames.delete(item.key);
+                    outcomes.splice(outcomes.findIndex(outcome => outcome.key === item.key), 1);
+                    report.framed--;
+                    continue;
+                }
+                if (live && frames.has(item.key) && !sameFraming(item.framing, framingOf(live, item.key, item.selection))) {
+                    frames.delete(item.key);
+                    outcomes[outcomes.findIndex(outcome => outcome.key === item.key)] = { key: item.key, label: item.label, result: "skipped", reason: "framed" };
+                    report.framed--;
+                    report.kept++;
+                }
+            }
+            if (live && frames.size > 0) {
                 cast.commitCharacterRecord(applyAutoFrames(live, frames), {
                     key: "characters.history.autoFrameAvatars",
                     params: { name: live.profile.getName() },
-                });
+                }, options.followsArtEdit ? before => {
+                    const earlier = captureAvatarLooks(before);
+                    return [...frames.keys()].every(key => !sameLayers(earlier.get(key), drawn.get(key)));
+                } : undefined);
             }
         }
         report.characters.push({ characterId: character.profile.getId(), name: character.profile.getName(), outcomes });
@@ -303,7 +339,7 @@ export async function runAutoFrame(
         const report = await autoFrameAvatars(ctx, {
             ...options,
             onProgress: (done, total) => {
-                // The fraction is real from the first picture on; before it the model is loading.
+                // The fraction is real from the first picture on; before it the detector is loading.
                 if (done > 0 && total > 0) {
                     consoleService?.setProgress(AVATAR_CONSOLE_CHANNEL, { value: done / total, indeterminate: false });
                 }
@@ -363,15 +399,19 @@ export function captureAvatarLooks(character: Character): AvatarLooks {
     return new Map(planAutoFrame(character, true).map(item => [item.key, item.layers]));
 }
 
+function sameLayers(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+    return a?.join("|") === b?.join("|");
+}
+
 function sameCrop(a: PortraitCrop, b: PortraitCrop): boolean {
     return Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.y - b.y) < 1e-6 && Math.abs(a.w - b.w) < 1e-6 && Math.abs(a.h - b.h) < 1e-6;
 }
 
 /**
- * The differentials whose avatar should be framed by the model now that an art edit changed what
- * they draw: those with no framing of their own, and those whose framing is exactly what the model
+ * The differentials whose avatar should be framed by the detector now that an art edit changed what
+ * they draw: those with no framing of their own, and those whose framing is exactly what the detector
  * found on the previous art (so Studio placed it, and it belongs to pictures that are gone). A
- * framing the author placed or moved in the framing box does not match the model's and is kept, as
+ * framing the author placed or moved in the framing box does not match the detector's and is kept, as
  * is a drawn avatar override.
  */
 export async function avatarKeysAfterArtChange(
@@ -381,15 +421,13 @@ export async function avatarKeysAfterArtChange(
     detect: HeadFrameDetector,
 ): Promise<string[]> {
     const assets = ctx.services.get<AssetsService>(Services.Assets);
-    const appearance = character.profile.appearance;
     const keys: string[] = [];
     for (const item of planAutoFrame(character, true)) {
         const previous = before.get(item.key);
-        if (item.skip || (previous && previous.join("|") === item.layers.join("|"))) {
+        if (item.skip || (previous && sameLayers(previous, item.layers))) {
             continue;
         }
-        const own = appearance.getAvatar(item.key)?.portrait
-            ?? (item.selection.poseId ? appearance.getPose(item.selection.poseId)?.portrait : undefined);
+        const own = item.framing;
         if (!own) {
             keys.push(item.key);
             continue;
@@ -427,8 +465,8 @@ function whenIdle(): Promise<void> {
 /**
  * Frame the dialog avatars an art edit affected (`avatarKeysAfterArtChange`), so the author does not
  * have to press Auto-frame: run by the character editor right after a picture is added or replaced,
- * which is the author's own action. One step of undo, as any run; the console bar shows it without
- * opening the console. Resolves with the report, or null when there was nothing to frame.
+ * which is the author's own action. Part of that edit's step of undo; the console bar shows it
+ * without opening the console. Resolves with the report, or null when there was nothing to frame.
  */
 export async function autoFrameAfterArtChange(
     ctx: WorkspaceContext,
@@ -443,7 +481,7 @@ export async function autoFrameAfterArtChange(
     for (;;) {
         await whenIdle();
         try {
-            return await runAutoFrame(ctx, { characterIds: [character.profile.getId()], keys, overwrite: true, detect });
+            return await runAutoFrame(ctx, { characterIds: [character.profile.getId()], keys, overwrite: true, detect, followsArtEdit: true });
         } catch (error) {
             // Another run started between the wait and this one; wait for it too.
             if (!(error instanceof AutoFrameBusyError)) throw error;

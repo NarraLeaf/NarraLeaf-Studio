@@ -12,9 +12,14 @@
     "ja": {
       "name": "ギャラリー",
       "description": "CG ギャラリー、シーン回想、音楽とボイスの鑑賞などのおまけ画面を作成し、ブループリントから制御する"
+    },
+    "zh-Hant": {
+      "name": "畫廊",
+      "description": "製作 CG 畫廊、場景回想、音樂與配音鑑賞等附加內容介面，並由藍圖驅動"
     }
   },
   "publisher": "NarraLeaf Studio",
+  "icon": "icon.png",
   "entries": {
     "studio": "main.js",
     "runtime": "runtime.js"
@@ -59,7 +64,8 @@
         "name": "Gallery entry",
         "localized": {
           "zh": "画廊条目",
-          "ja": "ギャラリーの項目"
+          "ja": "ギャラリーの項目",
+          "zh-Hant": "畫廊項目"
         },
         "fields": [
           {
@@ -161,7 +167,8 @@
         "name": "Gallery variant",
         "localized": {
           "zh": "画廊变体",
-          "ja": "ギャラリーのバリアント"
+          "ja": "ギャラリーのバリアント",
+          "zh-Hant": "畫廊變體"
         },
         "fields": [
           {
@@ -231,7 +238,8 @@
         "name": "Gallery group",
         "localized": {
           "zh": "画廊分组",
-          "ja": "ギャラリーのグループ"
+          "ja": "ギャラリーのグループ",
+          "zh-Hant": "畫廊群組"
         },
         "fields": [
           {

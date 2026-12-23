@@ -349,12 +349,20 @@ export class AgentManager implements AgentMainToolHost {
 
     /** A workspace's report. Called by the IPC handler; `tools` is whatever the window sent. */
     public async reportPluginTools(window: AppWindow<WindowAppType.Workspace>, tools: unknown): Promise<void> {
+        if (this.app.isCommandLineRun()) {
+            // A job serves no agent, so nobody would be offered these, and it never loads the settings
+            // that say which plugins are switched off. Kept, they were read against those settings when
+            // the job's window closed, and the error ended a build that was still being written.
+            return;
+        }
         const sequence = (this.pluginToolReportSequence.get(window) ?? 0) + 1;
         this.pluginToolReportSequence.set(window, sequence);
         const shaped = Array.isArray(tools)
             ? tools.slice(0, 500).map(readAgentPluginToolDescriptor).filter((tool): tool is AgentPluginToolDescriptor => tool !== null)
             : [];
         const checked = shaped.length > 0 ? await this.declaredPluginTools(shaped) : [];
+        // A workspace restored at launch can report before start-up has read the settings.
+        await this.store.load();
         if (this.pluginToolReportSequence.get(window) !== sequence || window.isClosed()) {
             // A newer report is being checked, or there is no window left to hold these.
             return;
@@ -402,6 +410,9 @@ export class AgentManager implements AgentMainToolHost {
 
     /** The plugin tools `tools/list` offers: open workspaces' reports, first report wins a name, blocked plugins left out. */
     private pluginTools(): AgentPluginToolDescriptor[] {
+        if (this.reportedPluginTools.size === 0) {
+            return [];
+        }
         const blocked = new Set(this.store.current.blockedPluginTools);
         const byName = new Map<string, AgentPluginToolDescriptor>();
         for (const window of this.workspaceWindows()) {
@@ -869,7 +880,7 @@ export class AgentManager implements AgentMainToolHost {
         context: AgentCallContext,
     ): Promise<{ result: AgentCallResult; answeredInMain: boolean }> {
         const inMain = (result: AgentCallResult) => ({ result, answeredInMain: true });
-        if (tool.write && !this.policy().writesEnabled) {
+        if (tool.write && !this.policy().writesEnabled && context.writesConfirmed !== true) {
             return inMain(agentRefusal(
                 "writes_disabled",
                 `${tool.name} changes the project, and the author has not allowed agents to change projects.`,
@@ -1051,12 +1062,19 @@ export class AgentManager implements AgentMainToolHost {
         // start the call once it has passed - a call still queued behind a long one by then is one
         // the agent has been told timed out, and may already be retrying.
         const deadline = Date.now() + timeoutMs;
+        const policy = { ...this.policy(), projectTrusted };
+        // The workspace checks the same switch again (`gateAgentCall`), so a write the author
+        // confirmed one call at a time has to reach it as allowed, or main would let a call
+        // through that the workspace then refuses.
+        if (context.writesConfirmed === true) {
+            policy.writesEnabled = true;
+        }
         const request: AgentCallRequest = {
             callId: crypto.randomUUID(),
             tool,
             args,
             clientName: context.clientName,
-            policy: { ...this.policy(), projectTrusted },
+            policy,
             deadline,
         };
         this.inFlight.set(request.callId, { window, clientName: context.clientName, deadline, timeoutMs });

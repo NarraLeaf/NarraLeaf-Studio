@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import React, { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FLOATING_OWN_KEYS_ATTRIBUTE, openFloatingLayerCount, useFloatingLayer, type FloatingFocusScope } from "./floatingLayer";
+import { FLOATING_OWN_KEYS_ATTRIBUTE, FLOATING_TAB_END_ATTRIBUTE, focusFirstInLayer, openFloatingLayerCount, useFloatingLayer, type FloatingFocusScope } from "./floatingLayer";
 import { HostWindowProvider } from "./hostWindow";
 
 /**
@@ -343,5 +343,35 @@ describe("a layer in another window", () => {
         expect(doc.activeElement).toBe(trigger);
         view.unmount();
         frame.remove();
+    });
+});
+
+describe("a dialog that ends in a frame", () => {
+    function open() {
+        const view = render(
+            <Popover scope="trap" initiallyOpen>
+                <button data-testid="close">close</button>
+                <iframe data-testid="frame" title="contents" />
+                <span data-testid="end" tabIndex={0} {...{ [FLOATING_TAB_END_ATTRIBUTE]: "" }} onFocus={event => focusFirstInLayer(event.currentTarget)} />
+            </Popover>,
+        );
+        return { close: view.getByTestId("close"), frame: view.getByTestId("frame"), end: view.getByTestId("end") };
+    }
+
+    it("lets Tab go on into the frame, and comes to it backwards from the top", () => {
+        const { close, frame } = open();
+        close.focus();
+        // Left to the browser, which goes from here to what is in the frame.
+        const forwards = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+        close.dispatchEvent(forwards);
+        expect(forwards.defaultPrevented).toBe(false);
+        press("Tab", { shiftKey: true });
+        expect(document.activeElement).toBe(frame);
+    });
+
+    it("goes round to the top when Tab leaves the frame, where no key is heard", () => {
+        const { close, end } = open();
+        end.focus();
+        expect(document.activeElement).toBe(close);
     });
 });

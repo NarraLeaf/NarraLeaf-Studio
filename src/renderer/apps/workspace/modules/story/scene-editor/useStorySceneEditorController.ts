@@ -46,6 +46,8 @@ import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { UuidService } from "@/lib/workspace/services/core/UuidService";
 import type { SaveStatusService } from "@/lib/workspace/services/autosave/SaveStatusService";
 import type { StoryService } from "@/lib/workspace/services/story/StoryService";
+import { BlockLaterTimeout, createBlockWait, isBlockLater, type BlockWait } from "@/lib/story/pluginActionBlockLater";
+import { committedSlot, slotStillStands } from "./storyInsertSlotStanding";
 import { FocusArea } from "@/lib/workspace/services/ui/types";
 import type { StorySceneEditorDraftJump, StorySceneEditorTabPayload } from "./storySceneEditorTabId";
 import { writeStoryJumpLine } from "./storyJumpLine";
@@ -67,6 +69,7 @@ import type { StoryPuppetVocabulary } from "./storyCommandValues";
 import { canAcceptChildren, canPlaceBlockUnder, collectTempSpeakers, collectUnresolvedSpeakerRows, narrowToOneUnresolvedSpeaker, promoteTempSpeakerEdits, rebindSpeakersInBlocks, setSpeakerOnBlocks } from "@/lib/workspace/services/story/storyModel";
 import { CHARACTERS_PANEL_ID } from "../../characters";
 import { PROPERTIES_PANEL_ID } from "../../properties/propertiesPanelId";
+import { requestNamedRename } from "../../refactor/renameRequests";
 import {
     annotateDialogueGroups,
     annotateNestingBranches,
@@ -85,6 +88,8 @@ import {
     getInsertionTargetAfter,
     getTextSegment,
     hasInspector,
+    handRowOver,
+    handSelectionOver,
     rewritesRowInPlace,
     storyRowActivation,
     storyRowLineEdit,
@@ -94,6 +99,7 @@ import {
     updateTextPayload,
     narrationAsDialogue,
 } from "./storySceneBlockUtils";
+import { contextForRowLine, rewriteRowFromLine } from "./storyRowRewrite";
 import { isInteractiveTarget, isTextInputActive } from "./storySceneDom";
 import { clickSelectsRow, isPlainRowPress, nextRowSelection, pressSelectsRow, rowDragEngaged } from "./storyRowSelectionGesture";
 import type { StoryRevealIntent, StoryRevealTarget, StoryRowRevealRequest } from "./storyRowReveal";
@@ -873,6 +879,11 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
      * hand each row a table that had not changed. See `storyRowIdentity`.
      */
     const stableCommandContext = useContentStable(commandContext);
+    /** The context the open slot's line is read against; see {@link contextForRowLine}. */
+    const rewrittenRow = editorMode.kind === "insert" && editorMode.slot.rewritesRow && editorMode.slot.replaceBlockId
+        ? scene?.blocks[editorMode.slot.replaceBlockId]
+        : undefined;
+    const slotCommandContext = useMemo(() => contextForRowLine(stableCommandContext, rewrittenRow), [rewrittenRow, stableCommandContext]);
     /**
      * The document wrapper the ROWS get: the live one, held at one identity for as long as everything
      * a row reads out of it still says the same. The command context is that list — scene names,
@@ -1088,7 +1099,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
                 focusToken: Date.now(),
                 target: { parentId: block.parentId, beforeBlockId: block.id },
                 replaceBlockId: block.id,
-                ...(rewritesRow ? { rewritesRow: true as const } : {}),
+                ...(rewritesRow ? { rewritesRow: { line: insertDraftRef.current } } : {}),
             },
             initialValue: insertDraftRef.current,
             // Reopening a draft row lands with its completion menu open: the author is here
@@ -1448,7 +1459,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         );
     }, [recordHistory, sceneId, storyId, storyService]);
 
-    const updateSceneMetadata = useCallback((patch: StorySceneUpdate): boolean => {
+    const writeSceneMetadata = useCallback((patch: StorySceneUpdate): boolean => {
         if (!storyService || !storyId || !sceneId || !scene) {
             return false;
         }
@@ -1483,6 +1494,20 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
         return changed;
     }, [recordHistory, scene, sceneId, storyId, storyService, tabId, uiService]);
+
+    /**
+     * The scene card's writes. A name goes through the rename preview when a condition asks about the
+     * scene by it, and that answers later than this returns: false, so the box shows the name the
+     * scene has until the rename lands.
+     */
+    const updateSceneMetadata = useCallback((patch: StorySceneUpdate): boolean => {
+        const name = patch.name?.trim();
+        if (!name || !storyId || !sceneId || !scene || name === scene.name) {
+            return writeSceneMetadata(patch);
+        }
+        requestNamedRename({ kind: "scene", storyId, sceneId }, name, () => writeSceneMetadata(patch));
+        return false;
+    }, [scene, sceneId, storyId, writeSceneMetadata]);
 
     /**
      * One undo step per edit session, wherever in it the first write happens.
@@ -1557,12 +1582,12 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             freshContinuationRef.current = null;
             const previous = findPreviousSibling(scene, block.id);
             storyService.deleteBlock(storyId, sceneId, block.id);
-            if (previous) {
-                setActiveBlockId(previous.id);
-                setSelectedBlockIds(new Set([previous.id]));
-                selectionAnchorRef.current = previous.id;
-            }
-            setEditorMode({ kind: "idle" });
+            // Only while the row that goes is still the one the author is on. A click on another row
+            // selects it before this field blurs, and moving the selection here took it back again.
+            setActiveBlockId(current => handRowOver(current, block.id, previous?.id ?? null));
+            setSelectedBlockIds(current => handSelectionOver(current, block.id, previous?.id ?? null));
+            selectionAnchorRef.current = handRowOver(selectionAnchorRef.current, block.id, previous?.id ?? null);
+            setEditorMode(current => (current.kind === "text" && current.blockId === block.id ? { kind: "idle" } : current));
             return true;
         }
         const payload = block ? updateTextPayload(block, value, rich) : null;
@@ -2657,25 +2682,49 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         focusRoot();
     }, [editorMode, focusRoot, openRowForEditing, recordHistory, returnFromCharacterActionSlot, scene, sceneId, storyId, storyService]);
 
+    // The scene this editor is on, what is open in it and the insert it would make, as of the latest
+    // draw: a plugin block that arrives a moment after it was asked for is placed by these, not by
+    // the draw that asked.
+    const insertBlockRef = useRef(insertBlock);
+    insertBlockRef.current = insertBlock;
+    const sceneKeyRef = useRef("");
+    sceneKeyRef.current = `${storyId ?? ""}\n${sceneId ?? ""}`;
+    const drawnRef = useRef({ editorMode, scene });
+    drawnRef.current = { editorMode, scene };
+    const pluginBlockWaitRef = useRef<BlockWait | null>(null);
+    pluginBlockWaitRef.current ??= createBlockWait();
+    // With the tab gone there is nowhere for a block still on its way to go.
+    useEffect(() => () => pluginBlockWaitRef.current?.cancel(), []);
+
     /**
-     * Build a block from a plugin-registered story action. The registration's
-     * createBlock output is normalized defensively (fresh tree linkage) so a
+     * Build a block from a plugin-registered story action and hand it to `place`. The
+     * registration's createBlock output is normalized defensively (fresh tree linkage) so a
      * misbehaving plugin cannot corrupt the scene's block graph.
+     *
+     * True when the action took the request. Its block is usually placed before this returns; the
+     * block of a plugin that runs in a frame of its own arrives a moment later (see
+     * `blockLater`), and is placed then, if the editor is still on the scene it was asked for and
+     * `stillWanted` says the place it was asked for still stands.
      */
-    const createPluginActionBlock = useCallback((actionId: string, initialText?: string): StoryBlock | null => {
-        if (!storyService || !uuidService) {
-            return null;
+    const placePluginActionBlock = useCallback((
+        actionId: string,
+        initialText: string | undefined,
+        place: (block: StoryBlock) => void,
+        stillWanted: () => boolean,
+    ): boolean => {
+        const wait = pluginBlockWaitRef.current;
+        if (!storyService || !uuidService || !wait) {
+            return false;
+        }
+        if (wait.isExpecting(actionId)) {
+            return true;
         }
         const registration = storyService.getPluginAction(actionId);
         if (!registration) {
             uiService?.notifications.warning(`Story action is not available: ${actionId}`);
-            return null;
+            return false;
         }
-        try {
-            const block = registration.createBlock({
-                generateId: () => uuidService.generate(),
-                ...(initialText?.trim() ? { initialText } : {}),
-            });
+        const normalize = (block: StoryBlock): StoryBlock => {
             if (!block || typeof block !== "object" || typeof block.id !== "string" || !block.id.trim() || typeof block.kind !== "string") {
                 throw new Error("createBlock must return a story block");
             }
@@ -2684,11 +2733,37 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
                 parentId: null,
                 childrenIds: Array.isArray(block.childrenIds) ? block.childrenIds : [],
             };
+        };
+        const failed = (error: unknown): void => {
+            const reason = error instanceof BlockLaterTimeout
+                ? translate("story.pluginActionNoAnswer")
+                : error instanceof Error ? error.message : String(error);
+            uiService?.notifications.error(translate("story.pluginActionFailed", { name: registration.label }), reason);
+        };
+        let block: StoryBlock;
+        try {
+            const made = registration.createBlock({
+                generateId: () => uuidService.generate(),
+                ...(initialText?.trim() ? { initialText } : {}),
+            });
+            if (isBlockLater(made)) {
+                const askedOn = sceneKeyRef.current;
+                wait.expect({
+                    actionId,
+                    block: Promise.resolve(made).then(normalize),
+                    stillWanted: () => sceneKeyRef.current === askedOn && stillWanted(),
+                    place,
+                    failed,
+                });
+                return true;
+            }
+            block = normalize(made);
         } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            uiService?.notifications.error(`Story action failed: ${registration.label} (${message})`);
-            return null;
+            failed(error);
+            return false;
         }
+        place(block);
+        return true;
     }, [storyService, uiService, uuidService]);
 
     /**
@@ -2712,13 +2787,12 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         if (!best) {
             return false;
         }
-        const block = createPluginActionBlock(best.id, match[2] ?? "");
-        if (!block) {
-            return false;
-        }
-        insertBlock(block, editorMode.slot.afterBlockId, true, { target: editorMode.slot.target, replaceBlockId: editorMode.slot.replaceBlockId });
-        return true;
-    }, [createPluginActionBlock, editorMode, insertBlock, storyService]);
+        const slot = editorMode.slot;
+        const asked = committedSlot(slot, scene);
+        return placePluginActionBlock(best.id, match[2] ?? "", block => {
+            insertBlockRef.current(block, slot.afterBlockId, true, { target: slot.target, replaceBlockId: slot.replaceBlockId });
+        }, () => slotStillStands(asked, drawnRef.current.editorMode, drawnRef.current.scene));
+    }, [editorMode, placePluginActionBlock, scene, storyService]);
 
     /**
      * A speaker picked with `#` on an offered row replaces it with a row that is just as untaken:
@@ -2785,7 +2859,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         if (!canCommit(line)) {
             return false;
         }
-        const { args, issues } = resolveCommandLine(line, commandContext);
+        const { args, issues } = resolveCommandLine(line, slotCommandContext);
         if (issues.length > 0) {
             return false;
         }
@@ -2799,7 +2873,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             if (!scene || !uuidService) {
                 return false;
             }
-            const edit = spec.editScene(args, { generateId: () => uuidService.generate(), context: commandContext, scene });
+            const edit = spec.editScene(args, { generateId: () => uuidService.generate(), context: slotCommandContext, scene });
             if (!edit || !setSceneLayers(edit.layers)) {
                 return false;
             }
@@ -2830,11 +2904,30 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
                 return { parentId: replacing.parentId, beforeBlockId: index === -1 ? null : siblings[index + 1] ?? null };
             })()
             : null;
-        const built = spec.build(args, { generateId: () => uuidService.generate(), context: commandContext });
+        const builtIds: string[] = [];
+        const built = spec.build(args, {
+            generateId: () => {
+                const id = uuidService.generate();
+                builtIds.push(id);
+                return id;
+            },
+            context: slotCommandContext,
+        });
         // A committed row opened as its line stays that row when the line still builds one of its
-        // kind: the new payload goes into the row's own block, as an edit in the inspector would.
+        // kind: what the author changed on the line goes into the row's own block, as an edit in the
+        // inspector would, and the fields the line has no words for stay as they are.
         const rewritten = editorMode.slot.rewritesRow && replacing && rewritesRowInPlace(replacing, built) ? replacing : null;
-        const block = rewritten ? { ...built, id: rewritten.id, parentId: rewritten.parentId } : built;
+        const block = rewritten
+            ? rewriteRowFromLine({
+                row: rewritten,
+                before: toCanonicalCommandLine(editorMode.slot.rewritesRow!.line, slashAtAlias),
+                built,
+                commandId: line.def.commandId,
+                builtIds,
+                generateId: () => uuidService.generate(),
+                context: slotCommandContext,
+            })
+            : built;
         const openInspector = opensInspectorAfterCommit(spec, block);
         let seeded: StoryBlock | null = null;
         if (rewritten) {
@@ -2917,7 +3010,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             ? `✓ ${toDisplayedCommandLine(confirmation.source, slashAtAlias ? ALT_ACTION_TRIGGER : ACTION_TRIGGER)}`
             : undefined);
         return true;
-    }, [commandContext, createBlock, editorMode, focusRoot, insertBlock, openInsertInside, rewriteRowInPlace, scaffoldContainer, scene, sceneId, setSceneLayers, slashAtAlias, startInsertAfter, storyId, storyService, uuidService]);
+    }, [slotCommandContext, createBlock, editorMode, focusRoot, insertBlock, openInsertInside, rewriteRowInPlace, scaffoldContainer, scene, sceneId, setSceneLayers, slashAtAlias, startInsertAfter, storyId, storyService, uuidService]);
 
     /**
      * A pick from the slash menu. A spec command routes through the same commit path a typed line
@@ -2936,11 +3029,12 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
         // Strip the "/command " (or "@command ") prefix off the canonical line to keep the trailing text.
         const initialText = toCanonicalCommandLine(insertDraftRef.current, slashAtAlias).replace(/^\/\S*\s?/, "");
-        const block = createPluginActionBlock(commandId, initialText);
-        if (block) {
-            insertBlock(block, editorMode.slot.afterBlockId, true, { target: editorMode.slot.target, replaceBlockId: editorMode.slot.replaceBlockId });
-        }
-    }, [commitCommandFromInsert, createPluginActionBlock, editorMode, insertBlock, slashAtAlias]);
+        const slot = editorMode.slot;
+        const asked = committedSlot(slot, scene);
+        placePluginActionBlock(commandId, initialText, block => {
+            insertBlockRef.current(block, slot.afterBlockId, true, { target: slot.target, replaceBlockId: slot.replaceBlockId });
+        }, () => slotStillStands(asked, drawnRef.current.editorMode, drawnRef.current.scene));
+    }, [commitCommandFromInsert, editorMode, placePluginActionBlock, scene, slashAtAlias]);
 
     /**
      * Enter on a line with nothing on it: a blank row is written **where that line is**, and the line
@@ -3015,6 +3109,14 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
      */
     const resolveInsertLine = useCallback(() => {
         if (editorMode.kind !== "insert") {
+            return;
+        }
+        // A committed row reopened as its line and left as it was is that row, untouched - with a line
+        // that no longer resolves included, or Enter would turn a row naming a deleted image into a
+        // draft of its own text. The caret moves on, as it does from any other line.
+        const { rewritesRow, replaceBlockId } = editorMode.slot;
+        if (rewritesRow && replaceBlockId && insertDraftRef.current.trimEnd() === rewritesRow.line.trimEnd()) {
+            startInsertAfter(replaceBlockId, true);
             return;
         }
         // A verb still in its abbreviated form - the author pressed Enter without finishing the word -
@@ -3093,10 +3195,18 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             return;
         }
         if (!spec?.build || !uuidService) {
-            const block = createPluginActionBlock(commandId);
-            if (block) {
-                insertBlock(block, activeBlockId, true);
-            }
+            // After the row the author is on. Once they have moved to another, or started on
+            // something in this one, a row landing here would pull them away from it.
+            placePluginActionBlock(
+                commandId,
+                undefined,
+                block => insertBlockRef.current(block, activeBlockId, true),
+                () => {
+                    const open = drawnRef.current.editorMode;
+                    return activeBlockIdRef.current === activeBlockId
+                        && (open === editorMode || (open.kind === "idle" && editorMode.kind === "idle"));
+                },
+            );
             return;
         }
         const block = spec.build({}, { generateId: () => uuidService.generate(), context: commandContext });
@@ -3109,7 +3219,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         if (!openInspector && isTextEditableBlock(block)) {
             setEditorMode({ kind: "text", blockId: block.id, value: getTextSegment(block)?.value ?? "" });
         }
-    }, [activeBlockId, commandContext, createPluginActionBlock, createSceneLayer, insertBlock, scaffoldContainer, uuidService]);
+    }, [activeBlockId, commandContext, createSceneLayer, editorMode, insertBlock, placePluginActionBlock, scaffoldContainer, uuidService]);
 
     /**
      * Point a dialogue row at a speaker: a real character, a bare name, or nobody.
@@ -4286,7 +4396,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
     return {
         context, isInitialized, document, documentForRows, scene, loading,
         activeBlockId, selectedBlockIds, collapsedBlockIds, editorMode, addRowFocused, selectionRevision,
-        characters, commandContext: stableCommandContext, visibleRows, shouldRenderActiveInsertSlot,
+        characters, commandContext: stableCommandContext, slotCommandContext, visibleRows, shouldRenderActiveInsertSlot,
         density, setDensity, rowFilter, setRowFilter, rowFilterTallies,
         // How many rows the page would hold with the filter off. The one thing that tells an empty
         // editor apart from an entirely filtered-out one, which read identically before.

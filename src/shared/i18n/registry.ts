@@ -127,7 +127,7 @@ export type SetLocaleContributionsOptions = {
  * Collision policy (every violation is warned, never silent):
  *  - New locale (not a built-in): providing plugins own it; for a `(code, key)`
  *    last write wins, and overwriting another plugin's value warns.
- *  - Built-in locale (`en`/`zh`): a plugin may FILL any key the baseline does
+ *  - Built-in locale (`en`/`zh`/`zh-Hant`/`ja`): a plugin may FILL any key the baseline does
  *    not itself provide (free). Overriding a baseline-satisfied key is
  *    DISALLOWED — the baseline wins and a warning is emitted.
  */

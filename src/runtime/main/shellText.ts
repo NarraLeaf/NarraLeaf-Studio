@@ -1,7 +1,7 @@
 import { pickPreferredLocale } from "@shared/i18n/preferredLocale";
 
 /**
- * The few sentences the game's own process puts in front of a player, in the three languages
+ * The few sentences the game's own process puts in front of a player, in the four languages
  * Studio ships.
  *
  * Written out here rather than read from the catalog, and that is deliberate: `@shared/i18n`
@@ -16,7 +16,7 @@ import { pickPreferredLocale } from "@shared/i18n/preferredLocale";
  * player of an English game is told what happened in Japanese.
  */
 
-export const SHELL_LOCALES = ["en", "zh", "ja"] as const;
+export const SHELL_LOCALES = ["en", "zh", "zh-Hant", "ja"] as const;
 
 export type ShellLocale = typeof SHELL_LOCALES[number];
 
@@ -90,6 +90,21 @@ const STRINGS: Record<ShellLocale, ShellStrings> = {
         pageDidNotStart: "游戏无法启动：部分游戏文件缺失或已损坏。重新安装游戏或许可以解决。",
         previewTitle: "{name} · 预览",
         previewAsShippedTitle: "{name} · 生产预览",
+    },
+    "zh-Hant": {
+        hangMessage: "遊戲沒有回應",
+        hangDetail: "重新啟動會回到遊戲的標題畫面。上次存檔之後的進度會遺失",
+        hangKeepWaiting: "繼續等待",
+        hangRestart: "重新啟動",
+        fatalClose: "遊戲將關閉",
+        logAt: "記錄位於 {path}",
+        windowStopped: "遊戲視窗已停止運作（{reason}）",
+        displayProcessExited: "遊戲的顯示程序已結束：{reason}（結束代碼 {exitCode}）",
+        contentTooNew: "此內容需要更新版本的遊戲",
+        contentNotApplied: "未套用：{files}",
+        pageDidNotStart: "遊戲無法啟動：部分遊戲檔案遺失或已損毀。重新安裝遊戲或許可以解決",
+        previewTitle: "{name} · 預覽",
+        previewAsShippedTitle: "{name} · 生產預覽",
     },
     ja: {
         hangMessage: "ゲームが応答しない",

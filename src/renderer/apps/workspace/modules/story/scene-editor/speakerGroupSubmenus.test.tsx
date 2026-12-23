@@ -151,6 +151,19 @@ describe("the speaker picker's cast groups as submenus", () => {
         expect(column()).toBeNull();
     });
 
+    it("highlight the speaker typed in full, wherever its group files it", () => {
+        const cast = [character("lead", "Annabel"), character("clerk", "Anna", "g-extras")];
+        const onChoose = vi.fn();
+        render(<CharacterSelectTrigger characters={cast} tempSpeakers={[]} characterId={undefined} speakerName={undefined} onChoose={onChoose} onCreateCharacter={vi.fn()} />);
+        fireEvent.click(screen.getByRole("button"));
+        fireEvent.change(field(), { target: { value: "An" } });
+        expect(highlighted()).toEqual(["lead"]);
+        fireEvent.change(field(), { target: { value: "Anna" } });
+        expect(highlighted()).toEqual(["clerk"]);
+        press("Enter");
+        expect(onChoose).toHaveBeenCalledWith({ characterId: "clerk" });
+    });
+
     it("list members under their group's name when the preference is off", () => {
         submenus = false;
         openPicker();

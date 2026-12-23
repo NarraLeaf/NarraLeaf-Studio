@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Namespace } from "@shared/types/ipc";
 import { STUDIO_CLIPBOARD_FORMATS } from "@shared/types/studioClipboard";
 import { UI_DOCUMENT_SCHEMA_VERSION, type UIDocument } from "@shared/types/ui-editor/document";
@@ -38,7 +38,7 @@ vi.mock("electron", () => ({
     },
 }));
 
-vi.mock("../permissions", () => ({ getDeniedApiCapability: () => null }));
+vi.mock("../permissions", () => ({ getDeniedApiCapability: () => null, isChannelOpenToWindow: () => true }));
 vi.mock("../../../utils/windowProjectRefusal", () => ({ reportWindowProjectRefusal: vi.fn() }));
 
 vi.mock("@/lib/app/bridge", () => ({
@@ -58,6 +58,12 @@ vi.mock("@/lib/app/bridge", () => ({
     },
 }));
 
+// Each window below loads its own copy of the clipboard modules, and those reach for a lot of the
+// editor that a copy never runs: the four interface languages, and the document service whole, for
+// one constant a paste passes. Without these two mocks that is some 650 modules rather than 220.
+vi.mock("@/lib/i18n", () => ({ translate: (key: string) => key, translateN: (key: string) => key }));
+vi.mock("@/lib/workspace/services/ui-editor/UIDocumentService", () => ({ IMPORT_PLACEMENT_FROM_SOURCE: "source" }));
+
 import { IPCRegistry } from "../ipcRegistry";
 import {
     ClipboardReadEditorSelectionHandler,
@@ -74,31 +80,25 @@ type RendererClipboard = {
 };
 type RendererSurface = { copyUiSurface: (service: unknown, graphs: null, surfaceId: string) => boolean };
 type RendererSurfaceClipboard = { setUiSurfaceClipboard: (item: null) => void };
-let a: RendererBridge;
-let b: RendererBridge;
-let aClipboard: RendererClipboard;
-let bClipboard: RendererClipboard;
-let aSurface: RendererSurface;
-let bSurface: RendererSurface;
-let aSurfaceClipboard: RendererSurfaceClipboard;
-let bSurfaceClipboard: RendererSurfaceClipboard;
-let services: { Localization: string; Uuid: string };
 const closedWindows = new Set<number>();
+host.currentWindow = () => windowContext.getStore() ?? 0;
 
-beforeAll(async () => {
-    host.currentWindow = () => windowContext.getStore() ?? 0;
+/** A window's own copy of the clipboard modules: nothing of it is shared with the other window's. */
+async function loadWindowModules() {
     vi.resetModules();
-    services = (await vi.importActual<{ Services: typeof services }>("@/lib/workspace/services/services")).Services;
-    aClipboard = await vi.importActual("@/lib/ui-editor/commands/uiEditorClipboard");
-    a = await vi.importActual("@/lib/ui-editor/commands/uiEditorClipboardBridge");
-    aSurface = await vi.importActual("@/lib/ui-editor/commands/uiSurfaceCommands");
-    aSurfaceClipboard = await vi.importActual("@/lib/ui-editor/commands/uiSurfaceClipboard");
-    vi.resetModules();
-    bClipboard = await vi.importActual("@/lib/ui-editor/commands/uiEditorClipboard");
-    b = await vi.importActual("@/lib/ui-editor/commands/uiEditorClipboardBridge");
-    bSurface = await vi.importActual("@/lib/ui-editor/commands/uiSurfaceCommands");
-    bSurfaceClipboard = await vi.importActual("@/lib/ui-editor/commands/uiSurfaceClipboard");
-});
+    return {
+        services: (await vi.importActual<{ Services: { Localization: string; Uuid: string } }>("@/lib/workspace/services/services")).Services,
+        clipboard: await vi.importActual<RendererClipboard>("@/lib/ui-editor/commands/uiEditorClipboard"),
+        bridge: await vi.importActual<RendererBridge>("@/lib/ui-editor/commands/uiEditorClipboardBridge"),
+        surface: await vi.importActual<RendererSurface>("@/lib/ui-editor/commands/uiSurfaceCommands"),
+        surfaceClipboard: await vi.importActual<RendererSurfaceClipboard>("@/lib/ui-editor/commands/uiSurfaceClipboard"),
+    };
+}
+
+// Loaded as the file is, like every other import, and not in a hook: how long the modules take to
+// transform depends on what else the machine is running, and a hook's timeout is counting.
+const { services, clipboard: aClipboard, bridge: a, surface: aSurface, surfaceClipboard: aSurfaceClipboard } = await loadWindowModules();
+const { clipboard: bClipboard, bridge: b, surface: bSurface, surfaceClipboard: bSurfaceClipboard } = await loadWindowModules();
 
 beforeEach(() => {
     host.handlers.clear();

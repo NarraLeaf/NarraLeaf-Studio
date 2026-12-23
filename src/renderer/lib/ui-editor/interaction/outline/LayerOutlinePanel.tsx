@@ -16,6 +16,7 @@ import { uiElementTypeAcceptsUserChildren, type UIElement } from "@shared/types/
 import { isComponentEditorVirtualRootId } from "@/lib/ui-editor/componentEditorRoot";
 import { isUIElementSelection } from "@services/ui/UIStore";
 import { type ContextMenuDef, useContextMenu } from "@/lib/components/elements/ContextMenu";
+import { useHostDocument } from "@/lib/components/layout";
 import { ShortcutContextMenu } from "@/apps/workspace/components/ui/ShortcutContextMenu";
 import { UI_EDITOR_MENU_SHORTCUTS } from "@/lib/ui-editor/context-menu/menuShortcutBindings";
 import type { InputDialog } from "@/lib/components/dialogs";
@@ -159,6 +160,9 @@ export function UILayersPanel({
     const initialDragPointRef = useRef<{ x: number; y: number } | null>(null);
     const { menuState, showMenu, hideMenu } = useContextMenu();
     const [menuItems, setMenuItems] = useState<ContextMenuDef>([]);
+    // The document this panel is drawn in. In a detached editor that is the popup's, so the drag
+    // preview has to be portalled there rather than into the workspace document behind it.
+    const hostDocument = useHostDocument();
 
     // Redraw for the changes the outline can show, and ignore the rest. See `computeOutlineSignature`
     // for why: a row is not a cheap `<li>`, it is a dnd-kit draggable, and there are one per layer.
@@ -442,7 +446,9 @@ export function UILayersPanel({
     const updateDropTarget = useCallback(
         (point: { x: number; y: number } | null, activeId: string) => {
             let next: OutlineDropTarget | null = null;
-            const doc = globalThis.document;
+            // The document the outline is drawn in - in a detached editor that is the popup's, and
+            // hit-testing the workspace document would miss every row under the pointer.
+            const doc = containerRef.current?.ownerDocument ?? globalThis.document;
             if (point && typeof doc?.elementsFromPoint === "function") {
                 for (const hit of doc.elementsFromPoint(point.x, point.y)) {
                     const bar = hit.closest("[data-outline-row-bar]") as HTMLElement | null;
@@ -654,7 +660,7 @@ export function UILayersPanel({
 
     const activeDragElement = activeDragId ? document.elements[activeDragId] : undefined;
     const dragPreview =
-        activeDragElement && activeDragPoint && globalThis.document?.body
+        activeDragElement && activeDragPoint && hostDocument?.body
             ? createPortal(
                   <div
                       className="pointer-events-none fixed z-[10000]"
@@ -666,7 +672,7 @@ export function UILayersPanel({
                   >
                       <OutlineDragPreview element={activeDragElement} count={draggingIds.size} />
                   </div>,
-                  globalThis.document.body,
+                  hostDocument.body,
               )
             : null;
 

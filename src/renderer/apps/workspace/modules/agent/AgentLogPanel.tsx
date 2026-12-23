@@ -18,7 +18,7 @@ import {
     type AgentActivityLog,
 } from "@/lib/workspace/services/agent/AgentActivityLog";
 import type { AgentErrorCode } from "@shared/agent/protocol";
-import { AGENT_TOOLS_BY_NAME } from "@shared/agent/tools";
+import { agentToolTitle } from "@shared/agent/toolTitles";
 import type { Translator, TranslationKey } from "@shared/i18n";
 import type { PluginListItem } from "@shared/types/plugins";
 import { pluginDisplayName } from "@shared/utils/pluginDisplayText";
@@ -62,6 +62,7 @@ const CODE_KEYS: Record<AgentErrorCode, TranslationKey> = {
     path_not_allowed: "workspace.agent.log.code.path_not_allowed",
     untrusted: "workspace.agent.log.code.untrusted",
     unavailable: "workspace.agent.log.code.unavailable",
+    declined: "workspace.agent.log.code.declined",
     internal: "workspace.agent.log.code.internal",
 };
 
@@ -70,12 +71,6 @@ const AGENT_ACCESS_SETTING_KEY = "agent.access";
 
 function isFilter(value: unknown): value is AgentActivityFilter {
     return AGENT_ACTIVITY_FILTERS.includes(value as AgentActivityFilter);
-}
-
-/** The tool's title in the interface language; the English title from the tool table when a catalog lacks it. */
-export function agentToolTitle(translator: Pick<Translator, "t" | "has">, tool: string): string {
-    const key = `workspace.agent.tool.${tool}`;
-    return translator.has(key) ? translator.t(key as TranslationKey) : AGENT_TOOLS_BY_NAME.get(tool)?.title ?? tool;
 }
 
 function formatTime(timestamp: number): string {

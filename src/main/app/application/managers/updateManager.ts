@@ -29,8 +29,9 @@ import {
     type InstallLayout,
 } from "./updateStaging";
 import { classifyDifferentialFailure, DifferentialRetry, summarizeDifferentialFailure } from "./updateDifferentialRetry";
-import { askGitCode, chooseUpdateSource, type UpdateFetch, type UpdateOffer, type UpdateSourceId } from "./updateSource";
+import { askGitCode, chooseUpdateSource, NOTHING_NEWER, type UpdateAnswer, type UpdateFetch, type UpdateOffer, type UpdateSourceId } from "./updateSource";
 import { releaseDirectoryFeed } from "./releaseDirectoryProvider";
+import { UpdateSignatureError } from "./updateManifestSignature";
 import { macSelfUpdateBlocker } from "./updateMacSupport";
 import { getMainTranslator } from "../i18n";
 import type { BaseApp } from "../baseApp";
@@ -41,11 +42,13 @@ export { compareVersions } from "./updateVersions";
 const GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/NarraLeaf/NarraLeaf-Studio/releases/latest";
 
 /**
- * The feed the package was built with (`publish:` in electron-builder.yml). Used when no source
- * answered, so a check that cannot reach anything fails the way it always has rather than reading a
- * release directory an earlier check settled on.
+ * GitHub's newest release, through the redirect that stands for its directory. Used when no source
+ * answered, so a check that cannot reach anything fails on a request of its own rather than reading
+ * a release directory an earlier check settled on. A release directory like any other, and not the
+ * GitHub feed the package was built with (`publish:` in electron-builder.yml): that one would be
+ * read by electron-updater's own provider, which checks no signature.
  */
-const PACKAGED_FEED = { provider: "github", owner: "NarraLeaf", repo: "NarraLeaf-Studio" } as const;
+const FALLBACK_FEED_URL = "https://github.com/NarraLeaf/NarraLeaf-Studio/releases/latest/download";
 
 /**
  * The partition electron-updater downloads through (its `NET_SESSION_NAME`). Sources are timed on
@@ -83,7 +86,9 @@ const BUSY_STATUSES: ReadonlySet<UpdateStatus> = new Set(["checking", "downloadi
  *
  * - **Windows, packaged** - electron-updater against the release the `v*` tag published, on GitHub
  *   or on its GitCode copy, whichever is faster (`updateSource.ts`), in three steps that all run
- *   while the author works: check, download, prepare. Preparing runs the
+ *   while the author works: check, download, prepare. The check reads nothing from a release whose
+ *   manifest is not signed by one of the keys in this build (`updateManifestSignature.ts`); such a
+ *   release is an error on screen, not an update. Preparing runs the
  *   downloaded installer with `--nl-prepare`, which unpacks the new version into the installation
  *   beside the running one (see `updateStaging.ts` for the layout). Applying it is then a swap of
  *   folders, so the restart the author asks for takes as long as any other restart instead of the
@@ -361,11 +366,7 @@ export class UpdateManager {
                 error: undefined,
             });
         });
-        autoUpdater.on("update-not-available", () => {
-            this.pendingRetry = null;
-            this.forgetFailures();
-            this.setState({ status: "idle", availableVersion: undefined, error: undefined });
-        });
+        autoUpdater.on("update-not-available", () => this.nothingNewer());
         autoUpdater.on("download-progress", progress => {
             // A cancelled download can still report the chunk that was in flight.
             if (this.downloadToken === null || this.downloadToken.cancelled) {
@@ -394,6 +395,13 @@ export class UpdateManager {
         this.app.electronApp?.on("will-quit", () => this.beforeQuit());
     }
 
+    /** A check that found no newer version than this one. */
+    private nothingNewer(): void {
+        this.pendingRetry = null;
+        this.forgetFailures();
+        this.setState({ status: "idle", availableVersion: undefined, error: undefined });
+    }
+
     /**
      * Whether a version a check has just found is downloaded straight away: yes, unless the author
      * turned that off or cancelled this very version earlier in the session.
@@ -416,7 +424,20 @@ export class UpdateManager {
 
         if (this.canSelfUpdate()) {
             this.setState({ status: "checking", error: undefined, retryAt: undefined });
-            await this.pointAtSource();
+            const refusal = await this.pointAtSource();
+            if (refusal === NOTHING_NEWER) {
+                // Known without the updater, which would read the release's manifest to say so and
+                // fail on its missing signature.
+                this.nothingNewer();
+                return this.state;
+            }
+            if (refusal) {
+                // The only release on offer is one whose manifest is not signed. That is the answer
+                // to this check; the updater is not asked to look anywhere else.
+                this.app.logger.warn(`[Update] ${refusal.message}`);
+                this.fail(refusal);
+                return this.state;
+            }
             try {
                 await autoUpdater.checkForUpdates();
             } catch (error) {
@@ -436,10 +457,15 @@ export class UpdateManager {
      * Asked before every check rather than once, because which source is faster is a property of
      * the network the author is on today. The choice is remembered per version, so the six-hourly
      * recheck of a version already found does not time the sources again.
+     *
+     * Every feed set here is a release directory, because that is the provider that checks the
+     * manifest's signature. Returns the refusal when the sources had nothing but an unsigned
+     * manifest to offer, and `NOTHING_NEWER` when that manifest is of a version this Studio is
+     * already past; in both cases the updater is left where it was and must not be asked.
      */
-    private async pointAtSource(): Promise<void> {
+    private async pointAtSource(): Promise<UpdateSignatureError | typeof NOTHING_NEWER | null> {
         const preference = readUpdateSourcePreference(this.app.globalState.get(UPDATE_SOURCE_KEY));
-        let offer: UpdateOffer | null = null;
+        let offer: UpdateAnswer = null;
         try {
             offer = await chooseUpdateSource({
                 fetch: updaterSessionFetch(),
@@ -450,16 +476,25 @@ export class UpdateManager {
                 log: message => this.app.logger.info("[Update]", message),
             });
         } catch (error) {
+            if (error instanceof UpdateSignatureError) {
+                this.offer = null;
+                return error;
+            }
             this.app.logger.warn(`[Update] Choosing where to update from failed: ${describeError(error)}`);
+        }
+        if (offer === NOTHING_NEWER) {
+            this.offer = null;
+            return NOTHING_NEWER;
         }
         this.offer = offer;
         if (!offer) {
-            this.app.logger.info(`[Update] No update source answered (${preference}); asking the packaged feed.`);
-            autoUpdater.setFeedURL(PACKAGED_FEED);
-            return;
+            this.app.logger.info(`[Update] No update source answered (${preference}); asking GitHub's latest release.`);
+            autoUpdater.setFeedURL(releaseDirectoryFeed(FALLBACK_FEED_URL));
+            return null;
         }
         this.sourceChoice = { version: offer.version, source: offer.source };
         autoUpdater.setFeedURL(releaseDirectoryFeed(offer.feedUrl));
+        return null;
     }
 
     /** The page of the release a check found, on the host it was found on. */
@@ -521,17 +556,23 @@ export class UpdateManager {
             this.setState({ status: "error", error: githubFailure ?? "GitHub did not answer." });
             return this.state;
         }
-        let offer: UpdateOffer | null = null;
+        let offer: UpdateAnswer = null;
         try {
-            offer = await askGitCode(studioFetch as UpdateFetch);
+            offer = await askGitCode(studioFetch as UpdateFetch, undefined, this.state.currentVersion);
         } catch (error) {
+            if (error instanceof UpdateSignatureError) {
+                // Not a version to send anyone to a download page for.
+                this.app.logger.warn(`[Update] ${error.message}`);
+                this.setState({ status: "error", error: this.describeFailure(error) });
+                return this.state;
+            }
             this.app.logger.info(`[Update] GitCode did not answer: ${describeError(error)}`);
         }
         if (!offer) {
             this.setState({ status: "error", error: githubFailure ?? "GitCode did not answer." });
             return this.state;
         }
-        if (compareVersions(offer.version, this.state.currentVersion) <= 0) {
+        if (offer === NOTHING_NEWER || compareVersions(offer.version, this.state.currentVersion) <= 0) {
             this.setState({ status: "idle", availableVersion: undefined });
             return this.state;
         }
@@ -923,11 +964,23 @@ export class UpdateManager {
     }
 
     /**
-     * What a failure is called on screen. A dropped connection by the few words that name it - the
+     * What a failure is called on screen. A manifest that was refused by what was wrong with its
+     * signature and which host served it; a dropped connection by the few words that name it - the
      * updater's own message carries a stack and a signed URL several hundred characters long -
      * and anything else by its first line. The whole of it is in the log either way.
      */
     private describeFailure(error: unknown): string {
+        if (error instanceof UpdateSignatureError) {
+            const translator = getMainTranslator(this.app);
+            switch (error.reason) {
+                case "missing":
+                    return translator.t("update.errors.unsigned", { host: error.host });
+                case "no-keys":
+                    return translator.t("update.errors.noVerificationKey");
+                default:
+                    return translator.t("update.errors.badSignature", { host: error.host });
+            }
+        }
         const raw = describeError(error);
         if (classifyDifferentialFailure(raw) === "network") {
             return getMainTranslator(this.app).t("update.errors.connection", { reason: summarizeDifferentialFailure(raw) });

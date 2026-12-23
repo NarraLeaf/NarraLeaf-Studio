@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { StoryDocument, StoryScene } from "@shared/types/story";
 import { printNarralangScene } from "@/lib/story/narralang/narralangPrinter";
+import type { StoryService } from "@/lib/workspace/services/story/StoryService";
+import { Services } from "@/lib/workspace/services/services";
+import { mergeNarralangScene } from "./narralangEdit";
 import { useWorkspace } from "../../../context";
 import { narralangIssueRows, type NarralangIssueRow } from "./narralangIo";
 import { narralangLookups } from "./narralangLookups";
@@ -22,6 +25,8 @@ const REPRINT_DEBOUNCE_MS = 300;
 export type NarralangScript = {
     /** The scene as a script. Empty until the first print lands. */
     text: string;
+    /** The scene is mutated in place by live operations. Keep the exact tree behind this text. */
+    base: StoryScene | null;
     /**
      * The rows with no script form, as sentences.
      *
@@ -41,7 +46,7 @@ export type NarralangScript = {
     editable: boolean;
 };
 
-const EMPTY: NarralangScript = { text: "", rows: [], ready: false, editable: false };
+const EMPTY: NarralangScript = { text: "", base: null, rows: [], ready: false, editable: false };
 
 /**
  * The open scene, printed as NarraLang, kept in step with the document.
@@ -77,12 +82,29 @@ export function useNarralangScript(
             return;
         }
         const lookups = narralangLookups(context.services, document);
-        const result = printNarralangScene(scene, lookups);
+        // A live sink without client ids leaves the previous revision on screen until its echo.
+        // Include accepted edits in reprints and on reopen, alongside independent remote updates.
+        const service = context.services.get<StoryService>(Services.Story);
+        const pending = service.pendingScriptEdit(document.id, scene.id);
+        let visible = pending && !pending.tracked
+            ? mergeNarralangScene(document, pending.before, pending.sent, scene) ?? pending.sent
+            : scene;
+        // A withdrawn row can still be visible in the team's optimistic document.
+        const draft = service.scriptDraft(document.id, scene.id);
+        if (draft?.withdrawn?.length) {
+            visible = structuredClone(visible);
+            for (const id of draft.withdrawn) {
+                const row = draft.local.blocks[id];
+                if (row && visible.blocks[id]?.kind === row.kind) visible.blocks[id].payload = row.payload;
+            }
+        }
+        const result = printNarralangScene(visible, lookups);
         setScript({
             text: result.text,
+            base: structuredClone(visible),
             // One scene, so the rows carry no scene name - `narralangIssueRows` drops it for a single
             // scene, which is what keeps the list from repeating the name of the tab it is in.
-            rows: narralangIssueRows(result.issues, [scene], lookups),
+            rows: narralangIssueRows(result.issues, [visible], lookups),
             ready: true,
             editable: result.issues.length === 0,
         });

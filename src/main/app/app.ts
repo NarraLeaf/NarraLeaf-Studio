@@ -16,6 +16,10 @@ import { AppWindow, WindowConfig } from "./application/managers/window/appWindow
 import { describePermissionAsker } from "./application/managers/window/unattendedPrompt";
 import { DevModeManager } from "./application/managers/devMode/DevModeManager";
 import { devModeNetworkPolicy, readProjectNetworkSettings } from "./application/managers/devMode/devModeNetworkPolicy";
+import { devModeScriptDirectory } from "./application/managers/devMode/previewLocalFiles";
+import { holdBackWebRtc } from "./application/managers/devMode/webRtcPolicy";
+import { watchFrameInput } from "./application/managers/window/frameInput";
+import { withFrameFocusHeld } from "./application/managers/window/frameFocus";
 import { GameBuildManager } from "./application/managers/build/GameBuildManager";
 import { GameTestManager } from "./application/managers/gameTest/GameTestManager";
 import { MediaConvertManager } from "./application/managers/media/MediaConvertManager";
@@ -43,6 +47,8 @@ import { ConfirmQuitManager } from "./application/managers/confirmQuit";
 import { TrayManager } from "./application/managers/trayManager";
 import { UpdateManager } from "./application/managers/updateManager";
 import { AgentManager } from "./application/managers/agent/agentManager";
+import { PluginAgentManager } from "./application/managers/pluginAgent/pluginAgentManager";
+import { PluginStorage } from "./application/managers/pluginAgent/pluginStorage";
 import { SpellcheckManager } from "./application/managers/spellcheck/spellcheckManager";
 import { ProjectSessionLockManager } from "./application/managers/projectSessionLockManager";
 import { emptyUndoTrash } from "./application/utils/undoTrash";
@@ -244,6 +250,10 @@ export class App extends BaseApp {
             // still holding the old one presents the new one rather than its refusal.
             (remoteOrigin) => this.teamManager.tokenChanged(remoteOrigin),
         );
+        // A device sign-in belongs to the window that began it, and ends with that window.
+        this.windowManager.events.on("window-closed", (window) => {
+            this.vcsManager.endDeviceSignInOf(window);
+        });
 
         // A server is now a place Studio holds a session with, and that is a thing of
         // its own rather than a corner of version control. It is given the list of
@@ -254,6 +264,12 @@ export class App extends BaseApp {
         // Agent access (the MCP endpoint). Built here so the Settings handlers can always reach it;
         // it reads its file and starts listening only once Electron is ready, below.
         this.agentManager = new AgentManager(this);
+        // What a plugin may ask main to do for an agent it runs itself. Stateless until something
+        // asks, so it needs no start-up step.
+        this.pluginAgentManager = new PluginAgentManager(this);
+        // The JSON documents plugins keep on this machine, outside any project. Stateless until a
+        // call arrives, like the manager above.
+        this.pluginStorage = new PluginStorage(this);
 
         this.updateManager = new UpdateManager(this);
         this.confirmQuitManager = new ConfirmQuitManager(this);
@@ -346,6 +362,8 @@ export class App extends BaseApp {
     private readonly updateManager: UpdateManager;
     private readonly confirmQuitManager: ConfirmQuitManager;
     private readonly agentManager: AgentManager;
+    private readonly pluginAgentManager: PluginAgentManager;
+    private readonly pluginStorage: PluginStorage;
     private readonly spellcheckManager: SpellcheckManager;
     private readonly projectSessionLockManager: ProjectSessionLockManager;
 
@@ -423,6 +441,16 @@ export class App extends BaseApp {
     /** Agent access: the author's switches, the MCP endpoint and the hop to a workspace. See {@link AgentManager}. */
     public getAgentManager(): AgentManager {
         return this.agentManager;
+    }
+
+    /** What a plugin may ask main to do beyond the file system. See {@link PluginAgentManager}. */
+    public getPluginAgentManager(): PluginAgentManager {
+        return this.pluginAgentManager;
+    }
+
+    /** The JSON documents plugins keep on this machine, outside any project. See {@link PluginStorage}. */
+    public getPluginStorage(): PluginStorage {
+        return this.pluginStorage;
     }
 
     /** The base app's ports, and the agent MCP endpoint's while it is listening. */
@@ -1706,7 +1734,7 @@ export class App extends BaseApp {
         }
 
         // Back to Launcher always goes home. A plain close (the close box, the macOS red light,
-        // Cmd+W) goes home too when `workspace.closeShowsLauncher` is on and this was the last
+        // Cmd+W) goes home too when `workspace.launcherAfterLastClose` is on and this was the last
         // workspace on screen; otherwise it stands on its own and the last-window handling takes
         // over (staying resident in the Dock on macOS, in the tray elsewhere).
         if (this.exitShowsLauncher(window, intent)) {
@@ -1739,7 +1767,7 @@ export class App extends BaseApp {
         if (intent === "launcher") {
             return true;
         }
-        if (this.globalState.get("workspace.closeShowsLauncher") !== true) {
+        if (this.globalState.get("workspace.launcherAfterLastClose") !== true) {
             return false;
         }
         return !this.liveWorkspaceWindows().some(other => other !== window);
@@ -1902,8 +1930,12 @@ export class App extends BaseApp {
     public async askServerSessionUse(projectPath: string, session: VcsServerSession): Promise<boolean | null> {
         const config = await readProjectConfigFromDir(projectPath).catch(() => null);
         const configuredName = typeof config?.name === "string" ? config.name.trim() : "";
-        // The address without its scheme: `team.example.lan:41337`, the way every server row reads.
-        const host = session.remoteOrigin.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\/+$/, "");
+        // The address people add the server by, the way every server row reads, and not the origin
+        // versions are kept at.
+        const auth = URL.canParse(session.authUrl) ? new URL(session.authUrl) : null;
+        const host = auth?.protocol === "https:"
+            ? `nlteam://${auth.hostname}:${auth.port || "443"}`
+            : session.remoteOrigin.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\/+$/, "");
         const props: WindowProps[WindowAppType.ServerSessionPrompt] = {
             projectName: configuredName || path.basename(projectPath),
             projectPath,
@@ -1999,6 +2031,9 @@ export class App extends BaseApp {
                 y: undefined,
                 frame: false,
                 ...options,
+                // A workspace window holds plugins' frames: none of them moves the keyboard's
+                // focus to itself with the author's hands elsewhere. See `frameFocus.ts`.
+                webPreferences: withFrameFocusHeld(options.webPreferences),
             },
         };
         const window = new AppWindow<WindowAppType.Workspace>(this, config, props);
@@ -2016,11 +2051,23 @@ export class App extends BaseApp {
         // a second time.
         const workspaceWebContentsId = window.getWebContents().id;
         devModeNetworkPolicy.confine(workspaceWebContentsId);
+        // That hook does not see WebRTC; see `webRtcPolicy.ts` for what this does and does not stop.
+        holdBackWebRtc(window.getWebContents());
+        // A workspace window holds plugins' frames, and its page hears nothing of what the author
+        // does inside one. It is told from here; see `frameInput.ts`.
+        watchFrameInput(window.getWebContents(), notice => window.sendIpcEvent(IPCEventType.pluginFrameInput, notice));
         // Released the way the Dev Mode policy beside it is. Electron does not hand the same id to
         // a later window, so nothing is mis-blocked by leaving it - but a set that only ever grows
         // is a lifecycle nobody is keeping, and the next reader would have to prove the id-reuse
         // claim to themselves before touching anything near it.
         window.onClose(() => devModeNetworkPolicy.releaseConfined(workspaceWebContentsId));
+        // Third-party plugins run in frames of their own in this window; hold each frame to the
+        // few addresses it is made of. See `guardPluginFrames`.
+        devModeNetworkPolicy.guardPluginFrames(
+            workspaceWebContentsId,
+            hostname => this.pluginManager.resolvePluginFrameNow(hostname),
+        );
+        window.onClose(() => devModeNetworkPolicy.releasePluginFrames(workspaceWebContentsId));
         window.setTitle(this.windowTitle("workspace"));
         this.applyWindowIcon(window);
         // Maximized right here rather than once the page reports ready: the window is on screen
@@ -2049,7 +2096,7 @@ export class App extends BaseApp {
         // and re-issue it via forceClose() once settled.
         //
         // The close box, the macOS red light and Cmd+W arrive here (a quit bypasses close guards).
-        // Whether the home screen follows is `workspace.closeShowsLauncher`'s call; File ▸ Back to
+        // Whether the home screen follows is `workspace.launcherAfterLastClose`'s call; File ▸ Back to
         // Launcher is its own channel and always goes home. See `handleWorkspaceExitRequest`.
         window.setCloseGuard(() => {
             this.requestWorkspaceExit(window, "close");
@@ -2490,21 +2537,22 @@ export class App extends BaseApp {
     }
 
     /**
-     * Open a Dev Mode window. `hidden` leaves it off screen and unfocused: the window an agent's
-     * play-test runs in, which the author opens from the status bar when they want to watch. It keeps
-     * rendering while hidden (no background throttling), so its frames, timers and captures run as
-     * they would on screen.
+     * Open a Dev Mode window. `appear` says how it arrives: `front` takes the focus, as the author's
+     * own launch does; `behind` shows it without taking the focus, and `hidden` leaves it off screen
+     * until the author opens it from the status bar - both for the window an agent's play-test runs in.
+     * Those keep rendering covered or hidden (no background throttling), so their frames, timers and
+     * captures run as they would in front.
      */
     async launchDevMode(
         props: WindowProps[WindowAppType.DevMode],
         options: Partial<Electron.BrowserWindowConstructorOptions> = {},
-        { hidden = false }: { hidden?: boolean } = {},
+        { appear = "front" }: { appear?: "front" | "behind" | "hidden" } = {},
     ): Promise<AppWindow<WindowAppType.DevMode>> {
         const config: WindowConfig<WindowAppType.DevMode> = {
             windowType: WindowAppType.DevMode,
             isolated: true,
             // `focus()` on a hidden window orders it front on macOS, so a hidden one must not autofocus.
-            autoFocus: !hidden,
+            autoFocus: appear === "front",
             preload: this.getPreloadScript(),
             options: {
                 minWidth: 900,
@@ -2520,7 +2568,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.DevMode>(this, config, props);
-        if (hidden) {
+        if (appear !== "front") {
             window.win.webContents.setBackgroundThrottling(false);
         }
         window.setTitle(this.windowTitle("devMode"));
@@ -2532,7 +2580,15 @@ export class App extends BaseApp {
         // initial document load and every subsequent game request is governed.
         const { allowHttp, allowlist } = await readProjectNetworkSettings(props.projectPath);
         const previewWebContentsId = window.win.webContents.id;
-        devModeNetworkPolicy.apply(previewWebContentsId, { allowHttp, allowlist });
+        devModeNetworkPolicy.apply(previewWebContentsId, {
+            allowHttp,
+            allowlist,
+            // The author's disk is not the game's: its own page, and the scripts compiled for it.
+            localFiles: {
+                files: [this.getAppEntry(WindowAppType.DevMode)],
+                directories: [devModeScriptDirectory(props.projectPath)],
+            },
+        });
         window.onClose(() => devModeNetworkPolicy.release(previewWebContentsId));
 
         try {
@@ -2548,9 +2604,11 @@ export class App extends BaseApp {
         // Do not rely only on renderer `appWindowReady` + showWhenReady: if the renderer never
         // announces ready (crash, IPC timing, aborted load), the window would stay hidden while
         // DevModeManager still reports running. Show as soon as main navigation completes.
-        if (!hidden) {
+        if (appear === "front") {
             await window.show();
             window.win.focus();
+        } else if (appear === "behind") {
+            window.win.showInactive();
         }
 
         window.onKeyUp("F12", () => {
@@ -2708,11 +2766,15 @@ export class App extends BaseApp {
      *
      * Only asks. The caller keeps the request it raised and acts on the answer; `null` (closed
      * without one) is left for it to read, and every caller so far reads it as "no".
+     *
+     * `signal` lets the caller take the question back: the window is closed at once and the answer
+     * is `null`. A question that waits for a person holds work up, so a caller that can be stopped
+     * (an agent's tool call, cancelled by the author) needs a way to stop waiting.
      */
     public async askAgentAccess(
         asker: AppWindow,
         props: WindowProps[WindowAppType.AgentAccessPrompt],
-        options: { activate: boolean },
+        options: { activate: boolean; signal?: AbortSignal },
     ): Promise<WindowCloseResults[WindowAppType.AgentAccessPrompt]> {
         const parent = !asker.isClosed() && asker.win.isVisible() ? asker : null;
         const activate = options.activate || (parent !== null && parent.win.isFocused());
@@ -2720,25 +2782,42 @@ export class App extends BaseApp {
         const answer = new Promise<WindowCloseResults[WindowAppType.AgentAccessPrompt]>(resolve => {
             promptWindow.setCloseResultResolver(result => resolve(result ?? null));
         });
-        if (asker.isClosed()) {
-            // Gone while the page loaded: there is nobody left for the answer to reach.
+        const takeBack = () => {
             promptWindow.forceClose();
+        };
+        const signal = options.signal;
+        if (signal?.aborted) {
+            takeBack();
         } else {
-            asker.addChild(promptWindow);
+            signal?.addEventListener("abort", takeBack, { once: true });
         }
-        return answer;
+        try {
+            if (asker.isClosed()) {
+                // Gone while the page loaded: there is nobody left for the answer to reach.
+                promptWindow.forceClose();
+            } else {
+                asker.addChild(promptWindow);
+            }
+            return await answer;
+        } finally {
+            signal?.removeEventListener("abort", takeBack);
+        }
     }
 
     /**
      * Raise the agent access window: a small modal child of whoever asked, one question, two
      * answers. Its height follows what it holds, since it is not resizable and a folder list or a
      * stated reason below a scroll would be read by nobody.
+     *
+     * The one that lists a change is wider and can be resized: it prints every argument of a call
+     * whole, which may run to a scene's worth of text, and the author has to be able to read it.
      */
     private async launchAgentAccessPrompt(
         parent: AppWindow | null,
         props: WindowProps[WindowAppType.AgentAccessPrompt],
         activate: boolean,
     ): Promise<AppWindow<WindowAppType.AgentAccessPrompt>> {
+        const listsChange = props.kind === "pluginToolCall";
         const config: WindowConfig<WindowAppType.AgentAccessPrompt> = {
             windowType: WindowAppType.AgentAccessPrompt,
             isolated: true,
@@ -2751,12 +2830,13 @@ export class App extends BaseApp {
                 // folder prompt waited, invisible, for an answer nobody could give. A plain child
                 // still stays above the window that asked.
                 ...(parent ? { parent: parent.win, modal: activate } : {}),
-                resizable: false,
+                resizable: listsChange,
+                ...(listsChange ? { minWidth: 480, minHeight: 360 } : {}),
                 minimizable: false,
                 maximizable: false,
                 closable: true,
                 fullscreenable: false,
-                width: 480,
+                width: listsChange ? 640 : 480,
                 height: agentAccessPromptHeight(props),
                 center: true,
                 frame: false,
@@ -2863,5 +2943,29 @@ function agentAccessPromptHeight(props: WindowProps[WindowAppType.AgentAccessPro
             return 284 + lines(props.path, 4) * 16;
         case "skillOverwrite":
             return 284 + Math.max(1, props.folders.slice(0, 5).reduce((sum, folder) => sum + lines(folder, 3), 0)) * 16;
+        case "pluginToolCall": {
+            // The tool's title and the folder it would change, then the arguments: a line for each
+            // name and the lines of each value, in a wider window (about 90 characters a line).
+            // Counted only as far as the tallest window goes - the list scrolls past that, and a
+            // value may be a whole scene.
+            const MOST_CHANGE_LINES = 22;
+            let changeLines = 0;
+            for (const entry of props.change) {
+                changeLines += 1;
+                for (const line of entry.value.split("\n", MOST_CHANGE_LINES)) {
+                    changeLines += Math.max(1, Math.ceil(line.length / 90));
+                }
+                if (changeLines >= MOST_CHANGE_LINES) {
+                    break;
+                }
+            }
+            return Math.min(700, 330 + lines(props.title, 2) * 16 + (props.projectPath ? lines(props.projectPath, 3) * 16 : 0) + Math.min(MOST_CHANGE_LINES, Math.max(3, changeLines)) * 16);
+        }
+        case "pluginNetwork":
+            return 284 + lines(props.origin, 3) * 16;
+        case "pluginFullAccess":
+            return 300;
+        case "pluginSecret":
+            return 320 + lines(props.label, 2) * 20;
     }
 }

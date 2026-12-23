@@ -1,5 +1,4 @@
-import type { StoryDocument } from "@shared/types/story";
-import { describeStoryBlock } from "@/lib/story/storyRowProjection";
+import { describeStoryBlock, type StoryRowLookups } from "@/lib/story/storyRowProjection";
 import type {
     StoryScriptImportPlan,
     StoryScriptLabeller,
@@ -7,9 +6,9 @@ import type {
     StoryScriptSpeakerLabeller,
     StoryScriptSpeakerResolver,
 } from "@/lib/story/script/storyScriptTypes";
-import type { VariableRegistryEntry } from "@shared/types/variables/registry";
 import type { Character } from "@/lib/workspace/services/character/Character";
-import { characterRowLookup, projectVariableNameLookup } from "../scene-editor/storySceneBlockUtils";
+import { speakerNamed } from "@/lib/story/characterNaming";
+import { characterRowLookup } from "../scene-editor/storySceneBlockUtils";
 
 /**
  * What the Story Script codec needs from the project, and nothing else.
@@ -22,39 +21,15 @@ import { characterRowLookup, projectVariableNameLookup } from "../scene-editor/s
 /**
  * The cosmetic `»` label of a non-editable row.
  *
- * The same sentence the editor's own row list shows, asset ids and motion ids resolved to names:
+ * The same sentence the editor's own row list shows, every id resolved to a name (`storyFileRowLookups`):
  * the label is what the writer reads in a text editor to know which action they are looking at, and
  * a raw UUID there says nothing. Nothing parses it back (see `storyScriptTypes`), so getting it
  * *prettier* is free and getting it wrong costs only legibility.
  */
-export function createStoryScriptLabeller(
-    document: StoryDocument,
-    characters: Character[],
-    assetName: (assetId: string) => string | null,
-    motionName: (animationId: string) => string | null,
-    /**
-     * The project registry, both scopes. Not optional in spirit: this label is WRITTEN TO A FILE the
-     * writer edits on another machine, so a saved or persistent variable named "variable" there is a
-     * wrong name that outlives the session that produced it.
-     */
-    variableRegistry: readonly VariableRegistryEntry[] = [],
-): StoryScriptLabeller {
-    const character = characterRowLookup(characters);
-    const projectVariableName = projectVariableNameLookup(variableRegistry);
+export function createStoryScriptLabeller(lookups: StoryRowLookups): StoryScriptLabeller {
     return (scene, blockId) => {
         const block = scene.blocks[blockId];
-        if (!block) {
-            return "";
-        }
-        return describeStoryBlock(block, {
-            character,
-            assetName,
-            motionName,
-            projectVariableName,
-            scene,
-            scenes: document.scenes,
-            document,
-        });
+        return block ? describeStoryBlock(block, { ...lookups, scene }) : "";
     };
 }
 
@@ -102,20 +77,15 @@ export function createStoryScriptSpeakerLabeller(characters: Character[]): Story
  * about labels the author *changed* (see `speakerLabel` on `StoryScriptPlanInput`). Answering it for
  * an untouched label would rebind every line of the second twin to the first.
  *
+ * An alias counts where nobody is called that, and only when one character has it.
+ *
  * The fallback is a bare `speakerName`, which is a valid line rather than an error - NarraLeaf's
  * dialogue box displays whatever name it is handed.
  */
 export function createStoryScriptSpeakerResolver(characters: Character[]): StoryScriptSpeakerResolver {
-    const byName = new Map<string, string>();
-    for (const character of characters) {
-        const name = character.profile.getName().trim().toLowerCase();
-        if (name && !byName.has(name)) {
-            byName.set(name, character.profile.getId());
-        }
-    }
     return label => {
-        const characterId = byName.get(label.trim().toLowerCase());
-        return characterId ? { characterId } : { speakerName: label };
+        const character = speakerNamed(characters, label);
+        return character ? { characterId: character.profile.getId() } : { speakerName: label };
     };
 }
 

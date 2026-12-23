@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils/cn";
 import { useTranslation } from "@/lib/i18n";
 import { useWorkspace } from "@/apps/workspace/context";
 import { Services } from "@/lib/workspace/services/services";
+import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { AssetsService } from "@/lib/workspace/services/core/AssetsService";
 import type { AssetSetService } from "@/lib/workspace/services/assets/AssetSetService";
 import type { CharacterService } from "@/lib/workspace/services/core/CharacterService";
@@ -39,7 +40,9 @@ import { buildBehaviourBlockFromLine, CHARACTER_BEHAVIOUR_COMMAND_IDS } from "@/
 import type { StoryCommandContext } from "@/apps/workspace/modules/story/scene-editor/storyCommandValues";
 import type { EditorMode } from "@/apps/workspace/modules/story/scene-editor/storySceneEditorTypes";
 import { AssetCategory } from "@/lib/workspace/services/assets/assetTypes";
+import { usePanelRevealRequests } from "../../search/panelRevealRequest";
 import type { CustomFieldProps } from "../framework/types";
+import { characterBehavioursReveal } from "./characterBehavioursReveal";
 import type { CharacterEditorContext } from "../schemas/characterSchema";
 
 /**
@@ -54,13 +57,23 @@ import type { CharacterEditorContext } from "../schemas/characterSchema";
  * own heading, and an "add" button offering the ones it does not react to yet.
  */
 export function CharacterBehavioursField({ data }: CustomFieldProps<CharacterEditorContext>) {
-    const { t } = useTranslation();
+    const { t, tn } = useTranslation();
+    const { context } = useWorkspace();
     const profile = data.character.profile;
     // Local, but tagged with whose value it is: the panel reuses one mounted field across characters.
     // Same shape as `CharacterEntranceField`.
     const characterId = profile.getId();
     const [draft, setDraft] = useState(() => ({ characterId, value: profile.getBehaviours() }));
     const behaviours = draft.characterId === characterId ? draft.value : profile.getBehaviours();
+
+    const rootRef = useRef<HTMLDivElement | null>(null);
+    usePanelRevealRequests(characterBehavioursReveal, request => {
+        if (request.characterId === characterId) {
+            // After the frame that lays the panel out: on a panel that has just mounted, the fields
+            // above this one have not taken their height yet.
+            window.requestAnimationFrame(() => rootRef.current?.closest("section")?.scrollIntoView({ block: "start" }));
+        }
+    });
 
     const commit = (next: CharacterBehaviours | undefined): void => {
         profile.setBehaviours(next);
@@ -107,10 +120,15 @@ export function CharacterBehavioursField({ data }: CustomFieldProps<CharacterEdi
                         ));
                         return draft.toJSON() as StoredCharacter;
                     });
-                    characterService.commitCharacterRecords(records, {
+                    const preset = t(`characters.properties.behaviourPreset.${presetId}`);
+                    const changed = characterService.commitCharacterRecords(records, {
                         key: "characters.history.applyBehaviourPresetAll",
-                        params: { preset: t(`characters.properties.behaviourPreset.${presetId}`) },
+                        params: { preset },
                     });
+                    // The panel shows one character, so what landed on the others has to be said.
+                    context?.services.get<UIService>(Services.UI).notifications.info(changed > 0
+                        ? tn("characters.properties.behaviourPresetApplied", changed, { preset })
+                        : t("characters.properties.behaviourPresetUnchanged", { preset }));
                     setDraft({ characterId, value: profile.getBehaviours() });
                 },
             })),
@@ -125,7 +143,7 @@ export function CharacterBehavioursField({ data }: CustomFieldProps<CharacterEdi
     return (
         <StoryCommandLineProvider slashAtAlias={slashAtAlias} commandContext={commandContext}>
             {/* The story editor's row metrics, narrowed to a panel: no gutter mark, a slim margin. */}
-            <div className="min-w-0 space-y-2 [--nl-story-gutter:20px] [--nl-story-mark:0px]">
+            <div ref={rootRef} className="min-w-0 space-y-2 [--nl-story-gutter:20px] [--nl-story-mark:0px]">
                 {present.map(event => (
                     <BehaviourEventSection
                         key={`${characterId}:${event}`}
@@ -215,7 +233,8 @@ function BehaviourEventSection(props: {
         setEditing(null);
     };
 
-    const commitLine = (line: string): boolean => {
+    /** `next` opens the line after this one, as Enter does in the story editor; leaving the field does not. */
+    const commitLine = (line: string, next: boolean): boolean => {
         const result = buildBehaviourBlockFromLine(line, props.commandContext);
         if (!result.ok) {
             setError(t(result.reason === "notAllowed"
@@ -229,11 +248,14 @@ function BehaviourEventSection(props: {
             return false;
         }
         const rowId = editing?.rowId;
-        const next = rowId
+        props.onChange(rowId
             ? props.rows.map(row => (row.id === rowId ? { ...block, id: row.id } : row))
-            : [...props.rows, block];
-        props.onChange(next);
-        close();
+            : [...props.rows, block]);
+        if (next && !rowId) {
+            open(null, trigger);
+        } else {
+            close();
+        }
         return true;
     };
 
@@ -308,6 +330,7 @@ function BehaviourEventSection(props: {
                 ))}
                 {editing && editing.rowId === null ? (
                     <BehaviourLineInput
+                        key={editing.token}
                         editing={editing}
                         characters={props.characters}
                         commandContext={props.commandContext}
@@ -390,7 +413,7 @@ function BehaviourLineInput(props: {
     characters: Character[];
     commandContext: StoryCommandContext;
     slashAtAlias: boolean;
-    onCommit: (line: string) => boolean;
+    onCommit: (line: string, next: boolean) => boolean;
     onClose: () => void;
 }) {
     const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -414,14 +437,14 @@ function BehaviourLineInput(props: {
         draftRef.current = value;
         setMode({ kind: "insert", slot: { afterBlockId: null, focusToken: Date.now() }, initialValue: value });
     };
-    const resolve = () => {
+    const resolve = (next: boolean) => {
         const line = draftRef.current.trim();
         // A bare trigger is the line the slot opened with: nothing was written.
         if (!line || line === "/" || line === "@") {
             props.onClose();
             return;
         }
-        props.onCommit(line);
+        props.onCommit(line, next);
     };
 
     return (
@@ -441,16 +464,16 @@ function BehaviourLineInput(props: {
             // Blur and a plain-text Enter: a behaviour holds commands only, so prose is never a row.
             // An empty line simply closes; anything else is tried as a command and stays open if it
             // is not one, with the reason under it.
-            onCommitNarration={() => resolve()}
+            onCommitNarration={() => resolve(false)}
             onDismissChooser={() => setMode(current => ({ ...current, chooserDismissed: true }))}
             onDiscardSlot={() => props.onClose()}
-            onResolveLine={resolve}
-            onCommitInvalid={resolve}
+            onResolveLine={() => resolve(true)}
+            onCommitInvalid={() => resolve(true)}
             onChooseCommand={commandId => {
                 // Reached only for a command with nothing more to fill in (`InsertRow` completes the
                 // rest), so the line is the command word alone.
                 const token = getCommandSpec(commandId)?.token;
-                if (token && !props.onCommit(`/${token}`)) {
+                if (token && !props.onCommit(`/${token}`, true)) {
                     reseed(`/${token} `);
                 }
             }}

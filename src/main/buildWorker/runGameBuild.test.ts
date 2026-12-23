@@ -233,7 +233,6 @@ describe("runGameBuild player package", () => {
             path.join(sourceDir, "index.html"),
             '<!doctype html><script src="./web.js"></script>',
         );
-        await fs.promises.writeFile(path.join(sourceDir, "player.js"), "/* player */");
         await fs.promises.writeFile(path.join(sourceDir, "assets", "a.txt"), "a");
         const manifest = buildPlayerManifest({
             gameId: "@narraleaf/run-game-build",
@@ -251,6 +250,7 @@ describe("runGameBuild player package", () => {
                     fileName: "RunGame-1.0.0.nlgame",
                     manifest,
                     indexHtml: buildPlayerIndexHtml('<script src="./web.js"></script>'),
+                    playerScript: "/* player */",
                 },
             }, () => undefined);
             const packagePath = path.join(root, "RunGame-1.0.0.nlgame");

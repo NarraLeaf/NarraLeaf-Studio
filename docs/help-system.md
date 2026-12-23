@@ -88,21 +88,21 @@ The interface also never apologises and never explains itself. A failure is a st
 event that happened to the author: *"Sorry, we could not read this file - it may be corrupted,
 which means the comparison is incomplete."* → *"This file could not be read."*
 
-## 3c. Three languages, not one and two translations
+## 3c. Four languages, not one and three translations
 
-English, Chinese and Japanese are each written for a reader who has only that one. A string that
+English, Simplified Chinese, Traditional Chinese and Japanese are each written for a reader who has only that one. A string that
 reads as a translation of another has failed, however faithful it is.
 
 - **Punctuation is the language's own.** An English expectation is a sentence and ends in a full
   stop. A Chinese or Japanese hint does not: 「只比较了总数，没有比较内容本身」,
-  「比べたのは合計だけで、中身そのものは比べていない」. Labels end in nothing, in all three.
+  「比べたのは合計だけで、中身そのものは比べていない」. Labels end in nothing, in all four.
 - **Japanese is plain form (常体), not です・ます.** The interface states facts; it does not address
   the author politely. *「変更はありません」* → *「変更はない」*.
 - **Sentence structure does not carry across.** Translate the fact, then write the sentence in the
   target language. A Japanese string built by walking the English clause order is the commonest way
   this rule is broken.
-- **Terms are fixed, and the catalogue is the record of them**: 资产 / アセット for an asset,
-  版本 / バージョン for a repository version, バリアント for a build variant. Count the
+- **Terms are fixed, and the catalogue is the record of them**: 资产 / 資產 / アセット for an asset,
+  版本 / 版本 / バージョン for a repository version, 构建变体 / 建置變體 / バリアント for a build variant. Count the
   catalogue before coining a synonym; the term is almost always already in it.
 
 **Before writing a new string, read the keys either side of it** in `catalog/en/<namespace>.ts` and
@@ -203,7 +203,7 @@ follow these rules:
 ## 7. Adding a topic
 
 1. Write `title` and `body` under `help.topics.<id>` in `src/shared/i18n/catalog/en/help.ts`, then
-   the same keys in `zh/help.ts` and `ja/help.ts`. The parity test fails if one of them is
+   the same keys in `zh/help.ts`, `zh-Hant/help.ts` and `ja/help.ts`. The parity test fails if one of them is
    missing.
 2. Add the entry to `HELP_TOPICS` in `src/renderer/lib/help/helpTopics.ts`: its section, and
    optionally `shortcuts` (keybinding catalog ids, rendered as chords) and `related`.
@@ -213,7 +213,7 @@ follow these rules:
 
 `helpTopics.test.ts` checks that every registered topic has both keys, that every `related` id and
 every `shortcuts` id exists, that every topic is reachable from a section, and that the recordings
-on disk are exactly the topics with `clip: true`, in both languages.
+on disk are exactly the topics with `clip: true`, in every recorded interface language.
 
 ## 8. Reviewing copy
 

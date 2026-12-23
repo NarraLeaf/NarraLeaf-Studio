@@ -103,7 +103,7 @@ export function uiContentRevision(ctx: WorkspaceContext, target: UIPatchTarget):
 
 /** Said to the agent when a team project's write has not come back within the wait. */
 export const UI_WRITE_NOT_LANDED =
-    "Sent to the team server, but the page did not read as written within 10 seconds: the server may be slow, or it refused the edit (Studio shows the author why). Call ui_show to see what landed before writing again.";
+    "The edit could not be confirmed within 10 seconds. Call ui_show to see what landed before writing again.";
 
 /**
  * Wait until the server's effects of `sent` (from `collectSinkWrites`) have landed, answering whether
@@ -150,10 +150,16 @@ export const uiPatch: AgentToolHandler = async (args, { ctx, request, follow }) 
     // Blueprints that hold nodes, before the patch: deleting an element takes its blueprints with it,
     // and an agent that is not told so goes looking for them afterwards.
     const blueprintsBefore = dryRun ? null : wiredBlueprints(ctx);
-    const { result: { result: outcome, sent }, landed: answered } = await writeForAgent(
+    const { result: { result: outcome, sent, refused: locallyRefused }, landed: answered, refused } = await writeForAgent(
         ctx,
         () => uidoc.collectSinkWrites(() => applyUiPatch(uidoc, target, ops, AGENT_HISTORY_LABEL, { dryRun })),
     );
+    if (locallyRefused) {
+        throw refuse("unavailable", `The team session refused the edit to "${name}".`, "Check UI edit access and wait for synchronization before retrying.");
+    }
+    if (refused) {
+        throw refuse("unavailable", `The team server refused the edit to "${name}".`, "Call ui_show to read the current page before retrying.");
+    }
     const landed = answered && await awaitUiWritesLanded(ctx, sent);
     const applied = ops.length - outcome.skipped.length;
     // Said in the sentence, not only in the JSON: "Applied 25" when one of them did nothing is the

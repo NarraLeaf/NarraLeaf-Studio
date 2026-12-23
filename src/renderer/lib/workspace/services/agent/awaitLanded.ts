@@ -15,20 +15,20 @@ import type { TeamDocumentsService } from "../teamDocs/TeamDocumentsService";
 export const AGENT_WRITE_WAIT_MS = 10_000;
 
 /**
- * Run `write` and wait for the team server's answer to every edit it sent. `landed` is false when one
- * was refused or none came within {@link AGENT_WRITE_WAIT_MS}; outside a team project it is true.
+ * Run `write` and wait for the team server to answer every edit. A timeout leaves both `landed`
+ * and `refused` false. Outside a team project, the edits land immediately.
  *
  * The check that matters now that an edit is drawn the moment it is made: the document reads as
  * written straight away, so only the server's answer says whether it will stay that way.
  */
-export async function writeForAgent<T>(ctx: WorkspaceContext, write: () => T): Promise<{ result: T; landed: boolean }> {
+export async function writeForAgent<T>(ctx: WorkspaceContext, write: () => T): Promise<{ result: T; landed: boolean; refused: boolean }> {
     let team: TeamDocumentsService | null = null;
     try {
         team = ctx.services.get<TeamDocumentsService>(Services.TeamDocuments);
     } catch {
         team = null;
     }
-    return team === null ? { result: write(), landed: true } : team.sendAndAwait(write, AGENT_WRITE_WAIT_MS);
+    return team === null ? { result: write(), landed: true, refused: false } : team.sendAndAwait(write, AGENT_WRITE_WAIT_MS);
 }
 
 /**

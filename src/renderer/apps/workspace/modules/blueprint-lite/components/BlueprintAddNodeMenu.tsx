@@ -32,6 +32,8 @@ import { usePointerHighlight, type MenuPointer } from "@/apps/workspace/modules/
 const MENU_W = 440;
 const MENU_MAX_H = 520;
 const MENU_CHROME_H = 132;
+/** The strip naming the pin a menu was dragged out of, drawn above the search field. */
+const CONNECT_STRIP_H = 32;
 const WINDOW_TITLEBAR_HEIGHT = 40;
 /**
  * Height of one entry row, which the list is windowed by.
@@ -135,12 +137,15 @@ export function BlueprintAddNodeMenu({
         }
     }, [open, openOnFields, resetPointer]);
 
+    // A search has a best answer and Enter takes it, so its first row is lit. Browsing has none: the
+    // menu opens with nothing chosen for the author.
+    const searching = query.trim().length > 0;
     useEffect(() => {
-        setActiveFlatIndex(-1);
+        setActiveFlatIndex(searching ? 0 : -1);
         if (listRef.current) {
             listRef.current.scrollTop = 0;
         }
-    }, [activeCategoryId, query]);
+    }, [activeCategoryId, query, searching]);
 
     const entries = useMemo(() => {
         const all = nodeCatalog.listPaletteEntries(paletteContext);
@@ -164,18 +169,6 @@ export function BlueprintAddNodeMenu({
             setActiveCategoryId(BLUEPRINT_ADD_NODE_ALL_CATEGORY_ID);
         }
     }, [activeCategoryId, categories]);
-
-    const layout = useMemo(() => {
-        if (typeof window === "undefined") {
-            return { left: anchor.x, top: anchor.y, maxHeight: MENU_MAX_H };
-        }
-        const pad = 8;
-        const viewportTop = WINDOW_TITLEBAR_HEIGHT + pad;
-        const maxHeight = Math.min(MENU_MAX_H, Math.max(280, hostWindow.innerHeight - viewportTop - pad));
-        const left = Math.max(pad, Math.min(anchor.x, hostWindow.innerWidth - MENU_W - pad));
-        const top = Math.max(viewportTop, Math.min(anchor.y, Math.max(viewportTop, hostWindow.innerHeight - maxHeight - pad)));
-        return { left, top, maxHeight };
-    }, [anchor.x, anchor.y]);
 
     /**
      * The folded catalogue, built on the first search and kept for the rest of the session.
@@ -206,6 +199,32 @@ export function BlueprintAddNodeMenu({
         return filterPreparedBlueprintAddNodeEntries(foldCatalogue(), activeCategoryId, query);
     }, [activeCategoryId, browseEntries, foldCatalogue, query]);
     const itemCount = filteredEntries.length;
+
+    // The menu is placed for the tallest list it has shown since it opened. A short one (the fields
+    // of a dragged struct) opens where it was asked for even near the bottom of the window, and the
+    // menu is lifted only when a longer list needs the room - never lowered again under the pointer.
+    const tallestRef = useRef(0);
+    if (!open) {
+        tallestRef.current = 0;
+    } else {
+        tallestRef.current = Math.max(tallestRef.current, itemCount);
+    }
+    const tallest = tallestRef.current;
+    const layout = useMemo(() => {
+        if (typeof window === "undefined") {
+            return { left: anchor.x, top: anchor.y, maxHeight: MENU_MAX_H };
+        }
+        const pad = 8;
+        const viewportTop = WINDOW_TITLEBAR_HEIGHT + pad;
+        const maxHeight = Math.min(MENU_MAX_H, Math.max(280, hostWindow.innerHeight - viewportTop - pad));
+        const height = Math.min(
+            maxHeight,
+            MENU_CHROME_H + (connectMode ? CONNECT_STRIP_H : 0) + Math.max(1, tallest) * ROW_H + LIST_PAD * 2,
+        );
+        const left = Math.max(pad, Math.min(anchor.x, hostWindow.innerWidth - MENU_W - pad));
+        const top = Math.max(viewportTop, Math.min(anchor.y, hostWindow.innerHeight - height - pad));
+        return { left, top, maxHeight };
+    }, [anchor.x, anchor.y, connectMode, hostWindow, tallest]);
     const listMaxHeight = Math.max(120, Math.min(MENU_MAX_H - MENU_CHROME_H, layout.maxHeight - MENU_CHROME_H));
 
     const virtualizer = useVirtualizer({
@@ -322,7 +341,7 @@ export function BlueprintAddNodeMenu({
                 setActiveFlatIndex(prev => {
                     if (prev <= 0) {
                         requestAnimationFrame(() => inputRef.current?.focus());
-                        return -1;
+                        return inputRef.current?.value.trim() ? 0 : -1;
                     }
                     return prev - 1;
                 });
@@ -548,13 +567,16 @@ const BlueprintAddNodeRow = memo(function BlueprintAddNodeRow(props: {
     // What the node does is the one thing the row cannot show; the search keywords say nothing about
     // the node, and its type id is for developer options to show. A family's row has no one node
     // to describe, and names the ones it holds instead.
+    // The row shows its own name, so a node with nothing to add to it has no tip.
+    const about = [
+        props.entry.description ? t(props.entry.description) : "",
+        magicRef ? t("blueprint.addNode.targetTooltip", { label: magicRef.label, type: magicRef.elementType }) : "",
+    ].filter(Boolean);
     const title = family
         ? [nodeTitle, family.members.map(member => resolveBlueprintNodeTitle(member.displayName, t)).join(" · ")].join("\n")
-        : [
-              nodeTitle,
-              props.entry.description ? t(props.entry.description) : "",
-              magicRef ? t("blueprint.addNode.targetTooltip", { label: magicRef.label, type: magicRef.elementType }) : "",
-          ].filter(Boolean).join("\n");
+        : about.length > 0
+        ? [nodeTitle, ...about].join("\n")
+        : undefined;
 
     return (
         <div

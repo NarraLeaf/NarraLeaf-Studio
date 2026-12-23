@@ -9,6 +9,7 @@ import type { LocaleMessages } from "./types";
  */
 const LOADERS: Record<Exclude<Locale, "en">, () => Promise<LocaleMessages>> = {
     zh: () => import("./zh").then(module => module.zh),
+    "zh-Hant": () => import("./zh-Hant").then(module => module.zhHant),
     ja: () => import("./ja").then(module => module.ja),
 };
 

@@ -578,6 +578,11 @@ export type WorkspacePluginDescriptor = {
     plugin: PluginIdentity;
     manifest: NormalizedPluginManifestV2;
     entryUrl: string;
+    /**
+     * The document of the frame this plugin's Studio entry runs in, when it runs in one. Absent
+     * for a plugin that is imported into the workspace page itself.
+     */
+    frameUrl?: string;
 };
 
 /**

@@ -30,6 +30,17 @@ export function getSettingsByCategory(category: AppSettingCategoryKey): AppSetti
 }
 
 /**
+ * Whether a row that may be absent (`hiddenWhenUnavailable`) is in the list, given the answers its
+ * `availability` has returned so far.
+ */
+export function isSettingListed(
+    setting: AppSettingDefinition,
+    availability: Readonly<Record<string, { enabled: boolean }>>,
+): boolean {
+    return !setting.hiddenWhenUnavailable || availability[setting.key]?.enabled === true;
+}
+
+/**
  * Lookup a definition by its key.
  */
 export function getSettingByKey(key: AppSettingDefinition["key"]): AppSettingDefinition | undefined {

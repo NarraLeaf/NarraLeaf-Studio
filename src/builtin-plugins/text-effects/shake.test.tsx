@@ -62,11 +62,11 @@ describe("Text Effects plugin", () => {
     });
 
     it("names everything in every language, without a closing full stop", () => {
-        const { en, zh, ja } = TEXT_EFFECTS_MESSAGES.messages;
-        for (const table of [zh, ja]) {
+        const { en, zh, "zh-Hant": zhHant, ja } = TEXT_EFFECTS_MESSAGES.messages;
+        for (const table of [zh, zhHant, ja]) {
             expect(Object.keys(table).sort()).toEqual(Object.keys(en).sort());
         }
-        for (const value of [...Object.values(zh), ...Object.values(ja)]) {
+        for (const value of [...Object.values(zh), ...Object.values(zhHant), ...Object.values(ja)]) {
             expect(value).not.toMatch(/[。.]$/);
         }
     });

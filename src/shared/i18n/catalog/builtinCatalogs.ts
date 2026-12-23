@@ -2,6 +2,7 @@ import type { Locale } from "../locales";
 import { registerBuiltinCatalog } from "../registry";
 import { en } from "./en";
 import { ja } from "./ja";
+import { zhHant } from "./zh-Hant";
 import type { LocaleMessages } from "./types";
 import { zh } from "./zh";
 
@@ -16,7 +17,8 @@ import { zh } from "./zh";
  * The small windows that only ever speak their interface language are built with this module
  * replaced by `./builtinCatalogs.lean.ts`; keep the two exporting the same names.
  */
-export const CATALOGS: Record<Locale, LocaleMessages> = { en, zh, ja };
+export const CATALOGS: Record<Locale, LocaleMessages> = { en, zh, "zh-Hant": zhHant, ja };
 
 registerBuiltinCatalog("zh", zh);
+registerBuiltinCatalog("zh-Hant", zhHant);
 registerBuiltinCatalog("ja", ja);

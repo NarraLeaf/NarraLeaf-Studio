@@ -302,12 +302,14 @@ export function UIEditorInteractionLayer({
         };
         const up = () => widgetRuntimeStore.setActivePointerTarget(null);
         root.addEventListener("pointerdown", down, true);
-        window.addEventListener("pointerup", up, true);
-        window.addEventListener("pointercancel", up, true);
+        // Released in the window the canvas is drawn in, which a detached editor's is not this one.
+        const view = root.ownerDocument.defaultView ?? window;
+        view.addEventListener("pointerup", up, true);
+        view.addEventListener("pointercancel", up, true);
         return () => {
             root.removeEventListener("pointerdown", down, true);
-            window.removeEventListener("pointerup", up, true);
-            window.removeEventListener("pointercancel", up, true);
+            view.removeEventListener("pointerup", up, true);
+            view.removeEventListener("pointercancel", up, true);
         };
     }, [containerRef, widgetRuntimeStore]);
 
@@ -487,6 +489,25 @@ export function UIEditorInteractionLayer({
     const hasFloatingToolbar = effectiveFloatingToolbarItems.length > 0;
     const [floatingToolbarPosition, setFloatingToolbarPosition] = useState<{ left: number; top: number } | null>(null);
 
+    const floatingToolbarRef = useRef<HTMLDivElement | null>(null);
+    /** The elements drawn beside the selected one, which its bar keeps off where it can. */
+    const floatingToolbarNeighbours = useMemo(() => {
+        const element = hasFloatingToolbar ? selectedSingleElement : null;
+        const doc = documentService.getDocument();
+        const parent = element?.parentId ? doc.elements[element.parentId] : undefined;
+        const ids = parent?.childrenIds.filter(id => id !== element?.id) ?? [];
+        let nodes: HTMLElement[] | null = null;
+        return () => {
+            if (!nodes || nodes.some(node => !node.isConnected)) {
+                nodes = ids
+                    .map(id => surfaceElement?.querySelector<HTMLElement>(`[data-ui-element-id="${CSS.escape(id)}"]`) ?? null)
+                    .filter((node): node is HTMLElement => node !== null);
+            }
+            return nodes.map(node => node.getBoundingClientRect());
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- the document is read by revision
+    }, [documentRevision, documentService, hasFloatingToolbar, selectedSingleElement, surfaceElement]);
+
     const beginTransform = () => {
         transformLocks.current += 1;
         if (transformLocks.current === 1) {
@@ -541,7 +562,12 @@ export function UIEditorInteractionLayer({
         }
         const targetRect = selectedTargets[0].getBoundingClientRect();
         const surfaceRect = surfaceElement.getBoundingClientRect();
-        const next = resolveFloatingToolbarPosition({ targetRect, surfaceRect });
+        const next = resolveFloatingToolbarPosition({
+            targetRect,
+            surfaceRect,
+            toolbar: { width: floatingToolbarRef.current?.offsetWidth ?? 0, height: floatingToolbarRef.current?.offsetHeight ?? 0 },
+            neighbours: floatingToolbarNeighbours(),
+        });
         setFloatingToolbarPosition(prev => {
             if (
                 prev &&
@@ -552,7 +578,7 @@ export function UIEditorInteractionLayer({
             }
             return next;
         });
-    }, [hasFloatingToolbar, selectedTargets, surfaceElement]);
+    }, [floatingToolbarNeighbours, hasFloatingToolbar, selectedTargets, surfaceElement]);
 
     useLayoutEffect(() => {
         updateFloatingToolbarPosition();
@@ -565,14 +591,17 @@ export function UIEditorInteractionLayer({
     ]);
 
     useEffect(() => {
-        if (!hasFloatingToolbar) {
+        if (!hasFloatingToolbar || !surfaceElement) {
             return undefined;
         }
-        window.addEventListener("resize", updateFloatingToolbarPosition);
+        // Resizing the detached window must move the floating toolbar with it; the opener's window
+        // never fires that resize.
+        const view = surfaceElement.ownerDocument.defaultView ?? window;
+        view.addEventListener("resize", updateFloatingToolbarPosition);
         return () => {
-            window.removeEventListener("resize", updateFloatingToolbarPosition);
+            view.removeEventListener("resize", updateFloatingToolbarPosition);
         };
-    }, [hasFloatingToolbar, updateFloatingToolbarPosition]);
+    }, [hasFloatingToolbar, surfaceElement, updateFloatingToolbarPosition]);
 
     useEffect(() => {
         if (!hasFloatingToolbar) {
@@ -1090,6 +1119,8 @@ export function UIEditorInteractionLayer({
                     {/* Out of the way while the element is being moved, resized or turned. */}
                     {hasFloatingToolbar && floatingToolbarPosition && selectionEnabled ? (
                         <div
+                            ref={floatingToolbarRef}
+                            data-ui-editor-floating-toolbar=""
                             className="pointer-events-auto absolute z-[10000] flex -translate-y-full overflow-hidden rounded-md border border-edge bg-surface-overlay/90 text-fg shadow-lg shadow-black/30"
                             style={{
                                 left: floatingToolbarPosition.left,

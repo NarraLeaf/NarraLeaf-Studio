@@ -1,6 +1,11 @@
 import { getInterface } from "@/lib/app/bridge";
 import { translate } from "@/lib/i18n";
-import { exportablePreferenceKeys, settingsValueSpecs } from "@/lib/settings/settingsScope";
+import {
+    exportablePreferenceKeys,
+    importWithheldKeys,
+    settingsValueSpecs,
+    type SettingsDocumentSource,
+} from "@/lib/settings/settingsScope";
 import {
     composeSettingsDocument,
     parseSettingsDocument,
@@ -43,13 +48,23 @@ async function composeCurrentDocument(): Promise<string> {
     }));
 }
 
-/** What importing a document's text would change, against what is stored now. */
-async function planFromText(content: string): Promise<SettingsImportPlan> {
+/**
+ * What importing a document's text would change, against what is stored now.
+ *
+ * `source` is where the text came from, and it is not decoration: a document a server handed
+ * back may write less than one the author picked. See `importWithheldKeys`.
+ */
+async function planFromText(content: string, source: SettingsDocumentSource): Promise<SettingsImportPlan> {
     const all = await getInterface().app.state.getAllGlobalState();
     if (!all.success) {
         throw new Error(all.error ?? translate("settings.persistFailed"));
     }
-    return planSettingsImport(parseSettingsDocument(content), settingsValueSpecs(), all.data.settings);
+    return planSettingsImport(
+        parseSettingsDocument(content),
+        settingsValueSpecs(),
+        all.data.settings,
+        importWithheldKeys(source),
+    );
 }
 
 /** Write the author's preferences to a file they pick. */
@@ -82,7 +97,9 @@ export async function backupToTeam(remoteOrigin: string): Promise<void> {
  * Read the preferences kept on a Team server and work out what restoring them would change.
  *
  * Returns null when the server keeps nothing for this account yet. What comes back is held to the
- * same reading as a file the author picked - it is a document someone could have edited.
+ * same reading as a file the author picked - it is a document someone could have edited - and to
+ * one thing more: it is a document whoever runs the server could have written, so it restores
+ * preferences and never where this installation downloads from.
  */
 export async function planTeamRestore(remoteOrigin: string): Promise<SettingsImportPlan | null> {
     const answered = await getInterface().team.studioConfig({ remoteOrigin, action: "download" });
@@ -95,7 +112,7 @@ export async function planTeamRestore(remoteOrigin: string): Promise<SettingsImp
     if (answered.data.content === undefined) {
         return null;
     }
-    return await planFromText(answered.data.content);
+    return await planFromText(answered.data.content, "server");
 }
 
 /** A refusal as a sentence the author can act on. */
@@ -132,7 +149,7 @@ export async function planImport(): Promise<{ plan: SettingsImportPlan; filePath
         return null;
     }
     return {
-        plan: await planFromText(picked.data.content),
+        plan: await planFromText(picked.data.content, "file"),
         filePath: picked.data.filePath ?? "",
     };
 }

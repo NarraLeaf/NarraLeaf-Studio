@@ -19,7 +19,6 @@ import type {
     VcsRevisionDiffResult,
     VcsProjectServerSession,
     VcsServerSession,
-    VcsSignInOutcome,
     VcsWorkingTreeDiffResult,
     VcsSyncResult,
     VcsSyncState,
@@ -787,41 +786,17 @@ export class VersionControlService extends Service<VersionControlService> implem
      * The question opens in a window of Studio's own and the main process records the answer;
      * this resolves once the author has given it, with where the project stands. Only the change
      * is announced - a question closed without an answer changes nothing.
+     *
+     * `remoteOrigin` asks about a server the project is not connected to yet, before it is.
      */
-    public async useServerSession(): Promise<VcsProjectServerSession> {
+    public async useServerSession(remoteOrigin?: string): Promise<VcsProjectServerSession> {
         const availability = await this.getAvailability();
         if (!availability.available) {
             throw new Error(`Version control is not available on this machine (${availability.reason})`);
         }
-        const result = await getInterface().vcs.useServerSession(this.projectPath());
+        const result = await getInterface().vcs.useServerSession(this.projectPath(), remoteOrigin);
         if (!result.success) throw vcsCallFailed(result);
         if (result.data.session !== null) this.events.emit("serverChanged", undefined);
-        return result.data;
-    }
-
-    /**
-     * Sign in with a token the server's operator issued.
-     *
-     * **A refusal comes back as a value, not as a thrown error.** A token that has
-     * expired and a certificate this machine has not been told to trust are things a
-     * person does something about, not faults - and each needs its own sentence, which
-     * the coded reason is what makes possible. Only a call that could not be made at all
-     * throws.
-     *
-     * Goes to the network twice: the sign-in endpoint, then the server itself, so the
-     * answer can say whether the two ends can actually work together rather than only
-     * that the token was accepted.
-     */
-    public async signIn(authUrl: string, token: string): Promise<VcsSignInOutcome> {
-        const availability = await this.getAvailability();
-        if (!availability.available) {
-            throw new Error(`Version control is not available on this machine (${availability.reason})`);
-        }
-        const result = await getInterface().vcs.signIn(this.projectPath(), authUrl, token);
-        if (!result.success) throw new Error(result.error);
-        // Only where it took. A refusal changes nothing about who this machine is, and announcing
-        // one would have every surface re-read to find exactly what it already had.
-        if (result.data.ok) this.events.emit("serverChanged", undefined);
         return result.data;
     }
 
@@ -1208,6 +1183,14 @@ export class VersionControlService extends Service<VersionControlService> implem
         if (!result.success) throw vcsCallFailed(result);
         if (result.data.revision) this.afterRevision();
         return result.data.revision;
+    }
+
+    /**
+     * A revision was recorded without going through this service: the main process checkpoints the
+     * project before a build or a patch export, on its own.
+     */
+    public noteRevisionRecorded(): void {
+        this.afterRevision();
     }
 
     /**

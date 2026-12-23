@@ -29,6 +29,7 @@ export const CONDITION_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             },
             zh: { title: "仅在游戏中显示", description: "只在游戏进行中显示，在从标题画面打开的页面上隐藏" },
             ja: { title: "ゲーム中のみ表示", description: "ゲームのプレイ中だけ表示し、タイトル画面から開いたページでは隠す" },
+            "zh-Hant": { title: "僅在遊戲中顯示", description: "只在遊戲進行中顯示，在從標題畫面開啟的頁面上隱藏" },
         },
         // For a page reached both ways - the settings, the log - where Save, or Return to title, has
         // nothing to act on outside a game.
@@ -48,6 +49,7 @@ export const CONDITION_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "Disabled without an auto save", description: "Greys the button out while there is no auto save to continue from." },
             zh: { title: "没有自动存档时禁用", description: "没有可继续的自动存档时，按钮变灰且不可点击" },
             ja: { title: "自動セーブがなければ無効", description: "続きから始められる自動セーブがないとき、ボタンを無効にする" },
+            "zh-Hant": { title: "沒有自動存檔時停用", description: "沒有可繼續的自動存檔時，按鈕變灰且不可點擊" },
         },
         // The other half of the continue template, which loads the latest auto save: the same
         // question, asked before the player can click rather than after.
@@ -70,6 +72,7 @@ export const CONDITION_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             },
             zh: { title: "达成任一结局后显示", description: "玩家达成至少一个结局后才显示，常用于通关后开放的鉴赏等内容" },
             ja: { title: "エンディング到達後に表示", description: "プレイヤーがいずれかのエンディングに到達してから表示する。クリア後に開くおまけなどに使える" },
+            "zh-Hant": { title: "達成任一結局後顯示", description: "玩家達成至少一個結局後才顯示，常用於通關後開放的鑒賞等內容" },
         },
         // Reached endings are kept across playthroughs, so once shown it stays shown in every game
         // after. The story is the default one.
@@ -101,6 +104,7 @@ export const CONDITION_TEMPLATES: readonly BlueprintLayerTemplate[] = [
             en: { title: "After an ending", description: "Shows the widget only once the player has reached the ending you choose." },
             zh: { title: "达成指定结局后显示", description: "玩家达成指定的结局后才显示" },
             ja: { title: "特定のエンディング後に表示", description: "プレイヤーが指定したエンディングに到達してから表示する" },
+            "zh-Hant": { title: "達成指定結局後顯示", description: "玩家達成指定的結局後才顯示" },
         },
         graph: facts => lines(
             "    init: blueprint.event.head.init @0,0",

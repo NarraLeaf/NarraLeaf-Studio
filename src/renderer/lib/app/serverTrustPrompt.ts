@@ -29,6 +29,11 @@ declare global {
  * therefore needs a door, and this is the narrowest one that exists: it opens the
  * question and hands back the answer. The `__NLS_STUDIO_DEV__` define gates the call
  * site, so it is dropped from production bundles.
+ *
+ * It cannot invent a question. The host raises the window only on its own record of an
+ * authority this window's last probe found untrusted, and shows that record rather than the
+ * props passed here - so the hook answers `false` until this window has probed such a server,
+ * and what it then shows is what the probe met.
  */
 export function installServerTrustDevHook(): void {
     if (typeof window === "undefined" || window.__NLS_SERVER_TRUST__) {

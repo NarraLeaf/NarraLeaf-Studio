@@ -11,8 +11,9 @@ import type { BaseApp } from "../baseApp";
 import { autoUpdater } from "electron-updater";
 import { spawn } from "child_process";
 import { readPreparedVersion, removeStagedCopy, UPDATE_WAIT_PID_ENV } from "./updateStaging";
-import { askGitCode, chooseUpdateSource, type UpdateOffer } from "./updateSource";
+import { askGitCode, chooseUpdateSource, NOTHING_NEWER, type UpdateOffer } from "./updateSource";
 import { macSelfUpdateBlocker } from "./updateMacSupport";
+import { UpdateSignatureError } from "./updateManifestSignature";
 import { UPDATE_RETRY_DELAYS_MS, UpdateManager } from "./updateManager";
 
 // electron-updater reaches for Electron's app at import time, so the whole module is a stand-in:
@@ -202,6 +203,34 @@ describe("UpdateManager.initialize", () => {
         manager.dispose();
     });
 
+    it("does not send anyone to a download page for a release whose manifest is not signed", async () => {
+        vi.mocked(askGitCode).mockRejectedValueOnce(new UpdateSignatureError("missing", `${GITCODE_OFFER.feedUrl}/latest.yml`));
+        const { app } = makeApp({ launchUpdateCheck: false });
+        const manager = new UpdateManager(app);
+        manager.initialize();
+
+        const state = await manager.check();
+
+        expect(state.status).toBe("error");
+        expect(state.error).toBe("The update from gitcode.com is not signed. It was not downloaded.");
+        expect(state.availableVersion).toBeUndefined();
+        manager.dispose();
+    });
+
+    it("reports no update when GitCode's newest release is unsigned and one this Studio is past", async () => {
+        vi.mocked(askGitCode).mockResolvedValueOnce(NOTHING_NEWER);
+        const { app } = makeApp({ launchUpdateCheck: false });
+        const manager = new UpdateManager(app);
+        manager.initialize();
+
+        const state = await manager.check();
+
+        expect(state.status).toBe("idle");
+        expect(state.error).toBeUndefined();
+        expect(vi.mocked(askGitCode).mock.calls.at(-1)?.[2]).toBe(state.currentVersion);
+        manager.dispose();
+    });
+
     it("asks nothing when the author turned the automatic check off", () => {
         const { app } = makeApp({ launchUpdateCheck: true, autoCheckSetting: false });
         const manager = new UpdateManager(app);
@@ -279,13 +308,70 @@ describe("UpdateManager on packaged Windows", () => {
             expect(manager.getState().releaseUrl).toBe(GITCODE_OFFER.releaseUrl);
         });
 
-        it("falls back to the packaged feed when no source answered, so the failure reads as it always has", async () => {
+        it("asks GitHub's latest release when no source answered, as a release directory like any other", async () => {
             const { manager } = managerFor();
 
             await manager.check();
 
-            expect(autoUpdater.setFeedURL).toHaveBeenCalledWith({ provider: "github", owner: "NarraLeaf", repo: "NarraLeaf-Studio" });
+            // Never the feed the package was built with: electron-updater's own provider would read
+            // it, and that one checks no signature.
+            expect(autoUpdater.setFeedURL).toHaveBeenCalledWith({
+                provider: "custom",
+                url: "https://github.com/NarraLeaf/NarraLeaf-Studio/releases/latest/download",
+            });
+            expect(vi.mocked(autoUpdater.setFeedURL).mock.calls.every(([feed]) => (feed as { provider: string }).provider === "custom")).toBe(true);
             expect(autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+        });
+
+        it("fails the check, and asks the updater nothing, when the only release on offer is not signed", async () => {
+            vi.mocked(chooseUpdateSource).mockRejectedValue(new UpdateSignatureError("mismatch", `${GITCODE_OFFER.feedUrl}/latest.yml`));
+            const { manager, info } = managerFor();
+
+            const state = await manager.check();
+
+            expect(state.status).toBe("error");
+            expect(state.error).toBe("The update from gitcode.com has an invalid signature. It was not downloaded.");
+            expect(state.availableVersion).toBeUndefined();
+            expect(autoUpdater.setFeedURL).not.toHaveBeenCalled();
+            expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
+            expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+            expect(info.some(line => line.includes("does not verify under any trusted key"))).toBe(true);
+        });
+
+        it("reports no update, and asks the updater nothing, when there is nothing newer", async () => {
+            vi.mocked(chooseUpdateSource).mockResolvedValue(NOTHING_NEWER);
+            const { manager } = managerFor();
+
+            const state = await manager.check();
+
+            expect(state.status).toBe("idle");
+            expect(state.error).toBeUndefined();
+            expect(autoUpdater.setFeedURL).not.toHaveBeenCalled();
+            expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
+        });
+
+        it("says so when the manifest the updater itself read is not signed", async () => {
+            vi.mocked(chooseUpdateSource).mockResolvedValue(GITCODE_OFFER);
+            const refusal = new UpdateSignatureError("missing", `${GITCODE_OFFER.feedUrl}/latest.yml`);
+            // The updater reports a failed check twice: its "error" event, then the rejected promise.
+            vi.mocked(autoUpdater.checkForUpdates).mockImplementationOnce(async () => {
+                updaterListener<Error>("error")(refusal);
+                throw refusal;
+            });
+            const { manager } = managerFor();
+
+            const state = await manager.check();
+
+            expect(state.status).toBe("error");
+            expect(state.error).toBe("The update from gitcode.com is not signed. It was not downloaded.");
+            expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+        });
+
+        it("names a build that has no key to check with", async () => {
+            vi.mocked(chooseUpdateSource).mockRejectedValue(new UpdateSignatureError("no-keys", `${GITCODE_OFFER.feedUrl}/latest.yml`));
+            const { manager } = managerFor();
+
+            expect((await manager.check()).error).toBe("This build has no key for verifying updates. Nothing was downloaded.");
         });
     });
 

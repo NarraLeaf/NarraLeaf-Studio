@@ -748,6 +748,9 @@ export function ListRenderer(props: WidgetRendererProps) {
                 return;
             }
             dragDisposeRef.current?.();
+            // The window this list is drawn in: a detached editor's canvas is a second document,
+            // and its pointer events never reach this realm's `window`.
+            const view = event.currentTarget.ownerDocument.defaultView ?? window;
             const startPointer = horizontalScrollbar ? event.clientX : event.clientY;
             const startOffset = overflowIsHorizontal ? viewport.scrollLeft : viewport.scrollTop;
             // Pointer deltas arrive in screen px while thumbTravel is design px;
@@ -769,17 +772,17 @@ export function ListRenderer(props: WidgetRendererProps) {
                 }
             };
             const onUp = () => {
-                window.removeEventListener("pointermove", onMove);
-                window.removeEventListener("pointerup", onUp);
-                window.removeEventListener("pointercancel", onUp);
+                view.removeEventListener("pointermove", onMove);
+                view.removeEventListener("pointerup", onUp);
+                view.removeEventListener("pointercancel", onUp);
                 if (dragDisposeRef.current === onUp) {
                     dragDisposeRef.current = null;
                 }
             };
             dragDisposeRef.current = onUp;
-            window.addEventListener("pointermove", onMove, { passive: false });
-            window.addEventListener("pointerup", onUp, { once: true });
-            window.addEventListener("pointercancel", onUp, { once: true });
+            view.addEventListener("pointermove", onMove, { passive: false });
+            view.addEventListener("pointerup", onUp, { once: true });
+            view.addEventListener("pointercancel", onUp, { once: true });
         },
         [horizontalScrollbar, overflowIsHorizontal, scrollRange],
     );
@@ -871,7 +874,9 @@ export function ListRenderer(props: WidgetRendererProps) {
             const startY = event.clientY;
             const startScrollLeft = viewport.scrollLeft;
             const startScrollTop = viewport.scrollTop;
-            const bodyStyle = globalThis.document.body.style;
+            // The document this list is drawn in, and the window its pointer events belong to.
+            const view = event.currentTarget.ownerDocument.defaultView ?? window;
+            const bodyStyle = (event.currentTarget.ownerDocument ?? globalThis.document).body.style;
             const originalUserSelect = bodyStyle.userSelect;
             const originalCursor = bodyStyle.cursor;
             let dragging = false;
@@ -899,9 +904,9 @@ export function ListRenderer(props: WidgetRendererProps) {
             };
 
             const cleanup = () => {
-                window.removeEventListener("pointermove", onMove);
-                window.removeEventListener("pointerup", cleanup);
-                window.removeEventListener("pointercancel", cleanup);
+                view.removeEventListener("pointermove", onMove);
+                view.removeEventListener("pointerup", cleanup);
+                view.removeEventListener("pointercancel", cleanup);
                 if (dragging) {
                     bodyStyle.userSelect = originalUserSelect;
                     bodyStyle.cursor = originalCursor;
@@ -912,9 +917,9 @@ export function ListRenderer(props: WidgetRendererProps) {
             };
 
             dragDisposeRef.current = cleanup;
-            window.addEventListener("pointermove", onMove, { passive: false });
-            window.addEventListener("pointerup", cleanup, { once: true });
-            window.addEventListener("pointercancel", cleanup, { once: true });
+            view.addEventListener("pointermove", onMove, { passive: false });
+            view.addEventListener("pointerup", cleanup, { once: true });
+            view.addEventListener("pointercancel", cleanup, { once: true });
         },
         [
             p.dragContentScroll,

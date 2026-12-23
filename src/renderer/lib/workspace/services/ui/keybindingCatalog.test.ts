@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { KEYBINDING_CATALOG, getKeybindingCatalogEntry } from "./keybindingCatalog";
+import { KEYBINDING_CATALOG, getKeybindingCatalogEntry, keybindingSurface } from "./keybindingCatalog";
 import { parseKeybinding } from "./KeybindingService";
 import { flattenCatalog } from "@shared/i18n/flatten";
 import { en } from "@shared/i18n/catalog/en";
@@ -148,6 +148,30 @@ describe("catalog coverage of declared keybindings", () => {
             .filter(([, ids]) => ids.length > 1)
             .map(([bucket, ids]) => `${bucket} is claimed by ${ids.join(" and ")}`);
         expect(shadowed).toEqual([]);
+    });
+
+    it("gives each registration set a surface of its own", () => {
+        // A set is registered under one `when`, so it is one surface, and two sets filed in one group
+        // are two. A preview added to the Assets group without its prefix in `OWN_SURFACE_PREFIXES`
+        // would have the settings table call its Space a conflict with the audio preview's.
+        const prefixesBySurface = new Map<string, Set<string>>();
+        const surfacesByPrefix = new Map<string, Set<string>>();
+        const add = (map: Map<string, Set<string>>, key: string, value: string) =>
+            map.set(key, (map.get(key) ?? new Set<string>()).add(value));
+        for (const item of declarations) {
+            const entry = getKeybindingCatalogEntry(item.catalogId);
+            if (item.set === null || !entry) {
+                continue;
+            }
+            const prefix = item.set.slice(item.set.indexOf("#") + 1);
+            add(prefixesBySurface, keybindingSurface(entry), prefix);
+            add(surfacesByPrefix, prefix, keybindingSurface(entry));
+        }
+        const several = (map: Map<string, Set<string>>) =>
+            [...map].filter(([, values]) => values.size > 1).map(([key, values]) => `${key}: ${[...values].join(", ")}`);
+        expect(several(prefixesBySurface)).toEqual([]);
+        expect(several(surfacesByPrefix)).toEqual([]);
+        expect(surfacesByPrefix.size).toBeGreaterThan(8);
     });
 
     it("agrees with the catalog about which chord each binding uses", () => {

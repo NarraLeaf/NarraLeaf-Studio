@@ -592,17 +592,20 @@ export function useSurfaceInteractionEvents({
 
         surfaceElement.addEventListener("pointerdown", handlePointerDown);
         overlayElement?.addEventListener("pointerdown", handleOverlayPointerDown);
-        window.addEventListener("pointermove", handlePointerMove);
-        window.addEventListener("pointerup", handlePointerUp);
-        window.addEventListener("pointercancel", handlePointerUp);
+        // The window this canvas is drawn in. A detached editor's canvas lives in a second
+        // document, and a pointer moved over there never reaches this realm's bare `window`.
+        const view = surfaceElement.ownerDocument.defaultView ?? window;
+        view.addEventListener("pointermove", handlePointerMove);
+        view.addEventListener("pointerup", handlePointerUp);
+        view.addEventListener("pointercancel", handlePointerUp);
 
         return () => {
             clearPendingFrameDragStart();
             surfaceElement.removeEventListener("pointerdown", handlePointerDown);
             overlayElement?.removeEventListener("pointerdown", handleOverlayPointerDown);
-            window.removeEventListener("pointermove", handlePointerMove);
-            window.removeEventListener("pointerup", handlePointerUp);
-            window.removeEventListener("pointercancel", handlePointerUp);
+            view.removeEventListener("pointermove", handlePointerMove);
+            view.removeEventListener("pointerup", handlePointerUp);
+            view.removeEventListener("pointercancel", handlePointerUp);
         };
     }, [
         surfaceElement,

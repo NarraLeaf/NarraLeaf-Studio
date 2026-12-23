@@ -6,12 +6,13 @@
  * dialog for one the server would not take, and the one control that opens or fetches a project
  * read the same from either tab.
  */
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { getInterface } from "@/lib/app/bridge";
 import { Button, ConfirmModal, Modal, dialogFooterButtonClass } from "@/lib/components/elements";
 import { useTranslation } from "@/lib/i18n";
-import { listProjects, useRetryWhenReachable } from "@/lib/team";
+import { listProjects, projectTitle, teamCall, useRetryWhenReachable, useTeamChanges, withProjectTitles } from "@/lib/team";
+import { TEAM_TOPIC_PROJECTS, TeamMethod } from "@shared/types/team";
 import { revisionAuthorLabel } from "@/lib/vcs/identifierDisplay";
 import { serverDisplayName } from "@/lib/vcs/servers";
 import type { TranslationKey } from "@shared/i18n";
@@ -22,6 +23,8 @@ import type {
     VcsServerProjectsProblem,
     VcsServerSession,
 } from "@shared/types/vcs";
+
+import { normalizeProjectPath } from "@shared/utils/recentProject";
 
 import { launchProject } from "../projectActions";
 import { SERVER_PROBLEM_KEYS } from "./serverProblemKeys";
@@ -91,8 +94,9 @@ export function useLocalRepositories(): {
 }
 
 /**
- * The projects on one server, read when the server (or its sign-in) changes, and read again
- * when a server that could not be reached comes up. Null session reads nothing. `drop` takes
+ * The projects on one server, read when the server (or its sign-in) changes, when the server says
+ * one was added or taken away, when this window comes to the front, and again when a server that
+ * could not be reached comes up. Null session reads nothing. `drop` takes
  * one off the list once the server has forgotten it.
  */
 export function useServerProjectList(session: VcsServerSession | null): {
@@ -126,11 +130,31 @@ export function useServerProjectList(session: VcsServerSession | null): {
                 return;
             }
             setProjects(result.value.projects);
+            void withProjectTitles(remoteOrigin, result.value.projects).then(titled => {
+                if (alive) setProjects(titled);
+            });
         });
         return () => {
             alive = false;
         };
     }, [remoteOrigin, signedInAt, attempt]);
+
+    // Read again behind the list that is up: what it shows stays until there is something newer.
+    const reread = useRef(0);
+    const refresh = useCallback(() => {
+        if (remoteOrigin === null) return;
+        const ticket = reread.current + 1;
+        reread.current = ticket;
+        void listProjects(remoteOrigin).then(async result => {
+            if (!result.ok) return;
+            const titled = await withProjectTitles(remoteOrigin, result.value.projects);
+            if (ticket === reread.current) setProjects(titled);
+        });
+    }, [remoteOrigin]);
+    // A server chosen since makes a read that is still on its way somebody else's.
+    useEffect(() => () => { reread.current += 1; }, [remoteOrigin]);
+    useTeamChanges(remoteOrigin, TEAM_TOPIC_PROJECTS, refresh);
+    useOnWindowFocus(refresh);
 
     const retry = useCallback(() => setAttempt(current => current + 1), []);
     useRetryWhenReachable(remoteOrigin, problem === "unreachable", retry);
@@ -140,6 +164,30 @@ export function useServerProjectList(session: VcsServerSession | null): {
     }, []);
 
     return { projects, problem: problem === null ? null : SERVER_PROBLEM_KEYS[problem], reading, drop };
+}
+
+/** Call back whenever this window comes to the front. */
+export function useOnWindowFocus(onFocus: () => void): void {
+    useEffect(() => {
+        window.addEventListener("focus", onFocus);
+        return () => window.removeEventListener("focus", onFocus);
+    }, [onFocus]);
+}
+
+/**
+ * Tell the server what a project it has just been given is called. Its list then shows that to
+ * everybody, from the first moment. Not told, a list falls back to what it reads inside the
+ * project, so a refusal is nothing to report.
+ */
+export async function nameServerProject(remoteOrigin: string, projectPath: string, title: string): Promise<void> {
+    if (title.trim() === "") return;
+    const local = await getInterface().vcs.listLocalRepositories().catch(() => null);
+    const wanted = normalizeProjectPath(projectPath);
+    const id = local?.success
+        ? local.data.repositories.find(entry => normalizeProjectPath(entry.path) === wanted)?.repositoryId
+        : undefined;
+    if (id === undefined) return;
+    await teamCall(remoteOrigin, TeamMethod.projectsUpdate, { project: id, title: title.trim() }).catch(() => undefined);
 }
 
 /**
@@ -202,6 +250,7 @@ export function useNewTeamProject(): {
                 .publishProject(projectPath, session.remoteOrigin, repository)
                 .catch(() => null);
             if (sent !== null && sent.success && sent.data.ok) {
+                await nameServerProject(session.remoteOrigin, projectPath, name);
                 openProject(projectPath);
                 return;
             }
@@ -252,7 +301,7 @@ export function ProjectAction({
     project: VcsServerProject;
     local: VcsLocalRepository | null;
     onOpen: (projectPath: string) => void;
-    onGet: (remote: string) => void;
+    onGet: (project: VcsServerProject) => void;
 }) {
     const { t } = useTranslation();
 
@@ -268,7 +317,7 @@ export function ProjectAction({
             size="sm"
             variant="primary"
             className="shrink-0"
-            onClick={() => (local !== null ? onOpen(local.path) : onGet(project.remote))}
+            onClick={() => (local !== null ? onOpen(local.path) : onGet(project))}
             data-project-action={local !== null ? "open" : "get"}
             data-tip={local?.path}
         >
@@ -398,7 +447,7 @@ export function CloneProjectDialog({
 }: {
     project: VcsServerProject;
     server: string;
-    onClone: (remote: string) => void;
+    onClone: (project: VcsServerProject) => void;
     onClose: () => void;
 }) {
     const { t } = useTranslation();
@@ -408,10 +457,10 @@ export function CloneProjectDialog({
             onClose={onClose}
             onConfirm={() => {
                 onClose();
-                onClone(project.remote);
+                onClone(project);
             }}
             title={t("launcher.projects.team.clone.title")}
-            message={t("launcher.projects.team.clone.message", { name: project.name, server })}
+            message={t("launcher.projects.team.clone.message", { name: projectTitle(project), server })}
             confirmText={t("launcher.projects.team.clone.confirm")}
             // Cloning only adds a folder; nothing here is lost by saying yes.
             variant="primary"

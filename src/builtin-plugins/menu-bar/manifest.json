@@ -12,9 +12,14 @@
     "ja": {
       "name": "メニューバー",
       "description": "ファイル、ゲーム、表示、言語、ヘルプなど、デスクトップ版ゲームのメニューバーを作成し、各メニュー項目を組み込みの操作またはアプリロジックの関数に割り当てる"
+    },
+    "zh-Hant": {
+      "name": "選單列",
+      "description": "製作桌面版遊戲的選單列，例如檔案、遊戲、顯示、語言與幫助選單，並將每個選單項綁定到內建操作或應用程式邏輯中的函式"
     }
   },
   "publisher": "NarraLeaf Studio",
+  "icon": "icon.png",
   "entries": {
     "studio": "main.js",
     "runtime": "runtime.js"

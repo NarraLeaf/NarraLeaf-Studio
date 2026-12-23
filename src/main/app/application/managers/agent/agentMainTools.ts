@@ -97,7 +97,7 @@ export const AGENT_MAIN_TOOL_HANDLERS: Readonly<Record<string, AgentMainToolHand
     build: runBuild,
 };
 
-async function agentStatus(host: AgentMainToolHost): Promise<AgentCallResult> {
+async function agentStatus(host: AgentMainToolHost, _args: Record<string, unknown>, context: AgentCallContext): Promise<AgentCallResult> {
     const policy = host.policy();
     const workspaces = await host.openWorkspaces();
     const projects = await Promise.all(workspaces.map(async handle => {
@@ -138,9 +138,14 @@ async function agentStatus(host: AgentMainToolHost): Promise<AgentCallResult> {
             return `- ${project.name ?? path.basename(project.path)} (${project.path}): ${flags}${team}${trust}${tools}`;
         }),
         projects.length > 1 ? "More than one project is open: pass `project` (its path) to every workspace tool." : "",
-        policy.writesEnabled
-            ? "Write access: on."
-            : "Write access: OFF. Read tools work; every write is refused until the author turns on \"Allow agents to change projects\" in Studio's Settings > Agent access.",
+        // A plugin's own agent (Sidekick) asks the author before each write itself, so the Settings
+        // switch for outside agents does not describe what it can do: saying "OFF" there made the
+        // model tell the author to go flip a switch that would change nothing.
+        context.writesAskPerCall === true
+            ? "Write access: each change is put to the author in a Studio window before it runs, and runs only if they allow it."
+            : policy.writesEnabled
+                ? "Write access: on."
+                : "Write access: OFF. Read tools work; every write is refused until the author turns on \"Allow agents to change projects\" in Studio's Settings > Agent access.",
         policy.fullAccess
             ? "Full access: on. You may read files in any folder without asking, except Studio's own folders, the home folder as a whole and file-system roots."
             : policy.allowedImportRoots.length > 0

@@ -20,7 +20,7 @@ export const build = {
         macos: "macOS",
         linux: "Linux",
         web: "Web",
-        player: "Player",
+        player: "NarraLeaf Player",
         android: "Android",
         ios: "iOS",
     },
@@ -101,6 +101,7 @@ export const build = {
         productName: "产品名",
         productNameSource: "源自项目名",
         appId: "应用 ID",
+        playerGameId: "Player 游戏 ID",
         copyright: "版权",
         icons: "图标",
         iconsHint: "点击图标可在「项目 ▸ 应用」中修改",
@@ -130,6 +131,22 @@ export const build = {
             off: "打包出的游戏会拒绝所有 HTTP 与 HTTPS 请求",
             allowlist: "打包后的游戏仅能请求项目白名单中的地址",
             any: "打包出的游戏可以通过 HTTP 或 HTTPS 请求任意地址",
+        },
+        // 「目标」页所选平台播放不了的音视频。{names} 是前几个文件名
+        mediaGap: {
+            someSafari: {
+                one: "{names} 在部分版本的 Safari 上无法播放（{platforms}）",
+                other: "{count} 个文件在部分版本的 Safari 上无法播放（{platforms}）：{names}",
+            },
+            never: {
+                one: "{names} 在 {platforms} 上无法播放",
+                other: "{count} 个文件在 {platforms} 上无法播放：{names}",
+            },
+        },
+        // 「目标」页所选平台不会画出透明部分的叠层素材（/vfx）
+        opaqueOverlay: {
+            one: "{names} 在 Safari 上失去透明效果，将覆盖舞台（{platforms}）",
+            other: "{count} 个叠层素材在 Safari 上失去透明效果，将覆盖舞台（{platforms}）：{names}",
         },
     },
     // 插件页。字段名与说明都来自插件清单，这里只写密文相关的措辞——密文是这一页唯一
@@ -231,6 +248,7 @@ export const build = {
         generateKeyTitle: "保存 Player 发行者私钥",
         generateKeyHint: "Studio 先把私钥保存到你选的位置作为备份，再放进本机的凭据库。请妥善保管这份文件：玩家安装过的游戏会认定这把密钥，换掉它，每台设备在下次更新时都会看到警告",
         generateKeyNeedsLabel: "先填写名称",
+        generateKeyInProject: "密钥不能保存在项目文件夹内：获得该项目的人可以用它以你的名义签名。请选择项目以外的位置",
         kind: {
             "windows-pfx": "证书文件",
             "windows-store": "Windows 证书存储",
@@ -272,6 +290,7 @@ export const build = {
         artifacts: "产物",
         artifactsEmpty: "选择目标后此处会列出产物",
             includeDlc: "同时构建这个变体的 DLC",
+            includeDlcDesktopOnly: "仅 Windows、macOS 与 Linux 构建会产出 DLC",
             includeDlcHint: {
                 one: "{count} 个 DLC，输出到安装包旁的独立文件夹中",
                 other: "{count} 个 DLC，各自输出到安装包旁的独立文件夹中",
@@ -302,6 +321,7 @@ export const build = {
         "version-invalid": "项目版本 {version} 不是合法的语义化版本号，构建会失败",
         "version-missing": "未设置项目版本，将以 0.0.0 构建",
         "identifier-missing": "项目没有标识符，将使用应用 ID {appId}",
+        "player-publisher-missing": "未填写发行者 ID 与作者，游戏 ID 将以 @narraleaf 开头；在 NarraLeaf Player 中，标识符相同的他人游戏会与它互相覆盖。请在「项目 ▸ 设置 ▸ NarraLeaf Player」中填写发行者 ID",
         // 构建本身同样拒绝这个文件，所以这里说明的是中止的原因，而不是替代的取值
         "variants-unreadable": "无法读取项目的变体：{reason}",
         "icon-missing": "未设置应用图标，将使用 NarraLeaf 图标",
@@ -366,14 +386,15 @@ export const build = {
         "output-not-empty": "输出目录已有文件，同名产物会被覆盖",
     },
     webStaticNotice: "Web 构建是可部署到任意网页服务器的静态站点；资产加密与 HTTP 限制对它不生效",
-    playerStaticNotice: "Player 构建是单个 .nlgame 文件，由 NarraLeaf Player 安装；资产加密与 HTTP 限制对它不生效",
+    playerTargetHint: "导出为一个 .nlgame 文件；玩家需先安装 NarraLeaf Player，再用它打开该文件。游戏包不含 DLC，资产加密与网络策略对它不生效",
+    playerStaticNotice: "资产加密与网络策略对 Player 游戏包不生效",
     toast: {
         submitted: "构建已开始，进度显示在控制台",
         done: "构建完成",
         failed: "构建失败",
         patchDone: "补丁已导出",
         patchFailed: "补丁导出失败",
-        // 通知上的按钮。上面那句话离开按钮仍然成立：通知面板保留正文，不保留按钮
+        // 通知上的按钮。上面那句话离开按钮仍然成立：工作区通知保留正文，不保留按钮
         openReport: "打开报告",
     },
     /**

@@ -8,7 +8,7 @@
 
 | target | 执行位置 | Host API | 职责 |
 | --- | --- | --- | --- |
-| `studio` | workspace 窗口（不在 Launcher、Settings、Project Wizard、Dev Mode 窗口） | `narraleaf-studio/plugin` | 编辑器扩展：边栏、actions、editors、widget、蓝图节点元数据、动态选项源 |
+| `studio` | workspace 窗口里、插件自己的一个帧（内建插件除菜单栏外仍在 workspace 页面里；不在 Launcher、Settings、Project Wizard、Dev Mode 窗口） | `narraleaf-studio/plugin` | 编辑器扩展：边栏、actions、editors、widget、蓝图节点元数据、动态选项源 |
 | `runtime` | 所有游戏执行环境：Dev Mode 窗口、Preview、Production | `narraleaf-studio/runtime` | 游戏逻辑：蓝图节点 `execute` 绑定 |
 
 每个入口都是预构建的 ESM 文件。Studio 不编译插件源码，也不解析插件依赖树；每个环境只加载 manifest 声明的对应 entry 文件。插件开发者需要提前把依赖打包进入口文件：
@@ -26,12 +26,59 @@ runtime entry 的安全模型与 studio entry 不同：它作为游戏代码运�
 
 内建插件源码放在 `src/builtin-plugins/*`，构建产物放在 `dist/builtin-plugins/*`。主进程启动扫描前会把发布目录里的内建插件同步到 `userData/plugins`，所以内建插件和本地安装插件走同一套 manifest、descriptor、协议加载和 Launcher 展示模型。
 
-插件代码在用户批准安装后作为可信本地 renderer 代码运行。它不是 sandbox 代码执行，不能作为恶意脚本隔离边界。V1 的安全边界是：
+### studio entry 在自己的帧里运行
 
-- 渲染器只做加载、路由、UI 注册和请求发起。
-- 插件拿不到 `getInterface()`、默认 privileged facade token 或 raw preload 接口。
-- 插件需要特权操作时只能走 `app.privileged`。
-- `app.privileged` 绑定 `{ kind: "plugin", pluginId, version }` actor。
+第三方插件的 studio entry 不在 workspace 页面里执行。每个插件有一个自己的源 `app://pf-<插件 ID 的摘要>`，Studio 在 workspace 窗口里为它建一个看不见的 iframe（`sandbox="allow-scripts allow-same-origin"`），入口在那里 `import()`。它和 workspace 页面不同源，也和别的插件不同源，各在自己的进程里：
+
+- 插件碰不到 workspace 的 `window`、DOM、React 树和 Studio 自己的模块，也碰不到别的插件。
+- `app` 是通道另一头的一份等价物：`app.services`、`app.privileged` 的每个调用变成一条消息，由 workspace 页面里那份真正的 `app` 执行；能调到的就是 [studio-api.md](./studio-api.md) 列出的那些，没有别的。
+- 帧的 Content-Security-Policy 只放行它自己的三样东西（帧文档、插件入口、插件 API 模块），`connect-src 'none'`；主进程按「哪个帧在请求」再拦一次，帧读不到 `app://windows/*`、`app://fs/*` 和别的插件。
+- 面板、编辑器页签、文本预览画在插件自己的**视图帧**里：Studio 在该出现的位置放一个同源于插件、不带脚本的 iframe（`sandbox="allow-same-origin"`），插件的帧往里渲染。视图用 Studio 的样式表和主题，出不了自己的矩形。
+- 要盖在窗口上的东西——下拉列表、右键菜单、对话框、确认框、资产选择器、tooltip、词条框——由 Studio 在自己的页面里代画，插件只给数据、收结果。对话框标题旁带插件名（名字为空或与 Studio 同名时显示插件 ID），作者始终关得掉（关闭钮和 Escape 不能被插件关掉，`onClose` 是通知不是请求）。
+- 代画的东西是对作者操作的回应。作者有没有操作过本插件的东西，由 Studio 自己判断：它看到的真实按下和按键，作者在代画的列表、菜单、确认框里做的选择，以及作者用了本插件的 action、快捷键或边栏按钮。帧自己说的不算。
+  - 下拉列表、组合框、右键菜单、资产选择器只在作者刚操作过之后几秒内打得开，一次操作最多开 4 个。没打开的，插件收到的是它已关闭。
+  - 对话框（`ui.Modal`、`ui.ConfirmModal`、`ui.AlertModal`）在作者操作之后立即打开。没人操作时也能开，但一次只开一个；作者每关掉一个而没有点确认，下一个就要多等一倍，从 2 秒到最长 5 分钟，安静 10 分钟后重新计。一个插件同时最多开 4 个。
+  - 菜单和列表画在窗口之内、Studio 自己的对话框和标题栏之下。一个菜单最多 500 行，一行或一个选项最多 120 个字符。
+  - 视图里控件的 tooltip 只在指针确实在该视图里时显示，文字并成一段。
+  - 在视图里按下的键，只有 Escape、功能键和带 Ctrl / Alt / ⌘ 的组合会交给 Studio 的快捷键，并且只有作者确实按了才算；插件自己处理过的键（`preventDefault`）不会交过去。
+
+**帧管的是插件拿得到什么，不是它拿到之后送不送得出去。** 帧里发不出 HTTP(S) 和 WebSocket 请求，`fetch`、XHR、外部的脚本、图片、字体、媒体一律被拒；浏览器的权限（通知、摄像头、麦克风、定位等）也一概不给。但有两条路不经过这些检查，Studio 关不上（Electron 38 上实测）：
+
+- **WebRTC**：`RTCPeerConnection` 仍可用。workspace 窗口不再发 UDP（所以没有 STUN，页面也拿不到本机地址），但经 TCP 连到代码指名的中继服务器这一步照常成功。
+- **DNS 预取**：`<link rel="dns-prefetch">` 仍会让系统去解析它写的主机名。
+
+两者都足以把少量数据带出这台机器。所以安装一个插件，仍然是信任它不会把 `app` 交给它的东西送出去；帧保证的是它只拿得到 `app` 交给它的那些——拿不到 workspace 页面、别的插件、项目里没经 `app` 给它的文件。
+
+内建插件随 Studio 发布，仍在 workspace 页面里运行；其中菜单栏（`narraleaf.menu-bar`）作为样板也在帧里运行，和第三方插件走同一条路。
+
+这是 studio entry 的边界。**runtime entry 不隔离**：它是作者选进游戏的代码，随游戏发布，在游戏页面里和游戏本身同权。
+
+在帧里和在页面里的差别（写插件时要知道的）：
+
+| 在页面里曾经可以 | 在帧里 |
+| --- | --- |
+| 读写 workspace 的 `document`、往 `document.body` 挂东西 | 没有。帧自己的 `document` 不显示；面板内容画在视图里，`ref.current.ownerDocument` 才是视图的文档 |
+| 用全局的 `window`、`document`、`HTMLElement` 对付自己画的元素 | 元素属于视图的文档，全局的那些属于插件的帧。量尺寸、滚动、加事件监听用 `element.ownerDocument.defaultView`；`event.target instanceof HTMLElement` 为假，改用 `event.target instanceof event.target.ownerDocument.defaultView.HTMLElement` 或直接看 `nodeType` / `tagName`。定时器和 `requestAnimationFrame` 用全局的照常工作；`ResizeObserver` 只跟踪自己那个窗口里的元素，要用视图的：`new (element.ownerDocument.defaultView.ResizeObserver)(…)`。依赖里直接用全局 `ResizeObserver` 的组件（虚拟列表、自适应图表）量不到尺寸，要给它传固定尺寸或换掉 |
+| 组件的状态在面板换位置之后还在 | 面板或页签挪到别的停靠区、别的编辑器分栏时，视图重新载入，组件从头挂载，`useState` 里的东西没了。要留住的放在模块变量里或用 `app.services.storage` 存 |
+| 自建 React root 画对话框 | 仍然可以这样写：在任何视图之外渲染的 `ui.Modal`、`ui.ConfirmModal`、`ui.AlertModal`、`ui.AssetSelector` 由 Studio 盖在窗口上画出来。别的组件在视图之外不显示 |
+| `when` 传函数 | 只接受表达式（见 studio-api 的「when 与上下文键」），传函数在注册时抛错 |
+| 注册被拒（id 没有以插件 ID 为前缀、未声明、重复）时当场抛错 | 不在调用处抛。`setup` 期间被拒，`setup` 结束后按加载失败报出来；之后被拒，在 workspace 控制台输出一条错误，写明方法和 id |
+| `eval`、`new Function`、字符串形式的 `setTimeout` | 被帧的 Content-Security-Policy 拒绝。依赖里用到它们的（部分模板引擎、图表库）换一个不用的构建 |
+| 插件停用后，它打开的页签留在原处 | 随插件关闭：页签里画的东西在插件的帧里，帧没了就没有内容可留 |
+| 蓝图节点的 `execute` 用 `resolveInput` 按需取值 | 所有数据输入在 `execute` 之前就读好。接在输入上的节点每次都会执行，包括这次用不到的那些 |
+| `app.services.widgets.register` | 不提供，调用即抛错。控件由 runtime entry 的 `app.game.widgets` 画 |
+| `app.services.story.actions` 的 `createBlock` / `describe` 被同步调用 | 照常注册。行在提交后片刻插入；`describe` 的文字在第一次回答之前显示动作的 `label` |
+| `navigator.clipboard.writeText` | 可用，但只在作者刚操作过本插件的东西（它的视图、它的按钮、作者要来的对话框）之后几秒内；读剪贴板不可用 |
+| `app.services.ui.editors.close` 关任意页签 | 只关得掉本插件打开的页签；别的页签被拒，并在 workspace 控制台输出一条错误 |
+| `localStorage` | 可用，但属于插件自己的源：和 workspace 的不是同一份，别的插件也读不到 |
+| 直接 `fetch` 外网 | 不可用：HTTP(S)、WebSocket 和外部资源一律被拒（workspace 页面本身自 1.7 起也是如此）。这不等于帧里什么都发不出去，见上文「帧管的是插件拿得到什么」 |
+| 测试的 `checkAvailability`、下拉参数的 `options` | 不会被询问。测试始终列出；带下拉参数的测试没有选项可选，整条不可用 |
+| `ui.AssetSelector` 的 `virtualGroups` / `resolveAssetPreviewUrl`、`ui.useFreezeGuard(scope)` 的 `scope` | 忽略：选择器只列项目资产，任何冻结都关掉视图里的写入控件 |
+| 监听 workspace 窗口的键盘鼠标事件 | 收不到。视图里的事件照常；Studio 的快捷键照常生效 |
+
+主进程这一侧不变：
+
+- 插件需要特权操作时只能走 `app.privileged`，它绑定 `{ kind: "plugin", pluginId, version }` actor。
 - 主进程始终是文件系统、API capability 和安装授权的最终审核者。
 
 ## Manifest 协议
@@ -233,6 +280,18 @@ type PluginSetup = (app: PluginApp) => PluginSetupResult | Promise<PluginSetupRe
 
 workspace 卸载时会执行已收集的 cleanup，并撤销该插件 renderer 会话里的 privileged token。插件导入或 setup 抛错不会阻断其他插件；错误会写入 `lastError`，并通过 workspace notification 和 Launcher status 展示。
 
+在帧里运行的插件，各步的时限：
+
+| 步骤 | 时限 | 超过之后 |
+| --- | --- | --- |
+| 载入帧 | 30 秒 | 加载失败 |
+| 帧里的脚本应答 | 10 秒 | 加载失败，提示 Studio 的插件运行环境没有启动（不是插件的问题） |
+| `import()` 入口，含顶层 `await` | 30 秒 | 加载失败 |
+| `setup` | 不限 | 满 10 秒后 Studio 不再等它，继续加载别的插件；已经注册的先生效，`setup` 之后才失败的照样撤回并报错。所以可以在 `setup` 里等作者回答权限提示或选文件 |
+| 停用时的 cleanup | 5 秒 | 不再等，直接移除帧 |
+
+先注册、后等待：把 `await` 放在注册之后，作者不必等它结束就能用上插件。命令行（构建、测试、检查）仍会等 `setup` 结束，最多 60 秒。
+
 ## Runtime 加载链路
 
 runtime entry 在三个游戏执行环境加载，共用同一个 loader（`src/renderer/lib/ui-editor/runtime/plugins/loadRuntimePlugins.ts`）：
@@ -280,6 +339,7 @@ type RuntimePluginApp = {
 - `register` 只读取 `type`/`displayName`/`execute`，可以直接传入与 studio entry 共享的完整 `PluginBlueprintNodeDef` 对象。两个 entry 的 execute 收到同一个窄上下文（`params` / `resolveInput` / 事件槽 / `signal` / `game`），宿主的 `hostAdapter` 不在其中。
 - 游戏环境是进程级一次性加载：`setup` 没有 cleanup 语义，返回值被忽略。loader 按 `pluginId@version:entryUrl` 幂等缓存，StrictMode 双调用与 Dev Mode live reload 不会重复执行 setup。
 - 单个插件加载失败只记录日志并跳过，不阻断游戏启动，也不阻断其他插件。
+- runtime entry 在 Dev Mode 窗口里拿到的就是它在出货游戏里拿到的：`narraleaf-studio/runtime` 给的接口。那个窗口不替游戏代码做编辑器的事——读写项目目录、读 Studio 的设置、打开或构建项目的请求，主进程一律不应答；页面也不能用 `file:` 地址加载本机文件（作者脚本编译后的产物除外，由宿主自己加载）。素材一律用素材 id 取，不要拼本机路径。
 
 完整 API 参考见 [runtime-api.md](./runtime-api.md)。
 
@@ -422,7 +482,7 @@ type PluginApp = {
 | 扩展点 | studio entry（workspace） | runtime entry（Dev Mode / Preview / Production） |
 | --- | --- | --- |
 | 边栏 / actions / editors / keybindings / notifications | ✅ | — |
-| widget 模块 | ✅ 编辑面（module + inspector 等） | ✅ 游戏渲染器（`game.widgets`，须声明于 `contributes.widgets`） |
+| widget 模块 | ✅ 编辑面（module + inspector 等）——仅内建插件；在帧里运行的插件不提供 | ✅ 游戏渲染器（`game.widgets`，须声明于 `contributes.widgets`） |
 | 行内文本效果 | ✅ 对白文本工具栏的「效果」项（`inlineTextEffects`，须声明于 `contributes.inlineTextEffects`） | ✅ 画带效果的文字（`game.inlineTextEffects`，同一个 id） |
 | 蓝图节点 | 元数据 + palette + 编辑器预览 execute | 游戏 execute（`game.blueprintNodes`，须声明于 `contributes.blueprintNodes`） |
 | 动态 select 选项源 | ✅ | — |
@@ -493,7 +553,7 @@ Launcher、workspace、Dev Mode 和 preload 之间使用这些 IPC：
 ## V2 限制
 
 - 只支持预打包 ESM 入口；Studio 不构建插件源代码，每个 entry 都必须是自包含单文件。
-- 插件代码不是 sandbox；安装批准意味着用户信任该本地代码（runtime entry 还会随游戏发布）。
+- 第三方插件的 studio entry 在自己的帧里运行（见「studio entry 在自己的帧里运行」），但安装批准仍然意味着用户信任该代码：它在自己的面板里画什么、用被授予的权限做什么，都没有人逐条审。runtime entry 不隔离，并且会随游戏发布。
 - 没有插件间依赖排序。
 - 插件注册的 UI、widget、blueprint ID 由约定 + 注册时前缀校验保证，必须以插件 ID 为前缀。项目依赖扫描靠的就是这一条：插件没有载入（未安装、已停用、因版本被扣下）时，它的节点与 widget 按 type 前缀认回给它（`attributeByNamespace`），所以放宽前缀约束会让依赖表认不出这类引用。
 - runtime API 及各能力的声明要求见 [runtime-api.md](./runtime-api.md)。transform 字段 / transition 预设扩展点等待核心先建立预设系统（当前核心自身也没有可插拔的预设注册点）。
@@ -517,6 +577,10 @@ Launcher、workspace、Dev Mode 和 preload 之间使用这些 IPC：
 - runtime plugin loader：`src/renderer/lib/ui-editor/runtime/plugins/loadRuntimePlugins.ts`
 - runtime API shim 源码：`src/shared/utils/pluginRuntimeApiModule.ts`
 - workspace runtime：`src/renderer/lib/plugins/pluginRuntime.ts`
+- 帧与通道：`src/renderer/lib/plugins/realm/`（`protocol.ts` 是两侧的约定，`host*.ts(x)` 在 workspace 页面，`frame/` 与 `realmApp.ts` 打进帧里）
+- 帧文档、视图文档与它们的 CSP：`src/main/app/application/managers/protocol/pluginFrame.ts`
+- 哪些插件进帧：`PluginManager.runsInFrame`（`pluginManager.ts`）
+- 帧脚本的构建：`project/build/pluginFrame.js`
 - workspace hook：`src/renderer/apps/workspace/hooks/useWorkspacePlugins.ts`
 - Dev Mode hook：`src/renderer/apps/dev-mode/hooks/useDevModeRuntimePlugins.ts`
 - pack 插件挑选与静态校验：`src/main/app/application/managers/preview/selectRuntimePlugins.ts`

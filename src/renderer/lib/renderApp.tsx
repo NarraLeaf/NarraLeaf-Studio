@@ -5,6 +5,7 @@ import { PlatformInfo } from "@shared/types/os";
 import { createRoot } from "react-dom/client";
 import { getInterface, hardenRendererBridge, initializeRendererBridge } from "./app/bridge";
 import { installConsoleBuffer } from "./app/diagnostics/consoleBuffer";
+import { installReactComponentTimelineDrain } from "./app/diagnostics/reactComponentTimeline";
 import { CriticalErrorBoundary } from "./app/errorHandling/CriticalErrorBoundary";
 import { installGlobalErrorReporting } from "./app/errorHandling/crashRecovery";
 import { RenderingStatusAnnouncer } from "./components/announcers/RenderingStatusAnnouncer";
@@ -83,6 +84,11 @@ async function renderApp(children: React.ReactNode) {
         throw new Error("Failed to get platform info");
     }
     platformInfo = platformResult.data;
+
+    // Only React's development build writes what this clears, and a packaged Studio has the other one.
+    if (!platformInfo.isPackaged) {
+        installReactComponentTimelineDrain();
+    }
 
     // Get app info
     const appResult = await getInterface().getAppInfo();

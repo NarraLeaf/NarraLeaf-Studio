@@ -26,6 +26,7 @@ import {
     isBlockDisabled,
     migrateStoryDocumentToLatest,
     moveBlockInScene,
+    moveBlocksInScene,
     normalizeStoryAnimationAsset,
     normalizeStoryAnimationIndex,
     normalizeStoryDocument,
@@ -674,6 +675,107 @@ describe("storyModel", () => {
 
         expect(() => insertBlockInScene(scene, narrationBlock("line", "line-text", "Line."), { parentId: "label" }))
             .toThrow(/cannot accept child blocks/);
+    });
+});
+
+describe("typed story containers", () => {
+    function tree() {
+        const doc = createEmptyStoryDocument({ id: STORY_ID_1, name: "Story", now: "2026-06-08T00:00:00.000Z", generateId: idFactory() });
+        const scene = doc.scenes[doc.entrySceneId!];
+        const root = { parentId: null, childrenIds: [] };
+        insertBlockInScene(scene, { ...root, id: "condition", kind: "control", payload: { control: "condition" } }, root);
+        insertBlockInScene(scene, { ...root, id: "branch", kind: "control", payload: { control: "conditionBranch", branch: "if" } }, { parentId: "condition" });
+        insertBlockInScene(scene, { ...root, id: "menu", kind: "nodeAction", payload: { action: "choice" } }, root);
+        insertBlockInScene(scene, { ...root, id: "option", kind: "nodeAction", payload: {
+            action: "choiceOption", text: { textId: "t", role: "choiceText", value: "Go" },
+        } }, { parentId: "menu" });
+        insertBlockInScene(scene, narrationBlock("line", "text", "Outside"), root);
+        return scene;
+    }
+
+    it.each(["condition", "menu"])("refuses prose directly under %s before changing the scene or input", parentId => {
+        const scene = tree();
+        const before = structuredClone(scene);
+        const block = narrationBlock("new", "new-text", "Keep me");
+        expect(() => insertBlockInScene(scene, block, { parentId })).toThrow();
+        expect(block.parentId).toBeNull();
+        expect(scene).toEqual(before);
+    });
+
+    it.each([
+        ["line", "condition"], ["line", "menu"], ["branch", null], ["option", null],
+        ["branch", "menu"], ["option", "condition"], ["option", "branch"], ["branch", "option"],
+    ])("refuses to move %s into %s without detaching it", (id, parentId) => {
+        const scene = tree();
+        const before = structuredClone(scene);
+        expect(() => moveBlockInScene(scene, id!, { parentId })).toThrow();
+        expect(scene).toEqual(before);
+    });
+
+    it.each([false, true])("rejects cyclic batch nesting without changing either subtree (reverse %s)", reverse => {
+        const scene = tree();
+        moveBlockInScene(scene, "line", { parentId: "branch" });
+        const moves = [
+            { blockIds: ["condition"], target: { parentId: "option" } },
+            { blockIds: ["menu"], target: { parentId: "branch" } },
+        ];
+        if (reverse) moves.reverse();
+        const before = structuredClone(scene);
+        for (const move of moves) {
+            expect(() => moveBlocksInScene(structuredClone(scene), [move])).not.toThrow();
+        }
+        expect(() => moveBlocksInScene(scene, moves)).toThrow(/own subtree/);
+        expect(scene).toStrictEqual(before);
+    });
+
+    it("allows batch nesting after an earlier move has detached the target", () => {
+        const scene = tree();
+        const moves = [
+            { blockIds: ["condition"], target: { parentId: "option" } },
+            { blockIds: ["condition"], target: { parentId: null, beforeBlockId: "line" } },
+            { blockIds: ["menu"], target: { parentId: "branch" } },
+        ];
+        const expected = structuredClone(scene);
+        for (const move of moves) {
+            moveBlockInScene(expected, move.blockIds[0], move.target);
+        }
+        moveBlocksInScene(scene, moves);
+        expect(scene).toStrictEqual(expected);
+        expect(scene.rootBlockIds).toEqual(["condition", "line"]);
+        expect(scene.blocks.branch.childrenIds).toEqual(["menu"]);
+    });
+
+    it("allows nesting under a block an earlier move detached", () => {
+        const doc = createEmptyStoryDocument({ id: STORY_ID_1, name: "Story", now: "2026-06-08T00:00:00.000Z", generateId: idFactory() });
+        const scene = doc.scenes[doc.entrySceneId!];
+        const root = { parentId: null, childrenIds: [] };
+        insertBlockInScene(scene, { ...root, id: "outer", kind: "action", payload: { action: "nvl" } }, root);
+        insertBlockInScene(scene, { ...root, id: "inner", kind: "action", payload: { action: "nvl" } }, { parentId: "outer" });
+
+        // `outer` contains `inner` in the starting tree, so the second move is only valid after
+        // the first has detached `inner` from it.
+        moveBlocksInScene(scene, [
+            { blockIds: ["inner"], target: { parentId: null } },
+            { blockIds: ["outer"], target: { parentId: "inner" } },
+        ]);
+
+        expect(scene.rootBlockIds).toEqual(["inner"]);
+        expect(scene.blocks.inner.childrenIds).toEqual(["outer"]);
+        expect(scene.blocks.outer.parentId).toBe("inner");
+    });
+
+    it("validates the last move before applying the first and allows changing bodies", () => {
+        const scene = tree();
+        const before = structuredClone(scene);
+        const first = { blockIds: ["line"], target: { parentId: "branch" } };
+        expect(() => moveBlocksInScene(scene, [first, { blockIds: ["option"], target: { parentId: null } }])).toThrow();
+        expect(scene).toEqual(before);
+        moveBlocksInScene(scene, [first]);
+        expect(scene.blocks.branch.childrenIds).toEqual(["line"]);
+        moveBlockInScene(scene, "line", { parentId: "option" });
+        expect(scene.blocks.option.childrenIds).toEqual(["line"]);
+        moveBlockInScene(scene, "line", { parentId: null });
+        expect(scene).toEqual(before);
     });
 });
 

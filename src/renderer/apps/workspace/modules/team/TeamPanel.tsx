@@ -5,14 +5,14 @@ import { getInterface } from "@/lib/app/bridge";
 import { cn } from "@/lib/utils/cn";
 import { FieldLabel } from "@/lib/components/elements/FieldLabel";
 import { Modal } from "@/lib/components/elements/Modal";
-import { serverDisplayName, serverHost, signInWithBrowser, signInWithPassword } from "@/lib/vcs/servers";
+import { serverAddress, serverDisplayName, serverMachine, signInWithBrowser, signInWithPassword } from "@/lib/vcs/servers";
 import { AddServerModal } from "@/apps/settings/panels";
-import { parseVcsRemoteUrl } from "@shared/types/vcs";
 import { SERVERS_PANEL_SETTING_KEY } from "@shared/constants/servers";
 import type { VersionSurface } from "../../hooks/useVersionSurface";
 import type { TeamProjectSurface } from "../../hooks/useTeamProject";
 import { TeamCollaboration } from "./TeamCollaboration";
-import { TeamRequestsSection } from "./TeamRequests";
+import { TeamTodos } from "./TeamTodos";
+import { useTeamDocuments } from "./TeamHistoryRail";
 import { teamServerFace } from "./teamFace";
 import { AuthorIdentity } from "../../components/layout/AuthorIdentity";
 
@@ -95,18 +95,17 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
     // row that puts the question rather than signing in again.
     const unused = remote !== null && serverSession === null && availableSession !== null;
     const noAccount = !unused && (surface.remoteNeedsSignIn || (!serverSession && remote !== null));
-    const verdict = teamServerFace(team.state, syncState);
+    // Followed through its server, the project has no commits to send or fetch: how a branch stands
+    // against the server is a question about something this project no longer does.
+    const followed = useTeamDocuments().view !== null;
+    const verdict = teamServerFace(team.state, followed ? null : syncState);
     // The name the server answers to, from whichever sign-in this machine holds for it - the one
     // this project uses, or the one it could. A server this machine has no account on is the
     // single case with no name to read, and its address is then all there is to call it by.
     const known = serverSession ?? availableSession;
     const name = remote === null
         ? null
-        : known ? serverDisplayName(known) : serverHost(remote);
-    // What this project is called on that server, which is what a collaborator clones by and
-    // the one part of the address worth reading. Empty for an address that carries no name.
-    const projectName = remote === null ? "" : parseVcsRemoteUrl(remote)?.name ?? "";
-
+        : known ? serverDisplayName(known) : serverMachine(remote);
     const manageServers = () => {
         void getInterface().app.launchSettings({ highlight: SERVERS_PANEL_SETTING_KEY });
         onClose();
@@ -136,9 +135,8 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                 helpTopic="versionServer"
             >
                 <div data-team-panel className="flex flex-col gap-3">
-                    {/* The destination, as a fact. A name a deployment can change on top, the
-                        address that is actually keyed on underneath, and where the last check left
-                        things at the end of the first line. */}
+                    {/* The destination, as a fact: the server's name with where the last check left
+                        things at the end of the line, and its address underneath. */}
                     <div data-team-seam="destination">
                         <FieldLabel as="div">{t("workspace.shell.team.destination")}</FieldLabel>
                         {remote === null ? (
@@ -166,12 +164,12 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                                         {t(verdict.key)}
                                     </span>
                                 </div>
-                                {projectName !== "" && (
-                                    <p data-team-seam="project-name" className="mt-0.5 truncate text-2xs text-fg-muted">
-                                        {t("workspace.shell.team.projectOnServer", { name: projectName })}
-                                    </p>
-                                )}
-                                <p className="mt-0.5 truncate text-2xs text-fg-subtle">{remote}</p>
+                                {/* The address a teammate adds the server by. Only a server this
+                                    machine has no account on has none to give, and then the
+                                    project's own is what there is. */}
+                                <p data-team-seam="address" className="nl-selectable-text mt-0.5 truncate text-2xs text-fg-subtle">
+                                    {known ? serverAddress(known) : remote}
+                                </p>
                             </>
                         )}
                     </div>
@@ -180,6 +178,8 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                         every one of them read from the server rather than from this disk. Draws
                         nothing at all until the server has confirmed it holds this project. */}
                     <TeamCollaboration team={team} />
+
+                    <TeamTodos />
 
                     {/* Who the next version is recorded as. Two shapes for two mechanisms, and the
                         dialog never shows both: a session's account wins over anything in settings
@@ -223,11 +223,10 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                     </div>
 
                     <div className="-mx-2 flex flex-col border-t border-edge pt-2">
-                        {/* Nothing here makes a personal project a team project: that is done on the
-                            Team side, from an exported project package. Once a project is one, which
-                            server it works with is changed from outside it: the launcher converts it,
-                            and Settings signs out. */}
-                        {remote !== null && (
+                        {/* Nothing here makes a personal project a team project, or a team project a
+                            personal one: which server a project works with is changed from outside it.
+                            The launcher uploads and converts, and Settings signs out. */}
+                        {remote !== null && !followed && (
                             <TeamAction
                                 label={t("workspace.shell.versionControl.server.check")}
                                 onClick={surface.checkRemote}
@@ -258,8 +257,6 @@ export function TeamPanel({ surface, team, isOpen, onClose }: {
                             {t("workspace.shell.team.serverLocked")}
                         </p>
                     )}
-
-                    <TeamRequestsSection />
 
                     {/* A refusal that belongs to something pressed in here. */}
                     {surface.failure !== null && (

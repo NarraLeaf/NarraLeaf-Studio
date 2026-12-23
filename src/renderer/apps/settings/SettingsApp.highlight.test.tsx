@@ -27,6 +27,7 @@ vi.mock("@/lib/settings/registry", () => ({
     getAppSettingCategories: () => [{ key: "test", label: "Test", description: "", order: 0 }],
     getSettingByKey: (key: string) => key === "first" || key === "second" ? { key, category: "test" } : undefined,
     getSettingsByCategory: () => [],
+    isSettingListed: () => true,
     shownSettingValue: () => undefined,
 }));
 vi.mock("@/lib/i18n", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));

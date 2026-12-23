@@ -82,6 +82,7 @@ import { StoryCommandLineProvider, StoryCommandLineReader } from "./StoryCommand
 import { StoryRowHistoryModal, type StoryRowHistoryTarget } from "../../scene-history/StoryRowHistoryModal";
 import { StoryRefNavigationProvider } from "./StoryRefNavigationProvider";
 import { storyRowCommentText } from "./StoryRowCommentMark";
+import { publishTeamEditingRow } from "../../team/TeamEditingPeers";
 import { openStoryCommentPopover, useStoryCommentPopoverTarget, useStoryCommentThreads } from "../../story-comments/storyCommentsState";
 import {
     getSegmentSlot,
@@ -566,6 +567,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
      * table below stands down while it is true.
      */
     const [scriptOpen, setScriptOpen] = useState(false);
+    const flushScript = useRef<(() => boolean) | null>(null);
     // The find bar's opener lives with the rest of the find state, further down; the binding table is
     // built before it exists, so it reaches the current one through a ref.
     const openFindRef = useRef<() => void>(() => {});
@@ -1852,6 +1854,15 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
         }
     }, [editor.activeBlockId, previewHub, previewSceneId]);
 
+    // Which row the author is at, for the teammates who have this scene open too.
+    useEffect(() => {
+        if (!active || !previewStoryId || !previewSceneId || !editor.activeBlockId) {
+            return;
+        }
+        publishTeamEditingRow({ storyId: previewStoryId, sceneId: previewSceneId, blockId: editor.activeBlockId });
+        return () => publishTeamEditingRow(null);
+    }, [active, editor.activeBlockId, previewSceneId, previewStoryId]);
+
     // A row's ▶ launches the real game in Dev Mode, entering at that row — this is where the
     // interactive "play from here" lives now (the live preview stays a frozen state view). The
     // decision of what the launch carries is in `storyRowLaunch`.
@@ -2655,7 +2666,14 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                     {narralangUiEnabled() ? (
                         <button
                             type="button"
-                            onClick={() => setScriptOpen(open => !open)}
+                            onMouseDown={event => {
+                                if (scriptOpen) event.preventDefault();
+                            }}
+                            onClick={() => {
+                                if (!scriptOpen || flushScript.current?.() !== false) {
+                                    setScriptOpen(!scriptOpen);
+                                }
+                            }}
                             data-tip={scriptOpen ? t("story.narralang.view.close") : t("story.narralang.view.open")}
                             aria-label={scriptOpen ? t("story.narralang.view.close") : t("story.narralang.view.open")}
                             aria-pressed={scriptOpen}
@@ -2838,7 +2856,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                                         nextDepth={row.nextRowDepth ?? 0}
                                         density={editor.density}
                                         characters={editor.characters}
-                                        commandContext={editor.commandContext}
+                                        commandContext={editor.slotCommandContext}
                                         inputRef={editor.insertInputRef}
                                         draftRef={editor.insertDraftRef}
                                         onValueChange={editor.handleInsertValueChange}
@@ -3062,12 +3080,15 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
             {scriptOpen ? (
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col" style={scriptColumnStyle}>
                     <NarralangScriptView
+                        flushRef={flushScript}
+                        base={script.base}
                         text={script.text}
                         rows={script.rows}
                         ready={script.ready}
                         editable={scriptEditable}
                         readOnlyReason={scriptReadOnlyReason}
                         commit={scriptCommit.commit}
+                        watchRejection={scriptCommit.watchRejection}
                         breakMerge={scriptCommit.breakMerge}
                     />
                 </div>

@@ -1,6 +1,6 @@
 import path from "path";
 import { unpatchedFsPromises as fs } from "../../../../../utils/unpatchedFs";
-import { app as electronApp, safeStorage } from "electron";
+import { app as electronApp } from "electron";
 import { UserDataNamespace } from "@shared/types/constants";
 import { IPCMessageType } from "@shared/types/ipc";
 import { IPCEventType, IPCEvents, RequestStatus } from "@shared/types/ipcEvents";
@@ -13,7 +13,9 @@ import {
     credentialKindHasCertificate,
     inspectCertificateFile,
 } from "../../security/certificateInspect";
-import { SigningVault, type SecretSealer } from "../../security/signingVault";
+import { SigningVault } from "../../security/signingVault";
+import { machineVault } from "../../security/machineVault";
+import { windowProjectPath } from "../../../utils/windowProject";
 import { AppWindow } from "../appWindow";
 import { dialogTranslator, showSaveDialog } from "../fileDialog";
 import { IPCHandler } from "./IPCHandler";
@@ -29,26 +31,14 @@ import { IPCHandler } from "./IPCHandler";
  * on request from a window.
  */
 
-/** Electron's keyring, wrapped so the vault itself stays Electron-free and testable. */
-const electronSealer: SecretSealer = {
-    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-    encryptString: (plainText: string) => safeStorage.encryptString(plainText),
-    decryptString: (encrypted: Buffer) => safeStorage.decryptString(encrypted),
-};
-
-/**
- * The vault is machine-level, not per project, so one instance serves every
- * window. Keyed by root anyway: tests and a relocated user-data dir would
- * otherwise keep talking to the first one.
- */
-let cached: { root: string; vault: SigningVault } | null = null;
+/** Whether a file about to be written lands in `folder`, by the names given: it does not exist yet. */
+export function isInsideFolder(folder: string, file: string): boolean {
+    const relative = path.relative(path.resolve(folder), path.resolve(file));
+    return relative !== "" && relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative);
+}
 
 function vaultFor(window: AppWindow): SigningVault {
-    const root = window.app.storageManager.getNamespacePath(UserDataNamespace.Signing);
-    if (!cached || cached.root !== root) {
-        cached = { root, vault: new SigningVault({ root, sealer: electronSealer }) };
-    }
-    return cached.vault;
+    return machineVault(window.app.storageManager.getNamespacePath(UserDataNamespace.Signing));
 }
 
 export class SigningListHandler extends IPCHandler<IPCEventType.signingList> {
@@ -232,6 +222,12 @@ export class SigningGeneratePlayerKeyHandler extends IPCHandler<IPCEventType.sig
             });
             if (picked.canceled || !picked.filePath) {
                 return { credential: null };
+            }
+            // A project folder is what gets shared, committed and packed up, and whoever holds this file
+            // can sign as the author.
+            const project = windowProjectPath(window);
+            if (project && isInsideFolder(project, picked.filePath)) {
+                throw new Error(t("build.signing.generateKeyInProject"));
             }
             try {
                 await fs.writeFile(picked.filePath, generatePlayerPublisherKeyPem(), { flag: "wx", mode: 0o600 });

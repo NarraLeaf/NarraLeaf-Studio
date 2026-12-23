@@ -30,6 +30,8 @@ import {
     BLUEPRINT_NODE_TYPE_FRAME_GET_PARAM,
     BLUEPRINT_NODE_TYPE_NETWORK_FETCH,
     BLUEPRINT_NODE_TYPE_PAGE_GO,
+    BLUEPRINT_NODE_TYPE_DATA_RETURN_VALUE,
+    BLUEPRINT_NODE_TYPE_EVENT_HEAD_INIT,
 } from "@shared/types/blueprint/graph";
 import { STORY_DOCUMENT_SCHEMA_VERSION, type StoryAnimationAsset, type StoryDocument, type StoryScene } from "@shared/types/story";
 import { LOCALIZATION_DOCUMENT_SCHEMA_VERSION, type LocalizationUnit } from "@shared/types/localization";
@@ -53,7 +55,7 @@ import {
     type ReferenceIndexGap,
 } from "../../workspace/services/references/referenceModel";
 import { createBlueprintFnRef } from "../../workspace/services/ui-editor/blueprint/fnCatalog";
-import { ownerRefToIndexKey, surfaceMainOwnerKey, widgetMainOwnerKey } from "../../workspace/services/ui-editor/blueprint/ownerKeys";
+import { ownerRefToIndexKey, surfaceMainOwnerKey, widgetMainOwnerKey, widgetValueOwnerKey } from "../../workspace/services/ui-editor/blueprint/ownerKeys";
 import { widgetModuleRegistry } from "../../ui-editor/widget-modules/registryInstance";
 import { resolveRuleOptions } from "../engine";
 import type { LintAssetEntry, LintContext, LintStoryEntry } from "../context";
@@ -469,7 +471,7 @@ const FIXTURES: Record<RegisteredLintRuleId, Case[]> = {
 
     // --- portability ---
     "portability/media-format": [{
-        context: () => createTestLintContext({ assets: [asset("bgm", { type: AssetType.Audio, name: "theme.ogg", ext: "ogg" })], buildPlatforms: ["ios"] }),
+        context: () => createTestLintContext({ assets: [asset("bgm", { type: AssetType.Audio, name: "theme.ogg", ext: "ogg" })], referencedAssetIds: new Set(["bgm"]), buildPlatforms: ["ios"] }),
     }],
     "portability/vfx-alpha": [{
         context: () => createTestLintContext({
@@ -999,6 +1001,27 @@ const FIXTURES: Record<RegisteredLintRuleId, Case[]> = {
                 [widgetMainOwnerKey(MAIN_APP_SURFACE_ID, "hit")]: { click: { nodes: { h: { id: "h", type: BLUEPRINT_NODE_TYPE_EVENT_HEAD_MOUSE_CLICK } }, edges: [] } as unknown as BlueprintGraphIr },
             }),
         }),
+    }],
+    "blueprint/value-text-untranslated": [{
+        context: () => {
+            const document = blueprints({
+                [widgetValueOwnerKey(MAIN_APP_SURFACE_ID, "count", "text")]: {
+                    init: {
+                        nodes: {
+                            head: { id: "head", type: BLUEPRINT_NODE_TYPE_EVENT_HEAD_INIT },
+                            ret: { id: "ret", type: BLUEPRINT_NODE_TYPE_DATA_RETURN_VALUE, params: { value: "Cleared" } },
+                        },
+                        edges: [{ from: { nodeId: "head", port: "then" }, to: { nodeId: "ret", port: "in" } }],
+                    } as unknown as BlueprintGraphIr,
+                },
+            });
+            document.blueprints.bp0.owner = { kind: "widgetValue", surfaceId: MAIN_APP_SURFACE_ID, elementId: "count", propPath: "text" };
+            return createTestLintContext({
+                uiDocument: onePage(element({ id: "count", type: "nl.text" })),
+                blueprintDocument: document,
+                localization: { sourceLocale: "en", targetLocales: ["zh"], documents: new Map() },
+            });
+        },
     }],
     "ui/list-text-untranslated": [{
         context: () => createTestLintContext({

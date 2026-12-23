@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DevModeCharacterSummary } from "@shared/types/devMode";
 import type { StoryActionPayload, StoryBlock, StoryDocument } from "@shared/types/story";
 import { STORY_DOCUMENT_SCHEMA_VERSION } from "@shared/types/story";
+import { migrateStoryDocumentToLatest, moveBlockInScene, normalizeStoryDocument } from "@shared/story/storyModel";
 import { containsGeneratedId } from "@shared/utils/generatedId";
 import { i18nStore } from "@/lib/i18n";
 import { compileStudioStoryToNlr } from "@/lib/ui-editor/runtime/game/storyCompiler";
+import { StoryDocumentJsonCache } from "@/lib/workspace/services/story/storyDocumentJson";
 
 /**
  * What the story compiler tells an author, in the words they would use.
@@ -69,6 +71,184 @@ function resolverFor(held: readonly string[]) {
 
 afterEach(() => {
     i18nStore.setLocale("en");
+});
+
+describe("misplaced story rows", () => {
+    function misplaced(kind: "condition" | "menu") {
+        const parent = { id: "parent", parentId: null, childrenIds: ["arm", "line"] };
+        const arm = { id: "arm", parentId: "parent", childrenIds: [] };
+        return document({
+            parent: kind === "condition"
+                ? { ...parent, kind: "control", payload: { control: "condition" } }
+                : { ...parent, kind: "nodeAction", payload: { action: "choice" } },
+            arm: kind === "condition"
+                ? { ...arm, kind: "control", payload: { control: "conditionBranch", branch: "if" } }
+                : { ...arm, kind: "nodeAction", payload: { action: "choiceOption", text: { textId: "opt", role: "choiceText", value: "Go" } } },
+            line: { id: "line", parentId: "parent", childrenIds: [], kind: "nodeAction",
+                payload: { action: "narration", text: { textId: "text", role: "narration", value: "Keep this line" } } },
+        }, { rootBlockIds: ["parent"] });
+    }
+
+    it.each(["condition", "menu"] as const)("reports a misplaced child of a %s during normalization and keeps its text", kind => {
+        const original = misplaced(kind);
+        const issues: unknown[] = [];
+        const normalized = normalizeStoryDocument(structuredClone(original), undefined, { onInvalidPlacement: issue => issues.push(issue) });
+        expect(normalized.scenes.s1.blocks).toEqual(original.scenes.s1.blocks);
+        expect(normalizeStoryDocument(normalized)).toEqual(normalized);
+        expect(issues).toEqual([{ sceneId: "s1", parentId: "parent", blockId: "line" }]);
+    });
+
+    it.each([false, true])("keeps jump children editable and reports skipped text until moved (returnable %s)", async returnable => {
+        const story = document({
+            jump: { id: "jump", parentId: null, childrenIds: ["line", "off"], kind: "jump", payload: { targetSceneId: "s2", returnable } },
+            line: { id: "line", parentId: "jump", childrenIds: [], kind: "nodeAction",
+                payload: { action: "narration", text: { textId: "text", role: "narration", value: "Keep this line" } } },
+            off: { id: "off", parentId: "jump", childrenIds: [], kind: "nodeAction", disabled: true,
+                payload: { action: "narration", text: { textId: "hidden", role: "narration", value: "Disabled" } } },
+        }, { rootBlockIds: ["jump"] });
+        story.chapters[0].sceneIds.push("s2");
+        story.scenes.s2 = { id: "s2", name: "Arrival", runtimeName: "arrival", rootBlockIds: [], blocks: {} };
+        const issues: unknown[] = [];
+        const normalized = normalizeStoryDocument(story, undefined, { onInvalidPlacement: issue => issues.push(issue) });
+        const reloaded: StoryDocument = JSON.parse(JSON.stringify(normalized));
+        const compiled = await compileStudioStoryToNlr({ document: reloaded, sceneId: "s1" });
+        expect(issues).toEqual([
+            { sceneId: "s1", parentId: "jump", blockId: "line" },
+            { sceneId: "s1", parentId: "jump", blockId: "off" },
+        ]);
+        expect(reloaded.scenes.s1.blocks).toEqual(story.scenes.s1.blocks);
+        expect(compiled.actionIdBindings.some(binding => binding.blockId === "line")).toBe(false);
+        expect(compiled.diagnostics).toEqual([{ level: "error", blockId: "line", message: expect.stringMatching(/jump/i) }]);
+
+        for (const id of ["line", "off"]) {
+            moveBlockInScene(reloaded.scenes.s1, id, { parentId: null, beforeBlockId: "jump" });
+        }
+        const onInvalidPlacement = vi.fn();
+        const repaired = normalizeStoryDocument(reloaded, undefined, { onInvalidPlacement });
+        expect(onInvalidPlacement).not.toHaveBeenCalled();
+        const fixed = await compileStudioStoryToNlr({ document: repaired, sceneId: "s1" });
+        expect(fixed.diagnostics).toEqual([]);
+        expect(fixed.actionIdBindings).toContainEqual(expect.objectContaining({ blockId: "line", textId: "text" }));
+        expect(fixed.actionIdBindings.some(binding => binding.blockId === "off")).toBe(false);
+    });
+
+    it("keeps a legacy jump child with only a parentId visible across saves until moved", async () => {
+        const story = document({
+            jump: { id: "jump", parentId: null, childrenIds: [], kind: "jump", payload: { targetSceneId: "s2" } },
+            line: { id: "line", parentId: "jump", childrenIds: [], kind: "nodeAction",
+                payload: { action: "narration", text: { textId: "text", role: "narration", value: "Keep this line" } } },
+        }, { rootBlockIds: ["jump"] });
+        story.chapters[0].sceneIds.push("s2");
+        story.scenes.s2 = { id: "s2", name: "Arrival", runtimeName: "arrival", rootBlockIds: [], blocks: {} };
+        const cache = new StoryDocumentJsonCache();
+        const persisted = (doc: StoryDocument): StoryDocument => JSON.parse(cache.serialize(doc.id, doc));
+        const onInvalidPlacement = vi.fn();
+        const load = (doc: StoryDocument) => normalizeStoryDocument(persisted(doc), undefined, { onInvalidPlacement });
+        const loaded = load(story);
+        const reloaded = load(loaded);
+        expect(onInvalidPlacement.mock.calls).toEqual([
+            [{ sceneId: "s1", parentId: "jump", blockId: "line" }],
+            [{ sceneId: "s1", parentId: "jump", blockId: "line" }],
+        ]);
+        expect(reloaded).toEqual(loaded);
+        expect(reloaded.scenes.s1.blocks.jump.childrenIds).toEqual(["line"]);
+        expect(reloaded.scenes.s1.blocks.line).toEqual(story.scenes.s1.blocks.line);
+
+        // Builds can compile migrated documents without running editor normalization.
+        const migrated = migrateStoryDocumentToLatest(persisted(story));
+        for (const doc of [migrated, reloaded]) {
+            const compiled = await compileStudioStoryToNlr({ document: doc, sceneId: "s1" });
+            expect(compiled.diagnostics).toEqual([{ level: "error", blockId: "line", message: expect.stringMatching(/jump/i) }]);
+            expect(compiled.actionIdBindings.some(binding => binding.blockId === "line")).toBe(false);
+        }
+        expect(migrated.scenes.s1.blocks.jump.childrenIds).toEqual([]);
+
+        moveBlockInScene(reloaded.scenes.s1, "line", { parentId: null, beforeBlockId: "jump" });
+        onInvalidPlacement.mockClear();
+        const fixed = await compileStudioStoryToNlr({ document: load(reloaded), sceneId: "s1" });
+        expect(onInvalidPlacement).not.toHaveBeenCalled();
+        expect(fixed.diagnostics).toEqual([]);
+        expect(fixed.actionIdBindings.filter(binding => binding.blockId === "line")).toEqual([
+            expect.objectContaining({ textId: "text" }),
+        ]);
+    });
+
+    it("retains listed children and restores nested legacy jump links in one pass", () => {
+        const story = document({
+            jump: { id: "jump", parentId: null, childrenIds: ["off"], kind: "jump", payload: { targetSceneId: "s1" } },
+            inner: { id: "inner", parentId: "jump", childrenIds: [], kind: "jump", payload: { targetSceneId: "s1" } },
+            line: { id: "line", parentId: "inner", childrenIds: [], kind: "nodeAction",
+                payload: { action: "narration", text: { textId: "text", role: "narration", value: "Nested" } } },
+            off: { id: "off", parentId: "jump", childrenIds: [], kind: "nodeAction", disabled: true,
+                payload: { action: "narration", text: { textId: "hidden", role: "narration", value: "Disabled" } } },
+        }, { rootBlockIds: ["jump"] });
+        const load = (doc: StoryDocument) => {
+            const issues: string[] = [];
+            const normalized = normalizeStoryDocument(doc, undefined, { onInvalidPlacement: issue => issues.push(issue.blockId) });
+            expect(issues).toEqual(["off", "inner", "line"]);
+            return normalized;
+        };
+        const loaded = load(story);
+        expect(loaded.scenes.s1.blocks.jump.childrenIds).toEqual(["off", "inner"]);
+        expect(loaded.scenes.s1.blocks.inner.childrenIds).toEqual(["line"]);
+        expect(load(JSON.parse(JSON.stringify(loaded)))).toEqual(loaded);
+    });
+
+    it("respects root and option lists over stale legacy jump parentIds", async () => {
+        const story = misplaced("menu");
+        const scene = story.scenes.s1;
+        scene.blocks.jump = { id: "jump", parentId: null, childrenIds: [], kind: "jump", payload: { targetSceneId: "s1" } };
+        scene.blocks.parent.childrenIds = ["arm"];
+        scene.blocks.arm.childrenIds = ["line"];
+        scene.blocks.line.parentId = "jump";
+        scene.blocks.root = { id: "root", parentId: "jump", childrenIds: [], kind: "nodeAction",
+            payload: { action: "narration", text: { textId: "intro", role: "narration", value: "Intro" } } };
+        scene.rootBlockIds = ["root", "parent", "jump"];
+        const onInvalidPlacement = vi.fn();
+        const loaded = normalizeStoryDocument(story, undefined, { onInvalidPlacement });
+        expect(onInvalidPlacement).not.toHaveBeenCalled();
+        expect(loaded.scenes.s1.blocks.jump.childrenIds).toEqual([]);
+        const compiled = await compileStudioStoryToNlr({ document: loaded, sceneId: "s1" });
+        expect(compiled.diagnostics).toEqual([]);
+        for (const id of ["root", "line"]) {
+            expect(compiled.actionIdBindings.filter(binding => binding.blockId === id)).toHaveLength(1);
+        }
+    });
+
+    it("warns on load using the actual child list and leaves disabled text out of compilation", async () => {
+        const story = misplaced("condition");
+        const line = story.scenes.s1.blocks.line;
+        line.parentId = "arm";
+        line.disabled = true;
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        try {
+            const normalized = normalizeStoryDocument(story);
+            expect(warn).toHaveBeenCalledWith("Invalid story block placement", {
+                sceneId: "s1", parentId: "parent", blockId: "line",
+            });
+            expect(normalized.scenes.s1.blocks.line).toEqual(line);
+            const compiled = await compileStudioStoryToNlr({ document: normalized, sceneId: "s1" });
+            expect(compiled.diagnostics.filter(issue => issue.blockId === "line")).toEqual([]);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it.each(["condition", "menu"] as const)("points at the line skipped under a %s after normal load and serialization", async kind => {
+        const normalized = normalizeStoryDocument(misplaced(kind));
+        const reloaded: StoryDocument = JSON.parse(JSON.stringify(normalized));
+        const compiled = await compileStudioStoryToNlr({ document: reloaded, sceneId: "s1" });
+        expect(compiled.diagnostics.filter(issue => issue.blockId === "line")).toEqual([
+            { level: "error", blockId: "line", message: expect.stringMatching(new RegExp(kind, "i")) },
+        ]);
+        expect(reloaded.scenes.s1.blocks.line.payload).toMatchObject({ text: { textId: "text", value: "Keep this line" } });
+        const { parent, arm, line } = reloaded.scenes.s1.blocks;
+        parent.childrenIds = [arm.id];
+        arm.childrenIds = [line.id];
+        line.parentId = arm.id;
+        const fixed = await compileStudioStoryToNlr({ document: reloaded, sceneId: "s1" });
+        expect(fixed.diagnostics.filter(issue => issue.blockId === "line")).toEqual([]);
+    });
 });
 
 describe("an asset reference that does not resolve", () => {

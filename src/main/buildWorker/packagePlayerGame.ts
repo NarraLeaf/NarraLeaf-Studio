@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { finished } from "node:stream/promises";
 import {
     encodePlayerPackageIndex,
     isSafePlayerPackagePath,
@@ -24,9 +25,9 @@ import { loadPlayerPublisherKey, signPlayerPackageIndex, type PlayerPublisherKey
 /**
  * Write a compiled Player game into a `.nlgame` container.
  *
- * The compiled site is the web export's directory. Two files are overlaid rather than edited in
- * place - `manifest.json` is new, and `index.html` swaps `web.js` for `player.js` - so selecting
- * web and player in one build still leaves the web export untouched.
+ * The compiled site is the web export's directory, and the mobile packages' as well. What only a
+ * Player package carries - `manifest.json`, `player.js` and the entry document that loads it, the
+ * tile artwork - is overlaid rather than written there, so none of it ends up in the others.
  */
 export interface PlayerPackageWriteResult {
     fileCount: number;
@@ -37,18 +38,23 @@ export interface PlayerPackageWriteResult {
 }
 
 /**
- * Copy the author's wide and large tile artwork into the package staging directory.
+ * Find the author's wide and large tile artwork for the package.
  *
  * Returns the package-relative paths for the manifest, plus one sentence per tile that could not be
- * used. A missing tile is not a failed export: the launcher generates that tile from the project
+ * used. The files stay where they are: the packager reads them from the project. A missing tile is not a failed export: the launcher generates that tile from the project
  * icon, which is the same fallback a project that never supplied one gets.
  */
-export async function copyPlayerTileImages(input: {
+export async function resolvePlayerTileImages(input: {
     projectRoot: string;
-    appDir: string;
     tiles?: PlayerTileImages;
-}): Promise<{ icons: { wide?: string; large?: string }; warnings: string[] }> {
+}): Promise<{
+    icons: { wide?: string; large?: string };
+    /** Package path to the file it is read from. */
+    files: Record<string, string>;
+    warnings: string[];
+}> {
     const icons: { wide?: string; large?: string } = {};
+    const files: Record<string, string> = {};
     const warnings: string[] = [];
     const projectRoot = path.resolve(input.projectRoot);
     for (const kind of ["wide", "large"] as const) {
@@ -64,17 +70,17 @@ export async function copyPlayerTileImages(input: {
         }
         const packagePath = `player/${kind}.${extension}`;
         try {
-            await fs.mkdir(path.join(input.appDir, "player"), { recursive: true });
-            await fs.copyFile(absolute, path.join(input.appDir, packagePath));
+            await fs.access(absolute);
             icons[kind] = packagePath;
+            files[packagePath] = absolute;
         } catch (error) {
             warnings.push(
-                `the ${kind} Player tile image could not be copied; the launcher will generate that tile `
+                `the ${kind} Player tile image could not be read; the launcher will generate that tile `
                 + `(${error instanceof Error ? error.message : String(error)})`,
             );
         }
     }
-    return { icons, warnings };
+    return { icons, files, warnings };
 }
 
 const SKIPPED_NAMES = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
@@ -90,6 +96,10 @@ export async function packagePlayerGame(input: {
     manifest: PlayerGameManifest;
     /** The web entry document, already re-pointed at `player.js`. */
     indexHtml: string;
+    /** The Player bridge, which the compiled site does not carry. */
+    playerScript: string;
+    /** More files only this package carries: package path to the file it is read from. */
+    extraFiles?: Readonly<Record<string, string>>;
     createdAt?: string;
     /** Absolute path of the PKCS#8 PEM publisher key to sign with; absent for an unsigned package. */
     signingKeyFile?: string;
@@ -106,14 +116,14 @@ export async function packagePlayerGame(input: {
         }
         signingKey = loadPlayerPublisherKey(pem);
     }
-    const overlay = new Map<string, Uint8Array>([
-        [OVERLAY_MANIFEST, new TextEncoder().encode(JSON.stringify(input.manifest))],
-        [OVERLAY_INDEX, new TextEncoder().encode(input.indexHtml)],
+    const encode = (text: string): OverlayFile => ({ bytes: new TextEncoder().encode(text) });
+    const overlay = new Map<string, OverlayFile>([
+        [OVERLAY_MANIFEST, encode(JSON.stringify(input.manifest))],
+        [OVERLAY_INDEX, encode(input.indexHtml)],
+        [PLAYER_ADAPTER, encode(input.playerScript)],
+        ...Object.entries(input.extraFiles ?? {}).map(([packagePath, absolutePath]): [string, OverlayFile] => [packagePath, { absolutePath }]),
     ]);
     const walked = await walkSource(input.sourceDir, overlay);
-    if (!walked.files.some(file => file.relativePath === PLAYER_ADAPTER)) {
-        throw new Error("The compiled web payload has no player.js; rebuild the runtime");
-    }
     const files = orderFiles(walked.files);
     // The Player reader refuses these shapes. Refusing at export names the problem while the
     // author can still act on it, instead of shipping a package that fails on every install.
@@ -121,9 +131,15 @@ export async function packagePlayerGame(input: {
         throw new Error(`The build has more than ${PLAYER_PACKAGE_FILE_MAX} package entries`);
     }
     assertCaseInsensitiveUnique([...walked.directories, ...files.map(file => file.relativePath)]);
-    const out = createWriteStream(input.packagePath, { flags: "wx" });
-    await once(out, "open");
+    const temporaryDir = await fs.mkdtemp(path.join(path.dirname(input.packagePath), ".nls-player-package-"));
+    const temporaryPath = path.join(temporaryDir, "game.nlgame");
+    const out = createWriteStream(temporaryPath, { flags: "wx" });
+    const closed = new Promise<void>(resolve => out.once("close", resolve));
+    const completed = finished(out, { cleanup: true });
+    // The output stream can fail while the next source chunk is being read.
+    void completed.catch(() => undefined);
     try {
+        await once(out, "open");
         const entries: PlayerPackageFileEntry[] = [];
         let byteLength = PLAYER_PACKAGE_BODY_OFFSET;
         await writeChunk(out, playerPackageMagic());
@@ -164,25 +180,30 @@ export async function packagePlayerGame(input: {
         await writeChunk(out, trailer);
         byteLength += indexBytes.byteLength + PLAYER_PACKAGE_INDEX_LENGTH_SIZE;
         out.end();
-        await once(out, "finish");
+        await completed;
+        await closed;
+        await fs.rename(temporaryPath, input.packagePath);
         return {
             fileCount: entries.length,
             byteLength,
             skippedCount: walked.skippedCount,
             fingerprint: signingKey?.fingerprint ?? null,
         };
-    } catch (error) {
+    } finally {
         out.destroy();
-        await once(out, "close").catch(() => undefined);
-        await fs.rm(input.packagePath, { force: true }).catch(() => undefined);
-        throw error;
+        await closed;
+        await fs.rm(temporaryDir, { recursive: true, force: true }).catch(() => undefined);
     }
 }
 
-interface WalkedFile {
-    relativePath: string;
+/** Where a file's content comes from: one of the two. */
+interface OverlayFile {
     absolutePath?: string;
     bytes?: Uint8Array;
+}
+
+interface WalkedFile extends OverlayFile {
+    relativePath: string;
 }
 
 interface WalkedSource {
@@ -191,7 +212,7 @@ interface WalkedSource {
     skippedCount: number;
 }
 
-async function walkSource(sourceDir: string, overlay: Map<string, Uint8Array>): Promise<WalkedSource> {
+async function walkSource(sourceDir: string, overlay: Map<string, OverlayFile>): Promise<WalkedSource> {
     const directories: string[] = [];
     const files: WalkedFile[] = [];
     let skippedCount = 0;
@@ -223,18 +244,19 @@ async function walkSource(sourceDir: string, overlay: Map<string, Uint8Array>): 
             if (!entry.isFile()) {
                 throw new Error(`The build contains something that is not a file or directory: "${relativePath}"`);
             }
-            const replacement = overlay.get(relativePath);
-            if (replacement) {
-                files.push({ relativePath, bytes: replacement });
-            } else {
+            if (!overlay.has(relativePath)) {
                 files.push({ relativePath, absolutePath });
             }
         }
     }
     await walk(sourceDir, "");
-    for (const [relativePath, bytes] of overlay) {
-        if (!files.some(file => file.relativePath === relativePath)) {
-            files.push({ relativePath, bytes });
+    for (const [relativePath, source] of overlay) {
+        files.push({ relativePath, ...source });
+        for (let slash = relativePath.indexOf("/"); slash > 0; slash = relativePath.indexOf("/", slash + 1)) {
+            const directory = relativePath.slice(0, slash);
+            if (!directories.includes(directory)) {
+                directories.push(directory);
+            }
         }
     }
     directories.sort();
@@ -271,6 +293,9 @@ function assertCaseInsensitiveUnique(paths: readonly string[]): void {
 }
 
 async function writeChunk(out: WriteStream, chunk: Uint8Array): Promise<void> {
+    if (out.errored) {
+        throw out.errored;
+    }
     if (!out.write(chunk)) {
         await once(out, "drain");
     }

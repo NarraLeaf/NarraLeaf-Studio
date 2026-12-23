@@ -1,4 +1,5 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
+import { SectionTitle } from "@/lib/components/elements";
 
 /**
  * The part of the open sub-page a jump asked for, while its mark lasts.
@@ -44,6 +45,7 @@ export function SettingsGroup({
     trailing,
     helpTopic,
     part,
+    startsFolded,
     children,
 }: {
     title: string;
@@ -58,8 +60,14 @@ export function SettingsGroup({
      * into view and marked when a jump names it.
      */
     part?: string;
+    /**
+     * Makes the heading a toggle, and says whether the part opens folded: for one most projects have
+     * no use for. Read once, so a value that changes later does not fold what the author is editing.
+     */
+    startsFolded?: boolean;
     children: ReactNode;
 }) {
+    const [folded, setFolded] = useState(startsFolded === true);
     const revealedPart = useContext(ProjectPartRevealContext);
     const revealed = part !== undefined && revealedPart === part;
     return (
@@ -70,15 +78,21 @@ export function SettingsGroup({
             data-revealed={revealed ? "" : undefined}
         >
             <div className="group/help min-w-0">
-                <div className="flex min-w-0 items-center justify-between gap-2">
-                    <h3 className="min-w-0 truncate text-xs font-medium text-fg">{title}</h3>
-                    {trailing ? <div className="flex shrink-0 items-center gap-1">{trailing}</div> : null}
-                </div>
+                {startsFolded !== undefined ? (
+                    <SectionTitle collapsed={folded} onToggle={() => setFolded(value => !value)} actions={trailing}>
+                        <span className="text-xs font-medium">{title}</span>
+                    </SectionTitle>
+                ) : (
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                        <h3 className="min-w-0 truncate text-xs font-medium text-fg">{title}</h3>
+                        {trailing ? <div className="flex shrink-0 items-center gap-1">{trailing}</div> : null}
+                    </div>
+                )}
                 {description ? (
                     <p className="mt-1 text-2xs leading-relaxed text-fg-subtle">{description}</p>
                 ) : null}
             </div>
-            {children}
+            {folded ? null : children}
         </section>
     );
 }

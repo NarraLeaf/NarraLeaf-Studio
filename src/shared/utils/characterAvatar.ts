@@ -37,6 +37,18 @@ export function characterAvatarAssetId(characterId: string, key: string): string
     return `${CHARACTER_AVATAR_ASSET_ID_PREFIX}${encodeURIComponent(characterId)}:${encodeURIComponent(key)}`;
 }
 
+/**
+ * Whether one half of an avatar id is a name, which is all either half ever is.
+ *
+ * Each becomes one segment of a path inside the project (`characterAvatarBakePath`), and an id
+ * arrives from wherever a game names an asset - a Dev Mode preview resolves the ids its page asks
+ * for. A half that is a path of its own would turn "this character's avatar" into "that file",
+ * so one is not an avatar id at all.
+ */
+function isAvatarIdPart(value: string): boolean {
+    return value !== "." && value !== ".." && !/[\\/\0]/.test(value);
+}
+
 export function parseCharacterAvatarAssetId(assetId: string): { characterId: string; key: string } | null {
     if (!assetId.startsWith(CHARACTER_AVATAR_ASSET_ID_PREFIX)) {
         return null;
@@ -49,7 +61,7 @@ export function parseCharacterAvatarAssetId(assetId: string): { characterId: str
     try {
         const characterId = decodeURIComponent(rest.slice(0, separator));
         const key = decodeURIComponent(rest.slice(separator + 1));
-        return characterId && key ? { characterId, key } : null;
+        return characterId && key && isAvatarIdPart(characterId) && isAvatarIdPart(key) ? { characterId, key } : null;
     } catch {
         return null;
     }
@@ -136,6 +148,28 @@ export function characterAvatarKeyFromTags(
         }
     }
     return characterAvatarKey(appearance, { tags: selection });
+}
+
+/**
+ * What the author calls the look an avatar key stands for: its pose, or its tags. Null when no part
+ * of the key is known any more - the entry of a pose since deleted, say - because the ids it is made
+ * of are not something to show anybody.
+ */
+export function characterAvatarKeyLabel(
+    appearance: {
+        poses: readonly { id: string; name: string }[];
+        axes: readonly { tags: readonly { id: string; name: string }[] }[];
+    },
+    key: string,
+): string | null {
+    const pose = appearance.poses.find(candidate => candidate.id === key);
+    if (pose) {
+        return pose.name;
+    }
+    const names = new Map(appearance.axes.flatMap(axis => axis.tags.map(tag => [tag.id, tag.name] as const)));
+    return key.split(AVATAR_KEY_SEPARATOR)
+        .flatMap(tagId => names.get(tagId) ?? [])
+        .join(` ${AVATAR_KEY_SEPARATOR} `) || null;
 }
 
 /** One differential the baker has to render: its key, and the selection that draws it. */

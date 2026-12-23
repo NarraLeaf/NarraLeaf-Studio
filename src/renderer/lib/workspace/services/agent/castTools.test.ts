@@ -236,6 +236,14 @@ describe("character_upsert entrance and alpha", () => {
         expect(refit.character.entranceTransform).toEqual({ position: { xalign: 0.5, yalign: 0.5, yoffset: -40 } });
     });
 
+    it("leaves a character that had art and no defaults without any when its art is replaced", async () => {
+        const { run } = harness({ characters: [fakeCharacter("narra", "Narra")] });
+        await run(characterUpsert, { id: "narra", poses: [{ name: "normal", asset: "lin_smile" }], entranceTransform: null });
+        const out = await run(characterUpsert, { id: "narra", poses: [{ name: "normal", asset: "lin_normal" }] });
+        expect(out.character.entranceTransform).toBeNull();
+        expect(out.warnings).toContainEqual(expect.stringMatching(/still has none, so the rows already in the story keep their placement/));
+    });
+
     it("sets and clears the entrance as stated", async () => {
         const { run, refusal } = harness({ characters: [fakeCharacter("narra", "Narra")] });
         const set = await run(characterUpsert, { id: "narra", entranceTransform: { zoom: 0.9, position: { yoffset: -90 } } });

@@ -18,6 +18,8 @@ import type { DevModeBundle } from "@shared/types/devMode";
 import type { GameRuntimePackV1, GameRuntimePreloadBridge, GameSessionClaim } from "@shared/types/gameRuntime";
 import type { UISurface } from "@shared/types/ui-editor/document";
 import { resolveEntrySurface } from "@shared/types/ui-editor/entrySurface";
+import { createMutationQueue } from "@/lib/ui-editor/runtime/app/mutationQueue";
+import { observeRuntimeMutation } from "../runtimeSaveFailures";
 import { translate } from "@/lib/i18n";
 import { ElementRendererRegistry } from "@/lib/ui-editor/runtime/ElementRendererRegistry";
 import { getSurfaceBackgroundColor } from "@/lib/ui-editor/runtime/surfaceBackground";
@@ -36,6 +38,7 @@ import { RuntimePluginHostController } from "@/lib/ui-editor/runtime/plugins/run
 import { carryRendererFailure } from "./RuntimeCrashBoundary";
 import { readStoryPosition } from "@/lib/ui-editor/runtime/app/lastStoryPosition";
 import { RuntimeSessionTakenScreen } from "./RuntimeSessionTakenScreen";
+import { StorageAlerts } from "./StorageAlerts";
 import { clearAutomaticRestarts, setRuntimeCrashPolicy } from "./crashPolicy";
 import { RuntimeSidecarBackend } from "./runtimeSidecarBackend";
 import { isMobileShellDocument, resolveStageViewport } from "./stageViewportConfig";
@@ -346,6 +349,23 @@ function useRuntimePlugins(
     return ready;
 }
 
+const persistenceQueues = new WeakMap<GameRuntimePreloadBridge, ReturnType<typeof createMutationQueue>>();
+
+function runtimePersistence(bridge: GameRuntimePreloadBridge) {
+    const enqueue = persistenceQueues.get(bridge) ?? createMutationQueue();
+    persistenceQueues.set(bridge, enqueue);
+    return {
+        observeMutation: (kind: Parameters<typeof observeRuntimeMutation>[0], target: string, start: () => Promise<void>) =>
+            observeRuntimeMutation(kind, target, start, bridge),
+        getAll: () => bridge.persistence.getAll(),
+        getValue: (key: string) => bridge.persistence.getValue(key),
+        setValue: (key: string, value: unknown) => observeRuntimeMutation("set", key,
+            () => enqueue(key, () => bridge.persistence.setValue(key, value)), bridge),
+        removeValue: (key: string) => observeRuntimeMutation("remove", key,
+            () => enqueue(key, () => bridge.persistence.removeValue(key)), bridge),
+    };
+}
+
 /**
  * Capability backends this shell can serve, built from the runtime bridge alone
  * so it is identical on desktop and web except where the bridge itself differs
@@ -362,12 +382,7 @@ function createRuntimePluginHost(
         return new RuntimePluginHostController({});
     }
     return new RuntimePluginHostController({
-        persistence: {
-            getAll: () => bridge.persistence.getAll(),
-            getValue: key => bridge.persistence.getValue(key),
-            setValue: (key, value) => bridge.persistence.setValue(key, value),
-            removeValue: key => bridge.persistence.removeValue(key),
-        },
+        persistence: runtimePersistence(bridge),
         saves: {
             // This shell always mounts a game app, which attaches the write and
             // load paths once it is up.
@@ -578,17 +593,7 @@ function GameRuntimeSession() {
     const pluginsReady = useRuntimePlugins(pack, rendererRegistry, pluginHost);
     const runtimeReady = preload.ready && pluginsReady;
 
-    const persistenceAdapter = useMemo(() => {
-        if (!bridge) {
-            return null;
-        }
-        return {
-            getAll: async () => bridge.persistence.getAll(),
-            getValue: async (key: string) => bridge.persistence.getValue(key),
-            setValue: async (key: string, value: unknown) => bridge.persistence.setValue(key, value),
-            removeValue: async (key: string) => bridge.persistence.removeValue(key),
-        };
-    }, [bridge]);
+    const persistenceAdapter = useMemo(() => bridge && runtimePersistence(bridge), [bridge]);
 
     const onDebugEvent = useCallback((event: BlueprintDebugEvent) => {
         if (!bridge) {
@@ -772,13 +777,13 @@ function GameRuntimeSession() {
         [resolveStoryAssetUrl],
     );
 
+    const enqueueSlot = useMemo(() => createMutationQueue(), [bridge]);
     const saveStore = useMemo<GameAppSaveStore>(() => ({
-        write: async (id, savedGame, capture, metadata, compatibility, playtimeSeconds) => {
-            if (!bridge) {
-                throw new Error("Save Game: runtime bridge is not available");
-            }
-            await bridge.save.write(id, savedGame, capture, metadata, compatibility, playtimeSeconds);
-        },
+        write: (id, savedGame, capture, metadata, compatibility, playtimeSeconds) =>
+            observeRuntimeMutation("save", id, () => enqueueSlot(id.trim(), () => {
+                if (!bridge) throw new Error("Save Game: runtime bridge is not available");
+                return bridge.save.write(id, savedGame, capture, metadata, compatibility, playtimeSeconds);
+            }), bridge ?? window),
         read: async id => {
             if (!bridge) {
                 throw new Error("Save storage is not available");
@@ -792,12 +797,10 @@ function GameRuntimeSession() {
             }
             return bridge.save.readPreview(id);
         },
-        remove: async id => {
-            if (!bridge) {
-                throw new Error("Delete Save: runtime bridge is not available");
-            }
+        remove: id => observeRuntimeMutation("delete", id, () => enqueueSlot(id.trim(), async () => {
+            if (!bridge) throw new Error("Delete Save: runtime bridge is not available");
             await bridge.save.delete(id);
-        },
+        }), bridge ?? window),
         listIds: async () => {
             if (!bridge) {
                 return [];
@@ -810,7 +813,7 @@ function GameRuntimeSession() {
             }
             return bridge.save.listHeaders();
         },
-    }), [bridge]);
+    }), [bridge, enqueueSlot]);
 
     const quitApplication = useCallback(async (): Promise<void> => {
         await bridge?.close();
@@ -1150,6 +1153,7 @@ function GameRuntimeSession() {
              * feel shorter.
              */}
             <RuntimeBootScreen background={bootColors.background} accent={bootColors.accent} />
+            {bridge && <StorageAlerts bridge={bridge} />}
         </>
     );
 }

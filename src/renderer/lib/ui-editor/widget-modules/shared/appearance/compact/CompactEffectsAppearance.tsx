@@ -7,6 +7,7 @@ import type {
 import type { VisualEffectKind } from "@shared/types/ui-editor/effects";
 import { EFFECT_APPEARANCE_KEY_BY_KIND } from "@shared/types/ui-editor/effects";
 import { useTranslation } from "@/lib/i18n";
+import { useReadMixedRows } from "../appearanceSelection";
 import { EffectsStackEditor } from "@/lib/ui-editor/widget-modules/shared/effects/EffectsStackEditor";
 import { diffPatchElementEffectValues, readElementEffectValuesFromGetter } from "@/lib/ui-editor/widget-modules/shared/effects/effectValuesBridge";
 import {
@@ -46,6 +47,7 @@ export function CompactEffectsAppearance({
     supportedKinds,
 }: Props) {
     const { t } = useTranslation();
+    const mixed = useReadMixedRows();
     const get = (key: AppearancePropertyKey) => getRowValueForModuleEdit(variant, key, editMode);
     const patch = (key: AppearancePropertyKey, value: AppearanceRowValue) => {
         commitVariant(updateRowValueForModuleEditOrEnsure(variant, moduleKeys, key, editMode, value));
@@ -60,6 +62,7 @@ export function CompactEffectsAppearance({
     return (
         <CompactModuleCard
             title={t("widgetAppearance.effects.title")}
+            mixed={mixed(moduleKeys, editMode) !== null}
             headerHoverAction={
                 <ModuleMotionMenuButton
                     enabled={motionVisible}

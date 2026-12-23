@@ -50,6 +50,7 @@ import {
     listSerializedBlocks,
     treatForeignCharacterRefs,
 } from "./storyForeignPaste";
+import { canPlaceBlockUnder } from "@shared/story/storyModel";
 import { filterOutSelectedDescendants, fitTargetForRow, getDefaultAppendTarget, getInsertionTargetAfter } from "./storySceneBlockUtils";
 import {
     blueprintIdsNamedByStories,
@@ -219,26 +220,54 @@ export function useStorySceneClipboardHandlers(params: {
         [params],
     );
 
+    // All roots share a single insertion point. A branch fits next to a branch, but prose
+    // belongs inside its body. Reject a selection that would split across the two parents.
+    const resolvePasteTarget = useCallback((roots: SerializedStoryBlock[], target: StoryBlockTarget): StoryBlockTarget | null => {
+        const { storyService, storyId, sceneId } = params;
+        if (!storyService || !storyId || !sceneId || roots.length === 0) {
+            return null;
+        }
+        const loaded = storyService.getLoadedStoryDocument(storyId);
+        const scene = loaded ? loaded.scenes[sceneId] : params.scene;
+        if (!scene) {
+            return null;
+        }
+        const fitted = fitTargetForRow(scene, target, roots[0].block);
+        const parent = fitted.parentId === null ? null : scene.blocks[fitted.parentId];
+        const fits = (row: SerializedStoryBlock, under: StoryBlock | null): boolean =>
+            canPlaceBlockUnder(under, row.block) && row.children.every(child => fits(child, row.block));
+        if (parent === undefined || !roots.every(root => fits(root, parent))) {
+            params.uiService?.showNotification(translate("story.script.diag.unplaceableLine"), "warning");
+            return null;
+        }
+        return fitted;
+    }, [params]);
+
     /**
-     * Insert already-built blocks in order, under ONE history entry recorded by the caller.
+     * The mapping wizard records its own history. Plain paste records it after preflight.
      *
      * One operation for the lot: one `documentChanged`, one undo step, and inside a live session one
      * effect rather than a row-by-row run of them. The `target` is reused unmutated, which is what
      * keeps the pasted order: every insert goes before the same following sibling.
      */
-    const insertPastedBlocks = useCallback((blocks: StoryBlock[], target: StoryBlockTarget) => {
+    const insertPastedBlocks = useCallback((blocks: StoryBlock[], target: StoryBlockTarget, recordHistory = false) => {
         const { storyService, storyId, sceneId } = params;
         if (!storyService || !storyId || !sceneId || blocks.length === 0) {
             return;
         }
-        // Pasted under an option or a branch, the rows go into its body: its container holds nothing else.
-        const fitted = params.scene ? fitTargetForRow(params.scene, target, blocks[0]) : target;
+        const fitted = resolvePasteTarget(blocks.map(block => ({ block, children: [] })), target);
+        if (!fitted) {
+            return;
+        }
+        if (recordHistory) {
+            params.recordHistory();
+        }
         storyService.insertBlocks(storyId, sceneId, blocks.map(block => ({ block, target: fitted })));
         if (pasteMayTakeFocus()) {
             params.setActiveBlockId(blocks[0].id);
             params.setSelectedBlockIds(new Set(blocks.map(block => block.id)));
         }
-    }, [params, pasteMayTakeFocus]);
+    }, [params, pasteMayTakeFocus, resolvePasteTarget]);
 
     /**
      * Mint the rows a paste will write, **without writing them**.
@@ -287,8 +316,7 @@ export function useStorySceneClipboardHandlers(params: {
         params.recordHistory();
         // One list, one call, one operation: a paste is one gesture, so it is one undo step here
         // and one effect in a live session rather than a row-by-row run of either.
-        const fitted = params.scene ? fitTargetForRow(params.scene, target, clones[0].block) : target;
-        const inserts = clones.flatMap(cloned => flattenSerializedClone(cloned, fitted));
+        const inserts = clones.flatMap(cloned => flattenSerializedClone(cloned, target));
         storyService.insertBlocks(storyId, sceneId, inserts, derived);
         const insertedRoots = clones.map(cloned => cloned.block.id);
         if (insertedRoots[0] && pasteMayTakeFocus()) {
@@ -333,6 +361,11 @@ export function useStorySceneClipboardHandlers(params: {
         target: StoryBlockTarget,
         blueprints?: { mode: StoryBlueprintPasteMode; carried?: Record<string, Blueprint> },
     ): { textIds: Map<string, string> } | null => {
+        // Reading assets or loading stories may have yielded to another edit.
+        const fitted = resolvePasteTarget(roots, target);
+        if (!fitted) {
+            return null;
+        }
         const minted = cloneForPaste(roots);
         if (!minted) {
             return null;
@@ -340,11 +373,11 @@ export function useStorySceneClipboardHandlers(params: {
         if (blueprints) {
             giveBlueprints(minted.clones, blueprints.mode, blueprints.carried);
         }
-        if (!insertClones(minted.clones, target)) {
+        if (!insertClones(minted.clones, fitted)) {
             return null;
         }
         return { textIds: minted.textIds };
-    }, [cloneForPaste, giveBlueprints, insertClones]);
+    }, [cloneForPaste, giveBlueprints, insertClones, resolvePasteTarget]);
 
     /**
      * The one-line paste, unchanged: it still guesses a `Name: text` line against the cast.
@@ -361,14 +394,13 @@ export function useStorySceneClipboardHandlers(params: {
         if (lines.length === 0) {
             return;
         }
-        params.recordHistory();
         const blocks = lines.map(line => {
             const parsed = parseDialogueLine(line, characters);
             return parsed
-                ? createBlockForCommand("dialogue", () => uuidService.generate(), parsed.text, { characterId: parsed.characterId })
+                ? createBlockForCommand("dialogue", () => uuidService.generate(), parsed.text, parsed.speaker)
                 : createBlockForCommand("narration", () => uuidService.generate(), line);
         });
-        insertPastedBlocks(blocks, target);
+        insertPastedBlocks(blocks, target, true);
     }, [insertPastedBlocks, params]);
 
     /**
@@ -414,8 +446,7 @@ export function useStorySceneClipboardHandlers(params: {
             generateId: () => uuidService.generate(),
             createdCharacterIds: {},
         });
-        params.recordHistory();
-        insertPastedBlocks(blocks, anchor.target);
+        insertPastedBlocks(blocks, anchor.target, true);
     }, [insertPastedBlocks, params]);
 
     /**
@@ -820,6 +851,10 @@ export function useStorySceneClipboardHandlers(params: {
                     if (!isStoryClipboardPayload(parsed)) {
                         return false;
                     }
+                    // Consume an incompatible paste before importing assets or copying blueprints.
+                    if (!resolvePasteTarget(parsed.roots, anchor.target)) {
+                        return true;
+                    }
                     const session = liveSessionOnProject(params.projectPath);
                     // Rows from this same project - or from a Studio that predates the source field,
                     // which can only be this machine - paste exactly as they always have.
@@ -835,7 +870,10 @@ export function useStorySceneClipboardHandlers(params: {
                             const minted = cloneForPaste(parsed.roots);
                             if (minted) {
                                 void sessionDerivedFor(parsed, minted.textIds).then(derived => {
-                                    insertClones(minted.clones, anchor.target, derived);
+                                    const fitted = resolvePasteTarget(minted.clones, anchor.target);
+                                    if (fitted) {
+                                        insertClones(minted.clones, fitted, derived);
+                                    }
                                 });
                             }
                             return true;
@@ -882,7 +920,7 @@ export function useStorySceneClipboardHandlers(params: {
             default:
                 return false;
         }
-    }, [params, pasteForeignBlocks, pasteOwnRows, pasteRowsOnly, pasteSingleLine, pastePlain, resolveAnchor]);
+    }, [params, pasteForeignBlocks, pasteOwnRows, pasteRowsOnly, pasteSingleLine, pastePlain, resolveAnchor, resolvePasteTarget, cloneForPaste, sessionDerivedFor, insertClones]);
 
     const copySelectionToClipboard = useCallback((event: ClipboardEvent<HTMLDivElement>) => {
         if (isTextInputActive()) {

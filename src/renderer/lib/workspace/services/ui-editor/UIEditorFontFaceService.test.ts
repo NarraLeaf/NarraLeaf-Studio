@@ -33,13 +33,17 @@ async function fontHarness() {
     };
     const faces = new Set<unknown>();
     class TestFontFace {
-        constructor(public family: string, public source: string) {}
-        async load() { return this; }
+        constructor(public family: string, public source: string | ArrayBuffer) {}
+        /** What a window opened from `file://` does: a font has to be given as bytes. */
+        async load() {
+            if (typeof this.source === "string") {
+                throw new DOMException("A network error occurred.", "NetworkError");
+            }
+            return this;
+        }
     }
     vi.stubGlobal("FontFace", TestFontFace);
     vi.stubGlobal("document", { fonts: { add: (face: unknown) => faces.add(face), delete: (face: unknown) => faces.delete(face) } });
-    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:font");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
     const service = new UIEditorFontFaceService();
     const context = { services: { get: (key: Services) => key === Services.Assets ? assets : null } } as unknown as WorkspaceContext;
     await service.initialize(context, async () => undefined);

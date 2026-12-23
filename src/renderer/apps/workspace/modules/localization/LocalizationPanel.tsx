@@ -25,7 +25,8 @@ import { translationDocumentFreezeScope } from "./localizationFreezeScopes";
  * live session leaves writable, so it is added to this set when that document is writable. See where
  * this is used.
  */
-const FREEZE_READ_ONLY_LOCALIZATION_MENU_IDS: ReadonlySet<string> = new Set(["export-translations"]);
+const FREEZE_READ_ONLY_LOCALIZATION_MENU_IDS: ReadonlySet<string> = new Set(["export-translations", "assign-language"]);
+import { useLanguageAssignment } from "../team/TeamLanguageAssign";
 import { useRegistry } from "../../registry";
 import { useTranslation } from "@/lib/i18n";
 import { Services } from "@/lib/workspace/services/services";
@@ -368,6 +369,7 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
     // Export and import, shared with the translation table's toolbar.
     const exchange = useTranslationExchange();
 
+    const assignment = useLanguageAssignment("translation");
     const localeMenuItems = useMemo<ContextMenuDef>(() => {
         if (!localeMenu) {
             return [];
@@ -398,6 +400,8 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
                 label: t("workspace.localization.exchange.importMenu"),
                 onClick: () => void exchange.importLanguage(code, displayName, importFreeze.frozen),
             },
+            // The source language is what everything is translated from; there is nobody to give it to.
+            ...(isSource ? [] : assignment.menuItems({ code, displayName })),
             { id: "separator", separator: true },
             {
                 id: "remove-language",
@@ -406,7 +410,7 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
             },
         );
         return items;
-    }, [localeMenu, handleSetSource, handleLanguageSettings, exchange, importFreeze.frozen, handleRemoveLocale, t]);
+    }, [localeMenu, assignment, handleSetSource, handleLanguageSettings, exchange, importFreeze.frozen, handleRemoveLocale, t]);
     const frozenLocaleMenuItems = useMemo(
         () => freezeContextMenuRows(
             localeMenuItems,
@@ -603,6 +607,7 @@ export function LocalizationPanel({ panelId }: PanelComponentProps) {
                     onClose={() => setLocaleMenu(null)}
                 />
             ) : null}
+            {assignment.dialog}
         </div>
     );
 }

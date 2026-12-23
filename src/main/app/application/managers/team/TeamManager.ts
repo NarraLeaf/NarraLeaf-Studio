@@ -47,14 +47,16 @@ import type { TeamTransferOutcome, TeamTransferRequest } from "@shared/types/tea
 
 import { windowProjectPath } from "../../utils/windowProject";
 import { readSessionUses, sessionStanding, SESSION_USES_KEY } from "../vcs/serverSessionScope";
+import { keptTokenIsFor } from "../vcs/tokenAddress";
 import { recallServerToken } from "../vcs/serverTokens";
 import { installationId, machineLabel, studioAgent } from "./clientInstance";
-import { fetchAvatar, isAvatarPath } from "./avatarRequest";
+import { fetchAvatar, isAvatarPath, isCommentPicturePath } from "./avatarRequest";
 import {
     pictureOfDataUrl,
     uploadAttachmentBytes,
     uploadBuildFile,
     type BuildUploadMeta,
+    type OpenBuildFile,
     type UploadOutcome,
     type UploadTarget,
 } from "./uploadRequest";
@@ -154,8 +156,15 @@ export class TeamManager {
     constructor(app: BaseApp, servers: () => VcsServerSession[], stands: TeamStandIns = {}) {
         this.app = app;
         this.servers = servers;
+        // Every use of a token here sends it to the stored session's address, so it is read
+        // against that address: one that names another is not handed out (see `keptTokenIsFor`).
         this.tokenFor = stands.tokenFor
-            ?? ((remoteOrigin) => recallServerToken(app.getGlobalState(), remoteOrigin));
+            ?? ((remoteOrigin) => {
+                const token = recallServerToken(app.getGlobalState(), remoteOrigin);
+                const server = this.servers().find((each) => each.remoteOrigin === remoteOrigin);
+                if (token === null || server === undefined) return token;
+                return keptTokenIsFor(token, server.authUrl) ? token : null;
+            });
         this.newClient = stands.newClient ?? ((options) => new TeamClient(options));
         this.wakeSources = stands.wake === undefined ? electronWakeSources : stands.wake;
         this.files = new TeamTransfers({
@@ -178,8 +187,8 @@ export class TeamManager {
      * Separate from {@link call} because it is separate in kind: a call is a named method with JSON
      * on either side, and this is a stream that runs for minutes. See `@shared/types/teamTransfer`.
      */
-    transfer(request: TeamTransferRequest): Promise<TeamTransferOutcome> {
-        return this.files.handle(request);
+    transfer(request: TeamTransferRequest, projectPath?: string): Promise<TeamTransferOutcome> {
+        return this.files.handle(request, projectPath);
     }
 
     /* ------------------------------------------------------------ what a screen sees */
@@ -252,16 +261,23 @@ export class TeamManager {
     }
 
     /**
-     * One account's avatar, as a `data:` URL, or null.
+     * One account's avatar or one picture beside a comment, as a `data:` URL, or null.
      *
-     * Read with the session's token because a server serves avatars only to a signed-in caller.
+     * Read with the session's token because a server serves both only to a signed-in caller.
      * A failed read is not remembered, so a server that was briefly away is asked again next time.
      */
     avatar(remoteOrigin: string, path: string): Promise<string | null> {
-        if (!isAvatarPath(path)) return Promise.resolve(null);
+        const comment = isCommentPicturePath(path);
+        if (!comment && !isAvatarPath(path)) return Promise.resolve(null);
         const server = this.servers().find((each) => each.remoteOrigin === remoteOrigin);
         const token = server === undefined ? null : this.tokenFor(remoteOrigin);
         if (server === undefined || token === null) return Promise.resolve(null);
+
+        // A comment's picture is far larger than a face and is asked for once per window, which keeps
+        // what it reads; only avatars are kept here.
+        if (comment) {
+            return fetchAvatar({ authUrl: server.authUrl, token, userDataDir: this.app.getUserDataDir(), path }).catch(() => null);
+        }
 
         const key = `${remoteOrigin}\n${path}`;
         const held = this.avatars.get(key);
@@ -306,19 +322,20 @@ export class TeamManager {
     /**
      * Stream one file to a project's builds on a server.
      *
-     * ⚠ The path is not checked here: the handler has already held it to the artifacts the
-     * project's own last build recorded.
+     * ⚠ The file is not checked here: the handler has already held it to the artifacts the
+     * project's own last build recorded, and hands it over open so that what is read is what was
+     * checked. The handler closes it.
      */
     async uploadBuild(
         remoteOrigin: string,
         projectId: string,
-        filePath: string,
+        file: OpenBuildFile,
         meta: BuildUploadMeta,
         onProgress?: (sent: number, total: number) => void,
     ): Promise<UploadOutcome<TeamBuild>> {
         const target = this.uploadTarget(remoteOrigin);
         if (target === null) return { ok: false, status: 401, message: "not signed in to that server" };
-        return await uploadBuildFile(target, projectId, filePath, meta, onProgress);
+        return await uploadBuildFile(target, projectId, file, meta, onProgress);
     }
 
     /** Put one picture, given as a `data:` URL, beside a project's comments on a server. */

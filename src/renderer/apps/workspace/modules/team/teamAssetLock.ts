@@ -1,3 +1,4 @@
+import type { HeldAsset } from "@/lib/workspace/services/teamDocs/teamHeldAssets";
 import type { TeamAssetLock } from "@shared/types/team";
 
 /** One lock as `assets.locks` answers it, or null because what arrived was not one. */
@@ -35,4 +36,21 @@ export function assetLockState(
     const lock = locks.find(entry => entry.asset === assetId && entry.expiresAt > now);
     if (lock === undefined) return { kind: "free" };
     return lock.holder === me ? { kind: "mine", lock } : { kind: "theirs", lock };
+}
+
+/** The assets somebody else holds right now, by id: who, by the name the team knows them by. */
+export function heldByOthers(
+    locks: readonly TeamAssetLock[],
+    me: string | undefined,
+    now: number,
+    nameOf: (username: string) => string,
+): ReadonlyMap<string, HeldAsset> {
+    const held = new Map<string, HeldAsset>();
+    // Until it is known who this account is, its own locks cannot be told from anybody else's.
+    if (me === undefined) return held;
+    for (const lock of locks) {
+        const state = assetLockState(locks, lock.asset, me, now);
+        if (state.kind === "theirs") held.set(lock.asset, { name: nameOf(state.lock.holder), until: state.lock.expiresAt });
+    }
+    return held;
 }
