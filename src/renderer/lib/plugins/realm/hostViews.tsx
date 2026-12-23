@@ -342,6 +342,14 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
         // find. Nothing a plugin draws in can be moved out today - only the blueprint and interface
         // editors are, and neither holds a plugin's view - so this says what happened, in the
         // place the view would have been, if that ever stops being true.
+        //
+        // It is also the only thing between a plugin and a window that was never made ready for
+        // one. The main process holds a workspace window's plugin frames to their own addresses,
+        // keeps them off the network and off WebRTC, tells the page what the author does inside
+        // them, and holds their scripts back from taking focus (`app.ts`, where the workspace
+        // window is launched). A detached window is given none of that (`appWindow.ts`,
+        // `did-create-window`). Whoever lets a view be drawn there gives that window every one
+        // of them first; `detachedWindowGates.test.ts` fails until they have.
         if (frame.ownerDocument !== document) {
             setFailure("A plugin's view cannot be drawn in a window of its own");
             return undefined;
