@@ -47,6 +47,9 @@ export function useTeamEditingRow(): TeamEditingRow | null {
 /** Reads who is where from the window's own Team session, and puts it where the rows and tabs look. */
 export function TeamEditingPeers() {
     const team = useTeamProjectSurface();
+    // Heard from the server or not known at all: once it is out of reach, where people last were is
+    // no longer where they are.
+    const heard = team.state.kind === "verified";
     const accounts = useMemo(
         () => [...new Set(team.clients.filter(client => client.id !== team.instance && client.editing !== undefined).map(client => client.account))],
         [team.clients, team.instance],
@@ -54,12 +57,12 @@ export function TeamEditingPeers() {
     const profiles = useTeamProfiles(team.remoteOrigin, accounts);
     useEffect(() => {
         origin = team.remoteOrigin;
-        peers = editingPeers(team.clients, team.instance, account => ({
+        peers = !heard ? [] : editingPeers(team.clients, team.instance, account => ({
             name: teamPersonName(profiles, account),
             ...(profiles[account]?.avatarUrl === undefined ? {} : { avatarUrl: profiles[account].avatarUrl }),
         }));
         changed();
-    }, [team.clients, team.instance, team.remoteOrigin, profiles]);
+    }, [heard, team.clients, team.instance, team.remoteOrigin, profiles]);
     useEffect(() => () => {
         peers = [];
         changed();

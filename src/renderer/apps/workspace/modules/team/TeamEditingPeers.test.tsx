@@ -4,10 +4,10 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { TeamEditingPeers, TeamRowPeers, TeamTabPeers } from "./TeamEditingPeers";
 
-const team = vi.hoisted(() => ({ clients: [] as Array<Record<string, unknown>> }));
+const team = vi.hoisted(() => ({ clients: [] as Array<Record<string, unknown>>, state: "verified" }));
 
 vi.mock("@/lib/i18n", () => ({ useTranslation: () => ({ t: (key: string, values?: Record<string, string>) => values?.name ?? key }) }));
-vi.mock("./TeamProjectContext", () => ({ useTeamProjectSurface: () => ({ remoteOrigin: "team", clients: team.clients, instance: "me" }) }));
+vi.mock("./TeamProjectContext", () => ({ useTeamProjectSurface: () => ({ state: { kind: team.state }, remoteOrigin: "team", clients: team.clients, instance: "me" }) }));
 vi.mock("./teamProfiles", async original => ({
     ...(await original<typeof import("./teamProfiles")>()),
     useTeamProfiles: () => PROFILES,
@@ -17,6 +17,7 @@ const PROFILES = vi.hoisted(() => ({ anuo: { displayName: "画师阿诺" } }));
 afterEach(() => {
     cleanup();
     team.clients = [];
+    team.state = "verified";
 });
 
 function Window() {
@@ -49,4 +50,14 @@ it("names people where they are, by the name they go by", async () => {
     expect(view.getByTestId("row-1").textContent).toBe("");
     expect(view.getByTestId("row-2").textContent).toBe("画师阿诺");
     expect(view.getByTestId("page").textContent).toBe("");
+});
+
+it("stops saying where people are once the server is out of reach", async () => {
+    team.clients = [{ id: "w2", account: "anuo", editing: "story:s1/c1/row-1", editingSince: 2 }];
+    const view = render(<Window />);
+    expect(view.getByTestId("row-1").textContent).toBe("画师阿诺");
+    team.state = "unreachable";
+    await act(async () => view.rerender(<Window />));
+    expect(view.getByTestId("row-1").textContent).toBe("");
+    expect(view.getByTestId("story").textContent).toBe("");
 });
