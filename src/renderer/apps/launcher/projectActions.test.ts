@@ -53,7 +53,7 @@ describe("launcher project actions", () => {
         await expect(openProjectFromFolder()).resolves.toEqual({
             status: "team-gate",
             project: { name: "Shared Game", path: "/team/shared" },
-            team: { remoteOrigin: ORIGIN, server: "team.example.lan:41337", connected: false },
+            team: { remoteOrigin: ORIGIN, server: "team.example.lan", connected: false },
         });
         expect(fixture.addRecent).toHaveBeenCalledWith("Shared Game", "/team/shared");
         expect(fixture.launch).not.toHaveBeenCalled();

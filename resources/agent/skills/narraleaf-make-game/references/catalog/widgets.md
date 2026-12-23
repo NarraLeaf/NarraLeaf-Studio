@@ -14,6 +14,8 @@ Every widget the interface editor can insert: the tabs and fields of its propert
 
 ### 属性面板 · Properties：属性 · Properties
 
+  - 对齐（交叉轴） · Align (cross axis)（选项 · options：起始 / 居中 / 末端 · Start / Center / End）
+  - 对齐（主轴） · Justify (main axis)（选项 · options：起始 / 居中 / 末端 / 两端对齐 / 环绕对齐 · Start / Center / End / Space between / Space around）
 - **外观 · Appearance**
 
 ### 属性面板 · Properties：交互 · Interaction

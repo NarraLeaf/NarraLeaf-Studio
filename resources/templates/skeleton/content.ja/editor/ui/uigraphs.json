@@ -27364,6 +27364,216 @@
           "functions": {}
         },
         "bindings": {}
+      },
+      "6eb9f328-8c67-8653-9f08-e6b226ddb03d": {
+        "id": "6eb9f328-8c67-8653-9f08-e6b226ddb03d",
+        "name": "楽曲詳細",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000420"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f528-8c67-89b9-9f08-e4b226ddacd7": {
+        "id": "6eb9f528-8c67-89b9-9f08-e4b226ddacd7",
+        "name": "再生中",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000422"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f428-8c67-8806-9f08-e3b226ddab24": {
+        "id": "6eb9f428-8c67-8806-9f08-e3b226ddab24",
+        "name": "楽曲タイトル",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000423"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f728-8c67-8d1f-9f08-e2b226dda971": {
+        "id": "6eb9f728-8c67-8d1f-9f08-e2b226dda971",
+        "name": "音楽区切り線",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000424"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f628-8c67-8b6c-9f08-e1b226dda7be": {
+        "id": "6eb9f628-8c67-8b6c-9f08-e1b226dda7be",
+        "name": "歌詞カード",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000425"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f928-8c67-8085-9f08-e0b226dda60b": {
+        "id": "6eb9f928-8c67-8085-9f08-e0b226dda60b",
+        "name": "歌詞ラベル",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000426"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9f828-8c67-8ed2-9f08-dfb226dda458": {
+        "id": "6eb9f828-8c67-8ed2-9f08-dfb226dda458",
+        "name": "歌詞",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000427"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9fb28-8c67-83eb-9f08-deb226dda2a5": {
+        "id": "6eb9fb28-8c67-83eb-9f08-deb226dda2a5",
+        "name": "メモカード",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000428"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb9fa28-8c67-8238-9f08-ddb226dda0f2": {
+        "id": "6eb9fa28-8c67-8238-9f08-ddb226dda0f2",
+        "name": "楽曲メモラベル",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000429"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
+      },
+      "6eb68d28-8c64-832a-9f05-e0b226db7034": {
+        "id": "6eb68d28-8c64-832a-9f05-e0b226db7034",
+        "name": "楽曲メモ",
+        "owner": {
+          "kind": "widgetMain",
+          "surfaceId": "afa4f872-ce72-4456-a86b-a8edc1594316",
+          "elementId": "5107c0a1-0000-4000-8000-000000000430"
+        },
+        "graphs": {
+          "eventIds": [],
+          "events": {},
+          "functionIds": [],
+          "functions": {}
+        },
+        "members": {
+          "variables": {},
+          "fields": {},
+          "functions": {}
+        },
+        "bindings": {}
       }
     },
     "ownerRecords": {
@@ -28152,6 +28362,36 @@
       },
       "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000421": {
         "blueprintId": "e6e3f5dc-4f0b-4d74-8d4f-2a1d7be47f2c"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000420": {
+        "blueprintId": "6eb9f328-8c67-8653-9f08-e6b226ddb03d"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000422": {
+        "blueprintId": "6eb9f528-8c67-89b9-9f08-e4b226ddacd7"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000423": {
+        "blueprintId": "6eb9f428-8c67-8806-9f08-e3b226ddab24"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000424": {
+        "blueprintId": "6eb9f728-8c67-8d1f-9f08-e2b226dda971"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000425": {
+        "blueprintId": "6eb9f628-8c67-8b6c-9f08-e1b226dda7be"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000426": {
+        "blueprintId": "6eb9f928-8c67-8085-9f08-e0b226dda60b"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000427": {
+        "blueprintId": "6eb9f828-8c67-8ed2-9f08-dfb226dda458"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000428": {
+        "blueprintId": "6eb9fb28-8c67-83eb-9f08-deb226dda2a5"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000429": {
+        "blueprintId": "6eb9fa28-8c67-8238-9f08-ddb226dda0f2"
+      },
+      "widgetMain:afa4f872-ce72-4456-a86b-a8edc1594316:5107c0a1-0000-4000-8000-000000000430": {
+        "blueprintId": "6eb68d28-8c64-832a-9f05-e0b226db7034"
       }
     },
     "meta": {}
