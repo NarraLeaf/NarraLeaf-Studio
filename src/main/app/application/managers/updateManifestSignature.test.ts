@@ -160,6 +160,9 @@ describe("the update keys compiled into Studio", () => {
             "];",
         ].join("\r\n");
         expect(script.parseTrustedKeys(listed)).toEqual([release.publicKey, stranger.publicKey]);
+        // "/" is a base64 character, so a key can hold what starts a comment.
+        const slashed = `ab//${"A".repeat(39)}=`;
+        expect(script.parseTrustedKeys(listed.replace(release.publicKey, slashed))).toEqual([slashed, stranger.publicKey]);
         expect(() => script.parseTrustedKeys(listed.replace(release.publicKey, "AAAA"))).toThrow();
         expect(() => script.parseTrustedKeys("export const SOMETHING_ELSE = [];")).toThrow();
     });
