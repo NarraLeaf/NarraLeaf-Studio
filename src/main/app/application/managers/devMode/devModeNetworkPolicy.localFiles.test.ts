@@ -111,8 +111,15 @@ describe("the local files a preview may load", () => {
         expect(await refused(`${base}/../../../game.nlproj`)).toBe(true);
         expect(await refused(`${base}/%2e%2e/%2e%2e/%2e%2e/game.nlproj`)).toBe(true);
         // A separator hidden in an escape reads as one path here and another to the loader.
-        expect(await refused(`${base}/..%5c..%5c..%5cgame.nlproj`)).toBe(true);
         expect(await refused(`${base}/..%2f..%2f..%2fgame.nlproj`)).toBe(true);
+        // A backslash separates only on Windows. Elsewhere it is a character in a name, and this is
+        // an oddly named file directly in the scripts folder.
+        const backslashes = `${base}/..%5c..%5c..%5cgame.nlproj`;
+        if (process.platform === "win32") {
+            expect(await refused(backslashes)).toBe(true);
+        } else {
+            expect(path.dirname(localFilePathOf(backslashes)!)).toBe(scripts);
+        }
         // An address with a host is a network path, which is inside nothing a preview loads.
         expect(await refused(`file://127.0.0.1/${scripts.replace(/\\/g, "/").replace(":", "$")}/layer.js`)).toBe(true);
         expect(await refused("file:")).toBe(true);
