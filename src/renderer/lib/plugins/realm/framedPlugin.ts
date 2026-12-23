@@ -14,6 +14,7 @@
 import type { PluginApp } from "@/plugin";
 import { createRealmEndpoint, type RealmPort } from "./endpoint";
 import { createPluginRealmHost, type PluginRealmHost, type PluginRealmHostTabs } from "./host";
+import { createPacedLog } from "./pace";
 import { REALM_HANDSHAKE, REALM_HELLO, REALM_LOAD, REALM_SETUP, REALM_UNLOAD, type RealmHandshake } from "./protocol";
 import { CODE_FRAMES_ATTRIBUTE, frameFocusIsHeld, returnFocusFromUnseenFrames } from "./frameFocus";
 import { translate } from "@/lib/i18n";
@@ -143,17 +144,25 @@ export async function loadFramedPlugin(options: FramedPluginOptions): Promise<Fr
     frame.tabIndex = -1;
     frame.style.cssText = "position:absolute;left:0;top:0;width:1px;height:1px;border:0";
 
+    // Everything written to the console on this plugin's account goes through here: a plugin that
+    // is turned away for every message it sends would otherwise write a line for each. See `pace.ts`.
+    const paced = options.log
+        ? createPacedLog(options.log, count =>
+            `[plugin:${pluginId}] ${count} more ${count === 1 ? "line was" : "lines were"} left out: a plugin writes a few lines to the console at a time`)
+        : null;
+    const log = paced?.log;
+
     const channel = new MessageChannel();
     const endpoint = createRealmEndpoint(channel.port1 as unknown as RealmPort, {
         label: `plugin ${pluginId}`,
-        onError: (what, error) => options.log?.("warning", `[plugin:${pluginId}] ${what}: ${error.message}`),
+        onError: (what, error) => log?.("warning", `[plugin:${pluginId}] ${what}: ${error.message}`),
     });
     const host = createPluginRealmHost(options.app, endpoint, {
         testProtocolVersion: options.testProtocolVersion,
         // Beside the frame document, on the same host. The main process serves both and nothing
         // else there (`pluginFrame.ts`).
         viewUrl: new URL("view.html", target).href,
-        log: options.log,
+        log,
         tabs: options.tabs,
     });
 
@@ -165,6 +174,7 @@ export async function loadFramedPlugin(options: FramedPluginOptions): Promise<Fr
         endpoint.close("the plugin was unloaded");
         channel.port2.close();
         frame.remove();
+        paced?.dispose();
     };
 
     let starting: Promise<void> | undefined;
@@ -198,7 +208,7 @@ export async function loadFramedPlugin(options: FramedPluginOptions): Promise<Fr
         const setup = endpoint.call(REALM_SETUP).then(() => undefined);
         if (!await settledWithin(setup, SETUP_WAIT_MS)) {
             starting = setup;
-            options.log?.("info", `[plugin:${pluginId}] setup is still running`);
+            log?.("info", `[plugin:${pluginId}] setup is still running`);
         }
     } catch (error) {
         teardown();
@@ -217,7 +227,7 @@ export async function loadFramedPlugin(options: FramedPluginOptions): Promise<Fr
             try {
                 await withTimeout(endpoint.call(REALM_UNLOAD), UNLOAD_TIMEOUT_MS, "The plugin's cleanup did not finish in time");
             } catch (error) {
-                options.log?.("warning", `[plugin:${pluginId}] cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+                log?.("warning", `[plugin:${pluginId}] cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
             }
             teardown();
         },

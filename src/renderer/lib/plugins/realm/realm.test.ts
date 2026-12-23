@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginApp } from "@/plugin";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
 import { createPluginRealmHost, type PluginRealmHost } from "./host";
+import { workspaceTabs } from "./hostTabs";
+import { REALM_NOTIFICATIONS_AT_ONCE, REALM_NOTIFICATION_EVERY_MS } from "./pace";
 import { REALM_REFUSALS, REALM_VIEW_FAILED, REALM_CLIPBOARD_WRITE } from "./protocol";
 import { createRealmPluginApp, type RealmViewRegistry } from "./realmApp";
 import { UIStore } from "@/lib/workspace/services/ui/UIStore";
@@ -208,9 +210,7 @@ async function connect(options: { store?: UIStore } = {}) {
         viewUrl: "app://pf-0123456789abcdef0123456789abcdef/view.html",
         log: (level, message) => logs.push(`${level} ${message}`),
         writeClipboard: async text => void written.push(text),
-        ...(store
-            ? { tabs: { isOpen: tabId => store.getEditorTabs().some(tab => tab.id === tabId), close: tabId => store.closeEditorTab(tabId) } }
-            : {}),
+        ...(store ? { tabs: workspaceTabs(store) } : {}),
     });
     hosts.push(host);
     const views = stubViews();
@@ -914,6 +914,81 @@ describe("a plugin app across a realm boundary", () => {
                 host.dispose();
                 expect(openIds(store)).toEqual(["studio.story"]);
             });
+
+            // Whose a tab is, is a matter of what it draws. An id outlives the tab it named.
+            describe("under an id the plugin once opened a tab with", () => {
+                const mine = { id: "shared.id", title: "Mine", component: 1 };
+                const refusesBoth = async (realmEndpoint: { call(method: string, ...args: unknown[]): Promise<unknown> }) => {
+                    await expect(realmEndpoint.call("ui.editors.close", "shared.id")).rejects.toThrow(/was not opened by this plugin/);
+                    await expect(realmEndpoint.call("ui.editors.open", { ...mine, title: "Mine again" }))
+                        .rejects.toThrow(/already open under the id "shared.id", and it is not this plugin's/);
+                };
+
+                it("leaves alone what was opened there after the author closed the plugin's tab", async () => {
+                    const store = new UIStore();
+                    const { realmEndpoint, host } = await connect({ store });
+                    await realmEndpoint.call("ui.editors.open", mine);
+                    store.closeEditorTab("shared.id");
+                    store.openEditorTabInGroup(studioTab("shared.id"));
+                    const studios = store.getEditorTabs();
+                    expect(studios).toHaveLength(1);
+
+                    await refusesBoth(realmEndpoint);
+                    expect(store.getEditorTabs()).toEqual(studios);
+                    host.dispose();
+                    expect(store.getEditorTabs()).toEqual(studios);
+                });
+
+                it("leaves alone a tab that took the place of the plugin's where it stood", async () => {
+                    const store = new UIStore();
+                    const { realmEndpoint, host } = await connect({ store });
+                    await realmEndpoint.call("ui.editors.open", mine);
+                    // Opened over it in the same pane: nothing closed, and the tab is another's now.
+                    store.openEditorTabInGroup(studioTab("shared.id"));
+                    const studios = store.getEditorTabs();
+                    expect(studios).toHaveLength(1);
+
+                    await refusesBoth(realmEndpoint);
+                    expect(store.getEditorTabs()).toEqual(studios);
+                    host.dispose();
+                    expect(store.getEditorTabs()).toEqual(studios);
+                });
+
+                it("closes its own tab and not another's of the same id in the next pane", async () => {
+                    const store = new UIStore();
+                    const { realmEndpoint, host } = await connect({ store });
+                    store.openEditorTabInGroup(studioTab("studio.story"));
+                    await realmEndpoint.call("ui.editors.open", mine);
+                    expect(store.splitEditorGroup("main", "horizontal", "shared.id")).toBe(true);
+                    store.openEditorTabInGroup(studioTab("shared.id"), "main");
+                    const titles = (): string[] => store.getEditorTabs().map(tab => `${tab.id}: ${tab.title}`).sort();
+                    expect(titles()).toEqual(["shared.id: Mine", "shared.id: shared.id", "studio.story: studio.story"]);
+
+                    // With another's tab under the id, it is not the plugin's to open over again.
+                    await expect(realmEndpoint.call("ui.editors.open", { ...mine, title: "Mine again" }))
+                        .rejects.toThrow(/it is not this plugin's/);
+                    await realmEndpoint.call("ui.editors.close", "shared.id");
+                    expect(titles()).toEqual(["shared.id: shared.id", "studio.story: studio.story"]);
+                    // And with only another's left, there is nothing of the plugin's to close.
+                    await expect(realmEndpoint.call("ui.editors.close", "shared.id")).rejects.toThrow(/was not opened by this plugin/);
+                    host.dispose();
+                    expect(titles()).toEqual(["shared.id: shared.id", "studio.story: studio.story"]);
+                });
+
+                it("closes every tab it drew when it goes, the ones in other panes among them", async () => {
+                    const store = new UIStore();
+                    const { realmEndpoint, host } = await connect({ store });
+                    store.openEditorTabInGroup(studioTab("studio.story"));
+                    await realmEndpoint.call("ui.editors.open", mine);
+                    expect(store.splitEditorGroup("main", "horizontal", "shared.id")).toBe(true);
+                    // The same id again, in the first pane this time: two tabs of the plugin's.
+                    await realmEndpoint.call("ui.editors.open", { ...mine, title: "Mine too" }, "main");
+                    expect(store.getEditorTabs().map(tab => tab.title).sort()).toEqual(["Mine", "Mine too", "studio.story"]);
+
+                    host.dispose();
+                    expect(openIds(store)).toEqual(["studio.story"]);
+                });
+            });
         });
 
         it("registers a text preview the same way", async () => {
@@ -1197,6 +1272,86 @@ describe("a plugin app across a realm boundary", () => {
         for (const name of ["services.get", "privileged", "privileged.constructor", "privileged.fs", "app", "workspace.getContext"]) {
             await expect(realmEndpoint.call(name)).rejects.toThrow(/no such method/);
         }
+    });
+
+    describe("notifications sent faster than the corner of the window shows them", () => {
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+        const shown = (fake: { notifications: Record<string, { mock: { calls: unknown[][] } }> }): string[] =>
+            ["info", "success", "warning", "error"].flatMap(level => fake.notifications[level].mock.calls.map(call => `${level}: ${String(call[0])}`));
+
+        it("shows the first few at once, then the last one sent, when there is room for it", async () => {
+            vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+            const { realmEndpoint, fake, hostErrors } = await connect();
+            for (let turn = 1; turn <= REALM_NOTIFICATIONS_AT_ONCE; turn += 1) {
+                realmEndpoint.send("ui.notifications.info", `step ${turn}`);
+            }
+            for (let turn = 1; turn <= 200; turn += 1) {
+                realmEndpoint.send("ui.notifications.info", `more ${turn}`);
+            }
+            realmEndpoint.send("ui.notifications.error", "it failed");
+            await realmEndpoint.call("storage.readJson", "x");
+            expect(shown(fake)).toEqual(["info: step 1", "info: step 2", "info: step 3", "info: step 4", "info: step 5"]);
+            // Said to the plugin once, and not two hundred times.
+            expect(hostErrors).toHaveLength(1);
+            expect(hostErrors[0]).toMatch(/a few notifications at a time/);
+
+            // Not before there is room...
+            vi.advanceTimersByTime(REALM_NOTIFICATION_EVERY_MS - 1);
+            expect(shown(fake)).toHaveLength(5);
+            // ...and then what was said last, which is what there is to know.
+            vi.advanceTimersByTime(1);
+            expect(shown(fake).slice(5)).toEqual(["error: it failed"]);
+            vi.advanceTimersByTime(60_000);
+            expect(shown(fake)).toHaveLength(6);
+        });
+
+        it("has room again for a few at once after a quiet while", async () => {
+            vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+            const { realmEndpoint, fake, hostErrors } = await connect();
+            for (let turn = 1; turn <= REALM_NOTIFICATIONS_AT_ONCE + 1; turn += 1) {
+                realmEndpoint.send("ui.notifications.info", `first ${turn}`);
+            }
+            await realmEndpoint.call("storage.readJson", "x");
+            vi.advanceTimersByTime(REALM_NOTIFICATIONS_AT_ONCE * REALM_NOTIFICATION_EVERY_MS + REALM_NOTIFICATION_EVERY_MS);
+            expect(shown(fake)).toHaveLength(REALM_NOTIFICATIONS_AT_ONCE + 1);
+            for (let turn = 1; turn <= REALM_NOTIFICATIONS_AT_ONCE; turn += 1) {
+                realmEndpoint.send("ui.notifications.success", `second ${turn}`);
+            }
+            await realmEndpoint.call("storage.readJson", "x");
+            expect(shown(fake)).toHaveLength(2 * REALM_NOTIFICATIONS_AT_ONCE + 1);
+            expect(hostErrors).toHaveLength(1);
+        });
+
+        it("waits out the rest when it is woken before there is room", async () => {
+            // The timer and the clock are two things, and need not agree.
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            let time = 1_000_000;
+            vi.spyOn(Date, "now").mockImplementation(() => time);
+            const { realmEndpoint, fake } = await connect();
+            for (let turn = 1; turn <= REALM_NOTIFICATIONS_AT_ONCE + 1; turn += 1) {
+                realmEndpoint.send("ui.notifications.info", `step ${turn}`);
+            }
+            await realmEndpoint.call("storage.readJson", "x");
+            vi.advanceTimersByTime(REALM_NOTIFICATION_EVERY_MS);
+            expect(shown(fake)).toHaveLength(REALM_NOTIFICATIONS_AT_ONCE);
+            time += REALM_NOTIFICATION_EVERY_MS;
+            vi.advanceTimersByTime(REALM_NOTIFICATION_EVERY_MS);
+            expect(shown(fake)).toHaveLength(REALM_NOTIFICATIONS_AT_ONCE + 1);
+        });
+
+        it("shows nothing for a plugin that has gone", async () => {
+            vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+            const { realmEndpoint, fake, host } = await connect();
+            for (let turn = 1; turn <= REALM_NOTIFICATIONS_AT_ONCE + 3; turn += 1) {
+                realmEndpoint.send("ui.notifications.info", `step ${turn}`);
+            }
+            await realmEndpoint.call("storage.readJson", "x");
+            host.dispose();
+            vi.advanceTimersByTime(60_000);
+            expect(shown(fake)).toHaveLength(REALM_NOTIFICATIONS_AT_ONCE);
+        });
     });
 
     it("truncates a notification and treats it as text", async () => {
