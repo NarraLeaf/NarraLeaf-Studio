@@ -1,7 +1,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { App } from "@/app/app";
 import type { DevModeEntry } from "@shared/types/devMode";
 import { IPCEventType } from "@shared/types/ipcEvents";
@@ -245,6 +245,44 @@ describe("a story launch while Dev Mode is already open", () => {
 
         expect(launchedWindows).toHaveLength(2);
         expect(launchedWindows[0].forceClosed).toBe(true);
+    });
+});
+
+describe("a page that loads again inside the same window", () => {
+    it("is sent the project again, compiled from what is on disk now", async () => {
+        await devMode.launch(root, SURFACE_ENTRY);
+        const window = launchedWindows[0];
+        window.sent.length = 0;
+
+        // The crash screen's "Reload window": the page is new and holds nothing, and the bundle the
+        // session compiled went with the old one. Left alone it says "Loading the game" for good.
+        window.ready();
+
+        await vi.waitFor(() => {
+            expect(sentOfType(window, IPCEventType.devModePayloadUpdate)).toHaveLength(1);
+        });
+        expect(compiled).toHaveLength(2);
+        expect(sentOfType(window, IPCEventType.devModeControlStartStory)).toEqual([]);
+        expect(launchedWindows).toHaveLength(1);
+        expect(devMode.getStatus(root)).toBe("running");
+    });
+
+    it("opens on the row the author last pressed play on", async () => {
+        await devMode.launch(root, SURFACE_ENTRY);
+        await devMode.launch(root, STORY_ENTRY);
+        const window = launchedWindows[0];
+        window.sent.length = 0;
+
+        window.ready();
+
+        await vi.waitFor(() => {
+            expect(sentOfType(window, IPCEventType.devModePayloadUpdate)).toHaveLength(1);
+        });
+        const types = window.sent.map(event => event.type);
+        expect(types.indexOf(IPCEventType.devModeControlStartStory)).toBeGreaterThanOrEqual(0);
+        expect(types.indexOf(IPCEventType.devModeControlStartStory))
+            .toBeLessThan(types.indexOf(IPCEventType.devModePayloadUpdate));
+        expect(sentOfType(window, IPCEventType.devModeControlStartStory)[0]).toMatchObject({ startBlockId: "row-9" });
     });
 });
 
