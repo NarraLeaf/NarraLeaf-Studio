@@ -484,8 +484,8 @@ export class DevModeResolveImageAssetUrlHandler extends IPCHandler<IPCEventType.
  * The single-asset handler above is three IPC hops, and a story compile needs one per asset the
  * script references - awaited one at a time, because the compiler resolves as it walks. On a medium
  * project that was a thousand round trips and most of the time a launch took. The grants are the
- * same grants: this window already holds a declared recursive read over the project directory, so
- * nothing becomes reachable that was not already.
+ * same grants the single-asset handler would have promoted one at a time, for the assets in the
+ * project's library and no other file: a preview holds no grant over the project directory.
  */
 /**
  * How many asset grants are promoted at once.

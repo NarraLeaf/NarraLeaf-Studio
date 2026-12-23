@@ -8,8 +8,14 @@ import {
 import { reportWindowProjectRefusal, type WindowRefusalReason } from "../../utils/windowProjectRefusal";
 import { IPCHandler } from "./handlers/IPCHandler";
 import { IPCHost } from "./ipcHost";
-import { getDeniedApiCapability } from "./permissions";
+import { getDeniedApiCapability, isChannelOpenToWindow } from "./permissions";
 import type { AppWindow } from "./appWindow";
+
+/** The `code` of the refusal a window gets on a channel no window of its kind is answered on. */
+export const IPC_CHANNEL_CLOSED_TO_WINDOW = "IPC_CHANNEL_CLOSED_TO_WINDOW";
+
+/** Told once for each kind of window and channel that a request was refused for being closed to it. */
+export type ClosedChannelReporter = (window: AppWindow, channel: IPCEventType) => void;
 
 /**
  * The refusal codes the registry reports on, and what each is reported as.
@@ -36,15 +42,24 @@ const WINDOW_REFUSALS: ReadonlyMap<string, WindowRefusalReason> = new Map<string
  * A window that has started closing is neither: it is off the open list, but
  * its page is still running its unload handlers. Only the handlers that declare
  * `servesClosingWindow` answer it; to every other channel it is gone.
+ *
+ * A kind of window may also declare the channels it is answered on (`permissions.ts`). A request
+ * on any other channel is refused here, before its handler is reached, so what such a window can
+ * ask for does not depend on every handler remembering to check who is asking.
  */
 export class IPCRegistry {
     private readonly ipc: IPCHost;
     private initialized = false;
+    /** Kind of window and channel, for each refusal already reported. Bounded by both lists. */
+    private readonly reportedClosedChannels = new Set<string>();
 
     constructor(
         namespace: Namespace,
         private readonly resolveWindow: (sender: Electron.WebContents) => AppWindow | undefined,
         private readonly resolveClosingWindow: (sender: Electron.WebContents) => AppWindow | undefined = () => undefined,
+        private readonly reportClosedChannel: ClosedChannelReporter = (window, channel) => {
+            console.warn(`Refused IPC ${channel}: a ${window.getWindowType()} window is not answered on it`);
+        },
     ) {
         this.ipc = new IPCHost(namespace);
     }
@@ -77,6 +92,13 @@ export class IPCRegistry {
             if (!window) {
                 return this.ipc.failed(new Error(`No live window for IPC request: ${handler.name}`));
             }
+            if (!isChannelOpenToWindow(window, handler.name)) {
+                this.noteClosedChannel(window, handler.name);
+                return this.ipc.failed(Object.assign(
+                    new Error(`A ${window.getWindowType()} window is not answered on ${handler.name}`),
+                    { code: IPC_CHANNEL_CLOSED_TO_WINDOW },
+                ));
+            }
             const deniedCapability = getDeniedApiCapability(window, handler.requiredApiCapabilities);
             if (deniedCapability) {
                 return this.ipc.failed(new Error(`API permission denied: ${deniedCapability}`));
@@ -98,6 +120,10 @@ export class IPCRegistry {
             const window = this.resolveLiveWindow(sender, handler);
             if (!window) {
                 console.warn(`Dropped IPC message ${handler.name}: no live window for sender`);
+                return;
+            }
+            if (!isChannelOpenToWindow(window, handler.name)) {
+                this.noteClosedChannel(window, handler.name);
                 return;
             }
             const deniedCapability = getDeniedApiCapability(window, handler.requiredApiCapabilities);
@@ -136,6 +162,22 @@ export class IPCRegistry {
         if (reason !== undefined) {
             reportWindowProjectRefusal(window, request, reason);
         }
+    }
+
+    /**
+     * Say once that a kind of window asked on a channel closed to it.
+     *
+     * Once per kind and channel, for the life of the process: the page that asks is either Studio
+     * code this list has not caught up with - one line names the channel to add - or code that got
+     * hold of the bridge, which can ask as often as it likes and should not be able to fill a log.
+     */
+    private noteClosedChannel(window: AppWindow, channel: IPCEventType): void {
+        const key = `${window.getWindowType()} ${channel}`;
+        if (this.reportedClosedChannels.has(key)) {
+            return;
+        }
+        this.reportedClosedChannels.add(key);
+        this.reportClosedChannel(window, channel);
     }
 
     private resolveLiveWindow(sender: Electron.WebContents, handler: IPCHandler<IPCEventType>): AppWindow | undefined {

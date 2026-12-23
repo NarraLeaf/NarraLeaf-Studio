@@ -16,6 +16,7 @@ import { AppWindow, WindowConfig } from "./application/managers/window/appWindow
 import { describePermissionAsker } from "./application/managers/window/unattendedPrompt";
 import { DevModeManager } from "./application/managers/devMode/DevModeManager";
 import { devModeNetworkPolicy, readProjectNetworkSettings } from "./application/managers/devMode/devModeNetworkPolicy";
+import { devModeScriptDirectory } from "./application/managers/devMode/previewLocalFiles";
 import { holdBackWebRtc } from "./application/managers/devMode/webRtcPolicy";
 import { watchFrameInput } from "./application/managers/window/frameInput";
 import { GameBuildManager } from "./application/managers/build/GameBuildManager";
@@ -2575,7 +2576,15 @@ export class App extends BaseApp {
         // initial document load and every subsequent game request is governed.
         const { allowHttp, allowlist } = await readProjectNetworkSettings(props.projectPath);
         const previewWebContentsId = window.win.webContents.id;
-        devModeNetworkPolicy.apply(previewWebContentsId, { allowHttp, allowlist });
+        devModeNetworkPolicy.apply(previewWebContentsId, {
+            allowHttp,
+            allowlist,
+            // The author's disk is not the game's: its own page, and the scripts compiled for it.
+            localFiles: {
+                files: [this.getAppEntry(WindowAppType.DevMode)],
+                directories: [devModeScriptDirectory(props.projectPath)],
+            },
+        });
         window.onClose(() => devModeNetworkPolicy.release(previewWebContentsId));
 
         try {

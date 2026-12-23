@@ -142,6 +142,7 @@ import { VOICE_DOCUMENT_SCHEMA_VERSION } from "@shared/types/voice";
 import { localizeProjectDocumentRefusal, rethrowIfTooNew } from "../../../utils/projectDocumentGate";
 import { readProjectAppTagDocumentFromDir } from "../../../utils/appTagsFile";
 import type { DevModeBundleLoadContext, DevModeBundleSource } from "./types";
+import { devModeScriptDirectory } from "../previewLocalFiles";
 
 /**
  * Assemble a DevModeBundle by reading `editor/ui/uidoc.json` and `uigraphs.json` from disk.
@@ -240,7 +241,7 @@ async function assembleBundle(context: DevModeBundleLoadContext): Promise<DevMod
         context.projectPath,
         localBlueprints,
         context.scriptOutput ?? {
-            directory: path.join(context.projectPath, ".nlstudio", "dev-mode", "scripts"),
+            directory: devModeScriptDirectory(context.projectPath),
             toUrl: filePath => pathToFileURL(filePath).toString(),
         },
     );

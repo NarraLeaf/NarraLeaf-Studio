@@ -24,6 +24,7 @@ import { ONBOARDING_STATE_KEY, needsOnboarding } from "@shared/constants/onboard
 import { LAUNCHER_HOME_SIZE, applyLauncherWindowSize } from "./launcherWindow";
 import { FirstRunSetupGate } from "./firstRunSetupGate";
 import type { AppWindow } from "./managers/window/appWindow";
+import { windowsToldOfState } from "./utils/windowStateReach";
 import { ProtocolManager } from "./managers/protocolManager";
 import { StorageManager } from "./managers/storageManager";
 import { WindowManager } from "./managers/windowManager";
@@ -270,8 +271,8 @@ export class BaseApp {
     }
 
     /**
-     * Persist a global-state value, fan it out to every open window, and run the
-     * main-process side effects the key carries.
+     * Persist a global-state value, fan it out to every open window that is told this
+     * key (`windowStateReach.ts`), and run the main-process side effects the key carries.
      *
      * The one write path for global state: the Settings window arrives here over
      * IPC, and the zoom shortcuts call it directly. Keeping it in one place is
@@ -280,10 +281,7 @@ export class BaseApp {
     public setGlobalStateAndBroadcast<K extends GlobalStateKeys>(key: K, value: GlobalStateValue<K>): void {
         this.globalState.set(key, value);
 
-        for (const window of this.windowManager.getWindows()) {
-            if (window.isClosed()) {
-                continue;
-            }
+        for (const window of windowsToldOfState(this.windowManager.getWindows(), key)) {
             try {
                 window.sendIpcEvent(IPCEventType.appGlobalStateChanged, { key, value });
             } catch (error) {
@@ -308,10 +306,7 @@ export class BaseApp {
     public deleteGlobalStateAndBroadcast<K extends GlobalStateKeys>(key: K): void {
         this.globalState.delete(key);
 
-        for (const window of this.windowManager.getWindows()) {
-            if (window.isClosed()) {
-                continue;
-            }
+        for (const window of windowsToldOfState(this.windowManager.getWindows(), key)) {
             try {
                 window.sendIpcEvent(IPCEventType.appGlobalStateChanged, { key, value: undefined });
             } catch (error) {
