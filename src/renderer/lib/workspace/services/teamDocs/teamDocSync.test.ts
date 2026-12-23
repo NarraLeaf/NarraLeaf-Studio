@@ -66,6 +66,9 @@ class FakeServer {
     lastFileContent: TeamFileContent | null = null;
     /** Files only the last saved version has: an asset's bytes, once a version holds them. */
     readonly saved = new Map<string, string>();
+    /** What every transfer offered holds, by its id; and the files this server holds as one. */
+    readonly blobs = new Map<string, string>();
+    readonly heldAs = new Map<string, { transferId: string; digest: string; size: number }>();
     /** The kernel this server runs, and what its `doc.head` says (an older server says nothing). */
     kernel = KERNEL_VERSION;
     headSays: "agreement" | "nothing" = "agreement";
@@ -154,6 +157,9 @@ class FakeServer {
                 const path = params.path as string;
                 const text = this.files.get(path);
                 if (text === undefined) return { ok: true, value: { seq: this.log.length, path, absent: true } };
+                // A file that came as a transfer is answered with the transfer, not with its bytes.
+                const blob = this.heldAs.get(path);
+                if (blob !== undefined) return { ok: true, value: { seq: this.log.length, path, ...blob } };
                 const bytes = new TextEncoder().encode(text);
                 const offset = (params.offset as number | undefined) ?? 0;
                 const chunk = bytes.subarray(offset, offset + 32 * 1024);
@@ -295,12 +301,14 @@ class FakeServer {
         if (basedOn !== undefined && Math.max(this.fileWritten.get(path) ?? 0, this.floor) > basedOn) {
             return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "conflict", conflicts: [`file:${path}`] } };
         }
-        const text = content === null ? undefined : (content as { data: string }).data;
+        const text = content === null ? undefined : "blob" in content ? this.blobs.get(content.blob.transferId) : (content as { data: string }).data;
         if (text === this.files.get(path)) {
             return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "nothing-there" } };
         }
         if (text === undefined) this.files.delete(path);
         else this.files.set(path, text);
+        if (content !== null && "blob" in content) this.heldAs.set(path, content.blob);
+        else this.heldAs.delete(path);
         const effect = { seq: this.log.length + 1, clientId: params.clientId as string, by, document: params.document, op: params.op as LiveStoryOp, at: NOW };
         this.log.push(effect);
         this.fileWritten.set(path, effect.seq);
@@ -371,6 +379,12 @@ class Window {
     /** Every path this window read from its folder, and every transfer it asked to bring down. */
     readonly reads: string[] = [];
     readonly collects: Array<{ path: string; transferId: string }> = [];
+    /**
+     * Whether a file too large to travel inside an edit goes as a transfer, as on a real machine.
+     * Off, such a file cannot be sent at all.
+     */
+    transfers = false;
+    private readonly offered = new Set<string>();
     reloads = 0;
     /** What the project's asset records name and its folder lacks. */
     missing: string[] = [];
@@ -446,11 +460,22 @@ class Window {
                 this.reloads += 1;
                 if (this.dictionaryOnDisk) this.dictionary = JSON.parse(this.disk.get(DICTIONARY)!) as ProjectDictionaryDocument;
             },
-            digest: async bytes => `d:${new TextDecoder().decode(bytes)}`,
-            offer: async () => null,
+            digest: async bytes => digestOf(new TextDecoder().decode(bytes)),
+            offer: async (_path, bytes) => {
+                if (!this.transfers) return null;
+                const transferId = `${name}-transfer-${this.offered.size + 1}`;
+                const text = new TextDecoder().decode(bytes);
+                server.blobs.set(transferId, text);
+                this.offered.add(transferId);
+                return { transferId, digest: digestOf(text), size: bytes.length };
+            },
             collect: async (path, transfer) => {
                 this.collects.push({ path, transferId: transfer.transferId });
-                return null;
+                // ❗ The machine that sent a transfer does not collect it: Studio keeps one entry
+                // per transfer, and this one's is its own upload (`TeamTransfers.begin`).
+                if (this.offered.has(transfer.transferId)) return null;
+                const text = server.blobs.get(transfer.transferId);
+                return text === undefined ? null : new TextEncoder().encode(text);
             },
             missingAssets: async () => this.missing,
             keepAside: async (name, bytes) => void this.aside?.set(name, bytes),
@@ -661,6 +686,14 @@ class Window {
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+/** What the fake disks take a file's digest to be: its text, or for a long one a sum of it. */
+function digestOf(text: string): string {
+    if (text.length <= 4096) return `d:${text}`;
+    let sum = 0x811c9dc5;
+    for (let index = 0; index < text.length; index += 1) sum = Math.imul(sum ^ text.charCodeAt(index), 0x01000193) >>> 0;
+    return `d:~${sum.toString(16)}~${text.length}`;
+}
 const insert = (id: string, value = id): LiveStoryOp => ({ op: "insert-block", sceneId: SCENE, block: row(id, value), target: { parentId: null } });
 const update = (id: string, value: string): LiveStoryOp => ({ op: "update-block", sceneId: SCENE, blockId: id, payload: row(id, value).payload });
 
@@ -2090,6 +2123,81 @@ describe("following a team project", () => {
                 }
             };
             const puts = (server: FakeServer) => server.putsAsked.filter(path => path.startsWith("assets/"));
+            /** Bytes too many to travel inside an edit: these go as a transfer. */
+            const large = (whose: string) => `${whose} pixels ${"x".repeat(70_000)}`;
+            const recordsOf = (pixels: string) => JSON.stringify({ [IMAGE]: { id: IMAGE, type: "image", name: "classroom", hash: digestOf(pixels) } });
+
+            describe("too large to travel inside an edit", () => {
+                // Found on a real server: the fake carried every file inline, and inline bytes come
+                // back to the window that sent them. A transfer does not.
+                it("leaves the window that sent it owed nothing, and its author told of nothing", async () => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    const bob = new Window(server, "bob", true);
+                    ada.transfers = true;
+                    bob.transfers = true;
+                    holding(server, ada, bob);
+                    await ada.sync.start();
+                    await bob.sync.start();
+                    ada.setOnline(false);
+                    await settle();
+                    ada.writeFile(CONTENT, large("ada"));
+                    ada.writeFile(IMAGES, recordsOf(large("ada")));
+                    ada.setOnline(true);
+                    await afterScan();
+                    expect(puts(server)).toEqual([CONTENT, IMAGES]);
+                    expect(server.lastFileContent).toEqual({ encoding: "utf8", data: recordsOf(large("ada")) });
+                    expect(server.heldAs.has(CONTENT)).toBe(true);
+                    expect(bob.disk.get(CONTENT)).toBe(large("ada"));
+                    expect(ada.disk.get(CONTENT)).toBe(large("ada"));
+                    expect(ada.state?.owed).toBeUndefined();
+                    expect(ada.notices.filter(notice => notice.kind === "files-owed")).toEqual([]);
+                    expect(ada.collects).toEqual([]);
+                });
+
+                it("is the author's own again in their folder when they keep their version over a teammate's", async () => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    const bob = new Window(server, "bob", true);
+                    ada.transfers = true;
+                    bob.transfers = true;
+                    holding(server, ada, bob);
+                    await ada.sync.start();
+                    await bob.sync.start();
+                    ada.setOnline(false);
+                    await settle();
+                    ada.writeFile(CONTENT, large("ada"));
+                    ada.writeFile(IMAGES, recordsOf(large("ada")));
+                    // Bob replaces it too, online: his bytes as a transfer, and then his record.
+                    server.blobs.set("bob-upload", large("bob"));
+                    const asBob = (path: string, content: TeamFileContent) => server.call("bob", "doc.intent", {
+                        clientId: `bob:${path}`,
+                        document: { doc: "file", path },
+                        op: { op: "put-file", content },
+                    });
+                    asBob(CONTENT, { blob: { transferId: "bob-upload", digest: digestOf(large("bob")), size: large("bob").length } });
+                    asBob(IMAGES, { encoding: "utf8", data: recordsOf(large("bob")) });
+                    await afterScan();
+                    expect(server.files.get(CONTENT)).toBe(large("bob"));
+                    expect(bob.disk.get(CONTENT)).toBe(large("bob"));
+                    ada.setOnline(true);
+                    await afterScan();
+                    // Bob's is the project's, in Ada's folder too; hers waits on the record's conflict.
+                    expect(ada.disk.get(CONTENT)).toBe(large("bob"));
+                    expect(ada.sync.getView().conflicts).toHaveLength(1);
+
+                    expect(await ada.sync.overrideConflict(0)).toBe(true);
+                    await afterScan();
+                    expect(server.files.get(CONTENT)).toBe(large("ada"));
+                    expect(bob.disk.get(CONTENT)).toBe(large("ada"));
+                    expect(bob.disk.get(IMAGES)).toBe(recordsOf(large("ada")));
+                    // The bytes she kept are in her own folder, not only everybody else's.
+                    expect(ada.disk.get(CONTENT)).toBe(large("ada"));
+                    expect(ada.disk.get(IMAGES)).toBe(recordsOf(large("ada")));
+                    expect(ada.state?.owed).toBeUndefined();
+                    expect(ada.aside?.size).toBe(0);
+                });
+            });
 
             it("is sent when it was replaced offline, ahead of its record", async () => {
                 const server = new FakeServer();

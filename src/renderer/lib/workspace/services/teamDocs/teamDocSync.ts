@@ -551,12 +551,23 @@ export class TeamDocSync {
         await files.sweepAside(described).catch(error => console.warn("[TeamDocSync] what was put aside could not be cleared", error));
     }
 
-    /** The bytes an author's record states for an asset: the file in the folder while it is those, else what was put aside. */
+    /**
+     * The bytes an author's record states for an asset: the file in the folder while it is those,
+     * else what was put aside - which is then put back in the folder, where the author keeps it.
+     *
+     * ❗ **Put back here, not left for the edit to bring.** Bytes past the inline size go up as a
+     * transfer, and the machine that sent a transfer does not collect it: the author's own
+     * replacement came back as a file "still to come" and never came. Everybody else then held
+     * the version the author had kept, and the author alone the one they had turned down.
+     */
     private async authorBytes(files: TeamFilePorts, file: string, digest: string): Promise<Uint8Array | null> {
         const disk = await files.read(file);
         if (disk !== null && (await files.digest(disk)) === digest) return disk;
         const aside = (await files.readAside?.(digest).catch(() => null)) ?? null;
-        return aside !== null && (await files.digest(aside)) === digest ? aside : null;
+        if (aside === null || (await files.digest(aside)) !== digest) return null;
+        await this.enqueue(() => files.write(file, aside));
+        const now = await files.read(file);
+        return now !== null && (await files.digest(now)) === digest ? aside : null;
     }
 
     /**
@@ -1946,7 +1957,20 @@ export class TeamDocSync {
         if ((this.skipThrough.get(path) ?? -1) >= effect.seq) {
             return false;
         }
-        const bytes = await bytesOf(files, path, file.op.content);
+        const content = file.op.content;
+        if (content !== null && "blob" in content && isAssetContentPath(path)) {
+            // ❗ **Asked of the folder before it is asked of the server.** The machine that sent a
+            // transfer does not collect it, so an author's own replacement came back as a file that
+            // had not come down: owed, and the author told files were still to come - of the bytes
+            // they had just sent. Whoever holds these bytes already has nothing to fetch.
+            const here = await files.read(path);
+            if (here !== null && (await files.digest(here)) === content.blob.digest) {
+                this.owed.delete(path);
+                this.taken.set(path, content.blob.digest);
+                return false;
+            }
+        }
+        const bytes = await bytesOf(files, path, content);
         // A large file takes a while to come down, and the follow may have stopped meanwhile.
         if (stopped()) return false;
         if (bytes === "unavailable") {
