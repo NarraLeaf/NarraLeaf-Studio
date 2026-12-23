@@ -23,6 +23,7 @@ import { createPortal } from "react-dom";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { TOOLTIP_BUBBLE_CLASS, getTooltipDelay, onTooltipDelayChange, placeTooltip } from "@/lib/tooltip";
 import { windowAuthorInput, type AuthorInput } from "./authorInput";
+import { DRAWN_FRAME_ATTRIBUTE } from "./frameFocus";
 import { REALM_DIALOGS_AT_ONCE, createStandInBudget, type DialogTerms } from "./standInBudget";
 import type { RealmEndpoint, RealmMethod } from "./endpoint";
 import {
@@ -432,6 +433,7 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
                 // it on the plugin's origin, where the plugin's own frame can reach it and nobody
                 // else.
                 sandbox="allow-same-origin"
+                {...{ [DRAWN_FRAME_ATTRIBUTE]: "" }}
                 className="block h-full w-full border-0"
             />
             {/* Never shown and never focused: only somewhere for a key pressed inside the view to

@@ -22,4 +22,25 @@ describe("what the main process reports of the author's input", () => {
         expect(press).toHaveBeenCalledTimes(1);
         expect(key).toHaveBeenCalledTimes(1);
     });
+
+    it("says a key was kept from a frame that shows nothing, as neither a press nor a key in a view", () => {
+        const input = createAuthorInput();
+        const press = vi.fn();
+        const key = vi.fn();
+        const withheld = vi.fn();
+        input.onPress(press);
+        input.onKey(key);
+        const stop = input.onWithheld(withheld);
+
+        input.tell({ kind: "withheld" });
+        expect(withheld).toHaveBeenCalledTimes(1);
+        // The author did nothing in the plugin's view by it: nothing that asks whether they did
+        // is told a thing.
+        expect(press).not.toHaveBeenCalled();
+        expect(key).not.toHaveBeenCalled();
+
+        stop();
+        input.tell({ kind: "withheld" });
+        expect(withheld).toHaveBeenCalledTimes(1);
+    });
 });

@@ -3,8 +3,15 @@ import type { PluginApp } from "@/plugin";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
 import { loadFramedPlugin } from "./framedPlugin";
 import { translate } from "@/lib/i18n";
+import { CODE_FRAMES_ATTRIBUTE, returnFocusFromUnseenFrames } from "./frameFocus";
 import { REALM_HANDSHAKE, REALM_HELLO, REALM_LOAD, REALM_SETUP, REALM_UNLOAD } from "./protocol";
 import { createRealmPluginApp } from "./realmApp";
+
+// What it does is its own test's (`frameFocus.test.ts`); here, that it is set going.
+vi.mock("./frameFocus", async original => ({
+    ...(await original<typeof import("./frameFocus")>()),
+    returnFocusFromUnseenFrames: vi.fn(),
+}));
 
 const FRAME_URL = "app://pf-0123456789abcdef0123456789abcdef/frame.html";
 const ENTRY_URL = "app://plugins/com.example.demo/1.0.0/main.js?nlsLoad=1";
@@ -199,6 +206,10 @@ describe("running a plugin in a frame of its own", () => {
         expect(container.style.cssText).toMatch(/opacity:0/);
         expect(container.style.cssText).toMatch(/pointer-events:none/);
         expect(container.attributes).toHaveProperty("inert");
+        // How the page knows a frame that holds focus is one nobody can see...
+        expect(container.attributes).toHaveProperty(CODE_FRAMES_ATTRIBUTE);
+        // ...and it is watching for that from the moment there is such a frame.
+        expect(vi.mocked(returnFocusFromUnseenFrames).mock.calls.filter(([doc]) => doc === fake.doc)).toHaveLength(1);
     });
 
     it("says so, once, in a window that does not hold a frame's script back from taking focus", async () => {

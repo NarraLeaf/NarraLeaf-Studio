@@ -4,7 +4,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAuthorInput } from "./authorInput";
-import { FRAME_FOCUS_AT_WILL } from "./frameFocus";
+import { DRAWN_FRAME_ATTRIBUTE, FRAME_FOCUS_AT_WILL } from "./frameFocus";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
 import { PluginAmbientLayers, createPluginViewHost, sanitizeTip } from "./hostViews";
 import { TOOLTIP_BUBBLE_CLASS, setTooltipDelay } from "@/lib/tooltip";
@@ -105,6 +105,8 @@ describe("the frame Studio puts where a framed plugin's component goes", () => {
         // focus in it with the author's hands elsewhere. A frame of another origin cannot unless
         // its `allow` says it may.
         expect(frame.hasAttribute("allow")).toBe(false);
+        // And put away with focus in it, the page can tell it from a frame that is on screen.
+        expect(frame.hasAttribute(DRAWN_FRAME_ATTRIBUTE)).toBe(true);
     });
 
     it("tells the plugin's frame where to draw once the document has loaded, with the props and the window's look", async () => {

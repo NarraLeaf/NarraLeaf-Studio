@@ -15,7 +15,7 @@ import type { PluginApp } from "@/plugin";
 import { createRealmEndpoint, type RealmPort } from "./endpoint";
 import { createPluginRealmHost, type PluginRealmHost, type PluginRealmHostTabs } from "./host";
 import { REALM_HANDSHAKE, REALM_HELLO, REALM_LOAD, REALM_SETUP, REALM_UNLOAD, type RealmHandshake } from "./protocol";
-import { frameFocusIsHeld } from "./frameFocus";
+import { CODE_FRAMES_ATTRIBUTE, frameFocusIsHeld, returnFocusFromUnseenFrames } from "./frameFocus";
 import { translate } from "@/lib/i18n";
 
 /** How long the plugin's frame, and then its entry, may take to load before the load is given up. */
@@ -73,6 +73,7 @@ function frameContainer(doc: Document): HTMLElement {
     }
     const container = doc.createElement("div");
     container.id = CONTAINER_ID;
+    container.setAttribute(CODE_FRAMES_ATTRIBUTE, "");
     container.setAttribute("aria-hidden", "true");
     // These frames run a plugin's logic and show nothing. Not `visibility: hidden` or a box of no
     // size, though: a browser draws no frame of a document it can tell nobody sees, and with that
@@ -83,6 +84,7 @@ function frameContainer(doc: Document): HTMLElement {
     container.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;z-index:-1";
     container.setAttribute("inert", "");
     doc.body.appendChild(container);
+    returnFocusFromUnseenFrames(doc);
     return container;
 }
 

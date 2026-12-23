@@ -23,6 +23,11 @@ export type AuthorInput = {
      * it - into a frame, perhaps. The one way the keyboard carries focus into a frame.
      */
     onTab(listener: () => void): () => void;
+    /**
+     * A key went down with focus in a frame that shows nothing, and was kept from it. Focus is
+     * somewhere the author did not put it.
+     */
+    onWithheld(listener: () => void): () => void;
 };
 
 /** An {@link AuthorInput} fed by hand: for the window's own one below, and for tests. */
@@ -30,7 +35,12 @@ export function createAuthorInput(): AuthorInput & { tell(notice: FrameInputNoti
     const presses = new Set<() => void>();
     const keys = new Set<(key: RealmViewKey) => void>();
     const tabs = new Set<() => void>();
+    const withheld = new Set<() => void>();
     return {
+        onWithheld: listener => {
+            withheld.add(listener);
+            return () => void withheld.delete(listener);
+        },
         onTab: listener => {
             tabs.add(listener);
             return () => void tabs.delete(listener);
@@ -51,6 +61,12 @@ export function createAuthorInput(): AuthorInput & { tell(notice: FrameInputNoti
         tell: notice => {
             if (notice.kind === "press") {
                 for (const listener of [...presses]) {
+                    listener();
+                }
+                return;
+            }
+            if (notice.kind === "withheld") {
+                for (const listener of [...withheld]) {
                     listener();
                 }
                 return;

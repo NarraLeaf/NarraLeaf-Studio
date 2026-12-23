@@ -24,4 +24,9 @@ export type FrameInputNotice =
         altKey: boolean;
         metaKey: boolean;
         repeat: boolean;
-    };
+    }
+    /**
+     * A key went down while focus was in a frame that shows nothing - the one a plugin's code runs
+     * in - and was not delivered to it. The page is told so that it can take the focus back.
+     */
+    | { kind: "withheld" };
