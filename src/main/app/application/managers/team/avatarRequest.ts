@@ -1,5 +1,6 @@
 /**
- * Reading one account's avatar off a NarraLeaf Team server.
+ * Reading one picture off a NarraLeaf Team server: an account's avatar, or a picture put beside a
+ * comment.
  *
  * A server serves avatars only to a signed-in caller (`GET /api/team/v1/avatars/{username}/{file}`),
  * and a renderer holds neither the token nor a way onto the network. So the image is read here with
@@ -8,7 +9,8 @@
  *
  * **The path is checked before anything is fetched.** It arrives from a renderer, which took it out
  * of a profile a server sent, so it is held to the one shape avatars are served under - a username
- * and a content-addressed file name - and anything else is never requested. That also keeps this
+ * and a content-addressed file name - or to the one pictures beside a comment are, and anything else
+ * is never requested. That also keeps this
  * from being a way to make an authenticated GET to any path on the server.
  *
  * **And the answer is checked before it is handed on.** Small, one of three image types, and its
@@ -19,6 +21,8 @@ import https from "node:https";
 import type { IncomingMessage } from "node:http";
 import type tls from "node:tls";
 
+import { TEAM_ATTACHMENT_MAX_BYTES } from "@shared/types/team";
+
 import { trustedCertificates } from "../vcs/authorityTrust";
 import { endpointOf } from "./TeamClient";
 
@@ -28,11 +32,19 @@ const AVATAR_PATH = /^\/api\/team\/v1\/avatars\/[^/?#]+\/[0-9a-f]{64}\.(png|jpg|
 /** Bigger than any avatar a server stores (it caps uploads at 2 MB before re-encoding). */
 export const AVATAR_MAX_BYTES = 2 * 1024 * 1024;
 
+/** The one shape a picture beside a comment is served under. Both ids are the server's own. */
+const COMMENT_PICTURE_PATH = /^\/api\/team\/v1\/projects\/[0-9a-zA-Z-]{1,64}\/attachments\/[0-9a-zA-Z-]{1,64}$/;
+
 const TIMEOUT_MS = 15_000;
 
 /** Whether a path is one an avatar is served under. */
 export function isAvatarPath(path: string): boolean {
     return AVATAR_PATH.test(path);
+}
+
+/** Whether a path is one a picture beside a comment is served under. */
+export function isCommentPicturePath(path: string): boolean {
+    return COMMENT_PICTURE_PATH.test(path);
 }
 
 /** The image type the bytes themselves say they are, or null for anything else. */
@@ -57,13 +69,16 @@ export interface AvatarTarget {
     readonly token: string;
     /** Where the certificate authorities the author accepted are kept. */
     readonly userDataDir: string;
-    /** The profile's `avatarUrl`. Checked with {@link isAvatarPath} before anything is sent. */
+    /** A profile's `avatarUrl`, or where a comment's picture is served. Checked before anything is sent. */
     readonly path: string;
 }
 
-/** Read one avatar. Null for a path of the wrong shape, a refusal, or anything that is not an image. */
+/** Read one picture. Null for a path of the wrong shape, a refusal, or anything that is not an image. */
 export async function fetchAvatar(target: AvatarTarget): Promise<string | null> {
-    if (!isAvatarPath(target.path)) {
+    const largest = isAvatarPath(target.path)
+        ? AVATAR_MAX_BYTES
+        : isCommentPicturePath(target.path) ? TEAM_ATTACHMENT_MAX_BYTES : null;
+    if (largest === null) {
         return null;
     }
     const endpoint = endpointOf(target.authUrl);
@@ -103,7 +118,7 @@ export async function fetchAvatar(target: AvatarTarget): Promise<string | null> 
             let length = 0;
             response.on("data", (piece: Buffer) => {
                 length += piece.length;
-                if (length > AVATAR_MAX_BYTES) {
+                if (length > largest) {
                     request.destroy();
                     settle(null);
                     return;

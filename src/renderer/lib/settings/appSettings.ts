@@ -30,11 +30,9 @@ import {
     STORY_ROW_HIGHLIGHT_OPTIONS,
 } from "@/lib/settings/storyRowHighlightOptions";
 import {
-    GROUP_SUBMENUS_DEFAULT,
-    GROUP_SUBMENUS_KEY,
-    CHARACTER_LIST_GROUPING_DEFAULT,
     CHARACTER_LIST_GROUPING_KEY,
-    CHARACTER_LIST_GROUPING_OPTIONS,
+    CHARACTER_LIST_LAYOUT_DEFAULT,
+    CHARACTER_LIST_LAYOUT_OPTIONS,
 } from "@/lib/settings/characterListOptions";
 import {
     TEAM_PROJECTS_PLACEMENT_DEFAULT,
@@ -254,13 +252,10 @@ export const AppSettingCategories: SettingCategory[] = [
  * The two Team rows (avatar, latency) only mean something once this machine is signed in to a Team
  * server: without an account there is nothing to show or to time.
  */
-async function teamSignInAvailability(): Promise<{ enabled: boolean; reasonKey?: "settings.items.teamAvatarVisible.noServer" }> {
+async function teamSignInAvailability(): Promise<{ enabled: boolean }> {
     const { getInterface } = await import("@/lib/app/bridge");
     const listed = await getInterface().vcs.listServers().catch(() => null);
-    const signedIn = listed?.success === true && listed.data.servers.length > 0;
-    return signedIn
-        ? { enabled: true }
-        : { enabled: false, reasonKey: "settings.items.teamAvatarVisible.noServer" };
+    return { enabled: listed?.success === true && listed.data.servers.length > 0 };
 }
 
 async function customStoreSourceAvailability(): Promise<{ enabled: boolean; reasonKey?: "settings.items.storeSource.customOnly" }> {
@@ -874,43 +869,43 @@ export const AppSettings: AppSettingDefinition[] = [
         },
     },
     {
-        // Applied wherever the cast is offered for picking: the story editor's speaker picker (the
-        // "#" slot and the nametag) and the voice table's speaker filter. It arranges a list and
-        // nothing else - every character is offered either way, and the groups themselves are the
-        // Characters panel's, which this cannot change. Grouped by default; a project that files no
-        // cast groups sees the same list under both.
+        // Applied wherever the cast is offered for picking: the story editor's candidate menus (the
+        // "#" slot, the nametag and command arguments, where asset folders follow it too) and the
+        // voice table's speaker filter. It arranges a list and nothing else - every character is
+        // offered either way, and the groups themselves are the Characters panel's, which this cannot
+        // change. A project that files nothing sees the same list under all three.
         key: CHARACTER_LIST_GROUPING_KEY,
         category: "editor",
         group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Enum,
-        label: "Character lists",
+        label: "Groups when picking a character",
         labelKey: "settings.items.characterListGrouping.label",
-        description: "How the cast is arranged where a character is picked.",
+        description: "How character groups are shown where a character is picked. In the story editor's menus, asset folders follow it too.",
         descriptionKey: "settings.items.characterListGrouping.description",
-        defaultValue: CHARACTER_LIST_GROUPING_DEFAULT,
-        options: [...CHARACTER_LIST_GROUPING_OPTIONS],
+        defaultValue: CHARACTER_LIST_LAYOUT_DEFAULT,
+        options: [...CHARACTER_LIST_LAYOUT_OPTIONS],
         optionLabelKeys: {
+            submenus: "settings.items.characterListGrouping.options.submenus",
             grouped: "settings.items.characterListGrouping.options.grouped",
             all: "settings.items.characterListGrouping.options.all",
         },
     },
     {
-        // Read by the story editor's candidate menus: the speaker picker (the "#" slot and the
-        // nametag) files characters under their cast groups, the argument menu files assets under
-        // their folders and characters under their groups. On, each group or folder is one entry
-        // whose contents open in a column beside it; off, everything is one list. Typing a name lists
-        // the matches either way.
-        key: GROUP_SUBMENUS_KEY,
+        // Read by SceneHistoryService on every timer beat, so a change applies without a restart.
+        // Automatic scene snapshots are local history under `.nlstudio/`, separate from version
+        // control: they are taken only for scenes that changed, and never while the workspace is
+        // frozen.
+        key: "story.autoSnapshot.enabled",
         category: "editor",
         group: "story",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
-        label: "Show groups as submenus",
-        labelKey: "settings.items.groupSubmenus.label",
-        description: "In candidate menus, each character group and asset folder is one entry whose contents open in a column beside it.",
-        descriptionKey: "settings.items.groupSubmenus.description",
-        defaultValue: GROUP_SUBMENUS_DEFAULT,
+        label: "Automatic scene snapshots",
+        labelKey: "settings.items.autoSnapshotEnabled.label",
+        description: "While you edit, keeps a copy of each changed scene every 10 minutes, shown in the Scene History panel.",
+        descriptionKey: "settings.items.autoSnapshotEnabled.description",
+        defaultValue: true,
     },
     {
         /**
@@ -1017,15 +1012,15 @@ export const AppSettings: AppSettingDefinition[] = [
         // Applied by the main process in `App.handleWorkspaceExitRequest`, for the close box,
         // the macOS red light and Cmd+W. Only when the window was the last workspace on screen;
         // File ▸ Back to Launcher goes home whichever way this is set.
-        key: "workspace.closeShowsLauncher",
+        key: "workspace.launcherAfterLastClose",
         category: "workspace",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Show the launcher after closing a workspace",
         labelKey: "settings.items.closeShowsLauncher.label",
-        description: "Turn this off to keep NarraLeaf Studio running in the background with no window open.",
+        description: "When off, closing the last workspace leaves NarraLeaf Studio running in the background with no window open.",
         descriptionKey: "settings.items.closeShowsLauncher.description",
-        defaultValue: true,
+        defaultValue: false,
     },
     {
         // Read once per launch by `App.resolveSessionStartupProject`. Closing a workspace is no
@@ -1365,8 +1360,8 @@ export const AppSettings: AppSettingDefinition[] = [
     },
     {
         // Read by the workspace title bar (`TeamAccountAvatar`). Only meaningful while a window has
-        // a session with a Team server, so the row stays disabled until this machine is signed in
-        // to one: without an account there is nothing for it to show or hide.
+        // a session with a Team server, so the row is absent until this machine is signed in to
+        // one: without an account there is nothing for it to show or hide.
         key: TEAM_AVATAR_VISIBLE_KEY,
         category: "appearance",
         scope: SettingScope.Global,
@@ -1377,20 +1372,22 @@ export const AppSettings: AppSettingDefinition[] = [
         descriptionKey: "settings.items.teamAvatarVisible.description",
         defaultValue: TEAM_AVATAR_VISIBLE_DEFAULT,
         availability: teamSignInAvailability,
+        hiddenWhenUnavailable: true,
     },
     {
         // Read by the status bar's Team cell (`TeamStatusEntry`), which pings the server only while
-        // this is on. Disabled until this machine is signed in to a Team server, like the avatar.
+        // this is on. Absent until this machine is signed in to a Team server, like the avatar.
         key: TEAM_LATENCY_VISIBLE_KEY,
         category: "appearance",
         scope: SettingScope.Global,
         type: SettingValueType.Boolean,
         label: "Show Team server latency",
         labelKey: "settings.items.teamLatencyVisible.label",
-        description: "The round trip to the Team server, beside its name in the status bar.",
+        description: "The round trip to the Team server, beside its name in the status bar while it is slow.",
         descriptionKey: "settings.items.teamLatencyVisible.description",
         defaultValue: TEAM_LATENCY_VISIBLE_DEFAULT,
         availability: teamSignInAvailability,
+        hiddenWhenUnavailable: true,
     },
     {
         // Nothing is stored under this key - the background's own settings (image, opacity, fill,
@@ -1611,53 +1608,6 @@ export const AppSettings: AppSettingDefinition[] = [
         labelKey: "settings.items.downloadRewrites.label",
         description: "",
         defaultValue: null,
-    },
-    {
-        // Read by SceneHistoryService on every timer beat, so a change applies without a restart.
-        // Automatic scene snapshots are local history under `.nlstudio/`, separate from version
-        // control: they are taken only for scenes that changed, and never while the workspace is
-        // frozen.
-        key: "story.autoSnapshot.enabled",
-        category: "editor",
-        group: "snapshots",
-        scope: SettingScope.Global,
-        type: SettingValueType.Boolean,
-        label: "Automatic scene snapshots",
-        labelKey: "settings.items.autoSnapshotEnabled.label",
-        description: "Keeps a copy of every changed scene at a regular interval, shown in the Scene History panel.",
-        descriptionKey: "settings.items.autoSnapshotEnabled.description",
-        defaultValue: true,
-    },
-    {
-        key: "story.autoSnapshot.intervalMinutes",
-        category: "editor",
-        group: "snapshots",
-        scope: SettingScope.Global,
-        type: SettingValueType.Integer,
-        label: "Automatic snapshot interval",
-        labelKey: "settings.items.autoSnapshotInterval.label",
-        description: "How long after the first unrecorded change a snapshot is taken.",
-        descriptionKey: "settings.items.autoSnapshotInterval.description",
-        defaultValue: 10,
-        min: 1,
-        max: 240,
-        step: 1,
-        unit: "min",
-    },
-    {
-        key: "story.autoSnapshot.keepRecent",
-        category: "editor",
-        group: "snapshots",
-        scope: SettingScope.Global,
-        type: SettingValueType.Integer,
-        label: "Recent automatic snapshots kept",
-        labelKey: "settings.items.autoSnapshotKeep.label",
-        description: "Per scene. Older automatic snapshots are thinned to one a day for two weeks; manual snapshots are never removed.",
-        descriptionKey: "settings.items.autoSnapshotKeep.description",
-        defaultValue: 20,
-        min: 1,
-        max: 200,
-        step: 1,
     },
     {
         // Read by the renderer's CheckpointScheduler (VersionControlService) on every

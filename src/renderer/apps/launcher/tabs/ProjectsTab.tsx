@@ -6,7 +6,7 @@ import type { ContextMenuDef } from "@/lib/components/elements";
 import { cn } from "@/lib/utils/cn";
 import { useTranslation } from "@/lib/i18n";
 import { AlertTriangle, CloudDownload, FolderOpen, Loader2, MoreVertical, Plus, Search, Users, X } from "lucide-react";
-import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { collapseHomePath, normalizeProjectPath } from "@shared/utils/recentProject";
 import { isMacPlatform, revealInFileManagerKey } from "@/lib/app/platform";
 import { useHomeDir } from "@/lib/app/hooks/useHomeDir";
@@ -20,19 +20,23 @@ import {
     type ProjectFolderTeamGate,
 } from "../projectActions";
 import { nameMonogramColor, nameInitials } from "@/lib/components/monogram";
-import { useTeamProjects, type TeamProjectFacts } from "@/lib/app/teamProjects";
+import { useTeamProjects } from "@/lib/app/teamProjects";
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
 import { TEAM_PROJECTS_PLACEMENT_KEY, resolveTeamProjectsPlacement } from "@/lib/settings/teamProjectsPlacement";
+import { projectTitle } from "@/lib/team";
 import { useActiveSignIn } from "@/lib/team/TeamAccountMenu";
-import { forgetServerProject, serverCan, serverDisplayName, useServers } from "@/lib/vcs/servers";
+import { forgetServerProject, serverCan, serverDisplayName, serverMachine, signInWithBrowser, signInWithPassword, useServers } from "@/lib/vcs/servers";
 import type { VcsServerProject, VcsServerSession } from "@shared/types/vcs";
+import { AddServerModal } from "@/apps/settings/panels";
 import { localCopyOf } from "./localCopy";
+import { SERVER_PROBLEM_KEYS } from "./serverProblemKeys";
 import { ServerProjectDetailView } from "./ServerProjectDetail";
 import {
     CloneProjectDialog,
     ProjectAction,
     isEmptyOnServer,
     lastVersionLine,
+    nameServerProject,
     openProjectPath,
     useLocalRepositories,
     useNewTeamProject,
@@ -90,6 +94,11 @@ export function ProjectsTab({
     const [deleteTarget, setDeleteTarget] = useState<ProjectFolderTarget | null>(null);
     const [teamError, setTeamError] = useState<string | null>(null);
     const [teamBusy, setTeamBusy] = useState(false);
+    // The team project whose server is being signed in to, which opens once that is done.
+    const [signingIn, setSigningIn] = useState<ProjectFolderTeamGate | null>(null);
+    const signedInTo = useRef(false);
+    // The project on this machine alone that is being put on the account's server.
+    const [uploadTarget, setUploadTarget] = useState<RecentlyOpenedProject | null>(null);
     // A gate raised from the macOS File menu, which lives above this tab: adopt it as the same
     // gate a list row or the folder button would open.
     useEffect(() => {
@@ -156,7 +165,7 @@ export function ProjectsTab({
         const query = searchQuery.trim().toLowerCase();
         if (!query) return unclonedProjects;
         return unclonedProjects.filter(project =>
-            project.name.toLowerCase().includes(query)
+            projectTitle(project).toLowerCase().includes(query)
             || project.description.toLowerCase().includes(query),
         );
     }, [unclonedProjects, searchQuery]);
@@ -171,9 +180,9 @@ export function ProjectsTab({
     };
 
     /** Clone a server project through the wizard, which asks where the copy goes. */
-    const handleClone = async (remote: string) => {
+    const handleClone = async (project: VcsServerProject) => {
         setOperationError(null);
-        const error = await createProjectFromWizard({ remoteUrl: remote });
+        const error = await createProjectFromWizard({ remoteUrl: project.remote, remoteTitle: projectTitle(project) });
         if (error) setOperationError(error);
         // A wizard that cloned has opened the workspace and retired this window; one that was
         // cancelled leaves this list up, and re-reading keeps it honest about what is here.
@@ -213,6 +222,20 @@ export function ProjectsTab({
         setAddMenu({ x: Math.max(8, rect.right - ADD_MENU_WIDTH), y: rect.bottom + 4 });
     };
 
+    /** Open a remembered project, with nothing left to ask about it. */
+    const openRecent = async (project: ProjectFolderTarget) => {
+        setIsOpening(true);
+        setOpeningPath(project.path);
+        setOperationError(null);
+        try {
+            const error = await launchProject({ projectPath: project.path });
+            if (error !== null) setOperationError(error || t("launcher.projects.errorOpenFolder"));
+        } finally {
+            setIsOpening(false);
+            setOpeningPath(null);
+        }
+    };
+
     const handleOpenRecentProject = async (project: RecentlyOpenedProject) => {
         if (isBusy) return;
 
@@ -228,9 +251,9 @@ export function ProjectsTab({
         setOpeningPath(project.path);
         setOperationError(null);
         try {
-            // A team project opens only while this machine is connected to its server. Read afresh
-            // rather than from the marks on screen: signing out happens in another window, and a
-            // project with nothing behind it would open into a team workspace that cannot work.
+            // Asked about before a project opens whose server this machine is not signed in to: what
+            // is changed in it then stays here. Read afresh rather than from the marks on screen,
+            // because signing out happens in another window.
             const team = (await reloadTeamProjects()).get(normalizeProjectPath(project.path));
             if (team && !team.connected) {
                 setTeamError(null);
@@ -370,6 +393,12 @@ export function ProjectsTab({
                 label: t("launcher.projects.team.details"),
                 onClick: () => setDetailTarget(serverProjectByPath.get(normalizeProjectPath(project.path)) ?? null),
             }] : []),
+            // A project on this machine alone, and a server to put it on.
+            ...(!isMissing && team === undefined && teamSession !== null ? [{
+                id: "upload",
+                label: t("launcher.projects.team.upload.action", { server: serverDisplayName(teamSession) }),
+                onClick: () => setUploadTarget(project),
+            }] : []),
             // The one place a team project's server is changed from: outside it.
             ...(team ? [{
                 id: "detach",
@@ -470,7 +499,7 @@ export function ProjectsTab({
                 <CloneProjectDialog
                     project={cloneTarget}
                     server={serverDisplayName(teamSession)}
-                    onClone={remote => void handleClone(remote)}
+                    onClone={project => void handleClone(project)}
                     onClose={() => setCloneTarget(null)}
                 />
             )}
@@ -479,9 +508,9 @@ export function ProjectsTab({
                     session={teamSession}
                     project={detailTarget}
                     local={localCopyOf(detailTarget, repositories)}
-                    onClone={remote => {
+                    onClone={project => {
                         setDetailTarget(null);
-                        void handleClone(remote);
+                        void handleClone(project);
                     }}
                     onOpen={projectPath => {
                         setDetailTarget(null);
@@ -775,16 +804,52 @@ export function ProjectsTab({
                 <TeamProjectGateDialog
                     project={teamGate.project}
                     server={teamGate.team.server}
-                    trashName={trashName}
                     error={teamError}
                     busy={teamBusy}
+                    onSignIn={() => setSigningIn(teamGate)}
+                    onOpenAnyway={() => {
+                        const { project } = teamGate;
+                        setTeamGate(null);
+                        void openRecent(project);
+                    }}
                     onDetach={async () => {
                         if (await handleDetach(teamGate.project)) setTeamGate(null);
                     }}
-                    onDelete={() => {
-                        setDeleteTarget(teamGate.project);
-                    }}
                     onClose={() => setTeamGate(null)}
+                />
+            )}
+
+            {signingIn && (
+                <AddServerModal
+                    // The machine is known and its Team port is not: versions are kept on another one.
+                    initialAddress={serverMachine(signingIn.team.remoteOrigin)}
+                    signInWithPassword={signInWithPassword}
+                    signInWithBrowser={signInWithBrowser}
+                    onAdded={session => {
+                        if (session.remoteOrigin === signingIn.team.remoteOrigin) signedInTo.current = true;
+                    }}
+                    onClose={() => {
+                        const { project } = signingIn;
+                        setSigningIn(null);
+                        void reloadTeamProjects();
+                        if (!signedInTo.current) return;
+                        signedInTo.current = false;
+                        setTeamGate(null);
+                        void openRecent(project);
+                    }}
+                />
+            )}
+
+            {uploadTarget && teamSession && (
+                <UploadProjectDialog
+                    project={uploadTarget}
+                    session={teamSession}
+                    onUploaded={project => {
+                        setUploadTarget(null);
+                        void reloadTeamProjects();
+                        void openRecent(project);
+                    }}
+                    onClose={() => setUploadTarget(null)}
                 />
             )}
 
@@ -872,6 +937,7 @@ function UnclonedGroup({
             {projects.map(project => {
                 const version = lastVersionLine(project, session.account, t, formatDate);
                 const empty = isEmptyOnServer(project);
+                const title = projectTitle(project);
                 return (
                     <div key={project.id} className="relative group">
                         <button
@@ -883,22 +949,22 @@ function UnclonedGroup({
                             }}
                             disabled={disabled}
                             data-uncloned-project={project.id}
-                            data-tip={empty ? undefined : t("launcher.projects.team.clone.hint", { name: project.name })}
+                            data-tip={empty ? undefined : t("launcher.projects.team.clone.hint", { name: title })}
                             className="w-full flex items-center gap-3 rounded-md px-3 py-2.5 pr-11 text-left hover:bg-fill transition-colors cursor-default disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                             <span
                                 aria-hidden
                                 className="relative flex-shrink-0 w-10 h-10 rounded-lg flex items-center justify-center text-sm font-medium text-white/90 opacity-60"
-                                style={{ backgroundColor: nameMonogramColor(project.name) }}
+                                style={{ backgroundColor: nameMonogramColor(title) }}
                             >
-                                {nameInitials(project.name)}
+                                {nameInitials(title)}
                                 <span className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-surface text-fg-muted">
                                     <CloudDownload className="h-3 w-3" />
                                 </span>
                             </span>
                             <span className="flex-1 min-w-0">
                                 <span className="flex items-baseline gap-2 min-w-0">
-                                    <span className="text-sm truncate text-fg">{project.name}</span>
+                                    <span className="text-sm truncate text-fg">{title}</span>
                                     <span className="flex flex-shrink-0 items-center gap-1 text-2xs text-fg-subtle">
                                         <Users className="w-3 h-3" />
                                         {t("launcher.projects.team.label")}
@@ -922,7 +988,7 @@ function UnclonedGroup({
                             }}
                             className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-fg-muted opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-none transition-opacity cursor-default"
                             data-tip={t("launcher.projects.moreActions")}
-                            aria-label={t("launcher.projects.moreActionsNamed", { name: project.name })}
+                            aria-label={t("launcher.projects.moreActionsNamed", { name: title })}
                         >
                             <MoreVertical className="w-4 h-4" />
                         </button>
@@ -950,7 +1016,7 @@ function ServerProjectDetailModal({
     session: VcsServerSession;
     project: VcsServerProject;
     local: ReturnType<typeof localCopyOf>;
-    onClone: (remote: string) => void;
+    onClone: (project: VcsServerProject) => void;
     onOpen: (projectPath: string) => void;
     onForget: () => Promise<boolean>;
     onClose: () => void;
@@ -1174,30 +1240,29 @@ function MissingProjectDialog({
 
 
 /**
- * What opening a team project answers once this machine is disconnected from its server.
+ * What opening a project on a server answers while this machine is not signed in to that server.
  *
- * It does not open: a team workspace with no server behind it can neither sync nor say who is
- * editing, and the server's settings are not changed from inside a project. So the two ways out
- * are offered here instead. Converting leads, because it keeps everything; deleting is the plain
- * secondary, and asks again before it moves anything.
+ * Signing in leads, because that is what brings the project back to its team. Opening it as it is
+ * comes next, and is the only way for a project on a Lore server that is not a Team server, which
+ * nothing signs in to: what is changed is kept here, and goes to the server once signed in.
  */
 function TeamProjectGateDialog({
     project,
     server,
-    trashName,
     error,
     busy,
+    onSignIn,
+    onOpenAnyway,
     onDetach,
-    onDelete,
     onClose,
 }: {
     project: ProjectFolderTarget;
     server: string;
-    trashName: string;
     error: string | null;
     busy: boolean;
+    onSignIn: () => void;
+    onOpenAnyway: () => void;
     onDetach: () => Promise<void>;
-    onDelete: () => void;
     onClose: () => void;
 }) {
     const { t } = useTranslation();
@@ -1206,40 +1271,128 @@ function TeamProjectGateDialog({
         <Modal
             isOpen
             onClose={onClose}
-            title={t("launcher.projects.team.gate.title")}
+            title={t("launcher.projects.team.gate.title", { server })}
+            size="md"
+            footer={
+                <div className="flex items-center gap-2">
+                    <button
+                        type="button"
+                        className={dialogFooterButtonClass({ variant: "secondary", disabled: busy })}
+                        onClick={() => void onDetach()}
+                        disabled={busy}
+                        data-team-gate="detach"
+                    >
+                        {t("launcher.projects.team.gate.detach")}
+                    </button>
+                    <button
+                        type="button"
+                        className={dialogFooterButtonClass({ variant: "secondary", disabled: busy })}
+                        onClick={onOpenAnyway}
+                        disabled={busy}
+                        data-team-gate="open"
+                    >
+                        {t("launcher.projects.team.gate.openAnyway")}
+                    </button>
+                    <button
+                        type="button"
+                        className={dialogFooterButtonClass({ variant: "primary", disabled: busy })}
+                        onClick={onSignIn}
+                        disabled={busy}
+                        data-team-gate="sign-in"
+                    >
+                        {t("launcher.projects.team.gate.signIn")}
+                    </button>
+                </div>
+            }
+        >
+            <p className="text-sm text-fg">{t("launcher.projects.team.gate.message")}</p>
+            <div className="my-3 rounded-md bg-fill-subtle px-3 py-2">
+                <div className="text-sm text-fg truncate">{project.name}</div>
+                <div className="text-xs text-fg-subtle break-all">{project.path}</div>
+            </div>
+            <p className="text-sm text-fg-muted">{t("launcher.projects.team.gate.note")}</p>
+            {error && (
+                <div className="mt-3 rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-sm text-danger">
+                    {error}
+                </div>
+            )}
+        </Modal>
+    );
+}
+
+/**
+ * Put a project on this machine on the account's server, and open it there.
+ *
+ * Everything about it goes: its content and the versions it has. It stays where it is on this
+ * disk and becomes the author's copy of the team project.
+ */
+function UploadProjectDialog({
+    project,
+    session,
+    onUploaded,
+    onClose,
+}: {
+    project: RecentlyOpenedProject;
+    session: VcsServerSession;
+    onUploaded: (project: RecentlyOpenedProject) => void;
+    onClose: () => void;
+}) {
+    const { t } = useTranslation();
+    const [busy, setBusy] = useState(false);
+    const [failure, setFailure] = useState<string | null>(null);
+    const server = serverDisplayName(session);
+
+    const upload = async () => {
+        setBusy(true);
+        setFailure(null);
+        // No name: it goes under its app id, which the main process reads out of the project.
+        const sent = await getInterface().vcs.publishProject(project.path, session.remoteOrigin, "").catch(() => null);
+        if (sent?.success && sent.data.ok) {
+            await nameServerProject(session.remoteOrigin, project.path, project.name);
+            onUploaded(project);
+            return;
+        }
+        setBusy(false);
+        // It goes under its app id, so that is what is taken: another project may well share its title.
+        if (sent?.success && !sent.data.ok) setFailure(t(sent.data.problem.kind === "name-taken"
+            ? "launcher.projects.team.upload.taken"
+            : SERVER_PROBLEM_KEYS[sent.data.problem.kind]));
+        else setFailure(t(sent?.code === "recent-project-open" ? "launcher.projects.errorProjectOpen" : "launcher.projects.team.upload.failed"));
+    };
+
+    return (
+        <Modal
+            isOpen
+            // Not closed from outside while it is sending: closing it would read as stopping it.
+            onClose={() => { if (!busy) onClose(); }}
+            title={t("launcher.projects.team.upload.title", { server })}
             size="sm"
             footer={
                 <div className="flex items-center gap-2">
                     <button
                         type="button"
                         className={dialogFooterButtonClass({ variant: "secondary", disabled: busy })}
-                        onClick={onDelete}
+                        onClick={onClose}
                         disabled={busy}
                     >
-                        {t("launcher.projects.team.gate.delete")}
+                        {t("common.cancel")}
                     </button>
                     <button
                         type="button"
                         className={dialogFooterButtonClass({ variant: "primary", disabled: busy })}
-                        onClick={() => void onDetach()}
+                        onClick={() => void upload()}
                         disabled={busy}
+                        data-projects-action="upload"
                     >
-                        {t("launcher.projects.team.gate.detach")}
+                        {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                        {t(busy ? "launcher.projects.team.upload.busy" : "launcher.projects.team.upload.confirm")}
                     </button>
                 </div>
             }
         >
-            <p className="text-sm text-fg">{t("launcher.projects.team.gate.message", { server })}</p>
-            <div className="my-3 rounded-md bg-fill-subtle px-3 py-2">
-                <div className="text-sm text-fg truncate">{project.name}</div>
-                <div className="text-xs text-fg-subtle break-all">{project.path}</div>
-            </div>
-            <p className="text-sm text-fg-muted">{t("launcher.projects.team.gate.note", { trash: trashName })}</p>
-            {error && (
-                <div className="mt-3 rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-sm text-danger">
-                    {error}
-                </div>
-            )}
+            <p className="text-sm text-fg">{t("launcher.projects.team.upload.message", { name: project.name, server })}</p>
+            <p className="mt-2 text-sm text-fg-muted">{t("launcher.projects.team.upload.note")}</p>
+            {failure && <p className="mt-3 text-sm text-danger" role="alert">{failure}</p>}
         </Modal>
     );
 }

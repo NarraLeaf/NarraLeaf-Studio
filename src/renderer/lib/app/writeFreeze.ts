@@ -432,6 +432,9 @@ export function freezeAllowsWrite(reason: WorkspaceFreezeReason, projectRelative
  * The gate. Answers the active freeze when one of `paths` is project data that may not be written
  * right now, and announces the refusal on the way out; answers null when the write may proceed.
  *
+ * The one refusal it keeps to itself is a write made while the project is being re-read, which is
+ * never the author's - see {@link reloadHold}.
+ *
  * Takes several paths because the verbs that move bytes have two ends and both of them are
  * mutations: `moveFile` and `rename` unlink the source as well as creating the destination, so a
  * check on the destination alone would let a frozen workspace delete a versioned file.
@@ -443,6 +446,37 @@ export function freezeAllowsWrite(reason: WorkspaceFreezeReason, projectRelative
  * did not know about the session, and the author has to be told it was dropped.
  */
 export function refuseFrozenWrite(...paths: (string | null | undefined)[]): WorkspaceFreeze | null {
+    const active = frozen;
+    const path = firstFrozenPath(paths);
+    if (!active || path === null) {
+        return null;
+    }
+    if (refuseReloadingWrite(path)) {
+        // Refused all the same, but not the author's news. While the project is being re-read the
+        // only writers are the services loading it - a missing file created, an older format brought
+        // up to date - and opening a past version is itself such a re-read. Announced, it told an
+        // author who had only looked at a version that their changes were not being saved.
+        return active;
+    }
+    announceRefusal({ path, reason: active.reason });
+    return active;
+}
+
+/**
+ * Whether a write to this path would be refused right now, by the freeze or by a re-read.
+ *
+ * For Studio's own housekeeping - creating a file it expects to find - which has nothing to do while
+ * the project may not be written, and should not go to the gate to be told so: a refusal there means
+ * somebody's work was dropped. **Never a reason to skip an author's edit**, which has to reach the
+ * gate precisely so that they are told.
+ */
+export function isProjectWriteWithheld(path: string): boolean {
+    return firstFrozenPath([path]) !== null
+        || (reloadHold !== null && isFrozenProjectData(reloadHold.projectPath, path));
+}
+
+/** The first of these paths the active freeze refuses, or null when all of them may be written. */
+function firstFrozenPath(paths: readonly (string | null | undefined)[]): string | null {
     const active = frozen;
     if (!active) {
         return null;
@@ -465,8 +499,7 @@ export function refuseFrozenWrite(...paths: (string | null | undefined)[]): Work
         if (freezeAllowsWrite(active.reason, relative) || derivedWriteAllowed(active, relative)) {
             continue;
         }
-        announceRefusal({ path, reason: active.reason });
-        return active;
+        return path;
     }
     return null;
 }

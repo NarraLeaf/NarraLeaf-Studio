@@ -68,14 +68,15 @@ export const launcher = {
         team: {
             label: "チームプロジェクト",
             on: "{server} のチームプロジェクト",
-            signedOut: "{server} との接続を解除済み",
+            signedOut: "{server} にサインインしていません",
             listFailed: "チームプロジェクトを読み込めません：{reason}",
             gate: {
-                title: "チームプロジェクトを開けない",
-                message: "このマシンは {server} との接続を解除したため、このチームプロジェクトは開けない",
-                note: "個人プロジェクトに変換すると内容とバージョン履歴はすべて残り、以後サーバーとは同期しない。削除するとプロジェクトフォルダは{trash}に移動する",
+                title: "{server} にサインインしていません",
+                message: "このプロジェクトはサーバーに保存されています。サインインせずに開くこともできますが、変更はこのマシンだけに保存されます",
+                note: "個人プロジェクトに変換すると、内容とバージョン履歴はすべて残り、サーバーとは同期しなくなります",
+                openAnyway: "サインインせずに開く",
+                signIn: "サインイン",
                 detach: "個人プロジェクトに変換",
-                delete: "削除",
             },
             detachConfirm: {
                 title: "個人プロジェクトに変換",
@@ -88,6 +89,16 @@ export const launcher = {
             details: "詳細を表示",
             detailsTitle: "プロジェクトの詳細",
             newOn: "{server} に新しいチームプロジェクトを作成",
+            upload: {
+                action: "{server} にアップロード…",
+                title: "{server} にアップロード",
+                message: "{name} は {server} のチームプロジェクトになります。内容とバージョン履歴がアップロードされ、このマシンのフォルダーはそのまま使われます",
+                note: "メンバーはアップロード後に Web コンソールで追加できます",
+                confirm: "アップロード",
+                busy: "アップロード中…",
+                failed: "プロジェクトをアップロードできませんでした",
+                taken: "サーバーに同じアプリ ID のプロジェクトがすでにあります",
+            },
             clone: {
                 action: "クローン",
                 hint: "{name} をクローン",
@@ -104,15 +115,18 @@ export const launcher = {
         // 空の状態に置く。ツールチップとラベルだけで、文字としては出ない。
         manage: "サーバーを追加",
         empty: {
-            title: "サーバーがない",
-            description: "サーバー上のプロジェクトはここに並ぶ",
+            title: "NarraLeaf Team",
+            description: "Team サーバーを使うと、複数人が同じプロジェクトを同時に編集できます。サーバーはチームで用意し、アドレスとアカウントは管理者から受け取ります",
             action: "サーバーを追加",
+            guide: "サーバーを用意する",
         },
         choose: "サーバーを選ぶ",
         switch: "サーバーを切り替え",
         newProject: "新しいプロジェクト",
         loading: "プロジェクトの一覧を読んでいる",
         noProjects: "このサーバーにプロジェクトはない",
+        linkNotFound: "{server} にリンク先のプロジェクトがないか、このアカウントでは表示できません",
+        linkEmpty: "{name} にはまだサーバー上の内容がありません",
         // ひとつのサーバーのふたつの見方。切り替えるタブに名前が出る。
         // メンバー側は people.title のまま。どちらも同じ言葉。
         tabs: {
@@ -183,9 +197,6 @@ export const launcher = {
             createdBy: "作成者",
             created: "作成日",
             lastVersion: "最後のバージョン",
-            // サーバーがプロジェクトファイルを読めたときだけ出る。どれもサーバーが挙げた
-            // 数値で、こちら側で算出したものはひとつもない。
-            title: "タイトル",
             stage: "ステージ",
             scenes: "シーン",
             assets: "アセット",
@@ -206,22 +217,6 @@ export const launcher = {
             // ここで分からないのはその一覧であって、その長さではない。
             versionsUnavailable: "このプロジェクトのバージョンは今は得られない",
             olderVersions: "これより古いバージョンは出ない",
-        },
-        discussion: {
-            title: "ディスカッション",
-            empty: "このプロジェクトにはまだメモがありません。",
-            placeholder: "メモを書く",
-            add: "追加",
-            resolve: "解決済みにする",
-            reopen: "再度開く",
-            resolved: "解決済み",
-            failed: "メモを送信できませんでした。",
-            unavailable: "このプロジェクトのディスカッションを読み取れません。",
-            watch: "ウォッチ",
-            watching: "ウォッチ中",
-            watchHint: "このプロジェクトが変わったら通知する",
-            actionFailed: "完了できませんでした。サーバーとの接続を確認してください",
-            react: "リアクションを追加",
         },
         forget: {
             action: "このサーバーから取り除く",

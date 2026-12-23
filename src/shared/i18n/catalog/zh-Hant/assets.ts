@@ -15,6 +15,7 @@ export const assets = {
     history: {
         deleteAsset: "刪除 {name}",
         deleteGroup: "刪除資料夾 {name}",
+        deleteUnused: "刪除 {count} 個未使用的資產",
         replaceContent: "取代 {name}",
         convert: "轉換 {name}",
         restoreFailed: "無法恢復“{name}”"

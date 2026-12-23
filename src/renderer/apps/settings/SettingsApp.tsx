@@ -9,6 +9,7 @@ import {
     getAppSettingCategories,
     getSettingByKey,
     getSettingsByCategory,
+    isSettingListed,
     shownSettingValue,
 } from "@/lib/settings/registry";
 import { AppSettingDefinition, AppSettingCategoryKey, SettingCategory, SettingDescriptor } from "@/lib/settings/models";
@@ -257,11 +258,17 @@ export function SettingsApp() {
         [t],
     );
 
+    const listedSettings = useCallback(
+        (category: string) => getSettingsByCategory(category as AppSettingCategoryKey)
+            .filter(setting => isSettingListed(setting, availability)),
+        [availability],
+    );
+
     /** The tree mirrors the list exactly, search included — see `filterCategoryEntries`. */
     const navCategories = useMemo<SettingsNavCategory[]>(() => {
         return localizedCategories
             .map(category => {
-                const entries = getSettingsByCategory(category.key as AppSettingCategoryKey)
+                const entries = listedSettings(category.key)
                     .map(setting => ({ descriptor: describeAppSetting(setting) }));
                 const matched = filterCategoryEntries(category, entries, searchQuery);
                 return matched
@@ -269,7 +276,7 @@ export function SettingsApp() {
                     : null;
             })
             .filter((entry): entry is SettingsNavCategory => entry !== null);
-    }, [localizedCategories, describeAppSetting, searchQuery]);
+    }, [localizedCategories, listedSettings, describeAppSetting, searchQuery]);
 
     const handleCategoryClick = useCallback((categoryKey: string) => {
         setSelectedCategory(categoryKey);
@@ -396,7 +403,7 @@ export function SettingsApp() {
                 <section className="min-w-0 flex-1 p-4">
                     <SettingsExplorer
                         categories={localizedCategories}
-                        getSettingsForCategory={(category) => getSettingsByCategory(category as AppSettingCategoryKey)}
+                        getSettingsForCategory={listedSettings}
                         describeSetting={describeAppSetting}
                         getValue={(setting, _descriptor) => getSettingValue(setting)}
                         onCommit={commitSetting}

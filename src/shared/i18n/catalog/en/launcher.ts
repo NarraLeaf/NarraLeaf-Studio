@@ -82,14 +82,15 @@ export const launcher = {
         team: {
             label: "Team project",
             on: "Team project on {server}",
-            signedOut: "Disconnected from {server}",
+            signedOut: "Not signed in to {server}",
             listFailed: "Couldn't read team projects: {reason}",
             gate: {
-                title: "Can't open team project",
-                message: "This machine is disconnected from {server}, so this team project can't be opened.",
-                note: "Converting keeps all content and version history and stops syncing with the server. Deleting moves the project folder to the {trash}.",
+                title: "Not signed in to {server}",
+                message: "This project is kept on a server. Without signing in, it opens with changes saved on this machine only",
+                note: "Converting to a personal project keeps all content and version history, and stops syncing with the server",
+                openAnyway: "Open without signing in",
+                signIn: "Sign in",
                 detach: "Convert to personal project",
-                delete: "Delete",
             },
             detachConfirm: {
                 title: "Convert to personal project",
@@ -102,6 +103,16 @@ export const launcher = {
             details: "Details",
             detailsTitle: "Project details",
             newOn: "New team project on {server}",
+            upload: {
+                action: "Upload to {server}…",
+                title: "Upload to {server}",
+                message: "{name} becomes a team project on {server}. Its content and version history are uploaded, and the folder on this machine stays in use",
+                note: "Members are added in the web console after the upload",
+                confirm: "Upload",
+                busy: "Uploading…",
+                failed: "The project could not be uploaded",
+                taken: "This server already has a project with the same app ID",
+            },
             clone: {
                 action: "Clone",
                 hint: "Clone {name}",
@@ -118,9 +129,10 @@ export const launcher = {
         // and in the empty state. It is a tooltip and a label, never a visible word.
         manage: "Add a server",
         empty: {
-            title: "No servers",
-            description: "Projects on a server appear here.",
+            title: "NarraLeaf Team",
+            description: "Several people can edit one project at the same time through a Team server. The server is run by the team, and its address and accounts come from its administrator",
             action: "Add a server",
+            guide: "Set up a server",
         },
         // Which server is being read, when there is more than one to read.
         choose: "Select a server.",
@@ -128,6 +140,8 @@ export const launcher = {
         newProject: "New Project",
         loading: "Reading the project list",
         noProjects: "This server holds no projects.",
+        linkNotFound: "{server} has no such project, or this account cannot see it",
+        linkEmpty: "{name} has no content on the server yet",
         // The two views of one server, named on the tab strip that switches between them.
         // The roster's own name is `people.title`, which is the same word in both places.
         tabs: {
@@ -203,9 +217,6 @@ export const launcher = {
             createdBy: "Created by",
             created: "Created",
             lastVersion: "Last version",
-            // Only drawn where the server read the project file, so every one of these is
-            // a number it gave rather than one this end worked out.
-            title: "Title",
             stage: "Stage",
             scenes: "Scenes",
             assets: "Assets",
@@ -228,24 +239,6 @@ export const launcher = {
             // answered for. Not "none": what is unknown here is the list, not its length.
             versionsUnavailable: "This project's versions are not available.",
             olderVersions: "Older versions are not shown.",
-        },
-        discussion: {
-            title: "Discussion",
-            empty: "No notes on this project.",
-            placeholder: "Write a note",
-            add: "Add",
-            resolve: "Resolve",
-            reopen: "Reopen",
-            resolved: "Resolved",
-            failed: "The note was not sent.",
-            // The list could not be read at all. Never the empty state, which says nobody
-            // has written anything.
-            unavailable: "This project's discussion is not available.",
-            watch: "Watch",
-            watching: "Watching",
-            watchHint: "Be told when this project changes",
-            actionFailed: "That didn't go through. Check the connection to the server",
-            react: "Add a reaction",
         },
         forget: {
             action: "Remove from this server",

@@ -3,19 +3,19 @@ import os from "os";
 import path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { App } from "@/app/app";
-import { DEV_MODE_AGENT_HIDDEN_IDLE_MS, DEV_MODE_AGENT_IDLE_MS, type DevModeEntry } from "@shared/types/devMode";
+import { DEV_MODE_AGENT_HIDDEN_IDLE_MS, DEV_MODE_AGENT_IDLE_MS, DevModeAgentErrorCode, type DevModeEntry } from "@shared/types/devMode";
 import { IPCEventType } from "@shared/types/ipcEvents";
 import { DevModeManager } from "./DevModeManager";
 import type { DevModeBundleLoadContext, DevModeBundleSource } from "./pipeline/types";
 
 /**
- * A Dev Mode session an agent's play-test opened: hidden, kept running when the author closes its
- * window, handed back by the author's own launch, and stopped after five minutes without a call.
+ * A Dev Mode session an agent's play-test opened: shown without taking the focus, kept running when
+ * the author closes its window, handed back by the author's own launch, and stopped after five minutes without a call.
  */
 
 let root: string;
 let devMode: DevModeManager;
-let launched: { window: FakeWindow; hidden: boolean }[];
+let launched: { window: FakeWindow; appear: string }[];
 /** What the project's workspace window was sent. */
 let workspaceEvents: { type: IPCEventType; payload: unknown }[];
 
@@ -104,9 +104,9 @@ function fakeApp(): App {
         getGlobalState: () => ({ get: () => undefined }),
         projectTrustManager: { isTrusted: () => true },
         getProjectSessionLockManager: () => ({ heldElsewhere: () => null }),
-        launchDevMode: async (_props: unknown, _options: unknown, extra: { hidden?: boolean } = {}) => {
+        launchDevMode: async (_props: unknown, _options: unknown, extra: { appear?: string } = {}) => {
             const window = fakeWindow();
-            launched.push({ window, hidden: extra.hidden === true });
+            launched.push({ window, appear: extra.appear ?? "front" });
             return window;
         },
     } as unknown as App;
@@ -131,13 +131,19 @@ afterEach(async () => {
 });
 
 describe("a Dev Mode session an agent opened", () => {
-    it("opens its window hidden and tells the window it is held", async () => {
+    it("opens its window without taking the focus and tells the window it is held", async () => {
         await expect(devMode.launch(root, SURFACE_ENTRY, { agent: true })).resolves.toBe("running");
 
         expect(launched).toHaveLength(1);
-        expect(launched[0].hidden).toBe(true);
+        expect(launched[0].appear).toBe("behind");
         expect(devMode.isAgentHeld(root)).toBe(true);
         expect(holdEvents(launched[0].window)).toEqual([{ held: true }]);
+    });
+
+    it("opens its window off screen when the author does not follow the agent", async () => {
+        await devMode.launch(root, SURFACE_ENTRY, { agent: true, hidden: true });
+
+        expect(launched[0].appear).toBe("hidden");
     });
 
     it("names the agent's client to the window", async () => {
@@ -149,7 +155,7 @@ describe("a Dev Mode session an agent opened", () => {
     it("an author's launch opens a visible window that is not held", async () => {
         await devMode.launch(root, SURFACE_ENTRY);
 
-        expect(launched[0].hidden).toBe(false);
+        expect(launched[0].appear).toBe("front");
         expect(devMode.isAgentHeld(root)).toBe(false);
         expect(holdEvents(launched[0].window)).toEqual([]);
     });
@@ -188,16 +194,36 @@ describe("a Dev Mode session an agent opened", () => {
         expect(window.hiddenByGuard).toBe(0);
     });
 
-    it("takes over a window the author had open, without hiding it, and keeps it painting", async () => {
+    it.each([STORY_ENTRY, SURFACE_ENTRY])("leaves a window the author is playing in alone ($kind)", async entry => {
         await devMode.launch(root, STORY_ENTRY);
         const { window } = launched[0];
-        const shownBefore = window.shown;
+        const refusal = { code: DevModeAgentErrorCode.authorSession };
+
+        await expect(devMode.launch(root, entry, { agent: true })).rejects.toMatchObject(refusal);
+        await expect(devMode.stop(root, { agent: true })).rejects.toMatchObject(refusal);
+        await expect(devMode.agentControl(root, { kind: "advance", steps: 1 })).rejects.toMatchObject(refusal);
+        await expect(devMode.agentControl(root, { kind: "state", settle: true })).rejects.toMatchObject(refusal);
+
+        expect(launched).toHaveLength(1);
+        expect(window.isClosed()).toBe(false);
+        expect(devMode.isAgentHeld(root)).toBe(false);
+        expect(devMode.getStatus(root)).toBe("running");
+        expect(holdEvents(window)).toEqual([]);
+    });
+
+    it("may be stopped by the agent that holds it, and started again", async () => {
+        await devMode.launch(root, SURFACE_ENTRY, { agent: true });
+        await expect(devMode.stop(root, { agent: true })).resolves.toBe("idle");
+        await expect(devMode.launch(root, SURFACE_ENTRY, { agent: true })).resolves.toBe("running");
+    });
+
+    it("keeps painting while covered", async () => {
+        await devMode.launch(root, STORY_ENTRY, { agent: true });
+        launched[0].window.throttled = true;
 
         await devMode.launch(root, STORY_ENTRY, { agent: true });
 
-        expect(devMode.isAgentHeld(root)).toBe(true);
-        expect(window.shown).toBe(shownBefore);
-        expect(window.throttled).toBe(false);
+        expect(launched[0].window.throttled).toBe(false);
     });
 
     it("is handed to the author when they take it over, and the workspace is told", async () => {

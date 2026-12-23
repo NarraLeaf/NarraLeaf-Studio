@@ -80,11 +80,16 @@ export interface ServerEndpoint {
  * Host and port and nothing else: a path, a query or a user name in an address means the
  * author has pasted something that is not the address they were given - a browser URL, most
  * likely - and quietly ignoring the extra would connect somewhere they did not name.
+ *
+ * `host:port` with no scheme is the same address with its first word left off, and is read as one:
+ * there is nothing else a host typed where a server is asked for could be. Another scheme is not:
+ * `https://` names another port than `nlteam://` does when none is written.
  */
 export function parseServerAddress(address: string): ServerEndpoint | null {
     let parsed: URL;
     try {
-        parsed = new URL(address.trim());
+        const typed = address.trim();
+        parsed = new URL(typed === "" || typed.includes("://") ? typed : `${SERVER_SCHEME}//${typed}`);
     } catch {
         return null;
     }
@@ -440,11 +445,11 @@ async function probeEndpoint(
 ): Promise<VcsServerProbe> {
     const endpoint = parseServerAddress(address);
     if (!endpoint) {
-        return {
-            kind: "not-a-server",
-            detail: "A server address looks like nlteam://team.example.lan, with an optional"
-                + " :port after it.",
-        };
+        // What the author typed is answered as what it is. An address a server's description
+        // named is that server's to get right: it answered, and is not one that can be added.
+        return referred
+            ? { kind: "not-a-server", detail: "the server describes itself at an address that is not a server address" }
+            : { kind: "not-an-address" };
     }
 
     let placed: ReturnType<typeof placeDiscoveryDocument>;

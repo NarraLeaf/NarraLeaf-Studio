@@ -6,10 +6,10 @@
  * duplicating this would have produced a Dev Mode where stage puppets draw and widget puppets do not —
  * with the two diverging silently, since only one of them is exercised by launching a story.
  *
- * A Dev Mode window has no workspace services, but it does have the project: `projectPath` plus a
- * recursive read grant on that directory, held since the window opened. So nothing here widens what the
- * preview can reach; every file becomes a single-use `app://fs/{hash}` URL, the same currency assets
- * travel in.
+ * A Dev Mode window has no workspace services, but it knows its project: `projectPath`, plus a
+ * recursive read grant on that project's `runtimes/puppet` directory and on nothing else in it, held
+ * since the window opened (`previewFileSystemAccess`). This file is what that grant is for; every file
+ * becomes a single-use `app://fs/{hash}` URL, the same currency assets travel in.
  *
  * Studio ships no renderer and is not allowed to. `<project>/runtimes/puppet/<name>/index.js`
  * is the author's own file, installed the way Ren'Py and TyranoScript have authors install the SDKs.

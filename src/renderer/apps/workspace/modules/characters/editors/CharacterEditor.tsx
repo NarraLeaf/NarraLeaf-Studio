@@ -6,7 +6,10 @@ import { createInputDialog } from "@/lib/components/dialogs";
 import { useTranslation } from "@/lib/i18n";
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import { Asset } from "@/lib/workspace/services/assets/types";
+import type { TranslationKey } from "@shared/i18n";
 import { Character } from "@/lib/workspace/services/character/Character";
+import type { StoredCharacter } from "@/lib/workspace/services/character/types";
+import type { CharacterService } from "@/lib/workspace/services/core/CharacterService";
 import type { CharacterAppearance } from "@/lib/workspace/services/character/CharacterAppearance";
 import {
     collectCharacterDiagnostics,
@@ -28,7 +31,6 @@ import {
     Eye,
     EyeOff,
     FileImage,
-    FolderSearch,
     Grid3x3,
     ImagePlus,
     Images,
@@ -215,7 +217,7 @@ function captureArtBefore(character: Character | null | undefined): ArtBefore | 
 }
 
 export function CharacterEditor({ tabId, payload, active }: EditorComponentProps<CharacterEditorPayload>) {
-    const { t } = useTranslation();
+    const { t, tn } = useTranslation();
     const { context, isInitialized } = useWorkspace();
     /**
      * A differential can be answered by an asset set as well as by a file.
@@ -273,6 +275,7 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
     const [grid, setGrid] = useState(false);
     const [psdOpen, setPsdOpen] = useState(false);
     const [poseBatch, setPoseBatch] = useState<PoseBatchSource | null>(null);
+    const poseBatchButtonRef = useRef<HTMLButtonElement>(null);
     const poseBatchBeforeRef = useRef<ArtBefore | null>(null);
     const [cropping, setCropping] = useState(false);
     /**
@@ -427,17 +430,26 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
      * previous art, is framed on the new figure - head model included, this being the author's own
      * action - or shares a same-sized cast member's scale. Defaults the author chose are kept.
      *
-     * Written only if nothing else changed them while the pictures were read.
+     * Written only if nothing else changed them, or the art, while the pictures were read, and in the
+     * step of undo the art itself is in.
      */
     const psdBeforeRef = useRef<ArtBefore | null>(null);
     const fitAfterArt = useCallback(async (before: ArtBefore | null) => {
         if (!context || !character) {
             return;
         }
-        const started = JSON.stringify(character.profile.getEntranceTransform() ?? null);
+        const state = () => JSON.stringify([character.profile.getEntranceTransform() ?? null, captureDefaultLook(character)]);
+        const started = state();
         const entrance = await entranceAfterArtChange(context, character, before?.look ?? null, loadHeadDetector).catch(() => undefined);
-        if (entrance && JSON.stringify(character.profile.getEntranceTransform() ?? null) === started) {
-            character.profile.setEntranceTransform(entrance);
+        if (entrance && state() === started) {
+            const look = JSON.stringify(captureDefaultLook(character));
+            const draft = Character.fromJSON(structuredClone(character.toJSON()));
+            draft.profile.setEntranceTransform(entrance);
+            context.services.get<CharacterService>(Services.Character).commitCharacterRecord(
+                draft.toJSON() as StoredCharacter,
+                { key: "characters.history.editCharacter" as TranslationKey, params: { name: character.profile.getName() } },
+                earlier => JSON.stringify(captureDefaultLook(earlier)) !== look,
+            );
         }
         // The dialog avatars the new pictures changed, framed on the head the model finds - the
         // Auto-frame button's run, limited to those differentials. A framing the author placed stays.
@@ -690,11 +702,11 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
     // an account of what a run changed, and a line reporting that a run changed nothing is a line
     // that appears when there is nothing to report.
     const bakeReceipt = bakeSummary && (bakeSummary.written || bakeSummary.unresolved || bakeSummary.removed)
-        ? t("characters.editor.bakeReceipt", {
-            written: String(bakeSummary.written),
-            unresolved: String(bakeSummary.unresolved),
-            removed: String(bakeSummary.removed),
-        })
+        ? [
+            bakeSummary.written ? tn("characters.editor.bakeWritten", bakeSummary.written) : null,
+            bakeSummary.unresolved ? tn("characters.editor.bakeUnresolved", bakeSummary.unresolved) : null,
+            bakeSummary.removed ? tn("characters.editor.bakeRemoved", bakeSummary.removed) : null,
+        ].filter(Boolean).join(" · ")
         : null;
 
     // An accent that all but matches one theme's surface is unreadable there, so it degrades to the
@@ -925,27 +937,18 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
                             title={t("characters.editor.poses")}
                             addDataTour="character-poses-add"
                             actions={(
-                                <>
-                                    <button
-                                        className={ICON_BTN}
-                                        onClick={event => openSlot({ kind: "poses" }, event.currentTarget)}
-                                        aria-label={t("characters.editor.poseBatch.batchTitle")}
-                                        {...freeze.writes(false, t("characters.editor.poseBatch.batchTitle"))}
-                                    >
-                                        <Images className="w-3.5 h-3.5" />
-                                    </button>
-                                    <button
-                                        className={ICON_BTN}
-                                        onClick={() => {
-                                            poseBatchBeforeRef.current = captureArtBefore(character);
-                                            setPoseBatch({ kind: "folder" });
-                                        }}
-                                        aria-label={t("characters.editor.poseBatch.autoTitle")}
-                                        {...freeze.writes(false, t("characters.editor.poseBatch.autoTitle"))}
-                                    >
-                                        <FolderSearch className="w-3.5 h-3.5" />
-                                    </button>
-                                </>
+                                <button
+                                    ref={poseBatchButtonRef}
+                                    className={ICON_BTN}
+                                    onClick={() => {
+                                        poseBatchBeforeRef.current = captureArtBefore(character);
+                                        setPoseBatch({ kind: "folder" });
+                                    }}
+                                    aria-label={t("characters.editor.poseBatch.title")}
+                                    {...freeze.writes(false, t("characters.editor.poseBatch.title"))}
+                                >
+                                    <Images className="w-3.5 h-3.5" />
+                                </button>
                             )}
                             onAdd={() => appearance.createPose(
                                 nextAutoName(n => t("characters.editor.defaultPoseName", { n: String(n) }), poses),
@@ -1008,8 +1011,9 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
                                 </div>
                             ))}
                         </Section>
-                        {/* The pose the preview is drawing, which is the one the list marks. */}
-                        {previewPose ? <FrameSequenceEditor pose={previewPose} appearance={appearance} /> : null}
+                        {/* Only for a pose that already plays one, so it can be changed back to a still
+                            picture: a new frame sequence is not offered. */}
+                        {previewPose?.sequence ? <FrameSequenceEditor pose={previewPose} appearance={appearance} /> : null}
                         </>
                         ) : (
                         <>
@@ -1326,6 +1330,10 @@ export function CharacterEditor({ tabId, payload, active }: EditorComponentProps
             <PoseBatchDialog
                 source={poseBatch}
                 onClose={() => setPoseBatch(null)}
+                onPickImages={() => {
+                    setPoseBatch(null);
+                    if (poseBatchButtonRef.current) openSlot({ kind: "poses" }, poseBatchButtonRef.current);
+                }}
                 characterId={character.profile.getId()}
                 characterName={character.profile.getProfile().name}
                 appearance={appearance}

@@ -115,6 +115,27 @@ describe("characterAvatarAssetId", () => {
     it("does not claim ordinary asset ids", () => {
         expect(parseCharacterAvatarAssetId("4b645b59-1723-4ac9-98ab-e6859b837bef")).toBeNull();
     });
+
+    /**
+     * Each half becomes one segment of a path inside the project, and the id is whatever a game
+     * asked for. One whose half is a path of its own names some other file, not an avatar.
+     */
+    it("does not take a half that is a path for a name", () => {
+        for (const [characterId, key] of [
+            ["..", "p1"],
+            ["alice", ".."],
+            ["../../editor", "story"],
+            ["alice", "../../../editor/story/storydoc"],
+            ["alice\\..\\..", "p1"],
+            ["alice", "sub/p1"],
+            [".", "p1"],
+        ] as const) {
+            expect(parseCharacterAvatarAssetId(characterAvatarAssetId(characterId, key)), `${characterId} / ${key}`).toBeNull();
+        }
+        // A name with dots in it is still a name.
+        expect(parseCharacterAvatarAssetId(characterAvatarAssetId("alice.v2", "coat+sad")))
+            .toEqual({ characterId: "alice.v2", key: "coat+sad" });
+    });
 });
 
 describe("resolveCharacterAvatarAssetId", () => {

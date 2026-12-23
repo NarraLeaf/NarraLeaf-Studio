@@ -51,6 +51,12 @@ export const REALM_KIT_WORD_KEYS = [
 
 export type RealmMirrorKey = keyof RealmMirror;
 
+/**
+ * How long a run of changes is gathered before the mirror is sent, and the least time between two
+ * readings of it that nothing but the plugin's own calls asked for.
+ */
+export const REALM_MIRROR_SETTLE_MS = 50;
+
 /** What `init` answers with. */
 export type RealmInit = {
     plugin: PluginIdentity;
@@ -85,18 +91,23 @@ export type RealmHandshake = {
 /**
  * What the frame exposes to Studio, beside the mirror updates the app itself listens for.
  *
- *  - `realm.load(entryUrl)`: import the plugin's entry, run its `setup`, and resolve once Studio
- *    has accepted everything it registered - or reject with why not.
+ *  - `realm.hello()`: answers. That it does says the frame's script is there and running.
+ *  - `realm.load(entryUrl)`: import the plugin's entry, and check that it is one.
+ *  - `realm.setup()`: run its `setup`, and resolve once Studio has accepted everything it
+ *    registered - or reject with why not. Apart from the import because it may take as long as it
+ *    likes: `setup` can wait for the author.
  *  - `realm.unload()`: run the cleanup `setup` returned.
  */
+export const REALM_HELLO = "realm.hello";
 export const REALM_LOAD = "realm.load";
+export const REALM_SETUP = "realm.setup";
 export const REALM_UNLOAD = "realm.unload";
 
 /**
  * The two `app.privileged` members that subscribe rather than ask. They answer with a token the
  * plugin cancels, synchronously, so the realm side builds that token itself.
  */
-export const PRIVILEGED_SUBSCRIPTIONS: readonly string[] = ["agent.network.onFrame", "agent.tools.onApproval"];
+export const PRIVILEGED_SUBSCRIPTIONS: readonly string[] = ["agent.network.onFrame", "agent.tools.onAwaitingApproval"];
 
 /**
  * Views: where a plugin draws.
@@ -116,8 +127,12 @@ export const PRIVILEGED_SUBSCRIPTIONS: readonly string[] = ["agent.network.onFra
  *
  *  - `ui.views.failed`: the component threw while rendering; Studio shows what it shows for a
  *    panel of its own that failed.
- *  - `ui.views.pressed`: a pointer went down inside the view. Studio's page sees nothing of what
- *    happens in a frame, so this is what closes a menu left open outside it.
+ *
+ * A press inside a view is not among them. Studio's page sees nothing of what happens in a frame,
+ * and has to know of a press - it is what closes a menu left open outside the view, and what
+ * says the author is using the plugin - but it learns of one from the main process, which saw
+ * the input itself (`FrameInputNotice`), and not from the frame, which could say so at any time.
+ *
  *  - `ui.views.key`: see the stand-ins, below.
  *  - `ui.views.tip`: the pointer has come to rest on a control in the view that has a tooltip
  *    (`data-tip`), or has left it. The view works out which control and when, with the same
@@ -130,7 +145,6 @@ export const REALM_VIEW_UPDATE = "realm.view.update";
 export const REALM_VIEW_UNMOUNT = "realm.view.unmount";
 export const REALM_VIEW_APPEARANCE = "realm.view.appearance";
 export const REALM_VIEW_FAILED = "ui.views.failed";
-export const REALM_VIEW_PRESSED = "ui.views.pressed";
 export const REALM_VIEW_TIP = "ui.views.tip";
 
 /**
@@ -199,11 +213,15 @@ export type RealmStandInShow = {
 /**
  * A key press as it crosses.
  *
- * Studio treats every one as if it had been typed into a text field, wherever in the view it was
- * pressed: only the shortcuts Studio allows while typing can fire - opening search, switching
- * tabs, help, starting a preview - and none that acts on the project. That is right for a key
- * pressed in a plugin's text field, and it is also the limit on what a plugin can do by sending
- * keys the author never pressed.
+ * What the frame sends is a request: this key was pressed in the view, the plugin did not answer
+ * it, and Studio may want it. Studio repeats a key in its own page only when the main process saw
+ * that very key go down with focus in that very frame (`FrameInputNotice`), and repeats each one
+ * it saw once. So a plugin can keep a key from Studio by not passing it on, and cannot press one
+ * the author did not.
+ *
+ * A key that is repeated is treated as typed into a text field, wherever in the view it was
+ * pressed: the shortcuts Studio allows while typing fire, as they would for the author typing in
+ * a field of Studio's own, and the others do not.
  */
 export type RealmViewKey = {
     key: string;
@@ -215,6 +233,26 @@ export type RealmViewKey = {
     repeat: boolean;
 };
 
+const MODIFIER_KEYS: ReadonlySet<string> = new Set(["Control", "Shift", "Alt", "Meta"]);
+
+/**
+ * The keys that walk a menu and choose from it. They cross only while a context menu of the
+ * plugin's is up, when they are the menu's and do nothing in the view.
+ */
+export const REALM_MENU_KEYS: ReadonlySet<string> = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Home", "End"]);
+
+/**
+ * The keys Studio is told about: Escape, the function keys, and anything pressed with Ctrl, Alt
+ * or the command key - what a shortcut or a dismissal is made of. Plain typing stays in the view.
+ * Asked on both sides: by the frame, to decide what to pass on, and by Studio, of what arrives.
+ */
+export function isStudioKey(key: Pick<RealmViewKey, "key" | "ctrlKey" | "altKey" | "metaKey">): boolean {
+    if (MODIFIER_KEYS.has(key.key)) {
+        return false;
+    }
+    return key.key === "Escape" || /^F\d{1,2}$/.test(key.key) || key.ctrlKey || key.metaKey || key.altKey;
+}
+
 /**
  * The view number of what a plugin shows from no view at all: the dialog an action opens, drawn
  * from a root the plugin made in its own frame. Views are numbered from one.
@@ -223,7 +261,12 @@ export const REALM_AMBIENT_VIEW = 0;
 /** What may be shown from no view: only what Studio draws over the whole window. */
 export const REALM_AMBIENT_KINDS: readonly RealmStandInKind[] = ["dialog", "confirm", "alert", "assetSelector"];
 
-/** Frame to Studio: put this text on the clipboard. Answered only just after the author acted. */
+/**
+ * Frame to Studio: put this text on the clipboard. Answered only just after the author acted -
+ * pressed or typed in one of the plugin's views, chose something in what Studio drew for it, or
+ * used an action, a key or a rail button of its own. Studio decides whether they did from what
+ * it saw itself; nothing the frame sends counts as the author having done anything.
+ */
 export const REALM_CLIPBOARD_WRITE = "ui.clipboard.writeText";
 export const REALM_CLIPBOARD_MAX_LENGTH = 1_000_000;
 /**
@@ -301,6 +344,8 @@ export const REALM_ICON_MAX_LENGTH = 16 * 1024;
 
 /** A registration the host holds for the realm; the realm gives it back to `dispose`. */
 export type RealmRegistration = number;
+/** How many registrations of one plugin's Studio keeps standing at once. One `registerMany` is one. */
+export const REALM_REGISTRATIONS_MAX = 10_000;
 
 /** What a plugin node's `execute` is sent: the host's lazy inputs, read ahead. */
 export type RealmNodeExecution = {

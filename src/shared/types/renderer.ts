@@ -121,6 +121,7 @@ import type {
     PluginStorageWriteResult,
 } from "./pluginCapabilities";
 import { AppEventToken } from "./app";
+import type { FrameInputNotice } from "./frameInput";
 import type { LocaleContribution } from "@shared/i18n";
 import type { VcsServerProbe } from "./vcs";
 import type {
@@ -801,7 +802,7 @@ export interface RendererPreloadedInterface {
 
     devMode: {
         /** `agent`: launched by an agent's play-test, which then holds the session (see `IPCEventType.devModeLaunch`). */
-        launch(projectPath: string, entry: DevModeEntry, options?: { agent?: boolean; agentClient?: string }): Promise<RequestStatus<{ status: DevModeStatus }>>;
+        launch(projectPath: string, entry: DevModeEntry, options?: { agent?: boolean; agentClient?: string; agentHidden?: boolean }): Promise<RequestStatus<{ status: DevModeStatus }>>;
         /** From the Dev Mode window: the author takes over the session an agent holds. */
         takeOverFromAgent(projectPath: string): Promise<RequestStatus<{ takenOver: boolean }>>;
         /** In the workspace: the author took this project's Dev Mode over from the agent. */
@@ -815,7 +816,7 @@ export interface RendererPreloadedInterface {
         /** Show the project's Dev Mode window and bring it forward. */
         reveal(projectPath: string): Promise<RequestStatus<{ revealed: boolean }>>;
         /** Dev Mode is per-project; these name the project rather than acting on "whatever runs". */
-        stop(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus }>>;
+        stop(projectPath: string, options?: { agent?: boolean }): Promise<RequestStatus<{ status: DevModeStatus }>>;
         reload(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus }>>;
         getStatus(projectPath: string): Promise<RequestStatus<{ status: DevModeStatus; agentHeld: boolean }>>;
         /**
@@ -1635,6 +1636,11 @@ export interface RendererPreloadedInterface {
         reportLoadError(pluginId: string, error: string | null): Promise<RequestStatus<PluginListItem>>;
         getLocaleContributions(): Promise<RequestStatus<{ contributions: LocaleContribution[] }>>;
         onLocalesChanged(handler: (change: { version: number }) => void): AppEventToken;
+        /**
+         * Input the page cannot see, because it landed inside a frame of another origin: told by
+         * the main process, which sees it before any page or frame does. See `FrameInputNotice`.
+         */
+        onFrameInput(handler: (notice: FrameInputNotice) => void): AppEventToken;
         registryFetch(): Promise<RequestStatus<PluginRegistryFetchResult>>;
         /** A store thumbnail as a `data:` URL, fetched and cached by main. Null when there is none. */
         registryIcon(pluginId: string): Promise<RequestStatus<{ icon: string | null }>>;

@@ -17,6 +17,7 @@ import { HelpTrigger } from "@/lib/help";
 import { useTranslation } from "@/lib/i18n";
 import type { TranslationKey } from "@shared/i18n/catalog";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import {
     NETWORK_ACCESS_POLICIES,
     NETWORK_POLICY_ALLOWLIST,
@@ -70,6 +71,7 @@ import {
 import { GAME_CRASH_POLICIES } from "@shared/types/gameRuntime";
 import {
     derivePlayerGameId,
+    derivePlayerPublisher,
     PLAYER_TILE_KINDS,
     playerImageMediaType,
     readPlayerProjectSettings,
@@ -94,7 +96,7 @@ export function ProjectSettingsSection(props: ProjectSectionProps) {
     const { t } = useTranslation();
     // `SettingRow` reads the freeze itself; the dropdowns and number fields sit in bare `SettingStack`
     // and `SettingShell` frames, so they need their own.
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     // Every group reads the panel's config and lays the author's changes still on their way over it
     // (see `useConfigSlice`): nothing on this page greys out, or refuses a second change, because a
     // first one is being written.
@@ -173,6 +175,9 @@ export function ProjectSettingsSection(props: ProjectSectionProps) {
         }
         void commitPlayer({ publisherId: publisherDraft.trim() });
     }, [commitPlayer, player.publisherId, publisherDraft]);
+    // A project that was never set up for a Player package, nor built as one, has no use for the group.
+    const usesPlayer = Boolean(player.publisherId || player.tiles || !player.allowQuickStart)
+        || projectService.getBuildConfiguration()?.platforms.includes("player") === true;
     const playerGameIdPreview = derivePlayerGameId({
         publisherId: publisherDraft,
         identifier: config.identifier,
@@ -838,6 +843,8 @@ export function ProjectSettingsSection(props: ProjectSectionProps) {
                 phone group: this is the export identity, and a desktop-only project still has one. */}
             <SettingsGroup
                 title={t("project.group.player")}
+                description={t("project.settings.playerDescription")}
+                startsFolded={!usesPlayer}
                 helpTopic="playerExport"
                 trailing={<HelpTrigger topic="playerExport" />}
             >
@@ -869,6 +876,12 @@ export function ProjectSettingsSection(props: ProjectSectionProps) {
                     <span className="text-2xs text-fg-subtle">
                         {t("project.settings.playerGameIdPreview", { gameId: playerGameIdPreview })}
                     </span>
+                    {derivePlayerPublisher({
+                        publisherId: publisherDraft,
+                        author: config.metadata?.author ?? "",
+                    }) ? null : (
+                        <span className="text-2xs text-warning">{t("project.settings.publisherMissing")}</span>
+                    )}
                 </SettingStack>
 
                 <SettingStack

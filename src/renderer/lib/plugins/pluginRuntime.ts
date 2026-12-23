@@ -33,7 +33,7 @@ import type { RuntimePluginHost } from "@/lib/ui-editor/runtime/plugins/runtimeP
 import { i18nStore, translate } from "@/lib/i18n";
 import { workspacePluginSession } from "./workspacePluginSession";
 import { isActionMenuAction, isActionMenuSeparator } from "@/apps/workspace/components/ui/actionMenuModel";
-import type { ActionDefinition, ActionGroup, ActionMenuItem } from "@/apps/workspace/registry/types";
+import type { ActionDefinition, ActionGroup, ActionMenuItem, PanelDefinition } from "@/apps/workspace/registry/types";
 import { guardPluginAction, guardPluginActionGroup, guardPluginPanel } from "./pluginWorkspaceGuard";
 import { createPluginWhenScope, readsContextKeys, type PluginActionDefinition } from "./pluginWhen";
 import { guardPluginWidgetModule } from "./pluginWidgetGuard";
@@ -132,6 +132,12 @@ export type WorkspacePluginLoadResult =
         pluginId: string;
         ok: true;
         cleanup?: PluginCleanup;
+        /**
+         * Set when the plugin's `setup` was still running as this was answered: it is waiting for
+         * the author, or for something slow. Resolves to how it ended, or to null when the plugin
+         * was stopped before it did.
+         */
+        late?: Promise<WorkspacePluginLoadResult | null>;
     }
     | {
         pluginId: string;
@@ -259,6 +265,9 @@ export function pluginEntryImportSpecifier(entryUrl: string): string {
     return `${entryUrl}${entryUrl.includes("?") ? "&" : "?"}nlsLoad=${pluginEntryLoadSerial}`;
 }
 
+/** What undoes a plugin that was run, and - while its `setup` has not finished - how that will end. */
+type RunningPluginEntry = { undo: () => Promise<void>; starting?: Promise<void> };
+
 /**
  * Run a plugin's entry and answer with what undoes it.
  *
@@ -270,9 +279,11 @@ async function runPluginEntry(
     ctx: WorkspaceContext,
     descriptor: WorkspacePluginDescriptor,
     app: PluginApp,
-): Promise<() => Promise<void>> {
+): Promise<RunningPluginEntry> {
     if (descriptor.frameUrl) {
         const ui = ctx.services.get<UIService>(Services.UI);
+        const assetEvents = ctx.services.get<AssetsService>(Services.Assets).getEvents();
+        const uiStore = ui.getStore();
         const framed = await loadFramedPlugin({
             app,
             frameUrl: descriptor.frameUrl,
@@ -296,37 +307,43 @@ async function runPluginEntry(
                     };
                 },
             },
+            tabs: {
+                isOpen: tabId => uiStore.getEditorTabs().some(tab => tab.id === tabId),
+                close: tabId => uiStore.closeEditorTab(tabId),
+            },
+            // The catalogue is too large to compare on every exchange, so its changes are
+            // announced. `groupsUpdated` among them: it is all that is said when the whole library
+            // is read again from disk - a version restored, a past one opened.
+            followAssets: changed => {
+                const stops = [
+                    assetEvents.on("updated", changed),
+                    assetEvents.on("deleted", changed),
+                    assetEvents.on("imported", changed),
+                    assetEvents.on("groupsUpdated", changed),
+                ];
+                return () => {
+                    for (const stop of stops) {
+                        stop();
+                    }
+                };
+            },
         });
-        // The catalogue is too large to compare on every exchange, so its changes are announced.
-        const assetEvents = ctx.services.get<AssetsService>(Services.Assets).getEvents();
-        const onAssetsChanged = (): void => {
-            framed.host.assetsChanged();
-            framed.host.refresh();
-        };
-        const stopFollowingAssets = [
-            assetEvents.on("updated", onAssetsChanged),
-            assetEvents.on("deleted", onAssetsChanged),
-            assetEvents.on("imported", onAssetsChanged),
-        ];
-        return async () => {
-            for (const stop of stopFollowingAssets) {
-                stop();
-            }
-            await framed.dispose();
-        };
+        return { undo: () => framed.dispose(), starting: framed.starting };
     }
 
     const mod = await import(pluginEntryImportSpecifier(descriptor.entryUrl)) as PluginModule;
     const definition = resolvePluginDefinition(mod);
     const setupResult = await definition.setup(app);
-    return async () => {
-        if (typeof setupResult === "function") {
-            try {
-                await setupResult();
-            } catch (error) {
-                console.error(`[plugin:${descriptor.plugin.id}] cleanup failed:`, error);
+    return {
+        undo: async () => {
+            if (typeof setupResult === "function") {
+                try {
+                    await setupResult();
+                } catch (error) {
+                    console.error(`[plugin:${descriptor.plugin.id}] cleanup failed:`, error);
+                }
             }
-        }
+        },
     };
 }
 
@@ -337,7 +354,7 @@ async function loadWorkspacePlugin(
     const runtime = createPluginPrivilegedFacade(descriptor.plugin);
     const { app, dispose } = createPluginApp(ctx, descriptor, runtime.app);
     try {
-        const undo = await runPluginEntry(ctx, descriptor, app);
+        const { undo, starting } = await runPluginEntry(ctx, descriptor, app);
         const cleanup = async () => {
             await undo();
             dispose();
@@ -345,26 +362,67 @@ async function loadWorkspacePlugin(
         };
 
         await getInterface().plugins.reportLoadError(descriptor.plugin.id, null);
-        workspacePluginSession(ctx).markLoaded(descriptor.plugin.id, cleanup);
+        workspacePluginSession(ctx).markLoaded(descriptor.plugin.id, cleanup, starting !== undefined);
         return {
             pluginId: descriptor.plugin.id,
             ok: true,
             cleanup,
+            ...(starting ? { late: followLateSetup(ctx, descriptor, starting, cleanup) } : {}),
         };
     } catch (error) {
         // Reclaim any registrations made before setup failed.
         dispose();
         runtime.revoke();
-        const message = error instanceof Error ? error.message : String(error);
-        await getInterface().plugins.reportLoadError(descriptor.plugin.id, message);
-        workspacePluginSession(ctx).markFailed(descriptor.plugin.id, message);
-        return {
-            pluginId: descriptor.plugin.id,
-            pluginName: pluginDisplayName(descriptor.manifest, i18nStore.getLocale()) || descriptor.plugin.id,
-            ok: false,
-            error: message,
-        };
+        return recordLoadFailure(ctx, descriptor, error);
     }
+}
+
+async function recordLoadFailure(
+    ctx: WorkspaceContext,
+    descriptor: WorkspacePluginDescriptor,
+    error: unknown,
+): Promise<WorkspacePluginLoadResult> {
+    const message = error instanceof Error ? error.message : String(error);
+    await getInterface().plugins.reportLoadError(descriptor.plugin.id, message);
+    workspacePluginSession(ctx).markFailed(descriptor.plugin.id, message);
+    return {
+        pluginId: descriptor.plugin.id,
+        pluginName: pluginDisplayName(descriptor.manifest, i18nStore.getLocale()) || descriptor.plugin.id,
+        ok: false,
+        error: message,
+    };
+}
+
+/**
+ * See a plugin's `setup` through after the load has gone on without it.
+ *
+ * It counts as running meanwhile - what it has registered so far works, and it can be switched
+ * off like any other - so what is left is to say when the rest of it is there, or to take it all
+ * back when `setup` fails after all. In the session's queue, so that neither happens in the middle
+ * of the plugin being stopped; and only for the run it belongs to, since the plugin may have been
+ * stopped and started again by then.
+ */
+async function followLateSetup(
+    ctx: WorkspaceContext,
+    descriptor: WorkspacePluginDescriptor,
+    starting: Promise<void>,
+    cleanup: () => Promise<void>,
+): Promise<WorkspacePluginLoadResult | null> {
+    const pluginId = descriptor.plugin.id;
+    const session = workspacePluginSession(ctx);
+    const outcome = await starting.then(() => null, error => ({ error: error as unknown }));
+    return session.enqueue(async () => {
+        if (!session.isRunningAs(pluginId, cleanup)) {
+            return null;
+        }
+        if (outcome === null) {
+            // Again, for whoever reads what plugins contribute when one starts.
+            session.markLoaded(pluginId, cleanup);
+            return { pluginId, ok: true, cleanup };
+        }
+        await session.unload(pluginId);
+        return recordLoadFailure(ctx, descriptor, outcome.error);
+    });
 }
 
 export function resolvePluginDefinition(mod: PluginModule) {
@@ -960,23 +1018,31 @@ export function createPluginApp(
     // Every registration a plugin makes through this app object is recorded
     // so the host can reclaim it on unload, even if the plugin's own cleanup
     // forgets to (or setup() throws halfway through).
-    const disposables: Array<() => void> = [];
+    const disposables = new Set<() => void>();
     const track = (disposer: () => void): void => {
-        disposables.push(disposer);
+        disposables.add(disposer);
     };
     const dispose = (): void => {
-        for (const disposer of disposables.splice(0).reverse()) {
+        for (const disposer of [...disposables].reverse()) {
             try {
                 disposer();
             } catch (error) {
                 console.error(`[plugin:${descriptor.plugin.id}] failed to dispose registration:`, error);
             }
+            disposables.delete(disposer);
         }
     };
-    // Track a disposer in the unload bag and hand it back to the plugin.
+    // Track a disposer in the unload bag and hand it back to the plugin. One the plugin calls
+    // itself leaves the bag: a plugin that registers again each time its words change does so for
+    // as long as the project is open, and nothing should be left of the times before.
     const trackReturn = (disposer: PluginCleanup): PluginCleanup => {
-        track(disposer);
-        return disposer;
+        const once = (): void | Promise<void> => {
+            if (disposables.delete(once)) {
+                return disposer();
+            }
+        };
+        track(once);
+        return once;
     };
     // The row shapes the plugin's nodes hand out. Read off the manifest rather than registered by
     // the plugin, because the running game and the command-line checker need them too and neither
@@ -997,12 +1063,8 @@ export function createPluginApp(
             redrawQueued = true;
             queueMicrotask(() => {
                 redrawQueued = false;
-                for (const action of offeredByExpression.actions.values()) {
-                    ui.getStore().updateAction(action);
-                }
-                for (const group of offeredByExpression.groups.values()) {
-                    ui.getStore().updateActionGroup(group);
-                }
+                ui.getStore().updateActions([...offeredByExpression.actions.values()]);
+                ui.getStore().updateActionGroups([...offeredByExpression.groups.values()]);
             });
         },
     });
@@ -1030,6 +1092,23 @@ export function createPluginApp(
                 console.error(`[plugin:${descriptor.plugin.id}] failed to dispose registration:`, error);
             }
         }
+    };
+
+    // Which registration a panel's id stands for now. The store holds one panel per id and takes it
+    // out by id, so the cleanup of a registration the plugin has since made again would take out its
+    // replacement - which is how a panel in a frame of its own is given a new title in place.
+    const panelRegistrations = new Map<string, object>();
+    const registerPanel = (panel: PanelDefinition): PluginCleanup => {
+        assertOwnedId(descriptor.plugin.id, panel.id, "panel");
+        const unregister = ui.panels.register(guardPluginPanel(descriptor.plugin.id, panel) as any);
+        const registration = {};
+        panelRegistrations.set(panel.id, registration);
+        return trackReturn(() => {
+            if (panelRegistrations.get(panel.id) === registration) {
+                panelRegistrations.delete(panel.id);
+                unregister();
+            }
+        });
     };
 
     // The reloader the plugin registered, kept here as well as with the reload service: undoing an
@@ -1241,14 +1320,8 @@ export function createPluginApp(
             },
             ui: {
                 panels: {
-                    register: panel => {
-                        assertOwnedId(descriptor.plugin.id, panel.id, "panel");
-                        return trackReturn(ui.panels.register(guardPluginPanel(descriptor.plugin.id, panel) as any));
-                    },
-                    registerMany: panels => combine(panels.map(panel => {
-                        assertOwnedId(descriptor.plugin.id, panel.id, "panel");
-                        return trackReturn(ui.panels.register(guardPluginPanel(descriptor.plugin.id, panel) as any));
-                    })),
+                    register: panel => registerPanel(panel as PanelDefinition),
+                    registerMany: panels => combine(panels.map(panel => registerPanel(panel as PanelDefinition))),
                     show: panelId => ui.panels.show(panelId),
                     hide: panelId => ui.panels.hide(panelId),
                     toggle: panelId => ui.panels.toggle(panelId),

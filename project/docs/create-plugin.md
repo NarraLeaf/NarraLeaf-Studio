@@ -713,7 +713,7 @@ await app.privileged.storage.remove(ref);           // { removed: boolean }
 - **值**：任意 JSON 值，序列化后最多 4 MB；一个 namespace 最多 64 个键。
 - **名字**：namespace 最多 64 字符、key 最多 128 字符，均为 `[A-Za-z0-9][A-Za-z0-9._-]*`。
 - **写入**：每个 namespace 一个文件，经临时文件原子替换；同一文件的写入在主进程里排队。
-- **失败**：读不到、写不进都以 `success: false` 返回，由插件决定怎么告诉作者。
+- **失败**：读不到、写不进都以 `success: false` 返回，由插件决定怎么告诉作者。文件损坏时，遇到它的那次调用失败，文件改名为 `<namespace>.json.unreadable-<时间>` 留在原处，之后的调用从空存储开始。
 
 一个 namespace 里放多少份文档由插件自己决定。Sidekick 的会话列表把顺序和标题写进 `sessions/index`，每段会话各占 `sessions/session-<id>`，所以列出会话不必读正文。键数上限 64 是硬的，超出后写入失败。
 

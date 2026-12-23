@@ -44,6 +44,7 @@ const ERROR_KEYS: Record<SidechatError["kind"], SidechatMessageKey> = {
     generic: "errorGeneric",
     host: "errorHost",
     storage: "errorStorage",
+    unreadable: "errorUnreadable",
     aborted: "errorStopped",
 };
 
@@ -117,8 +118,8 @@ function newModelDraft(overrides: Partial<SidechatModelConfig> = {}): DraftModel
 }
 
 function modelFromListing(listing: SidechatModelListing, protocol: SidechatProtocol): DraftModel {
-    // Anthropic's model list carries no capability metadata, while its chat models accept images
-    // and (for current models) extended thinking. Unknown OpenAI-compatible models stay conservative
+    // An Anthropic-compatible list may say nothing of what a model takes, while Claude models accept
+    // images and thinking. Unknown OpenAI-compatible models stay conservative
     // so a text-only endpoint is never sent screenshots until the author turns image input on.
     const anthropic = protocol === "anthropic";
     const supportsThinking = listing.supportsThinking ?? anthropic;
@@ -516,6 +517,7 @@ function ModelCard({
                             />
                         </div>
                     </div>
+                    <div className="text-2xs leading-4 text-fg-subtle">{tr.t("tokensHint")}</div>
                     <div>
                         <div className="text-xs text-fg-muted">{tr.t("reasoningLevel")}</div>
                         <div className="mt-1 grid grid-cols-4 gap-1.5" role="group" aria-label={tr.t("reasoningLevel")}>
@@ -620,6 +622,7 @@ function ProviderEditor({
                     ]}
                     onChange={value => onChange({ protocol: value === "anthropic" ? "anthropic" : "openai" })}
                 />
+                <div className="mt-1 text-2xs leading-4 text-fg-subtle">{tr.t("protocolHint")}</div>
             </div>
             <div>
                 <div className="text-xs text-fg-muted">{tr.t("credentialLabel")}</div>
@@ -646,6 +649,7 @@ function ProviderEditor({
                         {credential === "set" ? tr.t("credentialReplace") : tr.t("credentialEnter")}
                     </ui.Button>
                 </div>
+                <div className="mt-1 text-2xs leading-4 text-fg-subtle">{tr.t("credentialHint")}</div>
             </div>
             <div>
                 <div className="text-xs text-fg-muted">{tr.t("baseUrl")}</div>

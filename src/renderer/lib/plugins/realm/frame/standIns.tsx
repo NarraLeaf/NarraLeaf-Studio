@@ -149,6 +149,9 @@ function placeOf(element: Element): Place {
     };
 }
 
+/** How long after a list closes focus arriving in the view still counts as coming back from it. */
+const FOCUS_RETURNS_WITHIN_MS = 500;
+
 /**
  * Put focus back on the control a list was opened from, once the list is gone.
  *
@@ -156,6 +159,10 @@ function placeOf(element: Element): Place {
  * to the view as a whole, and it is for the view to say which of its controls has it - or the
  * keyboard, which opened the list, cannot open it again. Only when focus does come back here: a
  * list closed by a press somewhere else in Studio leaves focus where the author put it.
+ *
+ * And only when it comes back at once. That is told by the time, read when focus arrives, and not
+ * by a timer: a timer outlives the view it was set for, and has nothing to speak to when it fires
+ * after the view's window is gone.
  */
 function returnFocus(doc: Document, target: HTMLElement | null | undefined): void {
     const view = doc.defaultView;
@@ -171,16 +178,13 @@ function returnFocus(doc: Document, target: HTMLElement | null | undefined): voi
         give();
         return;
     }
-    const stop = (): void => {
-        view.removeEventListener("focus", onFocus);
-        clearTimeout(timer);
-    };
+    const until = Date.now() + FOCUS_RETURNS_WITHIN_MS;
     const onFocus = (): void => {
-        stop();
-        give();
+        if (Date.now() <= until) {
+            give();
+        }
     };
-    const timer = setTimeout(stop, 500);
-    view.addEventListener("focus", onFocus);
+    view.addEventListener("focus", onFocus, { once: true });
 }
 
 /**
@@ -445,7 +449,9 @@ export function Combobox({
                     value={shown}
                     placeholder={placeholder ?? translate("dialogs.select.searchPlaceholder")}
                     disabled={disabled}
-                    className={comboboxInputClass(Boolean(shown))}
+                    // Out of sight while Studio's field, which is clear, is over it: what the author
+                    // types there would otherwise be read through what was chosen here.
+                    className={cn(comboboxInputClass(Boolean(shown)), open && "opacity-0")}
                     // On a press and on the keys that open a list - not on focus, which comes back
                     // here when the list closes and would open it again.
                     onClick={() => !disabled && setOpen(true)}

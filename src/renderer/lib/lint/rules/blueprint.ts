@@ -11,6 +11,18 @@ import {
     BLUEPRINT_NODE_TYPE_LIST_GET_ITEM_FIELD,
     isBlueprintEventDispatchHeadType,
     isStoryActionCallHeadType,
+    BLUEPRINT_NODE_TYPE_LITERAL,
+    BLUEPRINT_NODE_TYPE_LITERAL_STRING,
+    BLUEPRINT_NODE_TYPE_DATA_MEMO,
+    BLUEPRINT_NODE_TYPE_DATA_JSON_MAKE_ARRAY,
+    BLUEPRINT_NODE_TYPE_DATA_RETURN_VALUE,
+    BLUEPRINT_NODE_TYPE_STRING_CONCAT,
+    BLUEPRINT_NODE_TYPE_STRING_FORMAT,
+    BLUEPRINT_NODE_TYPE_STRING_TO_STRING,
+    BLUEPRINT_NODE_TYPE_STRING_INSERT,
+    BLUEPRINT_NODE_TYPE_STRING_TRIM,
+    BLUEPRINT_NODE_TYPE_STRING_TRIM_START,
+    BLUEPRINT_NODE_TYPE_STRING_TRIM_END,
 } from "@shared/types/blueprint/graph";
 import type { BlueprintNodeEditorCatalogEntry } from "../../ui-editor/blueprint-nodes/types";
 import { blueprintNodeRegistry } from "../../ui-editor/blueprint-nodes/BlueprintNodeRegistry";
@@ -50,8 +62,10 @@ import {
 } from "../../workspace/services/ui-editor/blueprint/graphStructTypeInference";
 import { getUIPageParams } from "@shared/types/ui-editor/pageParams";
 import { blueprintStructNameParam } from "../../ui-editor/blueprint-nodes/structTypeLabels";
-import { blueprintNodeTitleKey } from "@/apps/workspace/modules/blueprint-lite/blueprintNodeI18n";
+import { blueprintLabelKey, blueprintNodeTitleKey } from "@/apps/workspace/modules/blueprint-lite/blueprintNodeI18n";
 import { anchorComponentId, anchorElementId } from "@shared/blueprint/ownerShape";
+import { UI_TEXT_SITES, uiTextHasWords } from "@shared/types/ui-editor/textSource";
+import { clipLiteral } from "../clipLiteral";
 import type { LintContext } from "../context";
 import type { LintFinding, LintLocation, LintRule } from "../types";
 
@@ -811,6 +825,96 @@ function runAssembledAssetName(ctx: LintContext): LintFinding[] {
 }
 
 // ---------------------------------------------------------------------------
+// blueprint/value-text-untranslated
+// ---------------------------------------------------------------------------
+
+/** The props a value blueprint gives words to: a text's own words, a button's label. */
+const VALUE_TEXT_PROPS: ReadonlySet<string> = new Set(
+    UI_TEXT_SITES.filter(site => site.valueBinding === "offered").map(site => site.textProp),
+);
+
+/** The nodes whose output is made of the words typed into them, or wired to them. */
+const WORD_CARRYING_NODE_TYPES: ReadonlySet<string> = new Set([
+    BLUEPRINT_NODE_TYPE_LITERAL,
+    BLUEPRINT_NODE_TYPE_LITERAL_STRING,
+    BLUEPRINT_NODE_TYPE_DATA_MEMO,
+    BLUEPRINT_NODE_TYPE_DATA_JSON_MAKE_ARRAY,
+    BLUEPRINT_NODE_TYPE_STRING_CONCAT,
+    BLUEPRINT_NODE_TYPE_STRING_FORMAT,
+    BLUEPRINT_NODE_TYPE_STRING_TO_STRING,
+    BLUEPRINT_NODE_TYPE_STRING_INSERT,
+    BLUEPRINT_NODE_TYPE_STRING_TRIM,
+    BLUEPRINT_NODE_TYPE_STRING_TRIM_START,
+    BLUEPRINT_NODE_TYPE_STRING_TRIM_END,
+]);
+
+/**
+ * The first words typed into a graph that reach what it returns, and the node they are typed on.
+ *
+ * Walked back from each Return Value that will run, and only through nodes that hand their words on:
+ * a string compared with a variable, or naming a key to look up, is not something the player reads.
+ */
+function firstReturnedWords(site: BlueprintGraphSite): { nodeId: string; words: string } | null {
+    const nodes = site.ir.nodes ?? {};
+    const live = collectLiveBlueprintGraphNodeIds(site.ir);
+    const seen = new Set<string>();
+    const queue: { nodeId: string; port?: string }[] = Object.values(nodes)
+        .filter(node => node.type === BLUEPRINT_NODE_TYPE_DATA_RETURN_VALUE && live.has(node.id))
+        .map(node => ({ nodeId: node.id, port: "value" }));
+    for (let head = 0; head < queue.length; head += 1) {
+        const { nodeId, port } = queue[head];
+        const node = nodes[nodeId];
+        const incoming = (site.ir.edges ?? []).filter(edge => edge.to.nodeId === nodeId);
+        const wired = new Set(incoming.map(edge => edge.to.port));
+        for (const [name, value] of Object.entries(node?.params ?? {})) {
+            if ((port === undefined || name === port) && !wired.has(name) && typeof value === "string" && uiTextHasWords(value)) {
+                return { nodeId, words: value };
+            }
+        }
+        for (const edge of incoming) {
+            const from = nodes[edge.from.nodeId];
+            if (from && !seen.has(from.id) && WORD_CARRYING_NODE_TYPES.has(from.type) && (port === undefined || edge.to.port === port)) {
+                seen.add(from.id);
+                queue.push({ nodeId: from.id });
+            }
+        }
+    }
+    return null;
+}
+
+/**
+ * Words typed into the graph that gives a widget its text, in a project that has a second language.
+ *
+ * The widget's own words have a row in the translation table; words inside a value blueprint have
+ * none, so they read the same in every language and nothing on the way there says so. Information,
+ * once per blueprint, and silent with one language, as `ui/list-text-untranslated` is about a list's
+ * own rows: the words are shown as written, which is what the author wrote.
+ */
+function runValueTextUntranslated(ctx: LintContext): LintFinding[] {
+    const localization = ctx.localization;
+    if (!localization?.targetLocales.some(locale => locale && locale !== localization.sourceLocale)) {
+        return [];
+    }
+    const findings: LintFinding[] = [];
+    for (const site of listBlueprintGraphSites(ctx.blueprintDocument)) {
+        if (site.owner?.kind !== "widgetValue" || !VALUE_TEXT_PROPS.has(site.owner.propPath)) {
+            continue;
+        }
+        const found = firstReturnedWords(site);
+        if (found) {
+            findings.push({
+                ruleId: "blueprint/value-text-untranslated",
+                messageKey: "lint.rule.blueprintValueTextUntranslated.message" as TranslationKey,
+                messageParams: { text: clipLiteral(found.words) },
+                location: blueprintLocation(site, found.nodeId),
+                target: blueprintNodeJumpTarget(site, found.nodeId),
+            });
+        }
+    }
+    return findings;
+}
+
+// ---------------------------------------------------------------------------
 // blueprint/required-input-unwired
 // ---------------------------------------------------------------------------
 
@@ -834,9 +938,8 @@ function runAssembledAssetName(ctx: LintContext): LintFinding[] {
  * Only nodes something will actually ask to work, for the reason `blueprint/save-field-empty`
  * restricts itself the same way: an unfinished draft is already `blueprint/unreachable-node`.
  *
- * The node and pin are named in the English the catalogue declares them in. A rule may not build
- * prose and so cannot reach the render-time map that localizes a node title on the canvas; the same
- * limit `blueprint/unknown-node` names a node type under.
+ * The node and pin are named by the catalogue keys the canvas draws them with. A rule may not build
+ * prose, so it hands the keys on to whoever renders the finding.
  */
 function runRequiredInputUnwired(ctx: LintContext): LintFinding[] {
     registerCoreBlueprintNodes();
@@ -849,11 +952,17 @@ function runRequiredInputUnwired(ctx: LintContext): LintFinding[] {
                 continue;
             }
             const ports = wired.get(node.id);
+            const titleKey = blueprintNodeTitleKey(blueprintNodeDisplayName(node.type));
             for (const pin of listUnwiredRequiredInputPins(node.type, node.params, pinId => ports?.has(pinId) === true)) {
+                const pinKey = blueprintLabelKey(pin.label);
                 findings.push({
                     ruleId: "blueprint/required-input-unwired",
                     messageKey: "lint.rule.blueprintRequiredInputUnwired.message" as TranslationKey,
                     messageParams: { node: blueprintNodeDisplayName(node.type), pin: pin.label },
+                    messageParamKeys: {
+                        ...(titleKey ? { node: titleKey } : {}),
+                        ...(pinKey ? { pin: pinKey } : {}),
+                    },
                     location: blueprintLocation(site, node.id),
                     target: blueprintNodeJumpTarget(site, node.id),
                 });
@@ -1194,6 +1303,14 @@ export const BLUEPRINT_LINT_RULES: readonly LintRule[] = [
         defaultSeverity: "error",
         slug: "blueprintAssembledAssetName",
         run: ctx => runAssembledAssetName(ctx),
+    },
+    {
+        id: "blueprint/value-text-untranslated",
+        category: "blueprint",
+        // Information, beside a list's own rows: the words show as written.
+        defaultSeverity: "info",
+        slug: "blueprintValueTextUntranslated",
+        run: ctx => runValueTextUntranslated(ctx),
     },
     {
         id: "blueprint/start-scene-foreign",

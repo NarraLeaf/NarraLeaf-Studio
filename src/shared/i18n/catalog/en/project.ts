@@ -553,9 +553,11 @@ export const project = {
         // label a second line in a 318px panel.
         orientationTitle: "Orientation",
         orientationDescription: "The orientation mobile builds lock the game to when it starts.",
+        playerDescription: "For the .nlgame file that NarraLeaf Player installs; other builds do not use these.",
         publisherTitle: "Publisher ID",
-        publisherDescription: "The first half of the game id. Leave it empty to use the author line.",
-        publisherPlaceholder: "mewbaka",
+        publisherDescription: "The first half of the game id. Leave it empty to use the author line. Changing it after release makes the game a different one, without its saves.",
+        publisherMissing: "With no publisher ID and no author, a game by someone else with the same identifier would replace this one in NarraLeaf Player.",
+        publisherPlaceholder: "my-studio",
         playerGameIdPreview: "Game id: {gameId}",
         playerWideTileTitle: "Wide tile",
         playerWideTileDescription: "Shown as a 2:1 tile in NarraLeaf Player. Leave it empty to use the project icon.",

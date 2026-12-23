@@ -17,12 +17,20 @@
 import React from "react";
 import { Puzzle } from "lucide-react";
 import { WorkspacePanelErrorBoundary } from "@/apps/workspace/components/WorkspacePanelErrorBoundary";
+import { ErrorBoundary } from "@/lib/app/errorHandling/ErrorBoundary";
+import { reportRendererError } from "@/lib/app/errorHandling/crashRecovery";
 import { createPortal } from "react-dom";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { TOOLTIP_BUBBLE_CLASS, getTooltipDelay, onTooltipDelayChange, placeTooltip } from "@/lib/tooltip";
+import { windowAuthorInput, type AuthorInput } from "./authorInput";
+import { DRAWN_FRAME_ATTRIBUTE } from "./frameFocus";
+import { REALM_DIALOGS_AT_ONCE, createStandInBudget, type DialogTerms } from "./standInBudget";
 import type { RealmEndpoint, RealmMethod } from "./endpoint";
 import {
+    DRAWN_FOR_ATTRIBUTE,
     StandInLayer,
+    standInOwner,
+    useGuestLayer,
     clampToFrame,
     sanitizeStandIn,
     type StandInDialogTarget,
@@ -34,6 +42,7 @@ import {
     REALM_TIP_MAX_LENGTH,
     REALM_AMBIENT_KINDS,
     REALM_AMBIENT_VIEW,
+    REALM_MENU_KEYS,
     REALM_STANDINS_PER_VIEW,
     REALM_WORDS_FIELDS_PER_VIEW,
     REALM_STANDIN_EVENT,
@@ -44,13 +53,14 @@ import {
     REALM_VIEW_FREEZE,
     REALM_VIEW_KEY,
     REALM_VIEW_MOUNT,
-    REALM_VIEW_PRESSED,
     REALM_VIEW_TIP,
     REALM_VIEW_UNMOUNT,
     REALM_VIEW_UPDATE,
+    isStudioKey,
     type RealmComponentRef,
     type RealmViewAppearance,
     type RealmViewFreeze,
+    type RealmViewKey,
     type RealmViewMount,
     type RealmViewTip,
 } from "./protocol";
@@ -58,16 +68,29 @@ import {
 /** Whatever props Studio gives the panel, tab or preview; they are passed to the plugin as they are. */
 type ViewComponent = React.FunctionComponent<object>;
 
+/** One view's stand-in component, what the view is called now, and who draws it and is told when that changes. */
+type ViewWrapper = { View: ViewComponent; label: string; renamed: Set<() => void> };
+
 export type PluginViewHost = {
     /**
-     * The component Studio registers in place of the plugin's. The same one for the same number
-     * and label, so React keeps a view alive across the renders around it.
+     * The component Studio registers in place of the plugin's.
+     *
+     * The same one for the same number in the same place - `place` says which panel, tab or
+     * preview this is - so React keeps a view alive across the renders around it, and across a
+     * registration that says the same thing again. `label` is what the view is called; asked for
+     * again with other words, the view that is up is renamed where it stands.
      */
-    component(ref: unknown, label: string): ViewComponent;
+    component(ref: unknown, label: string, place: string): ViewComponent;
     /** The icon a plugin sent, drawn in the colour of the text around it; nothing if it sent none. */
     icon(raw: unknown): React.ReactNode;
     /** What a panel shows on the rail when its plugin gave it no icon that could be drawn. */
     fallbackIcon(): React.ReactNode;
+    /**
+     * The author used something of this plugin's that is not in a view: an action, a key, a rail
+     * button of its own - Studio's own control, pressed in Studio's page. What that lets the
+     * plugin open over the window is counted here.
+     */
+    authorActed(): void;
     methods: Record<string, RealmMethod>;
     dispose(): void;
 };
@@ -84,6 +107,24 @@ function ambientChanged(): void {
     }
 }
 
+function Nothing(): null {
+    return null;
+}
+
+/**
+ * Around what Studio draws for a plugin in a place that is not a panel's: the icon on a rail or a
+ * bar, the dialogs opened from no view. Those places sit outside every panel's own boundary, so a
+ * failure there would otherwise replace the whole window with the crash screen - and, coming from
+ * something registered as the plugin loads, do it again each time the project is opened. Here the
+ * one thing that failed is left out and the failure is recorded.
+ */
+function PluginDrawnBoundary({ label, children }: { label: string; children: React.ReactNode }) {
+    const onError = React.useCallback((error: Error, info: { componentStack: string }): void => {
+        reportRendererError({ source: "panel", label, error, componentStack: info.componentStack });
+    }, [label]);
+    return <ErrorBoundary fallback={Nothing} onError={onError}>{children}</ErrorBoundary>;
+}
+
 /** Mounted once in the workspace. Draws nothing until a plugin opens a dialog from an action. */
 export function PluginAmbientLayers() {
     const layers = React.useSyncExternalStore(
@@ -95,7 +136,12 @@ export function PluginAmbientLayers() {
     );
     return (
         <>
-            {layers.map(([key, Layer], index) => <Layer key={ambientKeys.get(key) ?? index} />)}
+            {layers.map(([key, Layer], index) => (
+                // One around each, so a plugin whose dialog failed takes down no other plugin's.
+                <PluginDrawnBoundary key={ambientKeys.get(key) ?? index} label="plugin dialogs">
+                    <Layer />
+                </PluginDrawnBoundary>
+            ))}
         </>
     );
 }
@@ -136,6 +182,8 @@ type ViewController = {
     /** A hook: whether writing controls are off where the view is drawn, and the sentence for it. */
     useFreeze(): RealmViewFreeze;
     freeze(view: number, freeze: RealmViewFreeze): void;
+    /** Marks what Studio draws in its page for this plugin; see `DRAWN_FOR_ATTRIBUTE`. */
+    readonly drawnFor: string;
     detach(view: number): void;
 };
 
@@ -153,9 +201,11 @@ export function sanitizeTip(raw: unknown): RealmViewTip | null {
     }
     const tip = raw as Record<string, unknown>;
     const rect = tip.rect as Record<string, unknown> | null | undefined;
-    const text = typeof tip.text === "string" ? tip.text.slice(0, REALM_TIP_MAX_LENGTH) : "";
+    // One paragraph. Studio's bubble keeps the line breaks of its text, for Studio's own
+    // tooltips; a plugin's would use them to stand a column of lines up the window.
+    const text = typeof tip.text === "string" ? tip.text.replace(/\s+/g, " ").trim().slice(0, REALM_TIP_MAX_LENGTH) : "";
     const numbers = [rect?.x, rect?.y, rect?.width, rect?.height];
-    if (!text.trim() || !numbers.every(value => typeof value === "number" && Number.isFinite(value))) {
+    if (!text || !numbers.every(value => typeof value === "number" && Number.isFinite(value))) {
         return null;
     }
     const [x, y, width, height] = numbers as number[];
@@ -168,13 +218,20 @@ export function sanitizeTip(raw: unknown): RealmViewTip | null {
     };
 }
 
+/** The most of a plugin's tooltip that is drawn: what is past it is cut, not scrolled to. */
+const TIP_MAX_HEIGHT = "8.5rem";
+
 /**
  * The tooltip of a control inside a view, drawn by Studio: its own bubble, in its own page, placed
  * the way every other tooltip in the window is. The control's rectangle is held to the frame's, so
  * the bubble is always beside the view it speaks for and nowhere else in the window.
+ *
+ * Studio's own tooltips are drawn on the body, above everything. This one is drawn in the layer
+ * a plugin's menus are - over the view, under Studio's dialogs and title bar - and to a height.
  */
 function ViewTipBubble({ tip, onGone }: { tip: ViewTip; onGone(): void }) {
     const doc = tip.frame.ownerDocument;
+    const layer = useGuestLayer(tip.frame);
     const bubbleRef = React.useRef<HTMLDivElement | null>(null);
     const [style, setStyle] = React.useState<React.CSSProperties | null>(null);
 
@@ -191,7 +248,7 @@ function ViewTipBubble({ tip, onGone }: { tip: ViewTip; onGone(): void }) {
         const anchor = { left, top, right: left + rect.width, bottom: top + rect.height, width: rect.width, height: rect.height };
         const placed = placeTooltip(tip.side, anchor, bubble.getBoundingClientRect(), view.innerWidth, view.innerHeight);
         setStyle({ position: "fixed", top: Math.round(placed.top), left: Math.round(placed.left) });
-    }, [doc, tip]);
+    }, [doc, tip, layer]);
 
     // The view says when its tooltip goes. This is for when it does not: the pointer moving over
     // Studio's own page is the pointer no longer in the frame, whatever the frame goes on saying -
@@ -209,17 +266,20 @@ function ViewTipBubble({ tip, onGone }: { tip: ViewTip; onGone(): void }) {
         };
     }, [doc, onGone]);
 
+    if (!layer) {
+        return null;
+    }
     return createPortal(
         <div
             ref={bubbleRef}
             role="tooltip"
-            style={style ?? { position: "fixed", top: 0, left: 0, visibility: "hidden" }}
+            style={{ ...(style ?? { position: "fixed", top: 0, left: 0, visibility: "hidden" }), maxHeight: TIP_MAX_HEIGHT, overflow: "hidden" }}
             className={TOOLTIP_BUBBLE_CLASS}
         >
             {tip.text}
             {tip.shortcut ? <span className="ml-2 whitespace-nowrap text-fg-subtle tabular-nums">{tip.shortcut}</span> : null}
         </div>,
-        doc.body,
+        layer,
     );
 }
 
@@ -373,6 +433,7 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
                 // it on the plugin's origin, where the plugin's own frame can reach it and nobody
                 // else.
                 sandbox="allow-same-origin"
+                {...{ [DRAWN_FRAME_ATTRIBUTE]: "" }}
                 className="block h-full w-full border-0"
             />
             {/* Never shown and never focused: only somewhere for a key pressed inside the view to
@@ -388,17 +449,31 @@ function FramedPluginView({ controller, component, title, viewProps }: FramedPlu
                 pluginName={controller.pluginName}
                 registerDialog={registerDialog}
                 registerBox={registerBox}
+                drawnFor={controller.drawnFor}
             />
             {tip?.frame.isConnected ? <ViewTipBubble tip={tip} onGone={hideTip} /> : null}
         </div>
     );
 }
 
-function PluginIcon({ svg }: { svg: string }) {
+/**
+ * The image a plugin's icon is drawn through, or null for text that cannot be written as an
+ * address. Worked out where the icon is accepted, not where it is drawn: text can be a string and
+ * still not be encodable - half of a surrogate pair is enough - and finding that out while
+ * drawing would fail the bar or the rail the icon sits on.
+ */
+function iconMask(svg: string): string | null {
+    try {
+        return `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`;
+    } catch {
+        return null;
+    }
+}
+
+function PluginIcon({ image }: { image: string }) {
     // As a mask, so the icon takes the colour of the text around it the way Studio's own icons
     // do - and as an image, which neither runs script nor loads anything, rather than as markup
     // in Studio's page.
-    const image = `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`;
     return (
         <span
             aria-hidden="true"
@@ -406,13 +481,9 @@ function PluginIcon({ svg }: { svg: string }) {
             style={{
                 backgroundColor: "currentColor",
                 maskImage: image,
-                WebkitMaskImage: image,
                 maskRepeat: "no-repeat",
-                WebkitMaskRepeat: "no-repeat",
                 maskPosition: "center",
-                WebkitMaskPosition: "center",
                 maskSize: "contain",
-                WebkitMaskSize: "contain",
             }}
         />
     );
@@ -469,6 +540,7 @@ function AmbientLayer({ controller }: { controller: ViewController }) {
                 viewUrl={controller.viewUrl}
                 pluginName={controller.pluginName}
                 registerDialog={registerDialog}
+                drawnFor={controller.drawnFor}
             />
         </>
     );
@@ -477,14 +549,84 @@ function AmbientLayer({ controller }: { controller: ViewController }) {
 export type PluginViewHostOptions = {
     /** In place of Studio's own freeze hook, for where there is no workspace around the view. */
     useFreeze?: () => RealmViewFreeze;
-    /** The plugin's name, shown on the dialogs Studio draws for it. */
+    /** The plugin's name as its manifest gives it; what is shown of it is `standInOwner`'s to say. */
     pluginName?: string;
+    /** The plugin's id, shown in place of a name that cannot be shown. */
+    pluginId?: string;
     /** Told when the author presses, types or chooses something in what this plugin shows. */
     onAuthorAct?: () => void;
+    /** In place of what the main process reports for this window. */
+    input?: AuthorInput;
 };
 
-/** What Studio's components report on their own, with nobody having touched them. */
-const QUIET_STANDIN_EVENTS: ReadonlySet<string> = new Set(["size", "ready", "wheel"]);
+/**
+ * What the author does in one of Studio's own components that is a choice of theirs: picking an
+ * option, a row of a menu, the button that says yes. The rest a component reports - its size,
+ * that it closed - happens with nobody having chosen anything; closing above all, which a plugin
+ * brings about itself by taking its component away.
+ */
+const AUTHOR_CHOICES: ReadonlySet<string> = new Set(["change", "item", "confirm"]);
+
+/** A frame of a plugin's that the author can press and type in: a view's, or a dialog's contents. */
+type AuthorTarget = StandInDialogTarget & { dialog: boolean; standIn?: number };
+
+/**
+ * What opens in answer to something the author did, and so only just after they did it: a list,
+ * a menu, a picker. A dialog is not among them - a plugin may have something to say unasked -
+ * and neither is a words field, which is part of the view for as long as the view shows it.
+ */
+const POPUP_KINDS: ReadonlySet<string> = new Set(["select", "combobox", "contextMenu", "assetSelector"]);
+/** What covers the window and takes focus when it opens. Counted over all of a plugin's views. */
+const DIALOG_KINDS: ReadonlySet<string> = new Set(["dialog", "confirm", "alert"]);
+/**
+ * How long a list or a menu asked for with no press heard of waits for one. The press reaches
+ * Studio from the main process and the asking from the plugin's frame, by different roads; the
+ * press is nearly always first, and this is for when it is not.
+ */
+const POPUP_WAITS_MS = 300;
+
+let nextDrawnFor = 1;
+
+/** How long a key the main process saw stays to be asked for by the frame it was pressed in. */
+const SEEN_KEY_MS = 1000;
+/**
+ * How long a key a frame asked for waits to be borne out. The two arrive by different roads -
+ * one from the main process, one from the plugin's frame - and either may be first.
+ */
+const ASKED_KEY_MS = 300;
+const SEEN_KEYS_KEPT = 32;
+const ASKED_KEYS_KEPT = 8;
+
+/** A key as a frame sent it, if it is one. */
+function readKey(raw: unknown): RealmViewKey | null {
+    if (typeof raw !== "object" || raw === null) {
+        return null;
+    }
+    const key = raw as Record<string, unknown>;
+    if (typeof key.key !== "string" || key.key.length === 0 || key.key.length > 32) {
+        return null;
+    }
+    return {
+        key: key.key,
+        code: typeof key.code === "string" ? key.code.slice(0, 32) : "",
+        ctrlKey: key.ctrlKey === true,
+        shiftKey: key.shiftKey === true,
+        altKey: key.altKey === true,
+        metaKey: key.metaKey === true,
+        repeat: key.repeat === true,
+    };
+}
+
+/** Whether two reports are of the same key going down. Not `repeat`: the two ends count it apart. */
+function sameKey(a: RealmViewKey, b: RealmViewKey): boolean {
+    return a.key === b.key && a.code === b.code
+        && a.ctrlKey === b.ctrlKey && a.shiftKey === b.shiftKey && a.altKey === b.altKey && a.metaKey === b.metaKey;
+}
+
+/** Whether the pointer is inside a frame. Only the page knows, and no frame can change the answer. */
+function isUnderPointer(frame: HTMLIFrameElement): boolean {
+    return frame.isConnected && frame.matches(":hover");
+}
 
 function useWorkspaceFreezeForView(): RealmViewFreeze {
     const guard = useFreezeGuard();
@@ -496,6 +638,16 @@ export function createPluginViewHost(
     viewUrl: string,
     options: PluginViewHostOptions = {},
 ): PluginViewHost {
+    const drawnFor = `plugin-${nextDrawnFor++}`;
+    const budget = createStandInBudget();
+    /** Lists and menus asked for with no press or key heard of yet; see {@link POPUP_WAITS_MS}. */
+    const parked = new Map<number, { raw: unknown; timer: ReturnType<typeof setTimeout> }>();
+    /** The author used something of the plugin's, as Studio saw for itself. */
+    const credit = (): void => {
+        budget.acted();
+        options.onAuthorAct?.();
+        showParked();
+    };
     const entries = new Map<number, ViewAttachment & {
         standIns: Map<number, StandInState>;
         dialogs: Map<number, StandInDialogTarget>;
@@ -505,17 +657,32 @@ export function createPluginViewHost(
          */
         closed: Set<number>;
     }>();
+    /** On what terms each dialog that is up was opened; see `standInBudget.ts`. */
+    const dialogTerms = new Map<number, DialogTerms>();
+    /** Dialogs the author answered or worked in, as opposed to closing them unread. */
+    const engaged = new Set<number>();
+    /** A stand-in is no longer drawn: what was counted for it is settled. */
+    const released = (standIn: number): void => {
+        const terms = dialogTerms.get(standIn);
+        if (terms) {
+            dialogTerms.delete(standIn);
+            budget.dialogClosed(terms, engaged.has(standIn));
+        }
+        engaged.delete(standIn);
+    };
     const forget = (entry: { standIns: Map<number, StandInState>; closed: Set<number>; showStandIns(list: StandInState[]): void }, standIn: number): void => {
         if (entry.closed.size > 512) {
             entry.closed.clear();
         }
         entry.closed.add(standIn);
         let changed = entry.standIns.delete(standIn);
+        released(standIn);
         // What was opened from inside a dialog goes with the dialog.
         for (const [id, state] of entry.standIns) {
             if (state.within === standIn) {
                 entry.closed.add(id);
                 entry.standIns.delete(id);
+                released(id);
                 changed = true;
             }
         }
@@ -523,7 +690,7 @@ export function createPluginViewHost(
             entry.showStandIns([...entry.standIns.values()]);
         }
     };
-    const wrappers = new Map<string, ViewComponent>();
+    const wrappers = new Map<string, ViewWrapper>();
     let nextView = 1;
     let disposed = false;
     let observer: MutationObserver | null = null;
@@ -565,11 +732,28 @@ export function createPluginViewHost(
         emit: (view, standIn, name, ...args) => {
             // Only about a stand-in that is up. Studio's menu, for one, reports closing by every
             // route it closed by - the row that was pressed, and focus having moved to press it.
-            if (endpoint.closed || !entries.get(view)?.standIns.has(standIn)) {
+            const entry = entries.get(view);
+            if (!entry?.standIns.has(standIn)) {
                 return;
             }
-            if (!QUIET_STANDIN_EVENTS.has(name)) {
-                options.onAuthorAct?.();
+            if (endpoint.closed) {
+                // The plugin is gone and cannot be told. What the author closes still closes.
+                if (name === "close") {
+                    forget(entry, standIn);
+                }
+                return;
+            }
+            if (AUTHOR_CHOICES.has(name)) {
+                engaged.add(standIn);
+            }
+            // Only what they chose in a component that is there to be chosen from. A words field
+            // reports every change to what it holds, its own tidying of it included. And not in a
+            // dialog nobody asked for: that opens under whatever the author was doing, a key
+            // meant for something else included, and whatever answers it has chosen nothing.
+            if (AUTHOR_CHOICES.has(name)
+                && entry.standIns.get(standIn)?.kind !== "wordsField"
+                && dialogTerms.get(standIn) !== "unasked") {
+                credit();
             }
             endpoint.send(REALM_STANDIN_EVENT, standIn, name, args);
             // Closing is Studio's to do, and it is done now: the plugin is told, not asked.
@@ -577,8 +761,7 @@ export function createPluginViewHost(
             // left up is worse - it covers the window, the Plugins panel included, so a plugin
             // that never answered would leave the author no way out but to quit. A plugin's own
             // dialog in its own panel may refuse to close; one drawn over Studio may not.
-            const entry = entries.get(view);
-            if (entry && name === "close") {
+            if (name === "close") {
                 forget(entry, standIn);
             }
         },
@@ -594,13 +777,14 @@ export function createPluginViewHost(
                 dialogs?.delete(standIn);
             }
         },
-        pluginName: options.pluginName,
+        pluginName: standInOwner(options.pluginName, options.pluginId),
         useFreeze: options.useFreeze ?? useWorkspaceFreezeForView,
         freeze: (view, freeze) => {
             if (entries.has(view) && !endpoint.closed) {
                 endpoint.send(REALM_VIEW_FREEZE, view, freeze);
             }
         },
+        drawnFor,
         loaded: (view, frameName, component, props, freeze) => {
             const entry = entries.get(view);
             if (!entry || endpoint.closed) {
@@ -619,6 +803,9 @@ export function createPluginViewHost(
             }
         },
         detach: view => {
+            for (const standIn of entries.get(view)?.standIns.keys() ?? []) {
+                released(standIn);
+            }
             if (entries.delete(view) && !endpoint.closed) {
                 endpoint.send(REALM_VIEW_UNMOUNT, view);
             }
@@ -630,79 +817,332 @@ export function createPluginViewHost(
         if (typeof svg !== "string" || svg.length > REALM_ICON_MAX_LENGTH || !/^<svg[\s>]/.test(svg)) {
             return undefined;
         }
-        return <PluginIcon svg={svg} />;
+        const image = iconMask(svg);
+        if (image === null) {
+            return undefined;
+        }
+        return (
+            <PluginDrawnBoundary label="plugin icon">
+                <PluginIcon image={image} />
+            </PluginDrawnBoundary>
+        );
     };
 
     /**
-     * Whether the author is in this frame right now: Studio's window has focus, and within it the
-     * frame does. Keys are only repeated from a frame that passes, so a plugin cannot press
-     * Studio's shortcuts while the author is working somewhere else.
+     * Whether focus is in this frame right now: Studio's window has it, and within the window the
+     * frame does. Not whether the author put it there - a frame can take focus for itself, with
+     * nobody having pressed anything (measured on Electron 38) - so this says where a key the
+     * author pressed went, and nothing about whether they meant it for the plugin.
      */
     const holdsFocus = (frame: HTMLIFrameElement): boolean => {
         const doc = frame.ownerDocument;
         return frame.isConnected && doc.hasFocus() && doc.activeElement === frame;
     };
 
+    /** Every frame of this plugin's the author can reach. What is shown from no view has none of its own. */
+    const authorTargets = (): AuthorTarget[] => {
+        const targets: AuthorTarget[] = [];
+        for (const [view, entry] of entries) {
+            if (view !== REALM_AMBIENT_VIEW) {
+                targets.push({ frame: entry.frame, keys: entry.keys, dialog: false });
+            }
+            for (const [standIn, dialog] of entry.dialogs) {
+                targets.push({ ...dialog, dialog: true, standIn });
+            }
+        }
+        return targets;
+    };
+
+    /**
+     * The frame of this plugin's that holds focus because the author put it there: they pressed
+     * inside it, came to it with Tab, or Studio gave it back after a list of the frame's closed.
+     * A key typed there is the author using the plugin. A key typed in a frame that took focus
+     * for itself is the author typing at whatever they were working on - the plugin hears it, as
+     * the browser has it, and is owed nothing for it.
+     */
+    let focusGivenTo: HTMLIFrameElement | null = null;
+    const input = options.input ?? windowAuthorInput();
+    // A press inside a frame never reaches this page; the main process says there was one, and
+    // which frame the pointer is in is this page's own to know.
+    /** Whether the pointer is on something Studio drew in its own page for this plugin. */
+    const pointerIsOnOwnDrawing = (): boolean => {
+        const doc = authorTargets()[0]?.frame.ownerDocument;
+        return doc !== undefined
+            && [...doc.querySelectorAll(`[${DRAWN_FOR_ATTRIBUTE}="${drawnFor}"]`)].some(drawn => drawn.matches(":hover"));
+    };
+    const stopPresses = input.onPress(() => {
+        if (disposed) {
+            return;
+        }
+        const pressed = authorTargets().find(target => isUnderPointer(target.frame));
+        if (!pressed) {
+            // The author has gone to work somewhere else - unless what they pressed is the list
+            // or the menu Studio drew for the frame they were in, which is still them using it.
+            if (!pointerIsOnOwnDrawing()) {
+                focusGivenTo = null;
+            }
+            return;
+        }
+        focusGivenTo = pressed.frame;
+        if (pressed.standIn !== undefined) {
+            engaged.add(pressed.standIn);
+        }
+        credit();
+        // A menu or a popover left open in this page would stay open over the frame. Repeat the
+        // press on the frame itself, where everything that closes on a press elsewhere is
+        // listening.
+        const frame = pressed.frame;
+        if (typeof PointerEvent === "function") {
+            frame.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
+        }
+        frame.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+        // And a click, for a view's own frame: it is by a click inside it that a dock or an
+        // editor group learns the author is working there - which is what `focus.area` answers
+        // in a `when`, and what decides which shortcuts are live. Without it a plugin's panel
+        // could be typed in and never be the focused one.
+        if (!pressed.dialog) {
+            frame.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+        }
+    });
+    /** Keys the main process saw go down inside one of this plugin's frames, not yet asked for. */
+    let seenKeys: Array<{ frame: HTMLIFrameElement; key: RealmViewKey; at: number }> = [];
+    /** Keys the plugin's frame asked to have repeated, which nothing has borne out yet. */
+    let askedKeys: Array<StandInDialogTarget & { key: RealmViewKey; at: number }> = [];
+    /**
+     * Repeat in this page each key that was both seen by the main process and asked for by the
+     * frame it was pressed in - once, and as the main process saw it.
+     *
+     * A key pressed inside a frame never reaches this page. Repeated here it closes the dialog or
+     * menu it was pressed over and reaches Studio's shortcuts - from an element that reads as a
+     * text field, so only the shortcuts Studio allows while typing can fire.
+     */
+    const settleKeys = (): void => {
+        const now = Date.now();
+        seenKeys = seenKeys.filter(seen => now - seen.at <= SEEN_KEY_MS).slice(-SEEN_KEYS_KEPT);
+        askedKeys = askedKeys.filter(asked => now - asked.at <= ASKED_KEY_MS).slice(-ASKED_KEYS_KEPT);
+        for (const asked of [...askedKeys]) {
+            const seen = seenKeys.find(candidate => candidate.frame === asked.frame && sameKey(candidate.key, asked.key));
+            if (!seen) {
+                continue;
+            }
+            seenKeys.splice(seenKeys.indexOf(seen), 1);
+            askedKeys.splice(askedKeys.indexOf(asked), 1);
+            if (!holdsFocus(asked.frame)) {
+                continue;
+            }
+            const KeyEvent = asked.keys.ownerDocument.defaultView?.KeyboardEvent ?? KeyboardEvent;
+            asked.keys.dispatchEvent(new KeyEvent("keydown", { ...seen.key, bubbles: true, cancelable: true }));
+        }
+    };
+    /** Whether a context menu of this plugin's is up: the one time the keys that walk a menu cross. */
+    const menuIsUp = (): boolean => {
+        for (const entry of entries.values()) {
+            for (const state of entry.standIns.values()) {
+                if (state.kind === "contextMenu") {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    const stopKeys = input.onKey(key => {
+        const typedIn = disposed ? undefined : authorTargets().find(target => holdsFocus(target.frame));
+        if (!typedIn) {
+            return;
+        }
+        if (typedIn.frame === focusGivenTo) {
+            credit();
+        }
+        seenKeys.push({ frame: typedIn.frame, key, at: Date.now() });
+        settleKeys();
+    });
+    const stopTabs = input.onTab(() => {
+        const entered = disposed ? undefined : authorTargets().find(target => holdsFocus(target.frame));
+        if (entered) {
+            focusGivenTo = entered.frame;
+        }
+    });
+
     const Ambient = (): React.ReactElement | null => (controller.disposed ? null : <AmbientLayer controller={controller} />);
     ambientKeys.set(controller, nextAmbientKey++);
     ambientLayers.set(controller, Ambient);
     ambientChanged();
 
+    /** Take a stand-in that was not drawn off the plugin's hands: it is told it closed. */
+    const turnAway = (entry: { closed: Set<number> }, standIn: number): void => {
+        entry.closed.add(standIn);
+        if (!endpoint.closed) {
+            endpoint.send(REALM_STANDIN_EVENT, standIn, "close", []);
+        }
+    };
+    /**
+     * Hold a request for a moment: the press that asked for it may be on its way here by the
+     * other road. Shown when the press arrives; when none does, a list is told it closed and a
+     * dialog is taken for the plugin's own idea. False when there is no room to hold it.
+     */
+    function park(standIn: number, raw: unknown): boolean {
+        const waiting = parked.get(standIn);
+        if (waiting) {
+            // The same one again, with what it says now.
+            waiting.raw = raw;
+            return true;
+        }
+        if (parked.size >= REALM_STANDINS_PER_VIEW) {
+            return false;
+        }
+        parked.set(standIn, {
+            raw,
+            timer: setTimeout(() => {
+                const late = parked.get(standIn);
+                parked.delete(standIn);
+                if (!late || disposed) {
+                    return;
+                }
+                try {
+                    show(late.raw, true);
+                } catch {
+                    // Turned away, and told so.
+                }
+            }, POPUP_WAITS_MS),
+        });
+        return true;
+    }
+    function showParked(): void {
+        for (const [standIn, waiting] of [...parked]) {
+            clearTimeout(waiting.timer);
+            parked.delete(standIn);
+            try {
+                show(waiting.raw, true);
+            } catch {
+                // Said once already, when it was first asked for.
+            }
+        }
+    }
+    function show(raw: unknown, waited: boolean): void {
+        const { view, state } = sanitizeStandIn(raw, icon);
+        const entry = entries.get(view);
+        if (disposed || !entry || entry.closed.has(state.id)) {
+            return;
+        }
+        // From no view there is no place in the window that is the plugin's to draw at.
+        if (view === REALM_AMBIENT_VIEW && state.within === undefined && !REALM_AMBIENT_KINDS.includes(state.kind)) {
+            throw new Error("Outside a view a plugin can only open a dialog");
+        }
+        const up = entry.standIns.get(state.id);
+        if (up && up.kind !== state.kind) {
+            // What is counted, and what the author was shown, is the kind it was opened as.
+            throw new Error("A component Studio is drawing for a plugin cannot become another kind of component");
+        }
+        if (!up) {
+            const fields = state.kind === "wordsField";
+            const count = [...entry.standIns.values()].filter(other => (other.kind === "wordsField") === fields).length;
+            if (count >= (fields ? REALM_WORDS_FIELDS_PER_VIEW : REALM_STANDINS_PER_VIEW)) {
+                throw new Error("A view has more components open over the window than Studio draws for a plugin");
+            }
+            if (POPUP_KINDS.has(state.kind) && !budget.takePopup()) {
+                if (!waited && park(state.id, raw)) {
+                    return;
+                }
+                turnAway(entry, state.id);
+                throw new Error("A list, a menu or a picker opens only just after the author pressed or typed something of the plugin's");
+            }
+            if (DIALOG_KINDS.has(state.kind)) {
+                let dialogsUp = 0;
+                for (const other of entries.values()) {
+                    for (const shown of other.standIns.values()) {
+                        dialogsUp += DIALOG_KINDS.has(shown.kind) ? 1 : 0;
+                    }
+                }
+                if (dialogsUp >= REALM_DIALOGS_AT_ONCE) {
+                    turnAway(entry, state.id);
+                    throw new Error("A plugin has more dialogs open than Studio draws for it");
+                }
+                const terms = budget.takeDialog(waited);
+                if (terms === null) {
+                    if (!waited && park(state.id, raw)) {
+                        return;
+                    }
+                    turnAway(entry, state.id);
+                    throw new Error("A dialog the author did not ask for opens one at a time, and not straight after they closed the last");
+                }
+                dialogTerms.set(state.id, terms);
+            }
+        }
+        const origin = state.within === undefined ? entry.frame : entry.dialogs.get(state.within)?.frame;
+        if (!origin) {
+            // Opened from inside a dialog that is not up: there is no frame to say where it goes.
+            turnAway(entry, state.id);
+            throw new Error("A component opened from inside a dialog is drawn only while that dialog is up");
+        }
+        // From no view there is no rectangle that is the plugin's: what it opens is centred.
+        const placeless = view === REALM_AMBIENT_VIEW && state.within === undefined;
+        entry.standIns.set(state.id, state.kind === "wordsField"
+            // It sits where the view says, scrolled half out of the frame included; what
+            // is held to the frame is the part of it that is drawn.
+            ? { ...state, clip: clampToFrame(state.clip ?? state.rect, origin) ?? { x: 0, y: 0, width: 0, height: 0 } }
+            : {
+                ...state,
+                rect: placeless ? null : clampToFrame(state.rect, origin),
+                // Studio's own to say, and said each time: what the plugin sent says nothing of it.
+                ...(DIALOG_KINDS.has(state.kind) ? { asked: dialogTerms.get(state.id) === "asked" } : {}),
+            });
+        entry.showStandIns([...entry.standIns.values()]);
+    }
+
     return {
-        component: (ref, label) => {
+        component: (ref, label, place) => {
             if (typeof ref !== "number" || !Number.isInteger(ref) || ref <= 0) {
                 throw new Error("A view must name the component the plugin holds for it");
             }
-            // A plugin may use one component for a panel and for any number of tabs; each is
-            // named, to the author and to a screen reader, by what it was registered as.
-            const key = `${ref}:${label}`;
+            // A plugin may use one component for a panel and for any number of tabs; each is a
+            // view of its own, told apart by where it was registered and not by what it is called.
+            // What it is called can change while it is up - a title follows the editor language -
+            // and a component made anew for the new words would be another view to React: the one
+            // on screen taken down, with whatever the author had open and scrolled to in it.
+            const key = JSON.stringify([place, ref]);
             const known = wrappers.get(key);
             if (known) {
-                return known;
+                if (known.label !== label) {
+                    known.label = label;
+                    for (const renamed of [...known.renamed]) {
+                        renamed();
+                    }
+                }
+                return known.View;
             }
-            const FramedView: ViewComponent = props => (
-                controller.disposed ? null : (
-                    <WorkspacePanelErrorBoundary regionLabel={label} isolationKey={`plugin-view:${ref}`}>
+            const renamed = new Set<() => void>();
+            const onRenamed = (listener: () => void): (() => void) => {
+                renamed.add(listener);
+                return () => void renamed.delete(listener);
+            };
+            const FramedView: ViewComponent = props => {
+                // Named, to the author and to a screen reader, by what it was last registered as.
+                const title = React.useSyncExternalStore(onRenamed, () => wrapper.label);
+                return controller.disposed ? null : (
+                    <WorkspacePanelErrorBoundary regionLabel={title} isolationKey={`plugin-view:${ref}`}>
                         <FramedPluginView
                             controller={controller}
                             component={ref}
-                            title={label}
+                            title={title}
                             viewProps={props as Record<string, unknown>}
                         />
                     </WorkspacePanelErrorBoundary>
-                )
-            );
-            wrappers.set(key, FramedView);
+                );
+            };
+            const wrapper: ViewWrapper = { View: FramedView, label, renamed };
+            wrappers.set(key, wrapper);
             return FramedView;
         },
         icon,
         fallbackIcon: () => <Puzzle className="w-4 h-4" />,
+        authorActed: () => {
+            budget.acted();
+            showParked();
+        },
         methods: {
             [REALM_VIEW_FAILED]: (view: unknown, message: unknown) => {
                 const text = String(message ?? "").slice(0, REALM_NOTIFICATION_MAX_LENGTH);
                 entries.get(view as number)?.fail(text || "The view could not be drawn");
-            },
-            [REALM_VIEW_PRESSED]: (view: unknown, standIn?: unknown) => {
-                // A press inside a frame never reaches this page, so a menu or a popover left open
-                // here would stay open over it. Repeat the press on the frame itself, where
-                // everything that closes on a press elsewhere is listening.
-                const entry = entries.get(view as number);
-                const frame = typeof standIn === "number" ? entry?.dialogs.get(standIn)?.frame : entry?.frame;
-                if (!frame?.isConnected) {
-                    return;
-                }
-                options.onAuthorAct?.();
-                if (typeof PointerEvent === "function") {
-                    frame.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }));
-                }
-                frame.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
-                // And a click, for the view's own frame: it is by a click inside it that a dock or
-                // an editor group learns the author is working there - which is what `focus.area`
-                // answers in a `when`, and what decides which shortcuts are live. Without it a
-                // plugin's panel could be typed in and never be the focused one.
-                if (typeof standIn !== "number") {
-                    frame.dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
-                }
             },
             [REALM_VIEW_TIP]: (view: unknown, raw: unknown, standIn?: unknown) => {
                 const entry = entries.get(view as number);
@@ -711,78 +1151,42 @@ export function createPluginViewHost(
                 }
                 const frame = typeof standIn === "number" ? entry.dialogs.get(standIn)?.frame : entry.frame;
                 const tip = sanitizeTip(raw);
-                // Whether the pointer really is over the view is not something this page can
-                // check: it hears nothing of a pointer inside a frame, not even that it went in.
-                // So the view is taken at its word, and what bounds a bubble is the rest: it is
-                // drawn only for a view that is on screen, beside that view and nowhere else, in
-                // words alone, and it goes the moment the pointer moves over Studio's own page.
-                if (!tip || !frame?.isConnected || frame.getClientRects().length === 0) {
+                // This page hears nothing of a pointer inside a frame, but it does know which of
+                // its frames the pointer is in: a tooltip is drawn for the view the pointer is
+                // really over, and for no other - not for one the author is nowhere near, however
+                // often it asks. The rest bounds what is drawn: beside that view and nowhere else,
+                // in words alone, and gone the moment the pointer moves over Studio's own page.
+                if (!tip || !frame || !isUnderPointer(frame) || frame.getClientRects().length === 0) {
                     entry.showTip(null);
                     return;
                 }
                 entry.showTip({ ...tip, frame });
             },
             [REALM_VIEW_KEY]: (view: unknown, raw: unknown, standIn?: unknown) => {
-                if (entries.has(view as number)) {
-                    options.onAuthorAct?.();
-                }
-                // A key pressed inside a frame never reaches this page either. Repeated here it
-                // closes the dialog or menu it was pressed over, and reaches Studio's shortcuts -
-                // from an element that reads as a text field, so only the shortcuts Studio allows
-                // while typing can fire. See `RealmViewKey`.
+                // The frame asks; what is repeated is decided in `settleKeys`. See `RealmViewKey`.
                 const entry = entries.get(view as number);
                 const target = typeof standIn === "number"
                     ? entry?.dialogs.get(standIn)
-                    : entry && { frame: entry.frame, keys: entry.keys };
-                if (!target || !holdsFocus(target.frame) || typeof raw !== "object" || raw === null) {
+                    : entry && view !== REALM_AMBIENT_VIEW ? { frame: entry.frame, keys: entry.keys } : undefined;
+                const key = readKey(raw);
+                // Asked of what arrives as it was of what was sent: the frame's own filter is the
+                // plugin's to run or not.
+                if (!target || !key || !(isStudioKey(key) || (REALM_MENU_KEYS.has(key.key) && menuIsUp()))) {
                     return;
                 }
-                const key = raw as Record<string, unknown>;
-                if (typeof key.key !== "string" || key.key.length > 32) {
-                    return;
-                }
-                const KeyEvent = target.keys.ownerDocument.defaultView?.KeyboardEvent ?? KeyboardEvent;
-                target.keys.dispatchEvent(new KeyEvent("keydown", {
-                    key: key.key,
-                    code: typeof key.code === "string" ? key.code.slice(0, 32) : "",
-                    ctrlKey: key.ctrlKey === true,
-                    shiftKey: key.shiftKey === true,
-                    altKey: key.altKey === true,
-                    metaKey: key.metaKey === true,
-                    repeat: key.repeat === true,
-                    bubbles: true,
-                    cancelable: true,
-                }));
+                askedKeys.push({ ...target, key, at: Date.now() });
+                settleKeys();
             },
-            [REALM_STANDIN_SHOW]: (raw: unknown) => {
-                const { view, state } = sanitizeStandIn(raw, icon);
-                const entry = entries.get(view);
-                if (!entry || entry.closed.has(state.id)) {
-                    return;
-                }
-                // From no view there is no place in the window that is the plugin's to draw at.
-                if (view === REALM_AMBIENT_VIEW && state.within === undefined && !REALM_AMBIENT_KINDS.includes(state.kind)) {
-                    throw new Error("Outside a view a plugin can only open a dialog");
-                }
-                if (!entry.standIns.has(state.id)) {
-                    const fields = state.kind === "wordsField";
-                    const up = [...entry.standIns.values()].filter(other => (other.kind === "wordsField") === fields).length;
-                    if (up >= (fields ? REALM_WORDS_FIELDS_PER_VIEW : REALM_STANDINS_PER_VIEW)) {
-                        throw new Error("A view has more components open over the window than Studio draws for a plugin");
-                    }
-                }
-                const origin = state.within === undefined ? entry.frame : entry.dialogs.get(state.within)?.frame;
-                entry.standIns.set(state.id, state.kind === "wordsField"
-                    // It sits where the view says, scrolled half out of the frame included; what
-                    // is held to the frame is the part of it that is drawn.
-                    ? { ...state, clip: clampToFrame(state.clip ?? state.rect, origin) ?? undefined }
-                    : { ...state, rect: clampToFrame(state.rect, origin) });
-                entry.showStandIns([...entry.standIns.values()]);
-            },
+            [REALM_STANDIN_SHOW]: (raw: unknown) => show(raw, false),
             [REALM_STANDIN_HIDE]: (view: unknown, standIn: unknown) => {
                 const entry = entries.get(view as number);
                 if (!entry || typeof standIn !== "number") {
                     return;
+                }
+                const waiting = parked.get(standIn);
+                if (waiting) {
+                    clearTimeout(waiting.timer);
+                    parked.delete(standIn);
                 }
                 // A words field goes when the view stops showing it - scrolled away, its row
                 // folded. Words being typed in it at that moment are handed over first, the way
@@ -805,6 +1209,16 @@ export function createPluginViewHost(
             observer = null;
             appearanceOf = null;
             stopFollowingDelay();
+            stopPresses();
+            stopKeys();
+            stopTabs();
+            focusGivenTo = null;
+            seenKeys = [];
+            askedKeys = [];
+            for (const waiting of parked.values()) {
+                clearTimeout(waiting.timer);
+            }
+            parked.clear();
             for (const entry of entries.values()) {
                 entry.showTip(null);
             }

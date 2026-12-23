@@ -16,6 +16,10 @@ import { AppWindow, WindowConfig } from "./application/managers/window/appWindow
 import { describePermissionAsker } from "./application/managers/window/unattendedPrompt";
 import { DevModeManager } from "./application/managers/devMode/DevModeManager";
 import { devModeNetworkPolicy, readProjectNetworkSettings } from "./application/managers/devMode/devModeNetworkPolicy";
+import { devModeScriptDirectory } from "./application/managers/devMode/previewLocalFiles";
+import { holdBackWebRtc } from "./application/managers/devMode/webRtcPolicy";
+import { watchFrameInput } from "./application/managers/window/frameInput";
+import { withFrameFocusHeld } from "./application/managers/window/frameFocus";
 import { GameBuildManager } from "./application/managers/build/GameBuildManager";
 import { GameTestManager } from "./application/managers/gameTest/GameTestManager";
 import { MediaConvertManager } from "./application/managers/media/MediaConvertManager";
@@ -1730,7 +1734,7 @@ export class App extends BaseApp {
         }
 
         // Back to Launcher always goes home. A plain close (the close box, the macOS red light,
-        // Cmd+W) goes home too when `workspace.closeShowsLauncher` is on and this was the last
+        // Cmd+W) goes home too when `workspace.launcherAfterLastClose` is on and this was the last
         // workspace on screen; otherwise it stands on its own and the last-window handling takes
         // over (staying resident in the Dock on macOS, in the tray elsewhere).
         if (this.exitShowsLauncher(window, intent)) {
@@ -1763,7 +1767,7 @@ export class App extends BaseApp {
         if (intent === "launcher") {
             return true;
         }
-        if (this.globalState.get("workspace.closeShowsLauncher") !== true) {
+        if (this.globalState.get("workspace.launcherAfterLastClose") !== true) {
             return false;
         }
         return !this.liveWorkspaceWindows().some(other => other !== window);
@@ -1926,8 +1930,12 @@ export class App extends BaseApp {
     public async askServerSessionUse(projectPath: string, session: VcsServerSession): Promise<boolean | null> {
         const config = await readProjectConfigFromDir(projectPath).catch(() => null);
         const configuredName = typeof config?.name === "string" ? config.name.trim() : "";
-        // The address without its scheme: `team.example.lan:41337`, the way every server row reads.
-        const host = session.remoteOrigin.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\/+$/, "");
+        // The address people add the server by, the way every server row reads, and not the origin
+        // versions are kept at.
+        const auth = URL.canParse(session.authUrl) ? new URL(session.authUrl) : null;
+        const host = auth?.protocol === "https:"
+            ? `nlteam://${auth.hostname}:${auth.port || "443"}`
+            : session.remoteOrigin.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\/+$/, "");
         const props: WindowProps[WindowAppType.ServerSessionPrompt] = {
             projectName: configuredName || path.basename(projectPath),
             projectPath,
@@ -2023,6 +2031,9 @@ export class App extends BaseApp {
                 y: undefined,
                 frame: false,
                 ...options,
+                // A workspace window holds plugins' frames: none of them moves the keyboard's
+                // focus to itself with the author's hands elsewhere. See `frameFocus.ts`.
+                webPreferences: withFrameFocusHeld(options.webPreferences),
             },
         };
         const window = new AppWindow<WindowAppType.Workspace>(this, config, props);
@@ -2040,6 +2051,11 @@ export class App extends BaseApp {
         // a second time.
         const workspaceWebContentsId = window.getWebContents().id;
         devModeNetworkPolicy.confine(workspaceWebContentsId);
+        // That hook does not see WebRTC; see `webRtcPolicy.ts` for what this does and does not stop.
+        holdBackWebRtc(window.getWebContents());
+        // A workspace window holds plugins' frames, and its page hears nothing of what the author
+        // does inside one. It is told from here; see `frameInput.ts`.
+        watchFrameInput(window.getWebContents(), notice => window.sendIpcEvent(IPCEventType.pluginFrameInput, notice));
         // Released the way the Dev Mode policy beside it is. Electron does not hand the same id to
         // a later window, so nothing is mis-blocked by leaving it - but a set that only ever grows
         // is a lifecycle nobody is keeping, and the next reader would have to prove the id-reuse
@@ -2080,7 +2096,7 @@ export class App extends BaseApp {
         // and re-issue it via forceClose() once settled.
         //
         // The close box, the macOS red light and Cmd+W arrive here (a quit bypasses close guards).
-        // Whether the home screen follows is `workspace.closeShowsLauncher`'s call; File ▸ Back to
+        // Whether the home screen follows is `workspace.launcherAfterLastClose`'s call; File ▸ Back to
         // Launcher is its own channel and always goes home. See `handleWorkspaceExitRequest`.
         window.setCloseGuard(() => {
             this.requestWorkspaceExit(window, "close");
@@ -2521,21 +2537,22 @@ export class App extends BaseApp {
     }
 
     /**
-     * Open a Dev Mode window. `hidden` leaves it off screen and unfocused: the window an agent's
-     * play-test runs in, which the author opens from the status bar when they want to watch. It keeps
-     * rendering while hidden (no background throttling), so its frames, timers and captures run as
-     * they would on screen.
+     * Open a Dev Mode window. `appear` says how it arrives: `front` takes the focus, as the author's
+     * own launch does; `behind` shows it without taking the focus, and `hidden` leaves it off screen
+     * until the author opens it from the status bar - both for the window an agent's play-test runs in.
+     * Those keep rendering covered or hidden (no background throttling), so their frames, timers and
+     * captures run as they would in front.
      */
     async launchDevMode(
         props: WindowProps[WindowAppType.DevMode],
         options: Partial<Electron.BrowserWindowConstructorOptions> = {},
-        { hidden = false }: { hidden?: boolean } = {},
+        { appear = "front" }: { appear?: "front" | "behind" | "hidden" } = {},
     ): Promise<AppWindow<WindowAppType.DevMode>> {
         const config: WindowConfig<WindowAppType.DevMode> = {
             windowType: WindowAppType.DevMode,
             isolated: true,
             // `focus()` on a hidden window orders it front on macOS, so a hidden one must not autofocus.
-            autoFocus: !hidden,
+            autoFocus: appear === "front",
             preload: this.getPreloadScript(),
             options: {
                 minWidth: 900,
@@ -2551,7 +2568,7 @@ export class App extends BaseApp {
             },
         };
         const window = new AppWindow<WindowAppType.DevMode>(this, config, props);
-        if (hidden) {
+        if (appear !== "front") {
             window.win.webContents.setBackgroundThrottling(false);
         }
         window.setTitle(this.windowTitle("devMode"));
@@ -2563,7 +2580,15 @@ export class App extends BaseApp {
         // initial document load and every subsequent game request is governed.
         const { allowHttp, allowlist } = await readProjectNetworkSettings(props.projectPath);
         const previewWebContentsId = window.win.webContents.id;
-        devModeNetworkPolicy.apply(previewWebContentsId, { allowHttp, allowlist });
+        devModeNetworkPolicy.apply(previewWebContentsId, {
+            allowHttp,
+            allowlist,
+            // The author's disk is not the game's: its own page, and the scripts compiled for it.
+            localFiles: {
+                files: [this.getAppEntry(WindowAppType.DevMode)],
+                directories: [devModeScriptDirectory(props.projectPath)],
+            },
+        });
         window.onClose(() => devModeNetworkPolicy.release(previewWebContentsId));
 
         try {
@@ -2579,9 +2604,11 @@ export class App extends BaseApp {
         // Do not rely only on renderer `appWindowReady` + showWhenReady: if the renderer never
         // announces ready (crash, IPC timing, aborted load), the window would stay hidden while
         // DevModeManager still reports running. Show as soon as main navigation completes.
-        if (!hidden) {
+        if (appear === "front") {
             await window.show();
             window.win.focus();
+        } else if (appear === "behind") {
+            window.win.showInactive();
         }
 
         window.onKeyUp("F12", () => {

@@ -26,6 +26,7 @@ import {
     type Connection,
     type Edge,
     type FinalConnectionState,
+    type OnConnectStartParams,
     type Node,
     type NodeChange,
     type OnNodeDrag,
@@ -165,7 +166,7 @@ import {
     type BlueprintStructTypeInferenceContext,
 } from "@/lib/workspace/services/ui-editor/blueprint/graphStructTypeInference";
 import { interfaceDocumentFreezeScope } from "../../ui-editor/uiFreezeScope";
-import { BLUEPRINT_EXEC_EDGE_COLOR } from "@/lib/ui-editor/blueprint-graph-edge-style";
+import { BLUEPRINT_EXEC_EDGE_COLOR, blueprintEdgeStyle } from "@/lib/ui-editor/blueprint-graph-edge-style";
 import { useHostVisible } from "@/lib/components/layout/hostVisibility";
 import {
     blueprintWireEnds,
@@ -1964,6 +1965,24 @@ function BlueprintFlowCanvasInner({
         [commitBlueprintIr],
     );
 
+    /**
+     * A wire being drawn is the colour of the wire it will be. Written onto the canvas as the
+     * variables React Flow's own stylesheet reads, so a drag starting renders nothing.
+     */
+    const onConnectStart = useCallback((_event: MouseEvent | TouchEvent, from: OnConnectStartParams) => {
+        const source = resolveBlueprintDragConnectSource(
+            withInferredBlueprintStructTypes(irRef.current, structTypeContextRef.current),
+            from.nodeId,
+            from.handleId,
+            from.handleType,
+            variableTypeContextRef.current,
+        );
+        const style = blueprintEdgeStyle(source ? !source.isExec : false);
+        const canvas = store.getState().domNode;
+        canvas?.style.setProperty("--xy-connectionline-stroke", style.stroke);
+        canvas?.style.setProperty("--xy-connectionline-stroke-width", String(style.strokeWidth));
+    }, [store]);
+
     const onConnectEnd = useCallback(
         (event: MouseEvent | TouchEvent, connectionState: FinalConnectionState) => {
             if (!onAddNodeAtFlowPositionAndConnect || !dragConnectCreate) {
@@ -2885,6 +2904,7 @@ function BlueprintFlowCanvasInner({
                 onEdgesChange={onEdgesChange}
                 isValidConnection={isValidConnection}
                 onConnect={onConnect}
+                onConnectStart={onConnectStart}
                 onConnectEnd={onConnectEnd}
                 onNodeDragStart={onNodeDragStart}
                 onNodeDrag={onNodeDrag}

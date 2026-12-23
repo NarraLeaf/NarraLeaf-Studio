@@ -306,14 +306,14 @@ The Actions panel beside the editor lists every command, the values each one acc
 
 ### 自定义指令 · Custom commands
 
-自定义指令把几行命令保存为一条带名字的命令，在故事编辑器中像内置命令一样输入，例如 @左右摇晃 Anyo 力度=10
+自定义指令把几行指令保存为一条带名字的指令，在故事编辑器中像内置指令一样输入，例如 @左右摇晃 Anyo 力度=10
 
 - 在左侧栏「…」菜单的「自定义指令」页中新建，或在故事编辑器中选中几行，右键选择「保存为自定义指令」
-- 在命令的值的位置写 <参数名> 声明参数，例如 xoffset=<力度>；写 -<力度> 使用相反数，写 <力度=5> 设置默认值
+- 在指令的值的位置写 <参数名> 声明参数，例如 xoffset=<力度>；写 -<力度> 使用相反数，写 <力度=5> 设置默认值
 - 参数的类型与所在位置相同：数字带同样的单位和范围，选项提供同样的候选，角色位置只接受角色
 - 没有默认值的参数必须填写，漏写时该行显示为草稿
 - 修改指令后，所有调用它的行都按新内容播放；重命名不影响已有的行
-- 指令中可以使用舞台、声音、等待和变量类命令，也可以调用其他自定义指令；不能使用对白、跳转和流程命令
+- 指令中可以使用舞台、声音、等待和变量类指令，也可以调用其他自定义指令；不能使用对白、跳转和流程指令
 
 「复制为文本」和「导出到文件」会连同它调用的其他指令一起导出；在另一个项目中从剪贴板或文件导入，重名时自动编号
 
@@ -458,7 +458,7 @@ Pasting several lines into the story editor opens Paste as Rows first. It splits
 
 ### 剧本文档 · Script documents
 
-用 Word、Fountain 或电子表格写成的剧本可以导入为场景，故事也可以导出为 PDF 或 Word 格式的可读剧本
+用 Word、Fountain 或电子表格写成的剧本可以导入为场景，故事也可以导出为 PDF 或 Word 格式的剧本文档
 
 导入时先读取文件，再打开粘贴向导确定每个说话人。Word 中的标题、Fountain 中的场景标题或场景列的变化会开始一个新场景
 
@@ -470,7 +470,7 @@ Pasting several lines into the story editor opens Paste as Rows first. It splits
 
 - 行 ID 与配音录音稿中的 ID 相同
 
-Scripts written in Word, Fountain or a spreadsheet can be imported as scenes, and a story can be exported as a readable script in PDF or Word.
+Scripts written in Word, Fountain or a spreadsheet can be imported as scenes, and a story can be exported as a script document in PDF or Word.
 
 Import reads the file, then opens the paste wizard to decide who each speaker is. A heading in Word, a scene heading in Fountain or a change in the scene column starts a new scene.
 
@@ -506,10 +506,10 @@ Dev Mode can start at the current row instead of at the beginning of the scene. 
 
 「场景历史」面板列出当前场景的内容快照；快照保存在本机，不进入版本控制，也不随游戏发布
 
-- 自动快照：编辑期间按设置中的间隔，为有改动的场景各保存一份
+- 自动快照：编辑期间每 10 分钟为有改动的场景各保存一份
 - 手动快照：点击「保存快照」立即保存当前内容，不会被自动清理
 - 较早的自动快照每天保留一份，保留两周
-- 「与当前对比」列出修改、新增与删除的行
+- 「与当前比较」列出修改、新增与删除的行
 - 「恢复此快照」先为当前内容保存一份快照，再替换场景中的行；可撤销
 
 在故事行的右键菜单中选择「查看此行历史」，可查看该行在各快照中的不同版本
@@ -520,7 +520,7 @@ Dev Mode can start at the current row instead of at the beginning of the scene. 
 
 The Scene History panel lists content snapshots of the current scene. Snapshots are kept on this computer, outside version control, and are not part of the finished game.
 
-- Automatic snapshots: while editing, one per changed scene at the interval set in Settings.
+- Automatic snapshots: while editing, one per changed scene every 10 minutes.
 - Manual snapshots: Save snapshot keeps the current content now. They are never removed automatically.
 - Older automatic snapshots are thinned to one a day and kept for two weeks.
 - Compare with current lists changed, added and removed lines.
@@ -835,32 +835,32 @@ A build stops while any such file remains in the project, and lists them in the 
 角色包含名称、颜色和一组外观；外观是角色在舞台上的形象，故事行按名称在外观之间切换
 
 - 对白旁的头像由立绘生成；由运行时绘制的角色显示角色属性中的「默认对白头像」
-- 面板中的「自动截取全部对白头像」按检测模型找到的头部放置每个头像的取景；头像取景旁的「自动截取头像」只处理该头像；在角色编辑器中添加或更换立绘后，画面变化的头像自动截取，手动调整过的取景保持不变；取景之后仍可调整
+- 面板中的「自动截取全部对白头像」按检测模型找到的头部放置每个头像的取景；角色编辑器中头像下方的「自动取景」只处理该头像；在角色编辑器中添加或更换立绘后，画面变化的头像自动截取，手动调整过的取景保持不变；取景之后仍可调整
 - 角色不在舞台上时也可以发言
 
 A character has a name, a color and a set of appearances. An appearance is the character's form on stage, and story rows switch between appearances by name.
 
 - The portrait beside dialogue is generated from a sprite. A character drawn by a runtime shows the Default dialog avatar from its properties.
-- Auto-frame all dialog avatars, in the panel, places each avatar's framing on the head a detection model finds. Auto-frame avatar, beside a portrait's framing, does the same for one portrait. Adding or replacing art in the character editor frames the avatars whose pictures changed; a framing adjusted by hand is kept. The framing stays adjustable.
+- Auto-frame all dialog avatars, in the panel, places each avatar's framing on the head a detection model finds. Auto-frame, under the avatar in the character editor, does the same for one portrait. Adding or replacing art in the character editor frames the avatars whose pictures changed; a framing adjusted by hand is kept. The framing stays adjustable.
 - A character can speak without being on stage.
 
 相关主题 · Related：角色外观 · Character appearances、资产 · Assets、场景与行 · Scenes and rows
 
 ### 角色行为 · Character behaviours
 
-角色行为是角色在开始说话或停止说话时自动执行的命令，在角色属性的「角色行为」中设置，写法与故事编辑器的命令相同
+角色行为是角色在开始说话或停止说话时自动执行的指令，在角色属性的「角色行为」中设置，写法与故事编辑器的指令相同
 
 - 每句对白把在场角色分为说话与未说话两种状态：说话人进入说话状态，执行「开始说话时」；其他在场角色进入未说话状态，执行「停止说话时」。已处于该状态的角色不重复执行，因此同一角色连续说话只执行一次，刚登场还未说话的角色在别人说话时也会执行「停止说话时」
 - 旁白视为无人说话，所有在场角色进入未说话状态
 - 只有在舞台上的角色执行行为；角色登场前和退场后不执行
-- 行为中的命令与对白同时开始，不延迟文字显示；作用于同一对象的命令依次执行
-- 只能使用舞台类命令：变换、表情与外观、置于最前、镜头和音效；不能登场、退场、更换音乐或跳转
+- 行为中的指令与对白同时开始，不延迟文字显示；作用于同一对象的指令依次执行
+- 只能使用舞台类指令：变换、表情与外观、置于最前、镜头和音效；不能登场、退场、更换音乐或跳转
 
-「应用预设」写入常用的成对命令，例如不说话时变暗、说话时放大；数值以该角色的登场默认值为基准，写入后可以像普通命令一样修改，再次应用同类预设会替换原有命令；「应用到所有角色」为每个角色按各自的登场默认值写入，可一次撤销
+「应用预设」写入常用的成对指令，例如不说话时变暗、说话时放大；数值以该角色的登场默认值为基准，写入后可以像普通指令一样修改，再次应用同类预设会替换原有指令；「应用到所有角色」为每个角色按各自的登场默认值写入，可一次撤销
 
 在对白或旁白的属性中关闭「触发角色行为」后，该句不执行任何行为，说话人视为未变化
 
-对白上方手写的命令与行为设置同一角色的同一属性时，以手写的命令为准，项目检查在该行显示警告
+对白上方手写的指令与行为设置同一角色的同一属性时，以手写的指令为准，项目检查在该行显示警告
 
 Behaviours are commands a character runs automatically when it starts or stops speaking. They are set under Behaviours in the character's properties and written like commands in the story editor.
 
@@ -886,7 +886,7 @@ When a command written above a line sets the same property of the same character
 - 分层立绘：图层由差分轴上的标签控制开关，服装与表情可以独立变化
 - 由运行时绘制：Live2D Cubism、Spine 或自定义运行时绘制的模型，运行时安装在本项目中。故事行用「动作」「外观」「皮肤」「参数」设置模型的状态；「动作」循环播放，直到另一行更改，不能设为只播放一次
 
-成品立绘可批量添加姿态：「批量添加姿态」从资源库选择多张图片；「自动添加姿态」选择资源库中的一个文件夹，列出其中（含子文件夹）名称以角色前缀开头的图片，例如角色 Miki 对应 Miki_Seifuku_Frown.png。姿态名由文件名去掉前缀、按分隔符拆分后用连接符拼接得到，Miki_Seifuku_Frown 即为「Seifuku Frown」；前缀、分隔符与连接符可在对话框中修改，与所选文件夹一起按角色记住。该角色已在使用的图片默认不勾选，整次添加可一步撤销
+「姿态」旁的「从图片添加姿态」可批量添加：选择资产库中的一个文件夹，列出其中（含子文件夹）名称以角色前缀开头的图片，例如角色 Miki 对应 Miki_Seifuku_Frown.png；也可点击「选择图片」逐张挑选，不限名称。姿态名由文件名去掉前缀、按分隔符拆分后用连接符拼接得到，Miki_Seifuku_Frown 即为「Seifuku_Frown」；前缀、分隔符与连接符可在对话框中修改，与所选文件夹一起按角色记住。该角色已在使用的图片默认不勾选，整次添加可一步撤销
 
 成品立绘与分层立绘的对白头像由绘制结果生成，默认随每条差分轴变化，在轴上关闭「头像随此轴变化」后不随该轴变化；没有差分给出头像时，对白显示角色属性中的「默认对白头像」
 
@@ -898,7 +898,7 @@ A character is drawn one of three ways, chosen when the character is created. It
 - Layered sprite: layers switched by tags on axes, so a costume and an expression change independently.
 - Drawn by a runtime: a model drawn by Live2D Cubism, Spine or a custom runtime installed in this project. Story rows set its state with Motion, Appearance, Skin and Parameter; a motion loops until another row changes it and cannot be set to play once.
 
-Preset poses can be added in bulk. Add poses from images picks several images from the library; Add poses from a folder lists the images in a library folder you choose, subfolders included, whose names start with one of the character's prefixes, such as Miki_Seifuku_Frown.png for Miki. A pose is named after its file name with the prefix taken off, cut at the separators and joined again: Miki_Seifuku_Frown becomes Seifuku Frown. Prefixes, separators and the joiner can be changed in the dialog and are remembered per character, along with the folder. Images the character already uses start unticked, and the whole addition is one step of undo.
+Preset poses can be added in bulk with Add poses from images, beside Poses. It lists the images in a library folder you choose, subfolders included, whose names start with one of the character's prefixes, such as Miki_Seifuku_Frown.png for Miki. Choose images picks them one by one instead, whatever their names. A pose is named after its file name with the prefix taken off, cut at the separators and joined again: Miki_Seifuku_Frown becomes Seifuku_Frown. Prefixes, separators and the joiner can be changed in the dialog and are remembered per character, along with the folder. Images the character already uses start unticked, and the whole addition is one step of undo.
 
 For preset and layered sprites, the dialog avatar is generated from the drawn result and by default changes with every axis; an axis with Avatar varies with this axis switched off leaves it unchanged. Where no differential gives one, dialogue shows the Default dialog avatar from the character's properties.
 
@@ -1032,6 +1032,7 @@ A voice language holds one clip per line of narration and dialogue. The panel li
 - 导出和导入位于语言行的「更多」菜单中，以及该语言翻译表的工具栏上
 - 导出的文件中，翻译键所在的行列出用到该键的页面与组件
 - 界面控件上直接输入的文字与对白一样翻译，每个控件自身的文字在翻译表中各占一行；仅由数字和符号组成的文字与示例文字除外
+- 写在蓝图中的文字在翻译表中没有对应的行；蓝图中需要随语言变化的文字从「翻译键文本」取得
 - 翻译键是多个控件共用的同一句话；用到它的控件都显示它的文字，与项目是否设置了源语言无关，翻译时只翻一次
 - 移除翻译键，或粘贴、导入使用了本项目没有的键的控件时，这些控件的文字来源改为「直接输入」，保留该键的文字与译文
 - 游戏进行中切换语言会重启游戏，并回到切换时所在的那一行；项目设置中另有两种选择：重启但不保留进度，或下次启动时再应用
@@ -1043,6 +1044,7 @@ Every line can carry a translation per language. A translation is in one of four
 - Export and import are in the language row's More menu and on the toolbar of the language's translation table.
 - In an exported file, a translation key's row names the pages and components that use the key.
 - Words written directly on an interface widget are translated like a line: each widget's own words have a row in the translation table, except words made only of digits and symbols, and sample text.
+- Words typed into a blueprint have no row in the table. A blueprint takes words that follow the language from Translation Key Text
 - A translation key is words shared by every widget that names it. They show its words whether or not the project has a source language, and the key is translated once.
 - Removing a key, or bringing in widgets that use a key the project does not have, gives those widgets the key's words and translations as their own.
 - Changing language during a game restarts it and returns the player to the line they were on. Project settings offer two alternatives: restart without keeping the playthrough, or apply the next time the game is started.
@@ -1085,7 +1087,7 @@ A color or a font decided here can be used anywhere in the project. A field set 
 - 画布上的内容属于游戏，修改画布即修改发布的游戏，而非 Studio 本身
 - 选中元素后，选框下方显示其宽和高；拖动时对齐参考线只画到对齐的元素，并标出与最近一个的间距
 - 按住 Alt（Option）悬停在其他图层上，显示选中元素与该图层的距离；悬停在空白处，显示与所在容器的距离
-- 将指针移到选框四角的外侧即可拖动旋转，按住 Shift 以 15° 为步长旋转
+- 将指针移到选框四角或四边中点的外侧即可拖动旋转，按住 Shift 以 15° 为步长旋转
 - 编辑游戏界面时，画布工具栏的「游戏界面参考」可淡显其他游戏界面，位置与叠放顺序与游戏一致；参考内容不可选中或编辑
 - 编辑游戏界面时，画布工具栏的「在实时预览中查看此界面」在显示该界面的故事行处打开实时预览，对话框对应一句对白，选项对应一个菜单；画布上的修改随即显示在预览中
 - 吸附设置中开启「网格」后，移动元素时其左上角、缩放时被拖动的边落在网格上；网格从画布左上角起算，间距在同一菜单中设置，按项目保存
@@ -1097,7 +1099,7 @@ The UI editor builds the game's own screens: the main menu, save and load, the d
 - A surface belongs to the game. Changing one changes the shipped game, not Studio.
 - The selection's width and height show under it. While dragging, an alignment guide runs only as far as what it lines up, and labels the gap to the nearest of those.
 - Hold Alt (Option) over another layer to see the distances from the selection to it; over empty space, to the container the selection sits in.
-- Drag just outside a corner of the selection to rotate it; hold Shift to turn in 15° steps.
+- Drag just outside a corner, or the middle of an edge, of the selection to rotate it; hold Shift to turn in 15° steps.
 - On a game UI surface, Game UI reference in the canvas toolbar shows the other game UI faintly, in the place and stacking order the game draws it. The reference cannot be selected or edited.
 - On a game UI surface, Show this interface in the live preview in the canvas toolbar opens the live preview at a story row that shows it: a line for the dialogue box, a menu for the choices. Edits on the canvas appear in the preview as they are made.
 - With Grid on in the snap settings, a moved element's top-left corner and a resized edge land on the grid, which starts at the surface's top-left corner. The grid size is set in the same menu and kept per project.
@@ -1119,8 +1121,7 @@ The UI editor builds the game's own screens: the main menu, save and load, the d
 并排显示页面与其中的控件，每个控件连线到其逻辑通往的页面、剧情或结束操作。从页面列表的第一张卡片、页面右键菜单、蓝图总览或命令面板打开
 
 - 画布操作与蓝图编辑器相同：滚动或按住中键拖动平移，双指缩放。节点可以拖动，「重新排列」恢复自动布局
-- 「显示」在当前页面与全部页面之间切换。显示全部页面时，跳转到其他页面的连线直接连到该页面的节点
-- 每个控件是一个节点，每个去向是一个执行引脚。展开后显示蓝图预览、位置、尺寸与文字设置
+- 每个控件是一个节点，每个去向是一个执行引脚。展开后显示蓝图预览，其他设置在属性面板中修改
 - 连线读取自蓝图。虚线表示目标由连线传入，运行时才确定
 - 控件的逻辑只有一个跳转页面的步骤时，可在「跳转到」中更换页面；其他修改在蓝图中进行
 - 在预览中拖动控件即可移动。由堆叠、滚动区或列表排列的控件需在画布上移动
@@ -1129,8 +1130,7 @@ The UI editor builds the game's own screens: the main menu, save and load, the d
 Shows a page beside its controls, with a line from each control to every page, story or ending its logic leads to. Opened from the first card in the Pages list, a page's menu, the Blueprint Overview or the command palette.
 
 - The canvas works like the blueprint editor: scroll or drag with the middle button to pan, pinch to zoom. Nodes can be dragged; Arrange puts them back.
-- Show switches between one page and all pages. With all pages, a line to another page ends on that page's node.
-- Each control is a node with an exec pin per place its logic leads. Unfolded, it shows a preview of its blueprint, the position, the size and the text settings.
+- Each control is a node with an exec pin per place its logic leads. Unfolded, it shows a preview of its blueprint; its other settings are in the properties panel.
 - Lines are read from the blueprints. A dashed line means the target arrives on a wire and is only known while the game runs.
 - When a control's logic has one page step, Opens changes that page. Everything else is edited in the blueprint.
 - Dragging a control in the preview moves it. Controls arranged by a stack, a scroll area or a list are moved on the canvas.
@@ -1608,27 +1608,25 @@ A test runs the game and reports whether a condition held: that an ending can be
 
 ### 整理项目 · Cleaning up a project
 
-运行菜单中的「整理项目」一次对整个项目执行多项整理。每一项右侧显示将处理的数量，无需处理的项不可勾选
+运行菜单中的「整理项目」用于清理项目中积累的、不再使用的内容。每一项右侧显示将处理的数量，无需处理的项不可勾选
 
-- 自动截取对白头像：按检测到的头部截取头像，与角色面板中「自动截取全部对白头像」相同。已有取景的差分保持不变，勾选「覆盖已有取景」后一并重新截取
-- 清除项目缓存：删除资源缩略图以及构建、预览留在项目中的文件，需要时重新生成。预览的存档保留
-- 格式化全部蓝图：按画布上「格式化蓝图」的方式排列每张图
+- 清除项目缓存：删除资产缩略图以及构建、预览留在项目中的文件，需要时重新生成。预览的存档保留
+- 删除未使用的资产：删除故事、界面、蓝图、角色与设置均未使用的资产，勾选后列出名称。蓝图可能在运行时选取的资产单独列出，默认不勾选
 - 删除未连线的蓝图节点：删除没有任何连线且无法单独运行的节点。事件、函数入口与注释保留
 - 删除失效批注：删除对应的行已不在任何故事中的批注线程
 - 删除孤立译文：删除对应的行已不在任何故事中的译文。已停用的行的译文保留
 
-蓝图的改动在各自的蓝图编辑器中撤销，删除的批注可一步撤销。删除的译文无法恢复
+蓝图的改动在各自的蓝图编辑器中撤销，删除的资产与批注各自可一步撤销。删除的译文无法恢复
 
-Clean Up Project in the Run menu runs several tidying tasks over the whole project at once. Each row shows how much it would change; a row with nothing to change is greyed
+Clean Up Project in the Run menu takes away what has piled up in the project and nothing uses. Each row shows how much it would change; a row with nothing to change is greyed
 
-- Auto-frame dialog avatars frames avatars on the head the detector finds, as Auto-frame all in the Characters panel does. Differentials that already have a framing keep it unless Replace existing framings is ticked
 - Clear project cache deletes asset thumbnails and the files builds and previews leave in the project. They are made again when needed. Preview saves are kept
-- Format all blueprints arranges every graph as Format graph does on the canvas
+- Delete unused assets removes the assets no story, page, blueprint, character or setting uses, and lists their names when ticked. Those a blueprint may pick while the game runs are listed apart and start unticked
 - Delete unwired blueprint nodes removes nodes with no wire in or out that cannot run on their own. Event heads, function entries and comments stay
 - Delete orphaned comments removes comment threads whose row is in no story
 - Delete orphaned translations removes translations of lines that are in no story. Translations of disabled lines stay
 
-Blueprint changes undo in each blueprint's editor, and deleted comments return with one undo. Deleted translations cannot be restored
+Blueprint changes undo in each blueprint's editor, and deleted assets and comments return with one undo each. Deleted translations cannot be restored
 
 相关主题 · Related：蓝图 · Blueprints、故事行批注 · Comments on story rows、语言 · Languages、项目检查 · Project checks
 
@@ -1716,12 +1714,12 @@ Opening a version from the list shows the editors as they were at that point. Th
 
 恢复把项目中的文件替换为该版本的内容；它是版本轨道中唯一修改磁盘内容的操作
 
-- 当前状态会先记录为一个检查点，因此恢复本身可以撤销
+- 有未提交的改动时，当前状态会先记录为一个检查点；要回到恢复之前，恢复到该检查点
 - 不会删除任何版本，恢复结果作为新版本追加
 
 Restoring replaces the files in the project with that version's contents. It is the only action in the version rail that modifies what is on disk.
 
-- The current state is recorded as a checkpoint first, so a restore can itself be undone.
+- If anything has not been committed, the current state is recorded as a checkpoint first. To return to it, restore that checkpoint.
 - No version is removed. The restored state is appended as a new one.
 
 相关主题 · Related：版本控制 · Version control、查看历史版本 · Viewing an old version
@@ -1754,7 +1752,7 @@ When the same part of a file changed locally and on the server, the merge stops 
 - 服务器与版本记录使用的账号在 NarraLeaf Team 中设置，从窗口左下角或标题栏账号菜单中的「管理 Team」打开
 - 在支持实时协作的 Team 服务器上，项目在编辑时即同步，没有发送和获取
 - 团队项目打开时，不能更换服务器或退出登录；关闭项目后，可在启动器中将其转为个人项目，或在设置中退出该服务器的登录
-- 退出某服务器的登录后，使用它的团队项目无法打开，只能删除或转为个人项目
+- 退出某服务器的登录后，打开使用它的团队项目时会先提示登录；也可以不登录直接打开，此时修改仅保存在本机
 
 A project can be connected to a version control server and exchange versions with it. Nothing is sent or fetched except by an explicit action.
 
@@ -1764,7 +1762,7 @@ A project can be connected to a version control server and exchange versions wit
 - The server, and the account versions are recorded under, are set in NarraLeaf Team, opened from the bottom-left corner of the window or from Manage Team in the title bar's account menu.
 - On a Team server that supports realtime collaboration, a project is synced while it is edited and has no Send or Get.
 - While a team project is open, its server cannot be changed or signed out of. Once it is closed, convert it to a personal project from the launcher, or sign out of the server in Settings.
-- After signing out of a server, the team projects that use it cannot be opened; they can only be deleted or converted to personal projects.
+- After signing out of a server, opening a team project that uses it asks to sign in first. It can also be opened without signing in, and changes are then saved on this machine only.
 
 相关主题 · Related：版本控制 · Version control、合并冲突 · Merge conflicts、添加项目 · Adding a project、团队项目 · Team projects
 
@@ -1773,11 +1771,11 @@ A project can be connected to a version control server and exchange versions wit
 连接到支持实时协作的 Team 服务器的项目是团队项目；每次编辑都即时发送到服务器，打开该项目的所有人都能看到
 
 - 「历史版本」在标题栏的账号菜单中；项目空闲时服务器自动保存版本，「保存版本」可手动标记一个节点
-- 「查看」打开已保存的版本，不做任何修改；「与当前对比」列出此后的变更
+- 「查看」打开已保存的版本，不做任何修改；「与当前比较」列出此后的变更
 - 「恢复」为所有人恢复到较早的版本；恢复本身保存为新版本，可用同样的方式撤回
 - 离线时，修改保存在本机，重新连接后发送；未能应用的修改列在历史版本中，可逐条选择应用
 - 项目所有者决定每位成员可以编辑的部分；只读角色不能编辑
-- 本地项目不能在工作区中上传为团队项目；需通过「文件 › 导出项目」导出项目包，再在 Team 后台「项目」页的「导入项目包」中上传
+- 启动器中，本地项目的菜单里的「上传到…」把项目连同版本历史上传到当前登录的服务器，此后该项目成为团队项目；成员在网页控制台中添加
 - 启动器中的「转为个人项目」保留一份与服务器一致的副本；之后「重新连接到团队项目」把修改发回，团队同时改动的部分列出供选择
 
 A project on a Team server that supports realtime collaboration is a team project. Each edit is sent to the server as it is made, and everyone with the project open sees it.
@@ -1787,7 +1785,7 @@ A project on a Team server that supports realtime collaboration is a team projec
 - Restore applies an earlier version for everyone. It is saved as a new version and can be undone the same way.
 - Offline, edits are kept on this machine and sent after reconnecting. Edits that could not be applied are listed in the version history, and each one can be applied by choice.
 - The project's owners decide which parts each member may edit. A read-only role edits nothing.
-- A local project cannot be uploaded as a team project from the workspace. Export it as a project package with File › Export Project, then upload the package with Import a project package on the Projects page of the Team console.
+- Upload to…, in the launcher menu of a project on this machine, sends the project and its version history to the server that is signed in, and makes it a team project. Members are added in the web console.
 - Convert to personal project, in the launcher, keeps a copy consistent with the server. Reconnect to the team project later sends the changes back and lists anything the team also changed to choose from.
 
 相关主题 · Related：与服务器协作 · Working with a server、版本控制 · Version control、添加项目 · Adding a project
@@ -1828,16 +1826,16 @@ A build produces the files delivered to players. Choose the target platforms and
 
 ### NarraLeaf Player 导出 · NarraLeaf Player exports
 
-NarraLeaf Player 是运行多个游戏的启动器；Player 构建把 Web 导出包进一个 .nlgame 文件
+NarraLeaf Player 是运行多个游戏的启动器；Player 构建产出一个 .nlgame 文件。玩家需先安装 NarraLeaf Player，再用它打开该文件；资产加密与网络策略对该文件不生效，也不含 DLC
 
-- 发行者 ID 与游戏的 identifier 组成 gameId，格式为 @发行者/游戏；存档绑定它，发布后不要修改
+- 发行者 ID 与项目的标识符组成游戏 ID，格式为 @发行者/游戏；存档绑定它，发布后不要修改
 - 宽图或大图会替代启动器自动生成的磁贴；都留空时使用项目图标
 - 快速开始会跳过标题页，直接进入「开始游戏」指向的位置；标题页需要做初始化时请关闭
 - 在「项目 ▸ 设置 ▸ 签名」为 Player 指定发行者密钥后，游戏包会带上签名；Player 首次安装时记住这把密钥，之后的更新换了密钥或没有签名都会警告玩家。请备份密钥文件，并公布它的指纹供玩家核对
 
-NarraLeaf Player is a launcher that runs many games. A Player build wraps the web export in one .nlgame file.
+NarraLeaf Player is a launcher that runs many games. A Player build is one .nlgame file. Players install NarraLeaf Player first, then open the file in it. Asset encryption and the network policy do not apply to the file, and it carries no DLC.
 
-- The publisher ID and the game's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.
+- The publisher ID and the project's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.
 - A wide or large tile image replaces the generated tile in the launcher. Leave both empty to use the project icon.
 - Quick start skips the title screen and enters the Start Game target. Turn it off when the title screen does setup the story needs.
 - Point the Player row in Project ▸ Settings ▸ Signing at a publisher key and the package is signed. The Player remembers that key on first install and warns players when a later update is signed by another key or not at all. Back up the key file, and publish its fingerprint so players can compare.
@@ -2256,14 +2254,14 @@ A build that ships something using the set stops when a value it needs has no si
 
 ### 无法播放的格式 · Unplayable format
 
-Ogg 格式的音频或视频资产，按扩展名判断，并对照最近一次构建时在「构建发行包」中选择的平台检查Ogg 音频（.ogg、.oga、.opus）针对 iOS 与 Web 报告，Ogg 视频（.ogv、.ogm、.ogx）针对所有平台报告。从未构建过的项目不做该检查
+Ogg 格式的音频或视频资产，按扩展名判断，并对照最近一次构建时在「构建发行包」中选择的平台检查Ogg 音频（.ogg、.oga、.opus）针对 iOS 与 Web 报告，Ogg 视频（.ogv、.ogm、.ogx）针对所有平台报告。从未构建过的项目不做该检查；未被任何位置引用的文件不会进入构建，也不报告
 
 部分版本的 Safari 不播放 Ogg 音频，因此 iOS 构建、以及用 Safari 打开的 Web 构建中没有声音。Ogg 视频在所有平台上都只有声音，画面全黑
 
 - 在 Studio 之外将 Ogg 音频转换为 .m4a 或 .mp3，再在资产面板中右键该资产，选择「替换文件…」；使用它的位置继续有效
 - Ogg 视频在资产面板中标有「需要转换」，选择「转换文件…」会将它替换为可以播放的副本
 
-An audio or video asset in the Ogg format, judged by its extension and checked against the platforms chosen in Build for distribution for the most recent build. Ogg audio (.ogg, .oga, .opus) is reported for iOS and Web, and Ogg video (.ogv, .ogm, .ogx) for every platform. A project that has never been built is not checked.
+An audio or video asset in the Ogg format, judged by its extension and checked against the platforms chosen in Build for distribution for the most recent build. Ogg audio (.ogg, .oga, .opus) is reported for iOS and Web, and Ogg video (.ogv, .ogm, .ogx) for every platform. A project that has never been built is not checked. A file nothing uses is left out of a build and is not reported.
 
 Some versions of Safari do not play Ogg audio, so the sound is silent in the iOS build and in a Web build opened in Safari. Ogg video plays its sound over a black picture on every platform.
 
@@ -3047,6 +3045,24 @@ The node does not run in the game, and a chain that reaches it stops there.
 
 - Install or enable the plugin in the plugins panel. Project ▸ App ▸ Dependencies lists the plugins this project uses and the state of each.
 - Delete the node if the plugin is no longer used.
+
+相关主题 · Related：项目检查 · Project checks
+
+### 蓝图值中不会翻译的文字 · Untranslated text in a value blueprint
+
+项目有第二种语言时，文本或按钮的文字来自蓝图值，而写在该蓝图中的文字会到达「返回值」：写在「字符串」节点中，或写在「拼接」「格式化」等节点的卡片上。这些文字在翻译表中没有对应的行。每个蓝图只报告一次，并给出其中第一段文字
+
+控件在所有语言中都按原文显示这些文字
+
+- 文字需要随语言变化时，添加翻译键，并用「翻译键文本」取得它的文字；「格式化」可把值填入翻译过的句子
+- 文字在所有语言中都相同时，在「项目 ▸ 项目 ▸ 项目检查」中将该规则设为「关闭」
+
+In a project with a second language, a text or button takes its words from a value blueprint, and words typed into that blueprint reach its Return Value: in a String node, or on the card of a node such as Concat or Format. Those words have no row in the translation table. Each blueprint is reported once, with the first such words.
+
+The widget shows the words as written, in every language.
+
+- For words that should follow the language, add a translation key and read it with Translation Key Text. Format fills a value into a translated sentence.
+- For words that read the same in every language, set this rule to Off in Project ▸ Project ▸ Project check.
 
 相关主题 · Related：项目检查 · Project checks
 

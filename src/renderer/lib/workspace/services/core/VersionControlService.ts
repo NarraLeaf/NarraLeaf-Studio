@@ -786,13 +786,15 @@ export class VersionControlService extends Service<VersionControlService> implem
      * The question opens in a window of Studio's own and the main process records the answer;
      * this resolves once the author has given it, with where the project stands. Only the change
      * is announced - a question closed without an answer changes nothing.
+     *
+     * `remoteOrigin` asks about a server the project is not connected to yet, before it is.
      */
-    public async useServerSession(): Promise<VcsProjectServerSession> {
+    public async useServerSession(remoteOrigin?: string): Promise<VcsProjectServerSession> {
         const availability = await this.getAvailability();
         if (!availability.available) {
             throw new Error(`Version control is not available on this machine (${availability.reason})`);
         }
-        const result = await getInterface().vcs.useServerSession(this.projectPath());
+        const result = await getInterface().vcs.useServerSession(this.projectPath(), remoteOrigin);
         if (!result.success) throw vcsCallFailed(result);
         if (result.data.session !== null) this.events.emit("serverChanged", undefined);
         return result.data;
@@ -1181,6 +1183,14 @@ export class VersionControlService extends Service<VersionControlService> implem
         if (!result.success) throw vcsCallFailed(result);
         if (result.data.revision) this.afterRevision();
         return result.data.revision;
+    }
+
+    /**
+     * A revision was recorded without going through this service: the main process checkpoints the
+     * project before a build or a patch export, on its own.
+     */
+    public noteRevisionRecorded(): void {
+        this.afterRevision();
     }
 
     /**

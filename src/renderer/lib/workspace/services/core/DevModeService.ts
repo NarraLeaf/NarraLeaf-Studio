@@ -1,7 +1,7 @@
 import { Service } from "../Service";
 import { Services, type WorkspaceContext } from "../services";
 import { getInterface } from "@/lib/app/bridge";
-import type { DevModeEntry, DevModeStatus } from "@shared/types/devMode";
+import { DevModeAgentErrorCode, type DevModeEntry, type DevModeStatus } from "@shared/types/devMode";
 import { EventEmitter } from "../ui/EventEmitter";
 import { flushPendingSaves } from "../autosave/flushPendingSaves";
 import { refreshDependenciesForRun } from "./refreshDependenciesForRun";
@@ -15,7 +15,17 @@ type DevModeServiceEvents = {
 };
 
 /** Who is asking: the author (the default), or an agent's play-test tool. */
-export type DevModeCaller = { agent?: boolean; agentClient?: string };
+export type DevModeCaller = {
+    agent?: boolean;
+    agentClient?: string;
+    /** Open the agent's window off screen; the author does not have Studio follow the agent. */
+    agentHidden?: boolean;
+};
+
+/** An agent asked to start or stop Dev Mode while the author has a window of their own open. */
+export class DevModeAuthorSessionError extends Error {
+    public readonly code = DevModeAgentErrorCode.authorSession;
+}
 
 export class DevModeService extends Service<DevModeService> {
     private status: DevModeStatus = "idle";
@@ -120,8 +130,8 @@ export class DevModeService extends Service<DevModeService> {
     }
 
     /**
-     * Show the Dev Mode window. The way the author looks at a session an agent holds: its window opens
-     * hidden, and stays read-only while shown.
+     * Show the Dev Mode window. The way the author looks at a session an agent holds whose window is
+     * off screen - they closed it, or do not have Studio follow the agent; it stays read-only.
      */
     public async reveal(): Promise<boolean> {
         const result = await getInterface().devMode.reveal(this.projectPath());
@@ -167,6 +177,7 @@ export class DevModeService extends Service<DevModeService> {
             return this.status;
         }
         this.launchInFlight = true;
+        let refused: DevModeAuthorSessionError | null = null;
         // Flip to a running state up front so the toolbar Run button and the status bar react the
         // instant the user clicks — not after the flush and compile the launch entails.
         this.updateStatus("starting");
@@ -181,18 +192,26 @@ export class DevModeService extends Service<DevModeService> {
             const result = await getInterface().devMode.launch(this.projectPath(), entry, {
                 agent: caller.agent === true,
                 ...(caller.agent && caller.agentClient ? { agentClient: caller.agentClient } : {}),
+                ...(caller.agent && caller.agentHidden ? { agentHidden: true } : {}),
             });
-            if (result.success) {
+            if (!result.success && result.code === DevModeAgentErrorCode.authorSession) {
+                refused = new DevModeAuthorSessionError(result.error);
+            } else if (result.success) {
                 // The launch decides who holds the session: an agent's takes it, the author's gives it back.
                 this.updateAgentHeld(caller.agent === true && result.data.status !== "error");
                 this.updateStatus(result.data.status);
             } else {
                 this.updateStatus("error");
             }
-            return this.status;
         } finally {
             this.launchInFlight = false;
         }
+        if (refused) {
+            // Nothing was started: the bar goes back to the author's own run.
+            await this.refreshStatus();
+            throw refused;
+        }
+        return this.status;
     }
 
     /**
@@ -224,7 +243,10 @@ export class DevModeService extends Service<DevModeService> {
         if (!caller.agent && !(await this.confirmTakeOver("stop"))) {
             return this.status;
         }
-        const result = await getInterface().devMode.stop(this.projectPath());
+        const result = await getInterface().devMode.stop(this.projectPath(), caller.agent ? { agent: true } : undefined);
+        if (!result.success && result.code === DevModeAgentErrorCode.authorSession) {
+            throw new DevModeAuthorSessionError(result.error);
+        }
         if (result.success) {
             this.updateAgentHeld(false);
             this.updateStatus(result.data.status);

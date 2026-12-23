@@ -139,11 +139,13 @@ export function parseTrustedKeys(source) {
     }
     const keys = [];
     for (const line of list[1].split(/\r?\n/)) {
-        const code = line.replace(/\/\/.*$/, "").trim();
-        if (!code) {
+        const code = line.trim();
+        if (!code || code.startsWith("//")) {
             continue;
         }
-        const entry = /^(["'])([^"']*)\1,?$/.exec(code);
+        // The comment is looked for after the closing quote: "/" is a base64 character, so a key
+        // may have two of them in a row.
+        const entry = /^(["'])([^"']*)\1\s*,?\s*(?:\/\/.*)?$/.exec(code);
         if (!entry || !PUBLIC_KEY.test(entry[2])) {
             throw new Error(`updateManifestKeys.ts has an entry that is not a 32-byte base64 key on a line of its own: ${code}`);
         }

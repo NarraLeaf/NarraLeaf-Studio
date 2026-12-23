@@ -256,6 +256,10 @@ app.services.ui.editors.open(tab, groupId);
 app.services.ui.editors.close(tabId, groupId);
 ```
 
+A plugin that runs in its own frame closes only the tabs it opened: `close` with the id of any
+other tab is refused. Its own tab is closed wherever the author has moved it to, so `groupId` is
+not needed to find it.
+
 ```ts
 type EditorTabDefinition<TPayload = unknown> = {
   id: string;
@@ -268,7 +272,7 @@ type EditorTabDefinition<TPayload = unknown> = {
 };
 ```
 
-已打开的 tab 不会在插件卸载时被强制关闭（用户可见状态）。
+在帧里运行的插件停用或卸载时，它打开的 tab 一起关闭：里面的内容是插件的帧画的。内建插件在 workspace 页面里运行，打开的 tab 不会被强制关闭（用户可见状态）。
 
 ### Keybindings
 

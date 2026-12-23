@@ -27,6 +27,9 @@ import {
     BLUEPRINT_NODE_TYPE_LOCALIZATION_GET_TEXT,
     BLUEPRINT_NODE_TYPE_LOG,
     BLUEPRINT_NODE_TYPE_PAGE_GO,
+    BLUEPRINT_NODE_TYPE_DATA_RETURN_VALUE,
+    BLUEPRINT_NODE_TYPE_STRING_CONCAT,
+    BLUEPRINT_NODE_TYPE_EVENT_HEAD_INIT,
 } from "@shared/types/blueprint/graph";
 import type { SaveSchemaField } from "@shared/types/saveSchema";
 import type { StoryDocument } from "@shared/types/story";
@@ -48,7 +51,8 @@ import { ownerRefToIndexKey } from "../../workspace/services/ui-editor/blueprint
 import { listBlueprintGraphSites } from "../blueprintSites";
 import { createTestLintContext } from "../testContext";
 import type { LintContext } from "../context";
-import type { LintRule, LintRuleId } from "../types";
+import { resolveLintMessageParams, type LintRule, type LintRuleId } from "../types";
+import { createTranslator } from "@shared/i18n";
 import {
     BLUEPRINT_LINT_RULES,
     REFERENCE_KIND_BY_OPTIONS_SOURCE,
@@ -1307,6 +1311,9 @@ describe("blueprint/required-input-unwired", () => {
 
         expect(findings).toHaveLength(1);
         expect(findings[0].messageParams).toEqual({ node: "Set Text", pin: "Element" });
+        const zh = createTranslator("zh");
+        // And by the words the canvas draws them with, in whatever language that is.
+        expect(zh.t(findings[0].messageKey, resolveLintMessageParams(findings[0], zh.t, zh.tn))).toBe("设置文本 的 元素 未连接");
         expect(findings[0].location).toMatchObject({ kind: "blueprint", nodeId: "setText" });
     });
 
@@ -1453,3 +1460,57 @@ function cutOneElementEdge(document: BlueprintDocument): boolean {
     }
     return false;
 }
+
+// ---------------------------------------------------------------------------
+// blueprint/value-text-untranslated
+// ---------------------------------------------------------------------------
+
+describe("blueprint/value-text-untranslated", () => {
+    const graph = (nodes: Record<string, { type: string; params?: Record<string, unknown> }>, edges: [string, string, string, string][]): BlueprintGraphIr => ({
+        nodes: {
+            head: { id: "head", type: BLUEPRINT_NODE_TYPE_EVENT_HEAD_INIT },
+            ret: { id: "ret", type: BLUEPRINT_NODE_TYPE_DATA_RETURN_VALUE },
+            ...Object.fromEntries(Object.entries(nodes).map(([id, node]) => [id, { id, ...node }])),
+        },
+        edges: [
+            { from: { nodeId: "head", port: "then" }, to: { nodeId: "ret", port: "in" } },
+            ...edges.map(([from, out, to, input]) => ({ from: { nodeId: from, port: out }, to: { nodeId: to, port: input } })),
+        ],
+    }) as unknown as BlueprintGraphIr;
+
+    const cleared = graph({
+        text: { type: BLUEPRINT_NODE_TYPE_STRING_CONCAT, params: { a: "通关次数：" } },
+        count: { type: "blueprint.variable.persistent.get", params: { name: "clears" } },
+    }, [["count", "value", "text", "b"], ["text", "result", "ret", "value"]]);
+
+    function context(ir: BlueprintGraphIr, options: { propPath?: string; targetLocales?: string[] } = {}): LintContext {
+        const document = documentWithGraphs({ events: { init: ir } });
+        document.blueprints.bp1.owner = { kind: "widgetValue", surfaceId: "s1", elementId: "e1", propPath: options.propPath ?? "text" };
+        return createTestLintContext({
+            blueprintDocument: document,
+            localization: { sourceLocale: "zh", targetLocales: options.targetLocales ?? ["zh", "en"], documents: new Map() },
+        });
+    }
+
+    it("names the words a value blueprint hands a text, and the node they are typed on", async () => {
+        const findings = await run("blueprint/value-text-untranslated", context(cleared));
+        expect(findings).toHaveLength(1);
+        expect(findings[0]).toMatchObject({ messageParams: { text: "通关次数：" }, location: { nodeId: "text" } });
+        expect(rule("blueprint/value-text-untranslated").defaultSeverity).toBe("info");
+    });
+
+    it("is silent with one language, and about a prop that is not words", async () => {
+        expect(await run("blueprint/value-text-untranslated", context(cleared, { targetLocales: ["zh"] }))).toEqual([]);
+        expect(await run("blueprint/value-text-untranslated", context(cleared, { propPath: "visible" }))).toEqual([]);
+    });
+
+    it("leaves out strings the player does not read", async () => {
+        const looked = graph({
+            key: { type: BLUEPRINT_NODE_TYPE_LITERAL_STRING, params: { value: "menu.clears" } },
+            read: { type: "blueprint.localization.keyText", params: { key: "menu.clears" } },
+            unused: { type: BLUEPRINT_NODE_TYPE_LITERAL_STRING, params: { value: "Draft" } },
+            joined: { type: BLUEPRINT_NODE_TYPE_STRING_CONCAT, params: { b: ": 1" } },
+        }, [["key", "value", "read", "key"], ["read", "text", "joined", "a"], ["joined", "result", "ret", "value"]]);
+        expect(await run("blueprint/value-text-untranslated", context(looked))).toEqual([]);
+    });
+});

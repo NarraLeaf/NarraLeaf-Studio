@@ -92,6 +92,7 @@ import {
     describeCharacter,
     findCharacter,
     readEntrance,
+    artChangeOn,
     type EntranceInput,
 } from "./castTools";
 import { behaviourLinesOf } from "./characterBehaviourText";
@@ -271,8 +272,8 @@ async function writeLayered(tool: Pick<AgentToolContext, "ctx" | "request" | "fo
     const draft = character ? Character.fromJSON(character.toJSON()) : cast.draftCharacter(input.characterRef, "layered");
     draft.profile.appearance.adopt(appearance);
     const previousCanvas = previous?.kind === "layered" ? previous.canvas : null;
-    const artChanged = created || previous?.kind !== "layered"
-        || previousCanvas?.width !== appearance.canvas?.width || previousCanvas?.height !== appearance.canvas?.height;
+    const artChanged = artChangeOn(character, created || previous?.kind !== "layered"
+        || previousCanvas?.width !== appearance.canvas?.width || previousCanvas?.height !== appearance.canvas?.height);
     const stage = stageSize(ctx);
     const fitting = entranceNeedsFit(draft.profile, input.entrance, artChanged)
         ? await readEntranceFit(ctx, draft, appearance.canvas ?? null, input.entrance)

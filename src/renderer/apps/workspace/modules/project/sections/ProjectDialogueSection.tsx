@@ -9,6 +9,7 @@
 import { useMemo } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import {
     AUTO_FORWARD_DEFAULT_PAUSE_MAX,
     AUTO_FORWARD_DEFAULT_PAUSE_MIN,
@@ -24,7 +25,7 @@ import type { ProjectSectionProps } from "./types";
 export function ProjectDialogueSection({ projectService, uiService, config, onConfigChange }: ProjectSectionProps) {
     const { t } = useTranslation();
     // The field sits in a bare shell, which does not read the freeze itself.
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     // The panel is keep-alive and the config can be replaced underneath it (a VCS restore, another
     // surface writing the same file), so the stored value stays the source of truth for the row.
     const stored = useMemo(() => normalizeDialogueConfiguration(config.app?.dialogue), [config.app?.dialogue]);

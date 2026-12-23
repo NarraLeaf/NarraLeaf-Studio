@@ -33,22 +33,69 @@ export type RealmEndpoint = {
      * call into one of its functions, or the answer to a call it made. Whatever the hook sends
      * therefore arrives first. Studio's side uses it to bring the mirror up to date, so a plugin
      * never runs against values older than the event it is reacting to.
+     *
+     * Told which of the two it is about to be. A call is this side's own doing and happens as often
+     * as this side makes one; an answer goes out for every call the other side cares to make.
      */
-    setBeforeDeliver(hook: (() => void) | null): void;
+    setBeforeDeliver(hook: ((what: RealmDelivery) => void) | null): void;
+    /**
+     * Take charge of the functions that came in with the call being handled, and get back what lets
+     * them go: this side forgets its stubs for them, and tells the other side to forget the
+     * functions behind them.
+     *
+     * A function that crosses is otherwise kept at both ends for as long as the channel is open,
+     * because nothing here can tell when the last use of it was. A registration can: what came in
+     * with it is called while it stands and never after. Asked from inside an exposed method,
+     * before it first waits for anything - afterwards the call is no longer the one being handled.
+     */
+    holdArguments(): () => void;
     /** Stop: pending calls reject, later calls reject, the port is closed. */
     close(reason?: string): void;
     readonly closed: boolean;
 };
+
+/** What {@link RealmEndpoint.setBeforeDeliver} is run ahead of. */
+export type RealmDelivery = "call" | "answer";
 
 export type RealmEndpointOptions = {
     /** Which side this is, for error messages. */
     label: string;
     /** A call or callback that failed with nobody waiting on it. */
     onError?: (what: string, error: Error) => void;
+    /**
+     * How many values one message from the other side may hold; see `WIRE_DEFAULT_MAX_VALUES`.
+     * Studio's end leaves it out. A plugin's frame raises it, because what it receives is
+     * Studio's own - the asset catalogue of a large project among it.
+     */
+    maxIncomingValues?: number;
 };
 
 /** How many of the other side's functions one endpoint will hold stubs for. */
 const MAX_IMPORTED_FUNCTIONS = 50_000;
+/** How many of the other side's signals it will follow at once, and how many early aborts it remembers. */
+const MAX_IMPORTED_SIGNALS = 10_000;
+const MAX_EARLY_ABORTS = 1000;
+
+/**
+ * A function of this side's that the other side may call, and how many times it was handed over.
+ *
+ * The count is what makes letting go safe. "Forget function 7" can cross with a message that hands
+ * 7 over again, and forgetting it then would leave the other side holding a stub for nothing. So
+ * the other side says how many times it was handed it, and it goes only when that is every time.
+ */
+type ExportedFunction = { fn: (...args: unknown[]) => unknown; handedOver: number };
+
+/** The other side's function, as this side holds it. */
+type ImportedFunction = {
+    stub: (...args: unknown[]) => unknown;
+    /** How many times it has arrived. */
+    arrived: number;
+    /** How many registrations hold it; see `holdArguments`. */
+    holders: number;
+    /** It arrived with something nobody took charge of, so nobody can say when it is done with. */
+    kept: boolean;
+    released: boolean;
+};
 
 type Message =
     | { t: "call"; id: number; method: string; args: unknown[] }
@@ -56,7 +103,9 @@ type Message =
     | { t: "invoke"; id: number; fn: number; args: unknown[] }
     | { t: "ok"; id: number; value: unknown }
     | { t: "err"; id: number; name: string; message: string }
-    | { t: "abort"; signal: number };
+    | { t: "abort"; signal: number }
+    /** These functions of yours will not be called again: each by its id, and how often it arrived. */
+    | { t: "release"; fns: Array<[id: number, arrived: number]> };
 
 function asError(value: unknown): Error {
     return value instanceof Error ? value : new Error(String(value));
@@ -89,21 +138,26 @@ function callablePromise(promise: Promise<unknown>): (...args: unknown[]) => unk
 export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptions): RealmEndpoint {
     const methods = new Map<string, RealmMethod>();
     const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
-    const exportedFunctions = new Map<number, (...args: unknown[]) => unknown>();
+    const exportedFunctions = new Map<number, ExportedFunction>();
     const exportedFunctionIds = new WeakMap<object, number>();
     const exportedSignalIds = new WeakMap<AbortSignal, number>();
-    const importedFunctions = new Map<number, (...args: unknown[]) => unknown>();
+    const importedFunctions = new Map<number, ImportedFunction>();
     const importedSignals = new Map<number, AbortController>();
+    /** Signals that aborted before the message that carries them was read. */
+    const abortedEarly = new Set<number>();
+    /** The functions that came in with the message being handled now; null between messages. */
+    let arriving: Set<number> | null = null;
     let nextId = 1;
     let closed = false;
-    let beforeDeliver: (() => void) | null = null;
+    let beforeDeliver: ((what: RealmDelivery) => void) | null = null;
+    const incoming = { maxValues: options.maxIncomingValues };
 
-    const runBeforeDeliver = (): void => {
+    const runBeforeDeliver = (what: RealmDelivery): void => {
         if (!beforeDeliver || closed) {
             return;
         }
         try {
-            beforeDeliver();
+            beforeDeliver(what);
         } catch (error) {
             options.onError?.("before deliver", asError(error));
         }
@@ -123,12 +177,14 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
     const exports: WireExports = {
         exportFunction: fn => {
             const known = exportedFunctionIds.get(fn);
-            if (known !== undefined) {
+            const held = known === undefined ? undefined : exportedFunctions.get(known);
+            if (known !== undefined && held) {
+                held.handedOver += 1;
                 return known;
             }
             const id = nextId++;
             exportedFunctionIds.set(fn, id);
-            exportedFunctions.set(id, fn);
+            exportedFunctions.set(id, { fn, handedOver: 1 });
             return id;
         },
         exportSignal: signal => {
@@ -164,38 +220,115 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
 
     const imports: WireImports = {
         importFunction: id => {
-            const known = importedFunctions.get(id);
-            if (known) {
-                return known;
+            let held = importedFunctions.get(id);
+            if (!held) {
+                if (importedFunctions.size >= MAX_IMPORTED_FUNCTIONS) {
+                    throw new RealmWireError("The other realm passed more functions than one channel holds", "");
+                }
+                const fresh: ImportedFunction = {
+                    arrived: 0,
+                    holders: 0,
+                    kept: false,
+                    released: false,
+                    stub: (...args) => {
+                        if (fresh.released) {
+                            const gone = Promise.reject(new Error(`${options.label}: a function was called after what it came with was taken back`));
+                            gone.catch(error => report("callback", error));
+                            return callablePromise(gone);
+                        }
+                        runBeforeDeliver("call");
+                        const answer = request(
+                            callId => ({ t: "invoke", id: callId, fn: id, args: encodeWire(args, exports, "arguments") as unknown[] }),
+                            "callback",
+                        );
+                        // Observed here so a callback nobody awaits does not surface as an unhandled
+                        // rejection; a caller that does await still receives the failure.
+                        answer.catch(error => report("callback", error));
+                        return callablePromise(answer);
+                    },
+                };
+                held = fresh;
+                importedFunctions.set(id, held);
             }
-            if (importedFunctions.size >= MAX_IMPORTED_FUNCTIONS) {
-                throw new RealmWireError("The other realm passed more functions than one channel holds", "");
+            held.arrived += 1;
+            if (arriving) {
+                arriving.add(id);
+            } else {
+                held.kept = true;
             }
-            const stub = (...args: unknown[]): unknown => {
-                runBeforeDeliver();
-                const answer = request(
-                    callId => ({ t: "invoke", id: callId, fn: id, args: encodeWire(args, exports, "arguments") as unknown[] }),
-                    "callback",
-                );
-                // Observed here so a callback nobody awaits does not surface as an unhandled
-                // rejection; a caller that does await still receives the failure.
-                answer.catch(error => report("callback", error));
-                return callablePromise(answer);
-            };
-            importedFunctions.set(id, stub);
-            return stub;
+            return held.stub;
         },
         importSignal: (id, aborted) => {
-            let controller = importedSignals.get(id);
-            if (!controller) {
-                controller = new AbortController();
-                importedSignals.set(id, controller);
-            }
-            if (aborted && !controller.signal.aborted) {
+            const known = importedSignals.get(id);
+            if (aborted || abortedEarly.has(id)) {
+                // Nothing more will ever be said about it, so there is nothing to remember it for.
+                abortedEarly.delete(id);
+                importedSignals.delete(id);
+                const controller = known ?? new AbortController();
                 controller.abort();
+                return controller.signal;
             }
+            if (known) {
+                return known.signal;
+            }
+            if (importedSignals.size >= MAX_IMPORTED_SIGNALS) {
+                throw new RealmWireError("The other realm passed more signals than one channel follows", "");
+            }
+            const controller = new AbortController();
+            importedSignals.set(id, controller);
             return controller.signal;
         },
+    };
+
+    /**
+     * Read a message's arguments and hand them to what it is for, knowing which functions came with
+     * them. Whatever nobody took charge of by the time the handler has returned - or thrown: it may
+     * have put some of them to use first - is kept until the channel closes.
+     */
+    const handle = (args: unknown, run: (args: unknown[]) => unknown): unknown => {
+        const mine = new Set<number>();
+        arriving = mine;
+        try {
+            const decoded = decodeArgs(args);
+            return run(decoded);
+        } finally {
+            arriving = null;
+            for (const id of mine) {
+                const held = importedFunctions.get(id);
+                if (held && held.holders === 0) {
+                    held.kept = true;
+                }
+            }
+        }
+    };
+    const holdArguments = (): (() => void) => {
+        const mine = arriving ? [...arriving].flatMap(id => {
+            const held = importedFunctions.get(id);
+            return held ? [{ id, held }] : [];
+        }) : [];
+        for (const { held } of mine) {
+            held.holders += 1;
+        }
+        let done = false;
+        return () => {
+            if (done || closed) {
+                return;
+            }
+            done = true;
+            const gone: Array<[number, number]> = [];
+            for (const { id, held } of mine) {
+                held.holders -= 1;
+                if (held.holders > 0 || held.kept) {
+                    continue;
+                }
+                held.released = true;
+                importedFunctions.delete(id);
+                gone.push([id, held.arrived]);
+            }
+            if (gone.length > 0) {
+                post({ t: "release", fns: gone });
+            }
+        };
     };
 
     const answer = (id: number, run: () => unknown): void => {
@@ -205,7 +338,7 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
             .then(run)
             .then(value => {
                 const encoded = encodeWire(value, exports, "result");
-                runBeforeDeliver();
+                runBeforeDeliver("answer");
                 post({ t: "ok", id, value: encoded });
             })
             .catch(error => {
@@ -222,7 +355,7 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
         if (!Array.isArray(args)) {
             throw new RealmWireError("Arguments must arrive as a list", "");
         }
-        return decodeWire(args, imports) as unknown[];
+        return decodeWire(args, imports, incoming) as unknown[];
     };
 
     const receive = (data: unknown): void => {
@@ -241,7 +374,7 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
                     if (!handler) {
                         throw new Error(`${options.label}: no such method: ${String(method)}`);
                     }
-                    return handler(...decodeArgs(args));
+                    return handle(args, decoded => handler(...decoded));
                 });
                 return;
             }
@@ -253,7 +386,7 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
                         if (!handler) {
                             throw new Error(`${options.label}: no such method: ${String(method)}`);
                         }
-                        return handler(...decodeArgs(args));
+                        return handle(args, decoded => handler(...decoded));
                     })
                     .catch(error => report(String(method), error));
                 return;
@@ -268,7 +401,7 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
                     if (!target) {
                         throw new Error(`${options.label}: no such callback`);
                     }
-                    return target(...decodeArgs(args));
+                    return target.fn(...decodeArgs(args));
                 });
                 return;
             }
@@ -280,7 +413,7 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
                 }
                 pending.delete(id);
                 try {
-                    waiting.resolve(decodeWire(value, imports));
+                    waiting.resolve(decodeWire(value, imports, incoming));
                 } catch (error) {
                     waiting.reject(asError(error));
                 }
@@ -302,13 +435,34 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
             }
             case "abort": {
                 const { signal } = message as Extract<Message, { t: "abort" }>;
-                let controller = importedSignals.get(signal);
-                if (!controller && Number.isSafeInteger(signal)) {
+                const controller = importedSignals.get(signal);
+                if (controller) {
+                    importedSignals.delete(signal);
+                    controller.abort();
+                } else if (Number.isSafeInteger(signal)) {
                     // The abort can overtake the message that carries the signal.
-                    controller = new AbortController();
-                    importedSignals.set(signal, controller);
+                    abortedEarly.add(signal);
+                    if (abortedEarly.size > MAX_EARLY_ABORTS) {
+                        abortedEarly.delete(abortedEarly.values().next().value as number);
+                    }
                 }
-                controller?.abort();
+                return;
+            }
+            case "release": {
+                const { fns } = message as Extract<Message, { t: "release" }>;
+                for (const entry of Array.isArray(fns) ? fns : []) {
+                    const [id, arrived] = Array.isArray(entry) ? entry as unknown[] : [];
+                    const exported = exportedFunctions.get(id as number);
+                    if (!exported || !Number.isSafeInteger(arrived)) {
+                        continue;
+                    }
+                    // Handed over again since: the other side has it anew, and has said only that
+                    // it is done with the times before.
+                    exported.handedOver -= arrived as number;
+                    if (exported.handedOver <= 0) {
+                        exportedFunctions.delete(id as number);
+                    }
+                }
                 return;
             }
             default:
@@ -356,6 +510,7 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
         setBeforeDeliver: hook => {
             beforeDeliver = hook;
         },
+        holdArguments,
         close: reason => {
             if (closed) {
                 return;
@@ -373,6 +528,7 @@ export function createRealmEndpoint(port: RealmPort, options: RealmEndpointOptio
                 controller.abort();
             }
             importedSignals.clear();
+            abortedEarly.clear();
             port.onmessage = null;
             port.close?.();
         },

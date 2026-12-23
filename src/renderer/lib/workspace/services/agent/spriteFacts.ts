@@ -17,7 +17,7 @@ import type { Character } from "../character/Character";
 import { isPuppetAppearance } from "../character/types";
 import { assetsService } from "./agentLookups";
 import { readImageAlpha, type ImageAlphaFacts } from "./imageAlpha";
-import { framedEntrance, opaqueBounds, stageSizeOf, standingEntrance, type EntranceMatch, type PixelSize, type SpriteMeasure } from "./spriteStage";
+import { framedEntrance, opaqueBounds, sharedCastScale, stageSizeOf, standingEntrance, type EntranceMatch, type PixelSize, type SpriteMeasure } from "./spriteStage";
 import type { StoryTransformProps } from "@shared/types/story";
 import type { CharacterService } from "../core/CharacterService";
 import type { PortraitCrop } from "../character/types";
@@ -191,12 +191,14 @@ function sameProps(a: StoryTransformProps | undefined, b: StoryTransformProps | 
 /**
  * Whether `current` is what Studio fitted to the look `before` rather than numbers an author chose:
  * the framing it computes now (with and without the head), the one it computed before it measured
- * the figure, the standing fit the agent tools used to give, or a same-sized cast member's defaults.
- * Only defaults that pass are refitted when the art changes; an author's are kept.
+ * the figure, or the standing fit the agent tools used to give. Only defaults that pass are refitted
+ * when the art changes; an author's are kept.
+ *
+ * Matching a same-sized cast member is not proof: an author who set two characters alike by hand
+ * looks exactly the same, and lost those numbers on the next picture.
  */
 async function fittedByStudio(
     ctx: WorkspaceContext,
-    character: Character,
     current: StoryTransformProps,
     before: DefaultLook,
     stage: PixelSize,
@@ -211,7 +213,6 @@ async function fittedByStudio(
     const candidates: StoryTransformProps[] = [framedEntrance(size, stage), standingEntrance(size, stage)];
     if (measured) candidates.push(framedEntrance(size, stage, measured));
     if (silhouette) candidates.push(framedEntrance(size, stage, silhouette));
-    candidates.push(...(await castEntranceMatches(ctx, character, size)).map(match => match.props));
     return candidates.some(candidate => sameProps(candidate, current));
 }
 
@@ -220,9 +221,11 @@ async function fittedByStudio(
  * undefined to leave them. Run after an author adds or replaces art, so they need not press anything.
  *
  * - Nothing changed in the default look (another pose got art, say): left.
- * - No defaults yet, or defaults Studio fitted to the previous art ({@link fittedByStudio}): fitted -
- *   a same-sized cast member's defaults when there is one, so heights stay comparable; otherwise the
- *   framing measured on her figure, head included.
+ * - The character's first art and no defaults yet, or defaults Studio fitted to the previous art
+ *   ({@link fittedByStudio}): fitted - a same-sized cast member's scale and baseline when there is
+ *   one, so heights stay comparable; otherwise the framing measured on her figure, head included.
+ * - Art replaced on a character with no defaults: left. Every row that brings her on was placed
+ *   against her having none, and writing some would move all of them.
  * - Defaults the author chose: left.
  */
 export async function entranceAfterArtChange(
@@ -241,12 +244,9 @@ export async function entranceAfterArtChange(
     }
     const stage = stageSize(ctx);
     const current = character.profile.getEntranceTransform();
-    if (current !== undefined) {
-        const refit = before !== null && before.layers.length > 0
-            && await fittedByStudio(ctx, character, current, before, stage, detectHead);
-        if (!refit) {
-            return undefined;
-        }
+    const hadArt = before !== null && before.layers.length > 0;
+    if (current === undefined ? hadArt : !hadArt || !await fittedByStudio(ctx, current, before, stage, detectHead)) {
+        return undefined;
     }
     const sprite = await lookSize(ctx, after);
     if (!sprite) {
@@ -254,7 +254,7 @@ export async function entranceAfterArtChange(
     }
     const [match] = await castEntranceMatches(ctx, character, sprite);
     if (match) {
-        return structuredClone(match.props);
+        return sharedCastScale(match.props);
     }
     return framedEntrance(sprite, stage, (await measureLayers(ctx, after.layers, detectHead)) ?? undefined);
 }

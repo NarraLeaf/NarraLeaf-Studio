@@ -92,6 +92,38 @@ describe("fitting the entrance after art is added", () => {
         expect(await entranceAfterArtChange(ctx, mio, before)).toEqual(tuned);
     });
 
+    it("leaves a character with art and no defaults alone when her art is replaced", async () => {
+        const mio = character("mio", "tall");
+        const ctx = harness([mio]);
+        for (const art of ["tall2", "wide"]) {
+            const before = captureDefaultLook(mio);
+            giveArt(mio, art);
+            expect(await entranceAfterArtChange(ctx, mio, before)).toBeUndefined();
+        }
+    });
+
+    it("takes a cast member's scale and baseline, not where she stands or how she looks", async () => {
+        const aoi = character("aoi", "tall");
+        aoi.profile.setEntranceTransform({ zoom: 0.62, scaleX: -1, opacity: 0.5, position: { xalign: 0.2, yalign: 0.5, xoffset: 40, yoffset: -300 } });
+        const mio = character("mio");
+        const ctx = harness([aoi, mio]);
+        const before = captureDefaultLook(mio);
+        giveArt(mio, "tall2");
+        expect(await entranceAfterArtChange(ctx, mio, before)).toEqual({ zoom: 0.62, position: { xalign: 0.5, yalign: 0.5, yoffset: -300 } });
+    });
+
+    it("keeps numbers an author gave two same-sized characters", async () => {
+        const mine = { zoom: 0.62, position: { xalign: 0.5, yalign: 0.5, yoffset: -300 } };
+        const aoi = character("aoi", "tall");
+        aoi.profile.setEntranceTransform(mine);
+        const mio = character("mio", "tall2");
+        mio.profile.setEntranceTransform(mine);
+        const ctx = harness([aoi, mio]);
+        const before = captureDefaultLook(mio);
+        giveArt(mio, "wide");
+        expect(await entranceAfterArtChange(ctx, mio, before)).toBeUndefined();
+    });
+
     it("leaves the defaults when the default look did not change", async () => {
         const mio = character("mio", "tall");
         const ctx = harness([mio]);

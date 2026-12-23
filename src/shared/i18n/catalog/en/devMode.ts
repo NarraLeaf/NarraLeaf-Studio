@@ -10,7 +10,7 @@ export const devMode = {
     agentHandBack: "Continue",
     dismiss: "Dismiss",
     surfaceUnavailable: "Surface not available",
-    waitingPayload: "Waiting for Dev Mode payload…",
+    waitingPayload: "Loading the game…",
     surfaceNotFound: "Surface not found: {surfaceId}",
     // Said by the three places that point Studio at a row: the Issues panel, the debug menu,
     // and a timeline row. Held once - three copies of one sentence is how they drift apart.
@@ -81,7 +81,7 @@ export const devMode = {
         // rather than for the window, because what the author is after is the line.
         locateRow: "Open this line in Studio",
         // A picture of the game sent to the workspace, which asks for a note and opens a Team thread.
-        playtestFeedback: "Send a playtest note",
+        playtestFeedback: "Send playtest feedback",
         skipToNextChoice: "Skip to next choice",
         skipToNextChoiceBusy: "Skipping…",
         // Takes the debug button off the game for this window. The item shows its own chord, which
@@ -174,7 +174,7 @@ export const devMode = {
         unreadable: "This save could not be read",
         contents: "Contents",
         noStory: "No story is running, so namespaces cannot be named",
-        savedScope: "Var",
+        savedScope: "Saved variables",
         unclaimed: "Unclaimed keys",
         visited: "Visited",
         visitedScenes: "Scenes",
@@ -188,7 +188,7 @@ export const devMode = {
         gameUnchanged: "The running game is unchanged.",
         gameRestored: "The running game was put back.",
         gameLost: "The running game could not be put back.",
-        persistent: "Persistent",
+        persistent: "Persistent variables",
         noPersistent: "No persistent variables declared",
         otherKeys: "Other keys",
     },

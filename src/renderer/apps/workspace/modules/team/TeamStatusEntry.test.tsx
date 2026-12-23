@@ -79,6 +79,7 @@ function cell(overrides: Partial<VersionSurface> = {}, { agent = false }: { agen
         syncState: null,
         serverSession: null,
         availableSession: null,
+        availableDeclined: false,
         signIn: null,
         checkRemote: vi.fn(),
         setRemote: vi.fn(() => Promise.resolve(true)),
@@ -189,8 +190,14 @@ describe("the round trip", () => {
         expect(figure?.className).toContain("text-danger");
     });
 
+    it("is not in the bar while the server is near, only in the cell's tooltip", () => {
+        latency.current = { median: 3, last: 3 };
+        cell({ serverSession: signedIn() });
+        expect(document.querySelector("[data-team-latency]")).toBeNull();
+    });
+
     it("takes the cell's ink over an agent wash, where its colours cannot be read", () => {
-        latency.current = { median: 120, last: 110 };
+        latency.current = { median: 220, last: 210 };
         cell({ serverSession: signedIn() }, { agent: true });
         expect(document.querySelector("[data-team-latency]")?.className)
             .not.toMatch(/text-(fg-subtle|warning|danger)/);

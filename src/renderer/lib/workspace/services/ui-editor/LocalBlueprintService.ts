@@ -41,6 +41,7 @@ import type { TranslationKey } from "@shared/i18n";
 import { RendererError } from "@shared/utils/error";
 import { EventEmitter } from "../ui/EventEmitter";
 import { HistoryService } from "../history/HistoryService";
+import { mergeRecordStep } from "../history/mergeRecordStep";
 import { blueprintHistoryScope, HistoryScopeKind, historyScopeParts, isHistoryScopeOf } from "../history/historyScopes";
 import { Service } from "../Service";
 import { Services, ILocalBlueprintService, WorkspaceContext } from "../services";
@@ -345,7 +346,7 @@ export class LocalBlueprintService extends Service<LocalBlueprintService> implem
             id: blueprintHistoryScope(blueprintId),
             label: { key: "workspace.history.scope.blueprint" as TranslationKey },
             capture: () => this.captureBlueprintHistorySnapshot(blueprintId),
-            apply: snapshot => this.restoreBlueprintHistorySnapshot(snapshot),
+            apply: (snapshot, from) => this.restoreBlueprintHistorySnapshot(snapshot, from),
             limit: this.historyLimit,
         });
         this.registeredHistoryScopes.set(blueprintId, dispose);
@@ -1354,7 +1355,7 @@ export class LocalBlueprintService extends Service<LocalBlueprintService> implem
         });
     }
 
-    private restoreBlueprintHistorySnapshot(snapshot: BlueprintEditorHistorySnapshot): void {
+    private restoreBlueprintHistorySnapshot(snapshot: BlueprintEditorHistorySnapshot, from: BlueprintEditorHistorySnapshot): void {
         const graph = this.getContext().services.get<UIGraphService>(Services.UIGraph);
 
         graph.applyGraphMutation(document => {
@@ -1373,13 +1374,20 @@ export class LocalBlueprintService extends Service<LocalBlueprintService> implem
             }
             assertValidBlueprintDocument(bpDoc);
         });
+        // Both tables belong to the project, and every blueprint's stack and the variables panel's
+        // edit them. Only what this step changed goes back, or one Ctrl+Z here would take back every
+        // variable made anywhere else since.
         const registryService = this.getVariableRegistryService();
-        if (JSON.stringify(registryService.getRegistry()) !== JSON.stringify(snapshot.registry)) {
-            registryService.replaceRegistry(cloneBlueprintHistoryValue(snapshot.registry));
+        const registry = registryService.getRegistry();
+        const entries = mergeRecordStep(registry.entries, from.registry.entries, snapshot.registry.entries);
+        if (entries !== registry.entries) {
+            registryService.replaceRegistry({ ...registry, entries });
         }
         const saveSchemaService = this.getSaveSchemaService();
-        if (JSON.stringify(saveSchemaService.getSchema()) !== JSON.stringify(snapshot.saveSchema)) {
-            saveSchemaService.replaceSchema(cloneBlueprintHistoryValue(snapshot.saveSchema));
+        const schema = saveSchemaService.getSchema();
+        const fields = mergeRecordStep(schema.fields, from.saveSchema.fields, snapshot.saveSchema.fields);
+        if (fields !== schema.fields) {
+            saveSchemaService.replaceSchema({ ...schema, fields });
         }
     }
 

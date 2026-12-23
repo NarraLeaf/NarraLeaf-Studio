@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef } from "react";
-import { ExternalLink } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ExternalLink, X } from "lucide-react";
+import { useFloatingLayer, useHostDocument } from "@/lib/components/layout";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils/cn";
 import { getInterface } from "@/lib/app/bridge";
@@ -63,8 +65,70 @@ const HELP_LINK_CLASS =
  *
  * Every recording is 640 by 400, so the box is sized before the file arrives: the popover measures
  * itself to stay on screen, and an image that grew it after the measurement would push it off.
+ *
+ * In the popover that box is about 310 px wide, where the names on a panel cannot be read, so a click
+ * shows it over the window (`EnlargedHelpClip`).
  */
 function HelpClip({ topic }: { topic: HelpTopic }) {
+    const { t } = useTranslation();
+    const [enlarged, setEnlarged] = useState(false);
+
+    return (
+        <>
+            <button
+                type="button"
+                onClick={() => setEnlarged(true)}
+                aria-label={t("help.ui.enlarge", { title: t(helpTitleKey(topic.id)) })}
+                data-tip={t("help.ui.enlargeTip")}
+                className="mb-3 block w-full cursor-zoom-in rounded-md"
+            >
+                <HelpClipPicture topic={topic} />
+            </button>
+            {enlarged && <EnlargedHelpClip topic={topic} onClose={() => setEnlarged(false)} />}
+        </>
+    );
+}
+
+/** Marks the enlarged clip for the popover it was opened from, which closes on a press outside itself. */
+export const ENLARGED_HELP_CLIP_ATTRIBUTE = "data-help-clip-enlarged";
+
+/** The clip over the whole window. A click anywhere or Escape puts it away; the topic stays open. */
+function EnlargedHelpClip({ topic, onClose }: { topic: HelpTopic; onClose: () => void }) {
+    const { t } = useTranslation();
+    const hostDocument = useHostDocument();
+    const panelRef = useRef<HTMLDivElement>(null);
+    const closeRef = useRef<HTMLButtonElement>(null);
+    useFloatingLayer({ open: true, onClose, panelRef, scope: "trap", initialFocus: closeRef });
+
+    return createPortal(
+        <div
+            ref={panelRef}
+            role="dialog"
+            aria-modal
+            aria-label={t(helpTitleKey(topic.id))}
+            {...{ [ENLARGED_HELP_CLIP_ATTRIBUTE]: "" }}
+            onClick={onClose}
+            // Above the popover (`z-[120]`), which it may have been opened from.
+            className="fixed inset-0 z-[130] flex cursor-zoom-out items-center justify-center bg-surface/80 p-8"
+        >
+            <div className="relative" style={{ width: "min(100%, 1120px, calc((100vh - 4rem) * 1.6))" }}>
+                <HelpClipPicture topic={topic} />
+                <button
+                    ref={closeRef}
+                    type="button"
+                    onClick={onClose}
+                    aria-label={t("help.ui.close")}
+                    className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-md border border-edge bg-surface-overlay text-fg-muted transition-colors hover:text-fg"
+                >
+                    <X className="h-4 w-4" />
+                </button>
+            </div>
+        </div>,
+        hostDocument.body,
+    );
+}
+
+function HelpClipPicture({ topic }: { topic: HelpTopic }) {
     const { t, locale } = useTranslation();
     const reduced = useReduceMotion();
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -91,7 +155,7 @@ function HelpClip({ topic }: { topic: HelpTopic }) {
         };
     }, [reduced, url]);
 
-    const frame = "mb-3 block aspect-[8/5] w-full rounded-md border border-edge-subtle bg-surface-canvas object-contain";
+    const frame = "block aspect-[8/5] w-full rounded-md border border-edge-subtle bg-surface-canvas object-contain";
     return reduced ? (
         <canvas ref={canvasRef} role="img" aria-label={label} className={frame} />
     ) : (

@@ -14,7 +14,7 @@ import { UI_DOCUMENT_SCHEMA_VERSION, type UIDocument, type UIElement } from "@sh
 import type { Blueprint, BlueprintDocument } from "@shared/types/blueprint/document";
 import { HistoryService } from "../history/HistoryService";
 import { Services } from "../services";
-import { LocalBlueprintService } from "./LocalBlueprintService";
+import { LocalBlueprintService, VARIABLE_PANEL_HISTORY_SCOPE_ID } from "./LocalBlueprintService";
 
 function graphBlueprint(id = "bp-main"): Blueprint {
     return {
@@ -314,6 +314,30 @@ describe("LocalBlueprintService persistent variables (M-VAR registry)", () => {
         expect(registryService.listEntries()).toEqual([]);
         service.undoBlueprint("bp-main");
         expect(registryService.listEntries().map(e => e.name)).toEqual(["Gold"]);
+    });
+
+    it("takes back only its own variable edits, not ones made from another stack since", () => {
+        const { service, registryService } = createHarness();
+        const panel = VARIABLE_PANEL_HISTORY_SCOPE_ID;
+        const gold = service.createPersistentVariable(panel, { name: "Gold", valueType: "int", defaultValue: 0 });
+        service.setPersistentVariableDefault(panel, gold.id, 5);
+
+        // Meanwhile a blueprint declares one of its own and renames the panel's.
+        const trust = service.createSavedRegistryVariable("bp-main", { name: "Trust", valueType: "int" });
+        service.renamePersistentVariable("bp-main", gold.id, "Coins");
+
+        expect(service.undoBlueprint(panel)).toBe(true);
+        expect(registryService.getRegistry().entries[gold.id]).toMatchObject({ name: "Coins", defaultValue: 0 });
+        expect(registryService.getRegistry().entries[trust.id]).toBeDefined();
+        expect(service.redoBlueprint(panel)).toBe(true);
+        expect(registryService.getRegistry().entries[gold.id]).toMatchObject({ name: "Coins", defaultValue: 5 });
+
+        // And the other way round: the blueprint's undo leaves the panel's newer value alone.
+        service.setPersistentVariableDefault(panel, gold.id, 9);
+        expect(service.undoBlueprint("bp-main")).toBe(true);
+        expect(registryService.getRegistry().entries[gold.id]).toMatchObject({ name: "Gold", defaultValue: 9 });
+        expect(service.undoBlueprint("bp-main")).toBe(true);
+        expect(Object.keys(registryService.getRegistry().entries)).toEqual([gold.id]);
     });
 
     it("retypes through the registry, on the same undo stack", () => {

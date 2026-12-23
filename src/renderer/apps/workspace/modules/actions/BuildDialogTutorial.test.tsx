@@ -20,6 +20,7 @@ const info: BuildDialogInfo = {
     locales: [],
     defaultOutputDir: "/tmp/dist",
     electronMirror: "",
+    player: { publisherId: "", author: "" },
 };
 
 const state: BuildDialogState = initialDialogState(null, "macos", "arm64");
@@ -49,6 +50,7 @@ function renderDialog(options: {
             initialPlugins={[]}
             appTagService={null}
             loadStoryUsage={null}
+            loadPlatformGaps={null}
             onChange={noop}
             onPersistContent={async () => undefined}
             onRescanPlugins={async () => []}

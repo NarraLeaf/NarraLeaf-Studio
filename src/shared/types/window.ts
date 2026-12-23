@@ -98,6 +98,8 @@ export type WindowProps = {
          * written to at all.
          */
         remoteUrl?: string;
+        /** What the project at {@link remoteUrl} is called, for the pages that name it. */
+        remoteTitle?: string;
         /**
          * The server a project made here is going on to, when it was started from one.
          *

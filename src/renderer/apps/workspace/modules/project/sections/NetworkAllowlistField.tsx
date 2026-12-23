@@ -29,6 +29,7 @@ import { normalizeNetworkAllowlistEntry, type NetworkPluginAllowlistEntry } from
 import { Button, IconButton, Input } from "@/lib/components/elements";
 import { useTranslation } from "@/lib/i18n/useTranslation";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 
 /**
  * A list as the store will hold it, for comparing what came back against what was sent.
@@ -57,7 +58,7 @@ export function NetworkAllowlistField({
     onCommit: (next: string[]) => void;
 }) {
     const { t } = useTranslation();
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const frozen = freeze.writes(disabled);
     const storedKey = entries.join("\n");
     const [drafts, setDrafts] = useState<string[]>([...entries]);

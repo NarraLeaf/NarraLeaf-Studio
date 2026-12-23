@@ -341,12 +341,17 @@ export function CharacterPanel({ panelId }: PanelComponentProps) {
         // session is carrying the creation, so anything set on it afterwards would be written to
         // nothing. Absent colour means "no colour", which is not the same as a colour that happens to
         // match the hash — the story rows fall back to the name for as long as this stays unset.
-        characterService.createCharacter(created.name, created.kind, {
+        const id = characterService.createCharacter(created.name, created.kind, {
             ...(created.color ? { color: created.color } : {}),
             ...(groupId ? { groupId } : {}),
-        });
+        }).profile.getId();
         loadCharacters();
-    }, [characterService, closeMenu, loadCharacters, promptCreateCharacter]);
+        // The next thing anybody does with a new character is give it art, so its editor opens in place
+        // of the one that was showing. Only once it is in the cast: in a live session it arrives with the
+        // effect, and an editor on the object handed back here would edit nothing.
+        const member = characterService.getCharacter(id);
+        if (member) handleCharacterClick(member);
+    }, [characterService, closeMenu, handleCharacterClick, loadCharacters, promptCreateCharacter]);
 
     const handleCreateGroup = useCallback(async () => {
         if (!characterService || !inputDialog) return;

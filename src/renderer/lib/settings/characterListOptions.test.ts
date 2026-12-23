@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-    CHARACTER_LIST_GROUPING_DEFAULT,
-    CHARACTER_LIST_GROUPING_OPTIONS,
+    CHARACTER_LIST_LAYOUT_DEFAULT,
+    CHARACTER_LIST_LAYOUT_OPTIONS,
     resolveCharacterListGrouping,
+    resolveCharacterListLayout,
+    resolveGroupSubmenus,
 } from "./characterListOptions";
 
 /**
@@ -11,25 +13,25 @@ import {
  * those has to land on an arrangement a picker can actually draw: an unrecognised string would reach
  * the menu and file nobody under anything while the settings page still showed a choice.
  */
-describe("resolveCharacterListGrouping", () => {
+describe("the layout of character lists", () => {
     it("keeps every value the settings page can produce", () => {
-        for (const option of CHARACTER_LIST_GROUPING_OPTIONS) {
-            expect(resolveCharacterListGrouping(option), option).toBe(option);
+        expect(CHARACTER_LIST_LAYOUT_OPTIONS).toEqual(["submenus", "grouped", "all"]);
+        for (const option of CHARACTER_LIST_LAYOUT_OPTIONS) {
+            expect(resolveCharacterListLayout(option), option).toBe(option);
         }
     });
 
     it("falls back to the default for anything it does not recognise", () => {
         for (const stored of [undefined, null, "", "group", "flat", true, 1, {}, []]) {
-            expect(resolveCharacterListGrouping(stored), JSON.stringify(stored)).toBe(CHARACTER_LIST_GROUPING_DEFAULT);
+            expect(resolveCharacterListLayout(stored), JSON.stringify(stored)).toBe(CHARACTER_LIST_LAYOUT_DEFAULT);
         }
     });
 
-    /**
-     * Not merely "some default" - specifically grouped. A project with no cast groups cannot tell
-     * the two apart, so the default only speaks where the author has already filed their cast.
-     */
-    it("defaults to the Characters panel's own filing", () => {
-        expect(CHARACTER_LIST_GROUPING_DEFAULT).toBe("grouped");
-        expect(CHARACTER_LIST_GROUPING_OPTIONS).toEqual(["grouped", "all"]);
+    it("answers both readers: how a list is filed, and whether a menu opens groups beside it", () => {
+        const read = (stored: unknown) => [resolveCharacterListGrouping(stored), resolveGroupSubmenus(stored)];
+        expect(read("submenus")).toEqual(["grouped", true]);
+        expect(read("grouped")).toEqual(["grouped", false]);
+        expect(read("all")).toEqual(["all", false]);
+        expect(read(undefined)).toEqual(["grouped", true]);
     });
 });

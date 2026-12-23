@@ -1,7 +1,28 @@
 import { describe, expect, it } from "vitest";
 import type { StoryScene } from "@shared/types/story";
 import type { StoryScriptScenePlan } from "@/lib/story/script/storyScriptTypes";
-import { applyStoryScriptScenes } from "./storyScriptIo";
+import { Character } from "@/lib/workspace/services/character/Character";
+import { CharacterProfile } from "@/lib/workspace/services/character/CharacterProfile";
+import { applyStoryScriptScenes, createStoryScriptSpeakerResolver } from "./storyScriptIo";
+
+function castMember(id: string, name: string, ...aliases: string[]): Character {
+    const profile = CharacterProfile.create(id, name);
+    aliases.forEach(alias => profile.addNickname(alias));
+    return Character.fromJSON({ profile: profile.toJSON() });
+}
+
+/** 饼姐 is one character's alias, 小编 two characters', and 主编 one's alias and another's name. */
+const ALIASED_CAST = [castMember("editor", "责编", "饼姐", "小编", "主编"), castMember("intern", "实习生", "小编"), castMember("chief", "主编")];
+
+describe("a speaker label changed in the file", () => {
+    it("binds to a name, then to an alias one character has, and to nobody by a shared one", () => {
+        const resolve = createStoryScriptSpeakerResolver(ALIASED_CAST);
+        expect(resolve(" 饼姐 ")).toEqual({ characterId: "editor" });
+        expect(resolve("主编")).toEqual({ characterId: "chief" });
+        expect(resolve("小编")).toEqual({ speakerName: "小编" });
+        expect(resolve("路人")).toEqual({ speakerName: "路人" });
+    });
+});
 
 function scenePlan(sceneId: string): StoryScriptScenePlan {
     const scene: StoryScene = { id: sceneId, name: sceneId, runtimeName: sceneId, rootBlockIds: [], blocks: {} };

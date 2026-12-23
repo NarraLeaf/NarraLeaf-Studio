@@ -843,7 +843,13 @@ export type PluginServices = {
      * "which types exist" is the whole of what a plugin can act on.
      */
     widgets: {
+        /**
+         * Only for the plugins that come with Studio. In a plugin that runs in a frame of its own,
+         * which is every other, it throws: a widget is drawn in Studio's own page. What draws one
+         * in the game is `app.game.widgets` in the runtime entry.
+         */
         register(module: PluginWidgetModule): PluginCleanup;
+        /** As {@link register}: only for the plugins that come with Studio. */
         registerMany(modules: PluginWidgetModule[]): PluginCleanup;
         get(type: string): PluginWidgetTypeInfo | undefined;
         list(): PluginWidgetTypeInfo[];

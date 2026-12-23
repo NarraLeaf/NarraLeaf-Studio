@@ -390,6 +390,9 @@ export class WorkspaceReloadService extends Service<WorkspaceReloadService> impl
      * hypothetically, that is exactly what the measured repro leaves behind. Rather than teach one
      * resolver about every tab kind, the tabs are remounted, so each one re-runs the load it already
      * has and falls into the "not found" state it already renders.
+     *
+     * The comparison tabs subscribe too: they read their own two sides, so they are not remounted, and
+     * the working-tree ones read again after a pass whose `origin` is the disk.
      */
     public onReloaded(handler: (result: WorkspaceReloadResult) => void): () => void {
         return this.events.on("reloaded", handler);

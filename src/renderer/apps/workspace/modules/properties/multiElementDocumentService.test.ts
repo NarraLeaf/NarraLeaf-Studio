@@ -8,6 +8,7 @@ import { patchSliderProps } from "@/lib/ui-editor/widget-modules/builtin/slider/
 import { updateRowValueForModuleEditOrEnsure } from "@/lib/ui-editor/widget-modules/shared/appearance/compact/appearanceModuleState";
 import { createInitialButtonAppearance, ensureButtonAppearanceHasAllKeys } from "@/lib/ui-editor/widget-modules/shared/appearance/initialAppearanceModel";
 import { createMultiElementDocumentService } from "./multiElementDocumentService";
+import { createSelectionTouch } from "./selectionWrite";
 
 /** The writes an inspector makes, merging as the real service does, over a plain document. */
 function mount(elements: UIElement[]) {
@@ -30,7 +31,8 @@ function mount(elements: UIElement[]) {
         runSurfaceHistoryTransaction: transaction,
     } as unknown as UIDocumentService;
     const ids = elements.filter(element => element.parentId === null).map(element => element.id);
-    return { document, transaction, service: createMultiElementDocumentService(base, ids, ids[0], "page") };
+    const touch = createSelectionTouch();
+    return { document, transaction, touch, service: createMultiElementDocumentService(base, ids, ids[0], "page", touch) };
 }
 
 const element = (id: string, props: Record<string, unknown>, rest: Partial<UIElement> = {}): UIElement => ({
@@ -137,5 +139,65 @@ describe("one inspector writing to a whole selection", () => {
         const { document, service } = mount([button("a", {}), button("b", {})]);
         service.updateElementProps("b", { label: "Only b" });
         expect(document.elements.a.props!.label).toBe(defaultButtonWidgetProps.label);
+    });
+});
+
+describe("choosing the value the first element already has", () => {
+    const two = () => mount([
+        button("a", { fontSize: 20, color: "#111111", label: "Start" }),
+        button("b", { fontSize: 30, color: "#222222", label: "Load" }),
+    ]);
+
+    it("gives it to the others, in the prop and in the row it is painted from", () => {
+        const { document, service, touch } = two();
+        touch.set({ kind: "value", read: element => element.props!.fontSize });
+        service.updateElementProps("a", patchButtonAuthoringProps(document.elements.a, { fontSize: 20 }));
+
+        expect(document.elements.b.props).toMatchObject({ fontSize: 20, color: "#222222", label: "Load" });
+        expect(rows(document, "b", "fontSize")).toEqual([20]);
+        expect(rows(document, "b", "color")).toEqual(["#222222"]);
+        expect(rows(document, "a", "fontSize")).toEqual([20]);
+    });
+
+    it("changes nothing on the others when no field said they differ", () => {
+        const { document, service } = two();
+        const before = structuredClone(document.elements.b);
+        service.updateElementProps("a", patchButtonAuthoringProps(document.elements.a, { fontSize: 20 }));
+        expect(document.elements.b).toEqual(before);
+    });
+
+    it("gives a row of the appearance to the others, and leaves the rest of theirs", () => {
+        const { document, service, touch } = two();
+        const own = model(document, "a");
+        touch.set({ kind: "rows", variantId: own.defaultVariantId, keys: ["color"], state: null });
+        service.updateElementProps("a", { appearance: structuredClone(own) });
+
+        expect(rows(document, "a", "color")).toEqual(["#111111"]);
+        expect(rows(document, "b", "color")).toEqual(["#111111"]);
+        expect(rows(document, "b", "fontSize")).toEqual([30]);
+    });
+
+    it("gives the row of one state to the others and leaves their default", () => {
+        const { document, service, touch } = two();
+        const hover = (id: string, value: string) => {
+            const own = structuredClone(model(document, id));
+            own.variants[0] = updateRowValueForModuleEditOrEnsure(own.variants[0], ["color"], "color", "hovered", value);
+            document.elements[id] = { ...document.elements[id], props: { ...document.elements[id].props, appearance: own } };
+        };
+        hover("a", "#aaaaaa");
+        hover("b", "#bbbbbb");
+        const own = model(document, "a");
+        touch.set({ kind: "rows", variantId: own.defaultVariantId, keys: ["color"], state: "hovered" });
+        service.updateElementProps("a", { appearance: structuredClone(own) });
+
+        expect(rows(document, "b", "color")).toEqual(["#222222", "#aaaaaa"]);
+    });
+
+    it("is about that one write: a later one carries what it moved", async () => {
+        const { document, service, touch } = two();
+        touch.set({ kind: "value", read: element => element.props!.fontSize });
+        await Promise.resolve();
+        service.updateElementProps("a", patchButtonAuthoringProps(document.elements.a, { color: "#333333" }));
+        expect(document.elements.b.props).toMatchObject({ fontSize: 30, color: "#333333" });
     });
 });

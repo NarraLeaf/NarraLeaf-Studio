@@ -31,10 +31,10 @@ const SWATCH_COUNT = 4;
  * discards Tailwind's ring while leaving every one of its custom properties correctly resolved, so
  * the utility measures as applied and photographs as absent.
  *
- * Plain `:focus`, not `:focus-visible`. The strip's `onMouseDown` calls `preventDefault`, so a
- * pointer press never focuses one of these buttons at all — focus arrives here by exactly one route,
- * the keyboard, and the indicator can be unconditional instead of resting on a browser heuristic
- * about whether a programmatic `.focus()` counts as "visible".
+ * The rule is on `:focus-visible`, and it always matches here. The strip's `onMouseDown` calls
+ * `preventDefault`, so a pointer press never focuses one of these buttons — focus arrives by script,
+ * from the text field, and a text field always counts as visibly focused, which the control it hands
+ * the focus to inherits.
  */
 const FOCUS_RING = "nl-focus-ring";
 /**

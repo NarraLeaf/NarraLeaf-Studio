@@ -78,6 +78,33 @@ function findByName(entries: readonly StoryCommandNamedRef[], raw: string): Stor
 }
 
 /**
+ * The characters a name on the line means. Names first, then aliases: a spelling that is one
+ * character's name never reaches another through an alias, and one that several share as an alias is
+ * ambiguous rather than whichever comes first.
+ */
+function findCharacters(context: StoryCommandContext, raw: string): readonly StoryCommandNamedRef[] {
+    const needle = raw.trim().toLowerCase();
+    const named = context.characters.filter(entry => entry.name.trim().toLowerCase() === needle);
+    return named.length > 0
+        ? named
+        : context.characters.filter(entry => (entry.aliases ?? []).some(alias => alias.trim().toLowerCase() === needle));
+}
+
+/** A character a target slot resolved to, with the row that brought it on stage when there is one. */
+function characterTarget(entry: StoryCommandNamedRef, context: StoryCommandContext): StoryCommandTargetValue {
+    // The entering row, when this scene holds one. It carries the stage key as well as its id: a
+    // character's key is the row's own stage name (or the character id when it has none), which the
+    // cast name this matched on cannot be turned back into.
+    const declaration = context.characterSources?.[entry.id];
+    return {
+        type: "character",
+        characterId: entry.id,
+        name: entry.name,
+        ...(declaration ? { stageName: declaration.name, sourceBlockId: declaration.blockId } : {}),
+    };
+}
+
+/**
  * Parse a bare token into the scalar it denotes: `true` / `12` / anything else stays a string.
  *
  * A value that *opens* like JSON is additionally offered to `JSON.parse`, so a declaration can carry a
@@ -170,16 +197,7 @@ function resolveTarget(
             return { issue: { code: "ambiguousName", span, value } };
         }
         if (found.length === 1) {
-            // The entering row, when this scene holds one. It carries the stage key as well as its
-            // id: a character's key is the row's own stage name (or the character id when it has
-            // none), which the cast name this matched on cannot be turned back into.
-            const declaration = context.characterSources?.[found[0].id];
-            matches.push({
-                type: "character",
-                characterId: found[0].id,
-                name: found[0].name,
-                ...(declaration ? { stageName: declaration.name, sourceBlockId: declaration.blockId } : {}),
-            });
+            matches.push(characterTarget(found[0], context));
         }
     }
 
@@ -227,6 +245,18 @@ function resolveTarget(
         const asset = resolveTargetAsset(type, value, span, context);
         if (asset) {
             return asset;
+        }
+    }
+
+    // A character's alias, after everything that goes by the name itself: an object or a file the
+    // author called that keeps the name it was given.
+    if (type.accepts.includes("character")) {
+        const found = findCharacters(context, value);
+        if (found.length > 1) {
+            return { issue: { code: "ambiguousName", span, value } };
+        }
+        if (found.length === 1) {
+            return { value: { kind: "target", target: characterTarget(found[0], context) } };
         }
     }
 
@@ -331,12 +361,12 @@ function resolveAgainstType(
                 ? { value: { kind: "color", color: value.trim() } }
                 : null;
         case "character": {
-            const found = findByName(context.characters, value);
-            if (found === "ambiguous") {
+            const found = findCharacters(context, value);
+            if (found.length > 1) {
                 return { issue: { code: "ambiguousName", span, value } };
             }
-            if (found) {
-                return { value: { kind: "character", characterId: found.id } };
+            if (found.length === 1) {
+                return { value: { kind: "character", characterId: found[0].id } };
             }
             // No character by that name. A speaker may still stand as a bare name; a portrait may not.
             return type.allowTemp

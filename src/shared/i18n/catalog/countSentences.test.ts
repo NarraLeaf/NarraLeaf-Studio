@@ -48,15 +48,15 @@ const SENTENCES: { name: string; build: Build; en: [number[], string][]; zh: [nu
         build: ({ t, tn }, [errors, warnings]) => t("lint.console.finishedCounts", {
             errors: tn("common.count.errors", errors),
             warnings: tn("common.count.warnings", warnings),
-            duration: "0.4s",
+            duration: t("lint.console.durationSeconds", { seconds: "0.4" }),
         }),
         en: [
             [[1, 1], "1 error, 1 warning in 0.4s"],
             [[0, 12], "0 errors, 12 warnings in 0.4s"],
         ],
-        zh: [[1, 2], "1 个错误，2 个警告，用时 0.4s"],
-        "zh-Hant": [[1,2], "1 個錯誤，2 個警告，用時 0.4s"],
-        ja: [[1, 2], "エラー 1 件、警告 2 件（0.4s）"],
+        zh: [[1, 2], "1 个错误，2 个警告，用时 0.4 秒"],
+        "zh-Hant": [[1,2], "1 個錯誤，2 個警告，用時 0.4 秒"],
+        ja: [[1, 2], "エラー 1 件、警告 2 件（0.4 秒）"],
     },
     {
         name: "Dev Mode issue tally",

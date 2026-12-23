@@ -15,6 +15,7 @@ import {
 } from "../../security/certificateInspect";
 import { SigningVault } from "../../security/signingVault";
 import { machineVault } from "../../security/machineVault";
+import { windowProjectPath } from "../../../utils/windowProject";
 import { AppWindow } from "../appWindow";
 import { dialogTranslator, showSaveDialog } from "../fileDialog";
 import { IPCHandler } from "./IPCHandler";
@@ -29,6 +30,12 @@ import { IPCHandler } from "./IPCHandler";
  * main process's business alone and happens when a build needs the material, not
  * on request from a window.
  */
+
+/** Whether a file about to be written lands in `folder`, by the names given: it does not exist yet. */
+export function isInsideFolder(folder: string, file: string): boolean {
+    const relative = path.relative(path.resolve(folder), path.resolve(file));
+    return relative !== "" && relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative);
+}
 
 function vaultFor(window: AppWindow): SigningVault {
     return machineVault(window.app.storageManager.getNamespacePath(UserDataNamespace.Signing));
@@ -215,6 +222,12 @@ export class SigningGeneratePlayerKeyHandler extends IPCHandler<IPCEventType.sig
             });
             if (picked.canceled || !picked.filePath) {
                 return { credential: null };
+            }
+            // A project folder is what gets shared, committed and packed up, and whoever holds this file
+            // can sign as the author.
+            const project = windowProjectPath(window);
+            if (project && isInsideFolder(project, picked.filePath)) {
+                throw new Error(t("build.signing.generateKeyInProject"));
             }
             try {
                 await fs.writeFile(picked.filePath, generatePlayerPublisherKeyPem(), { flag: "wx", mode: 0o600 });

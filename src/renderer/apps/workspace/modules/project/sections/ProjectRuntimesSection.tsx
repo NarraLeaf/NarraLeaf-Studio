@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Download, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import { useWorkspace } from "../../../context";
 import {
     PuppetRuntimeInstaller,
@@ -61,7 +62,7 @@ const STATUS_LABEL_KEYS: Record<PuppetRuntimeInstallState["status"], Translation
  */
 export function ProjectRuntimesSection({ uiService }: ProjectSectionProps) {
     const { t } = useTranslation();
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const { context } = useWorkspace();
 
     const [installed, setInstalled] = useState<RuntimeRow[]>([]);

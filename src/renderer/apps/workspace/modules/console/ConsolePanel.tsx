@@ -23,6 +23,7 @@ import { tabStripRevealScrollLeft } from "../../components/layout/tabStripReveal
 import { PanelComponentProps } from "../types";
 import { consoleChannelDescription, consoleChannelLabel, consoleSourceLabel } from "./consoleChannelText";
 import { buildConsoleExportContent, consoleEntryText } from "./consoleExport";
+import { followsConsoleTail } from "./consoleFollow";
 
 type ConsolePanelState = {
     activeChannel?: ConsoleChannelId;
@@ -113,6 +114,8 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
     // scroll up to read something. Following unconditionally dragged them back down on every line
     // a running game logged.
     const followTailRef = useRef(true);
+    // Where the view last was, which is what tells an author scrolling up from lines arriving below.
+    const lastScrollTopRef = useRef(0);
     const pageStripRef = useRef<HTMLDivElement | null>(null);
     const [pageStripOverflow, setPageStripOverflow] = useState<StripOverflow>({ left: false, right: false });
     const filterMenuRef = useRef<HTMLDivElement | null>(null);
@@ -231,13 +234,15 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
     }, [channelEntries, visibleLevelKey, visibleLevels, textFilter]);
 
     // A channel switch always lands at the newest line; new lines only while following.
-    useEffect(() => {
+    // Before the paint, so a followed line is never drawn below the fold first.
+    useLayoutEffect(() => {
         followTailRef.current = true;
     }, [activeChannel]);
-    useEffect(() => {
+    useLayoutEffect(() => {
         const el = scrollRef.current;
         if (el && followTailRef.current) {
             el.scrollTop = el.scrollHeight;
+            lastScrollTopRef.current = el.scrollTop;
         }
     }, [activeChannel, visibleEntries]);
 
@@ -488,7 +493,8 @@ export function ConsolePanel({ panelId }: PanelComponentProps) {
                 ref={scrollRef}
                 onScroll={event => {
                     const el = event.currentTarget;
-                    followTailRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+                    followTailRef.current = followsConsoleTail(followTailRef.current, lastScrollTopRef.current, el);
+                    lastScrollTopRef.current = el.scrollTop;
                 }}
                 className={`${visibleEntries.length > 0 ? "nl-selectable-text cursor-text" : "cursor-default select-none"} min-h-0 flex-1 overflow-auto overscroll-contain py-1 font-mono text-2xs leading-relaxed`}
             >

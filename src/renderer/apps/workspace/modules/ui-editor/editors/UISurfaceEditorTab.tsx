@@ -124,8 +124,10 @@ import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { useBrandPaletteRevision } from "@/lib/ui-editor/runtime/useBrandPaletteRevision";
 import { CANVAS_SCALE_PROPERTY } from "@/styles/transparencyBackdrop";
 import type { UIEditorReadOnly } from "@/lib/ui-editor/interaction/readOnlyInteraction";
+import { isMacPlatform } from "@/lib/app/platform";
+import { formatKeybinding } from "@/lib/workspace/services/ui/keybindingFormat";
 import { DetachedTitleBarControls, useDetachedTitleBar, useIsDetachedHost } from "@/lib/components/layout";
-import { useDetachUiSurfaceEditor } from "@/apps/workspace/detached/detachUiSurfaceEditor";
+import { UI_SURFACE_EDITOR_WINDOWS_OFFERED, useDetachUiSurfaceEditor } from "@/apps/workspace/detached/detachUiSurfaceEditor";
 import { showUiSurfaceEditorTab } from "../openUiSurfaceEditorTab";
 import { interfaceDocumentFreezeScope } from "../uiFreezeScope";
 
@@ -1005,7 +1007,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
                                 type="button"
                                 active={smartSnapEnabled}
                                 onClick={handleToggleSmartSnap}
-                                data-tip={t("uiEditor.snap.tip")}
+                                data-tip={t("uiEditor.snap.tip", { key: formatKeybinding("mod", isMacPlatform()) })}
                                 aria-pressed={smartSnapEnabled}
                             >
                                 <Magnet className="h-4 w-4" />
@@ -1041,7 +1043,7 @@ export function UISurfaceEditorTab({ tabId, payload, active }: EditorComponentPr
                                 enabledSlotIds={referenceSlotIds}
                             />
                         ) : null}
-                        {isDetachedHost ? null : (
+                        {isDetachedHost || !UI_SURFACE_EDITOR_WINDOWS_OFFERED ? null : (
                             <SurfaceEditorToolbarButton
                                 onClick={detachToOwnWindow}
                                 data-tip={t("uiEditor.editor.detach")}

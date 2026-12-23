@@ -289,9 +289,9 @@ Go to another scene, unloading this one unless Return is set
 
 ### /nvl · NVL
 
-切换堆叠对白面板
+块内台词逐句累积在全屏面板上
 
-Toggle the stacked dialogue panel
+Lines inside stack up on a full-screen panel
 
 - `in` / `reveal`（显隐动画 · Reveal）：enum：`fade`（淡入 · Fade in）、`none`（无 · None）；写成 key=value · named
 - `d` / `duration`（动画持续时间 · Seconds）：number，≥ 0，单位 · unit s；写成 key=value · named

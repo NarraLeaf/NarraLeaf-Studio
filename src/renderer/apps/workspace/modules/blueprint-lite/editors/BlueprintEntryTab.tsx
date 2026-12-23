@@ -13,7 +13,7 @@ import { useIsDetachedHost } from "@/lib/components/layout";
 import { EditorComponentProps } from "../../types";
 import { useWorkspace } from "../../../context";
 import { Services } from "@/lib/workspace/services/services";
-import { useKeybindings, whenEditorFocused } from "@/apps/workspace/hooks";
+import { useCanvasDeleteKeys, useKeybindings, whenEditorFocused } from "@/apps/workspace/hooks";
 import { isDeferredWriteAllowed, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { useRegistry } from "@/apps/workspace/registry";
 import type { EditorLayout } from "@/apps/workspace/registry/types";
@@ -2483,6 +2483,7 @@ function BlueprintEntryTabInner({ tabId, payload, active }: EditorComponentProps
     }, [freeze.frozen, historyService, localBp, payload.blueprintId]);
 
     const [memberPanelFocusContained, setMemberPanelFocusContained] = useState(false);
+    const deleteKeys = useCanvasDeleteKeys(tabId);
 
     useEffect(() => {
         setMemberPanelState(
@@ -2598,7 +2599,7 @@ function BlueprintEntryTabInner({ tabId, payload, active }: EditorComponentProps
                         dragConnectCreate={dragConnectCreate}
                         onAddNodeAtFlowPositionAndConnect={onAddGraphNodeAtFlowPositionAndConnect}
                         paletteContext={paletteContext}
-                        deleteKeyCode={memberPanelFocusContained ? null : undefined}
+                        deleteKeyCode={memberPanelFocusContained ? null : deleteKeys}
                         dynamicSelectOptions={dynamicSelectOptions}
                         dynamicSelectOptionsByNodeId={dynamicSelectOptionsByNodeId}
                         diagnostics={diagnostics}

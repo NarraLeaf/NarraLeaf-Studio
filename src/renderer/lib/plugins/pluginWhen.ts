@@ -26,8 +26,8 @@ import { createWhenKeys, parseWhen, type WhenValue } from "./realm/when";
  * Studio answers `focus.area`, `focus.target` and `workspace.frozen`; every other key is one the
  * plugin sets with `app.services.ui.context.set`. `project/docs/studio-api.md` has the whole language.
  *
- * A function is still taken from a plugin that runs in Studio's page, and is refused from one
- * that runs in a frame of its own.
+ * Write an expression. A function is taken only from the plugins that come with Studio; from every
+ * other, which runs in a frame of its own, it is refused where it is registered.
  */
 export type PluginWhen = string | ((context: FocusContext) => boolean);
 

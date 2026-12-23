@@ -1,4 +1,4 @@
-import { SIDECHAT_ACTIVITIES, type SidechatActivity, type SidechatToolCall, type SidechatTurnView } from "./conversation";
+import { SIDECHAT_ACTIVITIES, answerOpenCalls, type SidechatActivity, type SidechatToolCall, type SidechatTurnView } from "./conversation";
 import { MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT_CHARS } from "./attachments";
 import { SidechatError, type SidechatErrorKind, type SidechatMessage, type SidechatUserAttachment, type SidechatUserReference } from "./providers";
 import type { SidechatEntry } from "./session";
@@ -8,8 +8,8 @@ import type { SidechatEntry } from "./session";
  *
  * It lives outside the project (`app.privileged.storage`), keyed by the project the window has
  * open, so closing Studio no longer ends the conversation and the project's repository never
- * carries it. What is written is what the model would be sent (`messagesForRequest`): old tool
- * results are already stubs there, which also keeps a long conversation inside the store's size.
+ * carries it. What is written is what the model would be sent, condensed further when that is more
+ * than the store takes.
  *
  * A turn's `SidechatError` is a class and would otherwise lose its message, so it is written as
  * `{ kind, message }` and made an error again on the way in. Everything read back is checked: the
@@ -34,6 +34,9 @@ export const CONVERSATION_VERSION = 1;
 export const SESSIONS_NAMESPACE = "sessions";
 export const SESSION_INDEX_KEY = "index";
 export const SESSION_KEY_PREFIX = "session-";
+
+/** Where a list that could not be read is kept, since a new one is written over it. */
+export const UNREADABLE_NAMESPACE = "unreadable";
 export const SESSION_INDEX_VERSION = 1;
 
 /** How many conversations one project keeps. The oldest goes when another arrives. */
@@ -228,7 +231,7 @@ export function restoreConversation(value: unknown): RestoredConversation | null
     });
     return {
         entries: restoredEntries,
-        messages: restoredMessages,
+        messages: answerOpenCalls(restoredMessages),
         entryCounter,
     };
 }
@@ -426,6 +429,12 @@ export function restoreSessionIndex(value: unknown): SessionIndex | null {
         ? value.activeId
         : null;
     return { version: SESSION_INDEX_VERSION, activeId, sessions };
+}
+
+/** When a conversation was started, which its id carries; 0 for an id that does not say. */
+export function sessionStartedAt(id: string): number {
+    const at = parseInt(id.slice(1, -6), 36);
+    return Number.isFinite(at) ? at : 0;
 }
 
 function isSessionSummary(value: unknown): value is SidechatSessionSummary {

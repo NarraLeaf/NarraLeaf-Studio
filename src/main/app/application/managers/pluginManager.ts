@@ -87,6 +87,9 @@ const LEGACY_STAGING_DIR = /\.(?:builtin-tmp|builtin-dev-tmp|tmp)-\d{13}(?:-[a-z
 const BUILT_IN_DISABLED_BY_DEFAULT: ReadonlySet<string> = new Set([
     "narraleaf.menu-bar",
     "narraleaf.gallery",
+    // Decoration for the lines of a game that wants it, and a control in every line's text toolbar.
+    // A profile that has already met it keeps it on, and with it every line it draws.
+    "narraleaf.text-effects",
 ]);
 
 /**

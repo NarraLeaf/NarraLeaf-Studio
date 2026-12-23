@@ -123,7 +123,12 @@ const RUNTIME_SUPPORT_FILES = ["bindings.js", "vendor.js"] as const;
 // The web shell replaces the Electron trio with the browser bridge bundle; the
 // renderer pair is shared verbatim. Its index.html is generated per pack (see
 // webShell.ts), not copied from the runtime dist.
-const WEB_REQUIRED_RUNTIME_FILES = ["renderer.js", "renderer.css", "web.js", "player.js"] as const;
+const WEB_REQUIRED_RUNTIME_FILES = ["renderer.js", "renderer.css", "web.js"] as const;
+/**
+ * The bridge a `.nlgame` loads in place of `web.js`. A Player package adds it itself: the site is
+ * also what the web export and both mobile packages carry, and none of those load it.
+ */
+export const PLAYER_RUNTIME_FILE = "player.js";
 
 function runtimeRequiredFiles(shell: "electron" | "web", includeRuntimeSupport: boolean): readonly string[] {
     if (shell === "web") {
@@ -139,7 +144,8 @@ function runtimeRequiredFiles(shell: "electron" | "web", includeRuntimeSupport: 
  * game's third-party notice is assembled from exactly these (see managers/build/thirdPartyNotices).
  */
 export function shippedRuntimeFiles(shell: "electron" | "web"): readonly string[] {
-    return runtimeRequiredFiles(shell, true);
+    const required = runtimeRequiredFiles(shell, true);
+    return shell === "web" ? [...required, PLAYER_RUNTIME_FILE] : required;
 }
 const OPTIONAL_RUNTIME_FILES = ["main.js.map", "preload.js.map", "renderer.js.map", "renderer.css.map"] as const;
 // Build marker written by project/build/build-runtime.js. It attests that the
@@ -1233,7 +1239,8 @@ async function assertRuntimeDistReady(
     requireRuntimeSupport: boolean,
 ): Promise<{ engineVersion?: string; hasRuntimeSupport: boolean }> {
     const missing: string[] = [];
-    for (const fileName of shell === "web" ? WEB_REQUIRED_RUNTIME_FILES : DESKTOP_REQUIRED_RUNTIME_FILES) {
+    const requiredFiles = shell === "web" ? shippedRuntimeFiles("web") : DESKTOP_REQUIRED_RUNTIME_FILES;
+    for (const fileName of requiredFiles) {
         try {
             await studioArchiveFs.access(path.join(runtimeDistDir, fileName));
         } catch {

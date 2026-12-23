@@ -1,4 +1,5 @@
 import type { FileHandle } from "fs/promises";
+import { loadKoffi } from "../../../../../utils/koffi";
 import { unpatchedFs, unpatchedFsPromises as fs } from "../../../../../utils/unpatchedFs";
 import path from "path";
 import { pipeline } from "stream/promises";
@@ -159,7 +160,7 @@ let relativeExportCalls: RelativeExportCalls | undefined;
 /** Open and create children relative to an already opened directory. */
 async function getRelativeExportCalls(): Promise<RelativeExportCalls> {
     if (relativeExportCalls) return relativeExportCalls;
-    const koffi = await import("koffi");
+    const koffi = await loadKoffi();
     const libc = koffi.load(null);
     const openat = libc.func("openat", "int", ["int", "str", "int", "..."]);
     const mkdirat = libc.func("int mkdirat(int directory, const char *name, uint32_t mode)");

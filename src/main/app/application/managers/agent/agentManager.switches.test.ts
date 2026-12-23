@@ -89,6 +89,7 @@ function makeManager(
         trusted?: (projectPath: string) => boolean;
         /** A development launch's `--agent` / `--agent-port`. */
         launch?: { enabled: boolean; port: number };
+        commandLineRun?: boolean;
     } = {},
 ) {
     const quickStates: unknown[] = [];
@@ -96,6 +97,7 @@ function makeManager(
     const app = {
         getUserDataDir: () => dir,
         getAgentLaunchAccess: () => options.launch ?? null,
+        isCommandLineRun: () => options.commandLineRun ?? false,
         askAgentAccess: vi.fn(async (_window: AppWindow, props: AgentAccessPromptProps) => {
             asked.push(props);
             return answer === null ? null : { allowed: answer };
@@ -489,6 +491,28 @@ describe("reported plugin tools", () => {
         release();
         await first;
         expect(manager.listTools().filter(entry => "pluginId" in entry).map(entry => entry.name)).toEqual(["narraleaf_gallery__list"]);
+    });
+
+    it("takes a report that arrives before start-up has read the settings", async () => {
+        const window = workspace();
+        const { manager } = makeManager(true, { windows: [window], plugins: async () => [gallery] });
+        await manager.reportPluginTools(window as never, [tool("narraleaf.gallery", "add", true)]);
+        expect(manager.listTools().filter(entry => "pluginId" in entry).map(entry => entry.name)).toEqual(["narraleaf_gallery__add"]);
+    });
+
+    it("ignores a command-line job's window, whose closing must not fail the job", async () => {
+        const window = workspace();
+        const { manager } = makeManager(true, { windows: [window], plugins: async () => [gallery], commandLineRun: true });
+        await manager.reportPluginTools(window as never, [tool("narraleaf.gallery", "add", true)]);
+        // The window closing is where a build used to end on an internal error.
+        for (const [event, listener] of window.onEvent.mock.calls) {
+            if (event === "closed") {
+                expect(listener).not.toThrow();
+            }
+        }
+        expect(manager.listTools().some(entry => "pluginId" in entry)).toBe(false);
+        // Nor does a job leave an access token behind in the profile.
+        expect(fs.existsSync(settingsFile())).toBe(false);
     });
 
     it("advertises nothing when the installed plugins cannot be read", async () => {

@@ -55,6 +55,7 @@ import type { StageCaptureRequest } from "@shared/utils/stageCapture";
 import type { SaveCompatibilityStamp } from "@shared/types/saveCompatibility";
 import type { PreviewStudioBlueprintOpenPayload } from "@shared/types/previewStudioBlueprintOpen";
 import type { PluginPermissionDecision, PluginPermissionRequest } from "@shared/types/pluginPermissions";
+import type { FrameInputNotice } from "@shared/types/frameInput";
 import type { ServerTrustPromptProps } from "@shared/types/serverTrust";
 import type { PrivilegedActor, PrivilegedWriteBatchEntry } from "@shared/types/privileged";
 import type {
@@ -582,12 +583,13 @@ export const IPCInterface: RendererPreloadedInterface = {
     },
 
     devMode: {
-        launch: (projectPath: string, entry: DevModeEntry, options?: { agent?: boolean; agentClient?: string }) =>
+        launch: (projectPath: string, entry: DevModeEntry, options?: { agent?: boolean; agentClient?: string; agentHidden?: boolean }) =>
             ipcClient.invoke(IPCEventType.devModeLaunch, {
                 projectPath,
                 entry,
                 ...(options?.agent ? { agent: true } : {}),
                 ...(options?.agent && options.agentClient ? { agentClient: options.agentClient } : {}),
+                ...(options?.agent && options.agentHidden ? { agentHidden: true } : {}),
             }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
         takeOverFromAgent: (projectPath: string) =>
             ipcClient.invoke(IPCEventType.devModeAgentTakeOver, { projectPath }) as Promise<RequestStatus<{ takenOver: boolean }>>,
@@ -601,8 +603,8 @@ export const IPCInterface: RendererPreloadedInterface = {
             ipcClient.invoke(IPCEventType.devModeAgentTakeoverEnd, { projectPath }) as Promise<RequestStatus<{ ended: boolean }>>,
         reveal: (projectPath: string) =>
             ipcClient.invoke(IPCEventType.devModeReveal, { projectPath }) as Promise<RequestStatus<{ revealed: boolean }>>,
-        stop: (projectPath: string) =>
-            ipcClient.invoke(IPCEventType.devModeStop, { projectPath }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
+        stop: (projectPath: string, options?: { agent?: boolean }) =>
+            ipcClient.invoke(IPCEventType.devModeStop, { projectPath, ...(options?.agent ? { agent: true } : {}) }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
         reload: (projectPath: string) =>
             ipcClient.invoke(IPCEventType.devModeReload, { projectPath }) as Promise<RequestStatus<{ status: DevModeStatus }>>,
         getStatus: (projectPath: string) =>
@@ -1157,6 +1159,8 @@ export const IPCInterface: RendererPreloadedInterface = {
             ipcClient.invoke(IPCEventType.pluginLocaleList, {}),
         onLocalesChanged: (handler: (change: { version: number }) => void) =>
             ipcClient.onMessage(IPCEventType.pluginLocalesChanged, handler),
+        onFrameInput: (handler: (notice: FrameInputNotice) => void) =>
+            ipcClient.onMessage(IPCEventType.pluginFrameInput, handler),
         registryFetch: () =>
             ipcClient.invoke(IPCEventType.pluginRegistryFetch, {}),
         registryIcon: (pluginId: string) =>

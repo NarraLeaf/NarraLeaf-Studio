@@ -88,6 +88,7 @@ import type {
     FigmaImportNote,
     FigmaImportNoteCode,
     FigmaPaint,
+    FigmaTextStyle,
 } from "./figmaExportFormat";
 import { figmaColorToCss, figmaGradientToFill, placeInParent, round2 } from "./figmaGeometry";
 
@@ -579,6 +580,48 @@ function labelLookOf(ctx: Context, text: FigmaExportNode): Record<string, unknow
     };
 }
 
+/** How far off the middle, in design pixels, a label may be drawn and still be meant as centred. */
+const LABEL_CENTRE_TOLERANCE = 2;
+
+/**
+ * Where a label sits in the height of its button. The layer's own alignment only says where the words
+ * sit inside their text box, which in Figma hugs them, so nearly every label there reads "top"; what
+ * places the words is the box's position in the button.
+ */
+function labelHeightPlacement(
+    label: FigmaExportNode,
+    placed: { y: number; height: number },
+    buttonHeight: number,
+    scale: number,
+): Pick<ButtonWidgetProps, "textVerticalAlign" | "paddingY"> {
+    const style = label.text!;
+    // A box the author sized can be taller than its words; one that hugs them is their height.
+    const hugs = style.autoResize === "WIDTH_AND_HEIGHT" || style.autoResize === "HEIGHT";
+    const spare = hugs
+        ? 0
+        : Math.max(0, placed.height - labelLinesHeight(style));
+    const above = style.verticalAlign === "CENTER" ? spare / 2 : style.verticalAlign === "BOTTOM" ? spare : 0;
+    const top = placed.y + above;
+    const bottom = buttonHeight - placed.y - placed.height + (spare - above);
+    if (Math.abs(top - bottom) <= LABEL_CENTRE_TOLERANCE * 2) {
+        return { textVerticalAlign: "center", paddingY: 0 };
+    }
+    return top < bottom
+        ? { textVerticalAlign: "start", paddingY: round2(Math.max(0, top) * scale) }
+        : { textVerticalAlign: "end", paddingY: round2(Math.max(0, bottom) * scale) };
+}
+
+/** The height of a label's words, a line for each one written. */
+function labelLinesHeight(style: FigmaTextStyle): number {
+    const fontSize = Math.max(1, num(style.fontSize, 16));
+    const line = style.lineHeight?.unit === "PIXELS"
+        ? num(style.lineHeight.value, fontSize * 1.2)
+        : style.lineHeight?.unit === "PERCENT"
+          ? (fontSize * num(style.lineHeight.value, 120)) / 100
+          : fontSize * 1.2;
+    return line * String(style.characters ?? "").split(/\r\n|\r|\n/).length;
+}
+
 const STATE_CONDITIONS: Record<Exclude<ButtonState, "default" | "selected">, AppearanceSystemCondition> = {
     hover: { hovered: true },
     pressed: { active: true },
@@ -614,7 +657,6 @@ function buttonProps(ctx: Context, node: FigmaExportNode, button: RecognizedButt
             fontAssetId: text.fontAssetId,
             lineHeight: text.lineHeight,
             textAlign: text.textAlign,
-            textVerticalAlign: text.textVerticalAlign,
             textWrapMode: text.textWrapMode,
         });
         props.effects.effectTextShadow = text.effects.effectTextShadow;
@@ -626,7 +668,7 @@ function buttonProps(ctx: Context, node: FigmaExportNode, button: RecognizedButt
         const left = Math.max(0, placed.x) * ctx.scale;
         const right = Math.max(0, num(node.width, 0) - placed.x - placed.width) * ctx.scale;
         props.paddingX = round2(text.textAlign === "left" ? left : text.textAlign === "right" ? right : Math.min(left, right));
-        props.paddingY = 0;
+        Object.assign(props, labelHeightPlacement(button.label, placed, num(node.height, 0), ctx.scale));
     }
 
     const model = withEffectRows(createInitialButtonAppearance(props), props.effects);

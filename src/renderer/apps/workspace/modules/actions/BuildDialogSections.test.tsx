@@ -1,10 +1,13 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { BuildPreflightSection } from "@shared/types/gameBuild";
+import type { BuildPreflightSection, GameBuildPlatform } from "@shared/types/gameBuild";
+import type { PlatformGaps } from "@/lib/lint/rules/portability";
+import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import type { SigningCredential } from "@shared/types/signing";
 import { APP_TAG_ID_RELEASE, RELEASE_APP_TAG, resolveAppTagIdentity, type ProjectAppTag } from "@shared/types/appTag";
 import type { PluginBuildConfigFieldContribution } from "@shared/types/plugins";
 import type { PluginBuildConfigDeclaringPlugin } from "@shared/utils/pluginBuildConfig";
+import { resolveDependencies } from "@shared/utils/resolveDependencies";
 import type { AppTagService } from "@/lib/workspace/services/appTag/AppTagService";
 import type { ProjectDependencyResolution, ProjectDependencyTable } from "@shared/types/pluginDependencies";
 import {
@@ -58,6 +61,7 @@ const neverRemoves = async (_credential: SigningCredential) => false;
 /** A project called "My Game", with only the release variant and no plugin asking for anything. */
 const info: BuildDialogInfo = {
     dlcs: [],
+    player: { publisherId: "", author: "" },
     hostPlatform: "macos",
     hostArch: "arm64",
     productName: "My Game",
@@ -223,7 +227,7 @@ describe("buildPluginEntries", () => {
         schemaVersion: 1,
         plugins: [
             { id: "narraleaf.gallery", name: "Gallery", builtIn: true, authoredVersion: "1.2.0", hard: true, usedBy: {} },
-            { id: "someone.unnamed", builtIn: false, authoredVersion: "0.4.1", hard: false, usedBy: {} },
+            { id: "someone.unnamed", builtIn: false, authoredVersion: "0.4.1", hard: true, usedBy: {} },
         ],
     };
 
@@ -239,7 +243,7 @@ describe("buildPluginEntries", () => {
             overall: "blocked",
         };
 
-        expect(buildPluginEntries(resolution, table)).toEqual([{
+        expect(buildPluginEntries(resolution, table, [])).toEqual([{
             id: "narraleaf.gallery",
             label: "Gallery",
             version: "1.2.0",
@@ -262,13 +266,13 @@ describe("buildPluginEntries", () => {
             overall: "ok",
         };
 
-        const [entry] = buildPluginEntries(resolution, table);
+        const [entry] = buildPluginEntries(resolution, table, []);
         expect(entry.label).toBe("Gallery");
         expect(entry.localized).toEqual(localized);
     });
 
     it("still names what ships before the first resolve, without claiming a status", () => {
-        expect(buildPluginEntries(null, table)).toEqual([
+        expect(buildPluginEntries(null, table, [])).toEqual([
             { id: "narraleaf.gallery", label: "Gallery", version: "1.2.0" },
             // No recorded name - the id is what is left to call it, and it beats an empty row.
             { id: "someone.unnamed", label: "someone.unnamed", version: "0.4.1" },
@@ -276,8 +280,25 @@ describe("buildPluginEntries", () => {
     });
 
     it("is empty rather than undefined when the project has no plugin table at all", () => {
-        expect(buildPluginEntries(null, null)).toEqual([]);
-        expect(buildPluginEntries(null)).toEqual([]);
+        expect(buildPluginEntries(null, null, [])).toEqual([]);
+        expect(buildPluginEntries(null, undefined, [])).toEqual([]);
+    });
+
+    it("leaves out what the build does not package: an editor-only plugin, and one only data is kept for", () => {
+        const dependency = (id: string, hard: boolean) => ({ id, builtIn: false, authoredVersion: "1.0.0", hard, usedBy: {} });
+        const used: ProjectDependencyTable = {
+            schemaVersion: 1,
+            plugins: [dependency("a.game", true), dependency("a.editor", true), dependency("a.data", false), dependency("a.gone", true)],
+        };
+        const installed = [
+            { pluginId: "a.game", manifest: { entries: { studio: "main.js", runtime: "runtime.js" } } },
+            { pluginId: "a.editor", manifest: { entries: { studio: "main.js" } } },
+            { pluginId: "a.data", manifest: { entries: { studio: "main.js", runtime: "runtime.js" } } },
+        ];
+        const resolution = resolveDependencies(used, installed.map(plugin => ({ id: plugin.pluginId, version: "1.0.0", enabled: true })));
+        const shown = [["a.game", false], ["a.gone", true]];
+        expect(buildPluginEntries(resolution, used, installed).map(entry => [entry.id, entry.suppressed])).toEqual(shown);
+        expect(buildPluginEntries(null, used, installed).map(entry => entry.id)).toEqual(["a.game", "a.gone"]);
     });
 });
 
@@ -372,6 +393,38 @@ describe("ContentSection", () => {
         expect(render({ state: togglePlatform(desktopOnly, "web", true) })).toContain(notice);
     });
 
+    it("names the media the ticked platforms cannot play, before any build of them", () => {
+        const asset = (name: string, type = AssetType.Audio) => ({ id: name, type, name, meta: {}, tags: [] });
+        const songs = ["a.ogg", "b.ogg", "c.ogg", "d.ogg"].map(name => asset(name));
+        const gaps = (platforms: GameBuildPlatform[], assets = songs): PlatformGaps => ({
+            media: assets.map(entry => ({ asset: entry, platforms, gap: "someSafari" })),
+            overlays: [],
+        });
+
+        expect(render()).not.toContain("Safari");
+        expect(render({ platformGaps: gaps(["web"], songs.slice(0, 1)) }))
+            .toContain("a.ogg does not play in some versions of Safari (Web).");
+        // The first few by name and the rest by the count: this is a line in a dialog, not a report.
+        expect(render({ platformGaps: gaps(["web", "ios"]) }))
+            .toContain("4 files do not play in some versions of Safari (Web, iOS): a.ogg, b.ogg, c.ogg…");
+        const clip = { asset: asset("cut.ogv", AssetType.Video), platforms: ["windows" as const], gap: "never" as const };
+        expect(render({ platformGaps: { media: [clip], overlays: [] } }))
+            .toContain("cut.ogv does not play on Windows.");
+    });
+
+    it("names the overlays Safari draws opaque, each clip once however many rows play it", () => {
+        const row = (name: string) => ({
+            asset: { id: name, type: AssetType.Video, name, meta: {}, tags: [] },
+            platforms: ["ios" as const, "web" as const],
+        });
+        const gaps = (...names: string[]) => ({ media: [], overlays: names.map(row) }) as unknown as PlatformGaps;
+
+        expect(render({ platformGaps: gaps("petals.webm", "petals.webm") }))
+            .toContain("petals.webm loses its transparency in Safari and covers the stage (Web, iOS).");
+        expect(render({ platformGaps: gaps("petals.webm", "rain.webm") }))
+            .toContain("2 overlay clips lose their transparency in Safari and cover the stage (Web, iOS): petals.webm, rain.webm");
+    });
+
     describe("the notice that this build will not accept patches", () => {
         const missingKey = [{ code: "distribution-key-missing" as const, severity: "warning" as const, section: "content" as const }];
         const sentence = enBuild.preflight["distribution-key-missing"];
@@ -429,6 +482,7 @@ describe("the variant page", () => {
             initialPlugins={[]}
             appTagService={null}
             loadStoryUsage={null}
+            loadPlatformGaps={null}
             onChange={noop}
             onPersistContent={async () => undefined}
             onRescanPlugins={async () => []}
@@ -489,6 +543,7 @@ describe("the variant page", () => {
                 initialPlugins={[]}
                 appTagService={null}
             loadStoryUsage={null}
+            loadPlatformGaps={null}
                 onChange={noop}
                 onPersistContent={async () => undefined}
                 onRescanPlugins={async () => []}
@@ -552,6 +607,7 @@ describe("the plugins page", () => {
             initialPlugins={[]}
             appTagService={options.service ?? stubService()}
             loadStoryUsage={null}
+            loadPlatformGaps={null}
             onChange={noop}
             onPersistContent={async () => undefined}
             onRescanPlugins={async () => []}
@@ -622,19 +678,56 @@ describe("the plugins page", () => {
  */
 describe("OutputSection's artifact prediction", () => {
     const windowsZip = { ...initialDialogState(null, "windows", "x64") };
-    const render = (variant: ProjectAppTag) => renderToStaticMarkup(
+    const render = (variant: ProjectAppTag, state = windowsZip, signing = {}) => renderToStaticMarkup(
         <OutputSection
             info={info}
-            state={windowsZip}
+            state={state}
             variant={variant}
             identity={resolveAppTagIdentity(variant, info.baseIdentity)}
+            signing={signing}
             findings={[]}
             onChange={noop}
         />,
     );
 
+    it("offers DLC only with a desktop game, which is what it is cut from", () => {
+        const dlcs = [{ id: "extra", name: "Extra", attachTo: RELEASE_APP_TAG.id }] as unknown as BuildDialogInfo["dlcs"];
+        const player = togglePlatform(togglePlatform(windowsZip, "windows", false), "player", true);
+        const markup = (state: typeof windowsZip) => renderToStaticMarkup(
+            <OutputSection
+                info={{ ...info, dlcs }}
+                state={{ ...state, includeDlc: true }}
+                variant={RELEASE_APP_TAG}
+                identity={resolveAppTagIdentity(RELEASE_APP_TAG, info.baseIdentity)}
+                signing={{}}
+                findings={[]}
+                onChange={noop}
+            />,
+        );
+
+        expect(markup(windowsZip)).not.toContain(enBuild.output.includeDlcDesktopOnly);
+        expect(markup(player)).toContain(enBuild.output.includeDlcDesktopOnly);
+        expect(markup(player)).toContain('disabled=""');
+    });
+
     it("names release's artifacts from the project alone", () => {
         expect(render(RELEASE_APP_TAG)).toContain("My-Game-1.0.0-win-x64.zip");
+    });
+
+    it("lists the checksum file, which the report and the console count as well", () => {
+        expect(render(RELEASE_APP_TAG)).toContain("SHA256SUMS");
+
+        const folderOnly = { ...windowsZip, formats: { ...windowsZip.formats, windows: new Set(["dir" as const]) } };
+        expect(render(RELEASE_APP_TAG, folderOnly)).not.toContain("SHA256SUMS");
+    });
+
+    it("lists the signatures too, and only for a project that signs its files with GPG", () => {
+        expect(render(RELEASE_APP_TAG)).not.toContain(".asc");
+        // Filed under "linux", and beside a Windows build's files all the same.
+        const signed = render(RELEASE_APP_TAG, windowsZip, { linux: "gpg-credential" });
+        expect(signed).toContain("My-Game-1.0.0-win-x64.zip.asc");
+        expect(signed).toContain("SHA256SUMS.asc");
+        expect(render(RELEASE_APP_TAG, windowsZip, { windows: "certificate" })).not.toContain(".asc");
     });
 
     it("carries the variant's name, even where the variant overrides nothing", () => {

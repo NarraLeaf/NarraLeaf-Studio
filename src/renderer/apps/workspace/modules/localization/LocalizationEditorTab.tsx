@@ -30,7 +30,7 @@ import {
 import type { EditorComponentProps } from "../types";
 import { EmptyState, Select, type SelectOption } from "@/lib/components/elements";
 import { ToolbarButton } from "@/lib/components/elements/ToolbarButton";
-import { isFreezeBlocking, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { freezeUnavailableKey, isFreezeBlocking, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { getProjectWriteFreeze } from "@/lib/app/writeFreeze";
 import { useWorkspace } from "../../context";
 import { useKeybinding, whenEditorFocused } from "@/apps/workspace/hooks";
@@ -95,6 +95,7 @@ const UI_SOURCE_VALUE = "__ui__";
  * Only the first frame and the scrollbar depend on them - every mounted row measures itself - so
  * they are the resting height of each shape rather than a number to keep in step with the markup.
  */
+const NO_HELD_UNITS: ReadonlySet<string> = new Set();
 const GROUP_ROW_HEIGHT_PX = 26;
 const TRANSLATE_ROW_HEIGHT_PX = 96;
 const REVIEW_ROW_HEIGHT_PX = 126;
@@ -240,6 +241,14 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
      * the focus is not, and losing it mid-line is the same defect to whoever is doing the work.
      */
     const [focusedItemIndex, setFocusedItemIndex] = useState<number | null>(null);
+    /**
+     * Rows the author has been in since the filter was chosen, which stay listed whatever their state
+     * becomes. An edit counts from its first keystroke, so under "Untranslated" the row would
+     * otherwise leave the list - and take the caret with it - after one character. They stay until
+     * the filter is chosen again rather than until the caret leaves, because dropping a row as
+     * another is clicked moves the one being clicked.
+     */
+    const [heldUnits, setHeldUnits] = useState<ReadonlySet<string>>(NO_HELD_UNITS);
     /**
      * The one row whose translation is open in the inline field, and where its caret went in.
      *
@@ -550,6 +559,9 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
             return rows;
         }
         return rows.filter(row => {
+            if (heldUnits.has(row.unitId)) {
+                return true;
+            }
             const state = rowStates.get(row.unitId) ?? "untranslated";
             if (filter === "untranslated") {
                 return state === "untranslated";
@@ -559,7 +571,7 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
             }
             return state === "machine" || state === "translated" || state === "reviewed";
         });
-    }, [rows, rowStates, mode, filter, reviewFilter]);
+    }, [rows, rowStates, mode, filter, reviewFilter, heldUnits]);
 
     const rowsByGroup = useMemo(() => {
         const groups: { groupKey: string; groupName: string; rows: TableRow[] }[] = [];
@@ -753,6 +765,7 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
             scrollRef.current.scrollTop = 0;
         }
         setFocusedItemIndex(null);
+        setHeldUnits(NO_HELD_UNITS);
     }, [sourceValue, mode, filter, reviewFilter]);
 
     /**
@@ -786,7 +799,12 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
         const host = (event.target as HTMLElement).closest<HTMLElement>("[data-index]");
         const index = host ? Number(host.dataset.index) : Number.NaN;
         setFocusedItemIndex(Number.isFinite(index) ? index : null);
-    }, []);
+        const item = flatItems[index];
+        if (item?.kind === "row") {
+            const { unitId } = item.row;
+            setHeldUnits(held => (held.has(unitId) ? held : new Set([...held, unitId])));
+        }
+    }, [flatItems]);
 
     const handleBlurCapture = useCallback((event: React.FocusEvent<HTMLDivElement>) => {
         // Moving between rows blurs one and focuses the next; only leaving the table releases the
@@ -967,7 +985,7 @@ export function LocalizationEditorTab({ tabId, payload, active }: EditorComponen
             }
             uiService.showNotification(guard.frozen
                 ? guard.reason
-                : t(reason?.kind === "live-session" ? "workspace.shell.freeze.unavailableLive" : "workspace.shell.freeze.unavailable"), "warning");
+                : t(freezeUnavailableKey(reason)), "warning");
             return true;
         };
         if (blocked()) {

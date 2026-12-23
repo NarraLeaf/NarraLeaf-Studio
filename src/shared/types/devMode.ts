@@ -334,6 +334,8 @@ export const DevModeAgentErrorCode = {
      * there.
      */
     inputTarget: "devmode_input_target",
+    /** The author has a Dev Mode window of their own open; an agent may read it, not act on it. */
+    authorSession: "devmode_author_session",
 } as const;
 
 export type DevModeConsoleLogLevel = "verbose" | "info" | "success" | "warning" | "error";

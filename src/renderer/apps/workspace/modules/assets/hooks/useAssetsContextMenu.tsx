@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "@/lib/i18n";
+import { heldAmong, heldUntil, useHeldAssets } from "@/lib/workspace/services/teamDocs/teamHeldAssets";
 import { freezeContextMenuRows, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { useProjectDistrusted, useProjectDistrustedReason } from "@/apps/workspace/hooks/useProjectDistrusted";
 import { appendDeveloperIdSection, DEVELOPER_MENU_ROW_IDS } from "@/lib/developer";
@@ -91,6 +92,9 @@ export interface UseAssetsContextMenuParams {
     handleCancelTransfer?: (assetId: string) => void;
 }
 
+/** The rows that change the file they were opened on, which a teammate's lock switches off. */
+const HELD_ASSET_MENU_IDS: ReadonlySet<string> = new Set(["cut", "rename", "replace-content", "convert-media", "delete"]);
+
 export function useAssetsContextMenu({
     clipboard,
     contextMenuTarget,
@@ -125,6 +129,7 @@ export function useAssetsContextMenu({
      // row in this menu writes the library and nothing else: a session that carries it carries all
      // of them, and one that does not carries none.
     const freeze = useFreezeGuard(assetLibraryFreezeScope());
+    const heldAssets = useHeldAssets();
     // Reaches one row: converting a clip spawns a converter, and main refuses every spawn for a
     // project that arrived from elsewhere. Nothing else in this menu leaves the renderer.
     const distrusted = useProjectDistrusted();
@@ -453,8 +458,22 @@ export function useAssetsContextMenu({
             { hideMenu: closeContextMenu, notify },
         );
 
+        // A teammate's lock greys what changes the file and leaves what reads it. One row's menu
+        // only: a selection can hold locked files among others, and the command itself says which.
+        const held = !actsOnSelection && contextMenuTarget.item && !contextMenuTarget.isGroup
+            ? heldAmong(heldAssets, [contextMenuTarget.item.id])
+            : null;
+        if (held !== null) {
+            const reason = t("workspace.shell.team.docs.refusedReasons.assetHeld", { name: held.name, until: heldUntil(held.until) });
+            for (const row of withDeveloperRows) {
+                if ("id" in row && row.id !== undefined && HELD_ASSET_MENU_IDS.has(row.id) && "label" in row) {
+                    Object.assign(row, { disabled: true, tooltip: reason });
+                }
+            }
+        }
+
         return freezeContextMenuRows(withDeveloperRows, freeze.frozen, FREEZE_READ_ONLY_ASSET_MENU_IDS, freeze.reason);
-    }, [assetTransfers, handleCancelTransfer, canConvertMedia, canCreateAssetSet, clipboard, closeContextMenu, contextMenuTarget, distrusted, distrustedReason, freeze, handleCopy, handleConvertMedia, handleCut, handleDelete, handleExport, handleImportToGroup, handlePaste, handleRename, handleReplaceContent, handleCreateAssetSet, handleCreateAssetSetAt, handleCreateAssetSetIn, handleCreateGroup, handleCreateMagicTags, handleCreateTextFile, isMultiSelectMode, notify, selectedItems, t, tn]);
+    }, [assetTransfers, handleCancelTransfer, canConvertMedia, canCreateAssetSet, clipboard, closeContextMenu, contextMenuTarget, distrusted, distrustedReason, freeze, heldAssets, handleCopy, handleConvertMedia, handleCut, handleDelete, handleExport, handleImportToGroup, handlePaste, handleRename, handleReplaceContent, handleCreateAssetSet, handleCreateAssetSetAt, handleCreateAssetSetIn, handleCreateGroup, handleCreateMagicTags, handleCreateTextFile, isMultiSelectMode, notify, selectedItems, t, tn]);
 
     return {
         menuState,

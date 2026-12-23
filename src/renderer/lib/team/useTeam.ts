@@ -185,6 +185,36 @@ export function useTeamTopics<T>(
 }
 
 /**
+ * Hear that something under one topic moved. For a list a screen reads for itself and only needs
+ * telling when to read again; several events close together are one call.
+ */
+export function useTeamChanges(remoteOrigin: string | null, topic: string, onChange: () => void): void {
+    const connection = useTeamConnection(remoteOrigin);
+    const ready = connection.state === "ready";
+    const latest = useRef(onChange);
+    useEffect(() => {
+        latest.current = onChange;
+    }, [onChange]);
+    useEffect(() => {
+        if (remoteOrigin === null || !ready) return;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        void getInterface().team.subscribe(remoteOrigin, topic).catch(() => undefined);
+        const token = getInterface().team.onEvent(message => {
+            if (message.remoteOrigin !== remoteOrigin || message.topic !== topic || timer !== null) return;
+            timer = setTimeout(() => {
+                timer = null;
+                latest.current();
+            }, 300);
+        });
+        return () => {
+            if (timer !== null) clearTimeout(timer);
+            token.cancel();
+            void getInterface().team.unsubscribe(remoteOrigin, topic).catch(() => undefined);
+        };
+    }, [remoteOrigin, ready, topic]);
+}
+
+/**
  * Run `retry` once each time a session with the server comes up while the last read failed
  * for want of one.
  *

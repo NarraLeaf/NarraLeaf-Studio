@@ -1,11 +1,15 @@
 import { AgentEditorLockClamp } from "../agent/AgentEditorLockClamp";
 import { createMultiElementDocumentService } from "./multiElementDocumentService";
+import { SelectionTouchProvider } from "./framework/selectionValue";
+import { createSelectionTouch } from "./selectionWrite";
+import { describeElementSubject } from "./elementSubject";
+import { useSubjectScroll } from "./useSubjectScroll";
 import { startTransition, useDeferredValue, useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
     Droplets,
-    Eye,
-    EyeOff,
     LayoutTemplate,
+    Monitor,
+    MonitorOff,
     Link,
     Move,
     RotateCw,
@@ -141,6 +145,7 @@ import {
     type StoryMotionAssetSelection,
     type StoryMotionKeyframeSelection,
 } from "../story-motion/storyMotionTypes";
+import { EditedAsset } from "../../components/ui/editedAsset";
 import { ActionInspector } from "../story/scene-editor/StorySceneActionInspector";
 import { useStoryInspectorState } from "../story/scene-editor/storyInspectorBridge";
 import {
@@ -762,7 +767,7 @@ export function createLayoutInspectorSchema(
         fields.push(defineField<UIInspectorData, any>({
             id: "layout.visibility",
             type: "inlineRow",
-            label: t("properties.layout.appearance"),
+            label: t("properties.layout.opacity"),
             gap: 8,
             wrap: false,
             items: [
@@ -823,12 +828,14 @@ export function createLayoutInspectorSchema(
                                 onClick={toggleVisibility}
                                 className={controlButtonClass()}
                                 aria-pressed={visible}
-                                aria-label={t("properties.layout.toggleVisibility")}
+                                aria-label={visible ? t("properties.layout.hideInGame") : t("properties.layout.showInGame")}
+                                data-tip={visible ? t("properties.layout.hideInGame") : t("properties.layout.showInGame")}
                             >
+                                {/* A screen, not an eye: the eye in the layer outline hides on the canvas only. */}
                                 {visible ? (
-                                    <Eye className="w-4 h-4" />
+                                    <Monitor className="w-4 h-4" />
                                 ) : (
-                                    <EyeOff className="w-4 h-4" />
+                                    <MonitorOff className="w-4 h-4" />
                                 )}
                             </button>
                         );
@@ -1033,7 +1040,7 @@ function createLinkedComponentInspectorSchema(
  * Shows properties/inspector for the selected item based on active editor
  */
 export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
-    const { t } = useTranslation();
+    const { t, tn } = useTranslation();
     const { context, isInitialized } = useWorkspace();
     const [activeAsset, setActiveAsset] = useState<Asset | null>(null);
     const [activeCharacter, setActiveCharacter] = useState<Character | null>(null);
@@ -1269,6 +1276,27 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
         return { setCandidates: candidates, setAssetsById: byId as ReadonlyMap<string, Asset> };
     }, [assetsService, activeSet, assetLibraryRevision]);
 
+    const elementSubject = useMemo(() => {
+        if (!deferredUiSelection || !documentService) {
+            return null;
+        }
+        const componentId = parseComponentEditorSurfaceId(deferredUiSelection.surfaceId);
+        const document = (componentId ? createComponentDocumentServiceAdapter(documentService, componentId) : documentService).getDocument();
+        return describeElementSubject(
+            deferredUiSelection.elementIds.map(id => document.elements[id]).filter((element): element is UIElement => Boolean(element)),
+            t,
+            tn,
+        );
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- the document is read by revision
+    }, [deferredUiSelection, documentService, documentVersion, t, tn]);
+
+    // Elements of one kind share their fields, so going from one to the next keeps the field in view.
+    const scrollerRef = useSubjectScroll(
+        elementSubject
+            ? `element:${elementSubject.kind ?? ""}`
+            : activeSceneId ?? activeCharacter?.profile.getId() ?? activeAsset?.id ?? activeSetId ?? null,
+    );
+
     const panelTitle = comparisonSelection
         ? comparisonSelection.element.name || comparisonSelection.element.type
         : storyMotionSelection
@@ -1277,6 +1305,8 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
         ? storyMotionAssetName ?? t("properties.panel.storyMotion")
         : storyScene
         ? storyScene.name
+        : elementSubject
+        ? elementSubject.title
         : activeComponentDefinition
         ? activeComponentDefinition.name
         : activeSceneSurface
@@ -1294,6 +1324,8 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
         ? t("properties.panel.storyMotion")
         : storyScene
         ? t("properties.panel.scene")
+        : elementSubject
+        ? elementSubject.kind
         : activeComponentDefinition
         ? t("properties.panel.component")
         // A page or a Game UI. "Scene" is the story's word, and a page is not one.
@@ -1472,20 +1504,24 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
         const primary = elements.find(element => element.id === deferredUiSelection.primaryId) ?? elements[0];
         const sameType = elements.every(element => element.type === primary.type);
         if (sameType && !linkedLayoutOnly) {
+            const touch = createSelectionTouch();
             const multiService = createMultiElementDocumentService(
                 inspectorDocumentService,
                 elements.map(element => element.id),
                 primary.id,
                 deferredUiSelection.surfaceId,
+                touch,
             );
             const inspectorSchema = getElementInspector(primary, multiService);
             if (inspectorSchema) {
                 const combinedSchema = mergeInspectorWithLayoutSchema(layoutSchema, inspectorSchema, primary, t);
                 return (
-                    <PropertyEditor
-                        schema={combinedSchema}
-                        data={guardInspectorDataForPluginWidget({ element: primary, elements, documentService: multiService, surfaceId: deferredUiSelection.surfaceId })}
-                    />
+                    <SelectionTouchProvider value={touch}>
+                        <PropertyEditor
+                            schema={combinedSchema}
+                            data={guardInspectorDataForPluginWidget({ element: primary, elements, documentService: multiService, surfaceId: deferredUiSelection.surfaceId })}
+                        />
+                    </SelectionTouchProvider>
                 );
             }
         }
@@ -1914,17 +1950,15 @@ export function PropertiesPanel({ panelId, payload }: PanelComponentProps) {
     return (
         <div className="nl-editor-surface h-full flex flex-col">
             {/* Header */}
-            <div className="nl-frame-surface flex items-center justify-between px-3 py-2 border-b border-edge bg-surface-sunken">
-            <div className="flex items-center gap-2">
-                <span className="text-xs text-fg-muted">{panelTitle}</span>
-            </div>
+            <div className="nl-frame-surface flex items-center justify-between gap-2 px-3 py-2 border-b border-edge bg-surface-sunken">
+            <span className="min-w-0 truncate text-xs text-fg-muted">{panelTitle}</span>
             {panelSubtitle && (
-                <span className="text-xs text-fg-subtle">{panelSubtitle}</span>
+                <span className="shrink-0 text-xs text-fg-subtle">{panelSubtitle}</span>
             )}
             </div>
 
             {/* Content */}
-            <div className="flex-1 overflow-y-auto">{renderPropertyEditor()}</div>
+            <div ref={scrollerRef} className="flex-1 overflow-y-auto">{renderPropertyEditor()}</div>
         </div>
     );
 }
@@ -1978,7 +2012,9 @@ function AssetInspector({ schema, data }: {
     const writes = useMemo(() => ({ scope: assetLibraryFreezeScope() }), []);
     return (
         <InspectorWritesProvider value={writes}>
-            <PropertyEditor schema={schema} data={data} />
+            <EditedAsset assetId={data.asset.id}>
+                <PropertyEditor schema={schema} data={data} />
+            </EditedAsset>
         </InspectorWritesProvider>
     );
 }

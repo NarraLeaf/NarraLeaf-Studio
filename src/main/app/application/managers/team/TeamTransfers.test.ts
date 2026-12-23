@@ -104,10 +104,10 @@ describe("a transfer that cannot reach its server", () => {
             project: "p1",
             transferId: "t2",
             label: "asset-2",
-            destination: path.join(directory, "content", "asset-2.png"),
+            destination: path.join(directory, "assets", "content", "asset-2.png"),
             size: 128,
             digest: "abc",
-        });
+        }, directory);
         expect(answered).toEqual({ ok: true, kind: "accepted" });
 
         const views = transfers.views();
@@ -128,10 +128,10 @@ describe("what a restart picks up", () => {
             project: "p1",
             transferId: "t3",
             label: "asset-3",
-            destination: path.join(directory, "content", "asset-3.png"),
+            destination: path.join(directory, "assets", "content", "asset-3.png"),
             size: 4096,
             digest: "def",
-        });
+        }, directory);
         // The journal is written behind the answer, so give the queued write its turn.
         await new Promise<void>((settle) => setTimeout(settle, 20));
         const written = await fs.readFile(path.join(directory, JOURNAL), "utf-8");
@@ -155,10 +155,10 @@ describe("what a restart picks up", () => {
             project: "p1",
             transferId: "t4",
             label: "asset-4",
-            destination: path.join(directory, "content", "asset-4.png"),
+            destination: path.join(directory, "assets", "content", "asset-4.png"),
             size: 4096,
             digest: "def",
-        });
+        }, directory);
         await new Promise<void>((settle) => setTimeout(settle, 20));
 
         const second = engine(directory);
@@ -166,7 +166,7 @@ describe("what a restart picks up", () => {
             action: "resume",
             remoteOrigin: "nlteam://elsewhere",
             project: "p1",
-        });
+        }, directory);
         expect(answered).toEqual({ ok: true, kind: "accepted", count: 1 });
 
         // A different project's resume touches nothing.
@@ -175,7 +175,7 @@ describe("what a restart picks up", () => {
             action: "resume",
             remoteOrigin: "nlteam://elsewhere",
             project: "p2",
-        });
+        }, directory);
         expect(other).toEqual({ ok: true, kind: "accepted", count: 0 });
     });
 
@@ -200,7 +200,7 @@ describe("what a restart picks up", () => {
 describe("abandoning", () => {
     it("takes out the half of a file that had already landed", async () => {
         const directory = await temporary();
-        const destination = path.join(directory, "content", "asset-5.png");
+        const destination = path.join(directory, "assets", "content", "asset-5.png");
         await fs.mkdir(path.dirname(destination), { recursive: true });
         await fs.writeFile(partial(destination), randomBytes(500));
 
@@ -214,7 +214,7 @@ describe("abandoning", () => {
             destination,
             size: 4096,
             digest: "def",
-        });
+        }, directory);
         await transfers.handle({
             action: "abandon",
             remoteOrigin: "nlteam://nowhere",

@@ -10,7 +10,7 @@ import {
     Modal,
     dialogFooterButtonClass,
 } from "@/lib/components/elements";
-import { deviceSignIn as deviceSignInOverBridge, serverDisplayName, serverHost, useServers, type DeviceSignIn } from "@/lib/vcs/servers";
+import { deviceSignIn as deviceSignInOverBridge, serverDisplayName, serverAddress, serverHost, useServers, type DeviceSignIn } from "@/lib/vcs/servers";
 import { cn } from "@/lib/utils/cn";
 import type {
     VcsBrowserCallbackOutcome,
@@ -390,6 +390,10 @@ export function AddServerModal({
                 setError("settings.servers.probe.notAServer");
                 break;
             }
+            if (probe.kind === "not-an-address") {
+                setError("settings.servers.probe.notAnAddress");
+                break;
+            }
             if (probe.kind === "untrusted") {
                 // Asked once. A second refusal on the same address is an answer, not a
                 // question to put again.
@@ -597,7 +601,21 @@ export function AddServerModal({
     };
 
     const sentence = error && (
-        <p data-servers-seam="problem" className="break-words text-xs text-danger">{t(error)}</p>
+        <div className="flex flex-col items-start gap-1">
+            <p data-servers-seam="problem" className="break-words text-xs text-danger">{t(error)}</p>
+            {error === PASSWORD_PROBLEM_KEYS["enroll-two-factor"] && stage.kind === "identity" ? (
+                <button
+                    type="button"
+                    data-servers-seam="open-security"
+                    className="cursor-default text-xs text-primary hover:underline"
+                    onClick={() => void getInterface().app
+                        .openExternal(`${stage.discovery.auth.url.replace(/\/+$/, "")}/console/settings/security`)
+                        .catch(() => undefined)}
+                >
+                    {t("settings.servers.openSecurity")}
+                </button>
+            ) : null}
+        </div>
     );
 
     const leaveButton = (
@@ -639,7 +657,7 @@ export function AddServerModal({
     function body() {
         if (stage.kind === "joined") {
             const name = serverDisplayName(stage.session);
-            const host = serverHost(stage.session.remoteOrigin);
+            const host = serverAddress(stage.session);
             return (
                 <div data-servers-seam="wizard-joined" className="flex flex-col gap-1">
                     <p className="text-sm text-fg">{name}</p>
@@ -847,6 +865,7 @@ export function AddServerModal({
                         disabled={busy}
                         placeholder={t("settings.servers.addressPlaceholder")}
                     />
+                    <p className="mt-1.5 text-xs text-fg-subtle">{t("settings.servers.addressHint")}</p>
                 </div>
                 {sentence}
             </div>

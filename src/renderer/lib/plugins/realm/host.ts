@@ -28,11 +28,18 @@ import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import { AssetSource } from "@/lib/workspace/services/assets/types";
 import { PanelPosition } from "@/apps/workspace/registry/types";
 import type { PanelDefinition } from "@/apps/workspace/registry/types";
-import type { PluginActionDefinition, PluginActionGroup, PluginActionMenuItem, PluginKeybinding } from "../pluginWhen";
+import type { ActionSeparator } from "@/apps/workspace/registry/types";
+import type { PluginActionDefinition, PluginActionGroup, PluginActionMenuItem, PluginActionSubmenu, PluginKeybinding } from "../pluginWhen";
 import { translate } from "@/lib/i18n";
 import type { BlueprintInspectorParamSelectOption } from "@/lib/ui-editor/blueprint-nodes/types";
-import type { TestDefinition } from "@/lib/testing/types";
-import type { PluginTextEditorActionDef } from "@/lib/workspace/services/ui/textEditorContributions";
+import type { TestDefinition, TestGameHandle, TestProjectHandle, TestRunContext } from "@/lib/testing/types";
+import type {
+    PluginTextEditorActionDef,
+    PluginTextEditorLanguageDef,
+    PluginTextEditorPreviewDef,
+} from "@/lib/workspace/services/ui/textEditorContributions";
+import type { EditorTabDefinition } from "@/apps/workspace/registry/types";
+import { definitionFields, withoutUnsaid } from "./definitionFields";
 import type { RealmEndpoint, RealmMethod } from "./endpoint";
 import { createPluginViewHost } from "./hostViews";
 import {
@@ -49,6 +56,8 @@ import {
     REALM_AUTHOR_ACT_MS,
     REALM_CLIPBOARD_MAX_LENGTH,
     REALM_CLIPBOARD_WRITE,
+    REALM_MIRROR_SETTLE_MS,
+    REALM_REGISTRATIONS_MAX,
     REALM_STORY_BLOCK_IDS,
     REALM_STORY_ROW_WORDS_FRESH_MS,
     REALM_STORY_ROW_WORDS_MAX,
@@ -70,7 +79,7 @@ export type PluginRealmHost = {
      * after {@link assetsChanged} says it moved.
      */
     refresh(): void;
-    /** The asset catalogue changed; the next refresh sends it. */
+    /** The asset catalogue changed; it is sent a moment later, once for a run of changes, or ahead of whatever the plugin hears first. */
     assetsChanged(): void;
     /** Take back everything the realm registered and stop following the workspace. */
     dispose(): void;
@@ -92,9 +101,27 @@ export type PluginRealmHostOptions = {
     writeClipboard?: (text: string) => Promise<void>;
     /** Panel state and changes, when the facade has a workspace to read them from. */
     panels?: PluginRealmPanels;
+    /** The workspace's editor tabs; see {@link PluginRealmHostTabs}. */
+    tabs?: PluginRealmHostTabs;
+};
+
+/**
+ * The workspace's editor tabs, wherever they are.
+ *
+ * `app.services.ui.editors` addresses one group of tabs - the first, unless it is told another -
+ * and a tab does not stay where it was opened: the author drags it into a split. What a plugin
+ * drew in has to be found again when the plugin goes, in whichever pane it ended up.
+ */
+export type PluginRealmHostTabs = {
+    /** Whether a tab with this id is open in any group. */
+    isOpen(tabId: string): boolean;
+    /** Close the tab with this id, in whichever group holds it. */
+    close(tabId: string): void;
 };
 
 type RemoteFunction = (...args: unknown[]) => unknown;
+
+const PANEL_POSITIONS: readonly PanelPosition[] = [PanelPosition.Left, PanelPosition.Right, PanelPosition.Bottom];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -173,6 +200,45 @@ function readMirror(app: PluginApp, panels?: PluginRealmPanels): RealmMirror {
     };
 }
 
+/**
+ * What a test's `run` is handed, as something that can cross: plain objects holding functions.
+ *
+ * The game session above all. Studio's is an instance of a class, which a channel refuses - and it
+ * would be refused only once the game was already up, leaving the test nothing to stop it by. A
+ * capability the test did not declare is left out here as it is there; `"game" in ctx` is how a
+ * test asks.
+ */
+function testContextForRealm(ctx: TestRunContext): TestRunContext {
+    const project = ctx.project && ((from: TestProjectHandle): TestProjectHandle => ({
+        projectPath: from.projectPath,
+        listStories: () => from.listStories(),
+        listScenes: storyId => from.listScenes(storyId),
+    }))(ctx.project);
+    const game = ctx.game && ((from: TestGameHandle): TestGameHandle => ({
+        launch: async options => {
+            const session = await from.launch(options);
+            return {
+                id: session.id,
+                onEvent: listener => session.onEvent(listener),
+                sendCommand: command => session.sendCommand(command),
+                waitForExit: () => session.waitForExit(),
+                stop: () => session.stop(),
+            };
+        },
+    }))(ctx.game);
+    return {
+        runId: ctx.runId,
+        protocolVersion: ctx.protocolVersion,
+        signal: ctx.signal,
+        parameters: { ...ctx.parameters },
+        log: (level, message) => ctx.log(level, message),
+        progress: progress => ctx.progress(progress),
+        report: finding => ctx.report(finding),
+        ...(project ? { project } : {}),
+        ...(game ? { game } : {}),
+    };
+}
+
 /** A comparison that is cheap to write and exact for what the mirror holds, which is all JSON. */
 function fingerprint(value: unknown): string {
     return JSON.stringify(value) ?? "undefined";
@@ -189,9 +255,25 @@ export function createPluginRealmHost(
 
     const registrations = new Map<RealmRegistration, PluginCleanup>();
     let nextRegistration = 1;
+    /**
+     * Keep what takes a registration back, under the number the realm is given for it. The
+     * functions that came with the registration are held for as long as it stands and let go with
+     * it: a plugin that rebuilds its menu each time something changes sends new ones every time.
+     */
     const track = (cleanup: PluginCleanup): RealmRegistration => {
+        if (registrations.size >= REALM_REGISTRATIONS_MAX) {
+            void cleanup();
+            throw new Error("A plugin has more registrations standing than Studio keeps for one");
+        }
+        const letGo = endpoint.holdArguments();
         const token = nextRegistration++;
-        registrations.set(token, cleanup);
+        registrations.set(token, () => {
+            try {
+                return cleanup();
+            } finally {
+                letGo();
+            }
+        });
         return token;
     };
     const release = (token: unknown): void => {
@@ -205,23 +287,49 @@ export function createPluginRealmHost(
 
     // When the author last pressed, typed or chose something of this plugin's: in one of its
     // views, in what Studio draws for them, or an action, a key or a rail button of its own.
+    // Set only from what Studio saw for itself - its own components being used, and the input
+    // the main process reports - and never from anything the plugin's frame sends.
     let actedAt = 0;
+    const views = createPluginViewHost(endpoint, options.viewUrl, {
+        pluginName: app.plugin.name,
+        pluginId: app.plugin.id,
+        // In one of its views, or in what Studio drew for one: the view host saw it.
+        onAuthorAct: () => {
+            actedAt = Date.now();
+        },
+    });
+    // Outside any view - an action, a key, a rail button of the plugin's, used in Studio's page.
     const acted = (): void => {
         actedAt = Date.now();
+        views.authorActed();
     };
-    const views = createPluginViewHost(endpoint, options.viewUrl, { pluginName: app.plugin.name, onAuthorAct: acted });
     /** Tabs this plugin opened. Their contents are drawn by the plugin, so they close with it. */
     const openedTabs = new Set<string>();
+    /** Close a tab of this plugin's, in whichever group it is by now. */
+    const closeOwnTab = (tabId: string, ...inGroup: [groupId?: string]): void => {
+        if (options.tabs) {
+            options.tabs.close(tabId);
+        } else {
+            services.ui.editors.close(tabId, ...inGroup);
+        }
+    };
 
     // --- mirror -----------------------------------------------------------------------------
 
     let sent: Partial<Record<RealmMirrorKey, string>> = {};
     let initialized = false;
     let assetsDirty = false;
+    let readAt = Number.NEGATIVE_INFINITY;
+    let refreshLater: ReturnType<typeof setTimeout> | null = null;
     const refresh = (): void => {
+        if (refreshLater !== null) {
+            clearTimeout(refreshLater);
+            refreshLater = null;
+        }
         if (endpoint.closed || !initialized) {
             return;
         }
+        readAt = Date.now();
         const current = readMirror(app, options.panels);
         const changed: Partial<RealmMirror> = {};
         let any = false;
@@ -241,7 +349,31 @@ export function createPluginRealmHost(
             endpoint.send("mirror.update", changed);
         }
     };
-    endpoint.setBeforeDeliver(refresh);
+    /**
+     * Refresh in a moment, once for however much happens until then. A timer and not an animation
+     * frame: a window that is covered draws none, and the plugin would be left with old values.
+     */
+    const refreshSoon = (): void => {
+        refreshLater ??= setTimeout(() => {
+            refreshLater = null;
+            refresh();
+        }, REALM_MIRROR_SETTLE_MS);
+    };
+    endpoint.setBeforeDeliver(what => {
+        // Reading everything the mirror holds is work for this page. Ahead of a call Studio makes
+        // it is always done: that call is about something that just happened. The answers are as
+        // many as the plugin cares to ask for, so ahead of those it is done at most so often, and
+        // whatever changed in between follows.
+        if (what === "answer" && !assetsDirty && Date.now() - readAt < REALM_MIRROR_SETTLE_MS) {
+            refreshSoon();
+            return;
+        }
+        refresh();
+    });
+    const assetsChanged = (): void => {
+        assetsDirty = true;
+        refreshSoon();
+    };
     const stopFollowingFreeze = services.workspace.onFreezeChange(() => refresh());
     const stopFollowingLocale = services.i18n.onLocaleChange(() => refresh());
     const stopFollowingReferences = services.references.onActiveChange(() => refresh());
@@ -272,65 +404,121 @@ export function createPluginRealmHost(
     const pushedWords = new Map<RealmRegistration, ReturnType<typeof createPushed<readonly PluginWordsEntry[]>>>();
     const pushedOptions = new Map<RealmRegistration, ReturnType<typeof createPushed<BlueprintInspectorParamSelectOption[]>>>();
 
-    // --- adapters for definitions that carry functions --------------------------------------
+    // --- adapters for definitions ------------------------------------------------------------
+    //
+    // Each builds the definition again from the fields it names (`definitionFields.ts`). Nothing
+    // a frame sent is spread into what Studio registers: a field of the wrong type refuses the
+    // registration, and a field not named here does not arrive.
 
-    /**
-     * An action as Studio's store takes it. `onClick` is handed the live workspace by the store;
-     * nothing of it is passed on, and nothing could be. `icon` arrives as markup and is drawn as
-     * an image. `when` arrives as an expression, which Studio's side of the plugin services reads
-     * and evaluates (`pluginWhen.ts`); anything else in its place is refused there.
-     */
     const hostWhen = (when: unknown, whose: string): string | undefined => {
         if (when !== undefined && typeof when !== "string") {
             throw new TypeError(`${whose} \`when\` is an expression, written as text.`);
         }
         return when;
     };
+    /**
+     * An action as Studio's store takes it. `onClick` is handed the live workspace by the store;
+     * nothing of it is passed on, and nothing could be. `icon` arrives as markup and is drawn as
+     * an image. `when` arrives as an expression, which Studio's side of the plugin services reads
+     * and evaluates (`pluginWhen.ts`); anything else in its place is refused there.
+     *
+     * `menuRole` is not among the fields: it makes an action the thing the system's Copy or Paste
+     * does, which is for the surfaces Studio ships.
+     */
     const hostAction = (raw: unknown): PluginActionDefinition => {
         const action = requireRecord(raw, "An action");
         const onClick = requireFunction(action.onClick, "An action's onClick");
-        return {
-            ...(action as unknown as PluginActionDefinition),
+        const fields = definitionFields(action, "An action's");
+        return withoutUnsaid({
+            id: fields.requiredText("id"),
+            label: fields.text("label"),
+            labelKey: fields.text("labelKey") as PluginActionDefinition["labelKey"],
+            tooltip: fields.text("tooltip"),
+            tooltipKey: fields.text("tooltipKey") as PluginActionDefinition["tooltipKey"],
+            shortcut: fields.text("shortcut"),
+            shortcutId: fields.text("shortcutId"),
+            order: fields.number("order"),
+            disabled: fields.flag("disabled"),
+            visible: fields.flag("visible"),
+            checked: fields.flag("checked"),
+            badge: fields.textOrNumber("badge"),
+            group: fields.text("group"),
+            paletteCategoryKey: fields.text("paletteCategoryKey") as PluginActionDefinition["paletteCategoryKey"],
+            allowInEditable: fields.flag("allowInEditable"),
             icon: views.icon(action.icon),
             when: hostWhen(action.when, "An action's"),
             onClick: () => {
                 acted();
                 void onClick();
             },
-        };
+        });
     };
+    const hostSeparator = (item: Record<string, unknown>): ActionSeparator => withoutUnsaid({
+        separator: true as const,
+        order: definitionFields(item, "A separator's").number("order"),
+    });
+    /**
+     * A row of a menu. What kind of row it is gets decided once, here, and the row is built from
+     * that kind's fields alone - so a row that opens a submenu carries neither a `when` nor an
+     * `onClick` into Studio, whatever was sent beside its `items`, and every row that can be
+     * pressed has had its `when` read as an expression.
+     */
     const hostMenuItem = (raw: unknown): PluginActionMenuItem => {
         const item = requireRecord(raw, "A menu item");
         if (item.separator === true) {
-            return item as unknown as PluginActionMenuItem;
+            return hostSeparator(item);
         }
-        if (Array.isArray(item.items)) {
-            return { ...(item as unknown as PluginActionMenuItem), icon: views.icon(item.icon), items: item.items.map(hostMenuItem) } as PluginActionMenuItem;
+        if (item.items === undefined || item.items === null) {
+            return hostAction(item);
         }
-        return hostAction(item);
+        const fields = definitionFields(item, "A submenu's");
+        return withoutUnsaid({
+            id: fields.requiredText("id"),
+            label: fields.text("label") ?? "",
+            labelKey: fields.text("labelKey") as PluginActionSubmenu["labelKey"],
+            order: fields.number("order"),
+            icon: views.icon(item.icon),
+            items: (fields.list("items") ?? []).map(hostMenuItem),
+        });
     };
+    /**
+     * A menu of the plugin's own. No `mnemonic`: a package that could claim Alt+F would be taking
+     * a key off the File menu on every machine that installed it.
+     */
     const hostGroup = (raw: unknown): PluginActionGroup => {
         const group = requireRecord(raw, "An action group");
-        return {
-            ...(group as unknown as PluginActionGroup),
+        const fields = definitionFields(group, "An action group's");
+        return withoutUnsaid({
+            id: fields.requiredText("id"),
+            label: fields.text("label") ?? "",
+            labelKey: fields.text("labelKey") as PluginActionGroup["labelKey"],
+            order: fields.number("order"),
+            menuSlot: fields.text("menuSlot") as PluginActionGroup["menuSlot"],
             icon: views.icon(group.icon),
-            actions: Array.isArray(group.actions)
-                ? group.actions.map(item => (isRecord(item) && item.separator === true ? item : hostAction(item))) as PluginActionGroup["actions"]
-                : undefined,
-            items: Array.isArray(group.items) ? group.items.map(hostMenuItem) : undefined,
-        };
+            actions: fields.list("actions")?.map(item => (isRecord(item) && item.separator === true ? hostSeparator(item) : hostAction(item))),
+            items: fields.list("items")?.map(hostMenuItem),
+        });
     };
+    /** No `catalogId`: it files the binding under an entry of Studio's own shortcut catalogue. */
     const hostKeybinding = (raw: unknown): PluginKeybinding => {
         const keybinding = requireRecord(raw, "A keybinding");
         const handler = requireFunction(keybinding.handler, "A keybinding's handler");
-        return {
-            ...(keybinding as unknown as PluginKeybinding),
+        const fields = definitionFields(keybinding, "A keybinding's");
+        const key = fields.requiredText("key");
+        if (!key.trim()) {
+            throw new TypeError("A keybinding's `key` must name a key");
+        }
+        return withoutUnsaid({
+            id: fields.requiredText("id"),
+            key,
+            description: fields.text("description"),
+            allowInEditable: fields.flag("allowInEditable"),
             when: hostWhen(keybinding.when, "A keybinding's"),
             handler: async () => {
                 acted();
                 await handler();
             },
-        };
+        });
     };
 
     /**
@@ -340,6 +528,9 @@ export function createPluginRealmHost(
     const hostNode = (raw: unknown): PluginBlueprintNodeDef => {
         const def = requireRecord(raw, "A blueprint node");
         const execute = requireFunction(def.execute, "A blueprint node's execute");
+        // What the node declares - pins, parameters, how it is drawn - is a schema of its own,
+        // read by the catalogue; here only what names the node is held to its type.
+        definitionFields(def, "A blueprint node's").requiredText("type");
         const pins = Array.isArray(def.pins) ? def.pins.filter(isRecord) : [];
         const inputPins = pins
             .filter(pin => pin.kind === "input" && pin.semantic === "data" && typeof pin.id === "string")
@@ -372,23 +563,41 @@ export function createPluginRealmHost(
      */
     const hostTest = (raw: unknown): TestDefinition => {
         const definition = requireRecord(raw, "A test definition");
-        requireFunction(definition.run, "A test's run");
-        const parameters = Array.isArray(definition.parameters)
-            ? definition.parameters.map(parameter => (
-                isRecord(parameter) && parameter.kind === "select"
-                    ? { ...parameter, options: () => [] }
-                    : parameter
-            ))
-            : definition.parameters;
-        const { checkAvailability: _checkAvailability, ...rest } = definition;
-        return { ...rest, parameters } as unknown as TestDefinition;
+        const run = requireFunction(definition.run, "A test's run");
+        const fields = definitionFields(definition, "A test's");
+        /** Words in a test are an object naming them; see `TestText`. */
+        const words = (key: string): unknown => {
+            const value = definition[key];
+            if (value !== undefined && value !== null && typeof value !== "string" && !isRecord(value)) {
+                throw new TypeError(`A test's \`${key}\` must be text`);
+            }
+            return value ?? undefined;
+        };
+        const parameters = fields.list("parameters")?.map(parameter => {
+            const declared = requireRecord(parameter, "A test parameter");
+            return declared.kind === "select" ? { ...declared, options: () => [] } : declared;
+        });
+        return withoutUnsaid({
+            id: fields.requiredText("id"),
+            title: words("title"),
+            description: words("description"),
+            category: fields.text("category"),
+            presentation: fields.text("presentation"),
+            requires: fields.texts("requires"),
+            parameters,
+            run: (ctx: TestRunContext) => run(testContextForRealm(ctx)),
+        }) as unknown as TestDefinition;
     };
 
     const hostTextEditorAction = (raw: unknown): PluginTextEditorActionDef => {
         const def = requireRecord(raw, "A text editor action");
         const run = requireFunction(def.run, "A text editor action's run");
-        return {
-            ...(def as unknown as PluginTextEditorActionDef),
+        const fields = definitionFields(def, "A text editor action's");
+        return withoutUnsaid({
+            id: fields.requiredText("id"),
+            title: fields.requiredText("title"),
+            titleKey: fields.text("titleKey") as PluginTextEditorActionDef["titleKey"],
+            extensions: fields.texts("extensions"),
             icon: views.icon(def.icon),
             run: async ctx => {
                 acted();
@@ -403,7 +612,19 @@ export function createPluginRealmHost(
                     ctx.setText(next);
                 }
             },
-        };
+        });
+    };
+    /** A grammar and its configuration are monaco's own schemas; here they only have to be objects. */
+    const hostLanguage = (raw: unknown): PluginTextEditorLanguageDef => {
+        const def = requireRecord(raw, "A text editor language");
+        const fields = definitionFields(def, "A text editor language's");
+        return withoutUnsaid({
+            id: fields.requiredText("id"),
+            extensions: fields.requiredTexts("extensions"),
+            aliases: fields.texts("aliases"),
+            monarch: fields.record("monarch") as PluginTextEditorLanguageDef["monarch"],
+            configuration: fields.record("configuration"),
+        });
     };
 
     /**
@@ -412,24 +633,61 @@ export function createPluginRealmHost(
      */
     const hostPanel = (raw: unknown): PanelDefinition => {
         const panel = requireRecord(raw, "A panel");
-        const { icon, component, railAction, ...rest } = panel;
-        return {
-            ...(rest as unknown as PanelDefinition),
-            icon: views.icon(icon) ?? views.fallbackIcon(),
-            component: component === undefined ? undefined : views.component(component, String(panel.title ?? "")),
+        const fields = definitionFields(panel, "A panel's");
+        const id = fields.requiredText("id");
+        const title = fields.requiredText("title");
+        const { component, railAction } = panel;
+        return withoutUnsaid({
+            id,
+            title,
+            titleKey: fields.text("titleKey") as PanelDefinition["titleKey"],
+            position: fields.requiredOneOf("position", PANEL_POSITIONS),
+            defaultVisible: fields.flag("defaultVisible"),
+            order: fields.number("order"),
+            badge: fields.textOrNumber("badge"),
+            // Handed back to the plugin's own component and read by nothing of Studio's.
+            payload: panel.payload,
+            icon: views.icon(panel.icon) ?? views.fallbackIcon(),
+            component: component === undefined || component === null ? undefined : views.component(component, title, `panel:${id}`),
             railAction: typeof railAction === "function"
                 ? () => {
                     acted();
                     void (railAction as RemoteFunction)();
                 }
                 : undefined,
-        };
+        });
     };
-    /** A tab or a text preview: the same exchange of a component for the frame it is drawn in. */
-    const withView = (raw: unknown, what: string): Record<string, unknown> => {
-        const def = requireRecord(raw, what);
-        const { icon, component, ...rest } = def;
-        return { ...rest, icon: views.icon(icon), component: views.component(component, String(def.title ?? "")) };
+    /** A tab: the same exchange of a component for the frame it is drawn in. */
+    const hostTab = (raw: unknown): EditorTabDefinition => {
+        const tab = requireRecord(raw, "An editor tab");
+        const fields = definitionFields(tab, "An editor tab's");
+        const id = fields.requiredText("id");
+        const title = fields.requiredText("title");
+        return withoutUnsaid({
+            id,
+            title,
+            closable: fields.flag("closable"),
+            modified: fields.flag("modified"),
+            preview: fields.flag("preview"),
+            payload: tab.payload,
+            icon: views.icon(tab.icon),
+            component: views.component(tab.component, title, `tab:${id}`),
+        });
+    };
+    /** A text preview, likewise. */
+    const hostPreview = (raw: unknown): PluginTextEditorPreviewDef => {
+        const def = requireRecord(raw, "A text editor preview");
+        const fields = definitionFields(def, "A text editor preview's");
+        const id = fields.requiredText("id");
+        const title = fields.requiredText("title");
+        return withoutUnsaid({
+            id,
+            extensions: fields.requiredTexts("extensions"),
+            title,
+            titleKey: fields.text("titleKey") as PluginTextEditorPreviewDef["titleKey"],
+            icon: views.icon(def.icon),
+            component: views.component(def.component, title, `preview:${id}`) as PluginTextEditorPreviewDef["component"],
+        });
     };
 
     /**
@@ -449,7 +707,16 @@ export function createPluginRealmHost(
         const def = requireRecord(raw, "A story action");
         const createBlock = requireFunction(def.createBlock, "A story action's createBlock");
         const describe = typeof def.describe === "function" ? (def.describe as RemoteFunction) : null;
-        const { createBlock: _createBlock, describe: _describe, ...rest } = def;
+        const fields = definitionFields(def, "A story action's");
+        // `params` and `keywords` are read, field by field, where the story service keeps them.
+        const rest = withoutUnsaid({
+            id: fields.requiredText("id"),
+            label: fields.requiredText("label"),
+            detail: fields.text("detail"),
+            group: fields.text("group"),
+            keywords: fields.texts("keywords"),
+            params: fields.list("params")?.map(param => requireRecord(param, "A story action's parameter")),
+        });
         const said = new Map<string, { words: string | null; at: number; asking: boolean }>();
         let alive = true;
         let again: ReturnType<typeof setTimeout> | null = null;
@@ -540,6 +807,32 @@ export function createPluginRealmHost(
         };
     };
 
+    /**
+     * The words a plugin offers for translation, as the three fields a row of them has. A field
+     * that is not text is left out rather than refused: the list is pushed again whenever the
+     * plugin's words change, and the registry already passes over an entry it cannot use.
+     */
+    const hostWords = (raw: unknown): PluginWordsEntry[] => requireList(raw, "Words").map(entry => {
+        const said = requireRecord(entry, "A words entry");
+        const text = (key: string): string | undefined => (typeof said[key] === "string" ? said[key] as string : undefined);
+        return withoutUnsaid({ id: text("id"), text: text("text"), context: text("context") }) as PluginWordsEntry;
+    });
+    /** The options of a select a plugin fills in, as a value and the words for it. */
+    const hostSelectOptions = (raw: unknown): BlueprintInspectorParamSelectOption[] =>
+        requireList(raw, "Select options").map(option => {
+            const said = requireRecord(option, "A select option");
+            const fields = definitionFields(said, "A select option's");
+            const meta = fields.record("meta");
+            if (meta && !Object.values(meta).every(value => typeof value === "string")) {
+                throw new TypeError("A select option's `meta` must hold text");
+            }
+            return withoutUnsaid({
+                value: fields.requiredText("value"),
+                label: fields.requiredText("label"),
+                meta: meta as Record<string, string> | undefined,
+            });
+        });
+
     const notify = (level: "info" | "success" | "warning" | "error") => (message: unknown): void => {
         const text = String(message ?? "");
         services.ui.notifications[level](
@@ -554,9 +847,11 @@ export function createPluginRealmHost(
      */
     const ownAsset = (raw: unknown): Asset => {
         const named = requireRecord(raw, "An asset");
-        const found = typeof named.id === "string"
-            ? services.assets.get(named.type as AssetType, named.id)
-            : undefined;
+        // Both are the plugin's own text, so they are looked up among what the catalogue holds and
+        // not among what any object answers to.
+        const catalogue = services.assets.getMap() as unknown as Record<string, Record<string, Asset>>;
+        const ofType = typeof named.type === "string" && Object.hasOwn(catalogue, named.type) ? catalogue[named.type] : undefined;
+        const found = ofType && typeof named.id === "string" && Object.hasOwn(ofType, named.id) ? ofType[named.id] : undefined;
         if (!found) {
             throw new Error("No such asset in this project");
         }
@@ -570,7 +865,12 @@ export function createPluginRealmHost(
 
     const methods: Record<string, RealmMethod> = {
         init: (): RealmInit => {
+            if (initialized) {
+                throw new Error("This plugin realm has already been handed its app");
+            }
             const mirror = readMirror(app, options.panels);
+            // The answer to this is everything there is; it needs nothing read ahead of it.
+            readAt = Date.now();
             initialized = true;
             assetsDirty = false;
             sent = {};
@@ -613,6 +913,8 @@ export function createPluginRealmHost(
         "workspace.registerReloader": (reload: unknown) => {
             const run = requireFunction(reload, "A reloader");
             return track(services.workspace.registerReloader(async () => {
+                // The project was read again from disk, its assets among it.
+                assetsDirty = true;
                 await run();
             }));
         },
@@ -624,10 +926,10 @@ export function createPluginRealmHost(
         "tests.registerMany": (definitions: unknown) =>
             track(services.tests.registerMany(requireList(definitions, "Test definitions").map(hostTest))),
 
-        "textEditor.registerLanguage": (def: unknown) => track(services.textEditor.registerLanguage(def as never)),
+        "textEditor.registerLanguage": (def: unknown) => track(services.textEditor.registerLanguage(hostLanguage(def))),
         "textEditor.registerAction": (def: unknown) => track(services.textEditor.registerAction(hostTextEditorAction(def))),
         "textEditor.registerPreview": (def: unknown) =>
-            track(services.textEditor.registerPreview(withView(def, "A text editor preview") as never)),
+            track(services.textEditor.registerPreview(hostPreview(def))),
 
         "ui.panels.register": (panel: unknown) => track(services.ui.panels.register(hostPanel(panel))),
         "ui.panels.registerMany": (panels: unknown) =>
@@ -636,9 +938,15 @@ export function createPluginRealmHost(
         "ui.panels.hide": (panelId: unknown) => services.ui.panels.hide(requireString(panelId, "A panel id")),
         "ui.panels.toggle": (panelId: unknown) => services.ui.panels.toggle(requireString(panelId, "A panel id")),
         "ui.editors.open": (tab: unknown, groupId?: unknown) => {
-            const def = withView(tab, "An editor tab");
+            const def = hostTab(tab);
+            // A tab already open under this id that this plugin did not open is somebody else's:
+            // Studio's own, or another plugin's. Opening over it would put this plugin's view in
+            // its place, and it would then be closed, as this plugin's, when the plugin goes.
+            if (!openedTabs.has(def.id) && options.tabs?.isOpen(def.id)) {
+                throw new Error(`An editor tab is already open under the id "${def.id}", and it is not this plugin's`);
+            }
             services.ui.editors.open(def as never, typeof groupId === "string" ? groupId : undefined);
-            openedTabs.add(String(def.id));
+            openedTabs.add(def.id);
         },
 
         "ui.actions.register": (action: unknown) => track(services.ui.actions.register(hostAction(action))),
@@ -654,9 +962,21 @@ export function createPluginRealmHost(
         "ui.notifications.success": notify("success"),
         "ui.notifications.warning": notify("warning"),
         "ui.notifications.error": notify("error"),
-        "ui.editors.close": (tabId: string, groupId?: string) => {
-            openedTabs.delete(tabId);
-            services.ui.editors.close(tabId, groupId);
+        "ui.editors.close": (tabId: unknown, groupId?: unknown) => {
+            if (typeof tabId !== "string") {
+                throw new TypeError("A tab is closed by its id");
+            }
+            // A tab this plugin opened, and no other: the rest are Studio's and other plugins',
+            // with the author's work in them. Its own is closed wherever the author has moved it.
+            if (!openedTabs.delete(tabId)) {
+                // Nothing open under that id is a tab already gone - closed twice, or closed by
+                // the author first - and nothing is wrong.
+                if (options.tabs && !options.tabs.isOpen(tabId)) {
+                    return;
+                }
+                throw new Error(`The editor tab "${tabId}" was not opened by this plugin, and a plugin closes only the tabs it opened`);
+            }
+            closeOwnTab(tabId, typeof groupId === "string" ? groupId : undefined);
         },
         ...views.methods,
 
@@ -665,7 +985,7 @@ export function createPluginRealmHost(
             track(services.inlineTextEffects.registerMany(requireList(defs, "Inline text effects") as never)),
 
         "localization.registerWords": (entries: unknown) => {
-            const pushed = createPushed<readonly PluginWordsEntry[]>(requireList(entries, "Words") as PluginWordsEntry[]);
+            const pushed = createPushed<readonly PluginWordsEntry[]>(hostWords(entries));
             const unregister = services.localization.registerWords({ list: pushed.get, subscribe: pushed.subscribe });
             const token = track(() => {
                 pushedWords.delete(token);
@@ -675,7 +995,7 @@ export function createPluginRealmHost(
             return token;
         },
         "localization.updateWords": (token: unknown, entries: unknown) => {
-            pushedWords.get(token as RealmRegistration)?.set(requireList(entries, "Words") as PluginWordsEntry[]);
+            pushedWords.get(token as RealmRegistration)?.set(hostWords(entries));
         },
 
         [REALM_CLIPBOARD_WRITE]: async (text: unknown) => {
@@ -715,7 +1035,7 @@ export function createPluginRealmHost(
         "blueprintNodes.registerMany": (defs: unknown) =>
             services.blueprintNodes.registerMany(requireList(defs, "Blueprint nodes").map(hostNode)),
         "blueprintNodes.registerDynamicSelectOptionsSource": (sourceId: unknown, initial: unknown) => {
-            const pushed = createPushed(requireList(initial, "Select options") as BlueprintInspectorParamSelectOption[]);
+            const pushed = createPushed(hostSelectOptions(initial));
             const unregister = services.blueprintNodes.registerDynamicSelectOptionsSource(String(sourceId), pushed.get);
             const token = track(() => {
                 pushedOptions.delete(token);
@@ -725,8 +1045,7 @@ export function createPluginRealmHost(
             return token;
         },
         "blueprintNodes.updateDynamicSelectOptions": (token: unknown, next: unknown) => {
-            pushedOptions.get(token as RealmRegistration)
-                ?.set(requireList(next, "Select options") as BlueprintInspectorParamSelectOption[]);
+            pushedOptions.get(token as RealmRegistration)?.set(hostSelectOptions(next));
         },
         "blueprintNodes.notifyDynamicSelectOptionsChanged": () => services.blueprintNodes.notifyDynamicSelectOptionsChanged(),
     };
@@ -746,11 +1065,13 @@ export function createPluginRealmHost(
 
     return {
         refresh,
-        assetsChanged: () => {
-            assetsDirty = true;
-        },
+        assetsChanged,
         dispose: () => {
             endpoint.setBeforeDeliver(null);
+            if (refreshLater !== null) {
+                clearTimeout(refreshLater);
+                refreshLater = null;
+            }
             stopFollowingFreeze();
             stopFollowingLocale();
             stopFollowingReferences();
@@ -761,7 +1082,7 @@ export function createPluginRealmHost(
             // A tab Studio's own page draws outlives the plugin that opened it. One the plugin
             // draws cannot: its frame is about to go, and an empty tab would be all that is left.
             for (const tabId of openedTabs) {
-                services.ui.editors.close(tabId);
+                closeOwnTab(tabId);
             }
             openedTabs.clear();
             views.dispose();

@@ -521,7 +521,9 @@ export class SaveStatusService extends Service<SaveStatusService> {
         const session = refusal.reason.kind === "live-session";
         this.frozenToast = notifications.showSticky({
             type: NotificationType.Warning,
-            message: translate(session
+            message: translate(refusal.reason.kind === "live-session" && refusal.reason.session === "team-documents"
+                ? "workspace.shell.save.frozenTitleTeam"
+                : session
                 ? "workspace.shell.save.frozenTitleSession"
                 : "workspace.shell.save.frozenTitle"),
             detail: session

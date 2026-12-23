@@ -15,6 +15,7 @@
 
 import { HintPopover, Switch } from "@/lib/components/elements";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 
 export function SettingShell({
     title,
@@ -116,7 +117,7 @@ export function SettingRow({
 }) {
     // Every project setting writes `project.json`, so the whole surface goes read-only together. Read
     // here rather than in each section so a new setting row is frozen the day it is added.
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const frozen = freeze.writes(disabled);
     return (
         <SettingShell title={title} description={description} hint={hint} tooltip={frozen["data-tip"]}>

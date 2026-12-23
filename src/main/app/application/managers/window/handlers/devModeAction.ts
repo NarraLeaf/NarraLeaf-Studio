@@ -32,7 +32,7 @@ export class DevModeLaunchHandler extends IPCHandler<IPCEventType.devModeLaunch>
 
     public async handle(
         window: AppWindow,
-        { projectPath, entry, agent, agentClient }: IPCEvents[IPCEventType.devModeLaunch]["data"],
+        { projectPath, entry, agent, agentClient, agentHidden }: IPCEvents[IPCEventType.devModeLaunch]["data"],
     ): Promise<RequestStatus<{ status: IPCEvents[IPCEventType.devModeLaunch]["response"]["status"] }>> {
         return this.tryUse(async () => {
             // The window's project, not the payload's. Dev Mode compiles and runs the named
@@ -48,6 +48,7 @@ export class DevModeLaunchHandler extends IPCHandler<IPCEventType.devModeLaunch>
                 .launch(requireWindowProject(window, projectPath), entry, {
                     agent: agent === true,
                     ...(agent === true && typeof agentClient === "string" && agentClient.trim() ? { client: agentClient.trim().slice(0, 80) } : {}),
+                    ...(agent === true && agentHidden === true ? { hidden: true } : {}),
                 });
             return { status };
         });
@@ -105,7 +106,7 @@ export class DevModeAgentTakeoverEndHandler extends IPCHandler<IPCEventType.devM
 
 /**
  * Show the project's Dev Mode window, for the author to look at a session an agent holds (its window
- * opens hidden). The window's project, not the payload's, for the reason {@link DevModeLaunchHandler}
+ * may be off screen). The window's project, not the payload's, for the reason {@link DevModeLaunchHandler}
  * gives.
  */
 export class DevModeRevealHandler extends IPCHandler<IPCEventType.devModeReveal> {
@@ -145,7 +146,7 @@ export class DevModeStopHandler extends IPCHandler<IPCEventType.devModeStop> {
 
     public async handle(
         window: AppWindow,
-        { projectPath }: IPCEvents[IPCEventType.devModeStop]["data"],
+        { projectPath, agent }: IPCEvents[IPCEventType.devModeStop]["data"],
     ): Promise<RequestStatus<{ status: IPCEvents[IPCEventType.devModeStop]["response"]["status"] }>> {
         // The window's project, not the payload's. Both windows that stop a session - the workspace
         // and the Dev Mode window itself - are opened on the project they are stopping, so the
@@ -153,7 +154,7 @@ export class DevModeStopHandler extends IPCHandler<IPCEventType.devModeStop> {
         // message away.
         return this.tryUse(async () => ({
             status: await window.getApp().getDevModeManager()
-                .stop(requireWindowProject(window, projectPath)),
+                .stop(requireWindowProject(window, projectPath), ...(agent === true ? [{ agent: true }] : [])),
         }));
     }
 }
@@ -483,8 +484,8 @@ export class DevModeResolveImageAssetUrlHandler extends IPCHandler<IPCEventType.
  * The single-asset handler above is three IPC hops, and a story compile needs one per asset the
  * script references - awaited one at a time, because the compiler resolves as it walks. On a medium
  * project that was a thousand round trips and most of the time a launch took. The grants are the
- * same grants: this window already holds a declared recursive read over the project directory, so
- * nothing becomes reachable that was not already.
+ * same grants the single-asset handler would have promoted one at a time, for the assets in the
+ * project's library and no other file: a preview holds no grant over the project directory.
  */
 /**
  * How many asset grants are promoted at once.

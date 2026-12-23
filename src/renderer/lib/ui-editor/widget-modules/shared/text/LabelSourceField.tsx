@@ -9,6 +9,7 @@ import {
 } from "@shared/types/ui-editor/textSource";
 import type { CustomFieldProps } from "@/apps/workspace/modules/properties/framework/types";
 import { FIELD_INPUT_CLASS } from "@/apps/workspace/modules/properties/fieldControlClass";
+import { useReadMixed } from "@/apps/workspace/modules/properties/framework/selectionValue";
 import { selfReadOnly } from "@/apps/workspace/modules/properties/framework/fields/fieldReadOnlyStrategy";
 import { FieldLabel } from "@/lib/components/elements/FieldLabel";
 import { DraftTextInput } from "@/lib/components/inputs/DraftTextInput";
@@ -146,6 +147,7 @@ export function createLabelSourceField(config: LabelSourceFieldConfig) {
     return selfReadOnly(function LabelSourceField(props: CustomFieldProps<UIInspectorData>) {
         const { t } = useTranslation();
         const { data } = props;
+        const readMixed = useReadMixed();
         const readOnly = props.readOnly === true || props.disabled === true;
         useUIDocumentRevision(data.documentService);
         const keys = useSyncExternalStore(
@@ -161,6 +163,12 @@ export function createLabelSourceField(config: LabelSourceFieldConfig) {
 
         // "Translation key" picked before a key is: nothing is written until one is chosen, so the
         // element goes on being read from where it was. Forgotten on another element.
+        const mixedWords = readMixed(data, d => {
+            const own = config.label.read(d.element);
+            return [own.text, own.rich ?? null, keyOf(d.element) ?? null];
+        });
+        const [replacingMixed, setReplacingMixed] = useState(false);
+        useEffect(() => setReplacingMixed(false), [live.id, data.elements.length]);
         const [pickingKey, setPickingKey] = useState(false);
         useEffect(() => setPickingKey(false), [live.id]);
         const shown: UITextSource | null = source === "key" ? "key" : pickingKey && source !== null ? "key" : source;
@@ -285,6 +293,34 @@ export function createLabelSourceField(config: LabelSourceFieldConfig) {
                 <p className="text-xs text-fg-subtle">{t(hint)}</p>
             </div>
         );
+
+        if (mixedWords || replacingMixed) {
+            // Several elements that say different things: one empty box, whose words go to all of them.
+            // Where the words come from is chosen for one element at a time.
+            return (
+                <div onBlur={() => setReplacingMixed(false)}>
+                    <DraftTextInput
+                        multiline={!config.singleLine}
+                        className={config.singleLine ? `w-full ${FIELD_INPUT_CLASS}` : LABEL_TEXT_AREA_CLASS}
+                        value={mixedWords ? "" : ownWords(live)}
+                        rows={config.singleLine ? undefined : 4}
+                        placeholder={mixedWords ? t("properties.layout.mixed") : undefined}
+                        readOnly={readOnly}
+                        draftResetKey={data.elements.map(element => element.id).join()}
+                        onCommit={next => {
+                            // The words agree from this write on. This box stays until it is left,
+                            // rather than give way to the ordinary one in the middle of a sentence.
+                            setReplacingMixed(true);
+                            mixedWords?.touch();
+                            data.documentService.updateElementProps(live.id, {
+                                ...plainTextEditPatch(config.label, liveElementOf(data), next),
+                                [keyProp]: undefined,
+                            });
+                        }}
+                    />
+                </div>
+            );
+        }
 
         if (shown === null && box.kind === "sample" && box.cause === "componentParam") {
             // Each placement draws the value it gives the parameter. The element's own words are what

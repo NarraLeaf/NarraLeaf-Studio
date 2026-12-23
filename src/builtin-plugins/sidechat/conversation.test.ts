@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentCallResult, PluginAgentApprovalNotice, PluginAgentToolSummary } from "narraleaf-studio/plugin";
-import { MAX_MESSAGE_IMAGES } from "./attachments";
-import { compactMessagesInMemory, messagesForRequest, modifiedTargets, runExchange, type SidechatActivity, type SidechatTurnView, type ToolsBridge } from "./conversation";
-import { SidechatError, type SidechatEvent, type SidechatMessage, type SidechatPart, type SidechatProvider, type SidechatToolContent, type SidechatTurn, type SidechatUserAttachment } from "./providers";
+import { answerOpenCalls, condenseHistory, messagesForRequest, modifiedTargets, runExchange, type SidechatActivity, type SidechatTurnView, type ToolsBridge } from "./conversation";
+import { SidechatError, type SidechatEvent, type SidechatMessage, type SidechatPart, type SidechatProvider, type SidechatTurn, type SidechatUserAttachment } from "./providers";
 
 /**
  * The tool loop: what the model is sent, what a tool call does, and when a turn ends.
@@ -137,7 +136,9 @@ describe("what the model is sent", () => {
             messages.push({ role: "assistant", protocol: "openai", parts: [call(`c${index}`, "story_show", { scene: "s" })] });
             messages.push({ role: "tool", results: [{ callId: `c${index}`, name: "story_show", isError: false, content: [{ type: "text", text: `scene ${index}` }] }] });
         }
-        const sent = messagesForRequest(messages);
+        const sent = condenseHistory(messages);
+        // Condensing what is condensed already changes nothing.
+        expect(condenseHistory(sent)).toEqual(sent);
         const results = sent.filter(message => message.role === "tool");
         const textOf = (index: number) => {
             const message = results[index];
@@ -151,7 +152,7 @@ describe("what the model is sent", () => {
 
     it("never drops what the author said", () => {
         const messages: SidechatMessage[] = Array.from({ length: 30 }, (_, index) => ({ role: "user" as const, text: `message ${index}` }));
-        expect(messagesForRequest(messages)).toEqual(messages);
+        expect(condenseHistory(messages)).toEqual(messages);
     });
 
     it("cuts one very long tool result and says how to read the rest", () => {
@@ -163,6 +164,7 @@ describe("what the model is sent", () => {
         const text = message && message.role === "tool" ? message.results[0].content.map(piece => (piece.type === "text" ? piece.text : "")).join("") : "";
         expect(text.length).toBeLessThan(long.length);
         expect(text).toMatch(/Call the tool again with a narrower request/);
+        expect(messagesForRequest(sent)).toEqual(sent);
     });
 
     it("keeps the two most recent screenshots and stands the rest in for text", () => {
@@ -170,254 +172,151 @@ describe("what the model is sent", () => {
             role: "tool" as const,
             results: [{ callId: id, name: "ui_screenshot", isError: false, content: [{ type: "text" as const, text: "shot" }, { type: "image" as const, mimeType: "image/png", data: id }] }],
         });
-        const sent = messagesForRequest([image("a"), image("b"), image("c")]);
+        const sent = condenseHistory([image("a"), image("b"), image("c")]);
         const images = sent.flatMap(message => message.role === "tool" ? message.results.flatMap(result => result.content.filter(piece => piece.type === "image")) : []);
         expect(images.map(piece => (piece.type === "image" ? piece.data : ""))).toEqual(["b", "c"]);
         const first = sent[0];
         expect(first && first.role === "tool" && first.results[0].content.some(piece => piece.type === "text" && /screenshot was left out/.test(piece.text))).toBe(true);
     });
-});
 
-describe("in-memory compaction", () => {
-    const userImage = (index: number, content = `user-image-${index}`): SidechatUserAttachment => ({
-        kind: "image",
-        name: `user-${index}.png`,
-        mimeType: "image/png",
-        content,
-        size: content.length,
-    });
-
-    it("replaces a long multimodal history in place without changing the message order", () => {
-        const fileAttachment: SidechatUserAttachment = {
-            kind: "file",
-            name: "notes.txt",
-            mimeType: "text/plain",
-            content: "keep this file",
-            size: 14,
+    it("keeps quoted workspace references with the author's message", async () => {
+        const reference = {
+            kind: "scene" as const,
+            name: "Corridor",
+            subtitle: "Starfall",
+            path: "story:story-1/scene:scene-1",
+            storyId: "story-1",
+            sceneId: "scene-1",
         };
-        const messages: SidechatMessage[] = [{
-            role: "user",
-            text: "Earlier context",
-            attachments: [
-                ...Array.from({ length: MAX_MESSAGE_IMAGES + 2 }, (_, index) => userImage(index)),
-                fileAttachment,
-            ],
-        }];
-        for (let index = 0; index < 12; index += 1) {
-            messages.push({
-                role: "assistant",
-                protocol: "openai",
-                parts: [call(`c${index}`, "story_show", { scene: `s${index}` })],
-            });
-            const content: SidechatToolContent[] = index === 11
-                ? [
-                    { type: "text", text: "before" },
-                    { type: "image" as const, mimeType: "image/png", data: `tool-image-${index}` },
-                    { type: "text", text: "long ".repeat(14_000) },
-                ]
-                : index >= 9
-                    ? [
-                        { type: "text", text: `recent ${index}` },
-                        { type: "image" as const, mimeType: "image/png", data: `tool-image-${index}` },
-                    ]
-                    : [
-                        { type: "text", text: index === 3 ? "x".repeat(70_000) : `old result ${index}` },
-                        ...(index % 3 === 0
-                            ? [{ type: "image" as const, mimeType: "image/png", data: `tool-image-${index}` }]
-                            : []),
-                    ];
-            messages.push({
-                role: "tool",
-                results: [{ callId: `c${index}`, name: "story_show", isError: index === 5, content }],
-            });
-        }
-
-        const uncompressed = structuredClone(messages);
-        const messagesRef = messages;
-        const originalFirstTool = messages[2];
-        const expected = messagesForRequest(uncompressed);
-        const returned = compactMessagesInMemory(messages);
-
-        expect(returned).toBe(messagesRef);
-        expect(messages).toBe(messagesRef);
-        expect(messages).toEqual(expected);
-        expect(messages).toEqual(messagesForRequest(messages));
-        expect(messages.map(message => message.role)).toEqual(uncompressed.map(message => message.role));
-        expect(messages[2]).not.toBe(originalFirstTool);
-
-        const user = messages[0];
-        expect(user.role).toBe("user");
-        if (user.role === "user") {
-            expect(user.text).toContain("Earlier context");
-            expect(user.text).toContain("2 earlier images left out");
-            expect((user.attachments ?? []).filter(attachment => attachment.kind === "file")).toEqual([fileAttachment]);
-            expect((user.attachments ?? []).filter(attachment => attachment.kind === "image").map(attachment => attachment.content)).toEqual([
-                "user-image-2",
-                "user-image-3",
-                "user-image-4",
-                "user-image-5",
-            ]);
-        }
-
-        const toolMessages = messages.filter(message => message.role === "tool");
-        expect(toolMessages).toHaveLength(12);
-        const firstTool = toolMessages[0];
-        expect(firstTool.role === "tool" && firstTool.results[0].content).toEqual([{
-            type: "text",
-            text: "[The result of story_show was left out to keep the conversation short. It was 2 part(s). Call story_show again if you still need it.]",
-        }]);
-        const latestImages = toolMessages.flatMap(message => message.role === "tool"
-            ? message.results.flatMap(result => result.content.filter(piece => piece.type === "image"))
-            : []);
-        expect(latestImages.map(piece => piece.type === "image" ? piece.data : "")).toEqual(["tool-image-10", "tool-image-11"]);
-        const finalTool = toolMessages[11];
-        const longText = finalTool.role === "tool" && finalTool.results[0].content.find(piece =>
-            piece.type === "text" && piece.text.includes("long")) || null;
-        expect(longText && longText.type === "text" ? longText.text.length : 0).toBeLessThan(70_000);
-        expect(longText && longText.type === "text" ? longText.text : "").toMatch(/narrower request/);
-        expect(JSON.stringify(messages).length).toBeLessThan(JSON.stringify(uncompressed).length);
-        expect(JSON.stringify(messages)).not.toContain("x".repeat(70_000));
-        expect(JSON.stringify(messages)).not.toContain("tool-image-0\"");
-        expect(JSON.stringify(messages)).not.toContain("tool-image-3\"");
-        expect(JSON.stringify(messages)).not.toContain("user-image-0");
-    });
-
-    it("keeps later model requests equivalent to the uncompressed history", () => {
-        const uncompressed: SidechatMessage[] = [{
-            role: "user",
-            text: "look",
-            attachments: Array.from({ length: MAX_MESSAGE_IMAGES + 1 }, (_, index) => userImage(index)),
-        }];
-        for (let index = 0; index < 10; index += 1) {
-            uncompressed.push({
-                role: "assistant",
-                protocol: "openai",
-                parts: [call(`c${index}`, "story_show")],
-            });
-            uncompressed.push({
-                role: "tool",
-                results: [{
-                    callId: `c${index}`,
-                    name: "story_show",
-                    isError: false,
-                    content: index === 9
-                        ? [
-                            { type: "text", text: "y".repeat(65_000) },
-                            { type: "image", mimeType: "image/png", data: "recent-image" },
-                        ]
-                        : [
-                            { type: "text", text: `result ${index}` },
-                            ...(index % 2 === 0
-                                ? [{ type: "image" as const, mimeType: "image/png", data: `image-${index}` }]
-                                : []),
-                        ],
-                }],
-            });
-        }
-        const compacted = structuredClone(uncompressed);
-        compactMessagesInMemory(compacted);
-
-        expect(messagesForRequest(compacted)).toEqual(messagesForRequest(uncompressed));
-        expect(messagesForRequest(compacted, false)).toEqual(messagesForRequest(uncompressed, false));
-
-        for (const history of [uncompressed, compacted]) {
-            history.push({ role: "user", text: "next", attachments: [userImage(99, "user-new")] });
-            history.push({ role: "assistant", protocol: "openai", parts: [call("c10", "story_show")] });
-            history.push({
-                role: "tool",
-                results: [{
-                    callId: "c10",
-                    name: "story_show",
-                    isError: false,
-                    content: [
-                        { type: "text", text: "z".repeat(61_000) },
-                        { type: "image", mimeType: "image/png", data: "image-10" },
-                    ],
-                }],
-            });
-        }
-        compactMessagesInMemory(compacted);
-
-        expect(messagesForRequest(compacted)).toEqual(messagesForRequest(uncompressed));
-        expect(messagesForRequest(compacted, false)).toEqual(messagesForRequest(uncompressed, false));
-    });
-
-    it("compacts during a turn without changing the request or the panel view", async () => {
-        const seeded: SidechatMessage[] = [{ role: "user", text: "earlier history" }];
-        for (let index = 0; index < 10; index += 1) {
-            seeded.push({
-                role: "assistant",
-                protocol: "openai",
-                parts: [call(`old-${index}`, "story_show")],
-            });
-            seeded.push({
-                role: "tool",
-                results: [{
-                    callId: `old-${index}`,
-                    name: "story_show",
-                    isError: false,
-                    content: [
-                        { type: "text", text: index === 9 ? "y".repeat(70_000) : `old ${index}` },
-                        { type: "image", mimeType: "image/png", data: `old-image-${index}` },
-                    ],
-                }],
-            });
-        }
-        const uncompressed = structuredClone(seeded);
-        const messages = seeded;
-        const messagesRef = messages;
-        const originalFirstTool = messages.find(message => message.role === "tool");
-        const toolTurn = turn([call("c-new", "story_show", { scene: "now" })], "tool_use");
-        const finalTurn = turn([text("Done.")]);
-        const { provider, requests } = scriptedProvider([toolTurn, finalTurn]);
-        const toolAnswer: AgentCallResult = {
-            ok: true,
-            content: [
-                { type: "text", text: "x".repeat(70_000) },
-                { type: "image", mimeType: "image/png", data: "new-image-a" },
-                { type: "image", mimeType: "image/png", data: "new-image-b" },
-            ],
-        };
-        const { tools } = makeTools({ story_show: toolAnswer });
-        const views: SidechatTurnView[] = [];
+        const { provider, requests } = scriptedProvider([turn([text("Done.")])]);
+        const { tools } = makeTools();
+        const messages: SidechatMessage[] = [];
         await runExchange({
             protocol: "openai",
             provider,
             tools,
             messages,
             text: "go",
+            references: [reference],
             signal: new AbortController().signal,
-            onView: view => views.push(view),
+            onView: () => undefined,
             titleOf: name => name,
         });
+        expect(requests[0].messages[0]).toEqual({ role: "user", text: "go", references: [reference] });
+    });
+});
 
-        const userMessage: SidechatMessage = { role: "user", text: "go" };
-        const assistantOne: SidechatMessage = { role: "assistant", protocol: "openai", parts: toolTurn.parts, raw: toolTurn.raw };
-        const toolMessage: SidechatMessage = {
-            role: "tool",
-            results: [{
-                callId: "c-new",
-                name: "story_show",
-                isError: false,
-                content: [
-                    { type: "text", text: "x".repeat(70_000) },
-                    { type: "image", mimeType: "image/png", data: "new-image-a" },
-                    { type: "image", mimeType: "image/png", data: "new-image-b" },
-                ],
-            }],
+describe("a long run of tool calls", () => {
+    const answers = (size: number): Record<string, AgentCallResult> => ({ story_show: { ok: true, content: [{ type: "text", text: "x".repeat(size) }] } });
+    const run = async (steps: number, size: number, contextLength: number) => {
+        const { provider, requests } = scriptedProvider([
+            ...Array.from({ length: steps }, (_, index) => turn([call(`c${index}`, "story_show")], "tool_use")),
+            turn([text("Done.")]),
+        ]);
+        // The loop goes on adding to the array it was given, so each request is copied as it is sent.
+        const sent: SidechatMessage[][] = [];
+        const recording: SidechatProvider = {
+            stream: (request, onEvent, signal) => {
+                sent.push(JSON.parse(JSON.stringify(request.messages)) as SidechatMessage[]);
+                return provider.stream(request, onEvent, signal);
+            },
         };
-        const assistantTwo: SidechatMessage = { role: "assistant", protocol: "openai", parts: finalTurn.parts, raw: finalTurn.raw };
+        const { tools } = makeTools(answers(size));
+        await runExchange({ protocol: "anthropic", provider: recording, tools, messages: [], text: "go", signal: new AbortController().signal, onView: () => undefined, titleOf: name => name, contextLength });
+        expect(requests).toHaveLength(steps + 1);
+        const rewritten = sent.filter((messages, index) => index > 0
+            && JSON.stringify(messages.slice(0, sent[index - 1].length)) !== JSON.stringify(sent[index - 1])).length;
+        return { sent, rewritten };
+    };
 
-        expect(requests).toHaveLength(2);
-        expect(requests[0].messages).toEqual(messagesForRequest([...uncompressed, userMessage]));
-        expect(requests[1].messages).toEqual(messagesForRequest([...uncompressed, userMessage, assistantOne, toolMessage]));
-        expect(messages).toBe(messagesRef);
-        expect(messages).not.toContain(originalFirstTool);
-        expect(messages).toEqual(messagesForRequest([...uncompressed, userMessage, assistantOne, toolMessage, assistantTwo]));
-        expect(messages).toEqual(messagesForRequest(messages));
-        expect(JSON.stringify(messages)).not.toContain("old-image-");
-        expect(views.at(-1)).toMatchObject({ state: "done", text: "Done." });
-        expect(views.at(-1)?.tools).toEqual([{ id: "c-new", name: "story_show", title: "story_show", state: "done" }]);
+    it("sends what it sent before unchanged, adding to the end", async () => {
+        expect((await run(20, 100, 128_000)).rewritten).toBe(0);
+    });
+
+    it("is condensed when it outgrows the model's context, and not again on every step after", async () => {
+        // Each result is about 2,000 tokens, and 60% of the context is 19,200.
+        const { sent, rewritten } = await run(30, 8_000, 32_000);
+        expect(rewritten).toBeGreaterThan(0);
+        expect(rewritten).toBeLessThanOrEqual(6);
+        const last = JSON.stringify(sent[sent.length - 1]);
+        expect(last.length).toBeLessThan(32_000 * 4);
+        expect(last).toMatch(/left out to keep the conversation short/);
+    });
+
+    it("leaves the thinking out for good once the provider has refused it", async () => {
+        const first: SidechatTurn = { ...turn([call("c1", "story_show")], "tool_use"), raw: [{ type: "thinking", thinking: "", signature: "s" }, { type: "tool_use", id: "c1", name: "story_show", input: {} }] };
+        const second: SidechatTurn = { ...turn([text("Done.")]), raw: [{ type: "thinking", thinking: "", signature: "t" }, { type: "text", text: "Done." }], thinkingRefused: true };
+        const { provider } = scriptedProvider([first, second]);
+        const messages: SidechatMessage[] = [];
+        await runExchange({ protocol: "anthropic", provider, tools: makeTools().tools, messages, text: "go", signal: new AbortController().signal, onView: () => undefined, titleOf: name => name });
+        expect(messages.flatMap(message => message.role === "assistant" ? [message.raw] : [])).toEqual([
+            [{ type: "tool_use", id: "c1", name: "story_show", input: {} }],
+            second.raw,
+        ]);
+    });
+});
+
+describe("a call that never ran", () => {
+    /** Every call in the conversation has its answer right after it, which providers insist on. */
+    const openCalls = (messages: readonly SidechatMessage[]) => messages.flatMap((message, index) => {
+        const next = messages[index + 1];
+        return message.role !== "assistant" ? [] : message.parts.flatMap(part => part.type === "tool_call"
+            && !(next?.role === "tool" && next.results.some(result => result.callId === part.id)) ? [part.id] : []);
+    });
+
+    const stopDuring = async (onCall: (controller: AbortController) => Awaited<ReturnType<ToolsBridge["call"]>>) => {
+        const { provider } = scriptedProvider([turn([call("c1", "story_show"), call("c2", "story_apply")], "tool_use"), turn([text("Done.")])]);
+        const controller = new AbortController();
+        const { tools } = makeTools();
+        const messages: SidechatMessage[] = [];
+        let last: SidechatTurnView | undefined;
+        await runExchange({ protocol: "openai", provider, tools: { ...tools, call: async () => onCall(controller) }, messages, text: "go", signal: controller.signal, onView: view => { last = view; }, titleOf: name => name });
+        return { messages, last };
+    };
+
+    it("is answered when the author stops while others wait", async () => {
+        const { messages, last } = await stopDuring(controller => {
+            controller.abort();
+            return { success: true, data: { ok: true, content: [{ type: "text", text: "scene" }] } };
+        });
+        expect(openCalls(messages)).toEqual([]);
+        expect(messages.at(-1)).toMatchObject({ role: "tool", results: [{ callId: "c1", isError: false }, { callId: "c2", isError: true }] });
+        expect(last?.state).toBe("stopped");
+        expect(last?.tools.map(tool => tool.state)).toEqual(["done", "failed"]);
+    });
+
+    it("reads as a stop, not a failure, when the host gives up the call because of it", async () => {
+        const { messages, last } = await stopDuring(controller => {
+            controller.abort();
+            return { success: false, error: "The call was cancelled." };
+        });
+        expect(openCalls(messages)).toEqual([]);
+        expect(last).toMatchObject({ state: "stopped" });
+        expect(last?.error).toBeUndefined();
+        expect(last?.tools.map(tool => tool.state)).toEqual(["failed", "failed"]);
+    });
+
+    it("is answered when the host refuses, when it throws, and when the answer was cut off", async () => {
+        const failed = await stopDuring(() => ({ success: false, error: "no" }));
+        expect(openCalls(failed.messages)).toEqual([]);
+        expect(failed.last?.state).toBe("failed");
+
+        const messages: SidechatMessage[] = [];
+        const common = { protocol: "openai" as const, messages, text: "go", signal: new AbortController().signal, onView: () => undefined, titleOf: (name: string) => name };
+        const { tools } = makeTools();
+        await expect(runExchange({ ...common, provider: scriptedProvider([turn([call("c1", "story_show")], "tool_use")]).provider, tools: { ...tools, call: async () => { throw new Error("gone"); } } })).rejects.toThrow("gone");
+        await runExchange({ ...common, provider: scriptedProvider([turn([call("c2", "story_show")], "max_tokens")]).provider, tools });
+        expect(openCalls(messages)).toEqual([]);
+    });
+
+    it("is answered in a conversation an older version saved that way", () => {
+        const assistant = (...ids: string[]): SidechatMessage => ({ role: "assistant", protocol: "openai", parts: ids.map(id => call(id, "story_show")) });
+        const answer = (...ids: string[]): SidechatMessage => ({ role: "tool", results: ids.map(id => ({ callId: id, name: "story_show", isError: false, content: [] })) });
+        const whole: SidechatMessage[] = [{ role: "user", text: "a" }, assistant("c1"), answer("c1"), { role: "user", text: "b" }];
+        expect(answerOpenCalls(whole)).toEqual(whole);
+        const repaired = answerOpenCalls([assistant("c1", "c2"), answer("c1"), assistant("c3"), { role: "user", text: "b" }, assistant("c4")]);
+        expect(openCalls(repaired)).toEqual([]);
+        expect(repaired.map(message => message.role)).toEqual(["assistant", "tool", "assistant", "tool", "user", "assistant", "tool"]);
     });
 });
 
@@ -937,20 +836,14 @@ describe("a model without image input", () => {
                 size: 1,
             }],
         }));
-        const sent = messagesForRequest(messages);
+        const sent = condenseHistory(messages);
         const images = sent.flatMap(message => message.role === "user"
-            ? (message.attachments ?? []).filter(attachment => attachment.kind === "image").map(attachment => attachment.content)
+            ? (message.attachments ?? []).filter(attachment => attachment.kind === "image" && !attachment.omitted).map(attachment => attachment.content)
             : []);
         expect(images).toEqual(["2", "3", "4", "5"]);
-        expect(sent[0]).toMatchObject({
-            role: "user",
-            text: expect.stringContaining("1 earlier image left out"),
-        });
-        expect(sent[1]).toMatchObject({
-            role: "user",
-            text: expect.stringContaining("1 earlier image left out"),
-        });
-        expect(sent[0].role === "user" && sent[0].attachments).toBeUndefined();
+        for (const index of [0, 1]) {
+            expect(sent[index]).toMatchObject({ role: "user", text: `message ${index}`, attachments: [{ name: `shot-${index}.png`, content: "", omitted: true }] });
+        }
     });
 });
 

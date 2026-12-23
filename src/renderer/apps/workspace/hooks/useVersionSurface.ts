@@ -18,6 +18,7 @@ import {
     flattenFirstParent,
     focusedRevision,
     hasMoreHistory,
+    hasSubmittedVersion,
     hiddenCheckpointCount,
     nextHistoryLimit,
     resolveVersionSurfaceState,
@@ -203,6 +204,10 @@ export interface VersionSurface {
      * checkpoints. False until something has been read.
      */
     canLoadMoreHistory: boolean;
+    /**
+     * Whether the list has its checkpoints in it. Starts out shown for a project nobody has
+     * submitted a version of, and folded for any other - see `hasSubmittedVersion`.
+     */
     showCheckpoints: boolean;
     setShowCheckpoints: (show: boolean) => void;
     /** The last scan's snapshot. Null until {@link refreshChanges} - never scanned on our own. */
@@ -345,6 +350,8 @@ export interface VersionSurface {
      * machine has no account on a server it is signed in to.
      */
     availableSession: VcsServerSession | null;
+    /** The author said this project does not use {@link availableSession}, rather than never having been asked. */
+    availableDeclined: boolean;
     /**
      * Ask whether this project uses {@link availableSession}, in Studio's own window, and read
      * where that leaves it. Resolves once the author has answered or closed the question.
@@ -398,7 +405,11 @@ export function useVersionSurface(): VersionSurface {
     // "is there more" alone. `received` is the RAW entry count: `rawHistory` has already lost it to
     // the first-parent walk, and the rendered list loses more of it to the checkpoint collapse.
     const [page, setPage] = useState<HistoryPageRead>({ limit: VERSION_HISTORY_PAGE, received: 0 });
-    const [showCheckpoints, setShowCheckpoints] = useState(false);
+    // Null until the first history read decides it. Decided once and then only by the author: worked
+    // out again on every read, it would fold the list under them the moment they submitted their
+    // first version, or found one by reading further back.
+    const [checkpointsShown, setShowCheckpoints] = useState<boolean | null>(null);
+    const showCheckpoints = checkpointsShown ?? false;
     const [status, setStatus] = useState<VcsStatus | null>(null);
     const [busy, setBusy] = useState<VersionBusyKind | null>(null);
     const [failure, setFailure] = useState<VersionFailure | null>(null);
@@ -407,6 +418,7 @@ export function useVersionSurface(): VersionSurface {
     const [syncState, setSyncState] = useState<VcsSyncState | null>(null);
     const [serverSession, setServerSession] = useState<VcsServerSession | null>(null);
     const [availableSession, setAvailableSession] = useState<VcsServerSession | null>(null);
+    const [availableDeclined, setAvailableDeclined] = useState(false);
     /** This project's repository id, as the server lists it. Null until the identity read lands. */
     const [repositoryId, setRepositoryId] = useState<string | null>(null);
     const [merge, setMerge] = useState<VcsMergeState | null>(null);
@@ -496,6 +508,7 @@ export function useVersionSurface(): VersionSurface {
             setRemoteUrl(null);
             setServerSession(null);
             setAvailableSession(null);
+            setAvailableDeclined(false);
             setRepositoryId(null);
             setMerge(null);
             return;
@@ -519,6 +532,7 @@ export function useVersionSurface(): VersionSurface {
         if (!alive.current) return;
         setServerSession(signedIn.session);
         setAvailableSession(signedIn.available);
+        setAvailableDeclined(signedIn.declined);
         // The whole identity in one pure read: the revision, the number `#4` is made of, and the
         // branch. A one-entry history read answered the first two just as cheaply and cannot answer
         // the third at all - the revision graph does not carry a branch name.
@@ -546,6 +560,7 @@ export function useVersionSurface(): VersionSurface {
         // them - carrying one project's paging into the next would open the panel on a read the
         // author never asked for, at whatever depth they had reached somewhere else.
         setRawHistory(null);
+        setShowCheckpoints(null);
         setPage({ limit: VERSION_HISTORY_PAGE, received: 0 });
         setStatus(null);
         // Cleared here rather than left to the read below: a host with no version control at all
@@ -629,7 +644,9 @@ export function useVersionSurface(): VersionSurface {
             // read: the main process caches metadata per revision, which is immutable.
             const entries = await services.versionControl.getHistory(limit, { includeDetails: true });
             if (!alive.current) return;
-            setRawHistory(flattenFirstParent(entries));
+            const flat = flattenFirstParent(entries);
+            setRawHistory(flat);
+            setShowCheckpoints(current => current ?? !hasSubmittedVersion(flat));
             setPage({ limit, received: entries.length });
         } catch (thrown) {
             if (!alive.current) return;
@@ -902,6 +919,7 @@ export function useVersionSurface(): VersionSurface {
                 if (!alive.current) return;
                 // Everything read before this described a project with no repository.
                 setRawHistory(null);
+                setShowCheckpoints(null);
                 setPage({ limit: VERSION_HISTORY_PAGE, received: 0 });
                 await readIdentity();
             } catch (thrown) {
@@ -927,6 +945,7 @@ export function useVersionSurface(): VersionSurface {
         if (!alive.current) return;
         setServerSession(next.session);
         setAvailableSession(next.available);
+        setAvailableDeclined(next.declined);
     }, [services]);
 
     // Every surface on the window hears an answer to the sign-in question, not only the one whose
@@ -1007,6 +1026,7 @@ export function useVersionSurface(): VersionSurface {
             if (!alive.current) return;
             setServerSession(next.session);
             setAvailableSession(next.available);
+            setAvailableDeclined(next.declined);
             if (next.session !== null) setRemoteNeedsSignIn(false);
         } catch (thrown) {
             if (alive.current) setFailure(describeFailure(thrown));
@@ -1185,6 +1205,7 @@ export function useVersionSurface(): VersionSurface {
         remoteNeedsSignIn,
         serverSession,
         availableSession,
+        availableDeclined,
         useServerSession,
         repositoryId,
         signOutOfServer,

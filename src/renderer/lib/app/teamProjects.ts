@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { getInterface } from "@/lib/app/bridge";
-import { serverDisplayName, serverHost } from "@/lib/vcs/servers";
+import { serverDisplayName, serverMachine } from "@/lib/vcs/servers";
 import type { VcsLocalRepository, VcsServerSession } from "@shared/types/vcs";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
 
@@ -37,7 +37,7 @@ export function teamProjectsFrom(
         const session = byOrigin.get(repository.remoteOrigin);
         map.set(normalizeProjectPath(repository.path), {
             remoteOrigin: repository.remoteOrigin,
-            server: session ? serverDisplayName(session) : serverHost(repository.remoteOrigin),
+            server: session ? serverDisplayName(session) : serverMachine(repository.remoteOrigin),
             connected: session !== undefined,
         });
     }

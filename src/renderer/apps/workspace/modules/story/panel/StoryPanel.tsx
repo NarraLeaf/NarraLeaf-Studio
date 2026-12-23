@@ -27,7 +27,7 @@ import { getStorySceneEditorTabId } from "../scene-editor/storySceneEditorTabId"
 import { useActiveEditorTab } from "@/apps/workspace/hooks/useUIService";
 import { storyDocumentFreezeScope } from "../scene-editor/storySceneReadOnly";
 import { syncEditorTabTitle } from "@/lib/workspace/services/ui/editorTabTitle";
-import { requestRename } from "../../refactor/renameRequests";
+import { requestNamedRename, requestRename } from "../../refactor/renameRequests";
 import type { TranslationKey } from "@shared/i18n/catalog";
 import { openSceneFlowTab } from "../../story-flow/openSceneFlowTab";
 import { buildStorySceneTextProjection } from "../projection/storySceneProjection";
@@ -736,11 +736,14 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
         if (!name) {
             return;
         }
-        if (storyService.renameScene(selectedStoryId, scene.id, name)) {
-            // The tab strip holds a snapshot of the name it was opened under, so the open scene has
-            // to be re-titled here as well as in the editor's own rename path.
-            syncEditorTabTitle(uiService, getStorySceneEditorTabId(selectedStoryId, scene.id), name);
-        }
+        // A condition that asks about this scene by name (`visited(…)`) is renamed with it.
+        requestNamedRename({ kind: "scene", storyId: selectedStoryId, sceneId: scene.id }, name, () => {
+            if (storyService.renameScene(selectedStoryId, scene.id, name)) {
+                // The tab strip holds a snapshot of the name it was opened under, so the open scene has
+                // to be re-titled here as well as in the editor's own rename path.
+                syncEditorTabTitle(uiService, getStorySceneEditorTabId(selectedStoryId, scene.id), name);
+            }
+        });
     }, [inputDialog, selectedStoryId, storyService, uiService]);
 
     const handleDeleteScene = useCallback(async (scene: StoryScene) => {

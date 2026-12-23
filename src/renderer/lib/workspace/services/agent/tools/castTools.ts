@@ -48,8 +48,8 @@ import { assertAgentMayStillWrite } from "../agentCommitGate";
 import { awaitLanded } from "../awaitLanded";
 import { blueprintReferencesTo, formatReferrers, storyReferencesTo, storyUsesNotFitting, uiReferencesTo } from "../agentReferences";
 import { opaqueImageWarning } from "../imageAlpha";
-import { drawnBoxAtCenter, framedEntrance, standingEntrance, type EntranceMatch, type PixelSize, type SpriteMeasure } from "../spriteStage";
-import { castEntranceMatches, defaultSpriteSize, measureCharacterSprite, readImageFacts, stageSize, type ImageFacts } from "../spriteFacts";
+import { drawnBoxAtCenter, framedEntrance, sharedCastScale, standingEntrance, type EntranceMatch, type PixelSize, type SpriteMeasure } from "../spriteStage";
+import { captureDefaultLook, castEntranceMatches, defaultSpriteSize, measureCharacterSprite, readImageFacts, stageSize, type ImageFacts } from "../spriteFacts";
 import { describeLayered } from "../layeredSpec";
 import { storyRowsChoosingLook } from "../characterLooks";
 import { applyAvatarRequest, asksForAvatars, carryPresetAvatars, describeAvatars, presetAvatarsByPoseName, readAvatarArgs, type AvatarRequest } from "../characterAvatars";
@@ -319,13 +319,26 @@ export function readEntrance(args: Record<string, unknown>): EntranceInput {
 
 /**
  * What the framing is computed from besides the picture's size: where the figure sits in it, and a
- * cast member whose art is the same size, whose defaults a newly fitted character shares.
+ * cast member whose art is the same size, whose scale and baseline a newly fitted character shares.
  */
 export type EntranceFit = { measure?: SpriteMeasure | null; match?: EntranceMatch | null };
 
+/** What a call did to a character's art: gave her the first she has, replaced what she had, or neither. */
+export type ArtChange = "first" | "replaced" | "none";
+
+/** The {@link ArtChange} of a call that writes art to `character`, null for one being created. */
+export function artChangeOn(character: Character | null | undefined, writesArt: boolean): ArtChange {
+    if (!writesArt) {
+        return "none";
+    }
+    const look = character ? captureDefaultLook(character) : { layers: [] };
+    // A puppet has no layers to list and is still art she had.
+    return look === null || look.layers.length > 0 ? "replaced" : "first";
+}
+
 /** Whether `applyEntrance` will fit the defaults to the art, and so needs an {@link EntranceFit}. */
-export function entranceNeedsFit(profile: Character["profile"], entrance: EntranceInput, gotArt: boolean): boolean {
-    return entrance.kind === "framed" || (gotArt && entrance.kind === "keep" && profile.getEntranceTransform() === undefined);
+export function entranceNeedsFit(profile: Character["profile"], entrance: EntranceInput, art: ArtChange): boolean {
+    return entrance.kind === "framed" || (art === "first" && entrance.kind === "keep" && profile.getEntranceTransform() === undefined);
 }
 
 /** Measure the draft's figure and find a same-sized cast member, for `applyEntrance`. */
@@ -340,17 +353,19 @@ export async function readEntranceFit(ctx: WorkspaceContext, draft: Character, s
  * pixel size. Returns a sentence for the answer when a default was chosen without being asked for.
  *
  * A character that gets art and has none is fitted: the stage's neutral would centre it vertically,
- * which no visual novel wants, and an agent cannot see the stage to notice. She shares the defaults
- * of a cast member whose art is the same size (`fitting.match`), or is framed on her measured figure. A character that already has defaults keeps them - they are an author's decision - but
- * when its art was just replaced the numbers were chosen for other pixels (the skeleton's demo cast
- * is tuned for its demo sprite), so a warning says so.
+ * which no visual novel wants, and an agent cannot see the stage to notice. She shares the scale and
+ * baseline of a cast member whose art is the same size (`fitting.match`), or is framed on her
+ * measured figure. A character that already has defaults keeps them - they are an author's decision -
+ * and so does one that had art and none: her rows were placed without any. When her art was just
+ * replaced a warning says what she was left with, since it was chosen for other pixels (the
+ * skeleton's demo cast is tuned for its demo sprite).
  */
 export function applyEntrance(
     profile: Character["profile"],
     entrance: EntranceInput,
     sprite: PixelSize | null,
     stage: PixelSize,
-    gotArt: boolean,
+    art: ArtChange,
     warnings: string[],
     fitting: EntranceFit = {},
 ): string {
@@ -363,7 +378,7 @@ export function applyEntrance(
         return "";
     }
     const fit = entrance.kind === "framed" || entrance.kind === "standing";
-    if (fit || (gotArt && profile.getEntranceTransform() === undefined)) {
+    if (fit || (art === "first" && profile.getEntranceTransform() === undefined)) {
         if (!sprite) {
             if (fit) {
                 throw refuse("unavailable", `"${profile.getName()}" has no readable picture to fit.`, "Give it art first, or state `entranceTransform` as numbers.");
@@ -371,15 +386,20 @@ export function applyEntrance(
             return "";
         }
         if (!fit && fitting.match) {
-            profile.setEntranceTransform(structuredClone(fitting.match.props));
-            return ` Entrance shared with "${fitting.match.name}", whose art is the same size, so their heights compare as drawn.`;
+            profile.setEntranceTransform(sharedCastScale(fitting.match.props));
+            return ` Entrance scale and baseline shared with "${fitting.match.name}", whose art is the same size, so their heights compare as drawn.`;
         }
         profile.setEntranceTransform(entrance.kind === "standing"
             ? standingEntrance(sprite, stage)
             : framedEntrance(sprite, stage, fitting.measure ?? undefined));
         return fit ? "" : " Entrance set to the framed default, measured on the figure (head under the top edge; a full-length figure shows its top 80%).";
     }
-    if (gotArt && profile.getEntranceTransform() !== undefined) {
+    if (art !== "none" && profile.getEntranceTransform() === undefined) {
+        warnings.push(
+            `"${profile.getName()}" had art and no entrance defaults, and still has none, so the rows already in the story keep their placement. `
+            + "Check drawnAtCenter below; pass `entranceTransform: \"framed\"` (or \"standing\") to fit them to the new art - every row that states no zoom or yoffset moves with it.",
+        );
+    } else if (art !== "none") {
         warnings.push(
             `"${profile.getName()}" keeps its entrance defaults ${JSON.stringify(profile.getEntranceTransform())}, chosen for its previous art. `
             + "Check drawnAtCenter below; pass `entranceTransform: \"framed\"` (or \"standing\") to refit them to the new art, or state them.",
@@ -529,9 +549,9 @@ export const characterUpsert: AgentToolHandler = async (args, { ctx, request, fo
     const defaultSprite = defaultAssetId
         ? (poseFacts.get(defaultAssetId) ?? await readImageFacts(ctx, defaultAssetId))?.size ?? null
         : await defaultSpriteSize(ctx, draft);
-    const gotArt = Boolean(poses && poses.length > 0);
-    const fitting = entranceNeedsFit(profile, entrance, gotArt) ? await readEntranceFit(ctx, draft, defaultSprite, entrance) : {};
-    const entranceNote = applyEntrance(profile, entrance, defaultSprite, stage, gotArt, warnings, fitting);
+    const art = artChangeOn(character, Boolean(poses && poses.length > 0));
+    const fitting = entranceNeedsFit(profile, entrance, art) ? await readEntranceFit(ctx, draft, defaultSprite, entrance) : {};
+    const entranceNote = applyEntrance(profile, entrance, defaultSprite, stage, art, warnings, fitting);
 
     // Reading the stories and measuring the poses took a while; the author may have paused meanwhile.
     assertAgentMayStillWrite({ ctx, request, follow });

@@ -59,14 +59,15 @@ export const launcher = {
         team: {
             label: "團隊專案",
             on: "{server} 上的團隊專案",
-            signedOut: "已中斷連線與 {server} 的連線",
+            signedOut: "未登入 {server}",
             listFailed: "無法讀取團隊專案：{reason}",
             gate: {
-                title: "無法開啟團隊專案",
-                message: "本機已中斷連線與 {server} 的連線，無法開啟此團隊專案",
-                note: "轉為個人專案會保留全部內容與版本歷史，此後不再與伺服器同步；刪除會將專案資料夾移到{trash}",
+                title: "未登入 {server}",
+                message: "該專案儲存在伺服器上。不登入時仍可開啟，修改僅儲存在本機",
+                note: "轉為個人專案會保留全部內容與版本歷史，此後不再與伺服器同步",
+                openAnyway: "不登入，直接開啟",
+                signIn: "登入",
                 detach: "轉為個人專案",
-                delete: "刪除"
             },
             detachConfirm: {
                 title: "轉為個人專案",
@@ -79,6 +80,16 @@ export const launcher = {
             details: "查看詳細資料",
             detailsTitle: "專案詳細資料",
             newOn: "在 {server} 上新建團隊專案",
+            upload: {
+                action: "上傳到 {server}…",
+                title: "上傳到 {server}",
+                message: "{name} 將成為 {server} 上的團隊專案。內容與版本歷史會一併上傳，本機的專案資料夾繼續使用",
+                note: "上傳後可在網頁控制台中新增成員",
+                confirm: "上傳",
+                busy: "正在上傳…",
+                failed: "未能上傳專案",
+                taken: "伺服器上已有應用程式 ID 相同的專案",
+            },
             clone: {
                 action: "複製",
                 hint: "複製 {name}",
@@ -91,15 +102,18 @@ export const launcher = {
     servers: {
         manage: "新增伺服器",
         empty: {
-            title: "沒有伺服器",
-            description: "伺服器上的專案會顯示在此處",
-            action: "新增伺服器"
+            title: "NarraLeaf Team",
+            description: "多人可透過 Team 伺服器同時編輯同一個專案。伺服器由團隊自行部署，位址和帳號由其管理員提供",
+            action: "新增伺服器",
+            guide: "部署伺服器",
         },
         choose: "選擇一台伺服器",
         switch: "切換伺服器",
         newProject: "新建專案",
         loading: "正在讀取專案清單",
         noProjects: "該伺服器上暫無專案",
+        linkNotFound: "{server} 上沒有連結中的專案，或目前帳號無權檢視",
+        linkEmpty: "{name} 在伺服器上尚無內容",
         tabs: {
             projects: "專案",
             todos: "我的待辦",
@@ -150,7 +164,6 @@ export const launcher = {
             createdBy: "建立者",
             created: "建立於",
             lastVersion: "上一個版本",
-            title: "標題",
             stage: "舞台",
             scenes: "場景",
             assets: "資產",
@@ -160,22 +173,6 @@ export const launcher = {
             noVersions: "沒有記錄任何版本",
             versionsUnavailable: "該專案的版本暫無法使用",
             olderVersions: "更早的版本不在此顯示"
-        },
-        discussion: {
-            title: "討論",
-            empty: "該專案暫無討論",
-            placeholder: "寫一條留言",
-            add: "新增",
-            resolve: "標記為已解決",
-            reopen: "重新開啟",
-            resolved: "已解決",
-            failed: "留言未發送",
-            unavailable: "無法讀取該專案的討論",
-            watch: "關注",
-            watching: "已關注",
-            watchHint: "專案有改動時通知我",
-            actionFailed: "未能完成，請檢查與伺服器的連線",
-            react: "新增表情回應"
         },
         forget: {
             action: "從該伺服器移除",

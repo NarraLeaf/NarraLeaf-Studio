@@ -16,13 +16,13 @@ const rule = (patch: Partial<PoseNamingRule> = {}): PoseNamingRule => ({ ...defa
 
 describe("poseBatchImport", () => {
     it("names a file after what follows the character's name", () => {
-        expect(derivePoseName("Miki_Seifuku_Frown", rule())).toBe("Seifuku Frown");
-        expect(derivePoseName("miki-casual smile", rule())).toBe("casual smile");
+        expect(derivePoseName("Miki_Seifuku_Frown", rule())).toBe("Seifuku_Frown");
+        expect(derivePoseName("miki-casual smile", rule())).toBe("casual_smile");
     });
 
     it("uses the chosen joiner and separators", () => {
-        expect(derivePoseName("Miki_Seifuku_Frown", rule({ joiner: "_" }))).toBe("Seifuku_Frown");
-        expect(derivePoseName("Miki.Seifuku.Frown", rule({ separators: "." }))).toBe("Seifuku Frown");
+        expect(derivePoseName("Miki_Seifuku_Frown", rule({ joiner: " " }))).toBe("Seifuku Frown");
+        expect(derivePoseName("Miki.Seifuku.Frown", rule({ separators: "." }))).toBe("Seifuku_Frown");
         // A separator the rule does not list stays part of the name.
         expect(derivePoseName("Miki_Seifuku-Frown", rule({ separators: "_" }))).toBe("Seifuku-Frown");
     });
@@ -42,7 +42,7 @@ describe("poseBatchImport", () => {
         const r = rule({ prefixes: ["Miki", "Miki_Casual"] });
         expect(matchPosePrefix("Miki_Casual_Smile", r)).toBe("Miki_Casual");
         expect(derivePoseName("Miki_Casual_Smile", r)).toBe("Smile");
-        expect(derivePoseName("Miki_Seifuku_Smile", r)).toBe("Seifuku Smile");
+        expect(derivePoseName("Miki_Seifuku_Smile", r)).toBe("Seifuku_Smile");
     });
 
     it("splits at whitespace runs and drops empty segments", () => {
@@ -77,19 +77,19 @@ describe("poseBatchImport", () => {
         const planned = planPoseFiles(["/a/Nanami_Smile.png", "/a/Miki_Cry.png"], rule(), false);
         expect(planned.map(entry => [entry.name, entry.prefix])).toEqual([
             ["Cry", "Miki"],
-            ["Nanami Smile", null],
+            ["Nanami_Smile", null],
         ]);
     });
 
     it("makes names unique against the existing poses and each other", () => {
-        expect(uniquePoseNames(["Smile", "smile", "Cry"], ["Smile"])).toEqual(["Smile 2", "smile 3", "Cry"]);
+        expect(uniquePoseNames(["Smile", "smile", "Cry"], ["Smile"])).toEqual(["Smile_2", "smile_3", "Cry"]);
     });
 
     it("repairs a stored rule rather than trusting it", () => {
         expect(normalizePoseNamingRule({ prefixes: [" ", "miki", "Miki"], joiner: "x" as never }, "Miki")).toEqual({
             prefixes: ["miki"],
             separators: "_-",
-            joiner: " ",
+            joiner: "_",
         });
         expect(normalizePoseNamingRule({ prefixes: [] }, "Miki").prefixes).toEqual(["Miki"]);
         expect(normalizePoseNamingRule(null, "  ").prefixes).toEqual([]);

@@ -13,8 +13,13 @@ import {
     type ContainerWidgetProps,
 } from "@shared/types/ui-editor/container";
 import { INTERFACE_DOCUMENT_PATHS } from "@shared/documents/specs/uiEditorPaths";
+import type { UIInspectorData } from "@/lib/ui-editor/widget-modules/types";
+import { useReadMixed } from "@/apps/workspace/modules/properties/framework/selectionValue";
+import { getContainerProps } from "./helpers";
 
 export type ContainerStackPaddingEditorProps = {
+    /** Passed by the inline layout fields so mixed selections can be read; the Figma panel calls without it. */
+    data?: UIInspectorData;
     current: ContainerWidgetProps;
     draftResetKey: string;
     onSaving: (saving: boolean) => void;
@@ -22,12 +27,16 @@ export type ContainerStackPaddingEditorProps = {
     readOnly?: boolean;
 };
 
+type PaddingKey = "stackPaddingTop" | "stackPaddingRight" | "stackPaddingBottom" | "stackPaddingLeft";
+const HORIZONTAL_PADDING_KEYS: readonly PaddingKey[] = ["stackPaddingLeft", "stackPaddingRight"];
+const VERTICAL_PADDING_KEYS: readonly PaddingKey[] = ["stackPaddingTop", "stackPaddingBottom"];
 /**
  * Auto layout padding: horizontal and vertical fields on one row, plus a popover for all four
  * edges. The compact pair matches Figma's layout panel while keeping the per-side values one click
  * away for the uneven cases.
  */
 export function ContainerStackPaddingEditor({
+    data,
     current,
     draftResetKey,
     onSaving,
@@ -37,6 +46,9 @@ export function ContainerStackPaddingEditor({
     const { t } = useTranslation();
     const freeze = useFreezeGuard(INTERFACE_DOCUMENT_PATHS);
     const locked = freeze.frozen || readOnly;
+    const readMixed = useReadMixed();
+    const mixed = (keys: readonly PaddingKey[]) =>
+        data ? readMixed(data, d => keys.map(key => getContainerProps(d.element)[key])) : null;
     const [sidesOpen, setSidesOpen] = useState(false);
     const [popoverPos, setPopoverPos] = useState({ left: 0, top: 0, width: 280 });
     const anchorRef = useRef<HTMLDivElement | null>(null);
@@ -212,7 +224,7 @@ export function ContainerStackPaddingEditor({
                       <fieldset
                           disabled={locked}
                           aria-readonly={locked || undefined}
-                          data-tip={locked ? freeze.reason : undefined}
+                          data-tip={freeze.frozen ? freeze.reason : undefined}
                           style={{ display: "contents" }}
                       >
                           <div className="grid grid-cols-2 gap-2 min-w-0">
@@ -220,6 +232,7 @@ export function ContainerStackPaddingEditor({
                                   <div key={key} className="flex min-w-0 flex-col gap-1">
                                       <span className="text-2xs text-fg-muted">{label}</span>
                                       <NumericDraftEnhancedInput
+                                          mixed={mixed([key])}
                                           committedDisplay={String(current[key])}
                                           draftResetKey={`${draftResetKey}-pad-${key}`}
                                           onFiniteNumber={value => handleSideNumber(key, value)}
@@ -238,7 +251,7 @@ export function ContainerStackPaddingEditor({
                           </div>
                       </fieldset>
                   </div>,
-                  document.body,
+                  hostDocument.body,
               )
             : null;
 
@@ -249,6 +262,7 @@ export function ContainerStackPaddingEditor({
                 <div className="flex min-w-0 items-stretch gap-2">
                     <div className="min-w-0 flex-1">
                         <NumericDraftEnhancedInput
+                            mixed={mixed(HORIZONTAL_PADDING_KEYS)}
                             committedDisplay={horizontalDisplay}
                             draftResetKey={`${draftResetKey}-pad-h`}
                             onFiniteNumber={handleHorizontalNumber}
@@ -268,6 +282,7 @@ export function ContainerStackPaddingEditor({
                     </div>
                     <div className="min-w-0 flex-1">
                         <NumericDraftEnhancedInput
+                            mixed={mixed(VERTICAL_PADDING_KEYS)}
                             committedDisplay={verticalDisplay}
                             draftResetKey={`${draftResetKey}-pad-v`}
                             onFiniteNumber={handleVerticalNumber}

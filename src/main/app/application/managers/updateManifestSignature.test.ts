@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
 import fs from "fs";
+import { createRequire } from "module";
 import os from "os";
 import path from "path";
-import { pathToFileURL } from "url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UPDATE_MANIFEST_PUBLIC_KEYS } from "./updateManifestKeys";
 import {
@@ -15,6 +15,11 @@ import {
 import { createTestManifestSigner } from "./updateManifestTestSigner";
 
 const SCRIPT = path.resolve(__dirname, "../../../../../scripts/sign-update-manifest.mjs");
+/**
+ * The script as Node loads it for the owner. Not through Vite's transform: that puts its own code
+ * ahead of a `#!` line that ends in CRLF, which is how a Windows checkout may write one.
+ */
+const loadSigningScript = <T>(): T => createRequire(__filename)(SCRIPT) as T;
 const KEYS_FILE = path.resolve(__dirname, "updateManifestKeys.ts");
 const RELEASE_WORKFLOW = path.resolve(__dirname, "../../../../../.github/workflows/release.yml");
 const URL_OF_MANIFEST = "https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v2.1.0/latest.yml";
@@ -143,9 +148,8 @@ describe("the update keys compiled into Studio", () => {
         expect(() => updatePublicKey(Buffer.alloc(31).toString("base64"))).toThrow(TypeError);
     });
 
-    it("are the keys the signing tool reads out of the same file", async () => {
-        // A computed specifier: the script is plain JavaScript outside the TypeScript projects.
-        const script = await import(pathToFileURL(SCRIPT).href) as { parseTrustedKeys: (source: string) => string[] };
+    it("are the keys the signing tool reads out of the same file", () => {
+        const script = loadSigningScript<{ parseTrustedKeys: (source: string) => string[] }>();
         expect(script.parseTrustedKeys(fs.readFileSync(KEYS_FILE, "utf8"))).toEqual([...UPDATE_MANIFEST_PUBLIC_KEYS]);
 
         const listed = [
@@ -156,6 +160,9 @@ describe("the update keys compiled into Studio", () => {
             "];",
         ].join("\r\n");
         expect(script.parseTrustedKeys(listed)).toEqual([release.publicKey, stranger.publicKey]);
+        // "/" is a base64 character, so a key can hold what starts a comment.
+        const slashed = `ab//${"A".repeat(39)}=`;
+        expect(script.parseTrustedKeys(listed.replace(release.publicKey, slashed))).toEqual([slashed, stranger.publicKey]);
         expect(() => script.parseTrustedKeys(listed.replace(release.publicKey, "AAAA"))).toThrow();
         expect(() => script.parseTrustedKeys("export const SOMETHING_ELSE = [];")).toThrow();
     });
@@ -245,8 +252,7 @@ describe("scripts/sign-update-manifest.mjs", () => {
             checkProvenance: (files: string[], tag: string, gh: Gh) => { file: string; ok: boolean; reason?: string }[];
             provenanceArguments: (file: string, tag: string) => string[];
         }
-        // A computed specifier: the script is plain JavaScript outside the TypeScript projects.
-        const loadScript = async () => await import(pathToFileURL(SCRIPT).href) as Script;
+        const loadScript = () => loadSigningScript<Script>();
         const vouched: GhResult = { status: 0, stderr: "" };
         const unknown: GhResult = { status: 1, stderr: "Error: HTTP 404: Not Found\n" };
         let macManifest = "";
@@ -265,7 +271,7 @@ describe("scripts/sign-update-manifest.mjs", () => {
         });
 
         it("asks GitHub about every manifest, pinned to this repository's release workflow and the tag", async () => {
-            const script = await loadScript();
+            const script = loadScript();
             expect(script.provenanceArguments(manifestFile, "v2.1.0")).toEqual([
                 "attestation", "verify", manifestFile,
                 "--repo", "NarraLeaf/NarraLeaf-Studio",
@@ -284,7 +290,7 @@ describe("scripts/sign-update-manifest.mjs", () => {
         });
 
         it("signs a release's manifests once GitHub vouches for each of them", async () => {
-            const script = await loadScript();
+            const script = loadScript();
             const asked: string[][] = [];
             await script.main(
                 ["sign", "--tag", "v2.1.0", "--key", keyFile, "--public-key", release.publicKey, manifestFile, macManifest],
@@ -299,7 +305,7 @@ describe("scripts/sign-update-manifest.mjs", () => {
         });
 
         it("signs none of them when GitHub does not vouch for one, and never opens the key", async () => {
-            const script = await loadScript();
+            const script = loadScript();
             // A key that is not there: had the check not come first, this would fail on reading it.
             const missingKey = path.join(dir, "no-such-key.pem");
             const signing = script.main(
@@ -316,7 +322,7 @@ describe("scripts/sign-update-manifest.mjs", () => {
         });
 
         it("takes a check that could not be made as a refusal", async () => {
-            const script = await loadScript();
+            const script = loadScript();
             const noGh = Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT" });
             const [missing] = script.checkProvenance([manifestFile], "v2.1.0", () => ({ status: null, stderr: "", error: noGh }));
             expect(missing.ok).toBe(false);
@@ -329,7 +335,7 @@ describe("scripts/sign-update-manifest.mjs", () => {
         });
 
         it("takes only a release's tag", async () => {
-            const script = await loadScript();
+            const script = loadScript();
             for (const tag of ["main", "2.1.0", "v2.1", "refs/tags/v2.1.0", "v2.1.0 --repo evil/fork", ""]) {
                 expect(() => script.checkProvenance([manifestFile], tag, () => vouched), tag).toThrow("--tag takes the release's tag");
             }
@@ -365,7 +371,7 @@ describe("scripts/sign-update-manifest.mjs", () => {
         });
 
         it("is the question release.yml asks again before it publishes, of feeds its own build attested", async () => {
-            const script = await loadScript();
+            const script = loadScript();
             const workflow = fs.readFileSync(RELEASE_WORKFLOW, "utf8");
             // The script's pins, as the workflow spells them: its REPO is this repository, its TAG the ref.
             const pins = script.provenanceArguments("feed", "TAG").slice(3)

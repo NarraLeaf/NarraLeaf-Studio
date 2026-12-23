@@ -329,7 +329,8 @@ export function DashboardTab({ active }: EditorTabComponentProps) {
 
     return (
         <div className="h-full overflow-y-auto overflow-x-hidden bg-surface" data-help-topic="dashboard">
-            <div className="mx-auto flex max-w-4xl flex-col gap-8 px-6 py-6">
+            {/* No wider than two columns of label and number read across without losing the row. */}
+            <div className="mx-auto flex max-w-2xl flex-col gap-8 px-6 py-6">
                 <header className="flex flex-col gap-1">
                     <h1 className="truncate text-xl font-medium text-fg">
                         {formatGreeting(translator, now)}

@@ -13,10 +13,7 @@ type FontEntry = {
     refCount: number;
     readonly cssFamily: string;
     revision: number;
-    loaded?: {
-        blobUrl: string;
-        fontFace: FontFace;
-    };
+    loaded?: FontFace;
     loading?: Promise<EditorFontAcquireResult>;
 };
 
@@ -34,23 +31,17 @@ export function cssFamilyForAssetId(assetId: string): string {
     return `nlEditorFont_${assetId.replace(/[^a-zA-Z0-9]/g, "_")}`;
 }
 
-function formatHint(format: string): string | null {
-    const f = format.toLowerCase().replace(/^\./, "");
-    if (UNSUPPORTED_FORMATS.has(f)) {
-        return null;
-    }
-    const map: Record<string, string> = {
-        woff2: "woff2",
-        woff: "woff",
-        ttf: "truetype",
-        otf: "opentype",
-    };
-    return map[f] ?? null;
-}
+/** The formats an editor window can draw; `UNSUPPORTED_FORMATS` are the ones an import refuses. */
+const DRAWN_FORMATS = new Set(["woff2", "woff", "ttf", "otf"]);
 
 /**
- * Ref-counted FontFace registration for UI editor previews (canvas + inspector).
- * Ties blob URLs to document.fonts entries and tears them down when unused.
+ * Ref-counted FontFace registration for UI editor previews (canvas + inspector), torn down when
+ * unused.
+ *
+ * A face is built from the font's bytes, never from a `blob:` URL of them. Studio's windows are
+ * `file://` documents, whose origin is opaque, and the browser's font loader asks for a font in CORS
+ * mode: the URL is refused with a bare `NetworkError`, and every imported font was drawn in the next
+ * family of its list.
  */
 export class UIEditorFontFaceService extends Service<UIEditorFontFaceService> implements IUIEditorFontFaceService {
     private assetsService: AssetsService | null = null;
@@ -170,11 +161,10 @@ export class UIEditorFontFaceService extends Service<UIEditorFontFaceService> im
             return;
         }
         try {
-            void document.fonts.delete(entry.loaded.fontFace);
+            void document.fonts.delete(entry.loaded);
         } catch {
             // ignore
         }
-        URL.revokeObjectURL(entry.loaded.blobUrl);
         entry.loaded = undefined;
     }
 
@@ -211,8 +201,7 @@ export class UIEditorFontFaceService extends Service<UIEditorFontFaceService> im
                 error: `Font format ".${resolvedFormat}" is not supported in the editor`,
             };
         }
-        const finalHint = formatHint(resolvedFormat);
-        if (finalHint === null) {
+        if (!DRAWN_FORMATS.has(resolvedFormat)) {
             return { ok: false, error: "Font format is not supported in the editor" };
         }
 
@@ -220,25 +209,12 @@ export class UIEditorFontFaceService extends Service<UIEditorFontFaceService> im
             return { ok: false, error: "Font load aborted" };
         }
 
-        const mimeByHint: Record<string, string> = {
-            woff2: "font/woff2",
-            woff: "font/woff",
-            truetype: "font/ttf",
-            opentype: "font/otf",
-        };
-        const mime = mimeByHint[finalHint] ?? "application/octet-stream";
-
-        const blob = new Blob([new Uint8Array(buffer)], { type: mime });
-        const blobUrl = URL.createObjectURL(blob);
-        const src = `url(${blobUrl}) format('${finalHint}')`;
-
         let fontFace: FontFace;
         try {
-            fontFace = new FontFace(entry.cssFamily, src);
+            fontFace = new FontFace(entry.cssFamily, new Uint8Array(buffer).buffer);
             await fontFace.load();
             document.fonts.add(fontFace);
         } catch (err) {
-            URL.revokeObjectURL(blobUrl);
             return {
                 ok: false,
                 error: err instanceof Error ? err.message : String(err),
@@ -251,11 +227,10 @@ export class UIEditorFontFaceService extends Service<UIEditorFontFaceService> im
             } catch {
                 // ignore
             }
-            URL.revokeObjectURL(blobUrl);
             return { ok: false, error: "Font load aborted" };
         }
 
-        entry.loaded = { blobUrl, fontFace };
+        entry.loaded = fontFace;
         return { ok: true, cssFamily: entry.cssFamily };
     }
 }

@@ -5,8 +5,12 @@ import {
     type KeybindingDefinition,
     whenEditorFocused,
     and,
+    contextual,
     fromGetter,
+    or,
+    type KeybindingCondition,
 } from "@/apps/workspace/hooks";
+import { FocusArea } from "@/lib/workspace/services/ui/types";
 import type { UIDocumentService } from "@/lib/workspace/services/ui-editor/UIDocumentService";
 import type { LocalBlueprintService } from "@/lib/workspace/services/ui-editor/LocalBlueprintService";
 import type { UIEditorHistoryService } from "@/lib/workspace/services/ui-editor/UIEditorHistoryService";
@@ -105,6 +109,18 @@ export type UseUIEditorKeybindingsParams = {
      */
     readOnly?: UIEditorReadOnly;
 };
+
+/**
+ * The canvas, or the tab strip while this tab is the one in front: clicking a tab to come back to it
+ * leaves the focus on the strip, and Delete and the rest did nothing until the canvas was clicked.
+ * Not the arrows or Escape, which the strip has uses of its own for.
+ */
+export function whenCanvasOrItsTabFocused(tabId: string, activeTabId: () => string | null): KeybindingCondition {
+    return or(
+        whenEditorFocused(tabId),
+        contextual(focus => focus.area === FocusArea.EditorTabs && activeTabId() === tabId),
+    );
+}
 
 export function useUIEditorKeybindings(params: UseUIEditorKeybindingsParams): void {
     const {
@@ -523,7 +539,7 @@ export function useUIEditorKeybindings(params: UseUIEditorKeybindingsParams): vo
     useKeybindings({
         keybindings,
         enabled: enabled && Boolean(surfaceId && documentService && localBlueprint && historyService && stateService),
-        when: and(whenEditorFocused(tabId), fromGetter(() => !isTyping())),
+        when: and(whenCanvasOrItsTabFocused(tabId, () => uiService?.getStore().getActiveEditorTabId() ?? null), fromGetter(() => !isTyping())),
         idPrefix: `ui-surface-editor-${tabId}`,
         catalogPrefix: "ui-editor.",
     });

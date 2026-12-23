@@ -1209,6 +1209,10 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
      * Loaded documents use the same saver as automatic writes, so manual saves, retries and shutdown
      * flushes wait for each other. A seed written while the project opens is written directly, since
      * the saver has no current document yet and a failure must fail the open.
+     *
+     * The graphs go out with it. A page made here is one thing in two files, and left to the graphs'
+     * own auto-save its blueprints followed most of a second later: a project on disk with a page
+     * that does nothing until then, and a running Dev Mode that reloaded once for each file.
      */
     public async save(document: UIDocument): Promise<void> {
         if (document !== this.document) {
@@ -1217,7 +1221,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             return;
         }
         this.autoSaver.schedule();
-        await this.autoSaver.flush();
+        await Promise.all([this.autoSaver.flush(), this.getGraphService()?.flushPendingChanges()]);
     }
 
     private async writeDocument(document: UIDocument): Promise<void> {

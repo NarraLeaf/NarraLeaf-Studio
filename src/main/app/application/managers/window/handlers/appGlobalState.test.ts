@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { ONBOARDING_VERSION } from "@shared/constants/onboarding";
 import { TUTORIAL_STATE_KEY, TUTORIAL_VERSION } from "@shared/constants/tutorial";
+import { blueprintBreakpointsStateKey } from "@shared/types/blueprint/breakpoints";
+import { WindowAppType } from "@shared/types/window";
+import { windowsToldOfState } from "../../../utils/windowStateReach";
 import type { AppWindow } from "../appWindow";
 import {
     AppGlobalStateDeleteHandler,
@@ -20,7 +23,11 @@ import {
  * them. The sealed tokens do not cross to a renderer at all.
  */
 
-function makeWindow(initial: Record<string, unknown>) {
+function makeWindow(
+    initial: Record<string, unknown>,
+    kind: WindowAppType = WindowAppType.Workspace,
+    projectPath = "D:/games/first",
+) {
     const store = new Map<string, unknown>(Object.entries(initial));
     const written: string[] = [];
     const app = {
@@ -39,7 +46,13 @@ function makeWindow(initial: Record<string, unknown>) {
             store.delete(key);
         },
     };
-    return { window: { app } as unknown as AppWindow, store, written };
+    const window = {
+        app,
+        getWindowType: () => kind,
+        getProps: () => ({ projectPath }),
+        isClosed: () => false,
+    } as unknown as AppWindow;
+    return { window, store, written };
 }
 
 const SESSIONS = [{ remoteOrigin: "lore://team.example.lan:41337", authUrl: "https://team.example.lan:54080" }];
@@ -137,5 +150,79 @@ describe("keys that never reach a window", () => {
         expect(settings).not.toHaveProperty("versionControl.serverTokens");
         // The sign-ins themselves are not secret - Settings lists them - so they are still read.
         expect(settings["versionControl.serverSessions"]).toEqual(SESSIONS);
+    });
+});
+
+/**
+ * A Dev Mode window's page runs the game beside Studio's frame, and the store is not the game's.
+ * A preview is told the eight settings that frame is drawn and worded from, keeps its own
+ * project's breakpoints there, and reaches nothing else in it.
+ */
+describe("what a Dev Mode window reaches in the store", () => {
+    const OWN = blueprintBreakpointsStateKey("D:/games/first");
+    const OTHER = blueprintBreakpointsStateKey("D:/games/second");
+    const TABLE = { version: 1, breakpoints: [{ blueprintId: "b", graphId: "g", nodeId: "n", enabled: true }] };
+
+    function preview(initial: Record<string, unknown>) {
+        return makeWindow(initial, WindowAppType.DevMode, "D:/games/first");
+    }
+
+    function read(window: AppWindow, key: string): unknown {
+        const result = new AppGlobalStateGetHandler().handle(window, { key: key as never });
+        return result.success ? result.data.value : "REFUSED";
+    }
+
+    it("is told the settings its frame is drawn from, and its own breakpoints", () => {
+        const { window } = preview({ "app.language": "ja", "ui.zoomPercent": 125, [OWN]: TABLE });
+        expect(read(window, "app.language")).toBe("ja");
+        expect(read(window, "ui.zoomPercent")).toBe(125);
+        expect(read(window, OWN)).toEqual(TABLE);
+    });
+
+    it("reads everything else as unset, where a workspace reads it", () => {
+        const stored = {
+            "app.recentProjects": [{ path: "D:/games/second" }],
+            "versionControl.serverSessions": SESSIONS,
+            "network.downloadRewrites": [{ from: "a", to: "b" }],
+            [OTHER]: TABLE,
+        };
+        const { window } = preview(stored);
+        const { window: workspace } = makeWindow(stored);
+        for (const key of Object.keys(stored)) {
+            expect(read(window, key), key).toBeUndefined();
+            expect(read(workspace, key), key).toEqual(stored[key as keyof typeof stored]);
+        }
+    });
+
+    it("sets its own project's breakpoints, as the table they parse to", () => {
+        const { window, store, written } = preview({});
+        expect(new AppGlobalStateSetHandler().handle(window, { key: OWN as never, value: TABLE as never }).success).toBe(true);
+        expect(store.get(OWN)).toEqual(TABLE);
+
+        // Whatever else is sent under that name is stored as the table it reads as: none.
+        expect(new AppGlobalStateSetHandler().handle(window, { key: OWN as never, value: "x".repeat(4096) as never }).success).toBe(true);
+        expect(store.get(OWN)).toEqual({ version: 1, breakpoints: [] });
+        expect(written).toEqual([OWN, OWN]);
+    });
+
+    it("sets nothing else: not a setting it is told, not another project's breakpoints", () => {
+        const { window, store, written } = preview({ "app.language": "ja" });
+        for (const key of ["app.language", "app.developerMode", "network.downloadRewrites", "app.theme", OTHER]) {
+            const result = new AppGlobalStateSetHandler().handle(window, { key: key as never, value: "x" as never });
+            expect(result.success, key).toBe(false);
+        }
+        expect(written).toEqual([]);
+        expect(store.get("app.language")).toBe("ja");
+    });
+
+    it("hears a change only to what it would be told", () => {
+        const { window } = preview({});
+        const { window: workspace } = makeWindow({});
+        const windows = [window, workspace];
+        expect(windowsToldOfState(windows, "ui.accentColor")).toEqual([window, workspace]);
+        expect(windowsToldOfState(windows, OWN)).toEqual([window, workspace]);
+        expect(windowsToldOfState(windows, "versionControl.serverSessions")).toEqual([workspace]);
+        expect(windowsToldOfState(windows, "app.recentProjects")).toEqual([workspace]);
+        expect(windowsToldOfState(windows, OTHER)).toEqual([workspace]);
     });
 });

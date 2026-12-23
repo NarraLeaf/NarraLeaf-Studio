@@ -55,6 +55,32 @@ describe("findParamLocalized", () => {
         expect(findParamLocalized(rumble, "动画持续时间")).toBeNull();
     });
 
+    it("still reads the word a slot went by before it was renamed, and never writes it", () => {
+        i18nStore.setLocale("zh");
+        for (const [token, old, name] of [
+            ["show", "持续时间", "d"],
+            ["show", "秒数", "d"],
+            ["rumble", "持续时间", "d"],
+            ["bgm", "淡入淡出秒数", "fade"],
+            ["transform", "延迟秒数", "delay"],
+            ["bg", "保持秒数", "hold"],
+            ["hold", "按住秒数", "seconds"],
+        ] as const) {
+            const def = getCommandDef(token)!;
+            const param = findParamLocalized(def, old);
+            expect(param?.name, `${token} ${old}`).toBe(name);
+            expect(localizedParamKey(def, param!)).not.toBe(old);
+        }
+        expect(codes("/显示 hero 持续时间=1秒")).toEqual([]);
+        // Every slot the catalogue keeps an old word for is looked up.
+        for (const hint of Object.keys(en.paramHintAlias)) {
+            expect(listCommandDefs().some(def => def.params.some(param => (param.hint ?? param.name) === hint)), hint).toBe(true);
+        }
+        // Another language never had these words.
+        i18nStore.setLocale("en");
+        expect(findParamLocalized(getCommandDef("show")!, "持续时间")).toBeNull();
+    });
+
     it("keeps the canonical name and the English alias working in every locale", () => {
         // The load-bearing promise: a script written in one locale parses in every other.
         const show = getCommandDef("show")!;

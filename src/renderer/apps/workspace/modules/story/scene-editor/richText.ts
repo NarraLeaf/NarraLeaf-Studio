@@ -75,6 +75,8 @@ export type RichChipTitles = {
     soundEvent: string;
     /** Title for an inline image chip; optional so older callers keep their existing copy. */
     inlineImage?: (label: string) => string;
+    /** Title for the characters an inline effect is set on, given the effect's id. */
+    textEffect?: (effectId: string) => string;
 };
 
 /**
@@ -324,7 +326,7 @@ function readMarksFromElement(el: HTMLElement): StoryTextMarks | undefined {
  */
 export const STORY_MARK_SPAN_ATTRIBUTE = "data-nl-mark";
 
-function createMarkSpan(text: string, marks: StoryTextMarks): HTMLSpanElement {
+function createMarkSpan(text: string, marks: StoryTextMarks, titles: RichChipTitles): HTMLSpanElement {
     const span = globalThis.document.createElement("span");
     span.setAttribute(STORY_MARK_SPAN_ATTRIBUTE, "");
     if (marks.bold) span.style.fontWeight = "700";
@@ -353,6 +355,10 @@ function createMarkSpan(text: string, marks: StoryTextMarks): HTMLSpanElement {
     if (marks.effect) {
         span.dataset.effect = JSON.stringify(marks.effect);
         span.classList.add(EFFECT_CLASS);
+        // The underline says an effect is there; which one is only in the panel otherwise.
+        if (titles.textEffect) {
+            span.dataset.tip = titles.textEffect(marks.effect.id);
+        }
     }
     span.textContent = text;
     return span;
@@ -470,7 +476,7 @@ export function renderRunsToElement(root: HTMLElement, runs: StoryRichRun[], opt
     for (const run of runs) {
         if (isTextRun(run)) {
             const marks = cleanMarks(run.marks);
-            root.appendChild(marks ? createMarkSpan(run.text, marks) : globalThis.document.createTextNode(run.text));
+            root.appendChild(marks ? createMarkSpan(run.text, marks, options.titles) : globalThis.document.createTextNode(run.text));
         } else if (isInterpolationRun(run)) {
             root.appendChild(createInterpolationChip(run.interpolation, options.resolveLabel?.(run.interpolation) ?? options.titles.valueFallback, run.marks, options));
         } else if (isEventRun(run)) {

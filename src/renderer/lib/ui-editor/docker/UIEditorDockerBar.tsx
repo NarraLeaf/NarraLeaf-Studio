@@ -4,6 +4,7 @@ import { AnimatePresence, animate, motion, useMotionValue } from "motion/react";
 import { listInsertPaletteEntries } from "../widget-modules/insertPalette";
 import type { InsertPaletteEntry } from "../widget-modules/insertPalette";
 import { widgetModuleRegistry } from "../widget-modules/registryInstance";
+import { imageAssetSize } from "./imageAssetSize";
 import type {
     UIWidgetModule,
     DockerBarItem,
@@ -62,6 +63,7 @@ function PaletteDockerBar({
     overflowEntries,
     activeInsertType,
     componentsActive,
+    armedOverflowName,
     onSelectType,
     onOpenComponents,
     overflowButtonRef,
@@ -71,6 +73,8 @@ function PaletteDockerBar({
     overflowEntries: InsertPaletteEntry[];
     activeInsertType: string | null;
     componentsActive: boolean;
+    /** What the insert tool holds when it came from the overflow menu: a component, or a widget there. */
+    armedOverflowName: string | null;
     onSelectType: (type: string) => void;
     onOpenComponents?: () => void;
     /**
@@ -116,6 +120,10 @@ function PaletteDockerBar({
 
     const overflowActive = componentsActive || overflowEntries.some(entry => entry.module.type === activeInsertType);
     const showComponentsEntry = Boolean(onOpenComponents);
+    // The menu row or library tile that armed the tool is gone, so its button says what is armed.
+    const overflowLabel = armedOverflowName && !readOnly.active
+        ? t("widgetChrome.docker.drawing", { name: armedOverflowName })
+        : t("widgetChrome.docker.moreInsertElements");
     const showOverflowMenu = overflowEntries.length > 0 || showComponentsEntry;
 
     useLayoutEffect(() => {
@@ -299,8 +307,8 @@ function PaletteDockerBar({
                         onClick={() => setOverflowOpen(open => !open)}
                         onPointerDown={stopPointerPropagation}
                         onMouseDown={stopPointerPropagation}
-                        data-tip={t("widgetChrome.docker.moreInsertElements")}
-                        aria-label={t("widgetChrome.docker.moreInsertElements")}
+                        data-tip={overflowLabel}
+                        aria-label={overflowLabel}
                         aria-haspopup="menu"
                         aria-expanded={overflowOpen}
                     >
@@ -487,7 +495,15 @@ function DockerBarAnimatedWidthShell({ children }: { children: React.ReactNode }
     );
 }
 
-function wrapMultiSelectItem(base: DockerBarItem, sources: DockerBarItem[]): DockerBarItem | null {
+/**
+ * One control for the same control of several elements. `asOneStep` runs a change to all of them as a
+ * single undo step: the author made one choice, so one Ctrl+Z takes it back.
+ */
+function wrapMultiSelectItem(
+    base: DockerBarItem,
+    sources: DockerBarItem[],
+    asOneStep: (change: () => void) => void,
+): DockerBarItem | null {
     switch (base.kind) {
         case "button": {
             const buttonSources = sources.filter((source) => source.kind === "button") as DockerBarButton[];
@@ -496,13 +512,13 @@ function wrapMultiSelectItem(base: DockerBarItem, sources: DockerBarItem[]): Doc
             }
             return {
                 ...buttonSources[0],
-                onClick: () => {
+                onClick: () => asOneStep(() => {
                     buttonSources.forEach((source) => {
                         if (!source.disabled) {
                             source.onClick();
                         }
                     });
-                },
+                }),
                 disabled: buttonSources.every((source) => source.disabled),
             };
         }
@@ -525,9 +541,9 @@ function wrapMultiSelectItem(base: DockerBarItem, sources: DockerBarItem[]): Doc
                     if (nextValue === MULTI_SELECT_MIXED_VALUE) {
                         return;
                     }
-                    selectSources.forEach((source) => {
+                    asOneStep(() => selectSources.forEach((source) => {
                         source.onChange(nextValue);
-                    });
+                    }));
                 },
             };
         }
@@ -550,9 +566,9 @@ function wrapMultiSelectItem(base: DockerBarItem, sources: DockerBarItem[]): Doc
                 placeholder,
                 inputProps,
                 onChange: (nextValue: number) => {
-                    numberSources.forEach((source) => {
+                    asOneStep(() => numberSources.forEach((source) => {
                         source.onChange(nextValue);
-                    });
+                    }));
                 },
             };
         }
@@ -857,6 +873,7 @@ export function UIEditorDockerBar({
      * the canvas is doing. One counter, bumped only while an author is scrubbing a video preview.
      */
     const [ephemeralPreviewVersion, setEphemeralPreviewVersion] = useState(0);
+    const imageSize = useCallback((assetId: string) => imageAssetSize(documentService, assetId), [documentService]);
     const [componentsLibraryOpen, setComponentsLibraryOpen] = useState(false);
     const overflowButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -910,6 +927,10 @@ export function UIEditorDockerBar({
     const activeInsertType = tool.kind === "insert" ? tool.nodeType : null;
     const activeComponentId = tool.kind === "insert" ? tool.componentId ?? null : null;
 
+    const armedOverflowName = activeComponentId
+        ? documentService.getComponent(activeComponentId)?.name ?? null
+        : overflowEntries.find(entry => entry.module.type === activeInsertType)?.module.displayName ?? null;
+
     // Handle selecting an insert type from the palette
     const handleSelectType = (type: string) => {
         if (activeInsertType === type && !activeComponentId) {
@@ -962,9 +983,10 @@ export function UIEditorDockerBar({
             documentService,
             stateService,
             surfaceId,
+            imageSize,
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [selectedElement, selectedModule, documentService, stateService, surfaceId, docVersion, ephemeralPreviewVersion, enteredState]);
+    }, [selectedElement, selectedModule, documentService, stateService, surfaceId, imageSize, docVersion, ephemeralPreviewVersion, enteredState]);
 
     const multiSelectItems = useMemo<DockerBarItem[]>(() => {
         if (selectedElements.length < 2) {
@@ -978,7 +1000,7 @@ export function UIEditorDockerBar({
             if (!mod) {
                 return null;
             }
-            const context = { element, documentService, stateService, surfaceId };
+            const context = { element, documentService, stateService, surfaceId, imageSize };
             return (
                 mod.createMultiSelectDockerBarItems?.(context) ??
                 mod.createDockerBarItems?.(context) ??
@@ -1007,13 +1029,17 @@ export function UIEditorDockerBar({
             if (missing) {
                 continue;
             }
-            const wrapped = wrapMultiSelectItem(baseItem, sources);
+            const wrapped = wrapMultiSelectItem(
+                baseItem,
+                sources,
+                change => documentService.runSurfaceHistoryTransaction(surfaceId, change),
+            );
             if (wrapped) {
                 aggregated.push(wrapped);
             }
         }
         return aggregated;
-    }, [selectedElements, documentService, stateService, surfaceId, docVersion, ephemeralPreviewVersion, enteredState]);
+    }, [selectedElements, documentService, stateService, surfaceId, imageSize, docVersion, ephemeralPreviewVersion, enteredState]);
     const showMultiSelectDocker = multiSelectItems.length > 0;
 
     // Show element docker bar only when there's a selection AND not in insert mode
@@ -1037,6 +1063,7 @@ export function UIEditorDockerBar({
                             overflowEntries={overflowEntries}
                             activeInsertType={activeComponentId ? null : activeInsertType}
                             componentsActive={componentsLibraryOpen || Boolean(activeComponentId)}
+                            armedOverflowName={armedOverflowName}
                             onSelectType={handleSelectType}
                             onOpenComponents={enableComponents ? () => setComponentsLibraryOpen(true) : undefined}
                             overflowButtonRef={overflowButtonRef}

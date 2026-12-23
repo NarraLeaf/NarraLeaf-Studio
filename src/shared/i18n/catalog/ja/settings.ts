@@ -41,7 +41,6 @@ export const settings = {
         update: "アップデート",
         story: "ストーリーエディタ",
         spellcheck: "スペルチェック",
-        snapshots: "シーンのスナップショット",
         textEditor: "テキストエディタ",
         blueprint: "ブループリント",
         editorTabs: "タブとウィンドウ",
@@ -229,16 +228,13 @@ export const settings = {
             },
         },
         characterListGrouping: {
-            label: "キャラクター一覧",
-            description: "キャラクターを選ぶときの一覧の並べ方",
+            label: "キャラクター選択時のグループ",
+            description: "キャラクターを選ぶときのグループの表示方法。ストーリーエディターの候補メニューでは、アセットのフォルダーにも適用される",
             options: {
-                grouped: "グループごとに表示",
-                all: "すべてのキャラクターを表示",
+                submenus: "サブメニューにまとめる",
+                grouped: "グループごとに並べる",
+                all: "グループ分けしない",
             },
-        },
-        groupSubmenus: {
-            label: "グループをサブメニューで表示",
-            description: "候補メニューで、キャラクターグループとアセットのフォルダを一項目にまとめ、中身を隣の列に表示する",
         },
         dictionaries: {
             label: "スペル辞書",
@@ -312,15 +308,7 @@ export const settings = {
         },
         autoSnapshotEnabled: {
             label: "シーンの自動スナップショット",
-            description: "変更のあったシーンのコピーを一定間隔で保存し、「シーン履歴」パネルに表示します",
-        },
-        autoSnapshotInterval: {
-            label: "自動スナップショットの間隔",
-            description: "最初の未記録の変更からこの時間が経過するとスナップショットを保存します",
-        },
-        autoSnapshotKeep: {
-            label: "保持する最近の自動スナップショット数",
-            description: "シーンごとの数です。それより古い自動スナップショットは 2 週間、1 日 1 件に間引かれます。手動スナップショットは削除されません",
+            description: "編集中、変更のあったシーンのコピーを 10 分ごとに保存し、「シーン履歴」パネルに表示します",
         },
         checkpointInterval: {
             label: "自動チェックポイントの間隔",
@@ -387,11 +375,10 @@ export const settings = {
         teamAvatarVisible: {
             label: "Team のアバターを表示",
             description: "プロジェクトが Team サーバーに接続しているとき、タイトルバーに Team アカウントのアバターを表示",
-            noServer: "Team サーバーにサインインすると使用可能",
         },
         teamLatencyVisible: {
             label: "Team サーバーの遅延を表示",
-            description: "ステータスバーのサーバー名の横に Team サーバーまでの往復遅延を表示",
+            description: "遅延が大きいとき、ステータスバーのサーバー名の横に Team サーバーまでの往復遅延を表示",
         },
         titleBarSearchVisible: {
             label: "タイトルバーの検索欄を表示",
@@ -411,7 +398,7 @@ export const settings = {
         },
         agentFollow: {
             label: "エージェントの変更を追う",
-            description: "エージェントが変更するたびに、そのページ・シーン・ブループリントを開いて前面に出し、変更箇所を枠で囲んで示す",
+            description: "エージェントが変更するたびに、そのページ・シーン・ブループリントを開いて前面に出し、変更箇所を枠で囲んで示す。テストプレイ中はゲームウィンドウを表示する",
         },
         projectTrust: {
             label: "信頼済みプロジェクト",
@@ -500,7 +487,8 @@ export const settings = {
         signIn: "サインイン",
         signingIn: "サインインしています…",
         addressLabel: "サーバーアドレス",
-        addressPlaceholder: "nlteam://studio.example.lan:54080",
+        addressPlaceholder: "studio.example.lan:54080",
+        addressHint: "サーバーの管理者から受け取るアドレスです。先頭の nlteam:// は省略できます",
         reached: "{address} のサーバーは {name}",
         changeAddress: "アドレスを変更",
         replaces: "このコンピューターはこのサーバーに {name} としてサインイン済み。続けるとそのアカウントを置き換える",
@@ -539,9 +527,10 @@ export const settings = {
         signInRefused: "サーバーはそのユーザー名とパスワードを受け付けなかった",
         signInUnavailable: "この端末ではパスワードでサインインできない",
         codeLabel: "確認コード",
-        codeLead: "このアカウントは認証アプリの 6 桁のコードも必要",
-        signInBadCode: "コードが違う。認証アプリに今表示されているコードを入力して",
-        signInNeedsEnrollment: "このサーバーは 2 段階認証が必須。Web コンソールの「セキュリティ」で設定してから、ここでサインインして",
+        codeLead: "このアカウントの認証アプリに表示される 6 桁のコードを入力してください",
+        signInBadCode: "コードが正しくありません",
+        signInNeedsEnrollment: "このサーバーは 2 段階認証が必須です。このアカウントではまだ設定されていません",
+        openSecurity: "Web コンソールで設定",
         noAccount: "{name} はアカウントを発行しないため追加できない。管理者にアカウントを求めること",
         joined: {
             title: "サーバーを追加した",
@@ -553,6 +542,7 @@ export const settings = {
         probe: {
             unreachable: "そのアドレスから応答がない",
             notAServer: "そのアドレスからの応答は NarraLeaf Team サーバーのものではない",
+            notAnAddress: "サーバーのアドレスではありません。形式は nlteam://studio.example.lan:54080 です",
             untrusted: "そのアドレスのサーバーは信頼されなかった",
             failed: "そのアドレスを確認できなかった",
         },

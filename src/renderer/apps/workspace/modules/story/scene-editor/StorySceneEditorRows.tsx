@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useDismissWhenHidden, useFloatingLayer } from "@/lib/components/layout";
 import type { ClipboardEvent, CSSProperties, ReactNode, RefObject, MouseEvent } from "react";
 import { AlignCenter, AlignLeft, AlignRight, ChevronDown, ChevronRight, GanttChart, GripVertical, Image, LayoutGrid, List, MessageSquareQuote, Play, Plus, Star, Trash2, UserRoundPlus, Users } from "lucide-react";
+import { charactersNamed } from "@/lib/story/characterNaming";
 import type { TempSpeakerRef } from "@/lib/workspace/services/story/storyModel";
 import { useSortable } from "@dnd-kit/sortable";
 import type { StoryActionPayload, StoryBlock, StoryBlockId, StoryDocument, StoryInlineImage, StoryRichRun, StoryScene, StorySceneId } from "@shared/types/story";
@@ -123,6 +124,7 @@ import { useStoryRowActions } from "./storyRowActions";
 import { diagnoseRow } from "./storyRowDiagnostics";
 import { RowProblemMark } from "./RowProblemMark";
 import { StoryRowCommentMark } from "./StoryRowCommentMark";
+import { TeamRowPeers } from "../../team/TeamEditingPeers";
 import { useRowProblems } from "../../lint/rowProblems";
 import { useReduceMotion } from "@/lib/appearance/useReduceMotion";
 import { isImeKeyEvent } from "@/lib/utils/imeComposition";
@@ -482,6 +484,7 @@ const StoryBlockRowBody = memo(function StoryBlockRowBody(props: StoryBlockRowPr
             {block.kind === "action" && block.payload.action === "setBackground" ? (
                 <BackgroundRowArtwork payload={block.payload} selected={selected} active={active} />
             ) : null}
+            <TeamRowPeers blockId={block.id} />
             {highlighted && !selected && !active ? (
                 /*
                  * The layer tint (gutter 规范 §1) — the only thing a row's background ever means, and
@@ -2667,7 +2670,7 @@ export function InsertRow(props: {
     );
     const groupedCharacters = useGroupedSpeakerCandidates(characterOptions, chooserQuery);
     const actionMenu = useActionCommandMenuState(actionOptions, chooserQuery, sidebarGroups, starredCommands, abbreviations);
-    const characterMenu = useCharacterPickerState(groupedCharacters.stops);
+    const characterMenu = useCharacterPickerState(groupedCharacters.stops, groupedCharacters.exactKey);
     const textStyle = useStoryEditorTextStyle();
     // The slot grows with its line. It was one row tall whatever it held, so a long sentence scrolled
     // inside a one-line box and then jumped to its real height on commit; on a command line, whose
@@ -2834,10 +2837,14 @@ export function InsertRow(props: {
      * Taking a command from the menu completes the line rather than committing it — but only for a
      * command that has arguments to go on and fill. A command with no grammar has nothing more to say,
      * so it commits exactly as it does today; `/note` and `/imageCreate` keep their behaviour.
+     *
+     * So does one whose slots are all keys (`/nvl`): the word alone is the whole command, and its
+     * keys only tune it. Completing it left a line that looked unfinished, with a list of keys open
+     * and nothing in it to pick.
      */
     const chooseCommandCandidate = (commandId: string) => {
         const def = getCommandDef(commandId);
-        if (def && def.params.length > 0) {
+        if (def && def.params.some(param => param.positional)) {
             // Rebuild the whole line, keeping the trigger the author is using (`trigger`, resolved
             // above) so "@" does not flip to "/" mid-completion. The commit path canonicalizes either way.
             // The word the menu is SHOWING, not the canonical token: a pick that displayed 显示 and
@@ -2940,14 +2947,21 @@ export function InsertRow(props: {
                             ? t("story.rows.insertPlaceholderExit", { trigger: props.slashAtAlias ? "@" : "/", enter: formatKeybinding("enter", isMacPlatform()), container: props.emptyEnter.container })
                             : t("story.rows.insertPlaceholder", { trigger: props.slashAtAlias ? "@" : "/" })}
                     onChange={event => {
-                        const typed = event.target.value;
-                        const typedCaret = event.target.selectionStart ?? typed.length;
+                        const entered = event.target.value;
+                        // A whole line pasted after the trigger a command-only slot opens with brings
+                        // its own trigger: one of the two is dropped, as it is when it is typed.
+                        const doubled = Boolean(props.commandScope) && value === ALT_ACTION_TRIGGER
+                            && entered.length > 2 && entered.startsWith(ALT_ACTION_TRIGGER + ALT_ACTION_TRIGGER);
+                        const typed = doubled ? entered.slice(1) : entered;
+                        const typedCaret = Math.max(0, (event.target.selectionStart ?? entered.length) - (doubled ? 1 : 0));
                         setInputMethodLine(null);
                         // `@@` on a speaker's line asks for every command, not just theirs. Only the
                         // "@" alias doubles: with "/" as the trigger, `//` is already the note command.
-                        if (slotScopeName !== null && !scopeWidened && props.slashAtAlias && value === ALT_ACTION_TRIGGER
+                        // In a slot that holds commands only and opens with the trigger on the line, a
+                        // second one is the author typing the trigger they were told to: it stays one.
+                        if ((props.commandScope || (slotScopeName !== null && !scopeWidened)) && props.slashAtAlias && value === ALT_ACTION_TRIGGER
                             && (typed === ALT_ACTION_TRIGGER + ALT_ACTION_TRIGGER || typed === ALT_ACTION_TRIGGER + "＠")) {
-                            setScopeWidened(true);
+                            setScopeWidened(!props.commandScope);
                             replaceLine(ALT_ACTION_TRIGGER);
                             return;
                         }
@@ -3230,11 +3244,18 @@ function candidateFolders(
  * elsewhere in the story, or the one being typed right now).
  */
 export type SpeakerCandidate =
-    | { key: string; kind: "character"; name: string; character: Character }
+    | { key: string; kind: "character"; name: string; character: Character; /** The alias it was found by, when its name was not. */ alias?: string }
     | { key: string; kind: "temp"; name: string };
 
 /** Temp-speaker keys cannot collide with a character's UUID, which has no ':'. */
 const tempSpeakerKey = (name: string) => `name:${name}`;
+
+/** Whether `name` is, exactly (ignoring case, as the "#" menu matches), a speaker the menu offers. */
+function isSpeakerName(characters: Character[], tempSpeakers: TempSpeakerRef[], name: string): boolean {
+    const needle = name.toLowerCase();
+    return charactersNamed(characters, name).length > 0
+        || tempSpeakers.some(speaker => speaker.name.toLowerCase() === needle);
+}
 
 /**
  * Candidates for `#…`, ordered so the default highlight is the right answer: real characters first,
@@ -3243,28 +3264,31 @@ const tempSpeakerKey = (name: string) => `name:${name}`;
  * That last entry is why this list is never empty, and it is the whole trick: "nothing matched" stops
  * being a state with its own rules. An unknown name is just a candidate you pick like any other, so
  * Tab and Enter mean one thing here rather than two.
+ *
+ * A character is found by its aliases too, after the ones found by name.
  */
-/** Whether `name` is, exactly (ignoring case, as the "#" menu matches), a speaker the menu offers. */
-function isSpeakerName(characters: Character[], tempSpeakers: TempSpeakerRef[], name: string): boolean {
-    const needle = name.toLowerCase();
-    return characters.some(character => character.profile.getName().toLowerCase() === needle)
-        || tempSpeakers.some(speaker => speaker.name.toLowerCase() === needle);
-}
-
 export function getSpeakerCandidates(characters: Character[], tempSpeakers: TempSpeakerRef[], query: string): SpeakerCandidate[] {
     const typed = query.trim();
     const needle = typed.toLowerCase();
     const candidates: SpeakerCandidate[] = [];
     const seen = new Set<string>();
 
+    const byAlias: SpeakerCandidate[] = [];
     for (const character of characters) {
         const name = character.profile.getName();
         if (needle && !name.toLowerCase().includes(needle)) {
+            const aliases = character.profile.getNicknames();
+            const alias = aliases.find(item => item.toLowerCase() === needle) ?? aliases.find(item => item.toLowerCase().includes(needle));
+            if (alias !== undefined) {
+                byAlias.push({ key: character.profile.getId(), kind: "character", name, character, alias });
+                seen.add(name.toLowerCase());
+            }
             continue;
         }
         candidates.push({ key: character.profile.getId(), kind: "character", name, character });
         seen.add(name.toLowerCase());
     }
+    candidates.push(...byAlias);
     for (const speaker of tempSpeakers) {
         if (needle && !speaker.name.toLowerCase().includes(needle)) {
             continue;
@@ -3275,17 +3299,33 @@ export function getSpeakerCandidates(characters: Character[], tempSpeakers: Temp
         candidates.push({ key: tempSpeakerKey(speaker.name), kind: "temp", name: speaker.name });
         seen.add(speaker.name.toLowerCase());
     }
+    const fresh = typed && !seen.has(needle) ? tempSpeakerKey(typed) : null;
+    if (fresh) {
+        candidates.push({ key: fresh, kind: "temp", name: typed });
+    }
     // A name typed in full is the name meant: `#Ann` with a temp speaker "Ann" and a character "Anna"
     // highlights Ann, not the character that merely contains the letters. Only an existing speaker
-    // matched exactly moves; a partial hit keeps the order above.
-    const exact = needle ? candidates.findIndex(candidate => candidate.name.toLowerCase() === needle) : -1;
-    if (exact > 0) {
-        candidates.unshift(...candidates.splice(exact, 1));
-    }
-    if (typed && !seen.has(needle)) {
-        candidates.push({ key: tempSpeakerKey(typed), kind: "temp", name: typed });
+    // matched exactly moves; a partial hit keeps the order above. An alias two characters share
+    // leads with the name as typed, so Enter never picks one of the two for the author.
+    const called = needle ? candidates.find(candidate => candidate.name.toLowerCase() === needle && candidate.key !== fresh) : undefined;
+    const aliased = candidates.filter(candidate => candidate.kind === "character" && candidate.alias?.toLowerCase() === needle);
+    const exact = called?.kind === "character" || aliased.length === 0
+        ? called
+        : aliased.length === 1 ? aliased[0] : candidates.find(candidate => candidate.name.toLowerCase() === needle);
+    if (exact) {
+        candidates.splice(candidates.indexOf(exact), 1);
+        candidates.unshift(exact);
     }
     return candidates;
+}
+
+/** The speaker the typed text spells out in full, which {@link getSpeakerCandidates} puts first. */
+function exactSpeakerKey(candidates: readonly SpeakerCandidate[], typed: string): string | null {
+    const needle = typed.trim().toLowerCase();
+    const first = candidates[0];
+    const spelled = first && needle
+        && (first.name.toLowerCase() === needle || (first.kind === "character" && first.alias?.toLowerCase() === needle));
+    return spelled ? first.key : null;
 }
 
 /**
@@ -3951,7 +3991,7 @@ function useGroupedSpeakerCandidates(candidates: SpeakerCandidate[], query: stri
         }),
         [entries],
     );
-    return { entries, stops };
+    return { entries, stops, exactKey: exactSpeakerKey(candidates, query) };
 }
 
 /**
@@ -3961,8 +4001,12 @@ function useGroupedSpeakerCandidates(candidates: SpeakerCandidate[], query: stri
  * It opens on the first candidate rather than the first stop, even when a group is listed above it:
  * `#` then Enter has always taken the first speaker, and a group that took the highlight first would
  * turn that into opening a column.
+ *
+ * `exactKey` is the speaker the typed name spells out. The highlight moves onto it as the name is
+ * completed: the list files it wherever its group is, and one that was highlighted on the way, for
+ * containing the letters, is not the one the author typed.
  */
-function useCharacterPickerState(stops: SpeakerPickerStop[]) {
+function useCharacterPickerState(stops: SpeakerPickerStop[], exactKey: string | null) {
     const [activeKey, setActiveKey] = useState<string | null>(null);
     /** The member highlighted in the open group's column; null while the highlight is in the list. */
     const [memberKey, setMemberKey] = useState<string | null>(null);
@@ -3979,6 +4023,13 @@ function useCharacterPickerState(stops: SpeakerPickerStop[]) {
         const first = stops.find(stop => stop.kind === "candidate") ?? stops[0];
         setActiveKey(current => stops.some(stop => stop.key === current) ? current : first.key);
     }, [stops]);
+
+    useEffect(() => {
+        if (exactKey !== null) {
+            setActiveKey(exactKey);
+            setMemberKey(null);
+        }
+    }, [exactKey]);
 
     const selectCharacter = (key: string) => {
         setActiveKey(key);
@@ -4068,6 +4119,9 @@ function SpeakerCandidateRow(props: {
                 never mistaken for picking a character. */}
             <StoryCandidateSpeakerMark character={candidate.kind === "temp" ? null : candidate.character} />
             <span className="truncate text-sm text-fg">{candidate.name}</span>
+            {candidate.kind === "character" && candidate.alias !== undefined
+                ? <span className="min-w-0 shrink truncate text-2xs text-fg-subtle">{candidate.alias}</span>
+                : null}
             {candidate.kind === "temp" ? <span className="ml-auto shrink-0 text-2xs text-fg-subtle">{t("story.rows.tempSpeaker")}</span> : null}
         </button>
     );
@@ -4397,7 +4451,7 @@ export function CharacterSelectTrigger(props: {
         [draft, props.characters, props.tempSpeakers],
     );
     const grouped = useGroupedSpeakerCandidates(candidates, draft);
-    const picker = useCharacterPickerState(grouped.stops);
+    const picker = useCharacterPickerState(grouped.stops, grouped.exactKey);
     /**
      * The nametag is a reference too — and the only one a dialogue row has, since the words below it
      * are prose rather than a command line.
@@ -4757,7 +4811,8 @@ function DraftRowPreview(props: { source: string; commandContext: StoryCommandCo
         ? t(reason.key, reason.paramHintKey
             ? { ...storyCommandReasonParams(reason, t), slot: ct(reason.paramHintKey) }
             : storyCommandReasonParams(reason, t))
-        : t("story.rows.invalidHint");
+        // Nothing wrong with the line as it stands: what it names has changed since it was committed.
+        : t("story.rows.draftReady");
     return (
         // `data-story-row-text`, so the row opens from a single click with the caret where the pointer
         // was - the line is raw text the author is in the middle of writing, and reaching a character

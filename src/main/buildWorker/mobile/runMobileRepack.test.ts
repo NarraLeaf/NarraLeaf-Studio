@@ -1,5 +1,5 @@
 import { constants as bufferConstants } from "buffer";
-import { execFileSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 import crypto from "crypto";
 import fs from "fs/promises";
 import os from "os";
@@ -125,6 +125,22 @@ async function makeJob(overrides: Partial<GameBuildWorkerMobileJob> = {}): Promi
 const privateBindings = privateBindingsAvailable();
 const logs: string[] = [];
 const log = (level: string, message: string) => void logs.push(`${level}: ${message}`);
+
+/**
+ * The system's `unzip`, or null on a Windows machine that has none.
+ *
+ * Windows alone may go without: a PowerShell session does not have Git's tools on its PATH, so the
+ * copy that comes with the Git in use is looked for beside it. Everywhere else, CI included, a missing
+ * `unzip` fails the test that asks for it.
+ */
+function findUnzip(): string | null {
+    if (process.platform !== "win32") {
+        return "unzip";
+    }
+    const git = spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout?.trim();
+    const candidates = ["unzip", ...(git ? [path.resolve(git, "../../../usr/bin/unzip.exe")] : [])];
+    return candidates.find(candidate => spawnSync(candidate, ["-v"]).status === 0) ?? null;
+}
 
 describe.skipIf(!privateBindings)("runMobileRepack against the real shell templates", () => {
     it("produces an installable APK carrying the game and the target identity", async () => {
@@ -265,9 +281,13 @@ describe.skipIf(!privateBindings)("runMobileRepack against the real shell templa
         await expect(fs.access(path.join(outputDir, "MyGame-1.2.3-android.apk"))).rejects.toThrow();
     });
 
-    it("an external unzip confirms the payload is in the container and shell-config is plain", async () => {
+    it("an external unzip confirms the payload is in the container and shell-config is plain", async ctx => {
         // The judge is the system `unzip`, not Studio's own zip parser or its container detector: a
         // bug that made both the writer and the reader agree on plaintext would still be caught.
+        const unzip = findUnzip();
+        if (!unzip) {
+            return ctx.skip("no unzip on PATH or beside Git: the external check did not run");
+        }
         const marker = Buffer.alloc(4096, 7); // the bgm.ogg bytes makeSiteDir writes
         const { wwwRoot, shellConfigPath } = (await readManifest()).android;
         const job = await makeJob();
@@ -276,7 +296,7 @@ describe.skipIf(!privateBindings)("runMobileRepack against the real shell templa
         const apkPath = path.join(outputDir, "MyGame-1.2.3-android.apk");
 
         const unzipEntry = (entry: string): Buffer =>
-            execFileSync("unzip", ["-p", apkPath, entry], { maxBuffer: 64 * 1024 * 1024 });
+            execFileSync(unzip, ["-p", apkPath, entry], { maxBuffer: 64 * 1024 * 1024 });
 
         const bgm = unzipEntry(`${wwwRoot}assets/bgm.ogg`);
         expect(bgm.length).toBeGreaterThan(0);

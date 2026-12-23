@@ -4,7 +4,7 @@ import { ChevronLeft, X } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils/cn";
 import { useFloatingLayer, useHostDocument, useHostWindow } from "@/lib/components/layout";
-import { HelpContent } from "./HelpContent";
+import { ENLARGED_HELP_CLIP_ATTRIBUTE, HelpContent } from "./HelpContent";
 import { getHelpTopic, helpTitleKey, type HelpTopic, type HelpTopicId } from "./helpTopics";
 import { currentTopic, popTopic, previousTopic, pushTopic, startTrail, type HelpTrail } from "./helpTrail";
 import { registerHelpOpener, startHelpPointerTracking, type HelpRequest } from "./helpController";
@@ -99,12 +99,16 @@ export function HelpOverlay({ onOpenBrowser, resolveShortcut }: HelpOverlayProps
     }, [session, back, hostDocument]);
 
     // Any pointer press outside the panel dismisses. `mousedown` rather than `click` so the press
-    // that starts an edit elsewhere is not also spent on closing this.
+    // that starts an edit elsewhere is not also spent on closing this. A clip enlarged from this topic
+    // is drawn over the window but belongs to it, and a press there puts away the clip alone.
     useEffect(() => {
         if (!session) {
             return;
         }
         const onMouseDown = (event: MouseEvent) => {
+            if (event.target instanceof Element && event.target.closest(`[${ENLARGED_HELP_CLIP_ATTRIBUTE}]`)) {
+                return;
+            }
             if (panelRef.current && event.target instanceof Node && !panelRef.current.contains(event.target)) {
                 close();
             }

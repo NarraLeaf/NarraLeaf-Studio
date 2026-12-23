@@ -22,7 +22,7 @@ export type StoryCommandSpan = { start: number; end: number };
 /**
  * Something a line names by its name. `aliases` are further words that resolve to it but are not
  * offered: a seeded audio track is offered by the interface word for it and still answers to the
- * stored English name an older line was typed with.
+ * stored English name an older line was typed with, and a character answers to its aliases.
  */
 export type StoryCommandNamedRef = {
     id: string;

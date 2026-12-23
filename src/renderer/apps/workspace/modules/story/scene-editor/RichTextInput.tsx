@@ -4,6 +4,7 @@ import type { StoryInlineEvent, StoryInlineImage, StoryInterpolationRef, StoryRi
 import { cleanStoryInlineImage } from "@shared/utils/storyInlineImage";
 import { cleanStoryTextEffect, isStoryTextEmphasis } from "@shared/utils/storyTextMarks";
 import type { StoryCaretTarget } from "./storySceneEditorTypes";
+import { textEffectTitle } from "./textEffectTitle";
 import { parseColorValue } from "@/apps/workspace/modules/properties/framework/utils/colorUtils";
 import { useTranslation } from "@/lib/i18n";
 import {
@@ -383,6 +384,7 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
             insertedValue: name => t("story.richText.insertedValue", { name }),
             valueFallback: t("story.richText.valueFallback"),
             expressionEvent: t("story.richText.expressionEvent"),
+            textEffect: id => textEffectTitle(id, t),
             soundEvent: t("story.richText.soundEvent"),
             inlineImage: label => `${t("story.richText.inlineImage")}: ${label}`,
         },

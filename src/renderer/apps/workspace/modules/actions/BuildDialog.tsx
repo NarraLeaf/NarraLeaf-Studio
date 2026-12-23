@@ -1,3 +1,4 @@
+import { derivePlayerGameId, readPlayerProjectSettings } from "@shared/player/playerPackage";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import { Button, Checkbox, Select, Switch, type SelectOption } from "@/lib/components/elements";
@@ -19,6 +20,7 @@ import {
     hostCanBuildFormat,
     hostCanBuildTarget,
     platformFromSystem,
+    predictArtifactCompanions,
     predictGameBuildArtifacts,
     type BuildPreflightCode,
     type BuildPreflightFinding,
@@ -66,6 +68,7 @@ import type {
     DependencyStatus,
     ProjectDependencyResolution,
     ProjectDependencyTable,
+    ProjectPluginDependency,
 } from "@shared/types/pluginDependencies";
 import { getInterface } from "@/lib/app/bridge";
 import { openProjectPanel } from "../project";
@@ -91,6 +94,14 @@ import { BuildIconRow } from "./BuildIconRow";
 import { PluginConfigSection } from "./BuildPluginConfigSection";
 import { SigningSummary } from "./BuildSigningSection";
 import { PROJECT_ICON_TARGETS } from "@shared/types/projectIcons";
+import {
+    assetFileName,
+    findPlatformGaps,
+    NO_PLATFORM_GAPS,
+    platformGapsFor,
+    type PlatformGaps,
+} from "@/lib/lint/rules/portability";
+import type { LintService } from "@/lib/workspace/services/core/LintService";
 
 /**
  * Which topic answers for each page of the rail.
@@ -131,6 +142,8 @@ export type BuildDialogInfo = {
      */
     appTags: ProjectAppTag[];
     baseIdentity: AppTagBaseIdentity;
+    /** What a NarraLeaf Player package makes its game id from, besides the variant's identifier. */
+    player: { publisherId: string; author: string };
     /**
      * The project's DLC, so the Output page can offer to build the selected variant's alongside it.
      *
@@ -207,13 +220,21 @@ export type BuildPluginEntry = {
  * names is actually installed here, and a plugin that is suppressed ships in a game that cannot use
  * it - which is the one fact about this list worth crossing a dialog for. The table alone is still
  * worth showing when no resolution exists yet: it names what ships.
+ *
+ * The table names more than ships. The build packages a plugin's runtime entry, and only where the
+ * project uses one of its types (`selectProjectRuntimePlugins`), so a plugin that works in the
+ * editor alone and one the project only keeps data for are left out here as they are there. One
+ * that is not installed stays: what it has cannot be read, and the author needs to see it is gone.
  */
 export function buildPluginEntries(
     resolution: ProjectDependencyResolution | null,
-    table?: ProjectDependencyTable | null,
+    table: ProjectDependencyTable | null | undefined,
+    installed: readonly { pluginId: string; manifest: { entries?: { runtime?: string } } }[],
 ): BuildPluginEntry[] {
+    const editorOnly = new Set(installed.filter(plugin => !plugin.manifest.entries?.runtime).map(plugin => plugin.pluginId));
+    const ships = (dependency: ProjectPluginDependency) => dependency.hard && !editorOnly.has(dependency.id);
     if (resolution) {
-        return resolution.entries.map(entry => ({
+        return resolution.entries.filter(entry => ships(entry.dependency)).map(entry => ({
             id: entry.dependency.id,
             label: entry.dependency.name?.trim() || entry.dependency.id,
             version: entry.dependency.authoredVersion,
@@ -224,7 +245,7 @@ export function buildPluginEntries(
             ...(entry.installedLocalized ? { localized: entry.installedLocalized } : {}),
         }));
     }
-    return (table?.plugins ?? []).map(plugin => ({
+    return (table?.plugins ?? []).filter(ships).map(plugin => ({
         id: plugin.id,
         label: plugin.name?.trim() || plugin.id,
         version: plugin.authoredVersion,
@@ -241,6 +262,7 @@ export function BuildDialogContent({
     initialPlugins,
     appTagService,
     loadStoryUsage,
+    loadPlatformGaps,
     onChange,
     onPersistContent,
     onRescanPlugins,
@@ -286,6 +308,12 @@ export function BuildDialogContent({
      * says nothing before then. Null where there is no story library to read.
      */
     loadStoryUsage: (() => Promise<AppTagStoryUsage>) | null;
+    /**
+     * Reads what the project comes up short on per platform, for the Content page to narrow to the
+     * ticked ones. A function for the reason {@link loadStoryUsage} is one: it reads the whole
+     * project. Null in a workspace without the project check.
+     */
+    loadPlatformGaps: (() => Promise<PlatformGaps>) | null;
     onChange: (request: GameBuildRequest, page: BuildDialogPage) => void;
     /** Writes one Content setting through. Rejects when it did not land, so the switch can go back. */
     onPersistContent: (patch: Partial<BuildContentSettings>) => Promise<void>;
@@ -367,6 +395,8 @@ export function BuildDialogContent({
     const [checked, setChecked] = useState(false);
     // What the variants decide in the story, read once per open. Null while it is being read.
     const [usage, setUsage] = useState<AppTagStoryUsage | null>(null);
+    // The same, for what each platform cannot do with the project's content. None until it is read.
+    const [platformGaps, setPlatformGaps] = useState<PlatformGaps>(NO_PLATFORM_GAPS);
     const [content, setContent] = useState<BuildContentSettings>(initialContent);
     const [plugins, setPlugins] = useState<BuildPluginEntry[]>(initialPlugins);
     // Which Content write is in flight, so its own switch spins and the other one waits.
@@ -482,6 +512,24 @@ export function BuildDialogContent({
         return () => { cancelled = true; };
     }, [loadStoryUsage]);
 
+    useEffect(() => {
+        if (!loadPlatformGaps) {
+            return;
+        }
+        let cancelled = false;
+        void (async () => {
+            try {
+                const result = await loadPlatformGaps();
+                if (!cancelled) {
+                    setPlatformGaps(result);
+                }
+            } catch (error) {
+                console.warn("[build] could not read what the platforms cannot play", error);
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [loadPlatformGaps]);
+
     // Re-check, debounced.
     //
     // This used to persist the identity and signing edits first and then run preflight, because
@@ -525,6 +573,18 @@ export function BuildDialogContent({
             : state.formats[platform].size > 0));
     }, [state.formats]);
 
+    /**
+     * What of the project the selected platforms fall short on.
+     *
+     * Read here rather than filed by preflight because it is the project check's own finding, and
+     * that check reads the platforms of the most recent build: an author ticking Web for the first
+     * time was told nothing here, and told afterwards about a build that had already been made.
+     */
+    const selectedGaps = useMemo(
+        () => platformGapsFor(platformGaps, selectedPlatforms),
+        [platformGaps, selectedPlatforms],
+    );
+
     const severityBySection = useMemo(() => {
         const map = {} as Partial<Record<BuildPreflightSection, BuildPreflightSeverity>>;
         for (const finding of findings) {
@@ -532,8 +592,11 @@ export function BuildDialogContent({
                 map[finding.section] = finding.severity === "error" ? "error" : (map[finding.section] ?? "warning");
             }
         }
+        if (Object.values(selectedGaps).some(gaps => gaps.length > 0)) {
+            map.content ??= "warning";
+        }
         return map;
-    }, [findings]);
+    }, [findings, selectedGaps]);
 
     const blocking = useMemo(() => findings.filter(f => f.severity === "error"), [findings]);
 
@@ -611,6 +674,7 @@ export function BuildDialogContent({
                     {page === "identity" && (
                         <IdentitySection
                             info={info}
+                            state={state}
                             identity={identity}
                             copyright={copyright}
                             findings={findings}
@@ -626,6 +690,7 @@ export function BuildDialogContent({
                             saving={savingContent}
                             rescanning={rescanning}
                             findings={findings}
+                            platformGaps={selectedGaps}
                             onContentChange={(field, value) => { void commitContent(field, value); }}
                             onRescanPlugins={() => { void rescanPlugins(); }}
                             {...(onCreateDistributionKey
@@ -660,6 +725,7 @@ export function BuildDialogContent({
                             state={state}
                             variant={variant}
                             identity={identity}
+                            signing={signing}
                             findings={findings}
                             onChange={update}
                         />
@@ -1058,6 +1124,9 @@ function TargetsSection({
                                 ))}
                             </div>
                         )}
+                        {enabled && platform === "player" && (
+                            <p className="mt-2 text-2xs leading-relaxed text-fg-subtle">{t("build.playerTargetHint")}</p>
+                        )}
                     </div>
                 );
             })}
@@ -1145,12 +1214,14 @@ function CrossBuildNote({ info, state }: { info: BuildDialogInfo; state: BuildDi
  */
 function IdentitySection({
     info,
+    state,
     identity,
     copyright,
     findings,
     onEdit,
 }: {
     info: BuildDialogInfo;
+    state: BuildDialogState;
     identity: AppTagIdentity;
     copyright: string;
     findings: BuildPreflightFinding[];
@@ -1190,6 +1261,17 @@ function IdentitySection({
                     <span className="ml-2 text-2xs text-fg-subtle">{t("build.identity.fromVariant")}</span>
                 ) : null}
             </Field>
+            {state.formats.player.size > 0 && (
+                <Field label={t("build.identity.playerGameId")}>
+                    <span className="font-mono text-2xs text-fg-muted">
+                        {derivePlayerGameId({
+                            ...info.player,
+                            identifier: identity.identifier.value,
+                            projectName: info.productName,
+                        })}
+                    </span>
+                </Field>
+            )}
             <Field label={t("build.identity.copyright")}>
                 <ReadValue value={copyright} />
             </Field>
@@ -1287,6 +1369,7 @@ export function ContentSection({
     saving,
     rescanning,
     findings,
+    platformGaps = NO_PLATFORM_GAPS,
     onContentChange,
     onRescanPlugins,
     onCreateDistributionKey,
@@ -1299,6 +1382,8 @@ export function ContentSection({
     saving: keyof BuildContentSettings | null;
     rescanning: boolean;
     findings: BuildPreflightFinding[];
+    /** What of the project the selected platforms fall short on. */
+    platformGaps?: PlatformGaps;
     onContentChange: (
         field: keyof BuildContentSettings,
         value: BuildContentSettings[keyof BuildContentSettings],
@@ -1369,6 +1454,7 @@ export function ContentSection({
                         .join(" · ")
                     : t("build.content.localesNone")}
             />
+            <PlatformGapLines gaps={platformGaps} />
             {/* The key is the one finding here this dialog can settle on the spot, and the moment
                 to settle it is before the build ships: a game built without one never accepts a
                 patch. The button is Project ▸ Project's own Create, and it writes the manifest, so
@@ -1390,6 +1476,48 @@ export function ContentSection({
                     ),
                 } : undefined}
             />
+        </div>
+    );
+}
+
+/** How many of the files one sentence names before it leaves the rest to the count. */
+const GAP_NAMES_SHOWN = 3;
+
+/**
+ * What of the project a selected platform falls short on, one sentence per way it does.
+ *
+ * Worded and coloured as the findings under it are, because to the author it is one more of them.
+ */
+function PlatformGapLines({ gaps }: { gaps: PlatformGaps }) {
+    const { t, tn, formatList } = useTranslation();
+    const sentences = [
+        { key: "build.content.mediaGap.someSafari" as const, mine: gaps.media.filter(({ gap }) => gap === "someSafari") },
+        { key: "build.content.mediaGap.never" as const, mine: gaps.media.filter(({ gap }) => gap === "never") },
+        { key: "build.content.opaqueOverlay" as const, mine: gaps.overlays },
+    ].flatMap(({ key, mine }) => {
+        if (mine.length === 0) {
+            return [];
+        }
+        // By file, because the files are what the sentence names: one clip on six rows is one of them.
+        const files = [...new Map(mine.map(({ asset }) => [asset.id, assetFileName(asset)])).values()];
+        const names = formatList(files.slice(0, GAP_NAMES_SHOWN), { style: "narrow" });
+        const platforms = DIALOG_PLATFORMS.filter(platform => mine.some(gap => gap.platforms.includes(platform)));
+        return [{
+            key,
+            text: tn(key, files.length, {
+                names: files.length > GAP_NAMES_SHOWN ? `${names}…` : names,
+                platforms: formatList(platforms.map(platform => t(`build.platform.${platform}`)), { style: "narrow" }),
+            }),
+        }];
+    });
+    if (sentences.length === 0) {
+        return null;
+    }
+    return (
+        <div className="grid gap-1" data-build-platform-gaps="">
+            {sentences.map(({ key, text }) => (
+                <p key={key} className="text-2xs leading-relaxed text-fg-subtle">{text}</p>
+            ))}
         </div>
     );
 }
@@ -1569,6 +1697,7 @@ export function OutputSection({
     state,
     variant,
     identity,
+    signing,
     findings,
     onChange,
 }: {
@@ -1576,6 +1705,7 @@ export function OutputSection({
     state: BuildDialogState;
     variant: ProjectAppTag;
     identity: AppTagIdentity;
+    signing: SigningConfiguration;
     findings: BuildPreflightFinding[];
     onChange: (next: BuildDialogState) => void;
 }) {
@@ -1583,6 +1713,8 @@ export function OutputSection({
     const request = useMemo(() => stateToRequest(state), [state]);
     // A DLC states which variant it loads into, so which ones this build could produce follows the
     // variant selected on the Identity page.
+    // DLC is cut from the desktop game; no other package has anywhere to load one from.
+    const buildsDesktop = DESKTOP_PLATFORMS.some(platform => state.formats[platform].size > 0);
     const variantDlcs = useMemo(
         () => info.dlcs.filter(dlc => dlc.attachTo === variant.id),
         [info.dlcs, variant.id],
@@ -1601,6 +1733,9 @@ export function OutputSection({
         version: identity.version.value.trim() || "0.0.0",
         targets: request.targets,
     }), [artifactBaseName, identity.version.value, request.targets]);
+    // The GPG credential is filed under "linux" and signs every platform's files; see
+    // `signablePlatforms`.
+    const companions = predictArtifactCompanions(artifacts, { signed: Boolean(signing.linux) });
 
     const browse = async () => {
         const result = await getInterface().gameBuild.selectOutputDir(state.outputDir || info.defaultOutputDir);
@@ -1637,6 +1772,10 @@ export function OutputSection({
                                 {artifact.name}
                             </span>
                         ))}
+                        {/* No platform's own, so it follows them all, as it does in the report. */}
+                        {companions.map(name => (
+                            <span key={name} className="font-mono text-2xs text-fg-muted">{name}</span>
+                        ))}
                     </div>
                 )}
             </div>
@@ -1648,12 +1787,15 @@ export function OutputSection({
                     <div className="grid min-w-0 gap-0.5">
                         <span className="text-xs text-fg">{t("build.output.includeDlc")}</span>
                         <span className="text-2xs text-fg-subtle">
-                            {tn("build.output.includeDlcHint", variantDlcs.length)}
+                            {buildsDesktop
+                                ? tn("build.output.includeDlcHint", variantDlcs.length)
+                                : t("build.output.includeDlcDesktopOnly")}
                         </span>
                     </div>
                     <Switch
                         size="sm"
-                        checked={state.includeDlc}
+                        checked={state.includeDlc && buildsDesktop}
+                        disabled={!buildsDesktop}
                         onCheckedChange={value => onChange({ ...state, includeDlc: value })}
                     />
                 </div>
@@ -1766,6 +1908,13 @@ async function openBuildDialogNow(workspace: Workspace, options?: BuildDialogOpe
     } catch (error) {
         console.warn("[build] story service unavailable", error);
     }
+    // And for the project check, whose readings the Content page repeats for the ticked platforms.
+    let lintService: LintService | null = null;
+    try {
+        lintService = services.get<LintService>(Services.Lint);
+    } catch (error) {
+        console.warn("[build] project check unavailable", error);
+    }
 
     // The installed plugins, for the build values their manifests declare. A list that cannot be read
     // drops the plugins page rather than the dialog: nothing else here depends on it, and the build's
@@ -1774,6 +1923,7 @@ async function openBuildDialogNow(workspace: Workspace, options?: BuildDialogOpe
     if (!installedPlugins.success) {
         console.warn("[build] installed plugins unavailable", installedPlugins.error);
     }
+    const pluginList = installedPlugins.success ? installedPlugins.data.plugins : [];
 
     const info: BuildDialogInfo = {
         hostPlatform,
@@ -1790,7 +1940,11 @@ async function openBuildDialogNow(workspace: Workspace, options?: BuildDialogOpe
             identifier: projectConfig.identifier?.trim() ?? "",
             version: projectConfig.metadata?.version?.trim() ?? "",
         },
-        configurablePlugins: installedPlugins.success ? installedPlugins.data.plugins : [],
+        player: {
+            publisherId: readPlayerProjectSettings(projectConfig.app).publisherId,
+            author: projectConfig.metadata?.author ?? "",
+        },
+        configurablePlugins: pluginList,
         locales: localization.sourceLocale
             ? localization.locales.map(locale => ({
                 name: locale.displayName || locale.code,
@@ -1815,6 +1969,7 @@ async function openBuildDialogNow(workspace: Workspace, options?: BuildDialogOpe
     const initialPlugins = buildPluginEntries(
         dependencyService?.getResolution() ?? null,
         projectService.getDependencyTable(),
+        pluginList,
     );
 
     // A parked draft wins over the persisted selection: it is what the user was
@@ -1871,6 +2026,7 @@ async function openBuildDialogNow(workspace: Workspace, options?: BuildDialogOpe
                         return countAppTagStoryUsage(documents);
                     }
                     : null}
+                loadPlatformGaps={lintService ? async () => findPlatformGaps(await lintService.buildContext()) : null}
                 onChange={(nextRequest, nextPage) => {
                     request = nextRequest;
                     page = nextPage;
@@ -1904,7 +2060,7 @@ async function openBuildDialogNow(workspace: Workspace, options?: BuildDialogOpe
                     }
                     try {
                         // The author's Rescan, so it releases a plugin held back for its version.
-                        return buildPluginEntries(await rescanProjectDependencies(context));
+                        return buildPluginEntries(await rescanProjectDependencies(context), null, pluginList);
                     } catch (error) {
                         uiService.showNotification(error instanceof Error ? error.message : String(error), "error");
                         throw error;
