@@ -11,7 +11,7 @@ import type { BaseApp } from "../baseApp";
 import { autoUpdater } from "electron-updater";
 import { spawn } from "child_process";
 import { readPreparedVersion, removeStagedCopy, UPDATE_WAIT_PID_ENV } from "./updateStaging";
-import { askGitCode, chooseUpdateSource, type UpdateOffer } from "./updateSource";
+import { askGitCode, chooseUpdateSource, NOTHING_NEWER, type UpdateOffer } from "./updateSource";
 import { macSelfUpdateBlocker } from "./updateMacSupport";
 import { UpdateSignatureError } from "./updateManifestSignature";
 import { UPDATE_RETRY_DELAYS_MS, UpdateManager } from "./updateManager";
@@ -217,6 +217,20 @@ describe("UpdateManager.initialize", () => {
         manager.dispose();
     });
 
+    it("reports no update when GitCode's newest release is unsigned and one this Studio is past", async () => {
+        vi.mocked(askGitCode).mockResolvedValueOnce(NOTHING_NEWER);
+        const { app } = makeApp({ launchUpdateCheck: false });
+        const manager = new UpdateManager(app);
+        manager.initialize();
+
+        const state = await manager.check();
+
+        expect(state.status).toBe("idle");
+        expect(state.error).toBeUndefined();
+        expect(vi.mocked(askGitCode).mock.calls.at(-1)?.[2]).toBe(state.currentVersion);
+        manager.dispose();
+    });
+
     it("asks nothing when the author turned the automatic check off", () => {
         const { app } = makeApp({ launchUpdateCheck: true, autoCheckSetting: false });
         const manager = new UpdateManager(app);
@@ -322,6 +336,18 @@ describe("UpdateManager on packaged Windows", () => {
             expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
             expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
             expect(info.some(line => line.includes("does not verify under any trusted key"))).toBe(true);
+        });
+
+        it("reports no update, and asks the updater nothing, when there is nothing newer", async () => {
+            vi.mocked(chooseUpdateSource).mockResolvedValue(NOTHING_NEWER);
+            const { manager } = managerFor();
+
+            const state = await manager.check();
+
+            expect(state.status).toBe("idle");
+            expect(state.error).toBeUndefined();
+            expect(autoUpdater.setFeedURL).not.toHaveBeenCalled();
+            expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
         });
 
         it("says so when the manifest the updater itself read is not signed", async () => {

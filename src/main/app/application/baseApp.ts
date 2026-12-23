@@ -66,7 +66,7 @@ import { applyThemeMode, getWindowBackgroundColor } from "./theme";
 import { createCrashSequence, type CrashSaveOutcome, type CrashSequence } from "./crashSequence";
 import { describeFatalErrorForCommandLine, endCommandLineRunOnFailure } from "./commandLineRunEnd";
 import { decideStartupExtras, type StartupExtras } from "./startupExtras";
-import { markSessionRunning } from "./sessionMarker";
+import { claimProfileAndMarkSession } from "./sessionMarker";
 import { StudioDebugServer } from "./managers/debug/studioDebugServer";
 import { installFileLogSink } from "./logging/fileLogSink";
 import { getMainTranslator } from "./i18n";
@@ -668,12 +668,35 @@ export class BaseApp {
      * instance starting before the old one has finished exiting would lose the lock and quit -
      * a dev loop that dies at random, in exchange for behaviour that only an installed app has
      * any use for.
+     *
+     * Once the profile is this process's, a file is left behind for as long as the session runs, so
+     * the next launch can tell a session that died apart from one that quit. The whole of it,
+     * including why a command-line run leaves none, is in `sessionMarker.ts`.
      */
     public acquireSingleInstanceLock(): boolean {
-        if (!this.electronApp.isPackaged) {
-            return true;
-        }
-        return this.electronApp.requestSingleInstanceLock();
+        return claimProfileAndMarkSession(
+            () => !this.electronApp.isPackaged || this.electronApp.requestSingleInstanceLock(),
+            { userDataDir: this.getUserDataDir(), wanted: this.getStartupExtras().sessionMarker },
+            {
+                exists: file => fs.existsSync(file),
+                write: (file, text) => {
+                    fs.mkdirSync(path.dirname(file), { recursive: true });
+                    fs.writeFileSync(file, text, "utf-8");
+                },
+                remove: file => fs.rmSync(file, { force: true }),
+                warn: (message, error) => {
+                    if (error === undefined) {
+                        this.logger.warn(message);
+                    } else {
+                        this.logger.warn(message, error);
+                    }
+                },
+                onWillQuit: handler => {
+                    this.electronApp.on("will-quit", handler);
+                },
+                now: () => new Date(),
+            },
+        );
     }
 
     /**
@@ -1121,37 +1144,6 @@ export class BaseApp {
                 + `${details.reason} (exit code ${details.exitCode})`,
             );
         });
-        this.markSessionRunning();
-    }
-
-    /**
-     * Leave a file behind for as long as this session is running, so the next launch can tell a
-     * session that died apart from one that quit. The whole of it, including why a command-line
-     * run leaves none, is in `sessionMarker.ts`.
-     */
-    private markSessionRunning(): void {
-        markSessionRunning(
-            { userDataDir: this.getUserDataDir(), wanted: this.getStartupExtras().sessionMarker },
-            {
-                exists: file => fs.existsSync(file),
-                write: (file, text) => {
-                    fs.mkdirSync(path.dirname(file), { recursive: true });
-                    fs.writeFileSync(file, text, "utf-8");
-                },
-                remove: file => fs.rmSync(file, { force: true }),
-                warn: (message, error) => {
-                    if (error === undefined) {
-                        this.logger.warn(message);
-                    } else {
-                        this.logger.warn(message, error);
-                    }
-                },
-                onWillQuit: handler => {
-                    this.electronApp.on("will-quit", handler);
-                },
-                now: () => new Date(),
-            },
-        );
     }
 
     /**

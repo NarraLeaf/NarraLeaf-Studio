@@ -8,11 +8,12 @@
  * words in list rows that the rows' own data replaces - which teaches, on the first morning, that a
  * warning is something to scroll past.
  *
- * Three categories, run the way the lint panel runs them, because they are the three a context built
+ * Three categories and one rule more, run the way the lint panel runs them, because they are the three a context built
  * from the template's files can answer honestly: the story rules read the story, the interface
  * rules read the interface and blueprint documents plus the language list, and the localization
  * rules read the translation files the template ships beside them - for the script's lines and for
- * the interface's own words alike. The rest read asset bytes or the reference index a running Studio
+ * the interface's own words alike. The one more is about words too: those a value blueprint gives a
+ * text, which are the player's to read and have no row in a translation file. The rest read asset bytes or the reference index a running Studio
  * builds; `--lint` on a freshly created project is the check for those.
  *
  * A zero is what a sweep that checks nothing also produces, so the same context is run once more
@@ -44,6 +45,7 @@ const LANGUAGES = [
 ] as const;
 
 const CATEGORIES = new Set(["story", "ui", "localization"]);
+const WORDS_IN_VALUE_BLUEPRINTS = "blueprint/value-text-untranslated";
 
 /** The file a project made in this language ends up with: the variant's copy when it has one. */
 function landed(variant: string | null, relative: string): string {
@@ -109,7 +111,7 @@ function contextFor(language: (typeof LANGUAGES)[number]): LintContext {
 
 async function sweep(context: LintContext): Promise<string[]> {
     const report = await runLintRules(context, {
-        rules: LINT_RULES.filter(rule => CATEGORIES.has(rule.category)),
+        rules: LINT_RULES.filter(rule => CATEGORIES.has(rule.category) || rule.id === WORDS_IN_VALUE_BLUEPRINTS),
     });
     return report.entries.map(entry => `${entry.ruleId} ${JSON.stringify(entry.location)}`);
 }
