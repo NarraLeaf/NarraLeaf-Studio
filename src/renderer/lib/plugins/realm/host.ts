@@ -43,6 +43,7 @@ import { definitionFields, withoutUnsaid } from "./definitionFields";
 import type { RealmEndpoint, RealmMethod } from "./endpoint";
 import type { PluginRealmHostTabs } from "./hostTabs";
 import { createPluginViewHost } from "./hostViews";
+import { REALM_NOTIFICATIONS_AT_ONCE, REALM_NOTIFICATION_EVERY_MS, createAllowance } from "./pace";
 import {
     PRIVILEGED_SUBSCRIPTIONS,
     REALM_KIT_WORD_KEYS,
@@ -806,11 +807,45 @@ export function createPluginRealmHost(
             });
         });
 
+    /**
+     * A notification takes a place in the corner of the window for some seconds and a line in the
+     * history for good, so a plugin puts up a few at a time; see `pace.ts`. Of those sent faster
+     * than that only the last is kept, and shown when there is room: what a plugin said last -
+     * that it finished, that it failed - is what the author most needs to have heard.
+     */
+    const notices = createAllowance(REALM_NOTIFICATIONS_AT_ONCE, REALM_NOTIFICATION_EVERY_MS);
+    let heldNotice: { show(): void; timer: ReturnType<typeof setTimeout> } | null = null;
+    const showHeldNotice = (): void => {
+        const held = heldNotice;
+        if (!held) {
+            return;
+        }
+        if (notices.take() !== "yes") {
+            // Woken a moment early: wait out the rest.
+            held.timer = setTimeout(showHeldNotice, Math.max(1, notices.waitMs()));
+            return;
+        }
+        heldNotice = null;
+        held.show();
+    };
     const notify = (level: "info" | "success" | "warning" | "error") => (message: unknown): void => {
-        const text = String(message ?? "");
-        services.ui.notifications[level](
-            text.length > REALM_NOTIFICATION_MAX_LENGTH ? `${text.slice(0, REALM_NOTIFICATION_MAX_LENGTH)}…` : text,
-        );
+        const said = String(message ?? "");
+        const text = said.length > REALM_NOTIFICATION_MAX_LENGTH ? `${said.slice(0, REALM_NOTIFICATION_MAX_LENGTH)}…` : said;
+        const show = (): void => void services.ui.notifications[level](text);
+        if (heldNotice) {
+            // One is waiting already; this one is later, and takes its place and its turn.
+            heldNotice.show = show;
+            return;
+        }
+        const allowed = notices.take();
+        if (allowed === "yes") {
+            show();
+            return;
+        }
+        heldNotice = { show, timer: setTimeout(showHeldNotice, Math.max(1, notices.waitMs())) };
+        if (allowed === "no") {
+            throw new Error("A plugin puts up a few notifications at a time; of those sent faster, only the last is shown, once there is room");
+        }
     };
 
     /**
@@ -1048,6 +1083,11 @@ export function createPluginRealmHost(
             }
             stopFollowingFreeze();
             stopFollowingLocale();
+            if (heldNotice) {
+                // What it had not yet been shown saying goes unsaid: it is no longer there to have said it.
+                clearTimeout(heldNotice.timer);
+                heldNotice = null;
+            }
             for (const token of [...registrations.keys()].reverse()) {
                 release(token);
             }

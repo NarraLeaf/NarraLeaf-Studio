@@ -3,6 +3,7 @@ import type { PluginApp } from "@/plugin";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
 import { createPluginRealmHost, type PluginRealmHost } from "./host";
 import { workspaceTabs } from "./hostTabs";
+import { REALM_NOTIFICATIONS_AT_ONCE, REALM_NOTIFICATION_EVERY_MS } from "./pace";
 import { REALM_REFUSALS, REALM_VIEW_FAILED, REALM_CLIPBOARD_WRITE } from "./protocol";
 import { createRealmPluginApp, type RealmViewRegistry } from "./realmApp";
 import { UIStore } from "@/lib/workspace/services/ui/UIStore";
@@ -1271,6 +1272,86 @@ describe("a plugin app across a realm boundary", () => {
         for (const name of ["services.get", "privileged", "privileged.constructor", "privileged.fs", "app", "workspace.getContext"]) {
             await expect(realmEndpoint.call(name)).rejects.toThrow(/no such method/);
         }
+    });
+
+    describe("notifications sent faster than the corner of the window shows them", () => {
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+        const shown = (fake: { notifications: Record<string, { mock: { calls: unknown[][] } }> }): string[] =>
+            ["info", "success", "warning", "error"].flatMap(level => fake.notifications[level].mock.calls.map(call => `${level}: ${String(call[0])}`));
+
+        it("shows the first few at once, then the last one sent, when there is room for it", async () => {
+            vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+            const { realmEndpoint, fake, hostErrors } = await connect();
+            for (let turn = 1; turn <= REALM_NOTIFICATIONS_AT_ONCE; turn += 1) {
+                realmEndpoint.send("ui.notifications.info", `step ${turn}`);
+            }
+            for (let turn = 1; turn <= 200; turn += 1) {
+                realmEndpoint.send("ui.notifications.info", `more ${turn}`);
+            }
+            realmEndpoint.send("ui.notifications.error", "it failed");
+            await realmEndpoint.call("storage.readJson", "x");
+            expect(shown(fake)).toEqual(["info: step 1", "info: step 2", "info: step 3", "info: step 4", "info: step 5"]);
+            // Said to the plugin once, and not two hundred times.
+            expect(hostErrors).toHaveLength(1);
+            expect(hostErrors[0]).toMatch(/a few notifications at a time/);
+
+            // Not before there is room...
+            vi.advanceTimersByTime(REALM_NOTIFICATION_EVERY_MS - 1);
+            expect(shown(fake)).toHaveLength(5);
+            // ...and then what was said last, which is what there is to know.
+            vi.advanceTimersByTime(1);
+            expect(shown(fake).slice(5)).toEqual(["error: it failed"]);
+            vi.advanceTimersByTime(60_000);
+            expect(shown(fake)).toHaveLength(6);
+        });
+
+        it("has room again for a few at once after a quiet while", async () => {
+            vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+            const { realmEndpoint, fake, hostErrors } = await connect();
+            for (let turn = 1; turn <= REALM_NOTIFICATIONS_AT_ONCE + 1; turn += 1) {
+                realmEndpoint.send("ui.notifications.info", `first ${turn}`);
+            }
+            await realmEndpoint.call("storage.readJson", "x");
+            vi.advanceTimersByTime(REALM_NOTIFICATIONS_AT_ONCE * REALM_NOTIFICATION_EVERY_MS + REALM_NOTIFICATION_EVERY_MS);
+            expect(shown(fake)).toHaveLength(REALM_NOTIFICATIONS_AT_ONCE + 1);
+            for (let turn = 1; turn <= REALM_NOTIFICATIONS_AT_ONCE; turn += 1) {
+                realmEndpoint.send("ui.notifications.success", `second ${turn}`);
+            }
+            await realmEndpoint.call("storage.readJson", "x");
+            expect(shown(fake)).toHaveLength(2 * REALM_NOTIFICATIONS_AT_ONCE + 1);
+            expect(hostErrors).toHaveLength(1);
+        });
+
+        it("waits out the rest when it is woken before there is room", async () => {
+            // The timer and the clock are two things, and need not agree.
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            let time = 1_000_000;
+            vi.spyOn(Date, "now").mockImplementation(() => time);
+            const { realmEndpoint, fake } = await connect();
+            for (let turn = 1; turn <= REALM_NOTIFICATIONS_AT_ONCE + 1; turn += 1) {
+                realmEndpoint.send("ui.notifications.info", `step ${turn}`);
+            }
+            await realmEndpoint.call("storage.readJson", "x");
+            vi.advanceTimersByTime(REALM_NOTIFICATION_EVERY_MS);
+            expect(shown(fake)).toHaveLength(REALM_NOTIFICATIONS_AT_ONCE);
+            time += REALM_NOTIFICATION_EVERY_MS;
+            vi.advanceTimersByTime(REALM_NOTIFICATION_EVERY_MS);
+            expect(shown(fake)).toHaveLength(REALM_NOTIFICATIONS_AT_ONCE + 1);
+        });
+
+        it("shows nothing for a plugin that has gone", async () => {
+            vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+            const { realmEndpoint, fake, host } = await connect();
+            for (let turn = 1; turn <= REALM_NOTIFICATIONS_AT_ONCE + 3; turn += 1) {
+                realmEndpoint.send("ui.notifications.info", `step ${turn}`);
+            }
+            await realmEndpoint.call("storage.readJson", "x");
+            host.dispose();
+            vi.advanceTimersByTime(60_000);
+            expect(shown(fake)).toHaveLength(REALM_NOTIFICATIONS_AT_ONCE);
+        });
     });
 
     it("truncates a notification and treats it as text", async () => {
