@@ -178,6 +178,123 @@ function measureNaturalWidth(node: HTMLElement): number {
     return width;
 }
 
+type PortalMenuOptions = {
+    open: boolean;
+    triggerRef: React.RefObject<HTMLElement | null>;
+    menuRef: React.RefObject<HTMLElement | null>;
+    placement: SelectMenuPlacement;
+    zIndex?: number;
+    /** The widest the menu grows to fit its contents; its trigger's width is still the least. */
+    maxWidth?: number;
+    /** Changes when what the menu holds does, so that it is measured and placed again. */
+    contents: string;
+};
+
+/**
+ * Where a menu portaled out of its trigger goes: against the trigger, on the side with room for it,
+ * and against it still as the window or anything in it scrolls. Empty while it is closed.
+ */
+function usePortalMenuStyle({ open, triggerRef, menuRef, placement, zIndex, maxWidth, contents }: PortalMenuOptions): React.CSSProperties {
+    const hostWindow = useHostWindow();
+    const [style, setStyle] = useState<React.CSSProperties>({});
+    useEffect(() => {
+        if (!open) {
+            setStyle({});
+        }
+    }, [open]);
+    useLayoutEffect(() => {
+        if (!open) {
+            return;
+        }
+        let naturalWidth: number | null = null;
+
+        const position = () => {
+            const trigger = triggerRef.current?.getBoundingClientRect();
+            const menuEl = menuRef.current;
+            if (!trigger || !menuEl) {
+                return;
+            }
+
+            const menuHeight = menuEl.getBoundingClientRect().height;
+            const spaceBelow = hostWindow.innerHeight - trigger.bottom - SELECT_MENU_GAP_PX;
+            const spaceAbove = trigger.top - SELECT_MENU_GAP_PX;
+
+            let openAbove: boolean;
+            if (placement === "above") {
+                openAbove = true;
+            } else if (placement === "below") {
+                openAbove = false;
+            } else {
+                openAbove =
+                    menuHeight > spaceBelow && spaceAbove >= Math.min(menuHeight, spaceAbove);
+            }
+
+            const available = openAbove ? spaceAbove : spaceBelow;
+            const maxHeight = Math.min(
+                SELECT_MENU_MAX_HEIGHT_PX,
+                Math.max(SELECT_MENU_GAP_PX * 2, available - SELECT_MENU_GAP_PX)
+            );
+
+            let top: number;
+            if (openAbove) {
+                const usedHeight = Math.min(menuHeight || maxHeight, maxHeight);
+                top = trigger.top - usedHeight - SELECT_MENU_GAP_PX;
+                top = Math.max(SELECT_MENU_GAP_PX, top);
+            } else {
+                top = trigger.bottom + SELECT_MENU_GAP_PX;
+                const bottom = top + Math.min(menuHeight || maxHeight, maxHeight);
+                if (bottom > hostWindow.innerHeight - SELECT_MENU_GAP_PX) {
+                    top = Math.max(
+                        SELECT_MENU_GAP_PX,
+                        hostWindow.innerHeight - SELECT_MENU_GAP_PX - Math.min(menuHeight, maxHeight)
+                    );
+                }
+            }
+
+            // Same rule as the non-portal menu: at least the trigger's width, wider when an option
+            // needs it. A portaled menu is clipped by nothing but the viewport, so that is the only
+            // bound here, and it slides along the edge rather than shrinking when it runs out.
+            if (naturalWidth === null) {
+                naturalWidth = Math.min(measureNaturalWidth(menuEl), maxWidth ?? Number.POSITIVE_INFINITY);
+            }
+            const roomRight = hostWindow.innerWidth - trigger.left - SELECT_MENU_GAP_PX;
+            const roomLeft = trigger.right - SELECT_MENU_GAP_PX;
+            const alignLeft = naturalWidth <= roomRight || roomRight >= roomLeft;
+            const width = Math.max(
+                trigger.width,
+                Math.min(naturalWidth, alignLeft ? roomRight : roomLeft),
+            );
+            const left = alignLeft
+                ? trigger.left
+                : Math.max(SELECT_MENU_GAP_PX, trigger.right - width);
+
+            setStyle({
+                position: "fixed",
+                left,
+                width,
+                top,
+                maxHeight,
+                zIndex: zIndex ?? 100,
+            });
+        };
+
+        position();
+        let raf2 = 0;
+        const raf1 = requestAnimationFrame(() => {
+            raf2 = requestAnimationFrame(position);
+        });
+        hostWindow.addEventListener("resize", position);
+        hostWindow.addEventListener("scroll", position, true);
+        return () => {
+            cancelAnimationFrame(raf1);
+            cancelAnimationFrame(raf2);
+            hostWindow.removeEventListener("resize", position);
+            hostWindow.removeEventListener("scroll", position, true);
+        };
+    }, [open, placement, zIndex, maxWidth, contents]);
+    return style;
+}
+
 /**
  * Select dropdown component with VS Code-like styling
  */
@@ -236,7 +353,6 @@ export function Select({
         closeOnOutsideWheel: true,
     });
     const [dropdownDirection, setDropdownDirection] = useState<"down" | "up">("down");
-    const [portalMenuStyle, setPortalMenuStyle] = useState<React.CSSProperties>({});
     /**
      * Which trigger edge the menu hangs from. The menu is allowed to be wider than the trigger, so
      * it pins to the right edge and grows leftwards where growing rightwards would be clipped.
@@ -272,7 +388,6 @@ export function Select({
     useEffect(() => {
         if (!isOpen) {
             setDropdownDirection("down");
-            setPortalMenuStyle({});
             setMenuAlign("left");
             setMenuMaxWidth(undefined);
             naturalMenuWidthRef.current = null;
@@ -324,96 +439,15 @@ export function Select({
         };
     }, [isOpen, portalMenu, menuPlacement, options.length, value]);
 
-    useLayoutEffect(() => {
-        if (!isOpen || !portalMenu) {
-            return;
-        }
-        naturalMenuWidthRef.current = null;
-
-        const positionPortalMenu = () => {
-            const trigger = selectRef.current?.getBoundingClientRect();
-            const menuEl = dropdownRef.current;
-            if (!trigger || !menuEl) {
-                return;
-            }
-
-            const menuHeight = menuEl.getBoundingClientRect().height;
-            const spaceBelow = hostWindow.innerHeight - trigger.bottom - SELECT_MENU_GAP_PX;
-            const spaceAbove = trigger.top - SELECT_MENU_GAP_PX;
-
-            let openAbove: boolean;
-            if (menuPlacement === "above") {
-                openAbove = true;
-            } else if (menuPlacement === "below") {
-                openAbove = false;
-            } else {
-                openAbove =
-                    menuHeight > spaceBelow && spaceAbove >= Math.min(menuHeight, spaceAbove);
-            }
-
-            const available = openAbove ? spaceAbove : spaceBelow;
-            const maxHeight = Math.min(
-                SELECT_MENU_MAX_HEIGHT_PX,
-                Math.max(SELECT_MENU_GAP_PX * 2, available - SELECT_MENU_GAP_PX)
-            );
-
-            let top: number;
-            if (openAbove) {
-                const usedHeight = Math.min(menuHeight || maxHeight, maxHeight);
-                top = trigger.top - usedHeight - SELECT_MENU_GAP_PX;
-                top = Math.max(SELECT_MENU_GAP_PX, top);
-            } else {
-                top = trigger.bottom + SELECT_MENU_GAP_PX;
-                const bottom = top + Math.min(menuHeight || maxHeight, maxHeight);
-                if (bottom > hostWindow.innerHeight - SELECT_MENU_GAP_PX) {
-                    top = Math.max(
-                        SELECT_MENU_GAP_PX,
-                        hostWindow.innerHeight - SELECT_MENU_GAP_PX - Math.min(menuHeight, maxHeight)
-                    );
-                }
-            }
-
-            // Same rule as the non-portal menu: at least the trigger's width, wider when an option
-            // needs it. A portaled menu is clipped by nothing but the viewport, so that is the only
-            // bound here, and it slides along the edge rather than shrinking when it runs out.
-            if (naturalMenuWidthRef.current === null) {
-                naturalMenuWidthRef.current = Math.min(measureNaturalWidth(menuEl), portalMenuMaxWidth ?? Number.POSITIVE_INFINITY);
-            }
-            const roomRight = hostWindow.innerWidth - trigger.left - SELECT_MENU_GAP_PX;
-            const roomLeft = trigger.right - SELECT_MENU_GAP_PX;
-            const alignLeft = naturalMenuWidthRef.current <= roomRight || roomRight >= roomLeft;
-            const width = Math.max(
-                trigger.width,
-                Math.min(naturalMenuWidthRef.current, alignLeft ? roomRight : roomLeft),
-            );
-            const left = alignLeft
-                ? trigger.left
-                : Math.max(SELECT_MENU_GAP_PX, trigger.right - width);
-
-            setPortalMenuStyle({
-                position: "fixed",
-                left,
-                width,
-                top,
-                maxHeight,
-                zIndex: menuZIndex ?? 100,
-            });
-        };
-
-        positionPortalMenu();
-        let raf2 = 0;
-        const raf1 = requestAnimationFrame(() => {
-            raf2 = requestAnimationFrame(positionPortalMenu);
-        });
-        hostWindow.addEventListener("resize", positionPortalMenu);
-        hostWindow.addEventListener("scroll", positionPortalMenu, true);
-        return () => {
-            cancelAnimationFrame(raf1);
-            cancelAnimationFrame(raf2);
-            hostWindow.removeEventListener("resize", positionPortalMenu);
-            hostWindow.removeEventListener("scroll", positionPortalMenu, true);
-        };
-    }, [isOpen, portalMenu, menuPlacement, menuZIndex, portalMenuMaxWidth, options.length, value]);
+    const portalMenuStyle = usePortalMenuStyle({
+        open: isOpen && portalMenu,
+        triggerRef: selectRef,
+        menuRef: dropdownRef,
+        placement: menuPlacement,
+        zIndex: menuZIndex,
+        maxWidth: portalMenuMaxWidth,
+        contents: `${options.length} ${value ?? ""}`,
+    });
 
     const selectedOption = options.find(option => option.value === value);
 
@@ -631,12 +665,15 @@ export function Combobox({
     fullWidth = false,
     className = "",
     filterOptions = true,
+    portalMenu = false,
+    portalMenuMaxWidth,
     defaultOpen = false,
     onOpenChange,
 }: SelectProps & {
     filterOptions?: boolean;
 }) {
     const hostWindow = useHostWindow();
+    const portalTarget = useFloatingPortalTarget();
     const { t } = useTranslation();
     const resolvedPlaceholder = placeholder ?? t("dialogs.select.searchPlaceholder");
     const optionLabel = (o: SelectOption) => (o.labelKey ? t(o.labelKey) : o.label ?? "");
@@ -656,6 +693,8 @@ export function Combobox({
         ownerRefs: [selectRef],
         initialFocus: false,
         itemSelector: SELECT_OPTION_SELECTOR,
+        // Out of the panel it belongs to, the list no longer moves when the panel scrolls.
+        closeOnOutsideWheel: portalMenu,
     });
     const [dropdownDirection, setDropdownDirection] = useState<"down" | "up">("down");
 
@@ -673,7 +712,9 @@ export function Combobox({
 
     useEffect(() => {
         const handleClickOutside = (event: MouseEvent) => {
-            if (selectRef.current && !selectRef.current.contains(event.target as Node)) {
+            const target = event.target as Node;
+            // A portaled list is outside the field's own subtree.
+            if (selectRef.current && !selectRef.current.contains(target) && !dropdownRef.current?.contains(target)) {
                 setIsOpen(false);
             }
         };
@@ -695,7 +736,7 @@ export function Combobox({
     }, [isOpen]);
 
     useLayoutEffect(() => {
-        if (!isOpen) return;
+        if (!isOpen || portalMenu) return;
 
         const updateDirection = () => {
             if (!selectRef.current || !dropdownRef.current) return;
@@ -715,7 +756,15 @@ export function Combobox({
             hostWindow.removeEventListener("resize", updateDirection);
             hostWindow.removeEventListener("scroll", updateDirection, true);
         };
-    }, [isOpen, filteredOptions.length, searchTerm, value]);
+    }, [isOpen, portalMenu, filteredOptions.length, searchTerm, value]);
+    const portalMenuStyle = usePortalMenuStyle({
+        open: isOpen && portalMenu,
+        triggerRef: selectRef,
+        menuRef: dropdownRef,
+        placement: "auto",
+        maxWidth: portalMenuMaxWidth,
+        contents: `${filteredOptions.length} ${searchTerm}`,
+    });
 
     const selectedOption = options.find(option => option.value === value);
     const displayValue = selectedOption ? optionLabel(selectedOption) : "";
@@ -731,6 +780,46 @@ export function Combobox({
         setSearchTerm(e.target.value);
         if (!isOpen) setIsOpen(true);
     };
+
+    const dropdownPanel = isOpen ? (
+        <div
+            ref={dropdownRef}
+            className={cn(
+                "bg-surface-raised border border-edge-strong rounded-md shadow-lg",
+                filteredOptions.length > 0 ? "overflow-y-auto" : "p-3",
+                !portalMenu && "absolute z-50 w-full left-0",
+                !portalMenu && filteredOptions.length > 0 && "max-h-60",
+                !portalMenu && (dropdownDirection === "down" ? "top-full mt-1" : "bottom-full mb-1"),
+            )}
+            style={portalMenu ? portalMenuStyle : undefined}
+        >
+            {filteredOptions.length > 0
+                ? filteredOptions.map((option) => (
+                    <button
+                        key={option.value}
+                        data-select-option=""
+                        className={cn(
+                            "w-full flex items-center gap-2 px-3 py-2 text-left text-sm",
+                            "transition-colors duration-150",
+                            option.disabled
+                                ? "text-fg-subtle cursor-not-allowed"
+                                : "text-fg hover:bg-fill cursor-default",
+                            option.value === value && "bg-fill text-fg",
+                        )}
+                        onClick={() => handleOptionClick(option)}
+                        disabled={option.disabled}
+                    >
+                        {option.icon && (
+                            <div className="flex-shrink-0 text-fg-muted">
+                                {option.icon}
+                            </div>
+                        )}
+                        <span className="truncate">{optionLabel(option)}</span>
+                    </button>
+                ))
+                : <p className="text-sm text-fg-muted">{t("common.noMatchesFound")}</p>}
+        </div>
+    ) : null;
 
     return (
         <div ref={selectRef} className={cn("relative", fullWidth && "w-full min-w-0", className)}>
@@ -749,51 +838,8 @@ export function Combobox({
                 <ComboboxChevron open={isOpen} />
             </div>
 
-            {isOpen && filteredOptions.length > 0 && (
-                <div
-                    ref={dropdownRef}
-                    className={cn(
-                        "absolute z-50 w-full left-0 bg-surface-raised border border-edge-strong rounded-md shadow-lg max-h-60 overflow-y-auto",
-                        dropdownDirection === "down" ? "top-full mt-1" : "bottom-full mb-1",
-                    )}
-                >
-                    {filteredOptions.map((option) => (
-                        <button
-                            key={option.value}
-                            data-select-option=""
-                            className={cn(
-                                "w-full flex items-center gap-2 px-3 py-2 text-left text-sm",
-                                "transition-colors duration-150",
-                                option.disabled
-                                    ? "text-fg-subtle cursor-not-allowed"
-                                    : "text-fg hover:bg-fill cursor-default",
-                                option.value === value && "bg-fill text-fg",
-                            )}
-                            onClick={() => handleOptionClick(option)}
-                            disabled={option.disabled}
-                        >
-                            {option.icon && (
-                                <div className="flex-shrink-0 text-fg-muted">
-                                    {option.icon}
-                                </div>
-                            )}
-                            <span className="truncate">{optionLabel(option)}</span>
-                        </button>
-                    ))}
-                </div>
-            )}
-
-            {isOpen && filteredOptions.length === 0 && (
-                <div
-                    ref={dropdownRef}
-                    className={cn(
-                        "absolute z-50 w-full left-0 bg-surface-raised border border-edge-strong rounded-md shadow-lg p-3",
-                        dropdownDirection === "down" ? "top-full mt-1" : "bottom-full mb-1",
-                    )}
-                >
-                    <p className="text-sm text-fg-muted">{t("common.noMatchesFound")}</p>
-                </div>
-            )}
+            {dropdownPanel &&
+                (portalMenu ? createPortal(dropdownPanel, portalTarget ?? hostWindow.document.body) : dropdownPanel)}
         </div>
     );
 }

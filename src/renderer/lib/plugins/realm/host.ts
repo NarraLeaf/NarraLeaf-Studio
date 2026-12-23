@@ -32,7 +32,7 @@ import type { ActionSeparator } from "@/apps/workspace/registry/types";
 import type { PluginActionDefinition, PluginActionGroup, PluginActionMenuItem, PluginActionSubmenu, PluginKeybinding } from "../pluginWhen";
 import { translate } from "@/lib/i18n";
 import type { BlueprintInspectorParamSelectOption } from "@/lib/ui-editor/blueprint-nodes/types";
-import type { TestDefinition } from "@/lib/testing/types";
+import type { TestDefinition, TestGameHandle, TestProjectHandle, TestRunContext } from "@/lib/testing/types";
 import type {
     PluginTextEditorActionDef,
     PluginTextEditorLanguageDef,
@@ -56,6 +56,8 @@ import {
     REALM_AUTHOR_ACT_MS,
     REALM_CLIPBOARD_MAX_LENGTH,
     REALM_CLIPBOARD_WRITE,
+    REALM_MIRROR_SETTLE_MS,
+    REALM_REGISTRATIONS_MAX,
     REALM_STORY_BLOCK_IDS,
     REALM_STORY_ROW_WORDS_FRESH_MS,
     REALM_STORY_ROW_WORDS_MAX,
@@ -77,7 +79,7 @@ export type PluginRealmHost = {
      * after {@link assetsChanged} says it moved.
      */
     refresh(): void;
-    /** The asset catalogue changed; the next refresh sends it. */
+    /** The asset catalogue changed; it is sent a moment later, once for a run of changes, or ahead of whatever the plugin hears first. */
     assetsChanged(): void;
     /** Take back everything the realm registered and stop following the workspace. */
     dispose(): void;
@@ -180,6 +182,45 @@ function readMirror(app: PluginApp): RealmMirror {
     };
 }
 
+/**
+ * What a test's `run` is handed, as something that can cross: plain objects holding functions.
+ *
+ * The game session above all. Studio's is an instance of a class, which a channel refuses - and it
+ * would be refused only once the game was already up, leaving the test nothing to stop it by. A
+ * capability the test did not declare is left out here as it is there; `"game" in ctx` is how a
+ * test asks.
+ */
+function testContextForRealm(ctx: TestRunContext): TestRunContext {
+    const project = ctx.project && ((from: TestProjectHandle): TestProjectHandle => ({
+        projectPath: from.projectPath,
+        listStories: () => from.listStories(),
+        listScenes: storyId => from.listScenes(storyId),
+    }))(ctx.project);
+    const game = ctx.game && ((from: TestGameHandle): TestGameHandle => ({
+        launch: async options => {
+            const session = await from.launch(options);
+            return {
+                id: session.id,
+                onEvent: listener => session.onEvent(listener),
+                sendCommand: command => session.sendCommand(command),
+                waitForExit: () => session.waitForExit(),
+                stop: () => session.stop(),
+            };
+        },
+    }))(ctx.game);
+    return {
+        runId: ctx.runId,
+        protocolVersion: ctx.protocolVersion,
+        signal: ctx.signal,
+        parameters: { ...ctx.parameters },
+        log: (level, message) => ctx.log(level, message),
+        progress: progress => ctx.progress(progress),
+        report: finding => ctx.report(finding),
+        ...(project ? { project } : {}),
+        ...(game ? { game } : {}),
+    };
+}
+
 /** A comparison that is cheap to write and exact for what the mirror holds, which is all JSON. */
 function fingerprint(value: unknown): string {
     return JSON.stringify(value) ?? "undefined";
@@ -196,9 +237,25 @@ export function createPluginRealmHost(
 
     const registrations = new Map<RealmRegistration, PluginCleanup>();
     let nextRegistration = 1;
+    /**
+     * Keep what takes a registration back, under the number the realm is given for it. The
+     * functions that came with the registration are held for as long as it stands and let go with
+     * it: a plugin that rebuilds its menu each time something changes sends new ones every time.
+     */
     const track = (cleanup: PluginCleanup): RealmRegistration => {
+        if (registrations.size >= REALM_REGISTRATIONS_MAX) {
+            void cleanup();
+            throw new Error("A plugin has more registrations standing than Studio keeps for one");
+        }
+        const letGo = endpoint.holdArguments();
         const token = nextRegistration++;
-        registrations.set(token, cleanup);
+        registrations.set(token, () => {
+            try {
+                return cleanup();
+            } finally {
+                letGo();
+            }
+        });
         return token;
     };
     const release = (token: unknown): void => {
@@ -244,10 +301,17 @@ export function createPluginRealmHost(
     let sent: Partial<Record<RealmMirrorKey, string>> = {};
     let initialized = false;
     let assetsDirty = false;
+    let readAt = Number.NEGATIVE_INFINITY;
+    let refreshLater: ReturnType<typeof setTimeout> | null = null;
     const refresh = (): void => {
+        if (refreshLater !== null) {
+            clearTimeout(refreshLater);
+            refreshLater = null;
+        }
         if (endpoint.closed || !initialized) {
             return;
         }
+        readAt = Date.now();
         const current = readMirror(app);
         const changed: Partial<RealmMirror> = {};
         let any = false;
@@ -267,7 +331,31 @@ export function createPluginRealmHost(
             endpoint.send("mirror.update", changed);
         }
     };
-    endpoint.setBeforeDeliver(refresh);
+    /**
+     * Refresh in a moment, once for however much happens until then. A timer and not an animation
+     * frame: a window that is covered draws none, and the plugin would be left with old values.
+     */
+    const refreshSoon = (): void => {
+        refreshLater ??= setTimeout(() => {
+            refreshLater = null;
+            refresh();
+        }, REALM_MIRROR_SETTLE_MS);
+    };
+    endpoint.setBeforeDeliver(what => {
+        // Reading everything the mirror holds is work for this page. Ahead of a call Studio makes
+        // it is always done: that call is about something that just happened. The answers are as
+        // many as the plugin cares to ask for, so ahead of those it is done at most so often, and
+        // whatever changed in between follows.
+        if (what === "answer" && !assetsDirty && Date.now() - readAt < REALM_MIRROR_SETTLE_MS) {
+            refreshSoon();
+            return;
+        }
+        refresh();
+    });
+    const assetsChanged = (): void => {
+        assetsDirty = true;
+        refreshSoon();
+    };
     const stopFollowingFreeze = services.workspace.onFreezeChange(() => refresh());
     const stopFollowingLocale = services.i18n.onLocaleChange(() => refresh());
 
@@ -477,7 +565,7 @@ export function createPluginRealmHost(
             presentation: fields.text("presentation"),
             requires: fields.texts("requires"),
             parameters,
-            run,
+            run: (ctx: TestRunContext) => run(testContextForRealm(ctx)),
         }) as unknown as TestDefinition;
     };
 
@@ -739,9 +827,11 @@ export function createPluginRealmHost(
      */
     const ownAsset = (raw: unknown): Asset => {
         const named = requireRecord(raw, "An asset");
-        const found = typeof named.id === "string"
-            ? services.assets.get(named.type as AssetType, named.id)
-            : undefined;
+        // Both are the plugin's own text, so they are looked up among what the catalogue holds and
+        // not among what any object answers to.
+        const catalogue = services.assets.getMap() as unknown as Record<string, Record<string, Asset>>;
+        const ofType = typeof named.type === "string" && Object.hasOwn(catalogue, named.type) ? catalogue[named.type] : undefined;
+        const found = ofType && typeof named.id === "string" && Object.hasOwn(ofType, named.id) ? ofType[named.id] : undefined;
         if (!found) {
             throw new Error("No such asset in this project");
         }
@@ -755,7 +845,12 @@ export function createPluginRealmHost(
 
     const methods: Record<string, RealmMethod> = {
         init: (): RealmInit => {
+            if (initialized) {
+                throw new Error("This plugin realm has already been handed its app");
+            }
             const mirror = readMirror(app);
+            // The answer to this is everything there is; it needs nothing read ahead of it.
+            readAt = Date.now();
             initialized = true;
             assetsDirty = false;
             sent = {};
@@ -798,6 +893,8 @@ export function createPluginRealmHost(
         "workspace.registerReloader": (reload: unknown) => {
             const run = requireFunction(reload, "A reloader");
             return track(services.workspace.registerReloader(async () => {
+                // The project was read again from disk, its assets among it.
+                assetsDirty = true;
                 await run();
             }));
         },
@@ -937,11 +1034,13 @@ export function createPluginRealmHost(
 
     return {
         refresh,
-        assetsChanged: () => {
-            assetsDirty = true;
-        },
+        assetsChanged,
         dispose: () => {
             endpoint.setBeforeDeliver(null);
+            if (refreshLater !== null) {
+                clearTimeout(refreshLater);
+                refreshLater = null;
+            }
             stopFollowingFreeze();
             stopFollowingLocale();
             for (const token of [...registrations.keys()].reverse()) {

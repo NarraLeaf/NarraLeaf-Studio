@@ -460,6 +460,21 @@ describe("what a plugin's view asks Studio to draw over it", () => {
         expect(screen.queryByRole("dialog")).toBeNull();
     });
 
+    it("still takes down what the author closes when the plugin can no longer be told", async () => {
+        const { frameEndpoint, hostEndpoint, view } = await mounted();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, select(view, 11));
+        });
+        expect(screen.getByText("Beta")).toBeTruthy();
+        act(() => hostEndpoint.close("the plugin was turned off"));
+        const option = screen.queryByText("Beta");
+        if (option) {
+            fireEvent.click(option);
+        }
+        expect(screen.queryByText("Alpha")).toBeNull();
+        expect(screen.queryByText("Beta")).toBeNull();
+    });
+
     it("closes a question on Escape, and tells the plugin it was not answered", async () => {
         const { frameEndpoint, heard, view } = await mounted();
         await act(async () => {

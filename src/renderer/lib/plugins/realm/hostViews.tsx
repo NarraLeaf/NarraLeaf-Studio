@@ -479,13 +479,9 @@ function PluginIcon({ image }: { image: string }) {
             style={{
                 backgroundColor: "currentColor",
                 maskImage: image,
-                WebkitMaskImage: image,
                 maskRepeat: "no-repeat",
-                WebkitMaskRepeat: "no-repeat",
                 maskPosition: "center",
-                WebkitMaskPosition: "center",
                 maskSize: "contain",
-                WebkitMaskSize: "contain",
             }}
         />
     );
@@ -734,7 +730,15 @@ export function createPluginViewHost(
         emit: (view, standIn, name, ...args) => {
             // Only about a stand-in that is up. Studio's menu, for one, reports closing by every
             // route it closed by - the row that was pressed, and focus having moved to press it.
-            if (endpoint.closed || !entries.get(view)?.standIns.has(standIn)) {
+            const entry = entries.get(view);
+            if (!entry?.standIns.has(standIn)) {
+                return;
+            }
+            if (endpoint.closed) {
+                // The plugin is gone and cannot be told. What the author closes still closes.
+                if (name === "close") {
+                    forget(entry, standIn);
+                }
                 return;
             }
             if (AUTHOR_CHOICES.has(name)) {
@@ -745,7 +749,7 @@ export function createPluginViewHost(
             // dialog nobody asked for: that opens under whatever the author was doing, a key
             // meant for something else included, and whatever answers it has chosen nothing.
             if (AUTHOR_CHOICES.has(name)
-                && entries.get(view)?.standIns.get(standIn)?.kind !== "wordsField"
+                && entry.standIns.get(standIn)?.kind !== "wordsField"
                 && dialogTerms.get(standIn) !== "unasked") {
                 credit();
             }
@@ -755,8 +759,7 @@ export function createPluginViewHost(
             // left up is worse - it covers the window, the Plugins panel included, so a plugin
             // that never answered would leave the author no way out but to quit. A plugin's own
             // dialog in its own panel may refuse to close; one drawn over Studio may not.
-            const entry = entries.get(view);
-            if (entry && name === "close") {
+            if (name === "close") {
                 forget(entry, standIn);
             }
         },

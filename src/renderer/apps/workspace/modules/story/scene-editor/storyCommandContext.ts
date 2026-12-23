@@ -457,7 +457,8 @@ export function buildStoryCommandContext(input: {
             // because the stored payload does have to.
             : appearance.getAxes().flatMap(axis =>
                 axis.tags.map(tag => ({ id: tag.id, name: tag.name, axisId: axis.id })));
-        return { id, name: character.profile.getName() };
+        const aliases = character.profile.getNicknames();
+        return { id, name: character.profile.getName(), ...(aliases.length > 0 ? { aliases: [...aliases] } : {}) };
     });
 
     return {

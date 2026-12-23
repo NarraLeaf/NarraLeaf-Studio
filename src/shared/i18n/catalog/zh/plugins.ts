@@ -120,6 +120,9 @@ export const plugins = {
             deactivate: "无法在此工作区停止 {name}",
             loadFailed: "{name} 载入失败",
             hostFailed: "无法载入插件",
+            frameNotLoaded: "无法打开插件的页面",
+            frameNotStarted: "Studio 的插件运行环境未能启动。如果持续出现，请重新安装 Studio",
+            entryNotLoaded: "载入插件代码超时",
         },
     },
 } satisfies LocaleNamespace<"plugins">;

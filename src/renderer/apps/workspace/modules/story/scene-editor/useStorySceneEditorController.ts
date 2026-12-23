@@ -46,7 +46,8 @@ import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { UuidService } from "@/lib/workspace/services/core/UuidService";
 import type { SaveStatusService } from "@/lib/workspace/services/autosave/SaveStatusService";
 import type { StoryService } from "@/lib/workspace/services/story/StoryService";
-import { isBlockLater } from "@/lib/story/pluginActionBlockLater";
+import { BlockLaterTimeout, createBlockWait, isBlockLater, type BlockWait } from "@/lib/story/pluginActionBlockLater";
+import { committedSlot, slotStillStands } from "./storyInsertSlotStanding";
 import { FocusArea } from "@/lib/workspace/services/ui/types";
 import type { StorySceneEditorDraftJump, StorySceneEditorTabPayload } from "./storySceneEditorTabId";
 import { writeStoryJumpLine } from "./storyJumpLine";
@@ -2681,14 +2682,19 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         focusRoot();
     }, [editorMode, focusRoot, openRowForEditing, recordHistory, returnFromCharacterActionSlot, scene, sceneId, storyId, storyService]);
 
-    // The scene this editor is on and the insert it would make, as of the latest draw: a plugin
-    // block that arrives a moment after it was asked for is placed by these, not by the draw that
-    // asked.
+    // The scene this editor is on, what is open in it and the insert it would make, as of the latest
+    // draw: a plugin block that arrives a moment after it was asked for is placed by these, not by
+    // the draw that asked.
     const insertBlockRef = useRef(insertBlock);
     insertBlockRef.current = insertBlock;
     const sceneKeyRef = useRef("");
     sceneKeyRef.current = `${storyId ?? ""}\n${sceneId ?? ""}`;
-    const pluginBlockPendingRef = useRef(false);
+    const drawnRef = useRef({ editorMode, scene });
+    drawnRef.current = { editorMode, scene };
+    const pluginBlockWaitRef = useRef<BlockWait | null>(null);
+    pluginBlockWaitRef.current ??= createBlockWait();
+    // With the tab gone there is nowhere for a block still on its way to go.
+    useEffect(() => () => pluginBlockWaitRef.current?.cancel(), []);
 
     /**
      * Build a block from a plugin-registered story action and hand it to `place`. The
@@ -2697,17 +2703,21 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
      *
      * True when the action took the request. Its block is usually placed before this returns; the
      * block of a plugin that runs in a frame of its own arrives a moment later (see
-     * `blockLater`), and is placed then, if the editor is still on the scene it was asked for.
-     * One such block at a time: a second Enter while the first is on its way would otherwise
-     * write the row twice.
+     * `blockLater`), and is placed then, if the editor is still on the scene it was asked for and
+     * `stillWanted` says the place it was asked for still stands.
      */
     const placePluginActionBlock = useCallback((
         actionId: string,
         initialText: string | undefined,
         place: (block: StoryBlock) => void,
+        stillWanted: () => boolean,
     ): boolean => {
-        if (!storyService || !uuidService) {
+        const wait = pluginBlockWaitRef.current;
+        if (!storyService || !uuidService || !wait) {
             return false;
+        }
+        if (wait.isExpecting(actionId)) {
+            return true;
         }
         const registration = storyService.getPluginAction(actionId);
         if (!registration) {
@@ -2725,8 +2735,10 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             };
         };
         const failed = (error: unknown): void => {
-            const message = error instanceof Error ? error.message : String(error);
-            uiService?.notifications.error(`Story action failed: ${registration.label} (${message})`);
+            const reason = error instanceof BlockLaterTimeout
+                ? translate("story.pluginActionNoAnswer")
+                : error instanceof Error ? error.message : String(error);
+            uiService?.notifications.error(translate("story.pluginActionFailed", { name: registration.label }), reason);
         };
         let block: StoryBlock;
         try {
@@ -2735,23 +2747,14 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
                 ...(initialText?.trim() ? { initialText } : {}),
             });
             if (isBlockLater(made)) {
-                if (pluginBlockPendingRef.current) {
-                    return true;
-                }
-                pluginBlockPendingRef.current = true;
                 const askedOn = sceneKeyRef.current;
-                Promise.resolve(made).then(normalize).then(
-                    arrived => {
-                        pluginBlockPendingRef.current = false;
-                        if (sceneKeyRef.current === askedOn) {
-                            place(arrived);
-                        }
-                    },
-                    error => {
-                        pluginBlockPendingRef.current = false;
-                        failed(error);
-                    },
-                );
+                wait.expect({
+                    actionId,
+                    block: Promise.resolve(made).then(normalize),
+                    stillWanted: () => sceneKeyRef.current === askedOn && stillWanted(),
+                    place,
+                    failed,
+                });
                 return true;
             }
             block = normalize(made);
@@ -2785,10 +2788,11 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             return false;
         }
         const slot = editorMode.slot;
+        const asked = committedSlot(slot, scene);
         return placePluginActionBlock(best.id, match[2] ?? "", block => {
             insertBlockRef.current(block, slot.afterBlockId, true, { target: slot.target, replaceBlockId: slot.replaceBlockId });
-        });
-    }, [editorMode, placePluginActionBlock, storyService]);
+        }, () => slotStillStands(asked, drawnRef.current.editorMode, drawnRef.current.scene));
+    }, [editorMode, placePluginActionBlock, scene, storyService]);
 
     /**
      * A speaker picked with `#` on an offered row replaces it with a row that is just as untaken:
@@ -3026,10 +3030,11 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         // Strip the "/command " (or "@command ") prefix off the canonical line to keep the trailing text.
         const initialText = toCanonicalCommandLine(insertDraftRef.current, slashAtAlias).replace(/^\/\S*\s?/, "");
         const slot = editorMode.slot;
+        const asked = committedSlot(slot, scene);
         placePluginActionBlock(commandId, initialText, block => {
             insertBlockRef.current(block, slot.afterBlockId, true, { target: slot.target, replaceBlockId: slot.replaceBlockId });
-        });
-    }, [commitCommandFromInsert, editorMode, placePluginActionBlock, slashAtAlias]);
+        }, () => slotStillStands(asked, drawnRef.current.editorMode, drawnRef.current.scene));
+    }, [commitCommandFromInsert, editorMode, placePluginActionBlock, scene, slashAtAlias]);
 
     /**
      * Enter on a line with nothing on it: a blank row is written **where that line is**, and the line
@@ -3190,7 +3195,18 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             return;
         }
         if (!spec?.build || !uuidService) {
-            placePluginActionBlock(commandId, undefined, block => insertBlockRef.current(block, activeBlockId, true));
+            // After the row the author is on. Once they have moved to another, or started on
+            // something in this one, a row landing here would pull them away from it.
+            placePluginActionBlock(
+                commandId,
+                undefined,
+                block => insertBlockRef.current(block, activeBlockId, true),
+                () => {
+                    const open = drawnRef.current.editorMode;
+                    return activeBlockIdRef.current === activeBlockId
+                        && (open === editorMode || (open.kind === "idle" && editorMode.kind === "idle"));
+                },
+            );
             return;
         }
         const block = spec.build({}, { generateId: () => uuidService.generate(), context: commandContext });
@@ -3203,7 +3219,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         if (!openInspector && isTextEditableBlock(block)) {
             setEditorMode({ kind: "text", blockId: block.id, value: getTextSegment(block)?.value ?? "" });
         }
-    }, [activeBlockId, commandContext, createSceneLayer, insertBlock, placePluginActionBlock, scaffoldContainer, uuidService]);
+    }, [activeBlockId, commandContext, createSceneLayer, editorMode, insertBlock, placePluginActionBlock, scaffoldContainer, uuidService]);
 
     /**
      * Point a dialogue row at a speaker: a real character, a bare name, or nobody.

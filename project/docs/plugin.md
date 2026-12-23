@@ -58,16 +58,21 @@ runtime entry 的安全模型与 studio entry 不同：它作为游戏代码运�
 | 在页面里曾经可以 | 在帧里 |
 | --- | --- |
 | 读写 workspace 的 `document`、往 `document.body` 挂东西 | 没有。帧自己的 `document` 不显示；面板内容画在视图里，`ref.current.ownerDocument` 才是视图的文档 |
+| 用全局的 `window`、`document`、`HTMLElement` 对付自己画的元素 | 元素属于视图的文档，全局的那些属于插件的帧。量尺寸、滚动、加事件监听用 `element.ownerDocument.defaultView`；`event.target instanceof HTMLElement` 为假，改用 `event.target instanceof event.target.ownerDocument.defaultView.HTMLElement` 或直接看 `nodeType` / `tagName`。定时器和 `requestAnimationFrame` 用全局的照常工作；`ResizeObserver` 只跟踪自己那个窗口里的元素，要用视图的：`new (element.ownerDocument.defaultView.ResizeObserver)(…)`。依赖里直接用全局 `ResizeObserver` 的组件（虚拟列表、自适应图表）量不到尺寸，要给它传固定尺寸或换掉 |
+| 组件的状态在面板换位置之后还在 | 面板或页签挪到别的停靠区、别的编辑器分栏时，视图重新载入，组件从头挂载，`useState` 里的东西没了。要留住的放在模块变量里或用 `app.services.storage` 存 |
 | 自建 React root 画对话框 | 仍然可以这样写：在任何视图之外渲染的 `ui.Modal`、`ui.ConfirmModal`、`ui.AlertModal`、`ui.AssetSelector` 由 Studio 盖在窗口上画出来。别的组件在视图之外不显示 |
 | `when` 传函数 | 只接受表达式（见 studio-api 的「when 与上下文键」），传函数在注册时抛错 |
 | 注册被拒（id 没有以插件 ID 为前缀、未声明、重复）时当场抛错 | 不在调用处抛。`setup` 期间被拒，`setup` 结束后按加载失败报出来；之后被拒，在 workspace 控制台输出一条错误，写明方法和 id |
+| `eval`、`new Function`、字符串形式的 `setTimeout` | 被帧的 Content-Security-Policy 拒绝。依赖里用到它们的（部分模板引擎、图表库）换一个不用的构建 |
+| 插件停用后，它打开的页签留在原处 | 随插件关闭：页签里画的东西在插件的帧里，帧没了就没有内容可留 |
+| 蓝图节点的 `execute` 用 `resolveInput` 按需取值 | 所有数据输入在 `execute` 之前就读好。接在输入上的节点每次都会执行，包括这次用不到的那些 |
 | `app.services.widgets.register` | 不提供，调用即抛错。控件由 runtime entry 的 `app.game.widgets` 画 |
 | `app.services.story.actions` 的 `createBlock` / `describe` 被同步调用 | 照常注册。行在提交后片刻插入；`describe` 的文字在第一次回答之前显示动作的 `label` |
 | `navigator.clipboard.writeText` | 可用，但只在作者刚操作过本插件的东西（它的视图、它的按钮、作者要来的对话框）之后几秒内；读剪贴板不可用 |
 | `app.services.ui.editors.close` 关任意页签 | 只关得掉本插件打开的页签；别的页签被拒，并在 workspace 控制台输出一条错误 |
 | `localStorage` | 可用，但属于插件自己的源：和 workspace 的不是同一份，别的插件也读不到 |
 | 直接 `fetch` 外网 | 不可用：HTTP(S)、WebSocket 和外部资源一律被拒（workspace 页面本身自 1.7 起也是如此）。这不等于帧里什么都发不出去，见上文「帧管的是插件拿得到什么」 |
-| 测试的 `checkAvailability`、下拉参数的 `options` | 不会被询问；测试始终列出，下拉没有选项 |
+| 测试的 `checkAvailability`、下拉参数的 `options` | 不会被询问。测试始终列出；带下拉参数的测试没有选项可选，整条不可用 |
 | `ui.AssetSelector` 的 `virtualGroups` / `resolveAssetPreviewUrl`、`ui.useFreezeGuard(scope)` 的 `scope` | 忽略：选择器只列项目资产，任何冻结都关掉视图里的写入控件 |
 | 监听 workspace 窗口的键盘鼠标事件 | 收不到。视图里的事件照常；Studio 的快捷键照常生效 |
 
@@ -274,6 +279,18 @@ type PluginSetup = (app: PluginApp) => PluginSetupResult | Promise<PluginSetupRe
 ```
 
 workspace 卸载时会执行已收集的 cleanup，并撤销该插件 renderer 会话里的 privileged token。插件导入或 setup 抛错不会阻断其他插件；错误会写入 `lastError`，并通过 workspace notification 和 Launcher status 展示。
+
+在帧里运行的插件，各步的时限：
+
+| 步骤 | 时限 | 超过之后 |
+| --- | --- | --- |
+| 载入帧 | 30 秒 | 加载失败 |
+| 帧里的脚本应答 | 10 秒 | 加载失败，提示 Studio 的插件运行环境没有启动（不是插件的问题） |
+| `import()` 入口，含顶层 `await` | 30 秒 | 加载失败 |
+| `setup` | 不限 | 满 10 秒后 Studio 不再等它，继续加载别的插件；已经注册的先生效，`setup` 之后才失败的照样撤回并报错。所以可以在 `setup` 里等作者回答权限提示或选文件 |
+| 停用时的 cleanup | 5 秒 | 不再等，直接移除帧 |
+
+先注册、后等待：把 `await` 放在注册之后，作者不必等它结束就能用上插件。命令行（构建、测试、检查）仍会等 `setup` 结束，最多 60 秒。
 
 ## Runtime 加载链路
 

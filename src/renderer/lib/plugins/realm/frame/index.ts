@@ -17,7 +17,7 @@ import * as ReactDOMClient from "react-dom/client";
 import * as ReactJsxRuntime from "react/jsx-runtime";
 import * as ReactJsxDevRuntime from "react/jsx-dev-runtime";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "../endpoint";
-import { REALM_CLIPBOARD_WRITE, REALM_HANDSHAKE, REALM_LOAD, REALM_UNLOAD, type RealmConstants } from "../protocol";
+import { REALM_CLIPBOARD_WRITE, REALM_HANDSHAKE, REALM_HELLO, REALM_LOAD, REALM_SETUP, REALM_UNLOAD, type RealmConstants } from "../protocol";
 import { createRealmPluginApp } from "../realmApp";
 import { WIRE_FROM_STUDIO_MAX_VALUES } from "../wire";
 import { setKitWords } from "./kitWords";
@@ -105,19 +105,30 @@ function serve(endpoint: RealmEndpoint): void {
 
     let cleanup: unknown;
     let loaded = false;
+    let definition: FramePluginDefinition | undefined;
     endpoint.expose({
+        [REALM_HELLO]: () => true,
         [REALM_LOAD]: async (entryUrl: string) => {
             if (loaded) {
                 throw new Error("This frame has already loaded its plugin");
             }
             loaded = true;
-            const { app, settled } = await ready;
+            await ready;
             const mod = await import(entryUrl) as { default?: unknown; plugin?: unknown };
-            const definition = mod.default ?? mod.plugin;
-            if (!isPluginDefinition(definition)) {
+            const exported = mod.default ?? mod.plugin;
+            if (!isPluginDefinition(exported)) {
                 throw new Error("Plugin entry must default-export definePlugin({ setup })");
             }
-            cleanup = await definition.setup(app);
+            definition = exported;
+        },
+        [REALM_SETUP]: async () => {
+            const run = definition;
+            if (!run) {
+                throw new Error("This frame has no plugin waiting to be set up");
+            }
+            definition = undefined;
+            const { app, settled } = await ready;
+            cleanup = await run.setup(app);
             // A registration is a message; Studio's refusal of one arrives here rather than as a
             // throw inside `setup`.
             await settled();

@@ -1364,6 +1364,8 @@ export const story = {
         },
     },
     pluginActionFallbackDetail: "插件故事动作",
+    pluginActionFailed: "无法添加“{name}”",
+    pluginActionNoAnswer: "插件没有响应",
     command: {
         background: { label: "背景", detail: "设置场景背景图片或颜色" },
         jump: { label: "跳转", detail: "前往另一个场景，未带「返回」时当前场景会被卸载" },

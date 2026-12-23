@@ -96,13 +96,22 @@ const FOCUS_RETRY_FRAMES = 20;
 /** Every open layer in every window, oldest first. A window only ever consults its own. */
 const layers: Layer[] = [];
 
+/**
+ * On an element that is a stop for the browser's own Tab and not one of the layer's: the last thing
+ * in a dialog that ends in a frame. Tab pressed inside a frame is never heard here, so it cannot be
+ * turned around; it lands on this, which sends it back to the top ({@link focusFirstInLayer}).
+ */
+export const FLOATING_TAB_END_ATTRIBUTE = "data-floating-tab-end";
+
 const TABBABLE_SELECTOR = [
     "a[href]",
     "button:not([disabled])",
     "input:not([disabled]):not([type=\"hidden\"])",
     "select:not([disabled])",
     "textarea:not([disabled])",
-    "[tabindex]",
+    `[tabindex]:not([${FLOATING_TAB_END_ATTRIBUTE}])`,
+    // Its contents take the keyboard from here, and give it back at either end.
+    "iframe",
     "[contenteditable=\"true\"]",
     "[contenteditable=\"\"]",
 ].join(", ");
@@ -314,6 +323,14 @@ function layerHolding(doc: Document, node: Node | null): Layer | undefined {
         if (layer.doc === doc && layer.panel()?.contains(node)) return layer;
     }
     return undefined;
+}
+
+/** Put focus on the first stop of the layer `node` is in, as Tab past its last does. */
+export function focusFirstInLayer(node: HTMLElement): void {
+    const panel = layerHolding(node.ownerDocument, node)?.panel();
+    if (panel) {
+        focusElement(tabbablesIn(panel)[0]);
+    }
 }
 
 function ownsKeys(target: EventTarget | null): boolean {

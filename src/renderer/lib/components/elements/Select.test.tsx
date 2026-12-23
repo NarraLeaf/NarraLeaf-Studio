@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Select } from "./Select";
+import { Combobox, Select } from "./Select";
 
 afterEach(cleanup);
 
@@ -182,5 +182,30 @@ describe("Select that starts open", () => {
         expect(onOpenChange).toHaveBeenLastCalledWith(true);
         fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
         expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    });
+});
+
+describe("Combobox whose list is portaled", () => {
+    it("draws the list outside the box the field sits in, takes a pick from it, and closes on a press elsewhere", () => {
+        const onChange = vi.fn();
+        const { container } = render(
+            <div style={{ overflow: "hidden", height: 20 }}>
+                <Combobox options={OPTIONS} value="a" onChange={onChange} portalMenu />
+            </div>,
+        );
+        const input = container.querySelector("input")!;
+        fireEvent.focus(input);
+        const row = screen.getByText("Beta");
+        expect(container.contains(row)).toBe(false);
+        // The press that picks lands in the list: it is not a press somewhere else.
+        fireEvent.mouseDown(row);
+        fireEvent.click(row);
+        expect(onChange).toHaveBeenCalledWith("b");
+
+        fireEvent.focus(input);
+        fireEvent.change(input, { target: { value: "zzz" } });
+        expect(screen.queryByText("Beta")).toBeNull();
+        fireEvent.mouseDown(document.body);
+        expect(input.value).toBe("Alpha");
     });
 });

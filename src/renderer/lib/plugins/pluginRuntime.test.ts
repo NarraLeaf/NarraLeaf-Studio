@@ -98,8 +98,8 @@ describe("createPluginApp disposal", () => {
             unregisterAction: vi.fn(() => calls.push("unregisterAction")),
             registerActionGroup: vi.fn((_group: any) => calls.push("registerActionGroup")),
             unregisterActionGroup: vi.fn(() => calls.push("unregisterActionGroup")),
-            updateAction: vi.fn((_action: any) => undefined),
-            updateActionGroup: vi.fn((_group: any) => undefined),
+            updateActions: vi.fn((_actions: any[]) => undefined),
+            updateActionGroups: vi.fn((_groups: any[]) => undefined),
             closeEditorTabInGroup: vi.fn(),
         };
         const panelDisposer = vi.fn(() => calls.push("panelDisposer"));
@@ -180,13 +180,13 @@ describe("createPluginApp disposal", () => {
         expect(key.when(focus)).toBe(true);
         // Once for the two sets, and only for what an expression offers.
         await Promise.resolve();
-        expect(store.updateAction.mock.calls.map(call => call[0].id)).toEqual(["test-plugin.run"]);
-        expect(store.updateActionGroup.mock.calls.map(call => call[0].id)).toEqual(["test-plugin.menu"]);
+        expect(store.updateActions.mock.calls.map(call => call[0].map(action => action.id))).toEqual([["test-plugin.run"]]);
+        expect(store.updateActionGroups.mock.calls.map(call => call[0].map(group => group.id))).toEqual([["test-plugin.menu"]]);
 
         // Setting a key to what it already holds draws nothing again.
         app.services.ui.context.set("demo.ready", true);
         await Promise.resolve();
-        expect(store.updateAction).toHaveBeenCalledTimes(1);
+        expect(store.updateActions).toHaveBeenCalledTimes(1);
 
         expect(() => app.services.ui.actions.register({ id: "test-plugin.bad", label: "Bad", onClick, when: "demo.ready =" }))
             .toThrow(/`=` is written `==`/);
@@ -194,12 +194,12 @@ describe("createPluginApp disposal", () => {
 
         // Nothing of an unloaded plugin is drawn again.
         dispose();
-        store.updateAction.mockClear();
-        store.updateActionGroup.mockClear();
+        store.updateActions.mockClear();
+        store.updateActionGroups.mockClear();
         app.services.ui.context.set("demo.ready", false);
         await Promise.resolve();
-        expect(store.updateAction).not.toHaveBeenCalled();
-        expect(store.updateActionGroup).not.toHaveBeenCalled();
+        expect(store.updateActions).not.toHaveBeenCalled();
+        expect(store.updateActionGroups).not.toHaveBeenCalled();
     });
 
     it("reclaims panel, action, group, keybinding, widget, and dynamic-source registrations in reverse order", () => {
@@ -264,6 +264,22 @@ describe("createPluginApp disposal", () => {
 
         dispose();
         expect(storyActionDisposer).toHaveBeenCalledTimes(1);
+    });
+
+    it("undoes a registration once, whether the plugin takes it back or the plugin goes", () => {
+        const { ctx, storyActionDisposer } = createFakeContext();
+        const { app, dispose } = createPluginApp(ctx, descriptor, {} as PluginApp["privileged"]);
+        const action = { id: "test-plugin.a", label: "A", createBlock: vi.fn() } as never;
+        for (let round = 0; round < 50; round += 1) {
+            void app.services.story.actions.register(action)();
+        }
+        const standing = app.services.story.actions.register(action);
+        expect(storyActionDisposer).toHaveBeenCalledTimes(50);
+        // Nothing is left of the fifty to be undone again, over whatever holds their id by now.
+        dispose();
+        expect(storyActionDisposer).toHaveBeenCalledTimes(51);
+        void standing();
+        expect(storyActionDisposer).toHaveBeenCalledTimes(51);
     });
 
     it("rejects blueprint node registrations not declared in manifest contributes", () => {
