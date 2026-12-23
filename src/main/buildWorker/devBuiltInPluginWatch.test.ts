@@ -68,7 +68,7 @@ Module._load = function(request, parent, isMain) {
     return actualLoad.call(this, request, parent, isMain);
 };
 `);
-        const { stdout } = await execFileAsync(process.execPath, ["--require", preload, path.join(root, "project/app/dev-electron.js"), "--window-tag=dev-plugin-watch-test"], { timeout: 5000 });
+        const { stdout } = await execFileAsync(process.execPath, ["--require", preload, path.join(root, "project/app/dev-electron.js"), "--window-tag=dev-plugin-watch-test", "--show-windows"], { timeout: 5000 });
         expect(stdout).toContain("plugin builds 3 maximum running 1");
     } finally {
         await rm(temp, { recursive: true, force: true });
