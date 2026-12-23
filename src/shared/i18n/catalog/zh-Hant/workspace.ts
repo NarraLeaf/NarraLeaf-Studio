@@ -215,6 +215,8 @@ export const workspace = {
             auditionFilterApproved: "已審聽",
             auditionFilterPending: "待審聽",
             filterSpeakerAll: "全部角色",
+            selectAllSpeakers: "全選",
+            deselectAllSpeakers: "取消全選",
             speakerFilterLabel: "角色",
             searchPlaceholder: "搜尋台詞",
             narrationSpeaker: "旁白",

@@ -685,7 +685,7 @@ function ComposerReference({
         <div
             className="flex max-w-full min-w-0 items-center gap-1 rounded-lg border border-edge bg-fill-subtle px-2 py-1.5"
             data-sidechat-draft-reference={reference.kind}
-            title={reference.subtitle ? `${reference.name} · ${reference.subtitle}` : reference.name}
+            data-tip={reference.subtitle ? `${reference.name} · ${reference.subtitle}` : reference.name}
         >
             <span className="shrink-0 text-fg-muted" aria-hidden>
                 {referenceIcon(reference)}
@@ -722,7 +722,7 @@ function MessageReferences({
                     key={`${referenceKey(reference)}:${index}`}
                     className="flex max-w-full min-w-0 items-center gap-1 rounded-md border border-edge bg-surface px-2 py-1 text-2xs"
                     data-sidechat-user-reference={reference.kind}
-                    title={reference.subtitle ? `${reference.name} · ${reference.subtitle}` : reference.name}
+                    data-tip={reference.subtitle ? `${reference.name} · ${reference.subtitle}` : reference.name}
                 >
                     <span className="shrink-0 text-fg-muted" aria-hidden>
                         {referenceIcon(reference)}

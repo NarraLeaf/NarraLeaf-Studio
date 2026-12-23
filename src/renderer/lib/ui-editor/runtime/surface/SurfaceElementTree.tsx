@@ -10,6 +10,7 @@ import {
     useState,
     type CSSProperties,
     type MouseEvent as ReactMouseEvent,
+    type RefObject,
     type ReactNode,
 } from "react";
 import { AnimatePresence, useIsPresent, useReducedMotion } from "motion/react";
@@ -1303,20 +1304,22 @@ function renderLinkedComponentInstanceContent(input: LinkedComponentInstanceCont
     if (!getUIComponentLink(input.instanceElement)) {
         return null;
     }
+    const dynamicSizing =
+        getEffectiveElementSizing(input.document, input.instanceElement, "width") !== "fixed"
+        || getEffectiveElementSizing(input.document, input.instanceElement, "height") !== "fixed";
+    if (!dynamicSizing) {
+        return renderLinkedComponentInstanceContentView(input, null, undefined);
+    }
     return <LinkedComponentInstanceContent {...input} />;
 }
 
 function LinkedComponentInstanceContent(input: LinkedComponentInstanceContentProps): ReactNode | null {
     const link = getUIComponentLink(input.instanceElement);
-    const dynamicSizing =
-        getEffectiveElementSizing(input.document, input.instanceElement, "width") !== "fixed"
-        || getEffectiveElementSizing(input.document, input.instanceElement, "height") !== "fixed";
     const viewportRef = useRef<HTMLDivElement | null>(null);
     const [measuredSize, setMeasuredSize] = useState<{ width: number; height: number } | null>(null);
 
     useLayoutEffect(() => {
-        if (!link || !dynamicSizing) {
-            setMeasuredSize(null);
+        if (!link) {
             return undefined;
         }
         const read = () => {
@@ -1342,8 +1345,17 @@ function LinkedComponentInstanceContent(input: LinkedComponentInstanceContentPro
             observer.observe(viewportRef.current);
         }
         return () => observer.disconnect();
-    }, [dynamicSizing, link?.componentId]);
+    }, [link?.componentId]);
 
+    return renderLinkedComponentInstanceContentView(input, measuredSize, viewportRef);
+}
+
+function renderLinkedComponentInstanceContentView(
+    input: LinkedComponentInstanceContentProps,
+    measuredSize: { width: number; height: number } | null,
+    viewportRef: RefObject<HTMLDivElement | null> | undefined,
+): ReactNode | null {
+    const link = getUIComponentLink(input.instanceElement);
     if (!link) {
         return null;
     }
@@ -1367,11 +1379,11 @@ function LinkedComponentInstanceContent(input: LinkedComponentInstanceContentPro
     const rootHeight = virtualSurface.designSize.height;
     const instanceWidth = Math.max(
         1,
-        dynamicSizing && measuredSize ? measuredSize.width : Math.abs(input.instanceElement.layout.width),
+        measuredSize ? measuredSize.width : Math.abs(input.instanceElement.layout.width),
     );
     const instanceHeight = Math.max(
         1,
-        dynamicSizing && measuredSize ? measuredSize.height : Math.abs(input.instanceElement.layout.height),
+        measuredSize ? measuredSize.height : Math.abs(input.instanceElement.layout.height),
     );
     const componentInstanceKey = buildUIComponentInstanceKey(input.instanceKey, input.instanceElement.id);
     // The one point that holds both the instance element and the document, so the one point that can

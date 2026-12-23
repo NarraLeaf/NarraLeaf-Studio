@@ -46,8 +46,15 @@ export const TEXT_EFFECTS_MESSAGES = {
         },
         "zh-Hant": {
             shake: "抖動",
+            wave: "波浪",
+            pulse: "脈動",
+            size: "動態字型大小",
+            tip: "詞條提示",
             intensity: "強度",
             speed: "速度",
+            amount: "幅度",
+            title: "標題",
+            body: "內容",
         },
     },
 } as const;

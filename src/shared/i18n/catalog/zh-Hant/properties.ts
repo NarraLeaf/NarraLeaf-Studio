@@ -81,7 +81,7 @@ export const properties = {
         fill: "填滿容器",
         sizingMode: "尺寸模式",
         positioning: "定位方式",
-        positioningTip: "自動佈局會讓此圖層參與父級排列；絕對定位會脫離排列並改由 X、Y 定位。",
+        positioningTip: "自動佈局會讓此圖層參與父級排列；絕對定位會脫離排列並改由 X、Y 定位",
         positioningAuto: "自動佈局",
         positioningAbsolute: "絕對定位",
     },
