@@ -51,6 +51,7 @@ const lore = vi.hoisted(() => {
                 step(`writeRemote ${url ?? "null"}`, undefined),
             publishToRemote: async (_globals: unknown, options: { url: string; repositoryId: string }) =>
                 step(`publishToRemote ${options.url} ${options.repositoryId}`, undefined),
+            readServerSessions: async () => [{ userId: "u1", authUrl: "https://team.example.lan:54080" }],
             pushToRemote: async () => step("push", { branch: "main", alreadyPushed: false }),
         },
         /** What `readRemote` answers, for the one case that has a server already. */
@@ -487,5 +488,27 @@ describe("whose sign-in publishing uses", () => {
             .rejects.toMatchObject({ code: "vcs/project-distrusted" });
         expect(asker).not.toHaveBeenCalled();
         expect(lore.calls).toEqual([]);
+    });
+});
+
+describe("connecting a project while something else reads it", () => {
+    it("leaves no session open on the address it replaced", async () => {
+        // The panels read the project again the moment it uses a sign-in, which is while a
+        // reconnect is closing the session to write the address.
+        const written = vi.spyOn(lore.backend, "writeRemote").mockImplementation(async (_root, url) => { lore.remote.value = url; });
+        let reading: Promise<unknown> | undefined;
+        const closing = vi.spyOn(lore.backend, "closeStore").mockImplementation(async () => {
+            reading ??= manager.getServerSession(PROJECT);
+        });
+        try {
+            await manager.useServerSession(PROJECT, ORIGIN);
+            await manager.setRemote(PROJECT, `${ORIGIN}/driftwood`);
+            await reading;
+            expect(reading).toBeDefined();
+            await expect(manager.getServerSession(PROJECT)).resolves.toMatchObject({ session: { remoteOrigin: ORIGIN } });
+        } finally {
+            written.mockRestore();
+            closing.mockRestore();
+        }
     });
 });

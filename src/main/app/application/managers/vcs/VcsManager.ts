@@ -2171,6 +2171,10 @@ export class VcsManager extends Manager {
         await this.closeProject(projectPath);
         return this.serialize(projectPath, async () => {
             const backend = await this.requireBackend();
+            // A read that queued while the session was closing ran before this, and opened another
+            // on the address about to be replaced. Kept, it went on answering for the old one: a
+            // project just connected read as having no sign-in at its server.
+            await this.releaseOpened(projectKey(projectPath));
             await backend.writeRemote(root, url);
             if (!url || !repositoryId) {
                 this.app.logger.info("[Vcs] Disconnected from server", root);
@@ -3948,17 +3952,23 @@ export class VcsManager extends Manager {
         // `sessionFor` yet, so both maps are still empty while a session is on its way.
         if (!session && !this.opening.has(key) && !this.operations.has(key)) return;
         this.sessions.delete(key);
-        return this.serialize(projectPath, async () => {
-            // An open that is in flight right now was started outside the queue, so it settles on
-            // its own rather than behind this task. Awaited for its settlement, not its value: a
-            // failed open has already released its own handle.
-            const opening = this.opening.get(key);
-            if (opening) await opening.catch(() => undefined);
-            const late = this.sessions.get(key);
-            this.sessions.delete(key);
-            if (session) await this.releaseSession(session);
-            if (late && late !== session) await this.releaseSession(late);
-        });
+        return this.serialize(projectPath, () => this.releaseOpened(key, session));
+    }
+
+    /**
+     * Release `known` and whatever else the project has open or opening. Run with exclusive access.
+     *
+     * An open that is in flight was started outside the queue, so it settles on its own rather than
+     * behind this. Awaited for its settlement, not its value: a failed open has already released
+     * its own handle.
+     */
+    private async releaseOpened(key: string, known?: VcsSession): Promise<void> {
+        const opening = this.opening.get(key);
+        if (opening) await opening.catch(() => undefined);
+        const late = this.sessions.get(key);
+        this.sessions.delete(key);
+        if (known) await this.releaseSession(known);
+        if (late && late !== known) await this.releaseSession(late);
     }
 
     /** The teardown itself, run with exclusive access to the project - see {@link closeProject}. */
