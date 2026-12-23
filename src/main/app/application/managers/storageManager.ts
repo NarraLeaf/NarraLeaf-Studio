@@ -9,6 +9,7 @@ import crypto from "crypto";
 import type { FileHandle } from "fs/promises";
 import { app as electronApp } from "electron";
 import { unpatchedFsPromises as fs } from "../../../utils/unpatchedFs";
+import { loadKoffi } from "../../../utils/koffi";
 import { resolvePhysicalPath } from "../../../utils/physicalPath";
 import path from "path";
 import { PersistentState } from "../../../../shared/utils/persistentState";
@@ -24,7 +25,7 @@ let getWindowsHandlePath: ((fd: number) => string | null) | undefined;
 
 async function windowsPathFromFileHandle(fd: number): Promise<string | null> {
     if (!getWindowsHandlePath) {
-        const koffi = await import("koffi");
+        const koffi = await loadKoffi();
         const getOsHandle = koffi.load(null).func("uv_get_osfhandle", "intptr_t", ["int"]);
         const getFinalPath = koffi.load("kernel32.dll").func(
             "GetFinalPathNameByHandleW", "uint32_t", ["intptr_t", "void *", "uint32_t", "uint32_t"],
@@ -248,7 +249,7 @@ export class StorageManager extends Manager {
             let openedPath: string;
             if (process.platform === "darwin") {
                 if (!getDarwinHandlePath) {
-                    const koffi = await import("koffi");
+                    const koffi = await loadKoffi();
                     getDarwinHandlePath = koffi.load(null).func("fcntl", "int", ["int", "int", "..."]);
                 }
                 const buffer = Buffer.alloc(1024);

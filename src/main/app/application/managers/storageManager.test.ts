@@ -167,6 +167,28 @@ describe("StorageManager filesystem policy", () => {
         )).resolves.toBe(true);
     });
 
+    it("allows a directory-grant read of a file inside the folder, and refuses one outside it", async () => {
+        const root = path.join(tempDir, "model");
+        await fs.mkdir(root);
+        const inside = path.join(root, "texture.png");
+        const outside = path.join(tempDir, "beside.txt");
+        await fs.writeFile(inside, "content");
+        await fs.writeFile(outside, "content");
+        const warn = vi.fn();
+        const manager = new StorageManager({ logger: { warn } } as any);
+        const hash = await manager.allocateDirectoryHash(root, 1);
+        for (const [file, allowed] of [[inside, true], [outside, false]] as const) {
+            const handle = await fs.open(file, "r");
+            try {
+                await expect(manager.isDirectoryGrantHandleAllowed(manager.get(hash)!, handle)).resolves.toBe(allowed);
+            } finally {
+                await handle.close();
+            }
+        }
+        // Refused for where it is, not because the check could not be made.
+        expect(warn).not.toHaveBeenCalled();
+    });
+
     it.runIf(process.platform === "darwin" || process.platform === "linux")("refuses a directory-grant read when the Windows handle resolver is unavailable", async () => {
         const root = path.join(tempDir, "project");
         await fs.mkdir(root);
