@@ -870,7 +870,14 @@ export type VcsServerCapability = TeamCapability;
  * server of this kind. Only the second is a question for the author.
  */
 export type VcsServerProbe =
-    /** It answered and this machine already trusts it. */
+    /**
+     * It answered and this machine already trusts it.
+     *
+     * `discovery` is the server's description of itself: its sign-in address and its data address
+     * name one host, and that host is the one `address` names. `address` is usually the one that
+     * was typed, and is the described one where they differ - a server reached by one name that
+     * describes itself by another is asked again under the name it gave, and this is that answer.
+     */
     | { kind: "ready"; address: string; discovery: VcsServerDiscovery }
     /**
      * It answered, and its certificate chains to an authority this machine does not
@@ -1107,41 +1114,6 @@ export type VcsSignInProblem =
     | { kind: "refused"; detail: string }
     /** Anything else, with whatever the backend said. */
     | { kind: "unknown"; detail: string };
-
-/**
- * What a completed sign-in came to, including whether the two ends can work together.
- *
- * The compatibility verdict is deliberately a word rather than a version string. Studio
- * pins a client library and a server runs whatever its operator installed; a pair of
- * numbers on screen asks the author to know which pairs are good, which is not knowledge
- * they have. So the sign-in ends by actually reaching the server's data port and reports
- * what happened.
- */
-export type VcsServerReach =
-    /** Signed in, and the server answered a repository read. */
-    | "ready"
-    /** Signed in, but the server will not give this account this project. */
-    | "notPermitted"
-    /** Signed in, and the data port did not answer. */
-    | "dataPortSilent";
-
-export interface VcsSignInResult {
-    session: VcsServerSession;
-    reach: VcsServerReach;
-}
-
-/**
- * What a sign-in attempt came to, success or refusal alike.
- *
- * A refusal is DATA rather than a thrown error, and that is the whole reason this shape
- * exists: an untrusted certificate and a token that has expired are ordinary answers a
- * person acts on, not faults, and each of them needs a different sentence. Carrying the
- * reason as a code lets the interface say that sentence in the reader's own language
- * instead of relaying an English one from the backend.
- */
-export type VcsSignInOutcome =
-    | ({ ok: true } & VcsSignInResult)
-    | { ok: false; problem: VcsSignInProblem };
 
 /**
  * What adding a server came to.

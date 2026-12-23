@@ -31,6 +31,7 @@ import {
     StoryTextSegment,
     StoryTransformSequenceProps,
 } from "@shared/types/story";
+import { isForbiddenRecordKey, ownEntry } from "@shared/utils/recordKeys";
 import { assertValidStoryEntityId, assertValidStoryId, isValidStoryEntityId, isValidStoryId } from "@shared/utils/storyId";
 import { migrateStoryDocumentToLatest, STORY_DOCUMENT_MIN_SUPPORTED_VERSION, type StoryMigrationOptions } from "@shared/story/migrateStoryDocument";
 import {
@@ -318,7 +319,7 @@ export function normalizeStoryDocument(
         // Follow the same lists as the compiler, even when a row's parentId is stale.
         const check = (parent: StoryBlock | null, ids: StoryBlockId[]) => {
             for (const blockId of ids) {
-                const child = scene.blocks[blockId];
+                const child = ownEntry(scene.blocks, blockId);
                 if (child && !canPlaceBlockUnder(parent, child)) {
                     report({ sceneId: scene.id, parentId: parent?.id ?? null, blockId });
                 }
@@ -394,7 +395,7 @@ function assertBlockPlacement(
     parentId: StoryBlockId | null,
     pending?: ReadonlyMap<StoryBlockId, StoryBlock>,
 ): void {
-    const parent = parentId === null ? null : pending?.get(parentId) ?? scene.blocks[parentId];
+    const parent = parentId === null ? null : pending?.get(parentId) ?? ownEntry(scene.blocks, parentId);
     if (parentId !== null && !parent) {
         throw new Error("Target parent block not found");
     }
@@ -415,7 +416,12 @@ function assertBlockInsertAllowed(
         throw new Error("Jump blocks cannot have children");
     }
     assertBlockPlacement(scene, block, target.parentId, pending);
-    if (scene.blocks[block.id] || pending?.has(block.id)) {
+    if (isForbiddenRecordKey(block.id)) {
+        // Refused the way a row that is already there is. Two of these ids always were, because a
+        // plain object answers for them without holding them; see `recordKeys.ts`.
+        throw new Error(`A block cannot be filed under this id: ${String(block.id)}`);
+    }
+    if (ownEntry(scene.blocks, block.id) || pending?.has(block.id)) {
         throw new Error(`Block already exists: ${block.id}`);
     }
 }
@@ -445,13 +451,13 @@ function insertValidatedBlock(scene: StoryScene, block: StoryBlock, target: Bloc
     block.childrenIds = [];
     scene.blocks[block.id] = block;
     const siblings = target.parentId
-        ? scene.blocks[target.parentId].childrenIds
+        ? ownEntry(scene.blocks, target.parentId)!.childrenIds
         : scene.rootBlockIds;
     insertId(siblings, block.id, target.beforeBlockId ?? null);
 }
 
 export function updateBlockPayload(scene: StoryScene, blockId: StoryBlockId, nextPayload: StoryBlock["payload"]): void {
-    const block = scene.blocks[blockId];
+    const block = ownEntry(scene.blocks, blockId);
     if (!block) {
         throw new Error(`Block not found: ${blockId}`);
     }
@@ -459,12 +465,12 @@ export function updateBlockPayload(scene: StoryScene, blockId: StoryBlockId, nex
 }
 
 export function deleteBlockFromScene(scene: StoryScene, blockId: StoryBlockId): void {
-    const block = scene.blocks[blockId];
+    const block = ownEntry(scene.blocks, blockId);
     if (!block) {
         return;
     }
     const ids = collectBlockSubtree(scene, blockId);
-    const siblings = block.parentId ? scene.blocks[block.parentId]?.childrenIds : scene.rootBlockIds;
+    const siblings = block.parentId ? ownEntry(scene.blocks, block.parentId)?.childrenIds : scene.rootBlockIds;
     if (siblings) {
         removeId(siblings, blockId);
     }
@@ -478,11 +484,12 @@ function assertBlockMoveAllowed(
     blockId: StoryBlockId,
     target: { parentId: StoryBlockId | null; beforeBlockId?: StoryBlockId | null },
 ): void {
-    if (!scene.blocks[blockId]) {
+    const block = ownEntry(scene.blocks, blockId);
+    if (!block) {
         throw new Error(`Block not found: ${blockId}`);
     }
-    assertBlockPlacement(scene, scene.blocks[blockId], target.parentId);
-    if (target.parentId && collectBlockSubtree(scene, blockId).includes(target.parentId)) {
+    assertBlockPlacement(scene, block, target.parentId);
+    if (target.parentId && collectBlockSubtree(scene, blockId).has(target.parentId)) {
         throw new Error("Cannot move a block into its own subtree");
     }
 }
@@ -493,13 +500,22 @@ export function moveBlockInScene(
     target: { parentId: StoryBlockId | null; beforeBlockId?: StoryBlockId | null },
 ): void {
     assertBlockMoveAllowed(scene, blockId, target);
-    const block = scene.blocks[blockId];
-    const oldSiblings = block.parentId ? scene.blocks[block.parentId]?.childrenIds : scene.rootBlockIds;
+    moveValidatedBlock(scene, blockId, target);
+}
+
+/** The move itself, for a caller that has just asked {@link assertBlockMoveAllowed} of this very tree. */
+function moveValidatedBlock(
+    scene: StoryScene,
+    blockId: StoryBlockId,
+    target: { parentId: StoryBlockId | null; beforeBlockId?: StoryBlockId | null },
+): void {
+    const block = ownEntry(scene.blocks, blockId)!;
+    const oldSiblings = block.parentId ? ownEntry(scene.blocks, block.parentId)?.childrenIds : scene.rootBlockIds;
     if (oldSiblings) {
         removeId(oldSiblings, blockId);
     }
     block.parentId = target.parentId;
-    const nextSiblings = target.parentId ? scene.blocks[target.parentId].childrenIds : scene.rootBlockIds;
+    const nextSiblings = target.parentId ? ownEntry(scene.blocks, target.parentId)!.childrenIds : scene.rootBlockIds;
     insertId(nextSiblings, blockId, target.beforeBlockId ?? null);
 }
 
@@ -515,6 +531,12 @@ export function moveBlockInScene(
  *
  * Validated whole before anything moves. A half-applied move would leave the document mutated with the
  * change event never emitted — the editor would be showing a scene that no longer exists.
+ *
+ * A block named more than once in a group is moved once, where it was named last: every naming
+ * lands it in front of the same anchor, so only the last one decides where it ends up, and the
+ * earlier ones were work for nothing. That work is why they are dropped. The lists arrive from other
+ * machines, and one that named a single wide group twelve thousand times held every machine
+ * applying it for as long as twelve thousand walks of that group take.
  */
 export function moveBlocksInScene(
     scene: StoryScene,
@@ -524,28 +546,46 @@ export function moveBlocksInScene(
     // detach one, which makes a move that is invalid against the starting tree valid. Replay those
     // moves in order, copying only blocks whose parent or children can change, and check each one
     // against the tree it will actually see rather than the one the batch started from.
-    const preview = moves.length > 1
+    const groups = moves.map(move => ({ blockIds: lastNamedOnce(move.blockIds), target: move.target }));
+    const preview = groups.length > 1
         ? { ...scene, rootBlockIds: [...scene.rootBlockIds], blocks: { ...scene.blocks } }
         : null;
-    for (const move of moves) {
+    for (const move of groups) {
         for (const blockId of move.blockIds) {
             assertBlockMoveAllowed(preview ?? scene, blockId, move.target);
             if (preview) {
-                for (const id of [blockId, preview.blocks[blockId].parentId, move.target.parentId]) {
-                    if (id && scene.blocks[id] && preview.blocks[id] === scene.blocks[id]) {
-                        const block = scene.blocks[id];
+                for (const id of [blockId, ownEntry(preview.blocks, blockId)!.parentId, move.target.parentId]) {
+                    // Only a row the scene itself holds: its own key in the copy, so writing it
+                    // there replaces that row and nothing else.
+                    const block = id ? ownEntry(scene.blocks, id) : undefined;
+                    if (id && block && ownEntry(preview.blocks, id) === block) {
                         preview.blocks[id] = { ...block, childrenIds: [...block.childrenIds] };
                     }
                 }
-                moveBlockInScene(preview, blockId, move.target);
+                // Asked of this tree a few lines up, and copying a block changes no answer.
+                moveValidatedBlock(preview, blockId, move.target);
             }
         }
     }
-    for (const move of moves) {
+    for (const move of groups) {
         for (const blockId of move.blockIds) {
             moveBlockInScene(scene, blockId, move.target);
         }
     }
+}
+
+/** `ids` with every id once, each where it was named last. */
+function lastNamedOnce(ids: readonly StoryBlockId[]): StoryBlockId[] {
+    const seen = new Set<StoryBlockId>();
+    const kept: StoryBlockId[] = [];
+    for (let index = ids.length - 1; index >= 0; index -= 1) {
+        const id = ids[index];
+        if (!seen.has(id)) {
+            seen.add(id);
+            kept.push(id);
+        }
+    }
+    return kept.reverse();
 }
 
 export function createTextId(generateId: StoryIdFactory): StoryTextId {
@@ -1002,14 +1042,21 @@ function removeId(ids: string[], id: string): void {
     }
 }
 
-function collectBlockSubtree(scene: StoryScene, blockId: StoryBlockId): StoryBlockId[] {
-    const ids: StoryBlockId[] = [];
+/**
+ * A block and everything under it, in the order a walk down the tree meets them.
+ *
+ * A set, because the walk asks "have I been here" once per block: asked of a list, a group of ten
+ * thousand rows cost fifty million comparisons to walk once, and every machine following a team
+ * project walks whatever another member's operation names.
+ */
+function collectBlockSubtree(scene: StoryScene, blockId: StoryBlockId): Set<StoryBlockId> {
+    const ids = new Set<StoryBlockId>();
     const visit = (id: StoryBlockId) => {
-        if (ids.includes(id)) {
+        if (ids.has(id)) {
             return;
         }
-        ids.push(id);
-        scene.blocks[id]?.childrenIds.forEach(visit);
+        ids.add(id);
+        ownEntry(scene.blocks, id)?.childrenIds.forEach(visit);
     };
     visit(blockId);
     return ids;
@@ -1091,7 +1138,7 @@ export function isBlockDisabled(scene: StoryScene, block: StoryBlock): boolean {
             break;
         }
         seen.add(current.id);
-        current = scene.blocks[current.parentId];
+        current = ownEntry(scene.blocks, current.parentId);
     }
     return false;
 }
@@ -1339,7 +1386,7 @@ export function bindRowsToCharacter(
         return edits;
     }
     for (const row of rows) {
-        const block = document.scenes[row.sceneId]?.blocks[row.blockId];
+        const block = ownEntry(ownEntry(document.scenes, row.sceneId)?.blocks, row.blockId);
         if (!block || block.kind !== "nodeAction" || block.payload.action !== "dialogue") {
             continue;
         }
@@ -1396,7 +1443,7 @@ export function setSpeakerOnBlocks(
     const rows: StoryDialogueRowRef[] = [];
     for (const scene of Object.values(document.scenes)) {
         for (const blockId of wanted) {
-            const block = scene.blocks[blockId];
+            const block = ownEntry(scene.blocks, blockId);
             if (block?.kind === "nodeAction" && block.payload.action === "dialogue") {
                 rows.push({ sceneId: scene.id, blockId });
             }
@@ -1480,7 +1527,7 @@ export function setRowsSpeakerName(
         return edits;
     }
     for (const row of rows) {
-        const block = document.scenes[row.sceneId]?.blocks[row.blockId];
+        const block = ownEntry(ownEntry(document.scenes, row.sceneId)?.blocks, row.blockId);
         if (!block || block.kind !== "nodeAction" || block.payload.action !== "dialogue") {
             continue;
         }

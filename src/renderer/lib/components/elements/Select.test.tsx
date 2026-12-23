@@ -239,3 +239,31 @@ describe("Select closing on outside input", () => {
         expect(screen.queryByText("Beta")).toBeNull();
     });
 });
+
+/**
+ * A select that is put on screen because its list was asked for: the one Studio draws over a
+ * plugin's view, in place of the closed select the plugin drew there.
+ */
+describe("Select that starts open", () => {
+    it("shows its list at once, and says when it closes - but not that it started open", () => {
+        const onOpenChange = vi.fn();
+        const onChange = vi.fn();
+        render(<Select options={OPTIONS} value="a" defaultOpen onOpenChange={onOpenChange} onChange={onChange} />);
+        expect(screen.getByText("Beta")).toBeTruthy();
+        expect(onOpenChange).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByText("Beta"));
+        expect(onChange).toHaveBeenCalledWith("b");
+        expect(onOpenChange).toHaveBeenCalledTimes(1);
+        expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it("says when an ordinary select opens and closes", () => {
+        const onOpenChange = vi.fn();
+        render(<Select options={OPTIONS} value="a" onOpenChange={onOpenChange} />);
+        openMenu();
+        expect(onOpenChange).toHaveBeenLastCalledWith(true);
+        fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+        expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    });
+});

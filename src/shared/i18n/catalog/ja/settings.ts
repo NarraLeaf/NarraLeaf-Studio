@@ -736,6 +736,7 @@ export const settings = {
         planSummary: "変更 {change} 件、すでに同じ {same} 件、対象外 {skipped} 件",
         skippedUnknown: "{key}：このバージョンの Studio にその設定はない",
         skippedInvalid: "{key}：{reason}",
+        skippedKept: "{key}：この端末の設定を保持する",
         team: {
             hint: "Team にサインインしていれば、この設定をサーバーに保存し、別の端末で同じアカウントにサインインして復元できる",
             server: "Team サーバー",

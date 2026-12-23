@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AgentCallResult, PluginAgentApprovalRequest, PluginAgentToolSummary } from "narraleaf-studio/plugin";
+import type { AgentCallResult, PluginAgentApprovalNotice, PluginAgentToolSummary } from "narraleaf-studio/plugin";
 import { MAX_MESSAGE_IMAGES } from "./attachments";
 import { compactMessagesInMemory, messagesForRequest, modifiedTargets, runExchange, type SidechatActivity, type SidechatTurnView, type ToolsBridge } from "./conversation";
 import { SidechatError, type SidechatEvent, type SidechatMessage, type SidechatPart, type SidechatProvider, type SidechatToolContent, type SidechatTurn, type SidechatUserAttachment } from "./providers";
@@ -795,39 +795,32 @@ describe("nothing the loop does", () => {
     });
 });
 
-describe("a write approval card", () => {
-    it("publishes the pending approval, lets the tool wait, and hands a correction back to the model", async () => {
+describe("a write waiting for the author", () => {
+    it("shows the call as waiting while Studio asks, and hands a correction back to the model", async () => {
         const { provider, requests } = scriptedProvider([
             turn([call("c1", "story_apply", { source: "hallway" })], "tool_use"),
             turn([text("Revised.")]),
         ]);
         const callControl: { resolve: ((value: { success: true; data: AgentCallResult }) => void) | null } = { resolve: null };
-        const approvalBridge: { handler: ((request: PluginAgentApprovalRequest) => void) | null } = { handler: null };
+        const approvalBridge: { handler: ((notice: PluginAgentApprovalNotice) => void) | null } = { handler: null };
         const cancel = vi.fn();
-        const request: PluginAgentApprovalRequest = {
-            approvalId: "approval-1",
-            pluginId: "narraleaf.sidechat",
-            tool: "story_apply",
-            title: "Write a scene",
-            project: "game",
-            summary: "source: hallway",
-            detail: "source:\nhallway",
-        };
+        // All the page is told: which tool is waiting. The question is in Studio's own window.
+        const notice: PluginAgentApprovalNotice = { pluginId: "narraleaf.sidechat", tool: "story_apply" };
         const tools: ToolsBridge = {
             list: async () => ({ success: true, data: { tools: TOOLS } }),
-            onApproval: handler => {
+            onAwaitingApproval: handler => {
                 approvalBridge.handler = handler;
                 return { cancel };
             },
             call: async () => {
-                approvalBridge.handler?.(request);
+                approvalBridge.handler?.(notice);
                 return new Promise(resolve => {
                     callControl.resolve = resolve;
                 });
             },
             cancel: async () => undefined,
         };
-        const views: { state: string; tools: { state: string; approval?: unknown }[] }[] = [];
+        const views: { state: string; tools: Record<string, unknown>[] }[] = [];
         const messages: SidechatMessage[] = [];
         const running = runExchange({
             protocol: "openai",
@@ -836,12 +829,13 @@ describe("a write approval card", () => {
             messages,
             text: "go",
             signal: new AbortController().signal,
-            onView: view => views.push({ state: view.state, tools: view.tools.map(tool => ({ state: tool.state, approval: tool.approval })) }),
+            onView: view => views.push({ state: view.state, tools: view.tools.map(tool => ({ ...tool })) }),
             titleOf: name => name,
         });
         await vi.waitFor(() => expect(views.some(view => view.tools.some(tool => tool.state === "awaiting_approval"))).toBe(true));
         const pending = views.find(view => view.tools.some(tool => tool.state === "awaiting_approval"))!;
-        expect(pending.tools[0].approval).toEqual(request);
+        // The row carries the call's own name and title and nothing of the question.
+        expect(Object.keys(pending.tools[0]).sort()).toEqual(["id", "name", "state", "title"]);
         callControl.resolve!({
             success: true,
             data: {

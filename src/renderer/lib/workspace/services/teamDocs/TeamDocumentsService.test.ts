@@ -1,0 +1,299 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TeamConnection } from "@shared/types/team";
+import { KERNEL_VERSION } from "@shared/authority/kernel";
+import { createEmptyStoryDocument } from "@shared/story/storyModel";
+import { applyStoryOpToDocument } from "@shared/story/applyStoryOp";
+import type { StoryBlock, StoryDocument } from "@shared/types/story";
+import type { DocumentSource } from "@shared/documents/documentSource";
+import { pushProjectDocumentSource, readProjectDataFromSource } from "@/lib/app/documentSource";
+import type { WorkspaceFreezeReason } from "@/lib/app/writeFreeze";
+import { Services, type WorkspaceContext } from "../services";
+import { TeamDocumentsService } from "./TeamDocumentsService";
+import type { TeamDocSync } from "./teamDocSync";
+
+const team = vi.hoisted(() => ({
+    /** Where the connection stands when the project asks for it. */
+    connection: null as unknown,
+    connected: new Set<(message: unknown) => void>(),
+    calls: [] as Array<{ method: string; params: Record<string, unknown> }>,
+    answer: (_method: string, _params: Record<string, unknown>): unknown => ({ ok: false, problem: { kind: "offline" } }),
+}));
+
+vi.mock("@/lib/app/bridge", () => ({
+    getInterface: () => ({
+        team: {
+            open: async () => ({ success: true, data: team.connection }),
+            onConnectionChanged: (listener: (message: unknown) => void) => {
+                team.connected.add(listener);
+                return { cancel: () => team.connected.delete(listener) };
+            },
+            subscribe: async () => ({ success: true }),
+            unsubscribe: async () => ({ success: true }),
+            onEvent: () => ({ cancel: () => undefined }),
+        },
+    }),
+}));
+vi.mock("@/lib/team/teamCall", () => ({
+    announceClient: async () => ({ ok: true }),
+    teamCall: async (_remote: string, method: string, params: Record<string, unknown>) => {
+        team.calls.push({ method, params });
+        return team.answer(method, params);
+    },
+}));
+vi.mock("./teamFilePorts", () => ({
+    resumeTeamTransfers: async () => undefined,
+    createTeamFilePorts: () => ({
+        list: async () => [],
+        read: async () => null,
+        flush: async () => undefined,
+        reload: async () => undefined,
+        digest: async () => "",
+        observe: () => () => undefined,
+    }),
+}));
+vi.mock("./teamDocWiring", () => ({
+    TeamDocWiring: class {
+        public install(): void {}
+        public apply(): void {}
+        public abandoned(): boolean { return true; }
+        public show(): void {}
+    },
+}));
+
+describe("a project opened before its server has answered", () => {
+    const REMOTE = "lore://team.example";
+    const PROJECT = "project-1";
+    const NOW = "2026-12-21T00:00:00.000Z";
+    const STORY = "00000000-0000-4000-8000-000000000001";
+    const connection = (state: TeamConnection["state"], capabilities: string[] = state === "ready" ? ["documents"] : []) => ({
+        remoteOrigin: REMOTE, state, capabilities, since: 0, ...(state === "ready" ? { session: "link-1" } : {}),
+    });
+    const connect = (to: ReturnType<typeof connection>) => {
+        for (const listener of [...team.connected]) listener({ connection: to });
+    };
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+
+    beforeEach(() => {
+        team.connected.clear();
+        team.calls.length = 0;
+        team.answer = (method, params) => {
+            if (method === "doc.head") return { ok: true, value: { kernel: KERNEL_VERSION, compatible: true, session: "link-1", seq: 4, prunedThrough: 0, mayEdit: true } };
+            if (method === "doc.changes") return { ok: true, value: { seq: 4, effects: [] } };
+            if (method === "doc.intent") return { ok: true, value: { effect: { seq: 5, clientId: params.clientId, document: params.document, op: params.op, by: "ada", at: NOW } } };
+            return { ok: false, problem: { kind: "unsupported" } };
+        };
+    });
+
+    /** A workspace on that server, with `store` as the last session left it. */
+    function workspace(store: unknown, signedIn = true) {
+        let next = 100;
+        const world = {
+            store,
+            story: createEmptyStoryDocument({ id: STORY, name: "Story", now: NOW, generateId: () => `00000000-0000-4000-8000-${(++next).toString(16).padStart(12, "0")}` }) as StoryDocument,
+            write(id: string) {
+                const block = { id, kind: "nodeAction", parentId: null, childrenIds: [], payload: { action: "narration", text: { textId: `t-${id}`, role: "narration", value: id } } } as unknown as StoryBlock;
+                applyStoryOpToDocument(world.story, { op: "insert-block", sceneId: Object.keys(world.story.scenes)[0]!, block, target: { parentId: null } } as never, { now: NOW });
+            },
+        };
+        const services: Partial<Record<Services, unknown>> = {
+            [Services.VersionControl]: {
+                getInfo: async () => ({ repositoryId: PROJECT }),
+                getRemote: async () => `${REMOTE}/${PROJECT}`,
+                getServerSession: async () => (signedIn ? {} : null),
+                setTeamManaged: () => undefined,
+                commit: async () => ({ revision: "r1" }),
+            },
+            [Services.Story]: {
+                loadAllStories: async () => undefined,
+                snapshotLoadedDocuments: () => ({ [STORY]: structuredClone(world.story) }),
+                restoreTeamDocuments: (stories: Record<string, StoryDocument>) => { world.story = structuredClone(stories[STORY]!); },
+                listStories: () => [{ id: STORY, name: "Story" }],
+                flushPendingChanges: async () => undefined,
+            },
+            [Services.ServiceAssets]: { readStore: async () => ({ ok: true, data: structuredClone(world.store) }) },
+            [Services.FileSystem]: {
+                createDir: async () => ({ ok: true }),
+                write: async (_path: string, text: string) => { world.store = JSON.parse(text); return { ok: true }; },
+            },
+            [Services.WorkspaceFreeze]: { getReason: () => null, onChanged: () => () => undefined, thaw: () => undefined },
+            [Services.UI]: { notifications: { warning: () => undefined, info: () => undefined } },
+            [Services.History]: { setManagedScopes: () => undefined },
+        };
+        const ctx = {
+            commandLineRun: false,
+            project: { getConfig: () => ({ projectPath: "/project" }), resolve: (...parts: string[]) => parts.join("/") },
+            services: { get: (id: Services) => services[id] ?? {} },
+        } as unknown as WorkspaceContext;
+        const service = new TeamDocumentsService();
+        const open = () => (service as unknown as { init(ctx: WorkspaceContext, depend: () => Promise<void>): Promise<void> }).init(ctx, async () => undefined);
+        return { world, service, open, close: () => service.dispose(ctx) };
+    }
+    const followed = () => ({ version: 1, project: PROJECT, state: { seq: 4, files: {} } });
+    const sent = () => team.calls.filter(call => call.method === "doc.intent").map(call => call.params.op as { op: string; block?: { id: string } });
+
+    it("sends what the author wrote meanwhile once it does", async () => {
+        team.connection = connection("connecting");
+        const { world, service, open, close } = workspace(followed());
+        await open();
+        world.write("early");
+        await settle();
+        expect(service.getView()?.state).toBe("offline");
+        world.write("later");
+        connect(connection("ready"));
+        await vi.waitFor(() => expect(service.getView()?.state).toBe("online"));
+        expect(sent().map(op => op.block?.id).sort()).toEqual(["early", "later"]);
+        close();
+    });
+
+    it("keeps where the copy stood when the author is not signed in at all, for a session that is", async () => {
+        team.connection = connection("offline");
+        const { world, open, close } = workspace(followed(), false);
+        const agreed = structuredClone(world.story);
+        await open();
+        world.write("early");
+        await settle();
+        close();
+        expect((world.store as { state: unknown }).state).toMatchObject({ seq: 4, offline: { seq: 4, stories: { [STORY]: JSON.parse(JSON.stringify(agreed)) } } });
+    });
+
+    it("begins to follow a project it has not followed before once the server says it can", async () => {
+        team.connection = connection("connecting");
+        const { service, open, close } = workspace(null);
+        await open();
+        await settle();
+        expect(service.isActive()).toBe(false);
+        team.connection = connection("ready");
+        connect(connection("ready"));
+        await vi.waitFor(() => expect(service.isActive()).toBe(true));
+        close();
+    });
+
+    it("does not begin for a workspace that closed while it waited", async () => {
+        team.connection = connection("connecting");
+        const { service, open, close } = workspace(null);
+        await open();
+        await settle();
+        close();
+        team.connection = connection("ready");
+        connect(connection("ready"));
+        await settle();
+        expect(service.isActive()).toBe(false);
+        expect(team.connected.size).toBe(0);
+    });
+
+    it("leaves a project alone whose server does not hold its documents", async () => {
+        team.connection = connection("connecting");
+        const { service, open, close } = workspace(null);
+        await open();
+        await settle();
+        team.connection = connection("ready", ["projects"]);
+        connect(connection("ready", ["projects"]));
+        await settle();
+        expect(service.isActive()).toBe(false);
+        close();
+    });
+});
+
+describe("looking at a past version", () => {
+    /**
+     * A workspace whose editors hold one text: the present's, or a version's while one is shown.
+     * Leaving a version re-reads the present from disk, which takes until `reread` is called.
+     */
+    function workspace() {
+        const disk = "present";
+        const world = { held: disk, log: [] as string[], source: null as DocumentSource | null };
+        let reason: WorkspaceFreezeReason | null = null;
+        let reload: Promise<void> | null = null;
+        let reread!: () => void;
+        const watchers = new Set<(reason: WorkspaceFreezeReason | null) => void>();
+        const freeze = {
+            getReason: () => reason,
+            onChanged: (watch: (reason: WorkspaceFreezeReason | null) => void) => {
+                watchers.add(watch);
+                return () => watchers.delete(watch);
+            },
+            showRevision: async (source: DocumentSource) => {
+                world.source = source;
+                reason = { kind: "revision", revision: "r1" } as WorkspaceFreezeReason;
+                world.held = "past";
+            },
+            thaw: () => {
+                reason = null;
+                reload = new Promise<void>(resolve => (reread = resolve)).then(() => {
+                    world.held = disk;
+                    world.log.push("read the present again");
+                    reload = null;
+                });
+                for (const watch of watchers) watch(null);
+            },
+            freeze: async () => undefined,
+        };
+        const services = {
+            get: (id: Services) => {
+                if (id === Services.WorkspaceFreeze) return freeze;
+                if (id === Services.WorkspaceReload) return { whenIdle: async () => { while (reload !== null) await reload; } };
+                if (id === Services.FileSystem) return {};
+                throw new Error(`No service ${id}`);
+            },
+        };
+        const ctx = { project: { getConfig: () => ({ projectPath: "/project" }), resolve: (...parts: string[]) => parts.join("/") }, services } as unknown as WorkspaceContext;
+        const sync = {
+            readVersion: async () => new Map([["editor/ui/uidoc.json", "past"]]),
+            holdEffects: (hold: boolean) => {
+                world.log.push(hold ? "held" : `applied over the ${world.held}`);
+            },
+            getView: () => ({ mayEdit: true }),
+        } as unknown as TeamDocSync;
+        const service = new TeamDocumentsService();
+        Object.assign(service, { ctx, sync });
+        return { world, service, freeze, reread: () => reread() };
+    }
+
+    it("shows the version's documents, and today's of any file the version does not hold", async () => {
+        const { world, service } = workspace();
+        await service.previewVersion("r1");
+        const release = pushProjectDocumentSource("/project", world.source!);
+        try {
+            expect(await readProjectDataFromSource("/project/editor/ui/uidoc.json")).toEqual({ text: "past" });
+            // A document the server keeps that was not there yet: missing, not today's.
+            expect(await readProjectDataFromSource("/project/editor/app-tags.json")).toEqual({ text: null });
+            // Read from disk as usual. Answering for it here would ask this source again, without end.
+            expect(await readProjectDataFromSource("/project/editor/story/transform-presets.json")).toBeNull();
+        } finally {
+            release();
+        }
+    });
+
+    it("applies teammates' held edits only once the editors hold the present again", async () => {
+        const { world, service, reread } = workspace();
+        expect(await service.previewVersion("r1")).toBe(true);
+
+        const ending = service.endPreview();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(world.log).toEqual(["held"]);
+        reread();
+        await ending;
+
+        expect(world.log).toEqual(["held", "read the present again", "applied over the present"]);
+        expect(service.getPreviewing()).toBeNull();
+    });
+
+    it("lets them go once however often leaving is asked for", async () => {
+        const { world, service, reread } = workspace();
+        await service.previewVersion("r1");
+        const both = Promise.all([service.endPreview(), service.endPreview()]);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        reread();
+        await both;
+        expect(world.log.filter(line => line.startsWith("applied"))).toEqual(["applied over the present"]);
+    });
+
+    it("goes on holding them while the view could not be left", async () => {
+        const { world, service, freeze } = workspace();
+        await service.previewVersion("r1");
+        freeze.thaw = () => undefined;
+        await service.endPreview();
+        expect(world.log).toEqual(["held"]);
+        expect(service.getPreviewing()).toBe("r1");
+    });
+});

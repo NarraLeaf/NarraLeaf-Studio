@@ -791,6 +791,7 @@ export const settings = {
         planSummary: "{change} to change, {same} already the same, {skipped} skipped.",
         skippedUnknown: "{key}: this version of Studio has no such setting",
         skippedInvalid: "{key}: {reason}",
+        skippedKept: "{key}: stays as set on this machine",
         team: {
             hint: "Signed in to Team, you can keep these settings on the server and restore them on another computer by signing in to the same account.",
             server: "Team server",

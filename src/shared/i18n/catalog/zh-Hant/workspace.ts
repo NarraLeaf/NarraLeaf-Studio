@@ -533,7 +533,16 @@ export const workspace = {
                 detail: "{tool} 會修改專案，大部分修改可以復原",
                 allowOnce: "允許一次",
                 allowSession: "本會話始終允許",
-                deny: "拒絕"
+                deny: "拒絕",
+                allow: "允許",
+                correct: "指正後繼續",
+                correctionPlaceholder: "說明存在的問題與修改方式",
+                sendCorrection: "發送指正",
+                back: "返回",
+                change: "修改內容",
+                changeLines: {
+                    other: "{count} 行"
+                }
             },
             pluginNetwork: {
                 title: "允許向該位址發送請求？",

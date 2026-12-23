@@ -1,21 +1,27 @@
 import type { LiveDerived, LiveDocument, LiveStoryOp } from "@shared/live/ops";
-import { isProjectDocumentPath, isWholeFilePath, PROJECT_AREAS, projectAreaOf, projectDocumentPath, type ProjectArea, type ProjectOp, type TeamFileContent, type TeamFileDocument, type TeamFileOp, type TeamStoryLibraryOp } from "@shared/authority/project";
+import { isProjectDocumentPath, isTeamFilePath, isWholeFilePath, PROJECT_AREAS, projectAreaOf, projectDocumentPath, type ProjectArea, type ProjectOp, type TeamFileContent, type TeamFileDocument, type TeamFileOp, type TeamStoryLibraryOp } from "@shared/authority/project";
+import { ASSET_CATEGORY_TYPE_NAMES, projectOpClaimKeys } from "@shared/authority/project";
 import type { StoryDocument, StoryId, StoryLibraryEntry } from "@shared/types/story";
 import { storyDiffToOps } from "@shared/story/storyDiffToOps";
 import { applyStoryOpToDocument } from "@shared/story/applyStoryOp";
 import type { TeamDocHandler } from "./teamDocWiring";
 import type { TeamBefore } from "./teamUndo";
 import type { UITransactionReply } from "../ui-editor/UIDocumentService";
+import { sameJsonValue } from "@shared/documents/specs/diffHelpers";
+import { openTeamDocState } from "./teamDocOpening";
 import { TeamEarlyEdits } from "./teamEarly";
+import { batchRows, documentPieces, fitsOneEdit, splitEdit, splitStoryOp } from "./teamLargeEdits";
 import {
     bytesOf,
     changesSince,
+    ChunkedFile,
     contentFor,
     decodeBase64,
     encodeBase64,
     isAssetContentPath,
     isAssetOrderPath,
     manifestOf,
+    PRESENT,
     type TeamFileBytes,
     type TeamFileChange,
     type TeamFilePorts,
@@ -25,6 +31,8 @@ import {
 const SCAN_DELAY_MS = 400;
 /** And how often regardless: some writers (the project file) do not pass through the observed boundary. */
 const SCAN_EVERY_MS = 10_000;
+/** How long until a follow that had to stop, though the server can be reached, is tried again. */
+const FOLLOW_AGAIN_MS = 15_000;
 
 type WriteAnswer = "landed" | "refused" | "timeout";
 
@@ -79,15 +87,58 @@ export class TeamDocSync {
      */
     private readonly unanswered = new Map<string, { storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp }>();
     /**
+     * This window's edits of every other document that were sent live and not answered yet, by id, in
+     * the order they were made. Each is on screen already ({@link early}), and so in the documents an
+     * offline base is taken from: nothing would show it as a change. So one still here when a follow
+     * begins is sent again, under the same id - the server keeps one effect per id, so one that did
+     * land is answered with what it did.
+     */
+    private readonly unsettled = new Map<string, TeamDocSentEdit>();
+    /** Whole files sent whose answer never came, by the id each went out under. */
+    private readonly unansweredFiles = new Set<string>();
+    private saveQueued = false;
+    /**
      * While a follow brings this window in step: the id of each effect applied, by seq, so the
      * replay can tell which of {@link unanswered} the server applied. Null outside a follow.
      */
     private seen: Map<number, string> | null = null;
+    /** For the follow under way: ids of edits this window sent whose answer it never heard. See {@link isOwn}. */
+    private unheard: ReadonlySet<string> = new Set();
+    /**
+     * For the follow under way: the seq at which anybody else last wrote each record, from the log it
+     * read. What an edit made offline collides with, told here because the server can only be asked
+     * about one point in the log: an edit made after some of the author's own had landed would collide
+     * with those too.
+     */
+    private readonly othersWrote = new Map<string, number>();
+    /** Whether that log has a hole: a version was taken in place of effects this did not read. */
+    private logSkipped = false;
+    /** Whether the copy a replay starts from is itself in doubt, until the replay is through. */
+    private repairing = false;
     /** State writes share one order with conflict additions and removals. */
     private stateQueue: Promise<void> = Promise.resolve();
     private persistenceBlocked = false;
+    /**
+     * Whether this copy is known to differ from the server's: an effect did not apply to it, or an
+     * edit could not be taken back out of it. It is written with the state (as seq -1) whatever is
+     * applied after, until the copy has been taken from the server again - which the next follow does,
+     * in this window or the next.
+     */
+    private diverged = false;
+    /**
+     * The seq of the last restore this window has taken: everything before it was replaced at once.
+     * What was edited before it is about a project that is no longer there, and is not sent over it.
+     */
+    private restoredThrough = 0;
+    /** The last restore the author was told of, by seq: the log and the topic both report one. */
+    private restoredTold = 0;
+    /** Whether a restore was found that could not be taken: this copy is of before it. */
+    private restoreMissed = false;
+    private followAgain: ReturnType<typeof setTimeout> | null = null;
     /** While true, arriving effects wait in {@link pending}. See {@link holdEffects}. */
     private held = false;
+    /** What waits for {@link held} to lift. See {@link released}. */
+    private readonly waitingForRelease: Array<() => void> = [];
     /** Holds taken while a file is put back from the server; effects wait while any is up. */
     private fileHolds = 0;
     /** What this window and the server last agreed each whole file is: its digest, by path. */
@@ -149,10 +200,7 @@ export class TeamDocSync {
                         this.uiTransactions.get(id)?.({ kind: "redrawn", before: snapshot.before.parts });
                     }
                 },
-                diverged: detail => {
-                    this.ports.notify({ kind: "diverged", detail });
-                    void this.persist(-1).catch(error => this.storageFailure(error));
-                },
+                diverged: detail => this.markDiverged(detail),
             });
     }
 
@@ -262,7 +310,15 @@ export class TeamDocSync {
         }
         this.started = true;
         const generation = ++this.startGeneration;
-        const held = await this.ports.state.load();
+        const saved = await this.ports.state.load();
+        if (generation !== this.startGeneration) {
+            return;
+        }
+        // Already done where the workspace did it as it opened; the state is then returned as it is.
+        const held = saved === null ? null : await openTeamDocState(saved, { story: this.ports.story, apply: this.ports.documents.apply, files: this.ports.files }).catch(error => {
+            console.warn("[TeamDocSync] could not record the copy this window opened with", error);
+            return saved;
+        });
         if (generation !== this.startGeneration) {
             return;
         }
@@ -270,6 +326,9 @@ export class TeamDocSync {
         this.replay = held?.replay ?? null;
         this.set({ conflicts: (held?.conflicts ?? []).map(loadConflict) });
         this.appliedSeq = held?.seq ?? -1;
+        this.unsettled.clear();
+        for (const edit of held?.unsettled ?? []) this.unsettled.set(edit.clientId, { ...edit, here: true });
+        this.diverged = held !== null && held.seq < 0 && held.offline !== undefined;
         this.known = new Map(Object.entries(held?.files ?? {}));
         this.knownLoaded = held?.files !== undefined;
         const files = this.ports.files;
@@ -286,6 +345,7 @@ export class TeamDocSync {
         if (this.ports.isOnline()) {
             await this.goOnline();
         } else {
+            if (held !== saved) await this.persist();
             await this.goOffline();
         }
     }
@@ -300,6 +360,8 @@ export class TeamDocSync {
         this.stopObserving = null;
         if (this.scanTimer !== null) clearTimeout(this.scanTimer);
         if (this.scanInterval !== null) clearInterval(this.scanInterval);
+        if (this.followAgain !== null) clearTimeout(this.followAgain);
+        this.followAgain = null;
         this.scanTimer = null;
         this.scanInterval = null;
         this.install(null);
@@ -345,7 +407,7 @@ export class TeamDocSync {
         }
         const answer = conflict.kind === "file"
             ? await this.sendFile({ path: conflict.path, bytes: conflict.mine }, this.appliedSeq)
-            : await this.send({ doc: "story", storyId: conflict.storyId }, conflict.op);
+            : await this.sendStoryOp(conflict.storyId, conflict.op);
         if (answer.kind === "effect") {
             try {
                 await this.updateConflicts(conflicts => conflicts.filter(item => item !== conflict));
@@ -361,7 +423,9 @@ export class TeamDocSync {
 
     private goOnline(): Promise<void> {
         const run = this.following.then(async () => {
+            const generation = this.startGeneration;
             try {
+                if (this.held) await this.released();
                 await this.followOnline();
             } catch (error) {
                 if (!(error instanceof TeamDocStateError)) throw error;
@@ -370,7 +434,10 @@ export class TeamDocSync {
                 // A follow that stopped short without going offline (lost to a newer connection, or
                 // thrown) leaves edits going into the copy, as before it began - never held for good.
                 if (this.sink === this.holding) this.install(null);
+                // Set once the copy was put back to the agreed base, which is when stopping short matters.
+                const begun = this.seen !== null;
                 this.seen = null;
+                if (begun && generation === this.startGeneration) await this.putReplayBack().catch(error => this.storageFailure(error));
             }
         });
         this.following = run.catch(() => undefined);
@@ -428,6 +495,7 @@ export class TeamDocSync {
             return;
         }
         this.agreed = link;
+        this.restoreMissed = false;
         this.mismatchTold = false;
         this.persistenceBlocked = false;
         this.online = true;
@@ -446,9 +514,15 @@ export class TeamDocSync {
         const fileBase = offline?.seq ?? this.appliedSeq;
         let fileChanges: TeamFileChange[] = [];
         const putBack: string[] = [];
+        this.unheard = new Set([...this.unsettled.keys(), ...this.unanswered.keys(), ...this.unansweredFiles, ...(this.replay?.ifLanded?.clientIds ?? [])]);
+        this.othersWrote.clear();
+        this.logSkipped = false;
         this.fileHolds += 1;
         try {
+            for (const edit of [...this.unsettled.values()]) this.keepHere(edit);
             if (files !== undefined && mayEdit && fileBase >= 0) {
+                // What an editor holds and has not saved yet is a change like any other.
+                await files.flush();
                 if (offline?.files !== undefined) {
                     fileChanges = await changesSince(files, new Map(Object.entries(offline.files)), "all");
                 } else if (this.knownLoaded) {
@@ -456,9 +530,18 @@ export class TeamDocSync {
                 }
             }
 
+            // A copy that differs from the server's is recorded as it is before anything replaces it:
+            // what was edited offline is replayed, and what makes it differ is in no operation.
+            if (offline !== null && this.diverged && !(await this.keepLocalWork(generation, link))) {
+                this.stayOffline(generation);
+                return;
+            }
+
             // Keep the complete author documents before restoring the agreed base.
             if (offline !== null) {
-                if (this.replay === null) {
+                if (this.replay?.shelved !== undefined) {
+                    await this.takeUpReplay(this.replay, this.replay.shelved);
+                } else if (this.replay === null) {
                     const stories = this.ports.story.snapshot();
                     // Each operation's id is minted once, here, and kept with the replay: see TeamDocReplay.
                     const operations = this.offlineOps(offline, stories).map(entry => ({ ...entry, clientId: this.mintClientId() }));
@@ -476,49 +559,88 @@ export class TeamDocSync {
                 this.unanswered.clear();
                 // Read from here: the log from the base on is applied again, which shows what landed.
                 this.seen = new Map();
-                this.ports.story.restore(offline.stories);
+                if (this.replay !== null || !sameJsonValue(this.ports.story.snapshot(), offline.stories)) {
+                    this.ports.story.restore(offline.stories);
+                }
                 this.appliedSeq = offline.seq;
             } else {
                 // No base to replay against: nothing of these is replayed either way.
                 this.unanswered.clear();
             }
 
+            const since = fileBase >= 0 && (this.unsettled.size > 0 || fileChanges.length > 0) ? await this.readSince(fileBase) : null;
+            const resent = await this.sendUnsettled(fileBase, since);
+            if (resent === null) {
+                await this.cutShort(generation, link);
+                return;
+            }
+            putBack.push(...resent.refused);
+
             // A refused file is recorded before any server version can replace the author's copy.
             for (const change of fileChanges) {
-                const answer = await this.sendFile(change, fileBase);
+                if (resent.refused.includes(change.path)) continue;
+                // Against everything read just now where nobody else wrote the file: what did was the
+                // author's own, from before this was changed again.
+                const untouched = since !== null && !since.restored && !since.paths.has(change.path);
+                const answer = await this.sendFile(change, untouched ? resent.basedOn : fileBase, fileBase);
                 if (answer.kind === "refusal" && answer.reason === "unreachable") {
                     // Not sent at all (the connection went): read again from disk on the next follow.
-                    if (!this.lost(generation, link)) await this.goOffline();
+                    await this.cutShort(generation, link);
                     return;
                 }
                 if (answer.kind === "refusal" && answer.reason !== "nothing-there") {
                     if (!isAssetOrderPath(change.path)) await this.addConflicts([{ kind: "file", path: change.path, mine: change.bytes, reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
                     putBack.push(change.path);
                     this.skipThrough.set(change.path, Number.POSITIVE_INFINITY);
+                } else {
+                    // What the log still brings of the file from before this is not somebody else's.
+                    if (answer.kind === "effect" && files !== undefined) this.sentFiles.set(change.path, change.bytes === null ? "" : await files.digest(change.bytes));
+                    await this.agreeOffline(change);
                 }
             }
 
-            // An unknown or pruned seq starts again from the server's saved version. An unknown one
-            // means nothing proves what this copy shares with the server, so it is not diffed: what is
-            // here is recorded where the author can find it first (see keepLocalWork).
-            if (this.appliedSeq < 0 || this.appliedSeq < prunedThrough) {
-                const unknown = this.appliedSeq < 0;
+            // An unknown or pruned seq starts again from the server's saved version, and so does a copy
+            // that differs from the server's. An unknown one means nothing proves what this copy shares
+            // with the server, so it is not diffed: what is here is recorded where the author can find
+            // it first (see keepLocalWork).
+            if (this.appliedSeq < 0 || this.diverged || this.appliedSeq < prunedThrough) {
+                const unknown = this.appliedSeq < 0 || (this.diverged && offline === null);
+                if (offline !== null && this.diverged) {
+                    // The version taken may be from after a restore, and then the log read on from it
+                    // says nothing of the restore, nor of which edits of this window's landed.
+                    const log = await this.readLog(offline.seq);
+                    for (const effect of log ?? []) {
+                        this.noteRead(effect);
+                        if (isRestore(effect)) this.restoredThrough = Math.max(this.restoredThrough, effect.seq);
+                    }
+                    this.logSkipped = log === null;
+                    this.repairing = true;
+                } else {
+                    this.logSkipped = true;
+                }
                 if (!(await this.adoptBase(unknown ? { generation, link } : undefined))) {
-                    if (generation !== this.startGeneration) return;
-                    this.online = false;
-                    this.agreed = null;
-                    this.install(null);
-                    this.set({ state: "offline" });
+                    this.stayOffline(generation);
                     return;
                 }
             }
         } finally {
             this.fileHolds -= 1;
         }
+        this.unansweredFiles.clear();
         if (this.lost(generation, link)) return;
 
         await this.catchUp(seq);
+        while (this.held) {
+            // A past version was put on screen meanwhile: the rest of this is about the present.
+            await this.released();
+            await this.catchUp(seq);
+        }
         if (this.persistenceBlocked || this.lost(generation, link)) return;
+        if (this.restoreMissed) {
+            await this.goOffline();
+            this.followLater();
+            return;
+        }
         for (const path of putBack) {
             await this.putBack(path);
         }
@@ -533,20 +655,37 @@ export class TeamDocSync {
             if (this.persistenceBlocked || this.lost(generation, link)) return;
         }
         while (this.replay !== null && this.replay.operations.length > 0) {
-            const { storyId, op } = this.replay.operations[0]!;
+            const { storyId, op, basedOn = this.replay.basedOn } = this.replay.operations[0]!;
             let clientId = this.replay.operations[0]!.clientId;
             if (clientId === undefined) {
                 // A replay an older Studio saved, whose operations carry no id: given one now, and
                 // kept before it goes out, so that a resend is the same intent.
                 clientId = this.mintClientId();
-                this.replay = { ...this.replay, operations: [{ storyId, op, clientId }, ...this.replay.operations.slice(1)] };
+                this.replay = { ...this.replay, operations: [{ storyId, op, basedOn, clientId }, ...this.replay.operations.slice(1)] };
                 await this.persist();
                 if (this.persistenceBlocked || this.lost(generation, link)) return;
             }
-            const answer = await this.send({ doc: "story", storyId }, op, undefined, this.replay.basedOn, clientId);
+            if (!fitsOneEdit({ doc: "story", storyId }, op)) {
+                const pieces = splitStoryOp(storyId, op);
+                if (pieces !== null) {
+                    // Kept before any of them goes out, like every operation of a replay.
+                    const operations = pieces.map(piece => ({ storyId, op: piece, basedOn, clientId: this.mintClientId() }));
+                    this.replay = { ...this.replay, operations: [...operations, ...this.replay.operations.slice(1)] };
+                    await this.persist();
+                    if (this.persistenceBlocked || this.lost(generation, link)) return;
+                    continue;
+                }
+            }
+            // The server tells an edit from before a restore apart only for whole files: a row it would
+            // write over the restored version. So it is not asked, and the author decides.
+            const taken = this.restoredThrough > basedOn
+                || projectOpClaimKeys({ doc: "story", storyId }, op).some(key => (this.othersWrote.get(key) ?? 0) > basedOn);
+            const answer: TeamDocAnswer = taken
+                ? { kind: "refusal", reason: "conflict" }
+                : await this.send({ doc: "story", storyId }, op, undefined, this.logSkipped ? basedOn : Math.max(basedOn, this.appliedSeq), clientId);
             if (answer.kind === "refusal" && answer.reason === "unreachable") {
                 // Not sent: the replay stays as it is, for the next follow.
-                if (!this.lost(generation, link)) await this.goOffline();
+                await this.cutShort(generation, link);
                 return;
             }
             await this.finishReplayOperation(answer);
@@ -556,6 +695,7 @@ export class TeamDocSync {
         const priorReplay = this.replay;
         this.offlineBase = null;
         this.replay = null;
+        this.repairing = false;
         try {
             await this.persist();
         } catch (error) {
@@ -566,6 +706,194 @@ export class TeamDocSync {
         if (this.lost(generation, link)) return;
         this.install(mayEdit ? this.handler : null);
         this.set({ state: "online", seq: this.appliedSeq });
+    }
+
+    /**
+     * What a follow that stopped before it was through leaves behind: the copy holds the server's
+     * stories, some way into the log, and the author's edits are in the replay alone - if there were
+     * any; there is a replay from here on either way. They are put back on screen,
+     * and what the copy is then is kept beside the replay, so that what the author goes on to change
+     * is told apart from it when the replay is taken up again ({@link takeUpReplay}).
+     */
+    private async putReplayBack(): Promise<void> {
+        if (this.offlineBase === null || this.persistenceBlocked) return;
+        if (this.held) await this.released();
+        const replay: TeamDocReplay = this.replay ?? { basedOn: this.offlineBase.seq, stories: {}, operations: [] };
+        const { basedOn: from, stories } = replay;
+        const operations: TeamDocReplay["operations"] = [];
+        const displaced: TeamDocConflict[] = [];
+        for (const entry of replay.operations) {
+            const { storyId, op } = entry;
+            if (this.restoredThrough > (entry.basedOn ?? from)) {
+                // From before a version the copy now holds: the author's to decide, not to draw over it.
+                displaced.push({ kind: "story", storyId, op, mine: stories[storyId] ?? null, reason: "conflict" });
+                continue;
+            }
+            operations.push(entry);
+            try {
+                this.ports.documents.apply({ doc: "story", storyId }, structuredClone(op));
+            } catch {
+                // It no longer applies to what a teammate made of the story: it is refused when it is sent.
+            }
+        }
+        this.diverged ||= this.repairing;
+        this.replay = { ...replay, operations, shelved: { seq: this.appliedSeq, stories: this.ports.story.snapshot() } };
+        if (displaced.length > 0) await this.addConflicts(displaced);
+        await this.persist();
+    }
+
+    /** Take up a replay an earlier follow left, with what the author changed since after it. */
+    private async takeUpReplay(replay: TeamDocReplay, shelved: NonNullable<TeamDocReplay["shelved"]>): Promise<void> {
+        const stories = this.ports.story.snapshot();
+        const since = this.offlineOps(shelved, stories).map(entry => ({ ...entry, basedOn: shelved.seq, clientId: this.mintClientId() }));
+        const { shelved: _shelved, ...rest } = replay;
+        this.replay = {
+            ...rest,
+            stories,
+            operations: [...replay.operations, ...since],
+            ...(replay.ifLanded === undefined ? {} : { ifLanded: { ...replay.ifLanded, operations: [...replay.ifLanded.operations, ...since] } }),
+        };
+        try {
+            await this.persist();
+        } catch (error) {
+            this.replay = replay;
+            throw error;
+        }
+    }
+
+    /** Whether an effect is of an edit this window made: sent since it opened, or before and never answered. */
+    private isOwn(clientId: string): boolean {
+        return this.unheard.has(clientId) || clientId.startsWith(`${this.ports.instance}:`);
+    }
+
+    /** Note an effect a follow read from the log. */
+    private noteRead(effect: TeamDocEffect): void {
+        this.seen?.set(effect.seq, effect.clientId);
+        if (this.isOwn(effect.clientId)) return;
+        for (const key of claimsOf(effect)) this.othersWrote.set(key, Math.max(effect.seq, this.othersWrote.get(key) ?? 0));
+    }
+
+    /** What the log says happened after `base`: which edits landed, and what anybody else wrote. Null when it cannot say. */
+    private async readSince(base: number): Promise<TeamDocSince | null> {
+        const log = await this.readLog(base);
+        if (log === null) return null;
+        const others = log.filter(effect => !this.isOwn(effect.clientId));
+        return {
+            head: log.at(-1)?.seq ?? base,
+            landed: new Set(log.map(effect => effect.clientId)),
+            restored: log.some(isRestore),
+            paths: new Set(others.flatMap(touchedBy)),
+            keys: new Set(others.flatMap(claimsOf)),
+        };
+    }
+
+    /** A file sent from offline is the server's now: not a change any more, should this follow stop here. */
+    private async agreeOffline(change: TeamFileChange): Promise<void> {
+        const files = this.ports.files;
+        if (files === undefined || this.offlineBase?.files === undefined) return;
+        const { [change.path]: _was, ...rest } = this.offlineBase.files;
+        const digest = change.bytes === null ? null : isAssetContentPath(change.path) ? PRESENT : await files.digest(change.bytes);
+        this.offlineBase = { ...this.offlineBase, files: digest === null ? rest : { ...rest, [change.path]: digest } };
+    }
+
+    /**
+     * Send again every edit in {@link unsettled} the server does not have, made against `base`, given
+     * what the log says happened since. Answers the documents of those it would not take - each kept
+     * as a conflict with what the author has, to be put back as the server holds it - and the seq to
+     * send the author's other files against, where nobody else wrote them. Null when the connection went.
+     */
+    private async sendUnsettled(base: number, since: TeamDocSince | null): Promise<{ basedOn: number; refused: string[] } | null> {
+        const refused: string[] = [];
+        if (base < 0) {
+            // Nothing says what these were made against. The copy they are in is recorded whole before
+            // the server's replaces it (see `keepLocalWork`).
+            this.unsettled.clear();
+        }
+        let basedOn = since?.head ?? base;
+        if (this.unsettled.size === 0) return { basedOn, refused };
+        for (const queue = [...this.unsettled.values()]; queue.length > 0;) {
+            const edit = queue.shift()!;
+            const { clientId, document, op, derived } = edit;
+            if (since?.landed.has(clientId) === true) {
+                this.unsettled.delete(clientId);
+                continue;
+            }
+            const pieces = fitsOneEdit(document, op, derived) ? null : splitEdit(document, op, derived);
+            if (pieces !== null) {
+                // In its place, each under an id of its own, and kept before any of them goes out.
+                queue.unshift(...pieces.map(piece => ({ clientId: this.mintClientId(), document: piece.document as LiveDocument, op: piece.op, here: true })));
+                this.unsettled.clear();
+                for (const next of queue) this.unsettled.set(next.clientId, next);
+                await this.persist();
+                continue;
+            }
+            const path = projectDocumentPath(document);
+            // Two edits of one record collide where the record has a claim. Where it has none the later
+            // edit wins, which is right for one just made and not for one made before what a teammate
+            // wrote since.
+            const keys = projectOpClaimKeys(document, op);
+            const theirs = since !== null && (keys.length === 0 ? since.paths.has(path) : keys.some(key => since.keys.has(key)));
+            const stale = theirs || since?.restored === true || refused.includes(path);
+            const answer: TeamDocAnswer = stale ? { kind: "refusal", reason: "conflict" } : await this.send(document, op, derived, basedOn, clientId);
+            if (answer.kind === "refusal" && answer.reason === "unreachable") return null;
+            this.unsettled.delete(clientId);
+            if (answer.kind === "effect") {
+                if (answer.seq === basedOn + 1) basedOn = answer.seq;
+                continue;
+            }
+            if (answer.reason === "nothing-there") {
+                if (isLibrary(document)) await this.ensureLibrary(path);
+                continue;
+            }
+            if (!refused.includes(path)) refused.push(path);
+            await this.refuseDocument(path, answer);
+        }
+        await this.persist();
+        return { basedOn, refused };
+    }
+
+    /** A follow the server stopped answering: offline, and tried again if it is not the connection that went. */
+    private async cutShort(generation: number, link: string): Promise<void> {
+        if (this.lost(generation, link)) return;
+        await this.goOffline();
+        this.followLater();
+    }
+
+    /** Keep what the author has of a document whose edit was refused, before the server's replaces it. */
+    private async refuseDocument(path: string, answer: { reason: string; detail?: string }): Promise<void> {
+        const files = this.ports.files;
+        if (files === undefined) {
+            this.ports.notify({ kind: "refused", reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) });
+            return;
+        }
+        this.skipThrough.set(path, Number.POSITIVE_INFINITY);
+        await files.flush();
+        await this.addConflicts([{ kind: "file", path, mine: await files.read(path), reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }) }]);
+    }
+
+    /** Put an edit that got no answer into this window's copy for good, if it is not in it yet. */
+    private keepHere(edit: TeamDocSentEdit): void {
+        if (edit.here) return;
+        edit.here = true;
+        this.applyOwn(edit.clientId, edit.document, edit.op, edit.derived);
+    }
+
+    /** Follow again after a while, when what stopped the last one was not the connection. */
+    private followLater(): void {
+        if (this.followAgain !== null) return;
+        this.followAgain = setTimeout(() => {
+            this.followAgain = null;
+            if (this.started && !this.online && this.ports.isOnline()) void this.goOnline().catch(error => this.storageFailure(error));
+        }, FOLLOW_AGAIN_MS);
+    }
+
+    /** A follow that could not take the server's version: the copy stays the author's, offline, until the next one. */
+    private stayOffline(generation: number): void {
+        if (generation !== this.startGeneration) return;
+        this.online = false;
+        this.agreed = null;
+        this.install(null);
+        this.set({ state: "offline" });
     }
 
     private tellMismatch(theirs: number | undefined, detail?: string): void {
@@ -588,10 +916,13 @@ export class TeamDocSync {
             this.set({ state: "offline" });
         }
         if (this.offlineBase === null && this.appliedSeq >= 0 && this.capturing === null) {
-            const stories = this.ports.story.snapshot();
+            // While a past version is on screen the stories are that version's; nothing can be edited
+            // until the present is back, so they are read then.
+            const stories = this.held ? null : this.ports.story.snapshot();
             const capturing = (async () => {
+                if (this.held) await this.released();
                 const full = await this.captureBase();
-                this.offlineBase = { ...full, stories };
+                this.offlineBase = stories === null ? full : { ...full, stories };
                 await this.persist();
             })();
             const tracked: Promise<void> = capturing.finally(() => {
@@ -615,6 +946,7 @@ export class TeamDocSync {
         this.agreed = null;
         // Edits go straight into this window's copy from here on.
         this.install(null);
+        if (this.held) this.set({ state: "offline" });
         if (this.offlineBase === null && this.appliedSeq >= 0) {
             // ❗ **Tracked as `capturing`, which a follow waits for before it agrees.** Taking the base
             // reads the whole project and is slow; waking from sleep drops the socket and opens a new
@@ -622,6 +954,7 @@ export class TeamDocSync {
             // server - and this then wrote a base nobody would clear and painted the window offline,
             // so the next open replayed everything since as offline edits.
             const capturing = (async () => {
+                if (this.held) await this.released();
                 const base = await this.captureBase();
                 this.offlineBase ??= base;
                 await this.persist();
@@ -668,21 +1001,25 @@ export class TeamDocSync {
      * as coming back online does.
      */
     public async detachedState(): Promise<TeamDocState> {
+        // Not in the middle of a follow, when the copy is the follow's and part of it is elsewhere.
+        await this.following;
         const offline = this.offlineBase ?? (this.appliedSeq >= 0 ? await this.captureBase() : undefined);
         return {
-            seq: this.appliedSeq,
+            seq: this.diverged ? -1 : this.appliedSeq,
             ...(offline === undefined ? {} : { offline }),
             ...(this.knownLoaded ? { files: Object.fromEntries(this.known) } : {}),
             ...(this.replay === null ? {} : { replay: this.replay }),
+            ...(this.unsettled.size === 0 ? {} : { unsettled: this.unsettledState() }),
             ...(this.view.conflicts.length === 0 ? {} : { conflicts: this.view.conflicts.map(storeConflict) }),
         };
     }
 
     /**
      * Replace this window's copy with the last saved version, read from the server, and stand at
-     * its seq. Read a file a chunk at a time; a version saved halfway through starts it again.
+     * its seq. Read a file a chunk at a time; a version saved halfway through starts it again. One
+     * from before `atLeast` is not taken.
      */
-    private async adoptBase(first?: { generation: number; link: string }): Promise<boolean> {
+    private async adoptBase(first?: { generation: number; link: string }, atLeast = 0): Promise<boolean> {
         for (let attempt = 0; attempt < 3; attempt += 1) {
             const read = await this.readFiles("doc.base", {}, true);
             if (read === null) {
@@ -690,6 +1027,9 @@ export class TeamDocSync {
             }
             if (read === "moved") {
                 continue;
+            }
+            if (read.seq < atLeast) {
+                return false;
             }
             const documents = new Map<string, string>();
             const whole = new Map<string, Uint8Array>();
@@ -710,6 +1050,7 @@ export class TeamDocSync {
             await this.ports.story.adoptFiles(documents);
             await this.writeWholeFiles(wanted);
             this.appliedSeq = read.seq;
+            this.diverged = false;
             this.pending.clear();
             this.early?.clear();
             return true;
@@ -792,6 +1133,9 @@ export class TeamDocSync {
         let wrote = false;
         const disk = await manifestOf(port, "whole");
         for (const [path, bytes] of wanted) {
+            // Asked where the list was made as well. Asked again here because this is where a path
+            // the server named becomes a file, and the list is not this method's to vouch for.
+            if (!isWholeFilePath(path)) continue;
             const digest = await port.digest(bytes);
             known.set(path, digest);
             if (disk.get(path) !== digest) {
@@ -812,11 +1156,15 @@ export class TeamDocSync {
 
     /** The bytes a note stands for: a large file read from the saved version, or one still in transfer. */
     private async noteBytes(note: TeamFileNote, revision: string | null): Promise<Uint8Array | null> {
+        // A note is the server's description of a file. One for a path no team project shares
+        // stands for no bytes this window will fetch.
+        if (!isTeamFilePath(note.path)) return null;
         if (note.transferId !== undefined) {
             return (await this.ports.files?.collect(note.path, { transferId: note.transferId, digest: note.digest, size: note.size })) ?? null;
         }
         if (revision === null) return null;
-        return this.readOne("doc.files", { revision }, note.path);
+        // The note said how large the file is; no more than that is read for it.
+        return this.readOne("doc.files", { revision }, note.path, note.size > 0 ? note.size : undefined);
     }
 
     /** The project documents of one saved version, for previewing or comparing it. Null when unreadable. */
@@ -853,6 +1201,10 @@ export class TeamDocSync {
         for (const entry of entries) {
             const path = readText(entry, "path");
             if (path === undefined) continue;
+            // The listing is the server's. Only what a caller keeps is asked for at all - a document,
+            // or a file that travels whole - so a path that is neither is never sent back to be
+            // read, and never reaches a caller that might forget to ask.
+            if (!isProjectDocumentPath(path) && !isWholeFilePath(path)) continue;
             const digest = readText(entry, "digest");
             if (digest !== undefined) {
                 const transferId = readText(entry, "transferId");
@@ -863,54 +1215,66 @@ export class TeamDocSync {
         }
         const files = new Map<string, Uint8Array>();
         for (const path of paths) {
-            const chunks: Uint8Array[] = [];
-            let offset = 0;
+            const file = new ChunkedFile();
             for (;;) {
-                const part = await this.ports.call(method, { ...extra, path, offset });
+                const part = await this.ports.call(method, { ...extra, path, offset: file.offset });
                 if (!part.ok) {
                     return null;
                 }
                 if (consistent && (readNumber(part.value, "seq") !== seq || (readText(part.value, "revision") ?? null) !== revision)) {
                     return "moved";
                 }
-                const bytes = decodeBase64(readText(part.value, "chunk") ?? "");
-                chunks.push(bytes);
-                offset += bytes.length;
-                const size = readNumber(part.value, "size") ?? 0;
-                if (offset >= size || bytes.length === 0) {
+                const took = file.take(readNumber(part.value, "size"), decodeBase64(readText(part.value, "chunk") ?? ""));
+                if (took === "refused") {
+                    console.warn("[TeamDocSync] a file came from the server larger than it was announced", JSON.stringify(path));
+                    return null;
+                }
+                if (took === "whole") {
                     break;
                 }
             }
-            files.set(path, concat(chunks));
+            files.set(path, file.bytes());
         }
         return { seq, revision, files, notes };
     }
 
-    /** One file of a listing method, a chunk at a time. Null when it cannot be read. */
-    private async readOne(method: "doc.files" | "doc.file", extra: Record<string, unknown>, path: string): Promise<Uint8Array | null> {
-        const chunks: Uint8Array[] = [];
-        let offset = 0;
+    /**
+     * One file of a listing method, a chunk at a time. Null when it cannot be read, or when more of
+     * it arrives than `limit` (what a note said its size is) or than the server first announced.
+     */
+    private async readOne(method: "doc.files" | "doc.file", extra: Record<string, unknown>, path: string, limit?: number): Promise<Uint8Array | null> {
+        const file = new ChunkedFile(limit);
         for (;;) {
-            const part = await this.ports.call(method, { ...extra, path, offset });
+            const part = await this.ports.call(method, { ...extra, path, offset: file.offset });
             if (!part.ok) return null;
-            const bytes = decodeBase64(readText(part.value, "chunk") ?? "");
-            chunks.push(bytes);
-            offset += bytes.length;
-            if (offset >= (readNumber(part.value, "size") ?? 0) || bytes.length === 0) break;
+            const took = file.take(readNumber(part.value, "size"), decodeBase64(readText(part.value, "chunk") ?? ""));
+            if (took === "refused") {
+                console.warn("[TeamDocSync] a file came from the server larger than it was announced", JSON.stringify(path));
+                return null;
+            }
+            if (took === "whole") break;
         }
-        return concat(chunks);
+        return file.bytes();
     }
 
     /**
      * Stop applying arriving effects, or start again. While a past version is on screen the editors
      * hold that version, and an effect applied to it would be lost when the view returns to the
-     * present; held effects wait in order and are applied the moment the hold is lifted.
+     * present; held effects wait in order and are applied the moment the hold is lifted. So does
+     * everything else that reads or writes the author's copy: the base an offline replay is measured
+     * from, a follow, an edit to be taken back.
      */
     public holdEffects(hold: boolean): void {
         this.held = hold;
-        if (!hold) {
-            this.drain();
-        }
+        if (hold) return;
+        for (const resume of this.waitingForRelease.splice(0)) resume();
+        this.drain();
+        if (this.pending.size > 0 && this.online && !this.isHeld() && this.fileBatch === null) this.catchUpSoon();
+    }
+
+    /** Resolves once the editors hold the present: at once, or when {@link holdEffects} lets go. */
+    private async released(): Promise<void> {
+        while (this.held) await new Promise<void>(resolve => this.waitingForRelease.push(resolve));
     }
 
     private isHeld(): boolean {
@@ -919,7 +1283,28 @@ export class TeamDocSync {
 
     /* -------------------------------------------------------------- applying */
 
-    /** Fetch and apply every effect after what is applied, up to at least `until`. */
+    /** Every effect after `after`, applied or not. Null when the log cannot be read, or no longer reaches back to it. */
+    private async readLog(after: number): Promise<TeamDocEffect[] | null> {
+        const log: TeamDocEffect[] = [];
+        for (;;) {
+            const at = log.at(-1)?.seq ?? after;
+            const page = await this.ports.call("doc.effects", { after: at });
+            if (!page.ok) return null;
+            const effects = readEffects(page.value);
+            if (effects.length > 0 && effects[0]!.seq > at + 1) return null;
+            log.push(...effects);
+            if (effects.length === 0 || readBoolean(page.value, "more") !== true) return log;
+        }
+    }
+
+    private catchUpSoon(until?: number): void {
+        void this.catchUp(until).catch(error => this.storageFailure(error));
+    }
+
+    /**
+     * Fetch and apply every effect after what is applied, up to at least `until`. A restore among
+     * them is not an effect to apply: the version it made is taken instead, and read on from.
+     */
     private async catchUp(until = 0): Promise<void> {
         if (this.catchingUp !== null) {
             return this.catchingUp;
@@ -939,9 +1324,20 @@ export class TeamDocSync {
                     if (first !== undefined && first.seq > this.appliedSeq + 1 && !this.pending.has(this.appliedSeq + 1)) {
                         // The log starts after where this window stands: it was cleared while this
                         // window was away. Start again from the last saved version and read on.
+                        await this.keepUnsentFiles();
+                        this.logSkipped = true;
                         if (!(await this.adoptBase())) {
                             return;
                         }
+                        continue;
+                    }
+                    if (this.seen !== null) for (const effect of effects) this.noteRead(effect);
+                    const restore = effects.filter(effect => effect.seq > this.appliedSeq && isRestore(effect)).at(-1);
+                    if (restore !== undefined) {
+                        if (!(await this.takeRestore(restore.seq))) {
+                            return;
+                        }
+                        this.tellRestored(restore.seq, readText(restore.op, "revision") ?? "", restore.by);
                         continue;
                     }
                     for (const effect of effects) {
@@ -991,39 +1387,89 @@ export class TeamDocSync {
             const revision = readText(payload, "revision");
             const seq = readNumber(payload, "seq");
             if (revision !== undefined && seq !== undefined) {
-                void this.reset(revision, seq, readText(payload, "by"));
+                this.reset(revision, seq, readText(payload, "by"));
             }
         }
     }
 
-    /** A restore replaced everything: bring the tree to the version it made and carry on from there. */
-    private async reset(revision: string, seq: number, by: string | undefined): Promise<void> {
-        if (!this.online) {
-            return;
-        }
-        // Held, not offline: the copy is being replaced, so an edit made meanwhile would be read over
-        // by the adoption or left unsent. See `holding`.
-        this.install(this.view.mayEdit ? this.holding : null);
-        this.pending.clear();
-        // Every step was about documents that have just been replaced.
-        this.ports.undo?.reset();
-        this.libraries.clear();
-        let adopted = false;
-        try {
-            await this.adoptBase();
+    /**
+     * A restore replaced everything: bring the tree to the version it made and carry on from there.
+     * After a follow under way, and after a past version on screen: both would write over it. A window
+     * that is offline finds the restore in the log when it follows again.
+     */
+    private reset(revision: string, seq: number, by: string | undefined): void {
+        const run = this.following.then(async () => {
+            if (this.held) await this.released();
+            // A file being put back holds effects, and so the log, until it is done.
+            await this.fileQueue;
+            if (!this.online || this.persistenceBlocked) return;
             await this.catchUp(seq);
-            adopted = true;
+            // A log that no longer holds the restore's own step: the version it made is still there.
+            if (this.online && !this.restoreMissed && this.appliedSeq < seq && !(await this.takeRestore(seq))) return;
+            if (!this.online || this.appliedSeq < seq) return;
+            this.tellRestored(seq, revision, by);
+        });
+        this.following = run.catch(error => this.storageFailure(error));
+    }
+
+    /**
+     * Take the version a restore at `seq` made in place of this window's copy. False when it cannot
+     * be read: the copy is then of a project that is no longer there, so a window that was live goes
+     * offline - what is edited is kept, to be told apart from the restored version - and tries again.
+     */
+    private async takeRestore(seq: number): Promise<boolean> {
+        // Held, not offline: the copy is being replaced, so an edit made meanwhile would be read over
+        // by the adoption or left unsent. See `holding`. In a follow edits are held already.
+        const following = this.view.state === "online";
+        const live = this.sink === this.handler;
+        if (live) this.install(this.holding);
+        let taken = false;
+        try {
+            await this.keepUnsentFiles();
+            // Every step was about documents that are being replaced.
+            this.ports.undo?.reset();
+            this.libraries.clear();
+            taken = await this.adoptBase(undefined, seq);
         } finally {
-            if (this.sink === this.holding) {
-                // Online, edits go to the server again; still in a follow, they stay held until it ends
-                // (it installs the live sink itself); gone offline or failed, they go into the copy.
-                const live = adopted && this.online && this.view.state === "online" && this.view.mayEdit;
-                this.install(live ? this.handler : this.view.state === "syncing" ? this.holding : null);
-            }
+            if (live && this.sink === this.holding) this.install(taken && this.online ? this.handler : null);
         }
-        await this.persist();
-        this.set({ seq: this.appliedSeq });
-        this.ports.notify({ kind: "restored", revision, ...(by === undefined ? {} : { by }) });
+        if (taken) {
+            this.restoredThrough = Math.max(this.restoredThrough, seq);
+            await this.persist();
+            this.set({ seq: this.appliedSeq });
+            return true;
+        }
+        this.restoreMissed = true;
+        if (following) {
+            await this.goOffline();
+            this.followLater();
+        }
+        return false;
+    }
+
+    /** Tell the author, once, that the project was put back to a version. */
+    private tellRestored(seq: number, revision: string, by: string | undefined): void {
+        if (seq <= this.restoredTold) return;
+        this.restoredTold = seq;
+        this.ports.notify({ kind: "restored", revision, ...(by === undefined || by === "" ? {} : { by }) });
+    }
+
+    /**
+     * Before the server's version replaces every file of a window that is online: a whole file written
+     * here that the server has not been sent yet is kept as a conflict, with what the author wrote. (In
+     * a follow such files were sent, or refused and kept, before anything was replaced.)
+     */
+    private async keepUnsentFiles(): Promise<void> {
+        const files = this.ports.files;
+        if (files === undefined || this.view.state !== "online" || !this.knownLoaded || !this.view.mayEdit) return;
+        await files.flush();
+        const kept: TeamDocConflict[] = [];
+        for (const change of await changesSince(files, this.known, "whole")) {
+            const digest = change.bytes === null ? "" : await files.digest(change.bytes);
+            if (this.sentFiles.get(change.path) === digest || isAssetOrderPath(change.path)) continue;
+            kept.push({ kind: "file", path: change.path, mine: change.bytes, reason: "conflict" });
+        }
+        if (kept.length > 0) await this.addConflicts(kept);
     }
 
     private accept(effect: TeamDocEffect): void {
@@ -1034,7 +1480,7 @@ export class TeamDocSync {
         this.drain();
         if (this.pending.size > 0 && this.online && !this.isHeld() && this.fileBatch === null) {
             // A gap: something was missed. Delivery is weak on purpose; the log is not.
-            void this.catchUp(effect.seq);
+            this.catchUpSoon(effect.seq);
         }
     }
 
@@ -1045,7 +1491,8 @@ export class TeamDocSync {
         let moved = false;
         for (;;) {
             const next = this.pending.get(this.appliedSeq + 1);
-            if (next === undefined) {
+            if (next === undefined || isRestore(next)) {
+                // Nothing next, or a restore, which the log's reader takes: see `catchUp`.
                 break;
             }
             if (this.ports.files !== undefined && fileOf(next) !== null) {
@@ -1073,6 +1520,7 @@ export class TeamDocSync {
     private runFileBatch(): void {
         const files = this.ports.files!;
         const batch = this.enqueue(async () => {
+            if (this.held) return;
             await files.flush();
             let wrote = false;
             for (;;) {
@@ -1091,7 +1539,7 @@ export class TeamDocSync {
             if (this.fileBatch === batch) this.fileBatch = null;
             this.drain();
             if (this.pending.size > 0 && this.online && !this.persistenceBlocked && !this.isHeld() && this.fileBatch === null) {
-                void this.catchUp();
+                this.catchUpSoon();
             }
         });
     }
@@ -1120,6 +1568,17 @@ export class TeamDocSync {
         const files = this.ports.files!;
         const file = fileOf(effect)!;
         const path = file.document.path;
+        // The path is the sender's to choose, and what follows reads, writes and deletes the file it
+        // names. Nothing is read or written at one the project does not keep: `.git/config`,
+        // `.nlstudio/...` and every spelling a disk would resolve to them. The kernel refuses this
+        // very path on the server (`applyPutFile`), so an honest server never publishes it: one that
+        // arrives is a log this window cannot follow, and it is reported as any other effect that
+        // cannot be brought in is. Nothing is fetched for it either - asked before the bytes, not after.
+        if (!isTeamFilePath(path)) {
+            console.warn("[TeamDocSync] refused a file effect for a path no team project shares", JSON.stringify(path));
+            this.ports.notify({ kind: "diverged", detail: `${JSON.stringify(path)} is not a file this project shares, so it was not written` });
+            return false;
+        }
         if ((this.skipThrough.get(path) ?? -1) >= effect.seq) {
             return false;
         }
@@ -1164,11 +1623,19 @@ export class TeamDocSync {
     private putBack(path: string): Promise<void> {
         const files = this.ports.files;
         if (files === undefined) return Promise.resolve();
+        if (!isTeamFilePath(path)) {
+            // Every caller today names a file this window listed itself. Asked all the same, for
+            // the reason `applyFile` asks: what follows writes or deletes whatever the path names.
+            console.warn("[TeamDocSync] refused to put back a path no team project shares", JSON.stringify(path));
+            this.ports.notify({ kind: "diverged", detail: `${path} could not be read from the server` });
+            return Promise.resolve();
+        }
         this.fileHolds += 1;
         this.skipThrough.set(path, Number.POSITIVE_INFINITY);
         return this.enqueue(async () => {
             let at: number | undefined;
             try {
+                if (this.held) await this.released();
                 const current = await this.readCurrent(path);
                 if (current === null) {
                     this.ports.notify({ kind: "diverged", detail: `${path} could not be read from the server` });
@@ -1195,7 +1662,7 @@ export class TeamDocSync {
                 else this.skipThrough.set(path, at);
                 this.fileHolds -= 1;
                 this.drain();
-                if (this.pending.size > 0 && this.online && !this.isHeld()) void this.catchUp();
+                if (this.pending.size > 0 && this.online && !this.isHeld()) this.catchUpSoon();
             }
         });
     }
@@ -1214,23 +1681,23 @@ export class TeamDocSync {
                 const bytes = await this.noteBytes(note, readText(first.value, "revision") ?? null);
                 return bytes === null ? null : { seq, bytes };
             }
-            const chunks: Uint8Array[] = [decodeBase64(readText(first.value, "chunk") ?? "")];
-            let offset = chunks[0]!.length;
-            const size = readNumber(first.value, "size") ?? 0;
+            const file = new ChunkedFile();
+            let took = file.take(readNumber(first.value, "size"), decodeBase64(readText(first.value, "chunk") ?? ""));
             let moved = false;
-            while (offset < size) {
-                const part = await this.ports.call("doc.file", { path, offset });
+            while (took === "more") {
+                const part = await this.ports.call("doc.file", { path, offset: file.offset });
                 if (!part.ok) return null;
                 if (readNumber(part.value, "seq") !== seq) {
                     moved = true;
                     break;
                 }
-                const bytes = decodeBase64(readText(part.value, "chunk") ?? "");
-                if (bytes.length === 0) break;
-                chunks.push(bytes);
-                offset += bytes.length;
+                took = file.take(readNumber(part.value, "size"), decodeBase64(readText(part.value, "chunk") ?? ""));
             }
-            if (!moved) return { seq, bytes: concat(chunks) };
+            if (took === "refused") {
+                console.warn("[TeamDocSync] a file came from the server larger than it was announced", JSON.stringify(path));
+                return null;
+            }
+            if (!moved) return { seq, bytes: file.bytes() };
         }
         return null;
     }
@@ -1287,23 +1754,86 @@ export class TeamDocSync {
         await this.persist();
     }
 
-    /** Send one file whole, against `basedOn`. */
-    private async sendFile(change: TeamFileChange, basedOn: number): Promise<TeamDocAnswer> {
+    /**
+     * Send one file whole, against `basedOn`. A document too large to travel whole goes as what
+     * changed in it: with `since`, the seq it was made against, only if nobody else has written it
+     * after that, and without, over whatever is there now.
+     */
+    private async sendFile(change: TeamFileChange, basedOn: number, since?: number): Promise<TeamDocAnswer> {
         const files = this.ports.files;
         if (files === undefined) return { kind: "refusal", reason: "rejected", detail: "files are not kept in step here" };
         const content = await contentFor(files, change.path, change.bytes);
+        if (content === "unsendable" && (this.agreed === null || this.agreed !== this.ports.link())) {
+            // The connection went while the bytes were going up: nothing is wrong with the file.
+            return { kind: "refusal", reason: "unreachable" };
+        }
         if (content === "unsendable") {
             return { kind: "refusal", reason: "unsendable", detail: `${change.path} could not be sent` };
         }
         const op: TeamFileOp = { op: "put-file", content };
-        return this.send({ doc: "file", path: change.path }, op, undefined, basedOn);
+        if (change.bytes !== null && isProjectDocumentPath(change.path) && !fitsOneEdit({ doc: "file", path: change.path }, op)) {
+            return this.sendInPieces(change.path, change.bytes, since);
+        }
+        const clientId = this.mintClientId();
+        const answer = await this.send({ doc: "file", path: change.path }, op, undefined, basedOn, clientId);
+        if (answer.kind === "refusal" && answer.reason === "unreachable") this.unansweredFiles.add(clientId);
+        return answer;
+    }
+
+    /** The part of {@link sendFile} for a document larger than one edit may be. */
+    private async sendInPieces(path: string, mine: Uint8Array, since?: number): Promise<TeamDocAnswer> {
+        const refused = (reason: string, detail?: string): TeamDocAnswer => ({ kind: "refusal", reason, ...(detail === undefined ? {} : { detail }) });
+        const gone = () => this.agreed === null || this.agreed !== this.ports.link();
+        let basedOn: number | undefined;
+        if (since !== undefined) {
+            const log = await this.readSince(since);
+            if (log === null) return gone() ? refused("unreachable") : refused("conflict");
+            if (log.restored || log.paths.has(path)) return refused("conflict");
+            basedOn = log.head;
+        }
+        const current = await this.readCurrent(path);
+        if (current === null) return refused("unreachable");
+        let pieces: ReturnType<typeof documentPieces> = null;
+        try {
+            const read = (bytes: Uint8Array): unknown => JSON.parse(new TextDecoder().decode(bytes));
+            pieces = documentPieces(path, current.bytes === null ? undefined : read(current.bytes), read(mine));
+        } catch {
+            pieces = null;
+        }
+        if (pieces === null) return refused("too-large");
+        if (pieces.length === 0) return refused("nothing-there");
+        let seq = basedOn ?? 0;
+        for (const piece of pieces) {
+            const answer = await this.send(piece.document, piece.op, undefined, basedOn);
+            if (answer.kind === "effect") {
+                seq = answer.seq;
+                if (basedOn !== undefined && seq === basedOn + 1) basedOn = seq;
+            } else if (answer.reason !== "nothing-there") {
+                return answer;
+            }
+        }
+        return { kind: "effect", seq };
+    }
+
+    /** Send one operation on a story as it was meant, over whatever is there now, in as many pieces as it takes. */
+    private async sendStoryOp(storyId: StoryId, op: LiveStoryOp | TeamStoryLibraryOp): Promise<TeamDocAnswer> {
+        const document: LiveDocument = { doc: "story", storyId };
+        const pieces = fitsOneEdit(document, op) ? [op] : splitStoryOp(storyId, op);
+        if (pieces === null) return { kind: "refusal", reason: "too-large" };
+        let answer: TeamDocAnswer = { kind: "refusal", reason: "nothing-there" };
+        for (const piece of pieces) {
+            answer = await this.send(document, piece);
+            if (answer.kind === "refusal") return answer;
+        }
+        return answer;
     }
 
     private apply(effect: TeamDocEffect): void {
-        this.seen?.set(effect.seq, effect.clientId);
+        if (this.seen !== null) this.noteRead(effect);
+        this.unsettled.delete(effect.clientId);
         const document = effect.document as LiveDocument | { doc?: unknown } | null;
         if (document === null || typeof document !== "object" || typeof document.doc !== "string" || document.doc === "project") {
-            // A restore's own step in the log: it arrives as a reset, not as an effect to apply.
+            // About the project as a whole, not a document to apply it to.
             return;
         }
         if (document.doc === "file") {
@@ -1322,11 +1852,18 @@ export class TeamDocSync {
         try {
             this.applyOwn(effect.clientId, document as LiveDocument, effect.op as ProjectOp, effect.derived as LiveDerived | undefined);
         } catch (error) {
-            // A document this window holds differently from the server: the honest repair is a
-            // fresh start from the last version, which the next connection makes.
-            this.ports.notify({ kind: "diverged", detail: error instanceof Error ? error.message : String(error) });
-            void this.persist(-1).catch(error => this.storageFailure(error));
+            this.markDiverged(error instanceof Error ? error.message : String(error));
         }
+    }
+
+    /**
+     * A document this window holds differently from the server: the honest repair is a fresh start
+     * from the last version, which the next follow makes (see {@link diverged}).
+     */
+    private markDiverged(detail: string): void {
+        this.diverged = true;
+        this.ports.notify({ kind: "diverged", detail });
+        void this.persist().catch(error => this.storageFailure(error));
     }
 
     /* -------------------------------------------------------------- sending */
@@ -1387,36 +1924,65 @@ export class TeamDocSync {
         sent?.(clientId);
         if (uiTransaction) this.uiTransactions.set(clientId, uiTransaction(clientId));
         this.early?.show(document as LiveDocument, op, derived, clientId);
-        void this.send(document, op, derived, undefined, clientId).then(answer => {
-            if (answer.kind === "refusal" && answer.reason === "unreachable") {
-                // Never reached the server (the connection went, or the new one has not agreed):
-                // it goes into this window's copy and is replayed, rather than lost.
-                void this.dropLink().then(() => {
-                    // The server may have applied it and only the answer been lost: kept, so the
-                    // replay can tell which it was (see TeamDocReplay.ifLanded).
-                    if (document.doc === "story") this.unanswered.set(clientId, { storyId: document.storyId, op: op as LiveStoryOp | TeamStoryLibraryOp });
-                    try {
-                        this.applyOwn(clientId, document as LiveDocument, op, derived);
-                    } catch (error) {
-                        this.unanswered.delete(clientId);
-                        this.ports.undo?.abandoned(clientId);
-                        this.noteAnswer(clientId, false);
-                        const withdrawn = this.withdraw(document as LiveDocument, clientId);
-                        this.ports.notify({ kind: "refused", reason: "unreachable", detail: error instanceof Error ? error.message : String(error), withdrawn });
-                    }
-                });
-                return;
-            }
-            if (answer.kind === "refusal" && answer.reason === "nothing-there" && isLibrary(document as LiveDocument)) {
+        this.sendLive(document as LiveDocument, op, derived, clientId, answer => {
+            if (answer.reason === "nothing-there" && isLibrary(document as LiveDocument)) {
                 void this.repairLibrary(document as LiveDocument, op, derived, clientId);
                 return;
             }
-            if (answer.kind === "refusal") {
-                this.refuseOwn(document as LiveDocument, clientId, answer);
-            }
+            this.refuseOwn(document as LiveDocument, clientId, answer);
         });
         return true;
     };
+
+    /**
+     * Send an edit of this window's own that is on screen already. One the server refuses is handed to
+     * `refused`; one that gets no answer is kept, in this window's copy and to be sent again.
+     */
+    private sendLive(document: LiveDocument, op: ProjectOp, derived: LiveDerived | undefined, clientId: string, refused: (answer: { reason: string; detail?: string }) => void): void {
+        if (document.doc !== "story") {
+            this.unsettled.set(clientId, { clientId, document, op: structuredClone(op), ...(derived === undefined ? {} : { derived: structuredClone(derived) }) });
+            this.saveSoon();
+        }
+        void this.send(document, op, derived, undefined, clientId).then(async answer => {
+            if (answer.kind === "effect") {
+                this.settle(clientId);
+                return;
+            }
+            if (this.held) await this.released();
+            if (answer.reason !== "unreachable" && answer.reason !== "too-large") {
+                this.settle(clientId);
+                refused(answer);
+                return;
+            }
+            // Never reached the server (the connection went, or the new one has not agreed), or did and
+            // only the answer was lost: it goes into this window's copy, and the next follow finds out.
+            // One too large to be a single edit takes the same way, since that follow sends it in pieces.
+            const waiting = this.unsettled.get(clientId);
+            if (document.doc !== "story" && waiting === undefined) return;
+            await this.dropLink();
+            try {
+                if (document.doc === "story") {
+                    // Kept, so the replay can tell which it was (see TeamDocReplay.ifLanded).
+                    this.unanswered.set(clientId, { storyId: document.storyId, op: op as LiveStoryOp | TeamStoryLibraryOp });
+                    this.applyOwn(clientId, document, op, derived);
+                } else if (this.unsettled.has(clientId)) {
+                    this.keepHere(waiting!);
+                }
+            } catch (error) {
+                this.unanswered.delete(clientId);
+                this.settle(clientId);
+                this.refuseOwn(document, clientId, { reason: "unreachable", detail: error instanceof Error ? error.message : String(error) });
+            }
+        });
+    }
+
+    /**
+     * An edit has its answer: it is not to be sent again, by this window or - so it is saved - by the
+     * next one. Not once stopped, when the state on disk is no longer this follow's to write.
+     */
+    private settle(clientId: string): void {
+        if (this.unsettled.delete(clientId) && this.started) this.saveSoon();
+    }
 
     /**
      * One of this window's edits was refused: it leaves the undo, an agent waiting on it hears so,
@@ -1527,16 +2093,7 @@ export class TeamDocSync {
         } else {
             this.early?.show(document, op, derived, clientId);
         }
-        void this.send(document, op, derived, undefined, clientId).then(answer => {
-            if (answer.kind === "refusal") {
-                this.ports.undo?.abandoned(clientId);
-                this.noteAnswer(clientId, false);
-                const withdrawn = this.withdraw(document, clientId);
-                if (answer.reason !== "unreachable") {
-                    this.ports.notify({ kind: "refused", reason: answer.reason, ...(answer.detail === undefined ? {} : { detail: answer.detail }), ...(withdrawn ? { withdrawn } : {}) });
-                }
-            }
-        });
+        this.sendLive(document, op, derived, clientId, answer => this.refuseOwn(document, clientId, answer));
         return clientId;
     }
 
@@ -1586,6 +2143,10 @@ export class TeamDocSync {
         basedOn?: number,
         clientId: string = this.mintClientId(),
     ): Promise<TeamDocAnswer> {
+        if (!fitsOneEdit(document, op, derived)) {
+            return { kind: "refusal", reason: "too-large" };
+        }
+        const link = this.agreed;
         const answered = await this.ports.call("doc.intent", {
             clientId,
             document,
@@ -1594,13 +2155,17 @@ export class TeamDocSync {
             ...(basedOn === undefined ? {} : { basedOn }),
         });
         if (!answered.ok) {
-            // An explicit UI denial must withdraw the optimistic edit and keep it out of offline replay.
-            // Only `refused`, and only for the interface: the other outer codes are conditions a retry
-            // outlives (a lapsed sign-in renews, a server coming back answers), and an edit kept for
-            // replay is recovered while one withdrawn is lost. The interface is the document whose
-            // edit is also owed to a reserved history command and to the agent that asked for it.
-            const reason = document.doc === "ui" && answered.problem.code === "refused" ? "refused" : "unreachable";
-            return { kind: "refusal", reason, detail: answered.problem.detail };
+            // Turned away before the edit was looked at. Two of the codes are still about the edit, and
+            // the same edit sent again is answered the same: `refused` (the account does not edit this,
+            // somebody holds it) and `bad-params` (the server cannot read it). Those are told, or kept
+            // as a conflict, like any refusal; keeping one for replay would stop every later edit
+            // behind it for good. `refused` is also how a connection that has not agreed a kernel is
+            // answered, so it is only believed while the connection it was asked on still stands. The
+            // other codes are conditions a retry outlives: a lapsed sign-in renews, a server comes back.
+            const code = answered.problem.code;
+            const stands = link !== null && link === this.agreed && link === this.ports.link();
+            const about = code === "bad-params" ? "rejected" : code === "refused" && (stands || document.doc === "ui") ? "refused" : null;
+            return { kind: "refusal", reason: about ?? "unreachable", detail: answered.problem.detail };
         }
         const kind = readText(answered.value, "kind");
         if (kind === "effect") {
@@ -1608,7 +2173,7 @@ export class TeamDocSync {
             if (effect !== null) {
                 this.accept(effect);
             }
-            return { kind: "effect" };
+            return { kind: "effect", seq: effect?.seq ?? 0 };
         }
         const reason = readText(answered.value, "reason") ?? "refused";
         const detail = readText(answered.value, "detail");
@@ -1703,7 +2268,7 @@ export class TeamDocSync {
                 }
                 continue;
             }
-            for (const op of storyDiffToOps(was, mine)) {
+            for (const op of batchRows(storyId, storyDiffToOps(was, mine))) {
                 ops.push({ storyId, op });
             }
         }
@@ -1715,14 +2280,29 @@ export class TeamDocSync {
         return ops;
     }
 
-    private snapshotState(conflicts = this.view.conflicts, replay = this.replay, seq = this.appliedSeq): TeamDocState {
+    private snapshotState(conflicts = this.view.conflicts, replay = this.replay): TeamDocState {
         return {
-            seq,
+            seq: this.diverged ? -1 : this.appliedSeq,
             ...(this.offlineBase === null ? {} : { offline: this.offlineBase }),
             ...(this.knownLoaded ? { files: Object.fromEntries(this.known) } : {}),
             ...(replay === null ? {} : { replay }),
+            ...(this.unsettled.size === 0 ? {} : { unsettled: this.unsettledState() }),
             ...(conflicts.length === 0 ? {} : { conflicts: conflicts.map(storeConflict) }),
         };
+    }
+
+    private unsettledState(): TeamDocState["unsettled"] {
+        return [...this.unsettled.values()].map(({ here: _here, ...edit }) => edit);
+    }
+
+    /** Write the state once for however many edits go out before it is written. */
+    private saveSoon(): void {
+        if (this.saveQueued) return;
+        this.saveQueued = true;
+        void this.queueState(() => {
+            this.saveQueued = false;
+            return this.writeState(this.snapshotState());
+        }).catch(error => this.storageFailure(error));
     }
 
     private async writeState(state: TeamDocState): Promise<void> {
@@ -1739,8 +2319,8 @@ export class TeamDocSync {
         return result;
     }
 
-    private persist(seq?: number): Promise<void> {
-        return this.queueState(() => this.writeState(this.snapshotState(undefined, undefined, seq)));
+    private persist(): Promise<void> {
+        return this.queueState(() => this.writeState(this.snapshotState()));
     }
 
     private updateConflicts(update: (conflicts: TeamDocConflict[]) => TeamDocConflict[]): Promise<void> {
@@ -1867,7 +2447,13 @@ type TeamDocReplay = {
      * id, it is answered with the effect it already made (the server keeps one effect per id) rather
      * than refused as a conflict with itself. Absent in a replay an older Studio saved.
      */
-    operations: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp; clientId?: string }>;
+    operations: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp; clientId?: string; /** Where it was made against a later state than the rest. */ basedOn?: number }>;
+    /**
+     * Set while the replay waits for another follow, after one that stopped short: the stories as they
+     * were left on screen, with the operations above in them, and the seq the copy stood at. What the
+     * author changed since is replayed after them, against that seq.
+     */
+    shelved?: { seq: number; stories: Record<StoryId, StoryDocument> };
     /**
      * Edits this window sent live whose answers were lost (`clientIds`), and the replay to send
      * instead of `operations` if the server applied all of them: the changes made since on top of
@@ -1877,8 +2463,30 @@ type TeamDocReplay = {
      */
     ifLanded?: {
         clientIds: string[];
-        operations: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp; clientId: string }>;
+        operations: Array<{ storyId: StoryId; op: LiveStoryOp | TeamStoryLibraryOp; clientId: string; basedOn?: number }>;
     };
+};
+
+/** What a log says happened after some seq. See `TeamDocSync.readSince`. */
+type TeamDocSince = {
+    head: number;
+    /** The id of every edit that landed. */
+    landed: ReadonlySet<string>;
+    /** Whether a version was put back. */
+    restored: boolean;
+    /** Every file, and every record that has a claim, that anybody else wrote. */
+    paths: ReadonlySet<string>;
+    keys: ReadonlySet<string>;
+};
+
+/** An edit of a document other than the story, sent live and not answered yet. */
+type TeamDocSentEdit = {
+    clientId: string;
+    document: LiveDocument;
+    op: ProjectOp;
+    derived?: LiveDerived;
+    /** Whether it is part of this window's copy, rather than drawn over it until the answer comes. */
+    here?: boolean;
 };
 
 type StoredTeamDocConflict =
@@ -1893,6 +2501,8 @@ export type TeamDocState = {
     files?: Record<string, string>;
     /** Story replay work survives interruptions before its conflicts have been recorded. */
     replay?: TeamDocReplay;
+    /** Edits of other documents than the story that were sent and not answered: the next follow sends them again. */
+    unsettled?: Array<Omit<TeamDocSentEdit, "here">>;
     /** Unresolved conflicts; file bytes are base64 for the JSON store. */
     conflicts?: StoredTeamDocConflict[];
 };
@@ -1921,7 +2531,7 @@ function sameConflict(left: TeamDocConflict, right: TeamDocConflict): boolean {
 
 export type TeamDocOutcome<T> = { ok: true; value: T } | { ok: false; problem: { detail: string; code?: string } };
 
-type TeamDocAnswer = { kind: "effect" } | { kind: "refusal"; reason: string; detail?: string };
+type TeamDocAnswer = { kind: "effect"; seq: number } | { kind: "refusal"; reason: string; detail?: string };
 
 export type TeamDocNotice =
     /** `withdrawn`: the edit was already on screen and has been taken back off it. */
@@ -2025,6 +2635,38 @@ function isLibrary(document: LiveDocument): boolean {
     return document.doc === "voice" || document.doc === "localization";
 }
 
+/** Every file an effect wrote, as far as its own words say. */
+function touchedBy(effect: TeamDocEffect): string[] {
+    const document = effect.document as LiveDocument | TeamFileDocument;
+    const derived = effect.derived as LiveDerived | undefined;
+    try {
+        return [
+            projectDocumentPath(document),
+            ...Object.keys(derived?.translations ?? {}).map(locale => projectDocumentPath({ doc: "localization", locale })),
+            ...Object.keys(derived?.voice ?? {}).map(locale => projectDocumentPath({ doc: "voice", locale })),
+            // Removing a folder removes the records filed in it.
+            ...(document.doc === "asset-groups" ? ASSET_CATEGORY_TYPE_NAMES[document.category] ?? [] : []).map(assetType => projectDocumentPath({ doc: "assets", assetType })),
+        ];
+    } catch {
+        // About the project as a whole, or an address this window cannot place.
+        return [];
+    }
+}
+
+/** The records an effect wrote, as the server keeps them to tell edits apart. */
+function claimsOf(effect: TeamDocEffect): readonly string[] {
+    try {
+        return projectOpClaimKeys(effect.document as LiveDocument | TeamFileDocument, effect.op as ProjectOp);
+    } catch {
+        return [];
+    }
+}
+
+/** Whether an effect is the log's own step for a version put back as the current state. */
+function isRestore(effect: TeamDocEffect): boolean {
+    return readText(effect.document, "doc") === "project" && readText(effect.op, "op") === "restore-revision";
+}
+
 /** A file effect's address and operation, or null for any other effect. */
 function fileOf(effect: TeamDocEffect): { document: TeamFileDocument; op: TeamFileOp } | null {
     const document = effect.document as { doc?: unknown; path?: unknown } | null;
@@ -2078,14 +2720,3 @@ function readEffects(value: unknown): TeamDocEffect[] {
     return list.map(readEffect).filter((effect): effect is TeamDocEffect => effect !== null);
 }
 
-
-function concat(chunks: readonly Uint8Array[]): Uint8Array {
-    const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-    const out = new Uint8Array(total);
-    let at = 0;
-    for (const chunk of chunks) {
-        out.set(chunk, at);
-        at += chunk.length;
-    }
-    return out;
-}

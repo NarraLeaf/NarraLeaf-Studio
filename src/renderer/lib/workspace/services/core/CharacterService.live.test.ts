@@ -273,6 +273,38 @@ describe("the cast's live-session seam", () => {
             expect(service.isDirty()).toBe(true);
         });
 
+        it("keeps nobody and no group under a name every object answers to", () => {
+            // The cast and its groups are kept by id in plain objects, which answer for these names
+            // without holding them: an arriving record used to be adopted onto `Object.prototype`,
+            // or thrown over, and a group filed under one replaced the map's own prototype.
+            const { service, sink, names } = createHarness();
+            service.setOperationSink(sink);
+            const profile = (id: string) => ({
+                id,
+                name: "Mallory",
+                description: "",
+                tags: [],
+                attributes: {},
+                thumbnail: null,
+                nicknames: [],
+                appearance: { kind: "preset", poses: [], defaultPoseId: null },
+            });
+            const known = Object.getOwnPropertyNames(Object.prototype);
+            for (const id of ["__proto__", "constructor", "prototype"]) {
+                const apply = (op: unknown) => expect(() => service.applyLiveOp(op as never)).not.toThrow();
+                apply({ op: "create-character", character: { profile: profile(id) } });
+                apply({ op: "update-character", characterId: id, character: { profile: profile(id) } });
+                apply({ op: "delete-character", characterId: id });
+                apply({ op: "set-character-group", groupId: id, group: { id, name: "Cast", createdAt: 1, updatedAt: 2 }, members: [id] });
+                apply({ op: "set-character-group", groupId: "g1", group: { id, name: "Cast", createdAt: 1, updatedAt: 2 } });
+                expect(service.getGroup(id)).toBeUndefined();
+                expect(service.getCharacter(id)).toBeUndefined();
+            }
+            expect(names()).toEqual([]);
+            expect(service.listGroups()).toEqual([]);
+            expect(Object.getOwnPropertyNames(Object.prototype)).toEqual(known);
+        });
+
         it("writes an update onto the object the panels are holding", () => {
             const { service, sink, declining } = createHarness();
             service.setOperationSink(declining);

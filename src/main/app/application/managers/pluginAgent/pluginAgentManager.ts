@@ -1,11 +1,9 @@
-import { randomUUID } from "node:crypto";
 import { IPCEventType } from "@shared/types/ipcEvents";
 import { WindowAppType } from "@shared/types/window";
 import { UserDataNamespace } from "@shared/types/constants";
-import type { AgentAccessPromptResult } from "@shared/types/agentAccess";
+import type { AgentAccessPromptProps, AgentAccessPromptResult } from "@shared/types/agentAccess";
 import type {
-    PluginAgentApprovalRequest,
-    PluginAgentApprovalResponse,
+    PluginAgentApprovalNotice,
     PluginAgentToolCall,
     PluginAgentToolCallResult,
     PluginAgentToolsState,
@@ -27,7 +25,7 @@ import { windowProjectPath } from "../../utils/windowProject";
 import { refuseOwnLoopbackDestination } from "../../utils/ownLoopbackDestination";
 import { currentUseSystemProxy } from "../downloadProxy";
 import { machineVault } from "../security/machineVault";
-import { formatCallDetail, summarizeCallArgs } from "./callSummary";
+import { describeCallChange } from "./callSummary";
 import { getMainTranslator } from "../../i18n";
 import {
     originOf,
@@ -51,6 +49,14 @@ import {
  * What a plugin names is an id - a secret's name, a tool's name, an address - and what it gets back
  * is an answer that never contains a key.
  *
+ * That holds for the built-in Sidekick as much as for a plugin from the store. Its panel is Studio's
+ * own code, but it is drawn in the same page as every other enabled plugin, and whatever that page
+ * draws they can read, rewrite and click. For a while its write questions were cards in its own
+ * panel, answered over a channel of this manager; any enabled plugin could answer that channel, or
+ * change what the card said before the author read it. There is no such channel now. The only
+ * thing that lets a write run is the close result of the agent access window, which arrives from
+ * that window and from nowhere else.
+ *
  * ## What is remembered, and for how long
  *
  * Everything an author allows here is for this run of Studio only: an address a plugin may reach,
@@ -73,8 +79,13 @@ export type PluginAgentActor = { kind: "plugin"; pluginId: string; version?: str
 /** How long a question waits for the author before the call is answered as not run. */
 const CONFIRM_TIMEOUT_MS = 30 * 60 * 1000;
 
-/** The one built-in plugin whose approval cards main may put in its own chat panel. */
-const INLINE_APPROVAL_PLUGIN_ID = "narraleaf.sidechat";
+/**
+ * The built-in plugin whose conversation takes a correction: beside allow and deny, its author may
+ * say what is wrong with a proposed change, and the model is handed that instead of a bare refusal.
+ * Which answers a question offers is all this decides. Where the question is asked, and what lets a
+ * write run, is the same for every plugin.
+ */
+const CORRECTION_PLUGIN_ID = "narraleaf.sidechat";
 
 /** How much of an author's correction a model is handed. */
 const MAX_CORRECTION_CHARS = 4_000;
@@ -89,19 +100,12 @@ type PendingCall = {
     reason: PendingReason | null;
 };
 
-type InlineDecision =
-    | { kind: "allow" }
-    | { kind: "deny" }
-    | { kind: "correct"; correction: string };
-
-type InlineApprovalOutcome = InlineDecision | PendingReason;
-
-type PendingInlineApproval = {
-    pluginId: string;
-    window: AppWindow;
-    approvalId: string;
-    settle: (outcome: InlineApprovalOutcome) => void;
-};
+/** How one write question ended. Only `allowed` lets the call run. */
+type WriteDecision =
+    | { kind: "allowed" }
+    | { kind: "declined" }
+    | { kind: "corrected"; correction: string }
+    | { kind: PendingReason };
 
 type InFlightRequest = {
     window: AppWindow;
@@ -166,8 +170,6 @@ export class PluginAgentManager {
     private readonly requests = new ByPlugin<InFlightRequest>();
     /** Calls waiting for the author, by plugin and then by a number only this run uses. */
     private readonly pending = new ByPlugin<PendingCall>();
-    /** Inline write questions waiting for the built-in Sidechat panel, keyed by one-time id. */
-    private readonly inlineApprovals = new Map<string, PendingInlineApproval>();
     private nextCallNumber = 0;
     private readonly watched = new WeakSet<AppWindow>();
     private readonly names = new Map<string, string>();
@@ -476,44 +478,7 @@ export class PluginAgentManager {
                 cancelled += 1;
             }
         }
-        for (const approval of [...this.inlineApprovals.values()]) {
-            if (approval.pluginId === actor.pluginId && approval.window === window) {
-                approval.settle("stopped");
-                cancelled += 1;
-            }
-        }
         return { cancelled };
-    }
-
-    /** Answer one inline approval card. The id, plugin and window must all match a live request. */
-    public respondApproval(window: AppWindow, actor: PluginAgentActor, response: PluginAgentApprovalResponse): void {
-        const approvalId = typeof response?.approvalId === "string" ? response.approvalId : "";
-        const pending = approvalId ? this.inlineApprovals.get(approvalId) : undefined;
-        if (!pending) {
-            throw new Error("That approval request is no longer pending.");
-        }
-        if (pending.window !== window || pending.pluginId !== actor.pluginId) {
-            throw new Error("That approval request belongs to another plugin or window.");
-        }
-        if (response.decision === "allow") {
-            pending.settle({ kind: "allow" });
-            return;
-        }
-        if (response.decision === "deny") {
-            pending.settle({ kind: "deny" });
-            return;
-        }
-        if (response.decision === "correct") {
-            const correction = typeof response.correction === "string"
-                ? response.correction.trim().slice(0, MAX_CORRECTION_CHARS)
-                : "";
-            if (correction === "") {
-                throw new Error("A correction needs some text.");
-            }
-            pending.settle({ kind: "correct", correction });
-            return;
-        }
-        throw new Error("Unknown approval decision.");
     }
 
     /**
@@ -522,9 +487,8 @@ export class PluginAgentManager {
      * The call goes through `AgentManager.callTool`, so it is the same call an outside agent's is:
      * routed to this window's project, one undo step, in the Agent log, refused while the author
      * has paused agents, the workspace is frozen, the project is not trusted or the Team role is
-     * read-only. A tool that changes the project is put to the author first, one call at a time:
-     * built-in Sidechat gets a card in its own panel, and every other plugin gets Studio's native
-     * access window.
+     * read-only. A tool that changes the project is put to the author first, one call at a time,
+     * in Studio's own agent access window - for every plugin, the built-in ones included.
      */
     public async callTool(
         window: AppWindow,
@@ -555,46 +519,44 @@ export class PluginAgentManager {
         }
         const clientName = await this.clientName(actor.pluginId);
 
-        let writesConfirmed = false;
-        if (descriptor.write) {
-            const alreadyAllowed = this.fullAccess.has(actor.pluginId)
-                || this.sessionTools.get(actor.pluginId)?.has(descriptor.name) === true;
-            if (alreadyAllowed) {
-                writesConfirmed = true;
-            } else if (await this.usesInlineApproval(actor.pluginId)) {
-                const title = this.toolTitle(descriptor.name, descriptor.title);
-                const outcome = await this.confirmWriteInline(window, actor.pluginId, clientName, descriptor.name, title, projectPath, args);
-                if (typeof outcome === "string") {
-                    return notRun(name, outcome);
-                }
-                if (outcome.kind === "correct") {
-                    return notRunWithCorrection(name, outcome.correction);
-                }
-                if (outcome.kind === "deny") {
-                    return notRun(name, "declined");
-                }
-                writesConfirmed = true;
-            } else {
-                const title = this.toolTitle(descriptor.name, descriptor.title);
-                const decision = await this.confirmWrite(window, actor.pluginId, clientName, descriptor.name, title, projectPath, args);
-                if (decision !== "allowed") {
-                    return notRun(name, decision);
-                }
-                writesConfirmed = true;
+        // This window's project, whatever the call said: a call is routed by `project`, and a write
+        // that names none is refused while several are open. Worked out before the author is asked,
+        // so the arguments in the question are the arguments that run.
+        const routesByProject = Object.prototype.hasOwnProperty.call(descriptor.inputSchema.properties ?? {}, "project");
+        const routed = routesByProject ? { ...args, project: projectPath } : args;
+
+        if (descriptor.write && !this.writeAllowed(actor.pluginId, descriptor.name)) {
+            const answers = (await this.takesCorrection(actor.pluginId)) ? "correction" : "session";
+            const decision = await this.confirmWrite(window, actor.pluginId, {
+                kind: "pluginToolCall",
+                clientName,
+                tool: descriptor.name,
+                title: this.toolTitle(descriptor.name, descriptor.title),
+                // Named as where the change lands only when it does land there. The project is
+                // then printed in full above the list and left out of it.
+                ...(routesByProject ? { projectPath } : {}),
+                change: describeCallChange(routed, routesByProject ? ["project"] : []),
+                answers,
+            });
+            if (decision.kind === "corrected") {
+                return notRunWithCorrection(name, decision.correction);
+            }
+            if (decision.kind !== "allowed") {
+                return notRun(name, decision.kind);
             }
         }
 
-        // This window's project, whatever the call said: a call is routed by `project`, and a write
-        // that names none is refused while several are open.
-        const routed = Object.prototype.hasOwnProperty.call(descriptor.inputSchema.properties ?? {}, "project")
-            ? { ...args, project: projectPath }
-            : args;
-        return agent.callTool(descriptor, routed, { clientName, writesConfirmed, writesAskPerCall: true });
+        return agent.callTool(descriptor, routed, { clientName, writesConfirmed: descriptor.write, writesAskPerCall: true });
     }
 
-    /** Whether this plugin is the built-in Sidechat whose own panel is trusted to draw approval cards. */
-    private async usesInlineApproval(pluginId: string): Promise<boolean> {
-        if (pluginId !== INLINE_APPROVAL_PLUGIN_ID) {
+    /** Whether the author already let this plugin make this write: full access, or the tool for this run. */
+    private writeAllowed(pluginId: string, tool: string): boolean {
+        return this.fullAccess.has(pluginId) || this.sessionTools.get(pluginId)?.has(tool) === true;
+    }
+
+    /** Whether this plugin's question offers a correction: the built-in Sidekick, enabled. */
+    private async takesCorrection(pluginId: string): Promise<boolean> {
+        if (pluginId !== CORRECTION_PLUGIN_ID) {
             return false;
         }
         try {
@@ -605,80 +567,30 @@ export class PluginAgentManager {
         }
     }
 
-    /** Put one write in Sidechat's own chat as a card, waiting for allow, deny or a correction. */
-    private async confirmWriteInline(
-        window: AppWindow,
-        pluginId: string,
-        clientName: string,
-        tool: string,
-        title: string,
-        projectPath: string,
-        args: Record<string, unknown>,
-    ): Promise<InlineApprovalOutcome> {
-        if (window.isClosed()) {
-            return "window_closed";
-        }
-        window.refuseUnattendedPrompt(`${clientName} asked to run ${tool}`);
-        const approvalId = randomUUID();
-        const detail = formatCallDetail(args);
-        const request: PluginAgentApprovalRequest = {
-            approvalId,
-            pluginId,
-            tool,
-            title,
-            project: basename(projectPath),
-            summary: summarizeCallArgs(args),
-            ...(detail ? { detail } : {}),
-        };
-        return await new Promise<InlineApprovalOutcome>(resolve => {
-            let settled = false;
-            let timer: ReturnType<typeof setTimeout> | null = null;
-            const pending: PendingInlineApproval = {
-                pluginId,
-                window,
-                approvalId,
-                settle: outcome => {
-                    if (settled) {
-                        return;
-                    }
-                    settled = true;
-                    if (timer) {
-                        clearTimeout(timer);
-                    }
-                    this.inlineApprovals.delete(approvalId);
-                    resolve(outcome);
-                },
-            };
-            this.inlineApprovals.set(approvalId, pending);
-            this.watch(window);
-            timer = setTimeout(() => pending.settle("timed_out"), CONFIRM_TIMEOUT_MS);
-            try {
-                window.sendIpcEvent(IPCEventType.pluginAgentToolsApproval, request);
-            } catch {
-                pending.settle("window_closed");
-            }
-        });
-    }
-
-    /** Put one write to the author, unless this plugin is already allowed to make it. */
+    /**
+     * Put one write to the author.
+     *
+     * The answer is the close result of Studio's own window and nothing else. The workspace page is
+     * told that a call of this tool is waiting, so a panel can say so; it is told nothing it could
+     * answer with, and no channel of this manager takes an answer.
+     */
     private async confirmWrite(
         window: AppWindow,
         pluginId: string,
-        clientName: string,
-        tool: string,
-        title: string,
-        projectPath: string,
-        args: Record<string, unknown>,
-    ): Promise<"allowed" | "declined" | "timed_out" | "stopped" | "window_closed"> {
-        if (this.fullAccess.has(pluginId) || this.sessionTools.get(pluginId)?.has(tool)) {
-            return "allowed";
+        question: Extract<AgentAccessPromptProps, { kind: "pluginToolCall" }>,
+    ): Promise<WriteDecision> {
+        const tool = question.tool;
+        // Allowed while the plugin's record was being read: a second call of a tool the author
+        // has just allowed for the run is not asked about again.
+        if (this.writeAllowed(pluginId, tool)) {
+            return { kind: "allowed" };
         }
         // The window may have closed while the plugin's name was being read, before this call was
         // registered: the event it would have waited for has already been delivered.
         if (window.isClosed()) {
-            return "window_closed";
+            return { kind: "window_closed" };
         }
-        window.refuseUnattendedPrompt(`${clientName} asked to run ${tool}`);
+        window.refuseUnattendedPrompt(`${question.clientName} asked to run ${tool}`);
         const controller = new AbortController();
         this.nextCallNumber += 1;
         const callNumber = String(this.nextCallNumber);
@@ -690,30 +602,35 @@ export class PluginAgentManager {
             controller.abort();
         }, CONFIRM_TIMEOUT_MS);
         try {
+            const notice: PluginAgentApprovalNotice = { pluginId, tool };
+            try {
+                window.sendIpcEvent(IPCEventType.pluginAgentToolsAwaiting, notice);
+            } catch {
+                // The page is not there to be told. The question is still asked.
+            }
             const answer: AgentAccessPromptResult = await this.app.askAgentAccess(
                 window,
-                {
-                    kind: "pluginToolCall",
-                    clientName,
-                    tool,
-                    title,
-                    project: basename(projectPath),
-                    summary: summarizeCallArgs(args),
-                },
+                question,
                 { activate: false, signal: controller.signal },
             );
             if (answer?.allowed === true) {
-                if (answer.scope === "session") {
+                if (question.answers === "session" && answer.scope === "session") {
                     const tools = this.sessionTools.get(pluginId) ?? new Set<string>();
                     tools.add(tool);
                     this.sessionTools.set(pluginId, tools);
                 }
-                return "allowed";
+                return { kind: "allowed" };
             }
             if (window.isClosed()) {
-                return "window_closed";
+                return { kind: "window_closed" };
             }
-            return pending.reason ?? "declined";
+            if (pending.reason) {
+                return { kind: pending.reason };
+            }
+            const correction = question.answers === "correction" && answer?.allowed === false && typeof answer.correction === "string"
+                ? answer.correction.trim().slice(0, MAX_CORRECTION_CHARS)
+                : "";
+            return correction === "" ? { kind: "declined" } : { kind: "corrected", correction };
         } finally {
             clearTimeout(timer);
             this.pending.delete(pluginId, callNumber);
@@ -763,11 +680,6 @@ export class PluginAgentManager {
                     call.controller.abort();
                 }
             }
-            for (const approval of [...this.inlineApprovals.values()]) {
-                if (approval.window === window) {
-                    approval.settle("window_closed");
-                }
-            }
         });
     }
 }
@@ -806,11 +718,6 @@ function describeRequestFailure(error: unknown, throughProxy: boolean): string {
         return "The request was stopped before the server answered.";
     }
     return message;
-}
-
-function basename(value: string): string {
-    const parts = value.split(/[\\/]+/).filter(Boolean);
-    return parts[parts.length - 1] ?? value;
 }
 
 /** What the model is told when the author did not let a write run. Nothing was changed. */

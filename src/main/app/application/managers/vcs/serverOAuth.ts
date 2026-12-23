@@ -53,6 +53,63 @@ function base64url(bytes: Buffer): string {
     return bytes.toString("base64url");
 }
 
+/**
+ * A page of a sign-in endpoint, as an address fit to hand to the operating system - or null.
+ *
+ * ⚠ **Whatever reaches `shell.openExternal` is opened by whatever the system associates with it.**
+ * A `file:` address runs the file, a UNC path fetches one from another machine, and a custom scheme
+ * starts whichever program registered it. Two of the addresses a sign-in opens are not Studio's
+ * own: the device flow is told by the server where to send the person, and the endpoint itself is
+ * named by whoever asked for the sign-in. So an address is opened only when it is all of:
+ *
+ *   - `https:`, on an endpoint that is itself `https:`;
+ *   - on the endpoint's own host, with no user name or password in front of it;
+ *   - on the endpoint's own port. An endpoint written without a port is dialled by Studio on the
+ *     Team default and reached by a browser on 443, so either of those is its port; one written
+ *     with a port has exactly that one.
+ *
+ * The answer is the address as the URL parser spells it, so what is shown and what is opened are
+ * the same string.
+ */
+export function signInPageAt(authUrl: string, page: string): string | null {
+    const endpoint = endpointOf(authUrl);
+    if (endpoint === null) return null;
+    let base: URL;
+    let parsed: URL;
+    try {
+        base = new URL(authUrl.trim());
+        parsed = new URL(page.trim());
+    } catch {
+        return null;
+    }
+    if (base.protocol !== "https:" || parsed.protocol !== "https:") return null;
+    if (parsed.username !== "" || parsed.password !== "") return null;
+    // Both read by the same parser, so two spellings of one host compare as one.
+    if (parsed.hostname === "" || parsed.hostname !== base.hostname) return null;
+    const port = parsed.port === "" ? 443 : Number(parsed.port);
+    const browsed = base.port === "" ? 443 : Number(base.port);
+    if (port !== browsed && port !== endpoint.port) return null;
+    return parsed.toString();
+}
+
+/**
+ * `open`, held to the pages of one sign-in endpoint.
+ *
+ * What a sign-in flow is handed in place of `shell.openExternal`, so that no address reaches the
+ * operating system on a server's word alone - see {@link signInPageAt}. A refusal is thrown, which
+ * both flows already read as "the page could not be opened".
+ */
+export function signInPageOpener(
+    authUrl: string,
+    open: (url: string) => Promise<void>,
+): (url: string) => Promise<void> {
+    return async (url: string) => {
+        const page = signInPageAt(authUrl, url);
+        if (page === null) throw new Error("That address is not a page of the server being signed in to.");
+        await open(page);
+    };
+}
+
 /** The page the browser lands on once it has handed the code back. Plain, and in both languages. */
 function landingPage(ok: boolean): string {
     const zh = ok ? "已完成登录，请回到 NarraLeaf Studio。" : "登录没有完成，请回到 NarraLeaf Studio 重试。";
@@ -175,7 +232,15 @@ async function askTokenEndpoint(
  * as one redirect has arrived or the wait is over — it answers nothing else meanwhile.
  */
 export async function signInWithBrowser(input: ServerOAuthRequest): Promise<ServerOAuthResult> {
-    if (endpointOf(input.authUrl) === null) return { ok: false, reason: "unknown" };
+    // Settled before anything listens: an endpoint whose approval page could not be opened - one
+    // that is not `https:`, most of all - is not one to wait five minutes on a redirect from.
+    try {
+        if (signInPageAt(input.authUrl, new URL("/oauth/authorize", input.authUrl).toString()) === null) {
+            return { ok: false, reason: "unknown" };
+        }
+    } catch {
+        return { ok: false, reason: "unknown" };
+    }
 
     const verifier = base64url(randomBytes(32));
     const challenge = base64url(createHash("sha256").update(verifier).digest());
@@ -239,17 +304,35 @@ export interface ServerDeviceCode {
 
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
-/** Read the device endpoint's answer, or null when it is not one. */
-export function readDeviceStart(body: string, now = Date.now()): (ServerDeviceCode & { deviceCode: string; interval: number }) | null {
+/**
+ * Read the device endpoint's answer, or null when it is not one.
+ *
+ * ⚠ **The two addresses in it are the server's choice, and one of them is opened.** Both have to
+ * be pages of the endpoint that was asked - see {@link signInPageAt} - or the whole answer is
+ * refused: a code shown beside an address Studio will not open is a sign-in nobody can finish, and
+ * a server that names a file, another machine or another program's scheme here is not one to show
+ * a code for.
+ */
+export function readDeviceStart(
+    body: string,
+    authUrl: string,
+    now = Date.now(),
+): (ServerDeviceCode & { deviceCode: string; interval: number }) | null {
     try {
-        const parsed = JSON.parse(body) as Record<string, unknown>;
+        const parsed = JSON.parse(body) as Record<string, unknown> | null;
+        if (typeof parsed !== "object" || parsed === null) return null;
         const { device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval } = parsed;
         if (typeof device_code !== "string" || typeof user_code !== "string" || typeof verification_uri !== "string") return null;
+        const page = signInPageAt(authUrl, verification_uri);
+        const complete = typeof verification_uri_complete === "string"
+            ? signInPageAt(authUrl, verification_uri_complete)
+            : page;
+        if (page === null || complete === null) return null;
         return {
             deviceCode: device_code,
             userCode: user_code,
-            verificationUri: verification_uri,
-            verificationUriComplete: typeof verification_uri_complete === "string" ? verification_uri_complete : verification_uri,
+            verificationUri: page,
+            verificationUriComplete: complete,
             expiresAt: now + (typeof expires_in === "number" ? expires_in : 600) * 1000,
             interval: typeof interval === "number" && interval > 0 ? interval : 5,
         };
@@ -280,7 +363,7 @@ export async function signInWithDevice(
             body: JSON.stringify({ client_id: STUDIO_OAUTH_CLIENT_ID, device_name: input.deviceName }),
         });
         if (answer.status !== 200) return { ok: false, reason: "refused" };
-        started = readDeviceStart(answer.body);
+        started = readDeviceStart(answer.body, input.authUrl);
     } catch {
         return { ok: false, reason: "unreachable" };
     }

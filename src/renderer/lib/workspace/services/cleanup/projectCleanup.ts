@@ -44,6 +44,7 @@ import type { FileSystemService } from "../core/FileSystem";
 import type { BuildService } from "../core/BuildService";
 import type { PreviewService } from "../core/PreviewService";
 import { planAutoFrame, runAutoFrame, type HeadFrameDetector } from "../character/avatarAutoFrame";
+import { translate } from "@/lib/i18n/store";
 import { ProjectNameConvention } from "../../project/nameConvention";
 
 // ── Tasks ────────────────────────────────────────────────────────────────────────────────────────
@@ -70,6 +71,8 @@ export type ProjectCleanupScan = {
     danglingNodes: { nodes: number };
     orphanComments: { threads: number };
     orphanTranslations: { units: number };
+    /** Stories that would not open. While there is one, neither orphan count can be trusted. */
+    unreadableStories: string[];
 };
 
 export type ProjectCleanupSelection = {
@@ -219,13 +222,29 @@ function commitBlueprint(ctx: WorkspaceContext, blueprint: Blueprint): void {
 
 // ── Stories ──────────────────────────────────────────────────────────────────────────────────────
 
-async function loadedStories(ctx: WorkspaceContext): Promise<{ name: string; document: StoryDocument }[]> {
-    const stories = ctx.services.get<StoryService>(Services.Story);
-    await stories.loadAllStories();
-    return stories.listStories().flatMap(entry => {
-        const document = stories.getLoadedStoryDocument(entry.id);
-        return document ? [{ name: entry.name, document }] : [];
-    });
+/**
+ * Every story of the project, and the names of the ones that would not open.
+ *
+ * A row or a line counts as gone when it is in no story, which can only be said once every story has
+ * been read: one that could not be is where the row may still be.
+ */
+async function loadedStories(ctx: WorkspaceContext): Promise<{
+    stories: { name: string; document: StoryDocument }[];
+    unreadable: string[];
+}> {
+    const service = ctx.services.get<StoryService>(Services.Story);
+    await service.loadAllStories();
+    const stories: { name: string; document: StoryDocument }[] = [];
+    const unreadable: string[] = [];
+    for (const entry of service.listStories()) {
+        const document = service.getLoadedStoryDocument(entry.id);
+        if (document) {
+            stories.push({ name: entry.name, document });
+        } else {
+            unreadable.push(entry.name);
+        }
+    }
+    return { stories, unreadable };
 }
 
 /** Every row of every scene, disabled ones included: a comment on a switched-off row still has its row. */
@@ -319,7 +338,7 @@ function countAvatars(ctx: WorkspaceContext, overwrite: boolean): number {
 
 export async function scanProjectCleanup(ctx: WorkspaceContext): Promise<ProjectCleanupScan> {
     const blueprints = Object.values(liveBlueprintDocument(ctx).blueprints);
-    const stories = await loadedStories(ctx);
+    const { stories, unreadable } = await loadedStories(ctx);
     const blockIds = storyBlockIds(stories);
     const lineIds = new Set(indexStoryTextLines(stories).keys());
 
@@ -339,6 +358,7 @@ export async function scanProjectCleanup(ctx: WorkspaceContext): Promise<Project
             threads: orphanCommentThreadIds(ctx.services.get<StoryCommentsService>(Services.StoryComments).listThreads(), blockIds).length,
         },
         orphanTranslations: { units: orphanUnits },
+        unreadableStories: unreadable,
     };
 }
 
@@ -388,7 +408,10 @@ export async function runProjectCleanup(
     }
 
     if (wants("orphanComments") || wants("orphanTranslations")) {
-        const stories = await loadedStories(ctx);
+        const { stories, unreadable } = await loadedStories(ctx);
+        if (unreadable.length > 0) {
+            throw new Error(translate("actions.cleanup.storyUnreadable", { story: unreadable[0] }));
+        }
         if (wants("orphanComments")) {
             const comments = ctx.services.get<StoryCommentsService>(Services.StoryComments);
             const blockIds = storyBlockIds(stories);

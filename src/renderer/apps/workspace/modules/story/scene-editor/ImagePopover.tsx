@@ -176,7 +176,7 @@ export function ImagePopover(props: {
             <div className="mt-2 flex items-center justify-between gap-2 border-t border-edge pt-2">
                 <button
                     type="button"
-                    className="rounded px-1.5 py-1 text-xs text-fg-muted transition-colors hover:bg-fill hover:text-fg"
+                    className="rounded-md px-1.5 py-1 text-xs text-fg-muted transition-colors hover:bg-fill hover:text-fg"
                     onClick={() => {
                         commitDraft();
                         props.onPickImage();
@@ -186,7 +186,7 @@ export function ImagePopover(props: {
                 </button>
                 <button
                     type="button"
-                    className="flex items-center gap-1 rounded px-1.5 py-1 text-xs text-fg-muted transition-colors hover:bg-fill hover:text-danger"
+                    className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-fg-muted transition-colors hover:bg-fill hover:text-danger"
                     onClick={() => {
                         removedRef.current = true;
                         props.onRemove();

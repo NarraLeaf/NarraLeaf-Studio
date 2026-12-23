@@ -27,6 +27,11 @@ export interface SectionTitleProps extends Omit<React.HTMLAttributes<HTMLDivElem
  * It draws no box and no fill. What sets a section apart from the fields under it is the weight and
  * the colour of its text, and the divider or the space above it, which the caller's layout provides
  * (`SectionField` draws the divider; a settings page leaves the space).
+ *
+ * A heading that folds is one target the size of its row: the toggle's `::after` covers the row's
+ * whole box, padding included, and the hover fill and the focus ring are drawn on that same box. So
+ * a caller that leaves space around the heading gives it to the row as padding, not as a margin
+ * beside it - space left outside looks like part of the heading and does nothing when clicked.
  */
 export function SectionTitle({
     density = "panel",
@@ -42,14 +47,25 @@ export function SectionTitle({
     const collapsible = onToggle !== undefined;
     const title = <Tag className={cn("m-0 min-w-0 truncate", nested ? NESTED_SECTION_CLASS[density] : textLevelClass("section", density))}>{children}</Tag>;
     return (
-        <div className={cn("flex min-w-0 items-center gap-1.5", className)} {...props}>
+        <div
+            className={cn(
+                "flex min-w-0 items-center gap-1.5",
+                collapsible && "relative transition-colors duration-150 hover:bg-fill-subtle",
+                className,
+            )}
+            {...props}
+        >
             {collapsible ? (
                 <button
                     type="button"
                     aria-expanded={!collapsed}
                     data-section-toggle=""
                     onClick={onToggle}
-                    className="-ml-1 flex min-w-0 flex-1 items-center gap-1 rounded-md py-0.5 pl-1 text-left hover:bg-fill-subtle focus-visible:!outline focus-visible:!outline-1 focus-visible:!outline-primary/60"
+                    className={cn(
+                        "flex min-w-0 flex-1 cursor-default items-center gap-1 py-0.5 text-left",
+                        "after:absolute after:inset-0 after:content-['']",
+                        "focus-visible:after:outline focus-visible:after:outline-1 focus-visible:after:-outline-offset-1 focus-visible:after:outline-primary/60",
+                    )}
                 >
                     <ChevronRight
                         aria-hidden="true"
@@ -63,7 +79,8 @@ export function SectionTitle({
             ) : (
                 <div className="min-w-0 flex-1">{title}</div>
             )}
-            {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
+            {/* Positioned, so the actions sit above the toggle's cover and take their own clicks. */}
+            {actions ? <div className="relative flex shrink-0 items-center gap-1">{actions}</div> : null}
         </div>
     );
 }

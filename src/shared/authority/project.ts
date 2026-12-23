@@ -21,6 +21,7 @@ import type {
 } from "@shared/live/ops";
 import { insertLiveRecordBefore } from "@shared/live/config";
 import { opClaimKeys } from "@shared/live/ops";
+import { bundlePathIsInside, isLiveAssetBytes } from "@shared/live/blobs";
 import { liveDocumentPath } from "@shared/live/sharedDocuments";
 import { applyUIParts } from "@shared/live/uiParts";
 import { applyUIGraphParts } from "@shared/live/uiGraphParts";
@@ -58,7 +59,9 @@ import type { StoryDocument, StoryId, StoryLibraryEntry, StoryLibraryIndex } fro
 import { applyStoryOpToDocument, storyOpSceneReach } from "@shared/story/applyStoryOp";
 import { createEmptyStoryLibraryIndex } from "@shared/story/storyModel";
 import { applyStoryOpToLibrary } from "./storyFiles";
-import { isVersioned } from "@shared/vcs/workingSet";
+import { foldPath, isPortableVersionedPath } from "@shared/vcs/workingSet";
+import { defineEntry, isForbiddenRecordKey, ownEntry } from "@shared/utils/recordKeys";
+import { isValidLocalizationKeyName } from "@shared/types/localization";
 import { STORY_COMMENTS_DOCUMENT_PATH } from "@shared/documents/specs/storyComments";
 
 /**
@@ -170,13 +173,57 @@ const PATTERNS: ReadonlyArray<{ pattern: DocumentPathPattern; spec: ProjectSpec 
     spec.paths.map(path => ({ pattern: compileDocumentPathPattern(path), spec })),
 );
 
-function specFor(path: string): ProjectSpec | undefined {
-    return PATTERNS.find(entry => matchDocumentPath(entry.pattern, path) !== null)?.spec;
+/**
+ * The same patterns, for a path in the form two spellings of one file share: see
+ * {@link reservedKinds}. A parameter keeps its place and loses only the case of its name.
+ */
+const FOLDED_PATTERNS: ReadonlyArray<{ pattern: DocumentPathPattern; spec: ProjectSpec }> = PROJECT_SPECS.flatMap(spec =>
+    spec.paths.map(path => ({ pattern: compileDocumentPathPattern(foldPath(path)), spec })),
+);
+
+/** Every spec whose pattern a path matches. None for a string that is not a path at all. */
+function specsMatching(patterns: typeof PATTERNS, path: string): ProjectSpec[] {
+    try {
+        return patterns.filter(entry => matchDocumentPath(entry.pattern, path) !== null).map(entry => entry.spec);
+    } catch {
+        // The matcher throws for an absolute path, a `..` segment or an empty one. A path that
+        // arrived from another machine is asked about before anything is known of it, so the
+        // answer for those is that they are no document, not an exception in whoever asked.
+        return [];
+    }
 }
 
-/** Whether a project-relative path is a document the authority holds. */
+function specFor(path: string): ProjectSpec | undefined {
+    // Matched in the path's own spelling only. The matcher reads a backslash as a separator, and a
+    // second spelling of a document is a second name for one file.
+    return path.includes("\\") ? undefined : specsMatching(PATTERNS, path)[0];
+}
+
+/**
+ * The documents a path is on a filesystem that folds case, beyond the one it is as spelled.
+ *
+ * A path is matched exactly everywhere else, for the reason `matchDocumentPath` gives: the
+ * repository records the case a file was committed with. But a path that arrived from another
+ * machine is written on Windows and macOS too, where `Editor/UI/uidoc.json` IS the interface
+ * document. Nothing matched it, so it was an ordinary file of the configuration - and whoever may
+ * edit the configuration could put the interface, a story or the cast in place whole, past the
+ * area that guards it and past the operations it is meant to travel as. Empty for a path that is
+ * no such alias, which includes every document in its own spelling.
+ */
+function reservedKinds(path: string): string[] {
+    const exact = new Set(specsMatching(PATTERNS, path));
+    return specsMatching(FOLDED_PATTERNS, foldPath(path)).filter(spec => !exact.has(spec)).map(spec => spec.kind);
+}
+
+/**
+ * Whether a project-relative path is a document the authority holds: in its own spelling, and no
+ * other. A path that differs from one only by case, or by the separator it is written with, is
+ * neither a document nor a file that may travel ({@link isTeamFilePath}) - and that includes one
+ * which is a document as spelled and a different one once case is folded, as
+ * `editor/localization/KEYS.json` is a language's translations here and the key registry there.
+ */
 export function isProjectDocumentPath(path: string): boolean {
-    return specFor(path) !== undefined;
+    return specFor(path) !== undefined && reservedKinds(path).length === 0;
 }
 
 /**
@@ -211,21 +258,26 @@ const AREA_BY_KIND: Readonly<Record<string, ProjectArea>> = {
  * closely as the most guarded area rather than left open.
  */
 export function projectAreaOf(path: string): ProjectArea {
-    const kind = specFor(path)?.kind;
-    const byKind = kind === undefined ? undefined : AREA_BY_KIND[kind];
-    if (byKind !== undefined) {
-        return byKind;
+    // As spelled first, then as a filesystem that folds case would read it: a path that lands in
+    // the interface's folder on a teammate's machine is the interface's to guard, whatever case it
+    // was sent in. See `reservedKinds`.
+    for (const kind of [specFor(path)?.kind, ...reservedKinds(path)]) {
+        const byKind = kind === undefined ? undefined : ownEntry(AREA_BY_KIND, kind);
+        if (byKind !== undefined) {
+            return byKind;
+        }
     }
-    if (path.startsWith("editor/story/") || path === "editor/transform-presets.json") {
+    const folded = foldPath(path);
+    if (folded.startsWith("editor/story/") || folded === "editor/transform-presets.json") {
         return "story";
     }
-    if (path.startsWith("assets/") || path.startsWith("editor/assets/")) {
+    if (folded.startsWith("assets/") || folded.startsWith("editor/assets/")) {
         return "assets";
     }
-    if (path.startsWith("editor/ui/")) {
+    if (folded.startsWith("editor/ui/")) {
         return "ui";
     }
-    if (path.startsWith("editor/localization/") || path.startsWith("editor/voice/")) {
+    if (folded.startsWith("editor/localization/") || folded.startsWith("editor/voice/")) {
         return "localization";
     }
     return "config";
@@ -238,16 +290,58 @@ export const ASSET_CONTENT_ROOT = "assets/content";
  * Whether a whole-file put may address a path. Everything the project's repository keeps, except:
  * the story library and story documents, which always travel as row operations (offline too); the
  * comments' offline copy, whose truth is the server's threads; and the repository's own ignore file.
+ *
+ * ⚠ **Asked of a path that arrived, and answered for every machine it will be written on.** The
+ * path is a member's or a server's to choose and a Studio writes the file it names, so this is the
+ * stricter of the working set's two questions (`isPortableVersionedPath`): one spelling, and nothing
+ * Windows or macOS would read as a different file. The exceptions above are compared the way those
+ * filesystems compare, for the same reason - `.LoreIgnore` is the ignore file there - and a path
+ * that is a document to them and not as spelled is refused with them (see `reservedKinds`).
  */
 export function isTeamFilePath(path: string): boolean {
-    if (!isVersioned(path) || path.includes("\\") || path.startsWith("/") || path === ".loreignore") {
+    // A put names a path somebody else chose, and whoever applies it writes there: it has to be the
+    // same file on every disk (see isPortableVersionedPath), and it may not be one of the paths
+    // below under another spelling either - `Editor/Story/index.json` is the story library on
+    // Windows and macOS.
+    if (!isPortableVersionedPath(path) || !travelsAsFile(path)) {
         return false;
     }
-    if (path === STORY_COMMENTS_DOCUMENT_PATH || path === STORY_LIBRARY_FILE) {
+    // Asked again of the path as a disk that folds case reads it, against every document's
+    // pattern folded the same way: so the answer does not rest on a pattern being written in
+    // lower case, and a path that is one document as spelled and another once folded is refused
+    // with the rest (see `reservedKinds`).
+    const folded = foldPath(path);
+    if (NEVER_PUT_WHOLE.has(folded) || reservedKinds(path).length > 0) {
+        return false;
+    }
+    // What is done with a put goes by its path as well: a document is parsed by its spec before it
+    // is kept, and an asset's bytes are a file named by their digest. Those rules read the spelling,
+    // so `Editor/localization/ja.json` would be written raw over a document nobody parsed, and
+    // `Assets/content/...` reconciled as an ordinary file. A path is shared only when it is handled
+    // the same way under both spellings.
+    return folded === path || (travelsAsFile(folded) && handlingOf(folded) === handlingOf(path));
+}
+
+/** How a put at a path is handled: as a document of one kind, as an asset's bytes, or as a plain file. */
+function handlingOf(path: string): string {
+    const kind = specFor(path)?.kind;
+    if (kind !== undefined) {
+        return `document:${kind}`;
+    }
+    return path === ASSET_CONTENT_ROOT || path.startsWith(`${ASSET_CONTENT_ROOT}/`) ? "asset-content" : "file";
+}
+
+function travelsAsFile(path: string): boolean {
+    if (path === ".loreignore" || path === STORY_COMMENTS_DOCUMENT_PATH || path === STORY_LIBRARY_FILE) {
         return false;
     }
     return specFor(path)?.kind !== "story";
 }
+
+/** The three files no whole-file put may address, in the form {@link foldPath} gives. */
+const NEVER_PUT_WHOLE: ReadonlySet<string> = new Set(
+    [".loreignore", STORY_COMMENTS_DOCUMENT_PATH, STORY_LIBRARY_FILE].map(foldPath),
+);
 
 /**
  * Whether a path is a file that only ever travels whole: one the editor writes with no finer
@@ -520,6 +614,12 @@ function applyCharacters(view: KernelProjectView, path: string, op: LiveCharacte
     switch (op.op) {
         case "create-character": {
             const record = op.character as unknown as { profile: { id: string } };
+            if (isForbiddenRecordKey(record.profile.id)) {
+                // A list here, but the editor keeps the cast by id, and the two have to agree about
+                // who is in it: see `recordKeys.ts`.
+                changed = false;
+                break;
+            }
             const at = find(record.profile.id);
             if (at >= 0) {
                 characters[at] = record as never;
@@ -552,6 +652,12 @@ function applyCharacters(view: KernelProjectView, path: string, op: LiveCharacte
             break;
         }
         case "set-character-group": {
+            // Refused whole: the members would otherwise be filed under a group that is not there.
+            // The record's own id is asked as well, because the editor keeps a group by that one.
+            if (isForbiddenRecordKey(op.groupId) || isForbiddenRecordKey((op.group as { id?: unknown }).id)) {
+                changed = false;
+                break;
+            }
             const groups = { ...((store as { groups?: Record<string, unknown> }).groups ?? {}) };
             groups[op.groupId] = { ...op.group };
             (store as { groups?: Record<string, unknown> }).groups = groups;
@@ -613,7 +719,8 @@ export function applyUnitsOpToDocument(document: { units?: Record<string, unknow
         if (entry.unit === null) {
             delete units[entry.unitId];
         } else {
-            units[entry.unitId] = entry.unit;
+            // Under whatever id it has: a unit's id is not Studio's to mint. See `defineEntry`.
+            defineEntry(units, entry.unitId, entry.unit);
         }
     }
     document.units = units;
@@ -632,6 +739,7 @@ function applyDerived(view: KernelProjectView, derived: LiveDerived): string[] {
     const write = (path: string, entries: Readonly<Record<string, unknown>>) => {
         const document = view.get(path) as { units?: Record<string, unknown> } | undefined;
         if (document === undefined) return;
+        // A spread copies each id as an ordinary key, which is how a unit is filed: see `defineEntry`.
         document.units = { ...(document.units ?? {}), ...structuredClone(entries) };
         touched.push(path);
     };
@@ -649,10 +757,16 @@ export function applyLocalizationKeyOpToDocument(document: { keys?: Record<strin
     const keys = { ...(document.keys ?? {}) };
     switch (op.op) {
         case "set-key":
+            // A key's name is the one id here that an author types, so it is held to the rule for
+            // those names rather than to `isForbiddenRecordKey`: `constructor` is a name an author
+            // may give a key, and filing it is an ordinary write. `__proto__` is no name under either
+            // rule. The editor refuses any other name before it sends one, and a stored document
+            // drops one on the way in, so this refuses nothing either of them could have held.
+            if (!isValidLocalizationKeyName(op.name)) return false;
             keys[op.name] = op.definition;
             break;
         case "remove-key":
-            if (!(op.name in keys)) return false;
+            if (ownEntry(keys, op.name) === undefined) return false;
             delete keys[op.name];
             break;
         default:
@@ -676,14 +790,15 @@ export function applyVariableOpToDocument(registry: { entries?: Record<string, u
     const entries = registry.entries ?? (registry.entries = {});
     switch (op.op) {
         case "create-variable":
+            if (isForbiddenRecordKey(op.entry.id)) return false;
             entries[op.entry.id] = { ...op.entry };
             return true;
         case "update-variable":
-            if (!entries[op.variableId]) return false;
+            if (isForbiddenRecordKey(op.variableId) || !ownEntry(entries, op.variableId)) return false;
             entries[op.variableId] = { ...op.entry };
             return true;
         case "delete-variable":
-            if (!entries[op.variableId]) return false;
+            if (!ownEntry(entries, op.variableId)) return false;
             delete entries[op.variableId];
             return true;
         default:
@@ -950,13 +1065,15 @@ function applyAssets(view: KernelProjectView, path: string, op: LiveAssetOp): Pr
     switch (op.op) {
         case "update-asset":
         case "replace-asset-content":
-            if (!records[op.assetId]) return { changed: false, touched: [] };
+            // Bytes that are not said are a replacement nobody can carry out: see `isLiveAssetBytes`.
+            if (op.op === "replace-asset-content" && !isLiveAssetBytes(op.bytes)) return { changed: false, touched: [] };
+            if (isForbiddenRecordKey(op.assetId) || !ownEntry(records, op.assetId)) return { changed: false, touched: [] };
             records[op.assetId] = { ...(op.record as Record<string, unknown>) };
             break;
         case "move-assets": {
             let moved = false;
             for (const move of op.moves) {
-                const record = records[move.assetId];
+                const record = ownEntry(records, move.assetId);
                 if (!record) continue;
                 if (move.groupId === null) delete record.groupId;
                 else record.groupId = move.groupId;
@@ -969,7 +1086,9 @@ function applyAssets(view: KernelProjectView, path: string, op: LiveAssetOp): Pr
             let created = false;
             for (const create of op.creates) {
                 const record = create.record as Record<string, unknown>;
-                if (typeof record.id !== "string" || records[record.id]) continue;
+                // Skipped like a record with no id, and for its reason: one creation that cannot be
+                // carried out does not take the assets filed beside it.
+                if (typeof record.id !== "string" || isForbiddenRecordKey(record.id) || ownEntry(records, record.id) || !isLiveAssetBytes(create.bytes)) continue;
                 records[record.id] = { ...record };
                 created = true;
             }
@@ -979,7 +1098,7 @@ function applyAssets(view: KernelProjectView, path: string, op: LiveAssetOp): Pr
         case "delete-assets": {
             let deleted = false;
             for (const assetId of op.assetIds) {
-                if (records[assetId]) {
+                if (ownEntry(records, assetId)) {
                     delete records[assetId];
                     deleted = true;
                 }
@@ -1008,26 +1127,33 @@ function applyAssetFolders(view: KernelProjectView, category: string, path: stri
     if (view.get(path) === undefined) view.set(path, folders);
     switch (op.op) {
         case "set-asset-folder":
+            if (isForbiddenRecordKey(op.folderId)) return { changed: false, touched: [] };
             folders[op.folderId] = { ...(op.folder as Record<string, unknown>) };
             return { changed: true, touched: [path] };
         case "delete-asset-folder": {
             const doomed = new Set<string>([op.folderId]);
             if (op.recursive) {
-                let grew = true;
-                while (grew) {
-                    grew = false;
-                    for (const folder of Object.values(folders)) {
-                        const id = folder.id;
-                        const parent = folder.parentGroupId;
-                        if (typeof id === "string" && typeof parent === "string" && doomed.has(parent) && !doomed.has(id)) {
-                            doomed.add(id);
-                            grew = true;
-                        }
+                // The folders inside each folder, read once, then walked down from the one being
+                // removed. Looking through every folder again for each level found cost the square
+                // of the folder count on a deep chain, and the chain is another member's to build.
+                const inside = new Map<string, string[]>();
+                for (const folder of Object.values(folders)) {
+                    const id = folder.id;
+                    const parent = folder.parentGroupId;
+                    if (typeof id === "string" && typeof parent === "string") {
+                        const children = inside.get(parent);
+                        if (children === undefined) inside.set(parent, [id]);
+                        else children.push(id);
                     }
+                }
+                for (const id of doomed) {
+                    // A set hands out what is added to it while it is being read, so this reaches
+                    // every level; one already in it is not added again, so a cycle ends.
+                    for (const child of inside.get(id) ?? []) doomed.add(child);
                 }
             }
             const touched = [path];
-            for (const type of ASSET_CATEGORY_TYPE_NAMES[category] ?? []) {
+            for (const type of ownEntry(ASSET_CATEGORY_TYPE_NAMES, category) ?? []) {
                 const shardPath = liveDocumentPath({ doc: "assets", assetType: type });
                 const records = view.get(shardPath) as Record<string, Record<string, unknown>> | undefined;
                 if (records === undefined) continue;
@@ -1046,14 +1172,14 @@ function applyAssetFolders(view: KernelProjectView, category: string, path: stri
         case "restore-asset-folder": {
             const touched = [path];
             for (const folder of op.folders) {
-                if (typeof folder.id === "string") folders[folder.id] = { ...(folder as Record<string, unknown>) };
+                if (typeof folder.id === "string" && !isForbiddenRecordKey(folder.id)) folders[folder.id] = { ...(folder as Record<string, unknown>) };
             }
             for (const { assetType, record } of op.assets) {
                 const shardPath = liveDocumentPath({ doc: "assets", assetType });
                 const records = (view.get(shardPath) as Record<string, Record<string, unknown>> | undefined) ?? {};
                 if (view.get(shardPath) === undefined) view.set(shardPath, records);
                 const id = (record as { id?: unknown }).id;
-                if (typeof id === "string") {
+                if (typeof id === "string" && !isForbiddenRecordKey(id)) {
                     records[id] = { ...(record as Record<string, unknown>) };
                     touched.push(shardPath);
                 }
@@ -1069,20 +1195,39 @@ function applyAssetFolders(view: KernelProjectView, category: string, path: stri
  * The file transfers an asset operation brings with it: what the server has to collect before a
  * snapshot can hold the bytes, and what every Studio fetches to have the file. Empty for an
  * operation whose bytes are already somewhere in the project (a duplicate, an undo from the trash).
+ *
+ * Total: an operation is another machine's, and whatever shape it has, this names transfers or
+ * names none. It names none for an asset the applier does not file (`isLiveAssetBytes`), and none
+ * for an asset with a part whose path leaves it - a Studio refuses every byte of such an asset
+ * (`payloadWorkForBytes`), and whoever reads this writes at the path it answers.
  */
 export function assetBytesOf(op: ProjectOp): Array<{ assetType: string; assetId: string; transferId: string; path: string | null; size: number; digest: string }> {
     const found: Array<{ assetType: string; assetId: string; transferId: string; path: string | null; size: number; digest: string }> = [];
+    const name = (assetType: string, assetId: unknown, bytes: unknown): void => {
+        if (typeof assetId !== "string" || !isLiveAssetBytes(bytes) || bytes.from !== "transfer") return;
+        if (!bytes.parts.every(part => part.path === null || bundlePathIsInside(part.path))) return;
+        for (const part of bytes.parts) found.push(assetPartOf(assetType, assetId, part));
+    };
     if (op.op === "create-assets") {
-        for (const create of op.creates) {
-            const id = (create.record as { id?: unknown }).id;
-            if (create.bytes.from === "transfer" && typeof id === "string") {
-                for (const part of create.bytes.parts) found.push({ assetType: op.assetType, assetId: id, ...part });
-            }
+        const creates: readonly unknown[] = Array.isArray(op.creates) ? op.creates : [];
+        for (const create of creates) {
+            if (create === null || typeof create !== "object") continue;
+            const { record, bytes } = create as { record?: unknown; bytes?: unknown };
+            name(op.assetType, record === null || typeof record !== "object" ? undefined : (record as { id?: unknown }).id, bytes);
         }
-    } else if (op.op === "replace-asset-content" && op.bytes.from === "transfer") {
-        for (const part of op.bytes.parts) found.push({ assetType: op.assetType, assetId: op.assetId, ...part });
+    } else if (op.op === "replace-asset-content") {
+        name(op.assetType, op.assetId, op.bytes);
     }
     return found;
+}
+
+/**
+ * One transfer of one asset, field by field. Never the part spread over the asset: a part is what
+ * another machine sent, and one carrying an `assetId` of its own would otherwise name its bytes as
+ * some other asset's.
+ */
+function assetPartOf(assetType: string, assetId: string, part: { transferId: string; path: string | null; size: number; digest: string }) {
+    return { assetType, assetId, transferId: part.transferId, path: part.path, size: part.size, digest: part.digest };
 }
 
 /**
@@ -1090,10 +1235,34 @@ export function assetBytesOf(op: ProjectOp): Array<{ assetType: string; assetId:
  * collects them and writes them at the file's path in the next saved version.
  */
 export function fileBytesOf(document: ProjectDocument, op: ProjectOp): { path: string; transferId: string; digest: string; size: number } | undefined {
-    if (document.doc !== "file" || op.op !== "put-file" || op.content === null || !("blob" in op.content)) {
+    if (document.doc !== "file" || op.op !== "put-file" || op.content === null || typeof op.content !== "object" || !("blob" in op.content)) {
         return undefined;
     }
-    return { path: document.path, ...op.content.blob };
+    const transfer = fileTransferOf(op.content.blob);
+    // The path is the one the edit was addressed to, which is the one that was checked. The transfer
+    // is read field by field: spread here, a `path` riding inside it replaced the checked one, and
+    // the server writes the bytes wherever this answers.
+    return transfer === null ? undefined : { path: document.path, ...transfer };
+}
+
+/**
+ * A whole file's transfer as `put-file` names one, or null when what arrived is not exactly that:
+ * an id, a SHA-256 in lowercase hex, a length, and nothing else. "Nothing else" is part of the shape
+ * because whatever reads this next may take a field it finds for its own.
+ */
+function fileTransferOf(blob: unknown): { transferId: string; digest: string; size: number } | null {
+    if (blob === null || typeof blob !== "object" || Array.isArray(blob)) {
+        return null;
+    }
+    const { transferId, digest, size } = blob as { transferId?: unknown; digest?: unknown; size?: unknown };
+    if (typeof transferId !== "string" || typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)
+        || typeof size !== "number" || !Number.isInteger(size) || size < 0) {
+        return null;
+    }
+    if (Object.keys(blob).some(key => key !== "transferId" && key !== "digest" && key !== "size")) {
+        return null;
+    }
+    return { transferId, digest, size };
 }
 
 /* ------------------------------------------------------------------ whole files */
@@ -1117,12 +1286,11 @@ function applyPutFile(view: KernelProjectView, path: string, op: TeamFileOp): Pr
         }
         next = parseProjectFile(path, content.data);
     } else if ("blob" in content) {
-        const blob = content.blob as { transferId?: unknown; digest?: unknown; size?: unknown } | null;
-        if (blob === null || typeof blob !== "object" || typeof blob.transferId !== "string" || typeof blob.digest !== "string"
-            || !/^[0-9a-f]{64}$/.test(blob.digest) || typeof blob.size !== "number" || !Number.isInteger(blob.size) || blob.size < 0) {
+        const blob = fileTransferOf(content.blob);
+        if (blob === null) {
             throw new Error(`a file's transfer is malformed: ${path}`);
         }
-        next = { $file: 1, blob: { transferId: blob.transferId, digest: blob.digest, size: blob.size } };
+        next = { $file: 1, blob };
     } else {
         if ((content.encoding !== "utf8" && content.encoding !== "base64") || typeof content.data !== "string") {
             throw new Error(`a file's content is malformed: ${path}`);

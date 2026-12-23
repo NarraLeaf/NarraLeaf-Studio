@@ -35,6 +35,7 @@ import { reportWorkspaceAnomaly } from "@/lib/workspace/recovery/anomalyLog";
 import { sameRecord } from "@/lib/live/recordRestore";
 import { InFlightRecords, rebaseRecord } from "@/lib/live/inFlightRecords";
 import { refuseTeamStep } from "../teamDocs/teamStepRefusal";
+import { isForbiddenRecordKey, ownEntry } from "@shared/utils/recordKeys";
 
 /**
  * The project's cast, at `editor/services/character.json`.
@@ -192,7 +193,7 @@ export class CharacterService extends Service<CharacterService> implements IChar
     }
 
     public getCharacter(id: string): Character | undefined {
-        return this.characters[id];
+        return ownEntry(this.characters, id);
     }
 
     public listCharacter(): Character[] {
@@ -752,7 +753,7 @@ export class CharacterService extends Service<CharacterService> implements IChar
     }
 
     public getGroup(id: string): CharacterGroup | undefined {
-        return this.groups[id];
+        return ownEntry(this.groups, id);
     }
 
     public createGroup(name: string): CharacterGroup {
@@ -1150,7 +1151,12 @@ export class CharacterService extends Service<CharacterService> implements IChar
         switch (op.op) {
             case "create-character": {
                 const record = structuredClone(op.character) as StoredCharacter;
-                const existing = this.characters[record.profile.id];
+                if (isForbiddenRecordKey(record.profile.id)) {
+                    // The cast is kept by id, and nothing is filed under this one - here or in the
+                    // Team server's applier. See `recordKeys.ts`.
+                    return [];
+                }
+                const existing = ownEntry(this.characters, record.profile.id);
                 if (existing) {
                     // A creation for a record already here is this machine's own operation coming
                     // back, or a retry the receipts did not cover. Adopting rather than registering a
@@ -1168,7 +1174,7 @@ export class CharacterService extends Service<CharacterService> implements IChar
             }
 
             case "update-character": {
-                const character = this.characters[op.characterId];
+                const character = ownEntry(this.characters, op.characterId);
                 if (!character) {
                     // The host refuses an update naming a record it cannot find, so reaching this is
                     // this machine having missed the creation. Silently creating the record would
@@ -1182,7 +1188,7 @@ export class CharacterService extends Service<CharacterService> implements IChar
             }
 
             case "delete-character": {
-                const character = this.characters[op.characterId];
+                const character = ownEntry(this.characters, op.characterId);
                 if (!character) {
                     // The host refuses a deletion naming a record it cannot find, so reaching this is
                     // this machine having missed the creation. The digest reports it.
@@ -1198,6 +1204,11 @@ export class CharacterService extends Service<CharacterService> implements IChar
             }
 
             case "set-character-group": {
+                if (isForbiddenRecordKey(op.groupId) || isForbiddenRecordKey(op.group.id)) {
+                    // Refused whole, as the Team server's applier refuses it: the group is kept by
+                    // id, and its members would otherwise be filed under a group that is not there.
+                    return [];
+                }
                 this.registerGroup({ ...op.group });
                 if (op.members) {
                     // Present only when the membership is part of the same gesture, which is what
@@ -1205,7 +1216,7 @@ export class CharacterService extends Service<CharacterService> implements IChar
                     // one that has gone since is dropped rather than refused, because the group is
                     // still the group it was minus somebody nobody has.
                     for (const memberId of op.members) {
-                        this.characters[memberId]?.profile.setGroupId(op.groupId);
+                        ownEntry(this.characters, memberId)?.profile.setGroupId(op.groupId);
                     }
                 }
                 this.refreshLastKnown();

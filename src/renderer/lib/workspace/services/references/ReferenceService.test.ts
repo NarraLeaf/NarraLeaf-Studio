@@ -41,10 +41,13 @@ type MountOptions = {
     /** Node types the catalogue admits to knowing; everything else reads as unknown. */
     knownNodeTypes?: readonly string[];
     charactersFail?: boolean;
+    characters?: unknown[];
+    customCommands?: unknown[];
+    customCommandsUnreadable?: boolean;
     /** Records what the service subscribes to, so a rescan trigger can be fired at it. */
     hooks?: {
         setsChanged?: () => void; storyLoads?: string[]; configChanged?: () => void;
-        storyLibraryChanged?: () => void; animationsChanged?: () => void;
+        storyLibraryChanged?: () => void; animationsChanged?: () => void; commandsChanged?: () => void;
     };
     sets?: AssetSet[];
     assets?: AssetSetCandidate[];
@@ -187,9 +190,20 @@ function mount(options: MountOptions = {}): ReferenceService {
                                 if (options.charactersFail) {
                                     throw new Error("character store is unreadable");
                                 }
-                                return [];
+                                return options.characters ?? [];
                             },
                             subscribe: noop,
+                        };
+                    case Services.StoryCustomCommands:
+                        return {
+                            listCommands: () => options.customCommands ?? [],
+                            isUnreadable: () => options.customCommandsUnreadable === true,
+                            onCommandsChanged: (handler: () => void) => {
+                                if (options.hooks) {
+                                    options.hooks.commandsChanged = handler;
+                                }
+                                return () => { };
+                            },
                         };
                     case Services.Project:
                         return {
@@ -455,6 +469,52 @@ describe("nodes the catalogue does not know", () => {
  * The project's default fonts are the one asset use that lives outside every document the other
  * five slices walk, so nothing else in this index can catch them going missing.
  */
+describe("assets a character and a custom command use", () => {
+    const row = (id: string, payload: unknown) => ({ id, kind: "action", parentId: null, childrenIds: [], payload });
+
+    it("counts every frame of an animated pose and the sounds a behaviour plays", async () => {
+        const profile = {
+            getId: () => "bea",
+            getName: () => "Bea",
+            getBehaviours: () => ({ speakStart: [row("r1", { action: "audio", assetId: "chirp" })] }),
+            appearance: {
+                getKind: () => "preset",
+                getPoses: () => [{ id: "wave", name: "Wave", assetId: "f1", sequence: { frameAssetIds: ["f1", "f2", "f3"], fps: 12, loop: true } }],
+            },
+        };
+        const service = mount({ characters: [{ profile }] });
+        await service.ensureReady();
+        expect([...service.getReferencedAssetIds()].sort()).toEqual(["chirp", "f1", "f2", "f3"]);
+        // The first frame is the pose's own picture, and is one use of it.
+        expect(service.getReferences("f1")).toHaveLength(1);
+        expect(service.getReferences("chirp")[0]).toMatchObject({ label: "Bea", target: { kind: "character", characterId: "bea" } });
+    });
+
+    it("counts what a custom command's rows use, and follows an edit to them", async () => {
+        vi.useFakeTimers();
+        try {
+            const hooks: NonNullable<MountOptions["hooks"]> = {};
+            const command = { id: "c1", name: "Shake", params: [], rows: [{ block: row("r1", { action: "audio", assetId: "thud" }), bindings: [] }] };
+            const service = mount({ customCommands: [command], hooks });
+            await service.ensureReady();
+            expect(service.getReferences("thud")).toEqual([expect.objectContaining({ kind: "story", label: "Shake" })]);
+            command.rows[0].block = row("r1", { action: "audio", assetId: "crash" });
+            hooks.commandsChanged?.();
+            await service.flushPendingRebuilds();
+            expect(service.getReferences("thud")).toEqual([]);
+            expect(service.getReferences("crash")).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("is not complete while the custom commands will not read", async () => {
+        const service = mount({ customCommandsUnreadable: true });
+        await service.ensureReady();
+        expect(service.getIndexResult()).toMatchObject({ complete: false, gaps: [{ reason: "documentUnreadable", slice: "story" }] });
+    });
+});
+
 describe("the project design slice", () => {
     it("reports the default font stack as a reference", async () => {
         const service = mount({ projectFonts: [{ assetId: "font-a" }, { assetId: "font-b" }] });

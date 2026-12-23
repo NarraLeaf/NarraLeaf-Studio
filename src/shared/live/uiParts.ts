@@ -1,6 +1,7 @@
 import { encodeCanonicalJson } from "@shared/documents/canonicalJson";
 import { fnv1a64BytesHex } from "@shared/utils/contentHash";
 import { pruneUndefined } from "./digestValue";
+import { isForbiddenRecordKey, ownEntry } from "@shared/utils/recordKeys";
 import type {
     UIComponentDefinition,
     UIComponentId,
@@ -127,12 +128,12 @@ export function diffUIParts(before: UIDocument, after: UIDocument): LiveUIParts 
     }
 
     const componentElements: Record<UIComponentId, Record<UIElementId, UIElement | null>> = {};
-    const beforeComponents = indexById(before.components);
+    const beforeComponents = recordsById(before.components);
     const afterComponents = indexById(after.components);
     for (const [componentId, component] of Object.entries(afterComponents)) {
         // A component that has just appeared brings its whole tree, because none of it is anywhere
         // else. One that was already here brings only what moved.
-        const previous = beforeComponents[componentId]?.elements ?? {};
+        const previous = beforeComponents.get(componentId)?.elements ?? {};
         const delta = diffRecordMap(previous, component.elements ?? {});
         if (delta) {
             componentElements[componentId] = delta;
@@ -217,19 +218,19 @@ export function applyUIParts(document: UIDocument, parts: LiveUIParts): void {
     // nowhere to put its tree until its own record is there, and a component whose record is being
     // written keeps whatever elements this machine already holds - the shell travels without them.
     if (parts.components) {
-        const existing = indexById(document.components);
+        const existing = recordsById(document.components);
         const shells = parts.components;
         const order = parts.componentOrder ?? Object.keys(shells);
         const next: UIComponentDefinition[] = [];
         for (const componentId of order) {
-            const shell = Object.prototype.hasOwnProperty.call(shells, componentId)
-                ? shells[componentId]
-                : undefined;
+            const shell = ownEntry(shells, componentId);
             if (shell === null) {
                 continue;
             }
-            const previous = existing[componentId];
-            if (shell === undefined) {
+            const previous = existing.get(componentId);
+            // A record under an id nothing is filed under (see `recordKeys.ts`) is read as a record
+            // the delta does not carry, so the order still keeps whatever is already here.
+            if (shell === undefined || isForbiddenRecordKey(componentId)) {
                 if (previous) {
                     next.push(previous);
                 }
@@ -252,18 +253,17 @@ export function applyUIParts(document: UIDocument, parts: LiveUIParts): void {
         }
     }
     if (parts.surfaces) {
-        const existing = indexById(document.surfaces);
+        const existing = recordsById(document.surfaces);
         const records = parts.surfaces;
         const order = parts.surfaceOrder ?? Object.keys(records);
         const next: UISurface[] = [];
         for (const surfaceId of order) {
-            const record = Object.prototype.hasOwnProperty.call(records, surfaceId)
-                ? records[surfaceId]
-                : undefined;
+            const record = ownEntry(records, surfaceId);
             if (record === null) {
                 continue;
             }
-            const resolved = record ?? existing[surfaceId];
+            // As for a component above: a record under a forbidden id is one the delta does not carry.
+            const resolved = (isForbiddenRecordKey(surfaceId) ? undefined : record) ?? existing.get(surfaceId);
             if (resolved) {
                 next.push(resolved);
             }
@@ -345,10 +345,14 @@ export function composeUIParts(earlier: LiveUIParts, later: LiveUIParts): LiveUI
     }
     const componentElements: Record<UIComponentId, Record<UIElementId, UIElement | null>> = {};
     for (const [componentId, delta] of Object.entries(earlier.componentElements ?? {})) {
-        componentElements[componentId] = { ...delta };
+        if (!isForbiddenRecordKey(componentId)) {
+            componentElements[componentId] = { ...delta };
+        }
     }
     for (const [componentId, delta] of Object.entries(later.componentElements ?? {})) {
-        componentElements[componentId] = { ...componentElements[componentId], ...delta };
+        if (!isForbiddenRecordKey(componentId)) {
+            componentElements[componentId] = { ...ownEntry(componentElements, componentId), ...delta };
+        }
     }
     if (Object.keys(componentElements).length > 0) {
         composed.componentElements = componentElements;
@@ -405,15 +409,15 @@ export function composeUIParts(earlier: LiveUIParts, later: LiveUIParts): LiveUI
 export function uiPartsUpdates(before: UIDocument, parts: LiveUIParts): readonly LiveUIElementRef[] {
     const updates: LiveUIElementRef[] = [];
     for (const [elementId, record] of Object.entries(parts.elements ?? {})) {
-        if (record !== null && before.elements[elementId]) {
+        if (record !== null && ownEntry(before.elements, elementId)) {
             updates.push({ componentId: null, elementId });
         }
     }
-    const components = indexById(before.components);
+    const components = recordsById(before.components);
     for (const [componentId, delta] of Object.entries(parts.componentElements ?? {})) {
-        const held = components[componentId]?.elements ?? {};
+        const held = components.get(componentId)?.elements ?? {};
         for (const [elementId, record] of Object.entries(delta)) {
-            if (record !== null && held[elementId]) {
+            if (record !== null && ownEntry(held, elementId)) {
                 updates.push({ componentId, elementId });
             }
         }
@@ -436,19 +440,19 @@ export function uiPartsBefore(document: UIDocument, parts: LiveUIParts): LiveUIP
     if (parts.elements) {
         const elements: Record<UIElementId, UIElement | null> = {};
         for (const elementId of Object.keys(parts.elements)) {
-            elements[elementId] = copy(document.elements[elementId] ?? null);
+            capture(elements, elementId, ownEntry(document.elements, elementId));
         }
         before.elements = elements;
     }
-    const components = indexById(document.components);
+    const components = recordsById(document.components);
     const componentElements: Record<UIComponentId, Record<UIElementId, UIElement | null>> = {};
     for (const [componentId, delta] of Object.entries(parts.componentElements ?? {})) {
-        const held = components[componentId]?.elements ?? {};
+        const held = components.get(componentId)?.elements ?? {};
         const elements: Record<UIElementId, UIElement | null> = {};
         for (const elementId of Object.keys(delta)) {
-            elements[elementId] = copy(held[elementId] ?? null);
+            capture(elements, elementId, ownEntry(held, elementId));
         }
-        componentElements[componentId] = elements;
+        capture(componentElements, componentId, elements, false);
     }
     // ⚠ **A component the delta is removing is captured whole, tree and all.** Going down, a
     // deletion is one word and the elements go with the record; coming back up, nothing anywhere
@@ -456,35 +460,36 @@ export function uiPartsBefore(document: UIDocument, parts: LiveUIParts): LiveUIP
     // saying so would be a second statement of the same removal. Without this the inverse puts an
     // empty component back under the right name, which reads as the undo having worked.
     for (const [componentId, shell] of Object.entries(parts.components ?? {})) {
-        if (shell !== null || componentElements[componentId]) {
+        if (shell !== null || ownEntry(componentElements, componentId)) {
             continue;
         }
-        const held = components[componentId]?.elements ?? {};
+        const held = components.get(componentId)?.elements ?? {};
         const elements: Record<UIElementId, UIElement | null> = {};
         for (const [elementId, element] of Object.entries(held)) {
-            elements[elementId] = copy(element);
+            capture(elements, elementId, element);
         }
         if (Object.keys(elements).length > 0) {
-            componentElements[componentId] = elements;
+            capture(componentElements, componentId, elements, false);
         }
     }
     if (Object.keys(componentElements).length > 0) {
         before.componentElements = componentElements;
     }
     if (parts.surfaces) {
-        const held = indexById(document.surfaces);
+        const held = recordsById(document.surfaces);
         const surfaces: Record<UISurfaceId, UISurface | null> = {};
         for (const surfaceId of Object.keys(parts.surfaces)) {
-            surfaces[surfaceId] = copy(held[surfaceId] ?? null);
+            capture(surfaces, surfaceId, held.get(surfaceId));
         }
         before.surfaces = surfaces;
         before.surfaceOrder = document.surfaces.map(surface => surface.id);
     }
     if (parts.components) {
-        const held = shellsById(document.components);
+        const held = recordsById(document.components);
         const components: Record<UIComponentId, LiveUIComponentShell | null> = {};
         for (const componentId of Object.keys(parts.components)) {
-            components[componentId] = copy(held[componentId] ?? null);
+            const component = held.get(componentId);
+            capture(components, componentId, component === undefined ? undefined : shellOf(component));
         }
         before.components = components;
         before.componentOrder = (document.components ?? []).map(component => component.id);
@@ -492,14 +497,14 @@ export function uiPartsBefore(document: UIDocument, parts: LiveUIParts): LiveUIP
     if (parts.structs) {
         const structs: Record<UIStructId, UIStructDef | null> = {};
         for (const structId of Object.keys(parts.structs)) {
-            structs[structId] = copy(document.structs?.[structId] ?? null);
+            capture(structs, structId, ownEntry(document.structs, structId));
         }
         before.structs = structs;
     }
     if (parts.actions) {
         const actions: Record<string, UIInputActionDef | null> = {};
         for (const actionId of Object.keys(parts.actions)) {
-            actions[actionId] = copy(document.actions?.[actionId] ?? null);
+            capture(actions, actionId, ownEntry(document.actions, actionId));
         }
         before.actions = actions;
     }
@@ -540,16 +545,30 @@ function copy<T>(value: T): T {
     return value === null || value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T);
 }
 
+/**
+ * Note what the document held under one id a delta names: a copy of it, or null for nothing.
+ *
+ * Nothing is noted under an id nothing is filed under (see `recordKeys.ts`). The applier leaves such
+ * a record out, so there is nothing of it to put back - and noting it would be a write to the very
+ * key the rule is about.
+ */
+function capture<T>(target: Record<string, T | null>, id: string, held: T | null | undefined, clone = true): void {
+    if (isForbiddenRecordKey(id)) {
+        return;
+    }
+    target[id] = held === null || held === undefined ? null : clone ? copy(held) : held;
+}
+
 /** Whether one element is in the document a delta would be applied to. What the host asks. */
 export function uiHasElement(document: UIDocument | null, ref: LiveUIElementRef): boolean {
     if (!document) {
         return false;
     }
     if (ref.componentId === null) {
-        return Boolean(document.elements[ref.elementId]);
+        return Boolean(ownEntry(document.elements, ref.elementId));
     }
     const component = (document.components ?? []).find(entry => entry.id === ref.componentId);
-    return Boolean(component?.elements?.[ref.elementId]);
+    return Boolean(ownEntry(component?.elements, ref.elementId));
 }
 
 /* --------------------------------------------------------------------- digests */
@@ -713,7 +732,7 @@ export function uiOwningSurfaceIds(document: UIDocument): Map<UIElementId, UISur
                 // A parentId cycle: nothing here belongs to a Surface.
                 break;
             }
-            const element: UIElement | undefined = document.elements[cursor];
+            const element: UIElement | undefined = ownEntry(document.elements, cursor);
             if (!element) {
                 break;
             }
@@ -755,13 +774,14 @@ function diffRecordMap<T>(
     const delta: Record<string, T | null> = {};
     let changed = false;
     for (const [id, record] of Object.entries(after)) {
-        if (!sameJsonValue(before[id], record)) {
+        // Not stated, because nothing receiving it would file it: see `writeRecordMap`.
+        if (!isForbiddenRecordKey(id) && !sameJsonValue(ownEntry(before, id), record)) {
             delta[id] = record;
             changed = true;
         }
     }
     for (const id of Object.keys(before)) {
-        if (!Object.prototype.hasOwnProperty.call(after, id)) {
+        if (!isForbiddenRecordKey(id) && !Object.hasOwn(after, id)) {
             delta[id] = null;
             changed = true;
         }
@@ -769,30 +789,56 @@ function diffRecordMap<T>(
     return changed ? delta : null;
 }
 
-/** Write one delta into one map, in place. `null` removes. */
+/**
+ * Write one delta into one map, in place. `null` removes.
+ *
+ * The ids are the sender's. A record under one that nothing is filed under is left out, and the rest
+ * of the delta is written: see `recordKeys.ts`.
+ */
 function writeRecordMap<T>(target: Record<string, T>, delta: Readonly<Record<string, T | null>>): void {
     for (const [id, record] of Object.entries(delta)) {
         if (record === null) {
             delete target[id];
-        } else {
+        } else if (!isForbiddenRecordKey(id)) {
             target[id] = record;
         }
     }
 }
 
+/**
+ * A list's records as a map two documents are compared through. For looking one record up by an id
+ * that arrived from elsewhere, use {@link recordsById}.
+ */
 function indexById<T extends { id: string }>(list: readonly T[] | undefined): Record<string, T> {
     const index: Record<string, T> = {};
     for (const entry of list ?? []) {
-        index[entry.id] = entry;
+        if (!isForbiddenRecordKey(entry.id)) {
+            index[entry.id] = entry;
+        }
     }
     return index;
+}
+
+/** A list's records by id, for looking one up. A `Map`, so an id finds only a record the list holds. */
+function recordsById<T extends { id: string }>(list: readonly T[] | undefined): Map<string, T> {
+    const index = new Map<string, T>();
+    for (const entry of list ?? []) {
+        index.set(entry.id, entry);
+    }
+    return index;
+}
+
+function shellOf(component: UIComponentDefinition): LiveUIComponentShell {
+    const { elements: _elements, ...shell } = component;
+    return shell;
 }
 
 function shellsById(list: readonly UIComponentDefinition[] | undefined): Record<string, LiveUIComponentShell> {
     const index: Record<string, LiveUIComponentShell> = {};
     for (const entry of list ?? []) {
-        const { elements: _elements, ...shell } = entry;
-        index[entry.id] = shell;
+        if (!isForbiddenRecordKey(entry.id)) {
+            index[entry.id] = shellOf(entry);
+        }
     }
     return index;
 }

@@ -750,6 +750,7 @@ interface IDictionaryService extends IService {
  */
 interface IStoryCustomCommandService extends IService {
     load(): Promise<void>;
+    isUnreadable(): boolean;
     getDocument(): StoryCustomCommandDocument;
     listCommands(): StoryCustomCommand[];
     getCommand(id: string): StoryCustomCommand | null;

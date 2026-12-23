@@ -2,8 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FsRejectErrorCode } from "@shared/types/os";
 import { BaseFileSystemService } from "../core/FileSystem";
 import type { WorkspaceContext } from "../services";
-import { createTeamFilePorts } from "./teamFilePorts";
+import { collectTransfer } from "@/lib/team/teamTransfer";
+import { createTeamFilePorts, teamScratchPath } from "./teamFilePorts";
 import { changesSince } from "./teamFileSync";
+
+vi.mock("@/lib/team/teamTransfer", () => ({
+    collectTransfer: vi.fn(async () => ({ ok: false })),
+    listTransfers: vi.fn(async () => []),
+    offerTransfer: vi.fn(async () => ({ ok: false })),
+}));
 
 const file = { name: "notes", ext: ".txt", type: "file", fileName: "notes.txt" } as const;
 const otherFile = { name: "other", ext: ".txt", type: "file", fileName: "other.txt" } as const;
@@ -21,6 +28,68 @@ function ports() {
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+describe("Team file writes", () => {
+    it("writes and removes only files the project shares", async () => {
+        const write = vi.spyOn(BaseFileSystemService, "writeRaw").mockResolvedValue({ ok: true, data: undefined } as never);
+        const remove = vi.spyOn(BaseFileSystemService, "deleteFile").mockResolvedValue({ ok: true, data: undefined } as never);
+        vi.spyOn(BaseFileSystemService, "createDir").mockResolvedValue({ ok: true, data: undefined } as never);
+        const port = ports();
+
+        for (const path of [
+            ".git/config", ".GIT/config", ".git./config", ".nlstudio/build/last-run.json", "../outside.txt", "editor/story/index.json",
+            "Editor/variables.json", "Editor/localization/ja.json", "Assets/content/aa/bb/cc",
+        ]) {
+            await expect(port.write(path, bytes), path).rejects.toThrow("Not a file this project shares");
+            await expect(port.remove(path), path).rejects.toThrow("Not a file this project shares");
+        }
+        expect(write).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+
+        await port.write("editor/save-schema.json", bytes);
+        await port.remove("editor/save-schema.json");
+        expect(write).toHaveBeenCalledWith("/project/editor/save-schema.json", bytes);
+        expect(remove).toHaveBeenCalledWith("/project/editor/save-schema.json");
+    });
+});
+
+describe("Team file transfers", () => {
+    const TRANSFER = "3f2b8c1e-6a4d-4e0b-9c57-0d1e2f3a4b5c";
+    const DIGEST = "a".repeat(64);
+
+    it("collects into the inbox, under the transfer's own name", async () => {
+        const createDir = vi.spyOn(BaseFileSystemService, "createDir").mockResolvedValue({ ok: true, data: undefined } as never);
+        expect(await ports().collect("icon.png", { transferId: TRANSFER, digest: DIGEST, size: 9 })).toBeNull();
+        expect(createDir).toHaveBeenCalledWith("/project/.nlstudio/team/inbox");
+        expect(collectTransfer).toHaveBeenCalledWith(expect.objectContaining({
+            transferId: TRANSFER,
+            destination: `/project/.nlstudio/team/inbox/${TRANSFER}`,
+        }));
+    });
+
+    it("makes no folder and asks for nothing when the server's name for a transfer is not one", async () => {
+        const createDir = vi.spyOn(BaseFileSystemService, "createDir").mockResolvedValue({ ok: true, data: undefined } as never);
+        vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        vi.mocked(collectTransfer).mockClear();
+        for (const transferId of [
+            "../../../.git/hooks/evil/file",
+            "..",
+            "a/b",
+            "a\\b",
+            "",
+            "NUL",
+            TRANSFER.toUpperCase(),
+            `${TRANSFER}.`,
+            `${TRANSFER}/x`,
+            `${TRANSFER}::$DATA`,
+        ]) {
+            expect(teamScratchPath("inbox", transferId), transferId).toBeNull();
+            expect(await ports().collect("icon.png", { transferId, digest: DIGEST, size: 9 }), transferId).toBeNull();
+        }
+        expect(createDir).not.toHaveBeenCalled();
+        expect(collectTransfer).not.toHaveBeenCalled();
+    });
+});
 
 describe("Team file scan failures", () => {
     it.each(["whole", "all"] as const)("stops a %s scan when the project directory cannot be listed", async scope => {

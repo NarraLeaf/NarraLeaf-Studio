@@ -554,6 +554,15 @@ export const workspace = {
                 allowOnce: "一度だけ許可",
                 allowSession: "このセッションでは常に許可",
                 deny: "拒否",
+                allow: "許可",
+                correct: "指摘して続ける",
+                correctionPlaceholder: "問題点と修正方法を入力",
+                sendCorrection: "指摘を送信",
+                back: "戻る",
+                change: "変更内容",
+                changeLines: {
+                    other: "{count} 行",
+                },
             },
             pluginNetwork: {
                 title: "このアドレスへのリクエストを許可する？",

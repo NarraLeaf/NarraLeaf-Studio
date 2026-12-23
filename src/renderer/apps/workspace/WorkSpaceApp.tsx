@@ -20,6 +20,7 @@ import { useProjectTakenOver } from "./hooks/useWorkspaceFrozen";
 import { RegistryProvider } from "./registry";
 import { WorkspaceAssetDragProvider } from "./dnd/WorkspaceAssetDragProvider";
 import { DetachedEditorsHost } from "./detached/DetachedEditorsHost";
+import { PluginAmbientLayers } from "@/lib/plugins/realm/hostViews";
 import { PreviewBlueprintNavigateBridge } from "./modules/blueprint-lite/PreviewBlueprintNavigateBridge";
 import { StoryRowHighlightBridge } from "./modules/story/scene-editor/StoryRowHighlightBridge";
 import { DevModeStoryRowOpenBridge } from "./modules/story/scene-editor/DevModeStoryRowOpenBridge";
@@ -57,6 +58,7 @@ function WorkspaceContent() {
     return (
         <>
             <DetachedEditorsHost />
+            <PluginAmbientLayers />
             <PreviewBlueprintNavigateBridge />
             <StoryRowHighlightBridge />
             <DevModeStoryRowOpenBridge />

@@ -583,8 +583,10 @@ export const workspace = {
                 detail: "Connected agents can then change projects and read files in any folder without asking, except Studio's own folders, the home folder as a whole and drive roots. Turn it off in the Agent menu or in Settings ▸ Agent access.",
                 allow: "Allow full access",
             },
-            // A plugin that runs an agent of its own asks in this window too: the workspace the
-            // plugin runs in cannot be trusted to draw the question.
+            // A plugin that runs an agent of its own asks in this window too, the built-in Sidekick
+            // included: the workspace the plugin runs in cannot be trusted to draw the question.
+            // `allowOnce` and `allowSession` are the answers of a plugin from the store; `allow`
+            // and `correct` are Sidekick's, whose model is handed what the author types.
             pluginToolCall: {
                 title: "Allow this change?",
                 message: "{client} wants to make this change",
@@ -592,6 +594,16 @@ export const workspace = {
                 allowOnce: "Allow once",
                 allowSession: "Allow for this session",
                 deny: "Deny",
+                allow: "Allow",
+                correct: "Correct and continue",
+                correctionPlaceholder: "Explain what is wrong and how it should change",
+                sendCorrection: "Send correction",
+                back: "Back",
+                change: "Proposed change",
+                changeLines: {
+                    one: "{count} line",
+                    other: "{count} lines",
+                },
             },
             pluginNetwork: {
                 title: "Allow requests to this address?",

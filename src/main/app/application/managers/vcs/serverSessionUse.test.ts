@@ -84,6 +84,8 @@ const lore = vi.hoisted(() => {
                 remotes: [ORIGIN],
                 authorityFingerprint: "",
             }),
+            // Where the token above is presented: the one address it names.
+            signInAddressFor: (read: { authUrl: string }) => read.authUrl,
         },
     };
 });

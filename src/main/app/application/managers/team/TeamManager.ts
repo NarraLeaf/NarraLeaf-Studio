@@ -47,6 +47,7 @@ import type { TeamTransferOutcome, TeamTransferRequest } from "@shared/types/tea
 
 import { windowProjectPath } from "../../utils/windowProject";
 import { readSessionUses, sessionStanding, SESSION_USES_KEY } from "../vcs/serverSessionScope";
+import { keptTokenIsFor } from "../vcs/tokenAddress";
 import { recallServerToken } from "../vcs/serverTokens";
 import { installationId, machineLabel, studioAgent } from "./clientInstance";
 import { fetchAvatar, isAvatarPath } from "./avatarRequest";
@@ -55,6 +56,7 @@ import {
     uploadAttachmentBytes,
     uploadBuildFile,
     type BuildUploadMeta,
+    type OpenBuildFile,
     type UploadOutcome,
     type UploadTarget,
 } from "./uploadRequest";
@@ -154,8 +156,15 @@ export class TeamManager {
     constructor(app: BaseApp, servers: () => VcsServerSession[], stands: TeamStandIns = {}) {
         this.app = app;
         this.servers = servers;
+        // Every use of a token here sends it to the stored session's address, so it is read
+        // against that address: one that names another is not handed out (see `keptTokenIsFor`).
         this.tokenFor = stands.tokenFor
-            ?? ((remoteOrigin) => recallServerToken(app.getGlobalState(), remoteOrigin));
+            ?? ((remoteOrigin) => {
+                const token = recallServerToken(app.getGlobalState(), remoteOrigin);
+                const server = this.servers().find((each) => each.remoteOrigin === remoteOrigin);
+                if (token === null || server === undefined) return token;
+                return keptTokenIsFor(token, server.authUrl) ? token : null;
+            });
         this.newClient = stands.newClient ?? ((options) => new TeamClient(options));
         this.wakeSources = stands.wake === undefined ? electronWakeSources : stands.wake;
         this.files = new TeamTransfers({
@@ -306,19 +315,20 @@ export class TeamManager {
     /**
      * Stream one file to a project's builds on a server.
      *
-     * ⚠ The path is not checked here: the handler has already held it to the artifacts the
-     * project's own last build recorded.
+     * ⚠ The file is not checked here: the handler has already held it to the artifacts the
+     * project's own last build recorded, and hands it over open so that what is read is what was
+     * checked. The handler closes it.
      */
     async uploadBuild(
         remoteOrigin: string,
         projectId: string,
-        filePath: string,
+        file: OpenBuildFile,
         meta: BuildUploadMeta,
         onProgress?: (sent: number, total: number) => void,
     ): Promise<UploadOutcome<TeamBuild>> {
         const target = this.uploadTarget(remoteOrigin);
         if (target === null) return { ok: false, status: 401, message: "not signed in to that server" };
-        return await uploadBuildFile(target, projectId, filePath, meta, onProgress);
+        return await uploadBuildFile(target, projectId, file, meta, onProgress);
     }
 
     /** Put one picture, given as a `data:` URL, beside a project's comments on a server. */

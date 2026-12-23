@@ -11,12 +11,14 @@ import { KERNEL_VERSION } from "@shared/authority/kernel";
 import { HistoryService } from "../history/HistoryService";
 import { projectHistoryScope, storySceneHistoryScope } from "../history/historyScopes";
 import { TeamUndo } from "./teamUndo";
-import { applyDictionaryOpToDocument } from "@shared/authority/project";
+import { applyDictionaryOpToDocument, applyProjectOp, projectDocumentPath, projectOpClaimKeys, type ProjectOp } from "@shared/authority/project";
+import { TEAM_DOC_INTENT_LIMIT } from "@shared/types/team";
 import type { LiveDictionaryOp, LiveDocument } from "@shared/live/ops";
 import type { ProjectDictionaryDocument } from "@shared/types/dictionary";
 
 const STORY = "00000000-0000-4000-8000-000000000001";
 const NOW = "2026-11-14T00:00:00.000Z";
+const DICTIONARY = "editor/dictionary.json";
 const BASE_PATH = `editor/story/stories/${STORY}/storydoc.json`;
 
 function fresh(): StoryDocument {
@@ -47,6 +49,12 @@ class FakeServer {
     document = fresh();
     readonly log: Array<{ seq: number; clientId: string; by: string; document: unknown; op: LiveStoryOp; at: string }> = [];
     readonly written = new Map<string, number>();
+    /** The last saved version: the seq it stands at and its files. This server saves one only on a restore. */
+    base = { seq: 0, revision: "r0", files: new Map([[BASE_PATH, JSON.stringify(fresh(), null, 2)]]) };
+    /** A whole file sent from before this collides with the restore that replaced everything. */
+    floor = 0;
+    /** `doc.base` cannot be read. */
+    baseUnreadable = false;
     readonly listeners = new Set<Listener>();
     /** Drop topic deliveries, to make a window find a gap. */
     deaf = false;
@@ -62,6 +70,11 @@ class FakeServer {
     readonly agreed = new Set<string>();
     /** Every method asked, with the session it came in on. */
     readonly asked: Array<{ method: string; link: string | undefined }> = [];
+    /**
+     * Turn an intent away before it is looked at, as the real server does for a role that does not
+     * edit, a record somebody holds, or a request it cannot read. Null lets it through.
+     */
+    turnAway: ((params: Record<string, unknown>) => { code: string; detail: string } | null) | null = null;
     /** Refuse the next story intent with this reason, once. */
     refuseNext: string | null = null;
     /**
@@ -93,18 +106,19 @@ class FakeServer {
                 return { ok: true, value: { ...head, kernel: this.kernel, compatible: true, session: link } };
             }
             case "doc.base": {
-                // This server never saves a version, so the base is the story it started with, at 0.
-                const text = JSON.stringify(fresh(), null, 2);
+                if (this.baseUnreadable) return { ok: false, problem: { detail: "the version could not be read", code: "internal" } };
+                const { seq, revision, files } = this.base;
                 if (params.path === undefined) {
-                    return { ok: true, value: { seq: 0, revision: "r0", files: [{ path: BASE_PATH, size: text.length }] } };
+                    return { ok: true, value: { seq, revision, files: [...files].map(([path, text]) => ({ path, size: text.length })) } };
                 }
-                const bytes = new TextEncoder().encode(text);
+                const path = params.path as string;
+                const bytes = new TextEncoder().encode(files.get(path));
                 const offset = (params.offset as number) ?? 0;
                 // Small chunks, so a file comes in several.
                 const chunk = bytes.subarray(offset, offset + 64);
                 return {
                     ok: true,
-                    value: { seq: 0, revision: "r0", path: BASE_PATH, size: bytes.length, offset, chunk: btoa(String.fromCharCode(...chunk)) },
+                    value: { seq, revision, path, size: bytes.length, offset, chunk: btoa(String.fromCharCode(...chunk)) },
                 };
             }
             case "doc.effects": {
@@ -116,10 +130,18 @@ class FakeServer {
                 const text = this.files.get(path);
                 if (text === undefined) return { ok: true, value: { seq: this.log.length, path, absent: true } };
                 const bytes = new TextEncoder().encode(text);
-                return { ok: true, value: { seq: this.log.length, path, size: bytes.length, offset: 0, chunk: btoa(String.fromCharCode(...bytes)) } };
+                const offset = (params.offset as number | undefined) ?? 0;
+                const chunk = bytes.subarray(offset, offset + 32 * 1024);
+                return { ok: true, value: { seq: this.log.length, path, size: bytes.length, offset, chunk: btoa(String.fromCharCode(...chunk)) } };
             }
             case "doc.intent": {
                 this.intentIds.push(params.clientId as string);
+                const { document, op: asked, derived } = params;
+                if (new TextEncoder().encode(JSON.stringify({ document, op: asked, derived })).length > TEAM_DOC_INTENT_LIMIT) {
+                    return { ok: false, problem: { code: "bad-params", detail: "that edit is larger than one edit may be" } };
+                }
+                const away = this.turnAway?.(params) ?? null;
+                if (away !== null) return { ok: false, problem: away };
                 const earlier = this.oncePerId ? this.log.find(effect => effect.clientId === params.clientId) : undefined;
                 if (earlier !== undefined) return { ok: true, value: { kind: "effect", effect: earlier } };
                 if ((params.document as { doc: string }).doc === "file") return this.putFile(by, params);
@@ -133,6 +155,9 @@ class FakeServer {
                     && !this.files.has(`editor/voice/${(params.document as { locale: string }).locale}.json`)) {
                     // A language's library the server does not hold: its applier makes the edit a no-op.
                     return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "nothing-there" } };
+                }
+                if ((params.document as { doc: string }).doc !== "story" && this.files.has(projectDocumentPath(params.document as LiveDocument))) {
+                    return this.applyToFile(by, params);
                 }
                 if ((params.document as { doc: string }).doc !== "story") {
                     // Every other document: logged and broadcast; the windows hold their own copies.
@@ -167,12 +192,57 @@ class FakeServer {
         }
     }
 
+    /** One operation on a document this server holds as text, through the appliers the real one runs. */
+    private applyToFile(by: string, params: Record<string, unknown>): { ok: true; value: unknown } {
+        const document = params.document as LiveDocument;
+        const op = params.op as ProjectOp;
+        const path = projectDocumentPath(document);
+        const keys = projectOpClaimKeys(document, op);
+        const basedOn = params.basedOn as number | undefined;
+        if (basedOn !== undefined && keys.some(key => (this.written.get(key) ?? 0) > basedOn)) {
+            return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "conflict", conflicts: keys } };
+        }
+        const held = new Map<string, unknown>([[path, JSON.parse(this.files.get(path)!)]]);
+        const applied = applyProjectOp({ get: at => held.get(at), set: (at, value) => void held.set(at, value), delete: at => void held.delete(at) }, document, structuredClone(op), { now: NOW });
+        if (!applied.changed) return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "nothing-there" } };
+        this.files.set(path, JSON.stringify(held.get(path), null, 2));
+        const effect = { seq: this.log.length + 1, clientId: params.clientId as string, by, document, op: op as LiveStoryOp, at: NOW };
+        this.log.push(effect);
+        for (const key of keys) this.written.set(key, effect.seq);
+        this.fileWritten.set(path, effect.seq);
+        if (!this.deaf) {
+            for (const listener of this.listeners) listener({ kind: "doc-effect", effect });
+        }
+        return { ok: true, value: { kind: "effect", effect } };
+    }
+
+    /**
+     * Put the first version back, as the real server does: a step in the log that carries no
+     * document, a new version saved at once, and the topic told that everything was replaced. What
+     * wrote each row before it is forgotten with what they wrote; only whole files are held to it.
+     */
+    restore(by: string, files: ReadonlyMap<string, string> = new Map()): void {
+        const seq = this.log.length + 1;
+        this.document = fresh();
+        this.files.clear();
+        for (const [path, text] of files) this.files.set(path, text);
+        this.written.clear();
+        this.floor = seq;
+        this.log.push({
+            seq, clientId: `restore:project:${seq}`, by, document: { doc: "project" },
+            op: { op: "restore-revision", revision: "r0" } as unknown as LiveStoryOp, at: NOW,
+        });
+        this.base = { seq, revision: `r${seq}`, files: new Map([[BASE_PATH, JSON.stringify(this.document, null, 2)], ...files]) };
+        if (this.deaf) return;
+        for (const listener of this.listeners) listener({ kind: "doc-reset", seq, revision: this.base.revision, by });
+    }
+
     private putFile(by: string, params: Record<string, unknown>): { ok: true; value: unknown } {
         const path = (params.document as { path: string }).path;
         const content = (params.op as { content: TeamFileContent | null }).content;
         this.lastFileContent = content;
         const basedOn = params.basedOn as number | undefined;
-        if (basedOn !== undefined && (this.fileWritten.get(path) ?? 0) > basedOn) {
+        if (basedOn !== undefined && Math.max(this.fileWritten.get(path) ?? 0, this.floor) > basedOn) {
             return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "conflict", conflicts: [`file:${path}`] } };
         }
         const text = content === null ? undefined : (content as { data: string }).data;
@@ -211,12 +281,16 @@ class Window {
     failStateWhen: ((state: TeamDocState) => boolean) | null = null;
     beforeStateSave: ((state: TeamDocState) => Promise<void>) | null = null;
     readonly notices: TeamDocNotice[] = [];
+    /** Whether an operation does not apply to this window's copy, which has come to differ from the server's. */
+    failApply: ((op: LiveStoryOp | LiveDictionaryOp) => boolean) | null = null;
     /** The id each effect applied here was sent under, when it was one of this window's own. */
     readonly appliedAs: Array<string | undefined> = [];
     /** Each of this window's own edits the server refused, by the id it was sent under. */
     readonly abandoned: string[] = [];
     /** The project dictionary: the document the early-drawing tests edit. */
     dictionary: ProjectDictionaryDocument = { schemaVersion: 1, entries: [], options: { suggestReadings: false, checkVariants: false } };
+    /** The dictionary is a file of this window's folder: saved by a flush, read again by a reload. */
+    dictionaryOnDisk = false;
     /** Every dictionary operation applied here, in order - drawn, taken back or landed. */
     readonly dictionaryApplied: LiveDictionaryOp[] = [];
     /** Story operations drawn before the server answered them, by the id they went out under. */
@@ -244,6 +318,9 @@ class Window {
     /** This window's project folder, for files that travel whole: text by path. */
     readonly disk = new Map<string, string>();
     readonly binary = new Map<string, Uint8Array>();
+    /** Every path this window read from its folder, and every transfer it asked to bring down. */
+    readonly reads: string[] = [];
+    readonly collects: Array<{ path: string; transferId: string }> = [];
     reloads = 0;
     private readonly writes = new Set<(path: string) => void>();
 
@@ -255,7 +332,10 @@ class Window {
         const encoder = new TextEncoder();
         const files: TeamFilePorts = {
             list: async () => [...new Set([...this.disk.keys(), ...this.binary.keys()])].sort(),
-            read: async path => this.binary.get(path) ?? (this.disk.has(path) ? encoder.encode(this.disk.get(path)) : null),
+            read: async path => {
+                this.reads.push(path);
+                return this.binary.get(path) ?? (this.disk.has(path) ? encoder.encode(this.disk.get(path)) : null);
+            },
             write: async (path, bytes) => {
                 this.binary.delete(path);
                 this.disk.set(path, new TextDecoder().decode(bytes));
@@ -271,13 +351,18 @@ class Window {
                     await settle();
                     throw new Error("save failed");
                 }
+                if (this.dictionaryOnDisk) this.disk.set(DICTIONARY, JSON.stringify(this.dictionary, null, 2));
             },
             reload: async () => {
                 this.reloads += 1;
+                if (this.dictionaryOnDisk) this.dictionary = JSON.parse(this.disk.get(DICTIONARY)!) as ProjectDictionaryDocument;
             },
             digest: async bytes => `d:${new TextDecoder().decode(bytes)}`,
             offer: async () => null,
-            collect: async () => null,
+            collect: async (path, transfer) => {
+                this.collects.push({ path, transferId: transfer.transferId });
+                return null;
+            },
             observe: listener => {
                 this.writes.add(listener);
                 return () => this.writes.delete(listener);
@@ -394,6 +479,7 @@ class Window {
 
     /** Apply one operation to the copy that holds its document. */
     applyHere(document: LiveDocument, op: LiveStoryOp | LiveDictionaryOp, clientId?: string): void {
+        if (this.failApply?.(op) === true) throw new Error("that does not apply here");
         this.appliedAs.push(clientId);
         if (document.doc === "voice") {
             const voice = op as unknown as { op: "set-take"; unitId: string; unit: unknown };
@@ -409,12 +495,21 @@ class Window {
             applyDictionaryOpToDocument(this.dictionary, structuredClone(op as LiveDictionaryOp));
             return;
         }
+        if (document.doc !== "story") {
+            const path = projectDocumentPath(document);
+            const held = new Map<string, unknown>([[path, JSON.parse(this.disk.get(path)!)]]);
+            applyProjectOp({ get: at => held.get(at), set: (at, value) => void held.set(at, value), delete: at => void held.delete(at) }, document, structuredClone(op), { now: NOW });
+            this.disk.set(path, JSON.stringify(held.get(path), null, 2));
+            return;
+        }
         applyStoryOpToDocument(this.document, structuredClone(op) as LiveStoryOp, { now: NOW });
     }
 
     /** A dictionary gesture, through the sink. */
     setTerm(term: string, reading: string | null): void {
-        this.sink?.({ doc: "dictionary" }, { op: "set-dictionary-entry", term, entry: reading === null ? null : { term, reading } });
+        const op = { op: "set-dictionary-entry", term, entry: reading === null ? null : { term, reading } } as const;
+        if (this.sink?.({ doc: "dictionary" }, op) === true || !this.dictionaryOnDisk) return;
+        applyDictionaryOpToDocument(this.dictionary, structuredClone(op));
     }
 
     terms(): string[] {
@@ -1300,6 +1395,61 @@ describe("following a team project", () => {
         expect(ada.rows()).toEqual(["a"]);
     });
 
+    it("takes the offline base from the present, not from a past version on screen", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        const bob = new Window(server, "bob");
+        await ada.sync.start();
+        await bob.sync.start();
+        ada.edit(insert("a"));
+        await settle();
+
+        // The connection goes and comes back while Ada looks at the empty first version.
+        const present = ada.document;
+        ada.sync.holdEffects(true);
+        ada.document = fresh();
+        ada.setOnline(false);
+        for (let i = 0; i < 3; i += 1) await settle();
+        bob.edit(insert("b"));
+        ada.setOnline(true);
+        for (let i = 0; i < 5; i += 1) await settle();
+        expect(ada.rows()).toEqual([]);
+
+        ada.document = present;
+        ada.sync.holdEffects(false);
+        for (let i = 0; i < 8; i += 1) await settle();
+
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(ada.rows()).toEqual(["a", "b"]);
+        expect(server.log.map(effect => effect.op.op)).toEqual(["insert-block", "insert-block"]);
+    });
+
+    it("keeps an edit answered 'not reached' while a past version is on screen for the present", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        let open!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (open = resolve));
+        ada.edit(insert("a"));
+        const present = ada.document;
+        ada.sync.holdEffects(true);
+        ada.document = fresh();
+        ada.setOnline(false);
+        open();
+        ada.answerGate = null;
+        for (let i = 0; i < 3; i += 1) await settle();
+        expect(ada.rows()).toEqual([]);
+
+        ada.document = present;
+        ada.sync.holdEffects(false);
+        for (let i = 0; i < 3; i += 1) await settle();
+        ada.setOnline(true);
+        for (let i = 0; i < 8; i += 1) await settle();
+
+        expect(ada.rows()).toEqual(["a"]);
+        expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["a"]);
+    });
+
     it("starts again from the last saved version when the log no longer reaches back to it", async () => {
         const server = new FakeServer();
         const ada = new Window(server, "ada");
@@ -1315,6 +1465,225 @@ describe("following a team project", () => {
         expect(again.sync.getView().state).toBe("online");
         // The fake's base is the empty story at seq 0; with the log still holding seq 1 it reads on to it.
         expect(again.rows()).toEqual(["a"]);
+    });
+
+    describe("a copy found to differ from the server's", () => {
+        /** Bob's row `a` does not apply to Ada's copy; everything after it does. */
+        async function diverged(): Promise<{ server: FakeServer; ada: Window; bob: Window }> {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada");
+            const bob = new Window(server, "bob");
+            await ada.sync.start();
+            await bob.sync.start();
+            ada.failApply = op => op.op === "insert-block" && op.block.id === "a";
+            bob.edit(insert("a"));
+            await settle();
+            ada.failApply = null;
+            bob.edit(insert("b"));
+            await settle();
+            expect(ada.rows()).toEqual(["b"]);
+            expect(ada.notices.at(-1)?.kind).toBe("diverged");
+            return { server, ada, bob };
+        }
+
+        it("starts again from the server when the project opens again, though more effects were applied since", async () => {
+            const { server, ada } = await diverged();
+            ada.sync.stop();
+
+            const again = new Window(server, "ada");
+            again.document = structuredClone(ada.document);
+            again.state = ada.state;
+            await again.sync.start();
+
+            expect(again.rows()).toEqual(["a", "b"]);
+            expect(again.kept).toHaveLength(1);
+            expect(again.state?.seq).toBe(2);
+        });
+
+        it("starts again from the server on the next connection, and still sends what was edited offline", async () => {
+            const { server, ada, bob } = await diverged();
+            ada.setOnline(false);
+            for (let i = 0; i < 3; i += 1) await settle();
+            ada.edit(update("b", "offline"));
+
+            ada.setOnline(true);
+            for (let i = 0; i < 8; i += 1) await settle();
+
+            expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            expect(ada.rows()).toEqual(["a", "b"]);
+            expect(bob.text("b")).toBe("offline");
+            expect(ada.text("b")).toBe("offline");
+            expect(ada.state?.seq).toBe(server.log.length);
+        });
+
+        it("does not send what was edited offline over a version put back meanwhile", async () => {
+            const { server, ada } = await diverged();
+            ada.setOnline(false);
+            for (let i = 0; i < 3; i += 1) await settle();
+            ada.edit(insert("c"));
+            server.restore("bob");
+
+            ada.setOnline(true);
+            for (let i = 0; i < 8; i += 1) await settle();
+
+            expect(ada.rows()).toEqual([]);
+            expect(server.document.scenes[SCENE].rootBlockIds).toEqual([]);
+            expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [{ kind: "story", op: { op: "insert-block" } }] });
+        });
+
+        it("still starts again when it closed offline in between", async () => {
+            const { server, ada } = await diverged();
+            ada.setOnline(false);
+            for (let i = 0; i < 3; i += 1) await settle();
+            ada.edit(insert("c"));
+            ada.sync.stop();
+
+            const again = new Window(server, "ada");
+            again.document = structuredClone(ada.document);
+            again.state = ada.state;
+            await again.sync.start();
+
+            expect(again.rows()).toEqual(["a", "b", "c"]);
+        });
+    });
+
+    describe("a version put back as the current state", () => {
+        const SCHEMA = "editor/save-schema.json";
+        const reconnect = async (ada: Window) => {
+            ada.setOnline(true);
+            for (let i = 0; i < 12; i += 1) await settle();
+        };
+
+        it("reaches a window that is open", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada");
+            await ada.sync.start();
+            ada.edit(insert("a"));
+            await settle();
+
+            server.restore("bob");
+            for (let i = 0; i < 6; i += 1) await settle();
+
+            expect(ada.rows()).toEqual([]);
+            // Told once, though the log and the topic both say so.
+            expect(ada.notices.filter(notice => notice.kind === "restored")).toMatchObject([{ kind: "restored", by: "bob" }]);
+            ada.edit(insert("b"));
+            await settle();
+            expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["b"]);
+            expect(ada.rows()).toEqual(["b"]);
+        });
+
+        it("reaches a teammate who was away when it was made, with what was edited since on top", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada");
+            const bob = new Window(server, "bob");
+            await ada.sync.start();
+            await bob.sync.start();
+            ada.edit(insert("a"));
+            await settle();
+            ada.sync.stop();
+
+            server.restore("bob");
+            for (let i = 0; i < 6; i += 1) await settle();
+            bob.edit(insert("b"));
+            await settle();
+
+            const again = new Window(server, "ada");
+            again.document = structuredClone(ada.document);
+            again.state = ada.state;
+            await again.sync.start();
+
+            expect(again.rows()).toEqual(["b"]);
+            expect(again.sync.getView()).toMatchObject({ state: "online", seq: 3, conflicts: [] });
+            expect(again.notices).toContainEqual({ kind: "restored", revision: "r0", by: "bob" });
+        });
+
+        it("is not overwritten by what a teammate edited offline before it, which is kept for them", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            ada.edit(insert("a", "one"));
+            await settle();
+            ada.setOnline(false);
+            await settle();
+            ada.edit(update("a", "offline"));
+            ada.edit(insert("c", "new"));
+            ada.disk.set(SCHEMA, "ada offline");
+            server.restore("bob", new Map([[SCHEMA, "restored"]]));
+
+            await reconnect(ada);
+
+            expect(ada.sync.getView().state).toBe("online");
+            expect(server.document.scenes[SCENE].rootBlockIds).toEqual([]);
+            expect(server.files.get(SCHEMA)).toBe("restored");
+            expect(ada.rows()).toEqual([]);
+            expect(ada.disk.get(SCHEMA)).toBe("restored");
+            const conflicts = ada.sync.getView().conflicts;
+            expect(conflicts.map(conflict => conflict.kind).sort()).toEqual(["file", "story", "story"]);
+            const added = conflicts.findIndex(conflict => conflict.kind === "story" && conflict.op.op === "insert-block");
+            expect(conflicts[added]).toMatchObject({ mine: { scenes: { [SCENE]: { rootBlockIds: ["a", "c"] } } } });
+
+            // And what was kept can still be put over it.
+            expect(await ada.sync.overrideConflict(added)).toBe(true);
+            await settle();
+            expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["c"]);
+        });
+
+        it("is taken from the log when the window was never told of it", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada");
+            const bob = new Window(server, "bob");
+            await ada.sync.start();
+            await bob.sync.start();
+            ada.edit(insert("a"));
+            await settle();
+            server.deaf = true;
+            server.restore("bob");
+            server.deaf = false;
+            server.call("bob", "doc.intent", { clientId: "bob:1", document: { doc: "story", storyId: STORY }, op: insert("b") });
+            for (let i = 0; i < 6; i += 1) await settle();
+
+            expect(ada.rows()).toEqual(["b"]);
+            expect(ada.sync.getView()).toMatchObject({ state: "online", seq: 3 });
+            ada.edit(insert("c"));
+            await settle();
+            expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["b", "c"]);
+        });
+
+        it("keeps a file written here and not sent yet when it replaces it", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            ada.writeFile(SCHEMA, "unsent");
+            server.restore("bob", new Map([[SCHEMA, "restored"]]));
+            for (let i = 0; i < 8; i += 1) await settle();
+
+            expect(ada.disk.get(SCHEMA)).toBe("restored");
+            const conflicts = ada.sync.getView().conflicts;
+            expect(conflicts).toMatchObject([{ kind: "file", path: SCHEMA, reason: "conflict" }]);
+            expect(new TextDecoder().decode((conflicts[0] as { mine: Uint8Array }).mine)).toBe("unsent");
+        });
+
+        it("leaves the window offline while the version cannot be read, rather than editing the old copy as if it were current", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada");
+            await ada.sync.start();
+            ada.edit(insert("a"));
+            await settle();
+            server.baseUnreadable = true;
+            server.restore("bob");
+            for (let i = 0; i < 6; i += 1) await settle();
+            expect(ada.sync.getView().state).toBe("offline");
+            ada.edit(insert("b"));
+            expect(ada.rows()).toEqual(["a", "b"]);
+
+            server.baseUnreadable = false;
+            ada.setOnline(false);
+            await settle();
+            await reconnect(ada);
+            expect(ada.rows()).toEqual([]);
+            expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [{ kind: "story", op: { op: "insert-block" } }] });
+        });
     });
 
     describe("files that travel whole", () => {
@@ -1350,6 +1719,239 @@ describe("following a team project", () => {
             expect(ada.sync.getView().conflicts).toHaveLength(1);
             expect(new TextDecoder().decode((ada.sync.getView().conflicts[0] as { mine: Uint8Array }).mine)).toBe("author edit");
         });
+        it("reads, writes, removes and fetches nothing for a file whose path no team project shares", async () => {
+            // The path of a file effect is its sender's to choose, and nothing between the message and
+            // the disk asked whether it was a path a team project shares: a file was written, read
+            // back as a conflict or deleted wherever the path said.
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            for (let i = 0; i < 4; i += 1) await settle();
+            const text = { encoding: "utf8", data: "theirs" };
+            const hostile: Array<{ path: string; content: unknown }> = [
+                { path: "../outside.txt", content: text },
+                { path: "scripts/../../outside.txt", content: text },
+                { path: ".nlstudio/team/state.json", content: null },
+                { path: ".NLStudio/dev-mode/scripts/compiled.js", content: text },
+                { path: ".lore/config.toml", content: text },
+                { path: ".Lore./config.toml", content: text },
+                { path: ".git/hooks/pre-commit", content: text },
+                { path: "scripts/node_modules/dep/index.js", content: text },
+                { path: "scripts/main.ts:hidden", content: text },
+                { path: "scripts/nul.ts", content: text },
+                { path: "editor/story/index.json", content: text },
+                { path: "Editor/UI/uidoc.json", content: text },
+                { path: "../outside.bin", content: { blob: { transferId: "t1", digest: "0".repeat(64), size: 1 } } },
+            ];
+            // What is already there, and what the effects would have deleted or read back.
+            ada.disk.set(".nlstudio/team/state.json", "mine");
+            ada.disk.set("../outside.txt", "mine");
+            const before = JSON.stringify([...ada.disk]);
+            ada.reads.length = 0;
+            let seq = ada.sync.getView().seq;
+            for (const { path, content } of hostile) {
+                seq += 1;
+                ada.deliverRaw?.({
+                    kind: "doc-effect",
+                    effect: { seq, clientId: `mallory:${seq}`, by: "mallory", document: { doc: "file", path }, op: { op: "put-file", content }, at: "" },
+                });
+                for (let i = 0; i < 6; i += 1) await settle();
+            }
+
+            expect(JSON.stringify([...ada.disk])).toBe(before);
+            expect(ada.reads).toEqual([]);
+            expect(ada.collects).toEqual([]);
+            expect(ada.sync.getView().conflicts).toEqual([]);
+            expect(ada.notices.filter(notice => notice.kind === "diverged")).toHaveLength(hostile.length);
+            // Each was stepped over, so the file that follows them still lands.
+            expect(ada.sync.getView().seq).toBe(seq);
+            ada.deliverRaw?.({
+                kind: "doc-effect",
+                effect: { seq: seq + 1, clientId: "bob:1", by: "bob", document: { doc: "file", path: SCHEMA }, op: { op: "put-file", content: text }, at: "" },
+            });
+            for (let i = 0; i < 6; i += 1) await settle();
+            expect(ada.disk.get(SCHEMA)).toBe("theirs");
+            expect(ada.sync.getView().seq).toBe(seq + 1);
+        });
+
+        it("asks the server for no file whose path no team project shares when it starts from a version", async () => {
+            // The listing a window starts from is the server's. A path in it that is neither a
+            // document nor a file that travels whole was fetched before it was dropped.
+            class Listing extends FakeServer {
+                readonly fetched: string[] = [];
+                override call(by: string, method: string, params: Record<string, unknown>, link?: string) {
+                    const answer = super.call(by, method, params, link);
+                    if (method !== "doc.base" || !answer.ok) return answer;
+                    if (params.path === undefined) {
+                        const value = answer.value as { files: unknown[] };
+                        const extra = [
+                            { path: "../outside.txt", size: 4 },
+                            { path: ".nlstudio/team/state.json", size: 4 },
+                            { path: ".Lore/config.toml", size: 4 },
+                            { path: "Editor/UI/uidoc.json", size: 4 },
+                            { path: "../big.bin", digest: "d", size: 4, transferId: "t1" },
+                            { path: "scripts/nul.ts", digest: "d", size: 4 },
+                            { path: "scripts/ok.ts", size: 4 },
+                        ];
+                        return { ok: true as const, value: { ...value, files: [...value.files, ...extra] } };
+                    }
+                    this.fetched.push(params.path as string);
+                    if (params.path === BASE_PATH) return answer;
+                    return { ok: true as const, value: { seq: 0, revision: "r0", path: params.path, size: 4, offset: 0, chunk: btoa("good") } };
+                }
+            }
+            const server = new Listing();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            for (let i = 0; i < 6; i += 1) await settle();
+
+            expect(ada.sync.getView().state).toBe("online");
+            expect([...new Set(server.fetched)].sort()).toEqual([BASE_PATH, "scripts/ok.ts"].sort());
+            expect(ada.collects).toEqual([]);
+            expect([...ada.disk.keys()]).toEqual(["scripts/ok.ts"]);
+            expect(ada.disk.get("scripts/ok.ts")).toBe("good");
+        });
+
+        describe("a file the server sends more of than it announced", () => {
+            /**
+             * A server whose listing names one more file, answered a chunk at a time by `answer`.
+             * Each answer is counted, and the server gives up by itself after a few: a window that
+             * goes on asking is the failure, and the test has to end to say so.
+             */
+            class Sending extends FakeServer {
+                asks = 0;
+                constructor(
+                    private readonly entry: Record<string, unknown>,
+                    private readonly answer: (ask: number, offset: number) => { size?: number; chunk: string },
+                ) {
+                    super();
+                }
+                override call(by: string, method: string, params: Record<string, unknown>, link?: string) {
+                    const path = this.entry.path as string;
+                    if (params.path !== path || (method !== "doc.base" && method !== "doc.files" && method !== "doc.file")) {
+                        const answered = super.call(by, method, params, link);
+                        if (!answered.ok || method !== "doc.base" || params.path !== undefined) return answered;
+                        const value = answered.value as { files: unknown[] };
+                        return { ok: true as const, value: { ...value, files: [...value.files, this.entry] } };
+                    }
+                    if (method === "doc.file" && this.entry.digest !== undefined) {
+                        return { ok: true as const, value: { seq: this.log.length, path, revision: "r0", ...this.entry } };
+                    }
+                    this.asks += 1;
+                    const offset = (params.offset as number | undefined) ?? 0;
+                    const part = this.asks > 8 ? { size: offset, chunk: "" } : this.answer(this.asks, offset);
+                    return { ok: true as const, value: { seq: method === "doc.file" ? this.log.length : 0, revision: "r0", path, offset, ...part, chunk: btoa(part.chunk) } };
+                }
+            }
+            const FILE = "scripts/big.ts";
+            const started = async (server: FakeServer) => {
+                const ada = new Window(server, "ada", true);
+                await ada.sync.start();
+                for (let i = 0; i < 6; i += 1) await settle();
+                return ada;
+            };
+
+            it("takes a file that arrives in several chunks of the size announced", async () => {
+                const server = new Sending({ path: FILE, size: 10 }, (ask, offset) => ({ size: 10, chunk: "abcdefghij".slice(offset, offset + 4) }));
+                const ada = await started(server);
+                expect(ada.disk.get(FILE)).toBe("abcdefghij");
+                expect(server.asks).toBe(3);
+                expect(ada.sync.getView().state).toBe("online");
+            });
+
+            it("stops reading a file whose size the server keeps raising", async () => {
+                const server = new Sending({ path: FILE, size: 4 }, (ask, offset) => ({ size: offset + 8, chunk: "abcd" }));
+                const ada = await started(server);
+                expect(server.asks).toBe(2);
+                expect(ada.disk.has(FILE)).toBe(false);
+                expect(ada.sync.getView().state).not.toBe("online");
+            });
+
+            it("keeps nothing of a file whose one chunk is longer than the file", async () => {
+                const server = new Sending({ path: FILE, size: 4 }, () => ({ size: 4, chunk: "abcdefghijklmnop" }));
+                const ada = await started(server);
+                expect(server.asks).toBe(1);
+                expect(ada.disk.has(FILE)).toBe(false);
+                expect(ada.sync.getView().state).not.toBe("online");
+            });
+
+            it("reads no more for a note than the note said its file is", async () => {
+                const server = new Sending({ path: FILE, digest: "d", size: 4 }, (ask, offset) => ({ size: 12, chunk: "abcdefghijkl".slice(offset, offset + 6) }));
+                const ada = await started(server);
+                expect(server.asks).toBe(1);
+                expect(ada.disk.has(FILE)).toBe(false);
+                expect(ada.sync.getView().state).not.toBe("online");
+            });
+
+            it("puts nothing back from a file that arrives longer than announced", async () => {
+                const server = new Sending({ path: FILE }, (ask, offset) => (ask === 1 ? { size: 8, chunk: "abcd" } : { size: 8, chunk: "efghijklmnop".slice(0, 12) }));
+                const ada = new Window(server, "ada", true);
+                ada.state = { seq: 0 };
+                await ada.sync.start();
+                for (let i = 0; i < 6; i += 1) await settle();
+                ada.disk.set(FILE, "mine");
+                await (ada.sync as unknown as { putBack(path: string): Promise<void> }).putBack(FILE);
+                for (let i = 0; i < 6; i += 1) await settle();
+                expect(server.asks).toBe(2);
+                expect(ada.disk.get(FILE)).toBe("mine");
+                expect(ada.notices.at(-1)).toMatchObject({ kind: "diverged" });
+            });
+        });
+
+        it("puts nothing back at a path no team project shares", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            for (let i = 0; i < 4; i += 1) await settle();
+            // The server has no such file, so putting it back as the server has it is deleting it.
+            ada.disk.set("../outside.txt", "mine");
+            ada.disk.set(".nlstudio/team/state.json", "mine");
+            ada.reads.length = 0;
+            const putBack = (path: string) => (ada.sync as unknown as { putBack(path: string): Promise<void> }).putBack(path);
+            await putBack("../outside.txt");
+            await putBack(".nlstudio/team/state.json");
+            for (let i = 0; i < 6; i += 1) await settle();
+            expect(ada.disk.get("../outside.txt")).toBe("mine");
+            expect(ada.disk.get(".nlstudio/team/state.json")).toBe("mine");
+            expect(ada.reads).toEqual([]);
+            expect(ada.notices.filter(notice => notice.kind === "diverged")).toHaveLength(2);
+        });
+
+        it("writes nothing at a path the project does not share, whatever the server sends", async () => {
+            // The fake server checks no path, as a hostile or compromised one would not.
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            await ada.sync.start();
+            const put = (path: string, data: string | null) => server.call("mallory", "doc.intent", {
+                clientId: `mallory:${path}`,
+                document: { doc: "file", path },
+                op: { op: "put-file", content: data === null ? null : { encoding: "utf8", data } },
+            });
+            ada.disk.set(".git/config", "[core]\n");
+            const hostile = [
+                ".git/config",
+                ".GIT/config",
+                ".git./config",
+                "GIT~1/config",
+                ".nlstudio/build/last-run.json",
+                ".lore/config.toml",
+                "../outside.txt",
+                "Editor/Story/index.json",
+            ];
+            for (const path of hostile) put(path, "[core]\n\tfsmonitor = calc.exe\n");
+            put(".git/config", null);
+            put(SCHEMA, "server change");
+            for (let i = 0; i < 8; i += 1) await settle();
+
+            // The effects were passed over, not stuck on: the one after them landed.
+            expect(ada.disk.get(SCHEMA)).toBe("server change");
+            expect([...ada.disk.keys()].sort()).toEqual([".git/config", SCHEMA].sort());
+            expect(ada.disk.get(".git/config")).toBe("[core]\n");
+            expect(ada.sync.getView()).toMatchObject({ state: "online", seq: hostile.length + 2 });
+            expect(ada.sync.getView().conflicts).toEqual([]);
+            expect(ada.notices.filter(notice => notice.kind === "diverged")).toHaveLength(hostile.length + 1);
+        });
+
         /** Long enough for the look after a write to have run and its answer to have landed. */
         const afterScan = async () => {
             await new Promise(resolve => setTimeout(resolve, 450));
@@ -1840,6 +2442,627 @@ describe("a language added to a team project after it was set up", () => {
         expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", reason: "nothing-there", withdrawn: true });
         expect(takes(ada)).toEqual([]);
         expect(server.log.filter(effect => (effect.document as { doc: string }).doc === "file")).toHaveLength(0);
+    });
+});
+
+describe("what is edited before the project is followed", () => {
+    const SCHEMA = "editor/save-schema.json";
+    const JAPANESE = "editor/localization/ja.json";
+    const translations = (text: string) => JSON.stringify({ schemaVersion: 1, locale: "ja", units: { a: { source: "a", target: text, status: "translated" } } }, null, 2);
+    const turns = async (count = 20) => {
+        for (let i = 0; i < count; i += 1) await settle();
+    };
+    /** A window that followed the project, closed, and opens again: its copy and its state. */
+    async function reopened() {
+        const server = new FakeServer();
+        server.files.set(JAPANESE, translations("agreed"));
+        server.files.set(SCHEMA, "agreed");
+        const last = new Window(server, "last", true);
+        const bob = new Window(server, "bob", true);
+        for (const window of [last, bob]) {
+            window.disk.set(JAPANESE, translations("agreed"));
+            window.disk.set(SCHEMA, "agreed");
+            await window.sync.start();
+        }
+        last.edit(insert("a", "one"));
+        await turns();
+        last.sync.stop();
+        const ada = new Window(server, "ada", true);
+        ada.document = structuredClone(last.document);
+        for (const [path, text] of last.disk) ada.disk.set(path, text);
+        ada.state = structuredClone(last.state);
+        return { server, ada, bob };
+    }
+    const work = (ada: Window) => {
+        ada.edit(insert("b", "early"));
+        ada.writeFile(JAPANESE, translations("early"));
+        ada.writeFile(SCHEMA, "early");
+    };
+
+    it("is sent when it was made while the server was being asked where it stands", async () => {
+        const { server, ada, bob } = await reopened();
+        const call = server.call.bind(server);
+        let asked = false;
+        server.call = (name, method, params, link) => {
+            if (name === "ada" && method === "doc.head" && !asked) {
+                asked = true;
+                work(ada);
+            }
+            return call(name, method, params, link);
+        };
+        await ada.sync.start();
+        await turns();
+
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(server.document.scenes[SCENE].rootBlockIds).toEqual(ada.rows());
+        expect([...bob.rows()].sort()).toEqual(["a", "b"]);
+        expect(server.files.get(JAPANESE)).toBe(translations("early"));
+        expect(server.files.get(SCHEMA)).toBe("early");
+    });
+
+    it("is sent by a later session when this one never reached the server", async () => {
+        const { server, ada } = await reopened();
+        ada.online = false;
+        await ada.sync.start();
+        work(ada);
+        await turns();
+        ada.sync.stop();
+
+        const next = new Window(server, "next", true);
+        next.document = structuredClone(ada.document);
+        for (const [path, text] of ada.disk) next.disk.set(path, text);
+        next.state = ada.state;
+        await next.sync.start();
+        await turns();
+        expect(next.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect([...server.document.scenes[SCENE].rootBlockIds].sort()).toEqual(["a", "b"]);
+        expect(server.files.get(JAPANESE)).toBe(translations("early"));
+        expect(server.files.get(SCHEMA)).toBe("early");
+    });
+
+    it("sends nothing, and draws nothing again, when nothing was edited", async () => {
+        const { server, ada, bob } = await reopened();
+        const log = server.log.length;
+        const document = ada.document;
+        await ada.sync.start();
+        await turns();
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(server.log).toHaveLength(log);
+        expect(ada.document).toBe(document);
+        expect(ada.state?.offline).toBeUndefined();
+        bob.edit(insert("c", "bob's"));
+        await turns();
+        expect(ada.rows()).toEqual(bob.rows());
+    });
+});
+
+describe("a follow the server could not answer", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("is tried again by itself while the connection stands", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada");
+        await ada.sync.start();
+        ada.setOnline(false);
+        await vi.advanceTimersByTimeAsync(10);
+        ada.edit(insert("a"));
+        server.turnAway = () => ({ code: "internal", detail: "the server had a fault" });
+        ada.setOnline(true);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(ada.sync.getView()).toMatchObject({ state: "offline", conflicts: [] });
+        // What the author wrote stays in front of them meanwhile.
+        expect(ada.rows()).toEqual(["a"]);
+
+        server.turnAway = null;
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["a"]);
+        expect(ada.rows()).toEqual(["a"]);
+    });
+});
+
+describe("a follow cut short", () => {
+    const SCHEMA = "editor/save-schema.json";
+    const turns = async (count = 12) => {
+        for (let i = 0; i < count; i += 1) await settle();
+    };
+    /** Bob changed row `a`; Ada wrote two rows and a file offline, and the server stopped answering part way. */
+    async function cut(stopAt: (op: LiveStoryOp) => boolean) {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", true);
+        const bob = new Window(server, "bob", true);
+        await ada.sync.start();
+        await bob.sync.start();
+        ada.edit(insert("a", "one"));
+        await turns();
+        ada.setOnline(false);
+        await turns(4);
+        ada.edit(insert("b", "offline"));
+        ada.edit(insert("c", "offline"));
+        ada.writeFile(SCHEMA, "ada offline");
+        bob.edit(insert("z", "bob's"));
+        await turns(4);
+        server.turnAway = params => (params.basedOn !== undefined && stopAt(params.op as LiveStoryOp) ? { code: "unavailable", detail: "closing" } : null);
+        ada.setOnline(true);
+        await turns(20);
+        expect(ada.sync.getView().state).toBe("offline");
+        server.turnAway = null;
+        return { server, ada, bob };
+    }
+    const again = async (ada: Window) => {
+        ada.setOnline(false);
+        await turns(4);
+        ada.setOnline(true);
+        await turns(30);
+    };
+
+    it("goes on from what the author wrote after it, as well as before", async () => {
+        const { server, ada, bob } = await cut(op => op.op === "insert-block" && op.block.id === "c");
+        expect([...ada.rows()].sort()).toEqual(["a", "b", "c", "z"]);
+        ada.edit(update("b", "again"));
+        ada.edit(update("c", "again"));
+        ada.edit(insert("d", "after"));
+        ada.writeFile(SCHEMA, "ada again");
+
+        await again(ada);
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect([...server.document.scenes[SCENE].rootBlockIds].sort()).toEqual(["a", "b", "c", "d", "z"]);
+        expect([bob.text("b"), bob.text("c"), bob.text("d"), bob.text("z")]).toEqual(["again", "again", "after", "bob's"]);
+        expect(ada.rows()).toEqual(server.document.scenes[SCENE].rootBlockIds);
+        expect(server.files.get(SCHEMA)).toBe("ada again");
+        expect(ada.state?.replay).toBeUndefined();
+    });
+
+    it("does the same when the window closed in between", async () => {
+        const { server, ada } = await cut(op => (op as { op: string }).op === "put-file");
+        ada.edit(update("b", "again"));
+        await turns(4);
+        ada.sync.stop();
+
+        const next = new Window(server, "ada", true);
+        next.document = structuredClone(ada.document);
+        for (const [path, text] of ada.disk) next.disk.set(path, text);
+        next.state = ada.state;
+        await next.sync.start();
+        await turns(30);
+        expect(next.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect([...server.document.scenes[SCENE].rootBlockIds].sort()).toEqual(["a", "b", "c", "z"]);
+        expect(next.text("b")).toBe("again");
+        expect(server.files.get(SCHEMA)).toBe("ada offline");
+    });
+
+    it("goes on from what the author wrote when the window closed in the middle and opens again offline", async () => {
+        const { server, ada } = await cut(op => op.op === "insert-block" && op.block.id === "c");
+        ada.sync.stop();
+        const next = new Window(server, "ada", true);
+        const { shelved: _shelved, ...replay } = ada.state!.replay!;
+        next.state = { ...ada.state!, replay };
+        next.online = false;
+        await next.sync.start();
+        expect(next.rows()).toContain("c");
+        next.edit(update("c", "again"));
+        next.setOnline(true);
+        await turns(30);
+        expect(next.sync.getView().state).toBe("online");
+        expect(server.document.scenes[SCENE].blocks.c.payload).toEqual(row("c", "again").payload);
+    });
+
+    it("does not take what teammates wrote for the author's own when nothing was edited before it", async () => {
+        const server = new FakeServer();
+        const ada = new Window(server, "ada", true);
+        const bob = new Window(server, "bob", true);
+        await ada.sync.start();
+        await bob.sync.start();
+        ada.setOnline(false);
+        await turns(4);
+        ada.writeFile(SCHEMA, "ada offline");
+        bob.edit(insert("z", "bob's"));
+        await turns(4);
+        // The log is read, and then the file that was refused cannot be put back.
+        bob.writeFile(SCHEMA, "bob's");
+        await new Promise(resolve => setTimeout(resolve, 450));
+        ada.beforeStateSave = async state => {
+            if (state.conflicts !== undefined && ada.rows().includes("z")) ada.swapLinkSilently();
+        };
+        ada.setOnline(true);
+        await turns(20);
+        ada.beforeStateSave = null;
+        ada.edit(insert("y", "ada's"));
+        await again(ada);
+        expect(ada.sync.getView().state).toBe("online");
+        expect([...server.document.scenes[SCENE].rootBlockIds].sort()).toEqual(["y", "z"]);
+        expect(ada.sync.getView().conflicts).toMatchObject([{ kind: "file", path: SCHEMA }]);
+    });
+
+    it("still tells a teammate's change apart from the author's own", async () => {
+        const { server, ada, bob } = await cut(op => op.op === "insert-block" && op.block.id === "c");
+        ada.edit(update("a", "ada's"));
+        ada.edit(update("b", "again"));
+        bob.edit(update("a", "bob's"));
+        await turns(4);
+
+        await again(ada);
+        expect(server.document.scenes[SCENE].blocks.a.payload).toEqual(row("a", "bob's").payload);
+        expect(ada.text("a")).toBe("bob's");
+        expect(ada.text("b")).toBe("again");
+        expect(ada.sync.getView().conflicts).toMatchObject([{ kind: "story", reason: "conflict", op: { op: "update-block", blockId: "a" } }]);
+    });
+});
+
+describe("an edit larger than the server takes at once", () => {
+    const JAPANESE = "editor/localization/ja.json";
+    const long = (text: string, size = 600) => text.repeat(Math.ceil(size / text.length));
+    const turns = async (count = 12) => {
+        for (let i = 0; i < count; i += 1) await settle();
+    };
+    const rowsOf = (count: number) => Array.from({ length: count }, (_, at) => `r${at}`);
+    /** A library of translations well over the limit as a whole. */
+    const library = (changes: Record<string, string> = {}) => JSON.stringify({
+        schemaVersion: 1,
+        locale: "ja",
+        units: Object.fromEntries(rowsOf(300).map(id => [id, { source: id, target: changes[id] ?? long(id), status: "translated" }])),
+    }, null, 2);
+    const target = (text: string, id: string) => (JSON.parse(text) as { units: Record<string, { target: string }> }).units[id]!.target;
+
+    async function open(names = ["ada", "bob"]) {
+        const server = new FakeServer();
+        const windows = names.map(name => new Window(server, name, true));
+        server.files.set(JAPANESE, library());
+        for (const window of windows) {
+            window.disk.set(JAPANESE, library());
+            await window.sync.start();
+        }
+        return { server, ada: windows[0]!, bob: windows[1]! };
+    }
+    async function offline(ada: Window, edit: () => void): Promise<void> {
+        ada.setOnline(false);
+        await turns(4);
+        edit();
+        ada.setOnline(true);
+        await turns(60);
+    }
+
+    it("goes out in pieces when it is a paste made online", async () => {
+        const { server, ada, bob } = await open();
+        const rows = rowsOf(300);
+        ada.edit({ op: "insert-blocks", sceneId: SCENE, inserts: rows.map(id => ({ block: row(id, long(id)), target: { parentId: null } })) });
+        await turns(60);
+
+        expect(server.document.scenes[SCENE].rootBlockIds).toEqual(rows);
+        expect(ada.rows()).toEqual(rows);
+        expect(bob.rows()).toEqual(rows);
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        // And the window still edits.
+        ada.edit(insert("after"));
+        await turns();
+        expect(bob.rows()).toEqual([...rows, "after"]);
+    });
+
+    it("goes out in pieces when it is a scene written offline", async () => {
+        const { server, ada, bob } = await open();
+        const rows = rowsOf(300);
+        const written = structuredClone(fresh().scenes[SCENE]);
+        written.id = "00000000-0000-4000-8000-0000000000aa";
+        written.rootBlockIds = rows;
+        written.blocks = Object.fromEntries(rows.map(id => [id, row(id, long(id))]));
+        await offline(ada, () => ada.edit({ op: "create-scene", scene: written, chapterId: fresh().chapters[0].id, beforeSceneId: null }));
+
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(server.document.scenes[written.id].rootBlockIds).toEqual(rows);
+        expect(server.document.scenes[written.id].blocks.r7).toEqual(written.blocks.r7);
+        expect(bob.document.scenes[written.id].rootBlockIds).toEqual(rows);
+    });
+
+    it("is kept for the author when one row alone is too large, and what else they wrote still goes out", async () => {
+        const { server, ada, bob } = await open();
+        await offline(ada, () => {
+            ada.edit(insert("huge", long("x", TEAM_DOC_INTENT_LIMIT)));
+            ada.edit(insert("small"));
+        });
+
+        expect(ada.sync.getView().state).toBe("online");
+        expect(server.document.scenes[SCENE].rootBlockIds).toEqual(["small"]);
+        expect(ada.rows()).toEqual(["small"]);
+        expect(bob.rows()).toEqual(["small"]);
+        const conflicts = ada.sync.getView().conflicts;
+        expect(conflicts).toHaveLength(1);
+        expect((conflicts[0] as { mine: StoryDocument }).mine.scenes[SCENE].rootBlockIds).toEqual(["huge", "small"]);
+    });
+
+    it("sends what changed in a document too large to send whole", async () => {
+        const { server, ada, bob } = await open();
+        await offline(ada, () => {
+            ada.writeFile(JAPANESE, library({ r5: "changed offline" }));
+            ada.edit(insert("a"));
+        });
+
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(target(server.files.get(JAPANESE)!, "r5")).toBe("changed offline");
+        expect(bob.disk.get(JAPANESE)).toBe(library({ r5: "changed offline" }));
+        expect(ada.disk.get(JAPANESE)).toBe(library({ r5: "changed offline" }));
+        expect(bob.rows()).toEqual(["a"]);
+    });
+
+    it("does not go over what a teammate wrote to that document meanwhile, unless the author says so", async () => {
+        const { server, ada, bob } = await open();
+        ada.setOnline(false);
+        await turns(4);
+        ada.writeFile(JAPANESE, library({ r5: "ada's" }));
+        bob.sink?.({ doc: "localization", locale: "ja" }, { op: "set-translation", locale: "ja", unitId: "r6", unit: { source: "r6", target: "bob's", status: "translated" } } as unknown as ProjectOp);
+        await turns();
+        ada.setOnline(true);
+        await turns(60);
+
+        expect(ada.sync.getView().state).toBe("online");
+        expect(target(server.files.get(JAPANESE)!, "r5")).toBe(long("r5"));
+        expect(ada.disk.get(JAPANESE)).toBe(library({ r6: "bob's" }));
+        expect(ada.sync.getView().conflicts).toMatchObject([{ kind: "file", path: JAPANESE, reason: "conflict" }]);
+
+        expect(await ada.sync.overrideConflict(0)).toBe(true);
+        await turns();
+        expect(server.files.get(JAPANESE)).toBe(library({ r5: "ada's" }));
+        expect(bob.disk.get(JAPANESE)).toBe(library({ r5: "ada's" }));
+        expect(ada.sync.getView().conflicts).toEqual([]);
+    });
+
+    it("goes out in pieces when it is an import into another document made online", async () => {
+        const { server, ada, bob } = await open();
+        const units = rowsOf(300).map(unitId => ({ unitId, unit: { source: unitId, target: long("new "), status: "translated" } }));
+        ada.sink?.({ doc: "localization", locale: "ja" }, { op: "set-translations", locale: "ja", units } as unknown as ProjectOp);
+        await turns(60);
+
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(target(server.files.get(JAPANESE)!, "r299")).toBe(long("new "));
+        expect(ada.disk.get(JAPANESE)).toBe(server.files.get(JAPANESE));
+        expect(bob.disk.get(JAPANESE)).toBe(server.files.get(JAPANESE));
+        expect(ada.state?.unsettled).toBeUndefined();
+    });
+});
+
+describe("an edit of another document than the story that did not get through", () => {
+    /** Two windows on one dictionary, which the server holds too. */
+    async function open(names = ["ada"]) {
+        const server = new FakeServer();
+        server.oncePerId = true;
+        const windows = names.map(name => new Window(server, name, true, true));
+        server.files.set(DICTIONARY, JSON.stringify(windows[0]!.dictionary, null, 2));
+        for (const window of windows) {
+            window.dictionaryOnDisk = true;
+            window.disk.set(DICTIONARY, server.files.get(DICTIONARY)!);
+            await window.sync.start();
+        }
+        return { server, windows, ada: windows[0]!, bob: windows[1]! };
+    }
+    const held = (server: FakeServer) => (JSON.parse(server.files.get(DICTIONARY)!) as ProjectDictionaryDocument).entries.map(entry => `${entry.term}:${entry.reading}`);
+    const turns = async (count = 12) => {
+        for (let i = 0; i < count; i += 1) await settle();
+    };
+
+    it("is taken back and told when the server turns it away, and the window goes on", async () => {
+        const { server, ada } = await open();
+        server.turnAway = params => ((params.document as LiveDocument).doc === "dictionary" ? { code: "refused", detail: "your role does not edit" } : null);
+        ada.setTerm("Ada", "a-da");
+        ada.edit(insert("a"));
+        await turns();
+
+        expect(ada.terms()).toEqual([]);
+        expect(ada.notices.filter(notice => notice.kind === "refused")).toEqual([{ kind: "refused", reason: "refused", detail: "your role does not edit", withdrawn: true }]);
+        expect(ada.sync.getView().state).toBe("online");
+        expect(ada.rows()).toEqual(["a"]);
+    });
+
+    it("leaves the story's edits to the same rule, rather than sending one that is always refused for good", async () => {
+        const { server, ada } = await open();
+        server.turnAway = params => ((params.op as LiveStoryOp).op === "insert-block" ? { code: "refused", detail: "not yours to edit" } : null);
+        ada.edit(insert("a"));
+        await turns();
+        expect(ada.sync.getView().state).toBe("online");
+        expect(ada.abandoned).toHaveLength(1);
+        expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", detail: "not yours to edit" });
+    });
+
+    it("is sent again once connected when it never reached the server", async () => {
+        const { server, ada, bob } = await open(["ada", "bob"]);
+        let open2!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (open2 = resolve));
+        ada.setTerm("Ada", "a-da");
+        await settle();
+        ada.setOnline(false);
+        open2();
+        ada.answerGate = null;
+        await turns(4);
+        expect(held(server)).toEqual([]);
+        expect(ada.terms()).toEqual(["Ada:a-da"]);
+
+        ada.setOnline(true);
+        await turns();
+        expect(held(server)).toEqual(["Ada:a-da"]);
+        expect(bob.terms()).toEqual(["Ada:a-da"]);
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(ada.state?.unsettled).toBeUndefined();
+    });
+
+    it("lands once when only the answer was lost, with what was edited on top of it", async () => {
+        const { server, ada, bob } = await open(["ada", "bob"]);
+        server.deaf = true;
+        ada.loseAnswers = 1;
+        ada.dropWithAnswer = true;
+        ada.setTerm("Ada", "a-da");
+        await turns(4);
+        server.deaf = false;
+        ada.setTerm("Bea", "be-a");
+
+        ada.setOnline(true);
+        await turns();
+        expect(held(server)).toEqual(["Ada:a-da", "Bea:be-a"]);
+        expect(ada.terms()).toEqual(["Ada:a-da", "Bea:be-a"]);
+        expect(bob.disk.get(DICTIONARY)).toBe(server.files.get(DICTIONARY));
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+        expect(server.log.filter(effect => (effect.op as { op: string }).op === "set-dictionary-entry")).toHaveLength(1);
+    });
+
+    it("is sent by the next window when this one closed before the answer", async () => {
+        const { server, ada } = await open();
+        ada.answerGate = new Promise<void>(() => undefined);
+        ada.setTerm("Ada", "a-da");
+        await turns(4);
+        ada.sync.stop();
+
+        const again = new Window(server, "ada", true, true);
+        again.dictionaryOnDisk = true;
+        again.dictionary = structuredClone(ada.dictionary);
+        again.state = ada.state;
+        await again.sync.start();
+        await turns();
+        expect(held(server)).toEqual(["Ada:a-da"]);
+        expect(again.terms()).toEqual(["Ada:a-da"]);
+    });
+
+    /** The next window on what `ada` left on disk, with the server taking anything it is sent. */
+    const reopen = async (server: FakeServer, ada: Window) => {
+        ada.sync.stop();
+        server.turnAway = null;
+        const again = new Window(server, "ada", true, true);
+        again.dictionaryOnDisk = true;
+        again.dictionary = structuredClone(ada.dictionary);
+        again.state = ada.state;
+        await again.sync.start();
+        await turns();
+        return again;
+    };
+
+    it("is not sent by the next window when this one was told it is refused", async () => {
+        const { server, ada } = await open();
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.setTerm("Ada", "a-da");
+        await turns(4);
+        // On disk as still to be sent, before the server has said anything.
+        expect(ada.state?.unsettled).toHaveLength(1);
+        expect(server.intentIds).toEqual([]);
+
+        server.turnAway = () => ({ code: "refused", detail: "your role does not edit" });
+        release();
+        await turns();
+        expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", detail: "your role does not edit" });
+        expect(server.intentIds).toHaveLength(1);
+
+        const again = await reopen(server, ada);
+        expect(server.intentIds).toHaveLength(1);
+        expect(held(server)).toEqual([]);
+        expect(again.terms()).toEqual([]);
+        expect(again.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+    });
+
+    it("is not sent by the next window when it could not be kept in this one's copy, and was told so", async () => {
+        const { server, ada } = await open();
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.failApply = () => true;
+        ada.setTerm("Ada", "a-da");
+        await turns(4);
+        expect(ada.state?.unsettled).toHaveLength(1);
+
+        ada.setOnline(false);
+        release();
+        await turns();
+        expect(ada.notices.at(-1)).toMatchObject({ kind: "refused", reason: "unreachable", detail: "that does not apply here" });
+
+        await reopen(server, ada);
+        expect(server.intentIds).toEqual([]);
+        expect(held(server)).toEqual([]);
+    });
+
+    it("leaves the state on disk alone when the refusal comes after the project stopped being followed", async () => {
+        const { server, ada } = await open();
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.setTerm("Ada", "a-da");
+        await turns(4);
+        ada.sync.stop();
+        // Whoever stopped it writes the state from here on, as making a personal copy does.
+        const written: TeamDocState = { seq: -1 };
+        ada.state = written;
+
+        server.refuseNext = "held";
+        release();
+        await turns();
+        expect(server.intentIds).toHaveLength(1);
+        expect(ada.state).toBe(written);
+    });
+
+    it("is kept as a conflict, with the author's document, when it is refused after all", async () => {
+        const { server, ada } = await open();
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.setTerm("Ada", "a-da");
+        await settle();
+        ada.setOnline(false);
+        release();
+        ada.answerGate = null;
+        await turns(4);
+        server.turnAway = params => (params.basedOn === undefined ? null : { code: "refused", detail: "somebody holds it" });
+
+        ada.setOnline(true);
+        await turns();
+        expect(ada.sync.getView().state).toBe("online");
+        expect(ada.terms()).toEqual([]);
+        const conflicts = ada.sync.getView().conflicts;
+        expect(conflicts).toMatchObject([{ kind: "file", path: DICTIONARY, reason: "refused", detail: "somebody holds it" }]);
+        expect(new TextDecoder().decode((conflicts[0] as { mine: Uint8Array }).mine)).toContain("a-da");
+    });
+
+    it("does not go over what a teammate wrote to the same document meanwhile", async () => {
+        const { server, ada, bob } = await open(["ada", "bob"]);
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        ada.setTerm("Ada", "mine");
+        await settle();
+        ada.setOnline(false);
+        release();
+        ada.answerGate = null;
+        await turns(4);
+        bob.setTerm("Ada", "theirs");
+        await turns(4);
+
+        ada.setOnline(true);
+        await turns();
+        expect(held(server)).toEqual(["Ada:theirs"]);
+        expect(ada.terms()).toEqual(["Ada:theirs"]);
+        expect(ada.sync.getView().conflicts).toMatchObject([{ kind: "file", path: DICTIONARY, reason: "conflict" }]);
+    });
+
+    it("keeps an undo step whose answer was lost, as the edit it took back was kept", async () => {
+        const { server, ada } = await open();
+        ada.setTerm("Ada", "a-da");
+        await turns(4);
+        let release!: () => void;
+        ada.answerGate = new Promise<void>(resolve => (release = resolve));
+        expect(ada.history!.undo(projectHistoryScope())).toBe(true);
+        await settle();
+        ada.setOnline(false);
+        release();
+        ada.answerGate = null;
+        await turns(4);
+        expect(ada.terms()).toEqual([]);
+
+        ada.setOnline(true);
+        await turns();
+        expect(held(server)).toEqual([]);
+        expect(ada.terms()).toEqual([]);
+        expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+    });
+
+    it("sends a document whose save was still pending when the connection came back", async () => {
+        const { server, ada } = await open();
+        ada.setOnline(false);
+        await turns(4);
+        ada.setTerm("Ada", "a-da");
+        expect(ada.disk.get(DICTIONARY)).not.toContain("a-da");
+        ada.setOnline(true);
+        await turns();
+        expect(held(server)).toEqual(["Ada:a-da"]);
     });
 });
 

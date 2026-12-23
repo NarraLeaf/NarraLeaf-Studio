@@ -21,7 +21,7 @@
  * Comments in English per project convention.
  */
 
-import type { AgentCallResult, AgentContent, PluginAgentApprovalRequest, PluginAgentToolSummary } from "narraleaf-studio/plugin";
+import type { AgentCallResult, AgentContent, PluginAgentApprovalNotice, PluginAgentToolSummary } from "narraleaf-studio/plugin";
 import { MAX_MESSAGE_IMAGES } from "./attachments";
 import {
     SidechatError,
@@ -61,8 +61,6 @@ export type SidechatToolCall = {
     code?: string;
     /** The refusal's sentence, when the tool refused. */
     message?: string;
-    /** Present while main is waiting for an allow, deny or correction answer in the chat. */
-    approval?: PluginAgentApprovalRequest;
     /** Human-readable resource names a successful write changed, for the turn's edited-items card. */
     targets?: string[];
 };
@@ -271,7 +269,8 @@ export type ToolsBridge = {
     list(): Promise<{ success: boolean; data?: { tools: PluginAgentToolSummary[] }; error?: string }>;
     call(call: { name: string; args?: Record<string, unknown> }): Promise<{ success: boolean; data?: AgentCallResult; error?: string }>;
     cancel(): Promise<unknown>;
-    onApproval?(handler: (request: PluginAgentApprovalRequest) => void): { cancel(): void };
+    /** Main is asking the author about a call in its own window. Nothing here answers it. */
+    onAwaitingApproval?(handler: (notice: PluginAgentApprovalNotice) => void): { cancel(): void };
 };
 
 const SYSTEM_PROMPT = [
@@ -281,7 +280,7 @@ const SYSTEM_PROMPT = [
     "Questions, brainstorming, and inspection are read-only unless the author clearly asks for a change. Use read tools when the answer depends on the project's current state, and always read the relevant current state before proposing an edit.",
     "The author may quote project locations. A [Referenced ...] block is a locator, not the current contents; use the matching read tool to inspect it when needed.",
     "For scene, page, and blueprint writes, read with `story_show`, `ui_show`, or `blueprint_show` first and pass the returned `revision` as `baseRevision`. If a write fails with `stale_revision`, re-read with the matching show tool, redo the edit on the new text while preserving the author's changes, and submit a new write for approval. Never resend the stale text.",
-    "When a write requires approval, a project-changing tool is shown in an approval card in this chat before it runs. If the author declines, nothing was changed: ask what they would prefer, or continue with tools that do not change the project. If the author gives a correction instead, nothing was changed: understand the correction, revise the proposed tool call to address it, and request approval again.",
+    "When a write requires approval, a project-changing tool is put to the author in a Studio window before it runs. If the author declines, nothing was changed: ask what they would prefer, or continue with tools that do not change the project. If the author gives a correction instead, nothing was changed: understand what they said was wrong, revise the proposed tool call to address it, and request approval again.",
     "In the author's language, say in one sentence what you are about to do before a change, explicitly noting when it has no undo, and say what you did after it.",
 ].join("\n\n");
 
@@ -590,13 +589,14 @@ export async function runExchange(options: {
             })),
         });
     };
-    const approvalSubscription = tools.onApproval?.(request => {
-        const target = view.tools.find(tool => tool.name === request.tool && tool.state === "running");
+    // Main asks the author in its own window and says here only that it is asking, so the row can
+    // read "waiting" instead of "running". The call's answer is still the only thing that ends it.
+    const approvalSubscription = tools.onAwaitingApproval?.(notice => {
+        const target = view.tools.find(tool => tool.name === notice.tool && tool.state === "running");
         if (!target) {
             return;
         }
         target.state = "awaiting_approval";
-        target.approval = request;
         publish();
     });
     publish();
@@ -674,7 +674,6 @@ export async function runExchange(options: {
             if (answer.stop === "max_tokens" && calls.length > 0) {
                 // A call cut off by the output ceiling parses as a shorter call; it is not one.
                 for (const call of view.tools.filter(tool => tool.state === "running" || tool.state === "awaiting_approval")) {
-                    delete call.approval;
                     call.state = "failed";
                     call.message = "The model stopped before it finished writing this call, so it was not run.";
                 }
@@ -710,7 +709,6 @@ export async function runExchange(options: {
                 const answered = await tools.call({ name: call.name, args: call.args });
                 if (!answered.success || !answered.data) {
                     if (shown) {
-                        delete shown.approval;
                         shown.state = "failed";
                         shown.message = answered.error ?? "Studio refused the request";
                     }
@@ -721,7 +719,6 @@ export async function runExchange(options: {
                 }
                 const result = answered.data;
                 if (shown) {
-                    delete shown.approval;
                     shown.state = result.ok ? "done" : "failed";
                     if (!result.ok) {
                         shown.code = result.error.code;

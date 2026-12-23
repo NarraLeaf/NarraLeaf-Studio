@@ -12,6 +12,7 @@ import { WidgetRuntimeStateProvider } from "@/lib/ui-editor/runtime/appearance/W
 import type { SectionFieldDefinition, SelectFieldDefinition } from "@/apps/workspace/modules/properties/framework/types";
 import type { UIInspectorData } from "@/lib/ui-editor/widget-modules/types";
 import { createTextInputInspector } from "./inspector";
+import { getTextInputProps, typographyPropsOf, withPropsTypography } from "./helpers";
 import { TextInputRenderer } from "./renderer";
 
 vi.mock("@/apps/workspace/modules/properties/framework/utils/colorUtils", () => ({
@@ -137,26 +138,49 @@ describe("TextInputRenderer", () => {
         expect(markup).toContain('disabled=""');
     });
 
-    it("draws text using the current appearance's typography", () => {
-        const appearance = {
+    /** A field made at 16px whose size, weight and colour were then changed in its props alone. */
+    const outOfStep = {
+        fontSize: 32,
+        fontWeight: "bold",
+        lineHeight: 1.8,
+        color: "#123456",
+        appearance: {
             defaultVariantId: "default",
-            variants: [{
-                id: "default",
-                name: "Default",
-                propertyGroups: [
-                    { key: "fontSize", rows: [{ conditions: null, value: 32 }] },
-                    { key: "fontWeight", rows: [{ conditions: null, value: "bold" }] },
-                    { key: "lineHeight", rows: [{ conditions: null, value: 1.8 }] },
-                    { key: "color", rows: [{ conditions: null, value: "#123456" }] },
-                ],
-            }],
-        };
-        const markup = renderTextInput(createDocument({ appearance }));
+            variants: [
+                {
+                    id: "default",
+                    name: "Default",
+                    propertyGroups: [
+                        { key: "fontSize", rows: [{ conditions: null, value: 16 }, { conditions: { hovered: true }, value: 16 }] },
+                        { key: "fontWeight", rows: [{ conditions: null, value: "normal" }] },
+                        { key: "lineHeight", rows: [{ conditions: null, value: 1.4 }] },
+                        { key: "color", rows: [{ conditions: null, value: "#e5e7eb" }, { conditions: { hovered: true }, value: "#ff0000" }] },
+                    ],
+                },
+                { id: "named", name: "Named", propertyGroups: [{ key: "fontSize", rows: [{ conditions: null, value: 16 }] }] },
+            ],
+        },
+    };
+
+    it("draws text with the typography of its props when the appearance still holds what it was made with", () => {
+        const markup = renderTextInput(createDocument(outOfStep));
 
         expect(markup).toContain("font-size:32px");
         expect(markup).toContain("font-weight:bold");
         expect(markup).toContain("line-height:1.8");
         expect(markup).toContain("color:#123456");
+    });
+
+    it("carries the props to the leftover copies in other states, and leaves what was set for a state", () => {
+        const props = getTextInputProps(createDocument(outOfStep).elements.textInput!);
+        const healed = withPropsTypography(props.appearance!, props);
+        const rows = (variant: number, key: string) => healed.variants[variant].propertyGroups.find(group => group.key === key)!.rows.map(row => row.value);
+
+        expect(rows(0, "fontSize")).toEqual([32, 32]);
+        expect(rows(0, "color")).toEqual(["#123456", "#ff0000"]);
+        expect(rows(1, "fontSize")).toEqual([32]);
+        expect(withPropsTypography(healed, props)).toBe(healed);
+        expect(typographyPropsOf(healed)).toEqual({ fontSize: 32, fontWeight: "bold", lineHeight: 1.8, color: "#123456" });
     });
 
     it("keeps the default appearance in step when the inspector changes typography", () => {

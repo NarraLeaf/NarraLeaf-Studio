@@ -713,6 +713,7 @@ export const settings = {
         planSummary: "{change} 項將變更，{same} 項已相同，{skipped} 項略過",
         skippedUnknown: "{key}：目前版本的 Studio 不支援此設定",
         skippedInvalid: "{key}：{reason}",
+        skippedKept: "{key}：保留本機的設定",
         team: {
             hint: "已登入 Team 時，可以把這些設定備份到伺服器；換電腦後登入同一個帳號即可恢復",
             server: "Team 伺服器",

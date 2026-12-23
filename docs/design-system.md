@@ -158,6 +158,7 @@ token 定义在 [tailwind.config.js](../tailwind.config.js),值在 [src/renderer
 - **title、section、item 一律 `text-fg`**，只有 label 用 `fg-muted`、meta 用 `fg-subtle`。标题永远不比它统领的内容更暗。
 - **相邻两级至少两处不同**（字号、字重、颜色、间距、容器）。section 与 item 同字号时靠字重和上方分隔线区分。
 - **同一级只有一种样式。** 可折叠的分区是 section 加折叠箭头（`SectionTitle` 的 `onToggle`），不是灰底条。灰底条只留给 `SectionStack` 的分区头。
+  折叠头整行是一个目标：从上方分隔线到下一条分隔线（展开时到第一个字段上方 4px）、左右与分隔线对齐，hover 底与焦点圈都画在这个矩形上。标题周围的间距写成这一行的 padding（`SectionField` 的 `FOLD_ROW_CLASS`），不写成行外的 margin，否则那块空白点了没反应。
 - **容器最多两层**：面板本身一层，`SectionCard` 一层，卡片里不再套卡片。分区名写在框外。只读键值不加框、不加冒号（`InfoField`）。
 
 计数是名称后面的 meta 文本（`Backgrounds 4`），不加括号、不加「项」。

@@ -1,0 +1,221 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PluginApp } from "@/plugin";
+import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
+import { loadFramedPlugin } from "./framedPlugin";
+import { REALM_HANDSHAKE, REALM_LOAD, REALM_UNLOAD } from "./protocol";
+import { createRealmPluginApp } from "./realmApp";
+
+const FRAME_URL = "app://pf-0123456789abcdef0123456789abcdef/frame.html";
+const ENTRY_URL = "app://plugins/com.example.demo/1.0.0/main.js?nlsLoad=1";
+
+/** The least of Studio's `app` a load touches: an identity, a mirror, and somewhere to register. */
+function hostApp() {
+    const actionCleanup = vi.fn();
+    const app = {
+        plugin: { id: "com.example.demo", version: "1.0.0" },
+        manifest: { id: "com.example.demo" },
+        privileged: {},
+        services: {
+            assets: { getMap: () => ({}) },
+            workspace: { frozen: false, freezeReason: null, onFreezeChange: () => () => undefined },
+            i18n: { locale: "en", onLocaleChange: () => () => undefined },
+            references: {
+                list: async () => [],
+                active: () => null,
+                onActiveChange: () => () => undefined,
+                onQuote: () => () => undefined,
+            },
+            story: { listStories: () => [] },
+            interface: { listSurfaces: () => [], listGlobalFns: () => [] },
+            localization: { listKeys: () => [] },
+            widgets: { list: () => [] },
+            ui: { actions: { register: vi.fn(() => actionCleanup) } },
+        },
+    };
+    return { app: app as unknown as PluginApp, actionCleanup };
+}
+
+type Posted = { message: unknown; targetOrigin: string; transfer: unknown[] };
+
+/**
+ * A stand-in for the page's document and for what happens inside the frame once it has loaded.
+ * `inFrame` plays the frame script: it is handed the port the page posted and serves load/unload.
+ */
+function fakeDocument(inFrame: (port: RealmPort, record: { unloaded: boolean; entry?: string }) => RealmEndpoint | null) {
+    const elements = new Map<string, FakeElement>();
+    const posted: Posted[] = [];
+    const record: { unloaded: boolean; entry?: string } = { unloaded: false };
+    const frameEndpoints: RealmEndpoint[] = [];
+
+    class FakeElement {
+        id = "";
+        tabIndex = 0;
+        src = "";
+        style = { cssText: "" };
+        children: FakeElement[] = [];
+        parent: FakeElement | null = null;
+        attributes: Record<string, string> = {};
+        listeners: Record<string, Array<() => void>> = {};
+        contentWindow = {
+            postMessage: (message: unknown, targetOrigin: string, transfer: unknown[]) => {
+                posted.push({ message, targetOrigin, transfer });
+                const endpoint = inFrame(transfer[0] as RealmPort, record);
+                if (endpoint) {
+                    frameEndpoints.push(endpoint);
+                }
+            },
+        };
+
+        constructor(readonly tagName: string) {}
+
+        setAttribute(name: string, value: string): void {
+            this.attributes[name] = value;
+        }
+
+        addEventListener(type: string, listener: () => void): void {
+            (this.listeners[type] ??= []).push(listener);
+        }
+
+        appendChild(child: FakeElement): void {
+            child.parent = this;
+            this.children.push(child);
+            if (child.id) {
+                elements.set(child.id, child);
+            }
+            if (child.tagName === "iframe") {
+                // The document arrives a moment after the frame is attached, as it does for real.
+                queueMicrotask(() => child.listeners.load?.forEach(listener => listener()));
+            }
+        }
+
+        remove(): void {
+            if (this.parent) {
+                this.parent.children = this.parent.children.filter(child => child !== this);
+                this.parent = null;
+            }
+        }
+    }
+
+    const body = new FakeElement("body");
+    const doc = {
+        body,
+        createElement: (tag: string) => new FakeElement(tag),
+        getElementById: (id: string) => elements.get(id) ?? null,
+    };
+    const frames = () => (elements.get("nls-plugin-frames")?.children ?? []).filter(child => child.tagName === "iframe");
+    return {
+        doc: doc as unknown as Document,
+        posted,
+        record,
+        frames,
+        closeFrameEndpoints: () => frameEndpoints.forEach(endpoint => endpoint.close()),
+    };
+}
+
+/** The frame script's part, with the plugin's `setup` supplied by the test. */
+function frameScript(setup: (app: PluginApp) => unknown) {
+    return (port: RealmPort, record: { unloaded: boolean; entry?: string }): RealmEndpoint => {
+        const endpoint = createRealmEndpoint(port, { label: "frame" });
+        const ready = createRealmPluginApp(endpoint);
+        let cleanup: unknown;
+        endpoint.expose({
+            [REALM_LOAD]: async (entryUrl: string) => {
+                record.entry = entryUrl;
+                const { app, settled } = await ready;
+                cleanup = await setup(app);
+                await settled();
+            },
+            [REALM_UNLOAD]: async () => {
+                record.unloaded = true;
+                if (typeof cleanup === "function") {
+                    await (cleanup as () => unknown)();
+                }
+            },
+        });
+        return endpoint;
+    };
+}
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+    cleanups.splice(0).forEach(run => run());
+});
+
+describe("running a plugin in a frame of its own", () => {
+    it("creates a sandboxed, hidden frame on the plugin's origin and hands it the channel there only", async () => {
+        const { app } = hostApp();
+        const fake = fakeDocument(frameScript(() => undefined));
+        cleanups.push(fake.closeFrameEndpoints);
+
+        const framed = await loadFramedPlugin({ app, frameUrl: FRAME_URL, entryUrl: ENTRY_URL, testProtocolVersion: 2, document: fake.doc });
+        cleanups.push(() => void framed.dispose());
+
+        const [frame] = fake.frames();
+        expect(frame.src).toBe(FRAME_URL);
+        // Scripts, on its own origin, and nothing else: no top navigation, popups, forms or modals.
+        expect(frame.attributes.sandbox).toBe("allow-scripts allow-same-origin");
+        expect(frame.attributes["aria-hidden"]).toBe("true");
+        expect(frame.tabIndex).toBe(-1);
+
+        expect(fake.posted).toHaveLength(1);
+        expect(fake.posted[0].message).toEqual({ type: REALM_HANDSHAKE });
+        // Never "*": the port must not land in a document that is not the plugin's own frame.
+        expect(fake.posted[0].targetOrigin).toBe("app://pf-0123456789abcdef0123456789abcdef");
+        expect(fake.posted[0].transfer).toHaveLength(1);
+        expect(fake.record.entry).toBe(ENTRY_URL);
+    });
+
+    it("unloads by running the plugin's cleanup, taking back its registrations and removing the frame", async () => {
+        const { app, actionCleanup } = hostApp();
+        const pluginCleanup = vi.fn();
+        const fake = fakeDocument(frameScript(realmApp => {
+            realmApp.services.ui.actions.register({ id: "com.example.demo.a", onClick: () => undefined } as never);
+            return pluginCleanup;
+        }));
+        cleanups.push(fake.closeFrameEndpoints);
+
+        const framed = await loadFramedPlugin({ app, frameUrl: FRAME_URL, entryUrl: ENTRY_URL, testProtocolVersion: 2, document: fake.doc });
+        expect(fake.frames()).toHaveLength(1);
+        expect(actionCleanup).not.toHaveBeenCalled();
+
+        await framed.dispose();
+        expect(pluginCleanup).toHaveBeenCalledTimes(1);
+        expect(actionCleanup).toHaveBeenCalledTimes(1);
+        expect(fake.frames()).toHaveLength(0);
+
+        await framed.dispose();
+        expect(pluginCleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it("fails the load with the plugin's own reason, and leaves no frame or registration behind", async () => {
+        const { app, actionCleanup } = hostApp();
+        const fake = fakeDocument(frameScript(realmApp => {
+            realmApp.services.ui.actions.register({ id: "com.example.demo.a", onClick: () => undefined } as never);
+            // Refused where it is called: nothing in Studio's page can draw a widget for a plugin.
+            realmApp.services.widgets.register({} as never);
+        }));
+        cleanups.push(fake.closeFrameEndpoints);
+
+        await expect(loadFramedPlugin({ app, frameUrl: FRAME_URL, entryUrl: ENTRY_URL, testProtocolVersion: 2, document: fake.doc }))
+            .rejects.toThrow(/app\.services\.widgets\.register/);
+        expect(fake.frames()).toHaveLength(0);
+        await vi.waitFor(() => expect(actionCleanup).toHaveBeenCalledTimes(1));
+    });
+
+    it("gives up on a frame that never answers, and removes it", async () => {
+        vi.useFakeTimers();
+        try {
+            const { app } = hostApp();
+            // A frame whose script never serves the channel - a document that failed to load, say.
+            const fake = fakeDocument(() => null);
+            const load = loadFramedPlugin({ app, frameUrl: FRAME_URL, entryUrl: ENTRY_URL, testProtocolVersion: 2, document: fake.doc });
+            const outcome = expect(load).rejects.toThrow(/did not finish loading in time/);
+            await vi.advanceTimersByTimeAsync(31_000);
+            await outcome;
+            expect(fake.frames()).toHaveLength(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});

@@ -54,3 +54,9 @@ describe("project document source lifetime", () => {
         expect(getProjectDocumentSource()).toBeNull();
     });
 });
+
+it("sends a path the source holds nothing about to the disk", async () => {
+    pushProjectDocumentSource("/project", { ...revision("one"), leavesToDisk: path => path === "editor/story/commands.json" });
+    expect(await readProjectDataFromSource("/project/editor/story/commands.json")).toBeNull();
+    expect(await readProjectDataFromSource("/project/editor/story/index.json")).toEqual({ text: "one:editor/story/index.json" });
+});

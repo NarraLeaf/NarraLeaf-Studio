@@ -5,7 +5,6 @@ import {
     PluginAgentNetworkRequestHandler,
     PluginAgentSecretListHandler,
     PluginAgentSecretSetHandler,
-    PluginAgentToolsApprovalResponseHandler,
     PluginAgentToolsCallHandler,
     PluginAgentToolsFullAccessHandler,
 } from "./pluginAgentAction";
@@ -35,7 +34,6 @@ function makeWindow(options: { grants?: Grants; enabled?: string[] } = {}) {
         secretList: vi.fn(async () => ({ secrets: [] })),
         secretSet: vi.fn(async () => ({ stored: true })),
         callTool: vi.fn(async () => ({ ok: true, content: [] })),
-        respondApproval: vi.fn(),
         toolsFullAccess: vi.fn(async () => ({ fullAccess: true })),
     };
     // The capability check reads `window.app`, which is the one the facade was bound to.
@@ -72,7 +70,6 @@ describe("who these channels answer", () => {
             () => new PluginAgentNetworkRequestHandler().handle(window, { actor: FACADE, request: { requestId: "r1", url: "https://model.example/v1", method: "GET" } }),
             () => new PluginAgentToolsCallHandler().handle(window, { actor: FACADE, call: { name: "story_list" } }),
             () => new PluginAgentToolsCallHandler().handle(window, { actor: undefined as never, call: { name: "story_list" } }),
-            () => new PluginAgentToolsApprovalResponseHandler().handle(window, { actor: FACADE, approvalId: "a1", decision: "allow" }),
         ]) {
             const result = await call();
             expect(result.success).toBe(false);
@@ -81,7 +78,6 @@ describe("who these channels answer", () => {
         expect(manager.secretList).not.toHaveBeenCalled();
         expect(manager.networkRequest).not.toHaveBeenCalled();
         expect(manager.callTool).not.toHaveBeenCalled();
-        expect(manager.respondApproval).not.toHaveBeenCalled();
     });
 
     it("is the plugin whose actor it carries, and only for what that plugin was granted", async () => {
@@ -118,41 +114,6 @@ describe("who these channels answer", () => {
         const { window, manager } = makeWindow({ grants: { [PLUGIN.pluginId]: all } });
         await new PluginAgentToolsFullAccessHandler().handle(window, { actor: PLUGIN, on: true });
         expect(manager.toolsFullAccess).toHaveBeenCalledWith(window, { kind: "plugin", pluginId: PLUGIN.pluginId, version: PLUGIN.version }, true);
-
-        const approval = await new PluginAgentToolsApprovalResponseHandler().handle(window, {
-            actor: PLUGIN,
-            approvalId: "a1",
-            decision: "correct",
-            correction: "keep the hallway",
-        });
-        expect(approval.success).toBe(true);
-        expect(manager.respondApproval).toHaveBeenCalledWith(
-            window,
-            { kind: "plugin", pluginId: PLUGIN.pluginId, version: PLUGIN.version },
-            { approvalId: "a1", decision: "correct", correction: "keep the hallway" },
-        );
-    });
-});
-
-describe("an approval response", () => {
-    it("needs the plugin capability and a known decision", async () => {
-        const { window, manager } = makeWindow({ grants: { [OTHER.pluginId]: all } });
-        const denied = await new PluginAgentToolsApprovalResponseHandler().handle(window, {
-            actor: PLUGIN,
-            approvalId: "a1",
-            decision: "allow",
-        });
-        expect(denied.success).toBe(false);
-        expect(manager.respondApproval).not.toHaveBeenCalled();
-
-        const granted = makeWindow({ grants: { [PLUGIN.pluginId]: all } });
-        const unknown = await new PluginAgentToolsApprovalResponseHandler().handle(granted.window, {
-            actor: PLUGIN,
-            approvalId: "a1",
-            decision: "maybe" as never,
-        });
-        expect(unknown.success).toBe(false);
-        expect(granted.manager.respondApproval).not.toHaveBeenCalled();
     });
 });
 

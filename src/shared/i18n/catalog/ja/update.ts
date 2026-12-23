@@ -17,6 +17,9 @@ export const update = {
     },
     errors: {
         connection: "ダウンロードサーバーに接続できなかった（{reason}）",
+        unsigned: "{host} の更新には署名がないため、ダウンロードしなかった",
+        badSignature: "{host} の更新は署名が無効なため、ダウンロードしなかった",
+        noVerificationKey: "このビルドには更新を検証する鍵がないため、何もダウンロードしなかった",
     },
     versions: "使用中 {current}",
     readyHint: "Studio の終了時にも適用される",

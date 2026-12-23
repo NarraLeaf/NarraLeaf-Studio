@@ -162,6 +162,11 @@ export class PluginAgentToolsListHandler extends IPCHandler<IPCEventType.pluginA
  * One tool call. A tool that changes the project is put to the author in Studio's own agent access
  * window first, so this may wait for a person; the plugin can take the question back with
  * {@link PluginAgentToolsCancelHandler}.
+ *
+ * Taking it back is the only thing a page can do to a question. None of the channels in this file
+ * answers one: the answer is the agent access window's own close result, which main reads from
+ * that window. Do not add a channel here that carries an answer, for any plugin - the page these
+ * channels serve is shared with every enabled plugin.
  */
 export class PluginAgentToolsCallHandler extends IPCHandler<IPCEventType.pluginAgentToolsCall> {
     readonly name = IPCEventType.pluginAgentToolsCall;
@@ -174,30 +179,6 @@ export class PluginAgentToolsCallHandler extends IPCHandler<IPCEventType.pluginA
         return this.tryUse(async () => {
             const actor = await pluginActor(window, data?.actor, PluginCapability.AgentToolsCall);
             return managerOf(window).callTool(window, actor, data.call);
-        });
-    }
-}
-
-/** One answer to an approval card main put in the built-in Sidechat panel. */
-export class PluginAgentToolsApprovalResponseHandler extends IPCHandler<IPCEventType.pluginAgentToolsApprovalResponse> {
-    readonly name = IPCEventType.pluginAgentToolsApprovalResponse;
-    readonly type = IPCMessageType.request;
-
-    public handle(
-        window: AppWindow,
-        data: IPCEvents[IPCEventType.pluginAgentToolsApprovalResponse]["data"],
-    ): Promise<RequestStatus<void>> {
-        return this.tryUse(async () => {
-            const actor = await pluginActor(window, data?.actor, PluginCapability.AgentToolsCall);
-            const decision = data?.decision;
-            if (decision !== "allow" && decision !== "deny" && decision !== "correct") {
-                throw new Error("Unknown approval decision.");
-            }
-            managerOf(window).respondApproval(window, actor, {
-                approvalId: typeof data?.approvalId === "string" ? data.approvalId : "",
-                decision,
-                ...(typeof data?.correction === "string" ? { correction: data.correction } : {}),
-            });
         });
     }
 }

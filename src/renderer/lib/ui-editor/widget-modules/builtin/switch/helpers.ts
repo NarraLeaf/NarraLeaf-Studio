@@ -46,13 +46,12 @@ export function getSwitchProps(element: UIElement): UISwitchWidgetProps {
     });
 }
 
-export function patchSwitchProps(element: UIElement, partial: Partial<UISwitchWidgetProps>): Record<string, unknown> {
-    const current = getSwitchProps(element);
-    return {
-        ...(element.props ?? {}),
-        ...current,
-        ...partial,
-    };
+/**
+ * The patch for an edit of `partial`: those props alone, since `updateElementProps` merges. The rest
+ * of the props sent along would be written over what another edit has changed since.
+ */
+export function patchSwitchProps(_element: UIElement, partial: Partial<UISwitchWidgetProps>): Record<string, unknown> {
+    return { ...partial };
 }
 
 /** Geometry the default parts are laid out with, derived from the switch's own box. */

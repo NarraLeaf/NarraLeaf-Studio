@@ -1,7 +1,12 @@
 import type { BoundPrivilegedFacade } from "@/lib/app/privilegedFacade";
 import { PanelPosition } from "@/apps/workspace/registry/types";
-import type { PanelDefinition, ActionDefinition, ActionGroup, EditorTabDefinition } from "@/apps/workspace/registry/types";
-import type { Keybinding } from "@/lib/workspace/services/ui/types";
+import type { PanelDefinition, EditorTabDefinition } from "@/apps/workspace/registry/types";
+import type {
+    PluginActionDefinition,
+    PluginActionGroup,
+    PluginContextService,
+    PluginKeybinding,
+} from "@/lib/plugins/pluginWhen";
 import type {
     StoryPluginActionCreateInput,
     StoryPluginActionParamDef,
@@ -287,9 +292,7 @@ export type {
  * emitted without being exported and silently disappears from `narraleaf-studio/plugin`.
  */
 export type {
-    PluginAgentApprovalDecision,
-    PluginAgentApprovalRequest,
-    PluginAgentApprovalResponse,
+    PluginAgentApprovalNotice,
     PluginAgentToolCall,
     PluginAgentToolCallResult,
     PluginAgentToolsState,
@@ -312,6 +315,22 @@ export type { AgentCallResult, AgentContent, AgentError, AgentErrorCode } from "
 /** What `app.privileged.agent.network.onFrame` hands back. */
 export type { AppEventToken } from "@shared/types/app";
 export type { BoundPrivilegedFacade } from "@/lib/app/privilegedFacade";
+
+/**
+ * `when` as a plugin writes it, the definitions that carry it, and the keys it reads. Listed one
+ * name at a time for the reason given above: a type reachable only through another export is
+ * dropped from the generated package.
+ */
+export type {
+    PluginActionDefinition,
+    PluginActionGroup,
+    PluginActionMenuItem,
+    PluginActionSubmenu,
+    PluginContextService,
+    PluginContextValue,
+    PluginKeybinding,
+    PluginWhen,
+} from "@/lib/plugins/pluginWhen";
 
 export type PluginCleanup = () => void | Promise<void>;
 
@@ -785,10 +804,14 @@ export type PluginServices = {
             toggle(panelId: string): void;
             isVisible(panelId: string): boolean;
         };
+        /**
+         * `when`, on an action or a menu row, is an expression over context keys
+         * ({@link PluginWhen}): Studio evaluates it each time it draws the bar or the menu.
+         */
         actions: {
-            register(action: ActionDefinition): PluginCleanup;
-            registerMany(actions: ActionDefinition[]): PluginCleanup;
-            registerGroup(group: ActionGroup): PluginCleanup;
+            register(action: PluginActionDefinition): PluginCleanup;
+            registerMany(actions: PluginActionDefinition[]): PluginCleanup;
+            registerGroup(group: PluginActionGroup): PluginCleanup;
         };
         editors: {
             /**
@@ -800,9 +823,11 @@ export type PluginServices = {
             close(tabId: string, groupId?: string): void;
         };
         keybindings: {
-            register(keybinding: Keybinding): PluginCleanup;
-            registerMany(keybindings: Keybinding[]): PluginCleanup;
+            register(keybinding: PluginKeybinding): PluginCleanup;
+            registerMany(keybindings: PluginKeybinding[]): PluginCleanup;
         };
+        /** The values your `when` expressions read; see {@link PluginContextService}. */
+        context: PluginContextService;
         notifications: {
             info(message: string): void;
             success(message: string): void;

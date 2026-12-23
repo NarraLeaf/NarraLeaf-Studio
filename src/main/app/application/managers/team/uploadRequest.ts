@@ -10,15 +10,14 @@
  *   - `PUT /api/team/v1/projects/{project}/attachments` takes one PNG, JPEG or WebP picture and
  *     answers `{ attachment, url }`.
  *
- * Nothing here decides *which* file is sent: the handler that calls this has already held the path
- * to the artifacts the project's own last build recorded. This module reads it, counts it out and
- * reports how far it has got.
+ * Nothing here decides *which* file is sent: the handler that calls this has already held the file
+ * to the artifacts the project's own last build recorded, and hands it over open. This module reads
+ * what it was handed, counts it out and reports how far it has got - it never looks a file up by
+ * name, because a name can come to mean another file between one look and the next.
  */
-import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import https from "node:https";
-import path from "node:path";
 import type tls from "node:tls";
 
 import type { TeamAttachment, TeamBuild } from "@shared/types/team";
@@ -45,6 +44,18 @@ export interface BuildUploadMeta {
     readonly platform?: string;
     readonly revision?: string;
     readonly latest?: boolean;
+}
+
+/**
+ * A build to send: the file, already open, and what the server is to call it.
+ *
+ * Open rather than named so that the file that was checked is the file that is read. Whoever
+ * opened it closes it; nothing here does.
+ */
+export interface OpenBuildFile {
+    readonly handle: FileHandle;
+    /** The file's own name, which the server keeps it under. */
+    readonly fileName: string;
 }
 
 export type UploadOutcome<T> =
@@ -155,38 +166,50 @@ function record(value: unknown): Record<string, unknown> | null {
 /**
  * Stream one file to a project's builds.
  *
+ * ⚠ **Measured and read through the one handle it is given**, never by name: the length that is
+ * announced and the bytes that follow are then those of the same file, and it is the file the
+ * caller checked. The handle is left open for the caller to close.
+ *
  * `onProgress` is called as bytes leave, never more than a few times a second, with what has gone
  * and the whole.
  */
 export async function uploadBuildFile(
     target: UploadTarget,
     projectId: string,
-    filePath: string,
+    file: OpenBuildFile,
     meta: BuildUploadMeta,
     onProgress?: (sent: number, total: number) => void,
 ): Promise<UploadOutcome<TeamBuild>> {
-    const info = await stat(filePath);
+    const info = await file.handle.stat();
     if (!info.isFile()) return { ok: false, status: 0, message: "only a file can be uploaded, not a folder" };
     if (info.size === 0) return { ok: false, status: 0, message: "that file is empty" };
     if (info.size > TEAM_BUILD_MAX_BYTES) return { ok: false, status: 413, message: "that build is larger than a server keeps" };
 
-    const requestPath = `/api/team/v1/projects/${encodeURIComponent(projectId)}/builds?${buildUploadQuery(path.basename(filePath), meta)}`;
+    const requestPath = `/api/team/v1/projects/${encodeURIComponent(projectId)}/builds?${buildUploadQuery(file.fileName, meta)}`;
     const settings = settingsFor(target, requestPath, info.size, "application/octet-stream");
     let sent = 0;
     let lastReport = 0;
-    const answer = await put(settings, (request, fail) => {
-        const source = createReadStream(filePath);
-        source.on("error", fail);
-        source.on("data", (chunk) => {
-            sent += chunk.length;
-            const now = Date.now();
-            if (onProgress !== undefined && (now - lastReport > 250 || sent === info.size)) {
-                lastReport = now;
-                onProgress(sent, info.size);
-            }
+    // From the first byte to the length just announced, by position, so nothing depends on where
+    // the handle was left and a file that grows meanwhile is not sent past what was said.
+    const source = file.handle.createReadStream({ autoClose: false, start: 0, end: info.size - 1 });
+    let answer: { status: number; body: string };
+    try {
+        answer = await put(settings, (request, fail) => {
+            source.on("error", fail);
+            source.on("data", (chunk) => {
+                sent += chunk.length;
+                const now = Date.now();
+                if (onProgress !== undefined && (now - lastReport > 250 || sent === info.size)) {
+                    lastReport = now;
+                    onProgress(sent, info.size);
+                }
+            });
+            source.pipe(request);
         });
-        source.pipe(request);
-    });
+    } finally {
+        // Stopped before the caller closes the handle under it, however the request ended.
+        source.destroy();
+    }
     if (answer.status !== 200) return { ok: false, status: answer.status, message: refusalMessage(answer.status, answer.body) };
     const build = record(record(JSON.parse(answer.body))?.["build"]);
     if (build === null || typeof build["id"] !== "string") return { ok: false, status: answer.status, message: "the server's answer could not be read" };

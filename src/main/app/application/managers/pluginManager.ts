@@ -5,6 +5,7 @@
 // an archive, which a plugin is free to ship.
 import studioArchiveFs from "fs/promises";
 import path from "path";
+import { isPluginFrameHost, pluginFrameHost, pluginFrameUrl } from "./protocol/pluginFrame";
 import { unpatchedFsPromises as fs } from "../../../utils/unpatchedFs";
 import { UserDataNamespace, AppHost, AppProtocol } from "@shared/types/constants";
 import type {
@@ -87,6 +88,16 @@ const BUILT_IN_DISABLED_BY_DEFAULT: ReadonlySet<string> = new Set([
     "narraleaf.menu-bar",
     "narraleaf.gallery",
 ]);
+
+/**
+ * Built-in plugins whose Studio entry runs in a frame of its own, as a third-party plugin's does.
+ *
+ * Menu Bar is here as the working example: it is Studio's own code, so it gains nothing from the
+ * frame, but it is the plugin every release exercises - a panel, drag and drop, selects, a context
+ * menu, the words field, a store that is reloaded with the project - and so the one that shows a
+ * plugin author, and us, that the framed plugin API is enough to build a real editor with.
+ */
+export const FRAMED_BUILT_IN_PLUGINS: ReadonlySet<string> = new Set(["narraleaf.menu-bar"]);
 
 export class PluginManager {
     private readonly state: PersistentState<PluginRegistryState>;
@@ -253,7 +264,46 @@ export class PluginManager {
                 },
                 manifest: plugin.manifest,
                 entryUrl: this.getPluginFileUrl(plugin.manifest, plugin.manifest.entries[target]!),
+                ...(target === "studio" && this.runsInFrame(plugin)
+                    ? { frameUrl: pluginFrameUrl(plugin.manifest.id) }
+                    : {}),
             }));
+    }
+
+    /**
+     * Whether a plugin's Studio entry runs in a frame of its own. Built-in plugins ship with
+     * Studio and stay in the workspace page; every other plugin is somebody else's code.
+     *
+     * One built-in plugin runs framed all the same ({@link FRAMED_BUILT_IN_PLUGINS}).
+     */
+    private runsInFrame(plugin: Pick<PluginListItem, "builtIn" | "pluginId">): boolean {
+        return !plugin.builtIn || FRAMED_BUILT_IN_PLUGINS.has(plugin.pluginId);
+    }
+
+    /**
+     * The plugin a frame host belongs to, or `null`: only an enabled third-party plugin with a
+     * Studio entry has a frame, so a host naming anything else serves nothing.
+     */
+    public async resolvePluginFrame(hostname: string): Promise<string | null> {
+        await this.initialize();
+        return this.resolvePluginFrameNow(hostname);
+    }
+
+    /** {@link resolvePluginFrame} for a caller that cannot wait; `null` until the first scan. */
+    public resolvePluginFrameNow(hostname: string): string | null {
+        if (!isPluginFrameHost(hostname)) {
+            return null;
+        }
+        for (const record of Object.values(this.getRecords())) {
+            if (pluginFrameHost(record.pluginId) !== hostname) {
+                continue;
+            }
+            const item = this.toListItem(record);
+            return item.status === "enabled" && Boolean(item.manifest.entries.studio) && this.runsInFrame(item)
+                ? record.pluginId
+                : null;
+        }
+        return null;
     }
 
     public async installFromDirectory(

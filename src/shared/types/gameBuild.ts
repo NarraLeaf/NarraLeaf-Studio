@@ -502,11 +502,14 @@ export type GameBuildRunKind = "build" | "patch";
  * What the last run of this project's pipeline came to, kept on disk beside the build's own staging
  * directory.
  *
- * Written by the pipeline rather than assembled by whichever window happened to be watching, and
- * for two reasons. A report an author opens the morning after describes a run no session is holding
- * any more, so something has to have written it down. And the output directory in it is the one the
- * "show in the file manager" action reveals - a path the pipeline recorded, never one a window
- * handed over.
+ * Written by the pipeline rather than assembled by whichever window happened to be watching: a
+ * report an author opens the morning after describes a run no session is holding any more, so
+ * something has to have written it down.
+ *
+ * It is a report and nothing else. The file sits inside the project, where the project's own window
+ * may write and a file arriving from a server can land, so no path in it is opened or uploaded on
+ * its word: "show in the file manager" and "upload this build" go by the main process's own record
+ * of the run (`trustedBuildOutput.ts`), which names the same folder and files for an honest build.
  */
 export type LastGameBuildRun = {
     kind: GameBuildRunKind;

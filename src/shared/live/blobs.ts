@@ -1,3 +1,5 @@
+import type { LiveAssetBytePart, LiveAssetBytes } from "./ops";
+
 /**
  * Getting a file from one machine in a session to the others.
  *
@@ -97,4 +99,41 @@ export function bundlePathIsInside(path: string): boolean {
     }
     const segments = path.split(/[\\/]/);
     return segments.every(segment => segment !== "" && segment !== "." && segment !== "..");
+}
+
+/**
+ * Whether a value says where an asset's bytes come from, in one of the three ways there are.
+ *
+ * ⚠ **Asked before a record is filed, by the server's applier and by every Studio's, so the two
+ * agree about which records exist.** `bytes` arrives from another machine like everything else in an
+ * operation, and nothing made the sender write it: a creation without one used to be filed all the
+ * same, and the first reader that went looking for its transfers threw - on the server, at every
+ * later load of the project.
+ *
+ * This is about shape only. Where a part's path points is {@link bundlePathIsInside}'s question,
+ * and a record whose bytes are refused for that is still filed, as it always was.
+ */
+export function isLiveAssetBytes(bytes: unknown): bytes is LiveAssetBytes {
+    if (bytes === null || typeof bytes !== "object") {
+        return false;
+    }
+    const said = bytes as { from?: unknown; assetId?: unknown; parts?: unknown };
+    if (said.from === "trash") {
+        return true;
+    }
+    if (said.from === "asset") {
+        return typeof said.assetId === "string";
+    }
+    return said.from === "transfer" && Array.isArray(said.parts) && said.parts.every(isLiveAssetBytePart);
+}
+
+function isLiveAssetBytePart(part: unknown): part is LiveAssetBytePart {
+    if (part === null || typeof part !== "object") {
+        return false;
+    }
+    const { path, transferId, size, digest } = part as { path?: unknown; transferId?: unknown; size?: unknown; digest?: unknown };
+    return (path === null || typeof path === "string")
+        && typeof transferId === "string"
+        && typeof size === "number" && Number.isFinite(size) && size >= 0
+        && typeof digest === "string";
 }

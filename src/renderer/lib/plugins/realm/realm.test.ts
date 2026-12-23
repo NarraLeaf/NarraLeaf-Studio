@@ -1,0 +1,987 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PluginApp, PluginReference, PluginReferenceCandidate } from "@/plugin";
+import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
+import { createPluginRealmHost, type PluginRealmHost } from "./host";
+import { REALM_REFUSALS, REALM_VIEW_FAILED, REALM_CLIPBOARD_WRITE } from "./protocol";
+import { createRealmPluginApp, type RealmViewRegistry } from "./realmApp";
+
+/**
+ * A stand-in for the `app` Studio builds for a plugin in its own page. Each registration answers
+ * with a spy cleanup and remembers what it was given, so a test can call it the way Studio would.
+ */
+const initialReference: PluginReference = {
+    kind: "scene",
+    name: "Corridor",
+    path: "story:st1/scene:sc1",
+    storyId: "st1",
+    storyName: "Main",
+    sceneId: "sc1",
+    sceneName: "Corridor",
+};
+
+const referenceCandidates: PluginReferenceCandidate[] = [
+    {
+        key: "story:st1",
+        kind: "story",
+        name: "Main",
+        path: "story:st1",
+        storyId: "st1",
+        storyName: "Main",
+    },
+    {
+        key: "scene:st1:sc1",
+        ...initialReference,
+    },
+];
+
+function fakeHostApp() {
+    const cleanups: Array<ReturnType<typeof vi.fn>> = [];
+    const taken: Record<string, unknown[]> = {};
+    const take = (name: string) => (value: unknown) => {
+        (taken[name] ??= []).push(value);
+        const cleanup = vi.fn();
+        cleanups.push(cleanup);
+        return cleanup;
+    };
+    let frozen = false;
+    let locale = "en";
+    const freezeListeners = new Set<(frozen: boolean, reason: string | null) => void>();
+    const localeListeners = new Set<(locale: string) => void>();
+    let activeReference: PluginReference | null = initialReference;
+    const activeReferenceListeners = new Set<(reference: PluginReference | null) => void>();
+    const quoteListeners = new Set<(reference: PluginReference) => void>();
+    const listReferences = vi.fn(async () => referenceCandidates);
+    const assets = { image: { a1: { id: "a1", type: "image", name: "bg.png" } } };
+    const fetched: unknown[] = [];
+    const frameSubscription = { cancel: vi.fn() };
+    const frameHandlers: Array<(frame: unknown) => void> = [];
+    const contextSet = vi.fn();
+    const notifications = { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() };
+    let panelVisibility: Record<string, boolean> = {};
+    const panelListeners = new Set<() => void>();
+    const announcePanels = () => {
+        for (const listener of panelListeners) {
+            listener();
+        }
+    };
+    const showPanel = vi.fn((panelId: string) => {
+        panelVisibility = { ...panelVisibility, [panelId]: true };
+        announcePanels();
+    });
+    const hidePanel = vi.fn((panelId: string) => {
+        panelVisibility = { ...panelVisibility, [panelId]: false };
+        announcePanels();
+    });
+    const togglePanel = vi.fn((panelId: string) => {
+        panelVisibility = { ...panelVisibility, [panelId]: !panelVisibility[panelId] };
+        announcePanels();
+    });
+    const stat = vi.fn(async (path: string) => ({ path, size: 3 }));
+    const registeredNodes: unknown[] = [];
+    let selectProvider: (() => unknown[]) | undefined;
+    const notifySelectChanged = vi.fn();
+    const editorOpen = vi.fn();
+    const editorClose = vi.fn();
+
+    const app = {
+        plugin: { id: "com.example.demo", version: "1.0.0" },
+        manifest: { id: "com.example.demo", name: "Demo" },
+        privileged: {
+            fs: { stat },
+            agent: {
+                network: {
+                    onFrame: (handler: (frame: unknown) => void) => {
+                        frameHandlers.push(handler);
+                        return frameSubscription;
+                    },
+                },
+                tools: { onApproval: () => ({ cancel: vi.fn() }) },
+            },
+        },
+        services: {
+            storage: {
+                readJson: vi.fn(async (namespace: string) => ({ namespace })),
+                writeJson: vi.fn(async () => undefined),
+            },
+            assets: {
+                getMap: () => assets,
+                get: (type: string, id: string) => (assets as Record<string, Record<string, unknown>>)[type]?.[id],
+                fetch: vi.fn(async (asset: unknown) => {
+                    fetched.push(asset);
+                    return { data: new Uint8Array([1, 2, 3]), metadata: {} };
+                }),
+            },
+            workspace: {
+                get frozen() {
+                    return frozen;
+                },
+                get freezeReason() {
+                    return frozen ? "manual" : null;
+                },
+                onFreezeChange: (listener: (frozen: boolean, reason: string | null) => void) => {
+                    freezeListeners.add(listener);
+                    return () => void freezeListeners.delete(listener);
+                },
+                registerReloader: take("reloader"),
+            },
+            i18n: {
+                get locale() {
+                    return locale;
+                },
+                onLocaleChange: (listener: (locale: string) => void) => {
+                    localeListeners.add(listener);
+                    return () => void localeListeners.delete(listener);
+                },
+            },
+            agent: { registerTool: take("tool"), registerTools: take("tools") },
+            tests: { register: take("test"), registerMany: take("tests") },
+            textEditor: {
+                registerLanguage: take("language"),
+                registerAction: take("textAction"),
+                registerPreview: take("preview"),
+            },
+            ui: {
+                panels: {
+                    register: take("panel"),
+                    registerMany: take("panels"),
+                    show: showPanel,
+                    hide: hidePanel,
+                    toggle: togglePanel,
+                    isVisible: (panelId: string) => panelVisibility[panelId] ?? false,
+                },
+                actions: { register: take("action"), registerMany: take("actions"), registerGroup: take("group") },
+                keybindings: { register: take("keybinding"), registerMany: take("keybindings") },
+                notifications,
+                context: { set: contextSet },
+                editors: { open: editorOpen, close: editorClose },
+            },
+            widgets: { list: () => [{ type: "core.button" }] },
+            inlineTextEffects: { register: take("effect"), registerMany: take("effects") },
+            interface: { listSurfaces: () => [{ id: "s1", name: "Title" }], listGlobalFns: () => [] },
+            localization: { listKeys: () => [], registerWords: take("words") },
+            references: {
+                list: listReferences,
+                active: () => activeReference,
+                onActiveChange: (listener: (reference: PluginReference | null) => void) => {
+                    activeReferenceListeners.add(listener);
+                    return () => void activeReferenceListeners.delete(listener);
+                },
+                onQuote: (listener: (reference: PluginReference) => void) => {
+                    quoteListeners.add(listener);
+                    return () => void quoteListeners.delete(listener);
+                },
+            },
+            story: {
+                listStories: () => [{ id: "st1", name: "Main" }],
+                listScenes: vi.fn(async () => [{ id: "sc1" }]),
+                actions: { register: take("storyAction") },
+            },
+            voice: { listUnits: vi.fn(async () => []) },
+            blueprintNodes: {
+                register: (def: unknown) => {
+                    if ((def as { type?: string }).type === "undeclared") {
+                        throw new Error("Node type is not declared in the manifest: undeclared");
+                    }
+                    registeredNodes.push(def);
+                },
+                registerMany: (defs: unknown[]) => void registeredNodes.push(...defs),
+                registerDynamicSelectOptionsSource: (_id: string, provider: () => unknown[]) => {
+                    selectProvider = provider;
+                    const cleanup = vi.fn();
+                    cleanups.push(cleanup);
+                    return cleanup;
+                },
+                notifyDynamicSelectOptionsChanged: notifySelectChanged,
+            },
+        },
+    };
+
+    return {
+        app: app as unknown as PluginApp,
+        contextSet,
+        fetched,
+        taken,
+        cleanups,
+        notifications,
+        listReferences,
+        stat,
+        frameHandlers,
+        frameSubscription,
+        registeredNodes,
+        notifySelectChanged,
+        editorOpen,
+        editorClose,
+        showPanel,
+        hidePanel,
+        togglePanel,
+        panelVisibility: () => panelVisibility,
+        onPanelsChange: (listener: () => void) => {
+            panelListeners.add(listener);
+            return () => void panelListeners.delete(listener);
+        },
+        selectOptions: () => selectProvider?.(),
+        setFrozen: (next: boolean) => {
+            frozen = next;
+            for (const listener of freezeListeners) {
+                listener(frozen, frozen ? "manual" : null);
+            }
+        },
+        setLocale: (next: string) => {
+            locale = next;
+            for (const listener of localeListeners) {
+                listener(locale);
+            }
+        },
+        setActiveReference: (next: PluginReference | null) => {
+            activeReference = next;
+            for (const listener of [...activeReferenceListeners]) {
+                listener(next);
+            }
+        },
+        quoteReference: (reference: PluginReference) => {
+            for (const listener of [...quoteListeners]) {
+                listener(reference);
+            }
+        },
+        followers: () => freezeListeners.size + localeListeners.size + activeReferenceListeners.size,
+        quoteFollowers: () => quoteListeners.size,
+    };
+}
+
+const open: RealmEndpoint[] = [];
+const hosts: PluginRealmHost[] = [];
+
+/**
+ * A stand-in for what keeps a plugin's components and draws its icons in a real frame
+ * (`frame/views.tsx`, tested on its own): a number per component, and an icon "drawn" as markup
+ * that says what it was given.
+ */
+function stubViews() {
+    const components: unknown[] = [];
+    const registry: RealmViewRegistry = {
+        component: component => {
+            const known = components.indexOf(component);
+            return known >= 0 ? known + 1 : components.push(component);
+        },
+        icon: node => (typeof node === "string" ? { svg: node.startsWith("<") ? node : `<svg data-icon="${node}"></svg>` } : undefined),
+    };
+    return { components, registry };
+}
+
+async function connect() {
+    const fake = fakeHostApp();
+    const channel = new MessageChannel();
+    const hostErrors: string[] = [];
+    const hostEndpoint = createRealmEndpoint(channel.port1 as unknown as RealmPort, {
+        label: "host",
+        onError: (what, error) => hostErrors.push(`${what}: ${error.message}`),
+    });
+    const realmEndpoint = createRealmEndpoint(channel.port2 as unknown as RealmPort, { label: "realm" });
+    open.push(hostEndpoint, realmEndpoint);
+    const logs: string[] = [];
+    const written: string[] = [];
+    const host = createPluginRealmHost(fake.app, hostEndpoint, {
+        testProtocolVersion: 7,
+        viewUrl: "app://pf-0123456789abcdef0123456789abcdef/view.html",
+        log: (level, message) => logs.push(`${level} ${message}`),
+        writeClipboard: async text => void written.push(text),
+        panels: {
+            getVisibility: () => fake.panelVisibility(),
+            onChange: listener => fake.onPanelsChange(listener),
+        },
+    });
+    hosts.push(host);
+    const views = stubViews();
+    const kitWords: Array<Record<string, string>> = [];
+    const { app, settled } = await createRealmPluginApp(realmEndpoint, {
+        views: views.registry,
+        onKitWords: words => kitWords.push(words),
+    });
+    return { fake, host, hostEndpoint, realmEndpoint, app, settled, logs, hostErrors, views, kitWords, written };
+}
+
+afterEach(() => {
+    for (const host of hosts.splice(0)) {
+        host.dispose();
+    }
+    for (const endpoint of open.splice(0)) {
+        endpoint.close();
+    }
+    vi.restoreAllMocks();
+});
+
+describe("a plugin app across a realm boundary", () => {
+    it("answers synchronous reads from the mirror", async () => {
+        const { app } = await connect();
+        expect(app.plugin.id).toBe("com.example.demo");
+        expect(app.services.assets.getMap()).toEqual({ image: { a1: { id: "a1", type: "image", name: "bg.png" } } });
+        expect(app.services.assets.get("image" as never, "a1")).toEqual({ id: "a1", type: "image", name: "bg.png" });
+        expect(app.services.assets.list("audio" as never)).toEqual([]);
+        expect(app.services.story.listStories()).toEqual([{ id: "st1", name: "Main" }]);
+        expect(app.services.interface.listSurfaces()).toEqual([{ id: "s1", name: "Title" }]);
+        expect(app.services.widgets.has("core.button")).toBe(true);
+        expect(app.services.workspace.frozen).toBe(false);
+        expect(app.services.i18n.locale).toBe("en");
+        expect(app.services.references.active()).toEqual(initialReference);
+        expect(app.services.tests.protocolVersion).toBe(7);
+    });
+
+    it("shows, hides and reads panel visibility through the mirror", async () => {
+        const { app, fake } = await connect();
+        const panelId = "com.example.demo.panel";
+
+        expect(app.services.ui.panels.isVisible(panelId)).toBe(false);
+        app.services.ui.panels.show(panelId);
+        await vi.waitFor(() => expect(fake.showPanel).toHaveBeenCalledWith(panelId));
+        await vi.waitFor(() => expect(app.services.ui.panels.isVisible(panelId)).toBe(true));
+
+        app.services.ui.panels.toggle(panelId);
+        await vi.waitFor(() => expect(fake.togglePanel).toHaveBeenCalledWith(panelId));
+        await vi.waitFor(() => expect(app.services.ui.panels.isVisible(panelId)).toBe(false));
+
+        app.services.ui.panels.hide(panelId);
+        await vi.waitFor(() => expect(fake.hidePanel).toHaveBeenCalledWith(panelId));
+        expect(app.services.ui.panels.isVisible(panelId)).toBe(false);
+    });
+
+    it("follows the freeze state and the editor language", async () => {
+        const { app, fake } = await connect();
+        const onFreeze = vi.fn();
+        const onLocale = vi.fn();
+        app.services.workspace.onFreezeChange(onFreeze);
+        app.services.i18n.onLocaleChange(onLocale);
+        const t = app.services.i18n.createTranslator({
+            fallbackLocale: "en",
+            messages: { en: { hi: "Hello {name}" }, "zh-CN": { hi: "你好 {name}" } },
+        });
+        expect(t.t("hi", { name: "A" })).toBe("Hello A");
+
+        fake.setFrozen(true);
+        await vi.waitFor(() => expect(onFreeze).toHaveBeenCalledWith(true, "manual"));
+        expect(app.services.workspace.frozen).toBe(true);
+
+        fake.setLocale("zh-CN");
+        await vi.waitFor(() => expect(onLocale).toHaveBeenCalledWith("zh-CN"));
+        expect(t.t("hi", { name: "A" })).toBe("你好 A");
+        expect(t.t("missing")).toBe("missing");
+    });
+
+    it("lists references, follows the active one, and hears quotes", async () => {
+        const { app, fake, settled } = await connect();
+        expect(await app.services.references.list()).toEqual(referenceCandidates);
+        expect(fake.listReferences).toHaveBeenCalledTimes(1);
+
+        const seenActive: Array<PluginReference | null> = [];
+        const stopActive = app.services.references.onActiveChange(reference => seenActive.push(reference));
+        const line: PluginReference = {
+            kind: "line",
+            name: "12 Corridor:67",
+            path: "story:st1/scene:sc1/line:12",
+            storyId: "st1",
+            sceneId: "sc1",
+            blockId: "block-12",
+            lineNumber: 12,
+            text: "The last bell rang.",
+        };
+        fake.setActiveReference(line);
+        await vi.waitFor(() => expect(seenActive).toEqual([line]));
+        expect(app.services.references.active()).toEqual(line);
+
+        stopActive();
+        fake.setActiveReference(null);
+        await vi.waitFor(() => expect(app.services.references.active()).toBeNull());
+        expect(seenActive).toEqual([line]);
+
+        const quoted: PluginReference[] = [];
+        const stopQuote = app.services.references.onQuote(reference => quoted.push(reference));
+        await settled();
+        fake.quoteReference(line);
+        await vi.waitFor(() => expect(quoted).toEqual([line]));
+        expect(fake.quoteFollowers()).toBe(1);
+
+        stopQuote();
+        await vi.waitFor(() => expect(fake.quoteFollowers()).toBe(0));
+        fake.quoteReference(line);
+        await app.services.storage.readJson("after-quote");
+        expect(quoted).toEqual([line]);
+    });
+
+    it("sends only what changed when asked to refresh", async () => {
+        const { app, host, hostEndpoint, fake } = await connect();
+        const send = vi.spyOn(hostEndpoint, "send");
+        host.refresh();
+        expect(send).not.toHaveBeenCalled();
+
+        (fake.app.services.story as { listStories: () => unknown }).listStories = () => [{ id: "st2", name: "Side" }];
+        host.refresh();
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledWith("mirror.update", { stories: [{ id: "st2", name: "Side" }] });
+        await vi.waitFor(() => expect(app.services.story.listStories()).toEqual([{ id: "st2", name: "Side" }]));
+    });
+
+    it("brings the mirror up to date before the plugin hears anything from Studio", async () => {
+        const { app, fake, settled } = await connect();
+        const seenOnClick: unknown[] = [];
+        app.services.ui.actions.register({
+            id: "com.example.demo.read",
+            onClick: () => void seenOnClick.push(app.services.story.listStories()),
+        } as never);
+        await settled();
+
+        // Nobody told the realm; the change is picked up on the way to the callback.
+        (fake.app.services.story as { listStories: () => unknown }).listStories = () => [{ id: "st9", name: "New" }];
+        (fake.taken.action[0] as { onClick: (w: unknown) => void }).onClick({});
+        await vi.waitFor(() => expect(seenOnClick).toEqual([[{ id: "st9", name: "New" }]]));
+
+        // And on the way to an answer.
+        (fake.app.services.story as { listStories: () => unknown }).listStories = () => [];
+        await app.services.storage.readJson("settings");
+        expect(app.services.story.listStories()).toEqual([]);
+    });
+
+    it("sends the asset catalogue only after being told it changed", async () => {
+        const { app, fake, host } = await connect();
+        (fake.app.services.assets as { getMap: () => unknown }).getMap = () => ({ image: {} });
+        host.refresh();
+        await app.services.storage.readJson("settings");
+        expect(app.services.assets.getMap()).toEqual({ image: { a1: { id: "a1", type: "image", name: "bg.png" } } });
+
+        host.assetsChanged();
+        host.refresh();
+        await vi.waitFor(() => expect(app.services.assets.getMap()).toEqual({ image: {} }));
+    });
+
+    it("hands the frame the enums its copy of the plugin module exports", async () => {
+        const { realmEndpoint } = await connect();
+        const init = await realmEndpoint.call<{ constants: Record<string, Record<string, string>> }>("init");
+        expect(init.constants.PanelPosition).toEqual({ Left: "left", Right: "right", Bottom: "bottom" });
+        expect(init.constants.AssetSource).toEqual({ Local: "local", Remote: "remote" });
+        expect(init.constants.AssetType.Image).toBe("image");
+    });
+
+    it("registers an action without handing the plugin the workspace", async () => {
+        const { app, fake, settled } = await connect();
+        const seen: unknown[] = [];
+        const dispose = app.services.ui.actions.register({
+            id: "com.example.demo.run",
+            label: "Run",
+            icon: { $$typeof: Symbol.for("react.transitional.element") } as never,
+            when: "focus.area == 'editor' && demo.ready",
+            onClick: workspace => void seen.push(workspace),
+        });
+        await settled();
+        const registered = fake.taken.action[0] as { id: string; label: string; icon?: unknown; when?: unknown; onClick: (w: unknown) => void };
+        expect(registered.id).toBe("com.example.demo.run");
+        expect(registered.label).toBe("Run");
+        // As the text it was written as: Studio's side reads and evaluates it.
+        expect(registered.when).toBe("focus.area == 'editor' && demo.ready");
+
+        const liveWorkspace = { getContext: () => ({ services: "LIVE" }) };
+        registered.onClick(liveWorkspace);
+        await vi.waitFor(() => expect(seen).toHaveLength(1));
+        expect(seen[0]).not.toBe(liveWorkspace);
+        expect(() => (seen[0] as { getContext(): unknown }).getContext()).toThrow(/runs in a frame of its own/);
+
+        expect(fake.cleanups[0]).not.toHaveBeenCalled();
+        void dispose();
+        await vi.waitFor(() => expect(fake.cleanups[0]).toHaveBeenCalledTimes(1));
+    });
+
+    it("carries `when` as an expression on every row of a menu and on a keybinding", async () => {
+        const { app, fake, settled } = await connect();
+        const onClick = (): void => undefined;
+        app.services.ui.actions.registerGroup({
+            id: "com.example.demo.menu",
+            label: "Demo",
+            actions: [{ id: "com.example.demo.a", label: "A", onClick, when: "demo.a" }, { separator: true }],
+            items: [{ id: "com.example.demo.more", label: "More", items: [{ id: "com.example.demo.b", label: "B", onClick, when: "!demo.a" }] }],
+        });
+        app.services.ui.keybindings.register({ id: "com.example.demo.key", key: "ctrl+k", handler: () => undefined, when: "focus.area != 'dialog'" });
+        await settled();
+        const group = fake.taken.group[0] as { actions: Array<{ when?: unknown }>; items: Array<{ items: Array<{ when?: unknown }> }> };
+        expect(group.actions[0]!.when).toBe("demo.a");
+        expect(group.items[0]!.items[0]!.when).toBe("!demo.a");
+        expect((fake.taken.keybinding[0] as { when?: unknown }).when).toBe("focus.area != 'dialog'");
+    });
+
+    it("throws, where it was written, a `when` that is a function or is not an expression", async () => {
+        const { app, fake, settled } = await connect();
+        const onClick = (): void => undefined;
+        // Not offered always instead: that would show it exactly where its author said not to.
+        expect(() => app.services.ui.actions.register({ id: "com.example.demo.fn", label: "Fn", onClick, when: () => true }))
+            .toThrow(/An action's `when` is an expression in a plugin that runs in a frame of its own/);
+        expect(() => app.services.ui.keybindings.register({ id: "com.example.demo.k", key: "ctrl+k", handler: onClick, when: () => true }))
+            .toThrow(/A keybinding's `when` is an expression/);
+        expect(() => app.services.ui.actions.register({ id: "com.example.demo.bad", label: "Bad", onClick, when: "demo.a = 1" }))
+            .toThrow(/`=` is written `==` at character 8/);
+        expect(() => app.services.ui.actions.registerGroup({
+            id: "com.example.demo.menu",
+            label: "Demo",
+            items: [{ id: "com.example.demo.more", label: "More", items: [{ id: "com.example.demo.b", label: "B", onClick, when: "(" }] }],
+        })).toThrow(/stops short/);
+        await settled();
+        expect(fake.taken.action ?? []).toEqual([]);
+        expect(fake.taken.group ?? []).toEqual([]);
+        expect(fake.taken.keybinding ?? []).toEqual([]);
+    });
+
+    it("refuses, on Studio's side too, a `when` that did not arrive as text", async () => {
+        const { realmEndpoint, fake } = await connect();
+        await expect(realmEndpoint.call("ui.actions.register", { id: "com.example.demo.x", label: "X", onClick: () => undefined, when: 1 }))
+            .rejects.toThrow(/An action's `when` is an expression/);
+        await expect(realmEndpoint.call("ui.keybindings.register", { id: "com.example.demo.k", key: "ctrl+k", handler: () => undefined, when: {} }))
+            .rejects.toThrow(/A keybinding's `when` is an expression/);
+        expect(fake.taken.action ?? []).toEqual([]);
+    });
+
+    it("sends a context key as it is set, in order with what is registered around it", async () => {
+        const { app, fake, settled } = await connect();
+        const order: string[] = [];
+        fake.contextSet.mockImplementation((key: string) => void order.push(`set ${key}`));
+        app.services.ui.context.set("demo.ready", true);
+        app.services.ui.actions.register({ id: "com.example.demo.run", label: "Run", onClick: () => undefined, when: "demo.ready" });
+        app.services.ui.context.set("demo.count", 3);
+        app.services.ui.context.set("demo.ready", null);
+        await settled();
+        await vi.waitFor(() => expect(fake.contextSet).toHaveBeenCalledTimes(3));
+        expect(fake.contextSet.mock.calls).toEqual([["demo.ready", true], ["demo.count", 3], ["demo.ready", null]]);
+        expect(order.slice(0, 1)).toEqual(["set demo.ready"]);
+        // A key that could not be held never leaves the frame.
+        expect(() => app.services.ui.context.set("focus.area", "editor")).toThrow(/Studio's own/);
+        expect(() => app.services.ui.context.set("demo.value", {} as never)).toThrow(/A context key holds/);
+        expect(() => app.services.ui.context.set("not a key", 1)).toThrow(/A context key is/);
+        await settled();
+        expect(fake.contextSet).toHaveBeenCalledTimes(3);
+    });
+
+    it("refuses contributions that would run inside Studio's page, saying why", async () => {
+        const { app } = await connect();
+        expect(() => app.services.widgets.register({} as never)).toThrow(REALM_REFUSALS.widgets);
+    });
+
+    it("writes to the clipboard for a plugin only just after the author used something of its own", async () => {
+        const { app, fake, realmEndpoint, settled, written } = await connect();
+        // Nothing pressed: a plugin cannot put something on the clipboard by itself.
+        await expect(realmEndpoint.call(REALM_CLIPBOARD_WRITE, "unasked")).rejects.toThrow(/only just after the author/);
+        expect(written).toEqual([]);
+
+        const copied: unknown[] = [];
+        app.services.ui.actions.register({
+            id: "com.example.demo.copy",
+            label: "Copy",
+            onClick: () => void realmEndpoint.call(REALM_CLIPBOARD_WRITE, "the report").then(() => copied.push("ok")),
+        } as never);
+        await settled();
+        (fake.taken.action[0] as { onClick(): void }).onClick();
+        await vi.waitFor(() => expect(copied).toEqual(["ok"]));
+        expect(written).toEqual(["the report"]);
+
+        // Text only, and not without end.
+        await expect(realmEndpoint.call(REALM_CLIPBOARD_WRITE, { not: "text" })).rejects.toThrow(/must be text/);
+        // And the press does not last.
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(Date.now() + 60_000);
+        await expect(realmEndpoint.call(REALM_CLIPBOARD_WRITE, "later")).rejects.toThrow(/only just after the author/);
+        vi.useRealTimers();
+        expect(written).toEqual(["the report"]);
+    });
+
+    describe("a story action", () => {
+        type Kept = {
+            id: string;
+            label: string;
+            params?: unknown;
+            createBlock(input: { generateId(): string; initialText?: string }): unknown;
+            describe?(params: Record<string, unknown>): string | null | undefined;
+        };
+        const unlock = (words: (id: unknown) => string = id => `Unlock ${String(id)}`) => ({
+            id: "com.example.demo.unlock",
+            label: "Unlock",
+            keywords: ["unlock"],
+            params: [{ key: "achievement", label: "Achievement", kind: "string" as const }],
+            createBlock: ({ generateId, initialText }: { generateId(): string; initialText?: string }) => ({
+                id: generateId(),
+                kind: "action" as const,
+                parentId: null,
+                childrenIds: [generateId()],
+                payload: { action: "plugin", pluginId: "com.example.demo", actionId: "com.example.demo.unlock", params: initialText ? { achievement: initialText } : {} },
+            }),
+            describe: (params: Record<string, unknown>) => (params.achievement ? words(params.achievement) : null),
+        });
+
+        it("registers with Studio as data, and makes its block from the ids Studio generated for it", async () => {
+            const { app, fake, settled } = await connect();
+            app.services.story.actions.register(unlock() as never);
+            await settled();
+            const kept = fake.taken.storyAction[0] as Kept;
+            expect(kept.id).toBe("com.example.demo.unlock");
+            expect(kept.label).toBe("Unlock");
+            expect(kept.params).toEqual([{ key: "achievement", label: "Achievement", kind: "string" }]);
+
+            let next = 0;
+            const made = kept.createBlock({ generateId: () => `studio-${next++}`, initialText: "ACH_WIN" });
+            // On its way: the plugin's code is a message away.
+            expect(typeof (made as PromiseLike<unknown>).then).toBe("function");
+            await expect(made).resolves.toEqual({
+                id: "studio-0",
+                kind: "action",
+                parentId: null,
+                childrenIds: ["studio-1"],
+                payload: { action: "plugin", pluginId: "com.example.demo", actionId: "com.example.demo.unlock", params: { achievement: "ACH_WIN" } },
+            });
+        });
+
+        it("refuses one with no createBlock where it was written, as Studio's own registration does", async () => {
+            const { app } = await connect();
+            expect(() => app.services.story.actions.register({ id: "com.example.demo.x", label: "X" } as never))
+                .toThrow(/must supply createBlock/);
+        });
+
+        it("says what a row reads as from the plugin's last answer, and registers again when the answer changes", async () => {
+            let prefix = "Unlock";
+            const { app, fake, settled } = await connect();
+            app.services.story.actions.register(unlock(id => `${prefix} ${String(id)}`) as never);
+            await settled();
+            const first = fake.taken.storyAction[0] as Kept;
+            // Asked while a row is drawn: nothing to say yet, so the row shows the label.
+            expect(first.describe!({ achievement: "ACH_WIN" })).toBeUndefined();
+            await vi.waitFor(() => expect(fake.taken.storyAction).toHaveLength(2));
+            const second = fake.taken.storyAction[1] as Kept;
+            expect(second.describe!({ achievement: "ACH_WIN" })).toBe("Unlock ACH_WIN");
+            // A row the plugin has nothing to say about stays on the label, and costs no redraw.
+            expect(second.describe!({})).toBeUndefined();
+            await new Promise(resolve => setTimeout(resolve, 80));
+            expect(fake.taken.storyAction).toHaveLength(2);
+
+            // What the plugin says can change under the same params - its language, its catalog.
+            prefix = "Award";
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(Date.now() + 10_000);
+            expect(second.describe!({ achievement: "ACH_WIN" })).toBe("Unlock ACH_WIN");
+            vi.useRealTimers();
+            await vi.waitFor(() => expect(fake.taken.storyAction).toHaveLength(3));
+            expect((fake.taken.storyAction[2] as Kept).describe!({ achievement: "ACH_WIN" })).toBe("Award ACH_WIN");
+        });
+
+        it("goes when the plugin takes it back", async () => {
+            const { app, fake, settled } = await connect();
+            const before = fake.cleanups.length;
+            const dispose = app.services.story.actions.registerMany([unlock() as never]);
+            await settled();
+            expect(fake.taken.storyAction).toHaveLength(1);
+            void dispose();
+            await vi.waitFor(() => expect(fake.cleanups[before]).toHaveBeenCalledTimes(1));
+        });
+    });
+
+    describe("what a plugin draws", () => {
+        const Panel = (): null => null;
+
+        it("registers a panel whose component never crosses: Studio gets a frame to put in its place", async () => {
+            const { app, fake, settled, views } = await connect();
+            const railAction = vi.fn();
+            const dispose = app.services.ui.panels.register({
+                id: "com.example.demo.panel",
+                title: "Demo",
+                icon: "trophy",
+                position: "left",
+                component: Panel,
+                railAction,
+                payload: { tab: "all" },
+            } as never);
+            await settled();
+
+            const registered = fake.taken.panel[0] as Record<string, unknown>;
+            expect(registered).toMatchObject({ id: "com.example.demo.panel", title: "Demo", position: "left", payload: { tab: "all" } });
+            // Studio's stand-in, not the plugin's function - which stayed where it was.
+            expect(typeof registered.component).toBe("function");
+            expect(registered.component).not.toBe(Panel);
+            expect(views.components).toEqual([Panel]);
+            // The icon arrived as markup and is drawn by Studio; nothing of the plugin's renders here.
+            expect(registered.icon).toBeTruthy();
+            expect(registered.icon).not.toBe("trophy");
+
+            (registered.railAction as (workspace: unknown) => void)({ live: true });
+            await vi.waitFor(() => expect(railAction).toHaveBeenCalledTimes(1));
+            expect(railAction.mock.calls[0][0]).not.toEqual({ live: true });
+
+            void dispose();
+            await vi.waitFor(() => expect(fake.cleanups[0]).toHaveBeenCalledTimes(1));
+        });
+
+        it("gives a panel an icon even when its plugin sent none that can be drawn", async () => {
+            const { app, fake, settled } = await connect();
+            app.services.ui.panels.registerMany([
+                { id: "com.example.demo.a", title: "A", position: "left", component: Panel },
+                { id: "com.example.demo.b", title: "B", position: "left", component: Panel, icon: "<img src=x onerror=alert(1)>" },
+            ] as never);
+            await settled();
+            const [a, b] = fake.taken.panels[0] as Array<Record<string, unknown>>;
+            expect(a.icon).toBeTruthy();
+            // Not an <svg>: refused, and Studio's own stand-in icon is used instead.
+            expect(JSON.stringify(b.icon)).not.toContain("onerror");
+            expect(JSON.stringify(b.icon)).toBe(JSON.stringify(a.icon));
+            // One component used twice is one number.
+            expect(a.component).not.toBe(b.component);
+        });
+
+        it("refuses a view that names no component", async () => {
+            const { hostEndpoint, realmEndpoint } = await connect();
+            void hostEndpoint;
+            await expect(realmEndpoint.call("ui.panels.register", { id: "com.example.demo.p", title: "P", component: "Panel" }))
+                .rejects.toThrow(/must name the component/);
+            await expect(realmEndpoint.call("ui.editors.open", { id: "t", title: "T" })).rejects.toThrow(/must name the component/);
+        });
+
+        it("opens a tab the plugin draws, and closes it when the plugin goes", async () => {
+            const { app, fake, settled, host } = await connect();
+            app.services.ui.editors.open({ id: "com.example.demo.tab", title: "Tab", component: Panel, payload: { n: 1 } } as never, "group-2");
+            app.services.ui.editors.open({ id: "com.example.demo.other", title: "Other", component: Panel } as never);
+            await settled();
+            expect(fake.editorOpen).toHaveBeenCalledTimes(2);
+            const [tab, groupId] = fake.editorOpen.mock.calls[0];
+            expect(tab).toMatchObject({ id: "com.example.demo.tab", title: "Tab", payload: { n: 1 } });
+            expect(typeof tab.component).toBe("function");
+            expect(tab.component).not.toBe(Panel);
+            expect(groupId).toBe("group-2");
+
+            // One the plugin closed itself is not closed a second time.
+            app.services.ui.editors.close("com.example.demo.other");
+            await vi.waitFor(() => expect(fake.editorClose).toHaveBeenCalledWith("com.example.demo.other", undefined));
+            fake.editorClose.mockClear();
+
+            host.dispose();
+            expect(fake.editorClose.mock.calls).toEqual([["com.example.demo.tab"]]);
+        });
+
+        it("registers a text preview the same way", async () => {
+            const { app, fake, settled } = await connect();
+            app.services.textEditor.registerPreview({
+                id: "com.example.demo.preview",
+                extensions: ["md"],
+                title: "Preview",
+                component: Panel,
+            } as never);
+            await settled();
+            const registered = fake.taken.preview[0] as Record<string, unknown>;
+            expect(registered).toMatchObject({ id: "com.example.demo.preview", extensions: ["md"], title: "Preview" });
+            expect(typeof registered.component).toBe("function");
+            expect(registered.component).not.toBe(Panel);
+        });
+
+        it("draws an action's icon from the markup the plugin sent", async () => {
+            const { app, fake, settled } = await connect();
+            app.services.ui.actions.register({ id: "com.example.demo.act", label: "Act", icon: "star", onClick: () => undefined } as never);
+            app.services.ui.actions.register({ id: "com.example.demo.bare", label: "Bare", onClick: () => undefined } as never);
+            await settled();
+            expect((fake.taken.action[0] as { icon?: unknown }).icon).toBeTruthy();
+            expect((fake.taken.action[1] as { icon?: unknown }).icon).toBeUndefined();
+        });
+
+        it("ignores a failure reported for a view Studio does not have", async () => {
+            const { realmEndpoint, hostErrors } = await connect();
+            realmEndpoint.send(REALM_VIEW_FAILED, 99, "boom");
+            await realmEndpoint.call("storage.readJson", "x");
+            expect(hostErrors).toEqual([]);
+        });
+
+        it("sends the words Studio's bundled components say, and again when the language changes", async () => {
+            const { fake, host, kitWords, realmEndpoint } = await connect();
+            expect(kitWords).toHaveLength(1);
+            expect(Object.keys(kitWords[0])).toEqual([
+                "common.clear",
+                "dialogs.select.placeholder",
+                "dialogs.select.searchPlaceholder",
+            ]);
+            for (const word of Object.values(kitWords[0])) {
+                expect(word).toBeTruthy();
+            }
+            // The same words are not sent twice.
+            fake.setLocale("zh");
+            host.refresh();
+            await realmEndpoint.call("storage.readJson", "x");
+            expect(kitWords.length).toBeLessThanOrEqual(2);
+        });
+    });
+
+    it("runs a plugin node with its inputs read ahead", async () => {
+        const { app, fake, settled } = await connect();
+        app.services.blueprintNodes.register({
+            type: "com.example.demo.join",
+            displayName: "Join",
+            category: "Demo",
+            graphKinds: [],
+            isPure: false,
+            pins: [
+                { id: "in", kind: "input", semantic: "exec" },
+                { id: "a", kind: "input", semantic: "data" },
+                { id: "b", kind: "input", semantic: "data" },
+                { id: "out", kind: "output", semantic: "data" },
+            ],
+            execute: (ctx: { params: Record<string, unknown>; resolveInput?: (pinId: string) => unknown; game: { log: unknown } }) => ({
+                out: `${String(ctx.resolveInput?.("a"))}+${String(ctx.resolveInput?.("b"))}+${String(ctx.params.sep)}`,
+                hasGame: typeof ctx.game.log === "function",
+            }),
+        } as never);
+        await settled();
+        const def = fake.registeredNodes[0] as { type: string; execute: (ctx: unknown) => Promise<unknown> };
+        expect(def.type).toBe("com.example.demo.join");
+        const asked: string[] = [];
+        const result = await def.execute({
+            params: { sep: "-" },
+            resolveInput: (pinId: string) => {
+                asked.push(pinId);
+                return pinId.toUpperCase();
+            },
+            game: { live: true },
+        });
+        expect(asked).toEqual(["a", "b"]);
+        expect(result).toEqual({ out: "A+B+-", hasGame: true });
+    });
+
+    it("reports a registration Studio refused once the plugin's setup has settled", async () => {
+        const { app, settled } = await connect();
+        app.services.blueprintNodes.register({ type: "undeclared", pins: [], execute: () => undefined } as never);
+        await expect(settled()).rejects.toThrow(/not declared in the manifest/);
+    });
+
+    it("answers a dynamic select from the list the plugin last pushed", async () => {
+        const { app, fake, settled } = await connect();
+        let options = [{ value: "a", label: "A" }];
+        const dispose = app.services.blueprintNodes.registerDynamicSelectOptionsSource("demo.items", () => options);
+        await settled();
+        expect(fake.selectOptions()).toEqual([{ value: "a", label: "A" }]);
+
+        options = [{ value: "a", label: "A" }, { value: "b", label: "B" }];
+        app.services.blueprintNodes.notifyDynamicSelectOptionsChanged();
+        await vi.waitFor(() => expect(fake.notifySelectChanged).toHaveBeenCalledTimes(1));
+        expect(fake.selectOptions()).toEqual(options);
+
+        void dispose();
+        await vi.waitFor(() => expect(fake.cleanups.at(-1)).toHaveBeenCalledTimes(1));
+    });
+
+    it("offers words for translation from the list the plugin last pushed", async () => {
+        const { app, fake, settled } = await connect();
+        let words = [{ key: "k1", text: "One" }];
+        let changed: (() => void) | undefined;
+        app.services.localization.registerWords({
+            list: () => words as never,
+            subscribe: listener => {
+                changed = listener;
+                return () => undefined;
+            },
+        });
+        await settled();
+        const source = fake.taken.words[0] as { list(): unknown; subscribe(listener: () => void): () => void };
+        expect(source.list()).toEqual([{ key: "k1", text: "One" }]);
+        const hostListener = vi.fn();
+        source.subscribe(hostListener);
+
+        words = [{ key: "k1", text: "One" }, { key: "k2", text: "Two" }];
+        changed!();
+        await vi.waitFor(() => expect(hostListener).toHaveBeenCalledTimes(1));
+        expect(source.list()).toEqual(words);
+    });
+
+    it("registers inline text effects again when the editor language changes", async () => {
+        const { app, fake, settled } = await connect();
+        const t = app.services.i18n.createTranslator({ messages: { en: { shake: "Shake" }, ja: { shake: "ゆれ" } } });
+        app.services.inlineTextEffects.register({
+            type: "com.example.demo.shake",
+            get label() {
+                return t.t("shake");
+            },
+        } as never);
+        await settled();
+        expect(fake.taken.effect).toEqual([{ type: "com.example.demo.shake", label: "Shake" }]);
+
+        fake.setLocale("ja");
+        await vi.waitFor(() => expect(fake.taken.effect).toHaveLength(2));
+        expect(fake.taken.effect[1]).toEqual({ type: "com.example.demo.shake", label: "ゆれ" });
+        await vi.waitFor(() => expect(fake.cleanups[0]).toHaveBeenCalledTimes(1));
+    });
+
+    it("passes a text editor action the text, and writes back only what the plugin set", async () => {
+        const { app, fake, settled } = await connect();
+        app.services.textEditor.registerAction({
+            id: "com.example.demo.upper",
+            label: "Upper",
+            run: (ctx: { fileName: string; getText(): string; setText(text: string): void }) => {
+                if (ctx.fileName.endsWith(".txt")) {
+                    ctx.setText(ctx.getText().toUpperCase());
+                }
+            },
+        } as never);
+        await settled();
+        const action = fake.taken.textAction[0] as { run: (ctx: unknown) => Promise<void> };
+        const setText = vi.fn();
+        await action.run({ assetId: "a", fileName: "notes.txt", encoding: "utf-8", getText: () => "abc", setText });
+        expect(setText).toHaveBeenCalledWith("ABC");
+        setText.mockClear();
+        await action.run({ assetId: "a", fileName: "notes.md", encoding: "utf-8", getText: () => "abc", setText });
+        expect(setText).not.toHaveBeenCalled();
+    });
+
+    it("forwards privileged calls, and cancels a subscription on the host", async () => {
+        const { app, fake } = await connect();
+        const privileged = app.privileged as unknown as {
+            fs: { stat(path: string): Promise<unknown> };
+            agent: { network: { onFrame(handler: (frame: unknown) => void): { cancel(): void } } };
+        };
+        await expect(privileged.fs.stat("a.txt")).resolves.toEqual({ path: "a.txt", size: 3 });
+        expect(fake.stat).toHaveBeenCalledWith("a.txt");
+
+        const frames: unknown[] = [];
+        const token = privileged.agent.network.onFrame(frame => void frames.push(frame));
+        await vi.waitFor(() => expect(fake.frameHandlers).toHaveLength(1));
+        fake.frameHandlers[0]({ requestId: "r1", chunk: "x" });
+        await vi.waitFor(() => expect(frames).toEqual([{ requestId: "r1", chunk: "x" }]));
+        token.cancel();
+        await vi.waitFor(() => expect(fake.frameSubscription.cancel).toHaveBeenCalledTimes(1));
+    });
+
+    it("reaches nothing that is not in the host's table", async () => {
+        const { realmEndpoint } = await connect();
+        for (const name of ["services.get", "privileged", "privileged.constructor", "privileged.fs", "app", "workspace.getContext"]) {
+            await expect(realmEndpoint.call(name)).rejects.toThrow(/no such method/);
+        }
+    });
+
+    it("truncates a notification and treats it as text", async () => {
+        const { app, fake } = await connect();
+        app.services.ui.notifications.warning("x".repeat(5000));
+        await vi.waitFor(() => expect(fake.notifications.warning).toHaveBeenCalledTimes(1));
+        expect((fake.notifications.warning.mock.calls[0][0] as string).length).toBe(2001);
+    });
+
+    it("builds an object URL in the plugin's own realm from the asset's bytes", async () => {
+        const { app, fake } = await connect();
+        // The copy the plugin holds says where the bytes live; Studio reads its own record instead.
+        const forged = { id: "a1", type: "image", source: "remote", meta: { url: "https://example.invalid/x" } };
+        const url = await app.services.assets.createObjectUrl(forged as never);
+        expect(fake.fetched).toEqual([{ id: "a1", type: "image", name: "bg.png" }]);
+        await expect(app.services.assets.createObjectUrl({ id: "nope", type: "image" } as never)).rejects.toThrow(/No such asset/);
+        expect(url.startsWith("blob:")).toBe(true);
+        const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+        expect([...bytes]).toEqual([1, 2, 3]);
+        app.services.assets.revokeObjectUrl(url);
+    });
+
+    it("takes back every registration when the host side is disposed", async () => {
+        const { app, fake, host, settled } = await connect();
+        app.services.ui.actions.register({ id: "a", onClick: () => undefined } as never);
+        app.services.ui.keybindings.register({ id: "k", key: "ctrl+k", handler: () => undefined } as never);
+        app.services.agent.registerTool({ name: "t" } as never);
+        app.services.references.onQuote(() => undefined);
+        await settled();
+        expect(fake.followers()).toBe(3);
+        expect(fake.quoteFollowers()).toBe(1);
+        host.dispose();
+        for (const cleanup of fake.cleanups) {
+            expect(cleanup).toHaveBeenCalledTimes(1);
+        }
+        expect(fake.followers()).toBe(0);
+        expect(fake.quoteFollowers()).toBe(0);
+    });
+});

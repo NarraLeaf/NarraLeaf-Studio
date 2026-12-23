@@ -4,6 +4,8 @@ import type { BlueprintDocument, BlueprintGraphIr } from "@shared/types/blueprin
 import type { BlueprintAssetPinKind } from "@shared/types/blueprint/valueTypes";
 import { hasScriptLayer } from "@shared/blueprint/blueprintLayers";
 import type { UIDocument, UIElement } from "@shared/types/ui-editor/document";
+import type { StoryCustomCommand } from "@shared/types/story/customCommands";
+import type { CharacterBehaviours } from "@shared/story/characterBehaviours";
 import type { VoiceDocument } from "@shared/types/voice";
 import { isAppearanceModel, type AppearanceVariant } from "@shared/types/ui-editor/appearance";
 import { readUIPageMusic } from "@shared/types/ui-editor/pageMusic";
@@ -1321,10 +1323,12 @@ export interface ReferenceScannableCharacter {
      * reference does not care which.
      */
     appearanceAssets: ReadonlyArray<{ slot: string; detail: string; assetId: string | null | undefined }>;
+    /** The rows its behaviours play, by the event that plays them: a line's speaking pose, its sound. */
+    behaviours?: CharacterBehaviours;
 }
 
 /**
- * Character slice: every image the appearance uses.
+ * Character slice: every image the appearance uses, and every asset its behaviours' rows name.
  *
  * The profile thumbnail is not one of them. It is a crop Studio writes to the editor's own files,
  * not an asset in the library, so it has no library entry to find and nothing an asset rename or
@@ -1352,9 +1356,52 @@ export function extractCharacterAssetReferences(
                 target,
             });
         }
+        for (const [event, blocks] of Object.entries(character.behaviours ?? {})) {
+            for (const block of blocks ?? []) {
+                for (const site of listBlockAssetSites(block)) {
+                    if (isLibraryAssetId(site.assetId)) {
+                        references.push({
+                            id: `char:${character.id}:behaviour:${event}:${block.id}:${site.field}`,
+                            assetId: site.assetId.trim(),
+                            kind: "character",
+                            label: character.name,
+                            field: site.field,
+                            target,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     return references;
+}
+
+// ---------------------------------------------------------------------------
+// Custom commands
+// ---------------------------------------------------------------------------
+
+/**
+ * Custom command slice: the assets named by the rows of the project's own commands.
+ *
+ * A call in a scene names the command and its arguments, never the files its rows use, so the story
+ * scan does not see them. An argument is no reference either: no parameter can stand for a file.
+ */
+export function extractCustomCommandAssetReferences(
+    commands: readonly StoryCustomCommand[],
+    detail: string,
+): AssetReference[] {
+    return commands.flatMap(command => command.rows.flatMap(({ block }) => listBlockAssetSites(block).flatMap((site): AssetReference[] =>
+        isLibraryAssetId(site.assetId)
+            ? [{
+                id: `storyCommand:${command.id}:${block.id}:${site.field}`,
+                assetId: site.assetId.trim(),
+                kind: "story",
+                label: command.name,
+                detail,
+                field: site.field,
+            }]
+            : [])));
 }
 
 // ---------------------------------------------------------------------------

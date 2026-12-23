@@ -46,6 +46,7 @@ import type { UIService } from "@/lib/workspace/services/core/UIService";
 import type { UuidService } from "@/lib/workspace/services/core/UuidService";
 import type { SaveStatusService } from "@/lib/workspace/services/autosave/SaveStatusService";
 import type { StoryService } from "@/lib/workspace/services/story/StoryService";
+import { isBlockLater } from "@/lib/story/pluginActionBlockLater";
 import { FocusArea } from "@/lib/workspace/services/ui/types";
 import type { StorySceneEditorDraftJump, StorySceneEditorTabPayload } from "./storySceneEditorTabId";
 import { writeStoryJumpLine } from "./storyJumpLine";
@@ -2657,25 +2658,40 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         focusRoot();
     }, [editorMode, focusRoot, openRowForEditing, recordHistory, returnFromCharacterActionSlot, scene, sceneId, storyId, storyService]);
 
+    // The scene this editor is on and the insert it would make, as of the latest draw: a plugin
+    // block that arrives a moment after it was asked for is placed by these, not by the draw that
+    // asked.
+    const insertBlockRef = useRef(insertBlock);
+    insertBlockRef.current = insertBlock;
+    const sceneKeyRef = useRef("");
+    sceneKeyRef.current = `${storyId ?? ""}\n${sceneId ?? ""}`;
+    const pluginBlockPendingRef = useRef(false);
+
     /**
-     * Build a block from a plugin-registered story action. The registration's
-     * createBlock output is normalized defensively (fresh tree linkage) so a
+     * Build a block from a plugin-registered story action and hand it to `place`. The
+     * registration's createBlock output is normalized defensively (fresh tree linkage) so a
      * misbehaving plugin cannot corrupt the scene's block graph.
+     *
+     * True when the action took the request. Its block is usually placed before this returns; the
+     * block of a plugin that runs in a frame of its own arrives a moment later (see
+     * `blockLater`), and is placed then, if the editor is still on the scene it was asked for.
+     * One such block at a time: a second Enter while the first is on its way would otherwise
+     * write the row twice.
      */
-    const createPluginActionBlock = useCallback((actionId: string, initialText?: string): StoryBlock | null => {
+    const placePluginActionBlock = useCallback((
+        actionId: string,
+        initialText: string | undefined,
+        place: (block: StoryBlock) => void,
+    ): boolean => {
         if (!storyService || !uuidService) {
-            return null;
+            return false;
         }
         const registration = storyService.getPluginAction(actionId);
         if (!registration) {
             uiService?.notifications.warning(`Story action is not available: ${actionId}`);
-            return null;
+            return false;
         }
-        try {
-            const block = registration.createBlock({
-                generateId: () => uuidService.generate(),
-                ...(initialText?.trim() ? { initialText } : {}),
-            });
+        const normalize = (block: StoryBlock): StoryBlock => {
             if (!block || typeof block !== "object" || typeof block.id !== "string" || !block.id.trim() || typeof block.kind !== "string") {
                 throw new Error("createBlock must return a story block");
             }
@@ -2684,11 +2700,44 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
                 parentId: null,
                 childrenIds: Array.isArray(block.childrenIds) ? block.childrenIds : [],
             };
-        } catch (error) {
+        };
+        const failed = (error: unknown): void => {
             const message = error instanceof Error ? error.message : String(error);
             uiService?.notifications.error(`Story action failed: ${registration.label} (${message})`);
-            return null;
+        };
+        let block: StoryBlock;
+        try {
+            const made = registration.createBlock({
+                generateId: () => uuidService.generate(),
+                ...(initialText?.trim() ? { initialText } : {}),
+            });
+            if (isBlockLater(made)) {
+                if (pluginBlockPendingRef.current) {
+                    return true;
+                }
+                pluginBlockPendingRef.current = true;
+                const askedOn = sceneKeyRef.current;
+                Promise.resolve(made).then(normalize).then(
+                    arrived => {
+                        pluginBlockPendingRef.current = false;
+                        if (sceneKeyRef.current === askedOn) {
+                            place(arrived);
+                        }
+                    },
+                    error => {
+                        pluginBlockPendingRef.current = false;
+                        failed(error);
+                    },
+                );
+                return true;
+            }
+            block = normalize(made);
+        } catch (error) {
+            failed(error);
+            return false;
         }
+        place(block);
+        return true;
     }, [storyService, uiService, uuidService]);
 
     /**
@@ -2712,13 +2761,11 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         if (!best) {
             return false;
         }
-        const block = createPluginActionBlock(best.id, match[2] ?? "");
-        if (!block) {
-            return false;
-        }
-        insertBlock(block, editorMode.slot.afterBlockId, true, { target: editorMode.slot.target, replaceBlockId: editorMode.slot.replaceBlockId });
-        return true;
-    }, [createPluginActionBlock, editorMode, insertBlock, storyService]);
+        const slot = editorMode.slot;
+        return placePluginActionBlock(best.id, match[2] ?? "", block => {
+            insertBlockRef.current(block, slot.afterBlockId, true, { target: slot.target, replaceBlockId: slot.replaceBlockId });
+        });
+    }, [editorMode, placePluginActionBlock, storyService]);
 
     /**
      * A speaker picked with `#` on an offered row replaces it with a row that is just as untaken:
@@ -2936,11 +2983,11 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         }
         // Strip the "/command " (or "@command ") prefix off the canonical line to keep the trailing text.
         const initialText = toCanonicalCommandLine(insertDraftRef.current, slashAtAlias).replace(/^\/\S*\s?/, "");
-        const block = createPluginActionBlock(commandId, initialText);
-        if (block) {
-            insertBlock(block, editorMode.slot.afterBlockId, true, { target: editorMode.slot.target, replaceBlockId: editorMode.slot.replaceBlockId });
-        }
-    }, [commitCommandFromInsert, createPluginActionBlock, editorMode, insertBlock, slashAtAlias]);
+        const slot = editorMode.slot;
+        placePluginActionBlock(commandId, initialText, block => {
+            insertBlockRef.current(block, slot.afterBlockId, true, { target: slot.target, replaceBlockId: slot.replaceBlockId });
+        });
+    }, [commitCommandFromInsert, editorMode, placePluginActionBlock, slashAtAlias]);
 
     /**
      * Enter on a line with nothing on it: a blank row is written **where that line is**, and the line
@@ -3093,10 +3140,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
             return;
         }
         if (!spec?.build || !uuidService) {
-            const block = createPluginActionBlock(commandId);
-            if (block) {
-                insertBlock(block, activeBlockId, true);
-            }
+            placePluginActionBlock(commandId, undefined, block => insertBlockRef.current(block, activeBlockId, true));
             return;
         }
         const block = spec.build({}, { generateId: () => uuidService.generate(), context: commandContext });
@@ -3109,7 +3153,7 @@ export function useStorySceneEditorController(tabId: string, payload: StoryScene
         if (!openInspector && isTextEditableBlock(block)) {
             setEditorMode({ kind: "text", blockId: block.id, value: getTextSegment(block)?.value ?? "" });
         }
-    }, [activeBlockId, commandContext, createPluginActionBlock, createSceneLayer, insertBlock, scaffoldContainer, uuidService]);
+    }, [activeBlockId, commandContext, createSceneLayer, insertBlock, placePluginActionBlock, scaffoldContainer, uuidService]);
 
     /**
      * Point a dialogue row at a speaker: a real character, a bare name, or nobody.

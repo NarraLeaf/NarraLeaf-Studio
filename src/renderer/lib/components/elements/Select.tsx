@@ -1,14 +1,21 @@
 import React, { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { useFloatingLayer } from "../layout/floatingLayer";
-import { ChevronDown, Check } from "lucide-react";
+import { Check } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import type { TranslationKey } from "@shared/i18n";
 import { Button } from "./Button";
 import { InspectOnlyButton } from "./InspectOnlyButton";
-import { CONTROL_SIZE_CLASS, type ControlSize } from "./controlSize";
+import { type ControlSize } from "./controlSize";
 import { cn } from "../../utils/cn";
 import { useHostWindow } from "../layout/hostWindow";
+import {
+    ComboboxChevron,
+    SelectTriggerBody,
+    comboboxBoxClass,
+    comboboxInputClass,
+    selectTriggerClass,
+} from "./SelectTrigger";
 
 export interface SelectOption {
     value: string | number;
@@ -98,16 +105,28 @@ export interface SelectProps {
      * all and whose rows therefore stay live.
      */
     readOnly?: boolean;
+    /**
+     * Start with the list showing. For a select that is put on screen *because* its list was asked
+     * for - the one Studio draws over a plugin's view while the plugin's own closed select is
+     * pressed - and not for an ordinary field, which opens when the author opens it.
+     */
+    defaultOpen?: boolean;
+    /** Told when the list opens and when it closes, whichever way it closed. */
+    onOpenChange?: (open: boolean) => void;
 }
 
-const sizeStyles = CONTROL_SIZE_CLASS;
-
-const variantStyles = {
-    default: "border-edge-strong hover:border-edge-strong focus:border-primary",
-    ghost: "border-transparent hover:border-transparent focus:border-transparent",
-    error: "border-danger/50 hover:border-danger/70 focus:border-danger",
-    success: "border-success/50 hover:border-success/70 focus:border-success",
-};
+/** Calls `onOpenChange` when `open` changes, and not for the value it starts with. */
+function useOpenChange(open: boolean, onOpenChange: ((open: boolean) => void) | undefined): void {
+    const listener = useRef(onOpenChange);
+    listener.current = onOpenChange;
+    const last = useRef(open);
+    useEffect(() => {
+        if (last.current !== open) {
+            last.current = open;
+            listener.current?.(open);
+        }
+    }, [open]);
+}
 
 const SELECT_MENU_GAP_PX = 4;
 /** The rows of an open menu, including a multiple select's bulk action, for `useFloatingLayer`'s keyboard walk. */
@@ -189,6 +208,8 @@ export function Select({
     inspectOnly = false,
     readOnly = false,
     ariaLabel,
+    defaultOpen = false,
+    onOpenChange,
 }: SelectProps) {
     // Both modes render the trigger as a span so an ancestor read-only clamp cannot reach it; only
     // `inspectOnly` leaves the rows live.
@@ -206,7 +227,8 @@ export function Select({
           : [value];
     const selectedValueSet = new Set(selectedValues);
     const selectionKey = selectedValues.join("\u0000");
-    const [isOpen, setIsOpen] = useState(false);
+    const [isOpen, setIsOpen] = useState(defaultOpen);
+    useOpenChange(isOpen, onOpenChange);
     const selectRef = useRef<HTMLDivElement>(null);
     const dropdownRef = useRef<HTMLDivElement | null>(null);
     // Opening moves focus onto the current option, the arrows walk the list, Escape closes the
@@ -538,7 +560,7 @@ export function Select({
                                 <span
                                     aria-hidden="true"
                                     className={cn(
-                                        "flex h-4 w-4 shrink-0 items-center justify-center rounded border",
+                                        "flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border",
                                         isSelected ? "border-primary bg-primary/10" : "border-edge-strong",
                                     )}
                                 >
@@ -607,44 +629,15 @@ export function Select({
         </div>
     ) : null;
 
-    const triggerClass = cn(
-        // `border` is load-bearing and was missing: `variantStyles` only ever set a border
-        // *colour*, and preflight zeroes every border width, so the trigger drew no border at
-        // all - leaving it a flat fill 2px shorter than the `Input` it sits beside, with no
-        // outline to read as a field. Every `border-*` line below has been dead until now.
-        "min-w-0 justify-between border",
-        variant === "ghost" ? "bg-transparent hover:bg-fill" : "bg-fill-subtle hover:bg-fill",
-        variantStyles[variant],
-        sizeStyles[size],
-        isOpen && (variant === "ghost" ? "bg-fill" : "border-primary ring-2 ring-primary/20"),
-    );
+    const triggerClass = selectTriggerClass({ variant, size, open: isOpen });
     const triggerBody = (
-        <>
-            <span
-                className={cn(
-                    "flex min-w-0 flex-1 items-center gap-2 text-left",
-                    triggerHasValue ? "text-fg" : "text-fg-muted",
-                )}
-            >
-                {triggerIconOption?.icon ? (
-                    <span className="shrink-0 text-fg-muted">{triggerIconOption.icon}</span>
-                ) : null}
-                <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                    <span className="truncate">{selectedSummary}</span>
-                    {!multiple && selectedOption?.secondaryLabel ? (
-                        <span className="shrink-0 text-2xs text-fg-subtle">
-                            {selectedOption.secondaryLabel}
-                        </span>
-                    ) : null}
-                </span>
-            </span>
-            <ChevronDown
-                className={cn(
-                    "h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150",
-                    isOpen && "rotate-180",
-                )}
-            />
-        </>
+        <SelectTriggerBody
+            label={triggerHasValue ? selectedSummary : undefined}
+            secondaryLabel={!multiple ? selectedOption?.secondaryLabel : undefined}
+            icon={triggerIconOption?.icon}
+            placeholder={resolvedPlaceholder}
+            open={isOpen}
+        />
     );
 
     // A closed select opens on the arrows as well as on Enter and Space, the way a native one does.
@@ -720,6 +713,8 @@ export function Combobox({
     fullWidth = false,
     className = "",
     filterOptions = true,
+    defaultOpen = false,
+    onOpenChange,
 }: SelectProps & {
     filterOptions?: boolean;
 }) {
@@ -727,7 +722,8 @@ export function Combobox({
     const { t } = useTranslation();
     const resolvedPlaceholder = placeholder ?? t("dialogs.select.searchPlaceholder");
     const optionLabel = (o: SelectOption) => (o.labelKey ? t(o.labelKey) : o.label ?? "");
-    const [isOpen, setIsOpen] = useState(false);
+    const [isOpen, setIsOpen] = useState(defaultOpen);
+    useOpenChange(isOpen, onOpenChange);
     const [searchTerm, setSearchTerm] = useState("");
     const [filteredOptions, setFilteredOptions] = useState(options);
     const selectRef = useRef<HTMLDivElement>(null);
@@ -820,17 +816,7 @@ export function Combobox({
 
     return (
         <div ref={selectRef} className={cn("relative", fullWidth && "w-full min-w-0", className)}>
-            <div className={cn(
-                // The box owns the size; the input inside owns none of it. Applying the size
-                // classes to both stacked their paddings, so a `md` combobox stood 54px tall
-                // against a 36px select - the widest miss of the whole scale.
-                "relative flex items-center bg-fill-subtle border rounded-md",
-                variantStyles[variant],
-                sizeStyles[size],
-                // Room for the chevron parked in the right inset.
-                "pr-8",
-                isOpen && "border-primary ring-1 ring-primary/30 shadow-lg shadow-primary/10",
-            )}>
+            <div className={comboboxBoxClass({ variant, size, open: isOpen })}>
                 <input
                     id={id}
                     ref={inputRef}
@@ -840,20 +826,9 @@ export function Combobox({
                     onFocus={() => !disabled && setIsOpen(true)}
                     placeholder={resolvedPlaceholder}
                     disabled={disabled}
-                    className={cn(
-                        "w-full min-w-0 bg-transparent p-0 text-inherit placeholder-fg-subtle",
-                        "focus:outline-none",
-                        displayValue ? "text-fg" : "text-fg-muted",
-                    )}
+                    className={comboboxInputClass(Boolean(displayValue))}
                 />
-                <div className="pointer-events-none absolute inset-y-0 right-0 pr-3 flex items-center">
-                    <ChevronDown
-                        className={cn(
-                            "w-4 h-4 text-fg-muted transition-transform duration-150",
-                            isOpen && "rotate-180",
-                        )}
-                    />
-                </div>
+                <ComboboxChevron open={isOpen} />
             </div>
 
             {isOpen && filteredOptions.length > 0 && (
@@ -905,26 +880,4 @@ export function Combobox({
     );
 }
 
-/**
- * Option group for select components
- */
-export function SelectGroup({
-    label,
-    children,
-    className = "",
-}: {
-    label: string;
-    children: React.ReactNode;
-    className?: string;
-}) {
-    return (
-        <div className={className}>
-            <div className="px-3 py-1 text-xs font-semibold text-fg">
-                {label}
-            </div>
-            <div className="mb-1">
-                {children}
-            </div>
-        </div>
-    );
-}
+export { SelectGroup } from "./SelectTrigger";

@@ -1,6 +1,7 @@
 import { registerPluginUIStructs } from "@shared/types/ui-editor/builtinStructs";
 import { getInterface } from "@/lib/app/bridge";
 import { createPluginPrivilegedFacade } from "@/lib/app/privilegedFacade";
+import { loadFramedPlugin } from "./realm/framedPlugin";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
 import * as ReactDOMClient from "react-dom/client";
@@ -32,8 +33,9 @@ import type { RuntimePluginHost } from "@/lib/ui-editor/runtime/plugins/runtimeP
 import { i18nStore, translate } from "@/lib/i18n";
 import { workspacePluginSession } from "./workspacePluginSession";
 import { isActionMenuAction, isActionMenuSeparator } from "@/apps/workspace/components/ui/actionMenuModel";
-import type { ActionGroup, ActionMenuItem } from "@/apps/workspace/registry/types";
+import type { ActionDefinition, ActionGroup, ActionMenuItem } from "@/apps/workspace/registry/types";
 import { guardPluginAction, guardPluginActionGroup, guardPluginPanel } from "./pluginWorkspaceGuard";
+import { createPluginWhenScope, readsContextKeys, type PluginActionDefinition } from "./pluginWhen";
 import { guardPluginWidgetModule } from "./pluginWidgetGuard";
 import { uiTextSitesFromPluginDeclaration } from "@shared/types/ui-editor/textSource";
 import { registerPluginWords } from "@/lib/workspace/services/localization/pluginWords";
@@ -257,6 +259,77 @@ export function pluginEntryImportSpecifier(entryUrl: string): string {
     return `${entryUrl}${entryUrl.includes("?") ? "&" : "?"}nlsLoad=${pluginEntryLoadSerial}`;
 }
 
+/**
+ * Run a plugin's entry and answer with what undoes it.
+ *
+ * In this page for a plugin Studio ships; in a frame of its own for any other, when main handed
+ * one over (`descriptor.frameUrl`). Either way the `app` built here is the plugin's real one and
+ * stays in this page - a framed plugin holds a look-alike that can only ask this one for things.
+ */
+async function runPluginEntry(
+    ctx: WorkspaceContext,
+    descriptor: WorkspacePluginDescriptor,
+    app: PluginApp,
+): Promise<() => Promise<void>> {
+    if (descriptor.frameUrl) {
+        const ui = ctx.services.get<UIService>(Services.UI);
+        const framed = await loadFramedPlugin({
+            app,
+            frameUrl: descriptor.frameUrl,
+            entryUrl: pluginEntryImportSpecifier(descriptor.entryUrl),
+            testProtocolVersion: TEST_PROTOCOL_VERSION,
+            log: (level, message) => {
+                (level === "error" ? console.error : level === "warning" ? console.warn : console.info)(message);
+            },
+            panels: {
+                getVisibility: () => ui.panels.getVisibility(),
+                onChange: listener => {
+                    const offVisibility = ui.getEvents().on("panelVisibilityChanged", () => listener());
+                    const offState = ui.getEvents().on("stateChanged", change => {
+                        if (change.panelVisibility) {
+                            listener();
+                        }
+                    });
+                    return () => {
+                        offVisibility();
+                        offState();
+                    };
+                },
+            },
+        });
+        // The catalogue is too large to compare on every exchange, so its changes are announced.
+        const assetEvents = ctx.services.get<AssetsService>(Services.Assets).getEvents();
+        const onAssetsChanged = (): void => {
+            framed.host.assetsChanged();
+            framed.host.refresh();
+        };
+        const stopFollowingAssets = [
+            assetEvents.on("updated", onAssetsChanged),
+            assetEvents.on("deleted", onAssetsChanged),
+            assetEvents.on("imported", onAssetsChanged),
+        ];
+        return async () => {
+            for (const stop of stopFollowingAssets) {
+                stop();
+            }
+            await framed.dispose();
+        };
+    }
+
+    const mod = await import(pluginEntryImportSpecifier(descriptor.entryUrl)) as PluginModule;
+    const definition = resolvePluginDefinition(mod);
+    const setupResult = await definition.setup(app);
+    return async () => {
+        if (typeof setupResult === "function") {
+            try {
+                await setupResult();
+            } catch (error) {
+                console.error(`[plugin:${descriptor.plugin.id}] cleanup failed:`, error);
+            }
+        }
+    };
+}
+
 async function loadWorkspacePlugin(
     ctx: WorkspaceContext,
     descriptor: WorkspacePluginDescriptor,
@@ -264,18 +337,9 @@ async function loadWorkspacePlugin(
     const runtime = createPluginPrivilegedFacade(descriptor.plugin);
     const { app, dispose } = createPluginApp(ctx, descriptor, runtime.app);
     try {
-        const mod = await import(pluginEntryImportSpecifier(descriptor.entryUrl)) as PluginModule;
-        const definition = resolvePluginDefinition(mod);
-
-        const setupResult = await definition.setup(app);
+        const undo = await runPluginEntry(ctx, descriptor, app);
         const cleanup = async () => {
-            if (typeof setupResult === "function") {
-                try {
-                    await setupResult();
-                } catch (error) {
-                    console.error(`[plugin:${descriptor.plugin.id}] cleanup failed:`, error);
-                }
-            }
+            await undo();
             dispose();
             runtime.revoke();
         };
@@ -918,6 +982,45 @@ export function createPluginApp(
     // the plugin, because the running game and the command-line checker need them too and neither
     // runs this entry; held for exactly as long as the plugin is.
     track(registerPluginUIStructs(descriptor.plugin.id, descriptor.manifest.contributes.structs));
+    // What this plugin's `when` expressions read, and the actions and menus drawn from them.
+    // Studio's bars and menus read `when` as they draw, and draw again when the store says its
+    // actions changed - so a key that changes is followed by saying exactly that, once, for the
+    // contributions that could look different because of it.
+    const offeredByExpression = { actions: new Map<string, ActionDefinition>(), groups: new Map<string, ActionGroup>() };
+    let redrawQueued = false;
+    const whenScope = createPluginWhenScope({
+        frozen: () => freeze.isFrozen(),
+        changed: () => {
+            if (redrawQueued || (offeredByExpression.actions.size === 0 && offeredByExpression.groups.size === 0)) {
+                return;
+            }
+            redrawQueued = true;
+            queueMicrotask(() => {
+                redrawQueued = false;
+                for (const action of offeredByExpression.actions.values()) {
+                    ui.getStore().updateAction(action);
+                }
+                for (const group of offeredByExpression.groups.values()) {
+                    ui.getStore().updateActionGroup(group);
+                }
+            });
+        },
+    });
+    const registerAction = (action: PluginActionDefinition): PluginCleanup => {
+        assertOwnedId(descriptor.plugin.id, action.id, "action");
+        // The workspace hands `onClick` the live Workspace; the guard swaps in one whose
+        // service registry refuses, so a plugin action cannot reach the default-facade
+        // file system. See `pluginWorkspaceGuard`.
+        const guarded = guardPluginAction(descriptor.plugin.id, whenScope.action(action));
+        ui.getStore().registerAction(guarded);
+        if (typeof action.when === "string") {
+            offeredByExpression.actions.set(action.id, guarded);
+        }
+        return trackReturn(() => {
+            offeredByExpression.actions.delete(action.id);
+            ui.getStore().unregisterAction(action.id);
+        });
+    };
     // One cleanup that disposes every disposer from a registerMany call (LIFO).
     const combine = (disposers: PluginCleanup[]): PluginCleanup => () => {
         for (const disposer of disposers.splice(0).reverse()) {
@@ -1152,23 +1255,19 @@ export function createPluginApp(
                     isVisible: panelId => ui.panels.isVisible(panelId),
                 },
                 actions: {
-                    // The workspace hands `onClick` the live Workspace; the guard swaps in one whose
-                    // service registry refuses, so a plugin action cannot reach the default-facade
-                    // file system. See `pluginWorkspaceGuard`.
-                    register: action => {
-                        assertOwnedId(descriptor.plugin.id, action.id, "action");
-                        ui.getStore().registerAction(guardPluginAction(descriptor.plugin.id, action));
-                        return trackReturn(() => ui.getStore().unregisterAction(action.id));
-                    },
-                    registerMany: actions => combine(actions.map(action => {
-                        assertOwnedId(descriptor.plugin.id, action.id, "action");
-                        ui.getStore().registerAction(guardPluginAction(descriptor.plugin.id, action));
-                        return trackReturn(() => ui.getStore().unregisterAction(action.id));
-                    })),
+                    register: registerAction,
+                    registerMany: actions => combine(actions.map(registerAction)),
                     registerGroup: group => {
                         assertOwnedId(descriptor.plugin.id, group.id, "action group");
-                        ui.getStore().registerActionGroup(confineToOwnMenu(guardPluginActionGroup(descriptor.plugin.id, group)));
-                        return trackReturn(() => ui.getStore().unregisterActionGroup(group.id));
+                        const guarded = confineToOwnMenu(guardPluginActionGroup(descriptor.plugin.id, whenScope.group(group)));
+                        ui.getStore().registerActionGroup(guarded);
+                        if (readsContextKeys(group.actions) || readsContextKeys(group.items)) {
+                            offeredByExpression.groups.set(group.id, guarded);
+                        }
+                        return trackReturn(() => {
+                            offeredByExpression.groups.delete(group.id);
+                            ui.getStore().unregisterActionGroup(group.id);
+                        });
                     },
                 },
                 editors: {
@@ -1180,14 +1279,17 @@ export function createPluginApp(
                 keybindings: {
                     register: keybinding => {
                         assertOwnedId(descriptor.plugin.id, keybinding.id, "keybinding");
-                        return trackReturn(ui.keybindings.register(keybinding));
+                        return trackReturn(ui.keybindings.register(whenScope.keybinding(keybinding)));
                     },
                     registerMany: keybindings => {
                         for (const keybinding of keybindings) {
                             assertOwnedId(descriptor.plugin.id, keybinding.id, "keybinding");
                         }
-                        return trackReturn(ui.keybindings.registerMany(keybindings));
+                        return trackReturn(ui.keybindings.registerMany(keybindings.map(whenScope.keybinding)));
                     },
+                },
+                context: {
+                    set: (key, value) => whenScope.set(key, value),
                 },
                 notifications: {
                     info: message => ui.notifications.info(message),

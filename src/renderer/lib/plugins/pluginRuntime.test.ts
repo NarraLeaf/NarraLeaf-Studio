@@ -99,6 +99,8 @@ describe("createPluginApp disposal", () => {
             unregisterAction: vi.fn(() => calls.push("unregisterAction")),
             registerActionGroup: vi.fn((_group: any) => calls.push("registerActionGroup")),
             unregisterActionGroup: vi.fn(() => calls.push("unregisterActionGroup")),
+            updateAction: vi.fn((_action: any) => undefined),
+            updateActionGroup: vi.fn((_group: any) => undefined),
             closeEditorTabInGroup: vi.fn(),
         };
         const panelDisposer = vi.fn(() => calls.push("panelDisposer"));
@@ -146,6 +148,59 @@ describe("createPluginApp disposal", () => {
 
     afterEach(() => {
         widgetModuleRegistry.unregister("test-plugin.widget");
+    });
+
+    it("offers an action by an expression, and has the window draw it again when a key it reads changes", async () => {
+        const { ctx, store, uiService } = createFakeContext();
+        const { app, dispose } = createPluginApp(ctx, descriptor, {} as PluginApp["privileged"]);
+        const onClick = (): void => undefined;
+        const focus = { area: "editor" } as never;
+
+        app.services.ui.actions.register({ id: "test-plugin.run", label: "Run", onClick, when: "focus.area == 'editor' && demo.ready" });
+        app.services.ui.actions.register({ id: "test-plugin.always", label: "Always", onClick });
+        app.services.ui.actions.registerGroup({
+            id: "test-plugin.menu",
+            label: "Menu",
+            items: [{ id: "test-plugin.more", label: "More", items: [{ id: "test-plugin.deep", label: "Deep", onClick, when: "!demo.ready" }] }],
+        });
+        app.services.ui.keybindings.register({ id: "test-plugin.key", key: "ctrl+k", handler: onClick, when: "demo.ready" });
+
+        const run = (store.registerAction.mock.calls as any[][])[0]![0];
+        const group = store.registerActionGroup.mock.calls[0]![0];
+        const key = (uiService.keybindings.register.mock.calls as any[][])[0]![0];
+        // What Studio's store was handed is the function it has always taken.
+        expect(run.when(focus)).toBe(false);
+        expect(group.items[0].items[0].when(focus)).toBe(true);
+        expect(key.when(focus)).toBe(false);
+
+        app.services.ui.context.set("demo.ready", true);
+        app.services.ui.context.set("demo.other", 1);
+        expect(run.when(focus)).toBe(true);
+        expect(run.when({ area: "left-panel" })).toBe(false);
+        expect(group.items[0].items[0].when(focus)).toBe(false);
+        expect(key.when(focus)).toBe(true);
+        // Once for the two sets, and only for what an expression offers.
+        await Promise.resolve();
+        expect(store.updateAction.mock.calls.map(call => call[0].id)).toEqual(["test-plugin.run"]);
+        expect(store.updateActionGroup.mock.calls.map(call => call[0].id)).toEqual(["test-plugin.menu"]);
+
+        // Setting a key to what it already holds draws nothing again.
+        app.services.ui.context.set("demo.ready", true);
+        await Promise.resolve();
+        expect(store.updateAction).toHaveBeenCalledTimes(1);
+
+        expect(() => app.services.ui.actions.register({ id: "test-plugin.bad", label: "Bad", onClick, when: "demo.ready =" }))
+            .toThrow(/`=` is written `==`/);
+        expect(() => app.services.ui.context.set("workspace.frozen", true)).toThrow(/Studio's own/);
+
+        // Nothing of an unloaded plugin is drawn again.
+        dispose();
+        store.updateAction.mockClear();
+        store.updateActionGroup.mockClear();
+        app.services.ui.context.set("demo.ready", false);
+        await Promise.resolve();
+        expect(store.updateAction).not.toHaveBeenCalled();
+        expect(store.updateActionGroup).not.toHaveBeenCalled();
     });
 
     it("reclaims panel, action, group, keybinding, widget, and dynamic-source registrations in reverse order", () => {

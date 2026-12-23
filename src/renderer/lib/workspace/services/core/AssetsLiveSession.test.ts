@@ -331,6 +331,45 @@ describe("an effect arriving for the asset library", () => {
     });
 });
 
+describe("an asset that does not say where its bytes come from", () => {
+    it("is not filed, as the server files none, and the assets beside it are", async () => {
+        // The server's applier and this one have to agree about which records exist. This one used to
+        // file the record and then throw reading `bytes.from`, halfway through the batch.
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+        try {
+            const { service, metadata } = createHarness([asset("held", AssetType.Image)]);
+            expect(() => service.applyLiveOp({
+                op: "create-assets",
+                assetType: AssetType.Image,
+                creates: [
+                    { record: asset("bare", AssetType.Image) },
+                    { record: asset("nowhere", AssetType.Image), bytes: { from: "nowhere" } },
+                    { record: asset("half", AssetType.Image), bytes: { from: "transfer", parts: [{ path: null, transferId: "t" }] } },
+                    { record: asset("whole", AssetType.Image), bytes: { from: "transfer", parts: [] } },
+                ],
+            } as never)).not.toThrow();
+            expect(Object.keys(metadata[AssetType.Image])).toEqual(["held", "whole"]);
+            // Let the queued file work for the one that was filed run out before the harness goes.
+            await new Promise(resolve => setTimeout(resolve, 0));
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it("is not replaced either", () => {
+        const held = asset("held", AssetType.Image);
+        const { service, metadata, updated } = createHarness([held]);
+        expect(() => service.applyLiveOp({
+            op: "replace-asset-content",
+            assetType: AssetType.Image,
+            assetId: "held",
+            record: { ...held, name: "replaced.bin", hash: "other" },
+        } as never)).not.toThrow();
+        expect(metadata[AssetType.Image].held.name).toBe("held.bin");
+        expect(updated).toEqual([]);
+    });
+});
+
 describe("the bytes another Studio says an asset has", () => {
     const part = (path: string | null) => ({ path, transferId: "t", size: 1, digest: "d" });
 
@@ -447,5 +486,118 @@ describe("what a session carries", () => {
         expect(service.recordsOf(AssetType.Image)).toEqual({ "asset-1": expect.objectContaining({ id: "asset-1" }) });
         // A type from a newer build is not a shard this one can be asked about.
         expect(service.recordsOf("hologram")).toBeNull();
+    });
+});
+
+describe("an asset or folder id that is a name every object answers to", () => {
+    // A plain object answers for these without holding them, and the first is `Object.prototype`.
+    const NAMES = ["__proto__", "constructor", "prototype"] as const;
+    const BUILT_INS: readonly object[] = [Object.prototype, Object];
+
+    /** Run, then take anything written onto a built-in back off so a failure here stays one failure. */
+    function guarded(run: () => void | Promise<void>): () => Promise<void> {
+        return async () => {
+            const known = BUILT_INS.map(target => Object.getOwnPropertyNames(target));
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+            try {
+                await run();
+                expect(BUILT_INS.map(target => Object.getOwnPropertyNames(target))).toEqual(known);
+            } finally {
+                BUILT_INS.forEach((target, index) => {
+                    for (const name of Object.getOwnPropertyNames(target)) {
+                        if (!known[index].includes(name)) delete (target as Record<string, unknown>)[name];
+                    }
+                });
+                warn.mockRestore();
+            }
+        };
+    }
+
+    it("names no record to move, edit or remove", guarded(() => {
+        for (const id of [...NAMES, "toString"]) {
+            const held = asset("held", AssetType.Image);
+            const { service, metadata, updated } = createHarness([held]);
+            const apply = (op: unknown) => expect(() => service.applyLiveOp(op as never)).not.toThrow();
+            apply({ op: "move-assets", assetType: AssetType.Image, moves: [{ assetId: id, groupId: "polluted" }] });
+            apply({ op: "update-asset", assetType: AssetType.Image, assetId: id, record: { ...held, id, name: "polluted" } });
+            apply({ op: "replace-asset-content", assetType: AssetType.Image, assetId: id, record: { ...held, id, name: "polluted" }, bytes: { from: "trash" } });
+            apply({ op: "delete-assets", assetType: AssetType.Image, assetIds: [id] });
+            expect(({} as Record<string, unknown>).groupId).toBeUndefined();
+            expect(({} as Record<string, unknown>).name).toBeUndefined();
+            expect(Object.keys(metadata[AssetType.Image])).toEqual(["held"]);
+            expect(Object.getPrototypeOf(metadata[AssetType.Image])).toBe(Object.prototype);
+            expect(updated).toEqual([]);
+        }
+    }));
+
+    it("files no record and no folder, as the server files none, and the ones beside them are filed", guarded(async () => {
+        for (const id of NAMES) {
+            const { service, metadata, groupMap } = createHarness([]);
+            const bytes = { from: "transfer", parts: [] };
+            const apply = (op: unknown) => expect(() => service.applyLiveOp(op as never)).not.toThrow();
+            apply({
+                op: "create-assets",
+                assetType: AssetType.Image,
+                creates: [{ record: asset(id, AssetType.Image), bytes }, { record: asset("whole", AssetType.Image), bytes }],
+            });
+            apply({ op: "set-asset-folder", category: AssetCategory.Image, folderId: id, folder: { ...IMAGE_GROUP, id } });
+            apply({
+                op: "restore-asset-folder",
+                category: AssetCategory.Image,
+                folders: [{ ...IMAGE_GROUP, id }, IMAGE_GROUP],
+                assets: [{ assetType: AssetType.Image, record: asset(id, AssetType.Image) }],
+            });
+            expect(Object.keys(metadata[AssetType.Image])).toEqual(["whole"]);
+            expect(Object.getPrototypeOf(metadata[AssetType.Image])).toBe(Object.prototype);
+            expect(Object.keys(groupMap[AssetCategory.Image])).toEqual([IMAGE_GROUP.id]);
+            expect(Object.getPrototypeOf(groupMap[AssetCategory.Image])).toBe(Object.prototype);
+            // Let the queued file work for the one that was filed run out before the harness goes.
+            await new Promise(resolve => setTimeout(resolve, 0));
+        }
+    }));
+});
+
+describe("emptying a folder somebody else nested very deeply", () => {
+    /** `depth` folders, each inside the one before, filed deepest first - the order that costs most. */
+    function chain(depth: number): AssetGroup[] {
+        const groups: AssetGroup[] = [];
+        for (let level = depth - 1; level >= 0; level -= 1) {
+            groups.push({
+                ...IMAGE_GROUP,
+                id: `level-${level}`,
+                ...(level === 0 ? {} : { parentGroupId: `level-${level - 1}` }),
+            });
+        }
+        return groups;
+    }
+
+    it("takes every level with it, in time that grows with the number of folders", () => {
+        // The walk used to look through every folder again for each level it found, so a chain cost
+        // the square of its length - and the chain is another member's to build, one operation a
+        // folder. Twenty thousand levels held the window for more than a minute.
+        const aside: AssetGroup = { ...IMAGE_GROUP, id: "aside" };
+        const loop: AssetGroup = { ...IMAGE_GROUP, id: "loop", parentGroupId: "loop" };
+        const { service, groupMap } = createHarness(
+            [asset("deep", AssetType.Image, { groupId: "level-19999" }), asset("kept", AssetType.Image, { groupId: "aside" })],
+            [...chain(20_000), aside, loop],
+        );
+        const started = performance.now();
+        const touched = service.applyLiveOp({ op: "delete-asset-folder", category: AssetCategory.Image, folderId: "level-0", recursive: true });
+        expect(performance.now() - started).toBeLessThan(1000);
+        expect(Object.keys(groupMap[AssetCategory.Image]).sort()).toEqual(["aside", "loop"]);
+        expect(touched).toEqual([{ of: "assets", assetType: AssetType.Image }]);
+    });
+
+    it("finds the same files under a folder when the author empties it by hand", () => {
+        const { service } = createHarness(
+            [asset("deep", AssetType.Image, { groupId: "level-19999" }), asset("top", AssetType.Image, { groupId: "level-0" }), asset("kept", AssetType.Image)],
+            chain(20_000),
+        );
+        const manager = (service as unknown as { groupAssetsManager: GroupAssetsManager }).groupAssetsManager;
+        const started = performance.now();
+        const found = manager.collectGroupAssets(AssetCategory.Image, "level-0", true);
+        expect(performance.now() - started).toBeLessThan(1000);
+        expect(found.map(record => record.id).sort()).toEqual(["deep", "top"]);
+        expect(manager.collectGroupAssets(AssetCategory.Image, "level-0").map(record => record.id)).toEqual(["top"]);
     });
 });

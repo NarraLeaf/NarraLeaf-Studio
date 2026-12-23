@@ -25,6 +25,7 @@ import { SCRIPTS_DIR, isScriptSourcePath } from "@shared/project/scriptsDirector
 import { IPCMessageType } from "@shared/types/ipc";
 import { IPCEventType, IPCEvents, RequestStatus } from "@shared/types/ipcEvents";
 import type { ExternalScriptEditor } from "@shared/types/scriptEditors";
+import { planFolderReveal } from "../../../utils/folderReveal";
 import { refuseDistrustedWindow } from "../../../utils/projectTrustGate";
 import { requireWindowProject } from "../../../utils/windowProject";
 import { AppWindow } from "../appWindow";
@@ -70,14 +71,14 @@ export class ProjectOpenScriptHandler extends IPCHandler<IPCEventType.projectOpe
                     shell.showItemInFolder(file);
                     return;
                 }
-                await openWithSystem(directory);
+                await showFolder(directory);
                 return;
             }
 
-            // The OS association, handed the folder rather than the file: `.ts` is registered to a
-            // media player on many Windows machines, and a folder is unambiguous everywhere.
+            // The file manager again, handed the folder rather than the file: `.ts` is registered to
+            // a media player on many Windows machines, and a folder is unambiguous everywhere.
             if (target === "system") {
-                await openWithSystem(directory);
+                await showFolder(directory);
                 return;
             }
 
@@ -96,9 +97,26 @@ export class ProjectOpenScriptHandler extends IPCHandler<IPCEventType.projectOpe
     }
 }
 
-/** `openPath` answers with a message rather than throwing, and an empty string means it worked. */
-async function openWithSystem(target: string): Promise<void> {
-    const failure = await shell.openPath(target);
+/**
+ * Show the scripts folder in the file manager.
+ *
+ * ⚠ **Never in a form the desktop might run.** `scripts` is a name inside the project, so what is at
+ * that name is the project's to choose - a link to anywhere, or on macOS a folder that is an
+ * application, which starts when it is opened. How it may be shown is worked out in
+ * `folderReveal.ts`: selected in the project folder on macOS, opened elsewhere and only as the real
+ * directory it is.
+ */
+async function showFolder(directory: string): Promise<void> {
+    const reveal = await planFolderReveal(directory, process.platform);
+    if (reveal === null) {
+        throw new Error(`Refusing to open what is not a folder of this project: ${directory}`);
+    }
+    if (reveal.how === "select") {
+        shell.showItemInFolder(reveal.path);
+        return;
+    }
+    // `openPath` answers with a message rather than throwing, and an empty string means it worked.
+    const failure = await shell.openPath(reveal.path);
     if (failure) {
         throw new Error(failure);
     }

@@ -142,11 +142,7 @@ function storeEntry(entry: SidechatEntry): StoredEntry {
         };
     }
     const { error, ...view } = entry.view;
-    const storedView = {
-        ...view,
-        tools: view.tools.map(({ approval: _approval, ...tool }) => tool),
-    };
-    return { kind: "agent", view: error ? { ...storedView, error: { kind: error.kind, message: error.message } } : storedView };
+    return { kind: "agent", view: error ? { ...view, error: { kind: error.kind, message: error.message } } : view };
 }
 
 /**
@@ -252,7 +248,7 @@ function restoreEntry(entry: StoredEntry): SidechatEntry {
         };
     }
     const { error, ...view } = entry.view;
-    const tools: SidechatToolCall[] = view.tools.map(({ approval: _approval, ...tool }) => tool.state === "awaiting_approval"
+    const tools: SidechatToolCall[] = view.tools.map(tool => tool.state === "awaiting_approval"
         ? { ...tool, state: "failed" as const, code: "declined", message: "The conversation stopped before this change was approved." }
         : tool);
     const restored: Omit<SidechatTurnView, "error"> = {

@@ -545,6 +545,15 @@ export const workspace = {
                 allowOnce: "允许一次",
                 allowSession: "本会话始终允许",
                 deny: "拒绝",
+                allow: "允许",
+                correct: "指正后继续",
+                correctionPlaceholder: "说明存在的问题与修改方式",
+                sendCorrection: "发送指正",
+                back: "返回",
+                change: "修改内容",
+                changeLines: {
+                    other: "{count} 行",
+                },
             },
             pluginNetwork: {
                 title: "允许向该地址发送请求？",

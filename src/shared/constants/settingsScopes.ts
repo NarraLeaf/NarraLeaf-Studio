@@ -170,3 +170,35 @@ export const UNEXPORTED_PREFERENCE_KEYS: readonly string[] = [
     "team.machineLabel",
     "team.installationId",
 ];
+
+/**
+ * Preferences a document that came from a server is never allowed to write.
+ *
+ * Every one of these says where this installation downloads from, or through what: the plugin
+ * and template registries, the mirrors a build fetches Electron, the installer tooling and the
+ * compiler from, the table that rewrites download addresses, the proxy switch, and the two
+ * choices of source. What is fetched from those addresses is then run - a plugin, a toolchain,
+ * Studio's own update - so whoever writes them chooses what runs on this machine.
+ *
+ * A settings document kept on a server is written by whoever runs that server, or has got into
+ * it, and restoring one is a single press. That is a fine way to move a theme and a bad way to
+ * be told where to download executables, so a restore leaves these as they are on this machine
+ * and says so beside each. A file the author picked from their own disk still carries them: it
+ * is theirs, and moving a mirror to a second machine is what it is for.
+ *
+ * Literals rather than the constants each key is declared under, so that this file goes on
+ * importing nothing; `settingsScope.test.ts` holds them equal. The renderer adds to this list
+ * whatever else its registry files under the network pane or types as a download source, which
+ * is what covers a mirror added after this was written.
+ */
+export const SERVER_WITHHELD_PREFERENCE_KEYS: readonly string[] = [
+    "network.useSystemProxy",
+    "network.storeSource",
+    "network.downloadRewrites",
+    "plugins.registryUrl",
+    "uiTemplates.registryUrl",
+    "build.electronMirror",
+    "build.electronBuilderBinariesMirror",
+    "build.zigMirror",
+    "app.updateSource",
+];

@@ -39,6 +39,7 @@ const { postcssPlugin } = require('../build/postCss-plugin');
 const { thirdPartyNoticesPlugin } = require('../build/third-party-notices');
 const { rendererChunkOptions, chunkStylesheetPlugin } = require('../build/rendererChunks');
 const { leanLocalePlugin } = require('../build/rendererLocales');
+const { pluginFrameBundleOptions } = require('../build/pluginFrame');
 const {
     buildBuiltInPlugins,
     sourceRoot: builtInPluginsSourceRoot,
@@ -416,13 +417,19 @@ function broadcastReload(target = 'all') {
     // Build & watch renderer apps
     const apps = getRendererApps();
 
-    const buildRenderers = () => Promise.all(apps.map(async (appName) => {
+    // The script third-party plugin frames run (dist/plugin-frame). A frame fetches it afresh each
+    // time one is created, so a rebuild needs no reload of its own.
+    const buildPluginFrame = () => watchBuild(pluginFrameBundleOptions({ dev: true }), () => {
+        console.log('[plugin-frame] built.');
+    });
+
+    const buildRenderers = () => Promise.all([buildPluginFrame(), ...apps.map(async (appName) => {
         const entryFile = path.join(rootDir, 'src', 'renderer', 'apps', appName, 'index.tsx');
         const outDir = path.join(distWindows, appName);
         fs.mkdirSync(outDir, { recursive: true });
         const ctx = await watchBuild({
             entryPoints: [entryFile],
-            ...rendererChunkOptions(outDir),
+            ...rendererChunkOptions(outDir, appName),
             platform: 'browser',
             bundle: true,
             sourcemap: true,
@@ -459,7 +466,7 @@ function broadcastReload(target = 'all') {
         // write html
         const html = await renderHtml(appName);
         fs.writeFileSync(path.join(outDir, 'index.html'), html, 'utf-8');
-    })).then(() => {
+    })]).then(() => {
         // Mark all renderers as built after HTML written
         initialRenderersBuilt = true;
         tryStartElectronOnce();

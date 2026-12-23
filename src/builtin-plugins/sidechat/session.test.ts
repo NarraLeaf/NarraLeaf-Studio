@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type {
     AgentCallResult,
-    PluginAgentApprovalRequest,
-    PluginAgentApprovalResponse,
+    PluginAgentApprovalNotice,
     PluginApp,
     PluginAgentToolSummary,
     PluginNetworkFrame,
@@ -60,8 +59,7 @@ function makeApp(options: { frozen?: boolean; storageFails?: boolean; secrets?: 
     const toolCancels = { count: 0 };
     const secretSets: { name: string; label: string }[] = [];
     const frameHandlers: ((frame: PluginNetworkFrame) => void)[] = [];
-    const approvalHandlers: ((request: PluginAgentApprovalRequest) => void)[] = [];
-    const approvalResponses: PluginAgentApprovalResponse[] = [];
+    const approvalHandlers: ((notice: PluginAgentApprovalNotice) => void)[] = [];
     const approvalSubscriptions: { cancel: ReturnType<typeof vi.fn> }[] = [];
     const stored = options.secrets ? options.secrets.map(secret => ({ ...secret })) : [];
 
@@ -125,15 +123,11 @@ function makeApp(options: { frozen?: boolean; storageFails?: boolean; secrets?: 
                 toolCalls.push(call);
                 return answer({ ok: true, content: [{ type: "text", text: "ran" }] } as AgentCallResult);
             }),
-            onApproval: vi.fn((handler: (request: PluginAgentApprovalRequest) => void) => {
+            onAwaitingApproval: vi.fn((handler: (notice: PluginAgentApprovalNotice) => void) => {
                 approvalHandlers.push(handler);
                 const subscription = { cancel: vi.fn() };
                 approvalSubscriptions.push(subscription);
                 return subscription;
-            }),
-            respondApproval: vi.fn(async (response: PluginAgentApprovalResponse) => {
-                approvalResponses.push(response);
-                return answer(undefined);
             }),
             state: vi.fn(async () => answer({ fullAccess: options.fullAccess ?? false })),
             setFullAccess: vi.fn(async (on: boolean) => answer({ fullAccess: on })),
@@ -188,7 +182,6 @@ function makeApp(options: { frozen?: boolean; storageFails?: boolean; secrets?: 
         secretSets,
         frameHandlers,
         approvalHandlers,
-        approvalResponses,
         approvalSubscriptions,
         agent,
         storage,
@@ -831,7 +824,7 @@ describe("sending a message", () => {
         expect(sent[0].headers).toMatchObject({ "x-custom": "custom-value" });
         const body = JSON.parse(sent[0].body ?? "{}") as Record<string, unknown>;
         expect(body).toMatchObject({ reasoning_effort: "low", max_completion_tokens: 2048 });
-        expect(agent.tools.onApproval).toHaveBeenCalledTimes(1);
+        expect(agent.tools.onAwaitingApproval).toHaveBeenCalledTimes(1);
     });
 
     it("fetches models for a saved provider through its auth and custom headers", async () => {
@@ -877,16 +870,14 @@ describe("sending a message", () => {
         expect(sent[0].headers).toMatchObject({ "x-draft": "yes" });
     });
 
-    it("sends an approval answer to the host and reports a host refusal", async () => {
-        const { app, agent, approvalResponses } = makeApp();
+    it("has nothing that answers a write question: the host asks in its own window", async () => {
+        const { app, agent } = makeApp();
         const session = new SidechatSession(app);
         await session.load();
-        const response = { approvalId: "approval-1", decision: "correct" as const, correction: "Change the ending." };
-        expect(await session.respondApproval(response)).toBe(true);
-        expect(approvalResponses).toEqual([response]);
-        agent.tools.respondApproval = vi.fn(async () => ({ success: false as const, error: "That approval request is no longer pending." })) as unknown as typeof agent.tools.respondApproval;
-        expect(await session.respondApproval(response)).toBe(false);
-        expect(session.getSnapshot().error?.kind).toBe("host");
+        // The session is what the panel can reach. If either of these comes back, a card in the
+        // workspace page can allow a write again, and so can any other plugin in that page.
+        expect("respondApproval" in session).toBe(false);
+        expect("respondApproval" in agent.tools).toBe(false);
     });
 
     it("stops when the host refuses to list the tools", async () => {

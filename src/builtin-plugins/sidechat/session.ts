@@ -22,8 +22,7 @@
 
 import type {
     AgentCallResult,
-    PluginAgentApprovalRequest,
-    PluginAgentApprovalResponse,
+    PluginAgentApprovalNotice,
     PluginAgentToolSummary,
     PluginApp,
 } from "narraleaf-studio/plugin";
@@ -706,22 +705,6 @@ export class SidechatSession {
         }
     }
 
-    /** Answer an approval card main put in the chat. Nothing is written until main receives `allow`. */
-    public async respondApproval(response: PluginAgentApprovalResponse): Promise<boolean> {
-        try {
-            const answer = await this.host.tools.respondApproval(response);
-            if (!answer.success) {
-                this.patch({ error: new SidechatError("host", answer.error ?? "Studio refused the request") });
-                return false;
-            }
-            this.patch({ error: null });
-            return true;
-        } catch (error) {
-            this.patch({ error: toSidechatError(error) });
-            return false;
-        }
-    }
-
     /** Send one message and let the agent work until it is done, stopped or failed. */
     public async send(
         text: string,
@@ -789,7 +772,7 @@ export class SidechatSession {
                 list: async () => listed,
                 call: (call: { name: string; args?: Record<string, unknown> }) => this.host.tools.call(call) as Promise<HostAnswer<AgentCallResult>>,
                 cancel: () => this.host.tools.cancel(),
-                onApproval: (handler: (request: PluginAgentApprovalRequest) => void) => this.host.tools.onApproval(handler),
+                onAwaitingApproval: (handler: (notice: PluginAgentApprovalNotice) => void) => this.host.tools.onAwaitingApproval(handler),
             };
             await runExchange({
                 protocol: providerConfig.protocol,

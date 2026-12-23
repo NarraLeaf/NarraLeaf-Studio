@@ -5,6 +5,8 @@ import {
     isWholeFilePath,
     type TeamFileContent,
 } from "@shared/authority/project";
+import { REMOTE_ASSET_MAX_BYTES } from "@shared/constants/remoteAsset";
+import { TEAM_DOC_INTENT_LIMIT } from "@shared/types/team";
 
 /**
  * The files of a team project that have no finer operations, kept in step with the server whole.
@@ -52,8 +54,87 @@ export type TeamFilePorts = {
 /** A file's content as the server holds or sends it, decoded; null for no file. */
 export type TeamFileBytes = Uint8Array | null;
 
+/**
+ * Whether a transfer's id is one a transfer can have: letters, digits, `-` and `_`.
+ *
+ * This window mints a UUID for each of its own. One that arrives is another machine's to choose,
+ * and it ends up in the name of a file on this one - the scratch file a transfer is brought down
+ * into - so it is held to a shape that cannot be more than one path segment, or a name the
+ * filesystem keeps for something else.
+ */
+export function isTransferId(value: unknown): value is string {
+    return typeof value === "string" && /^[A-Za-z0-9_-]+$/.test(value);
+}
+
 /** One file whose content differs from what this window and the server last agreed. */
 export type TeamFileChange = { path: string; bytes: TeamFileBytes };
+
+/**
+ * The most a file the server holds itself - a document, or a file small enough to travel inline -
+ * may come to when it is read a chunk at a time.
+ *
+ * ⚠ **A backstop, and deliberately not one of the inline limits below.** Those bound what this side
+ * sends inline; how large a file a server goes on holding whole, rather than naming by its digest,
+ * is the server's own figure and is written nowhere in this tree, so a ceiling taken from them
+ * could leave a project that cannot be opened. This is {@link REMOTE_ASSET_MAX_BYTES} instead, the
+ * most Studio takes from another machine as one file anywhere else, and far past any document a
+ * Studio can parse. The working bound is the size the server announced: see {@link ChunkedFile}.
+ */
+export const TEAM_FILE_READ_LIMIT = REMOTE_ASSET_MAX_BYTES;
+
+/**
+ * One file as it arrives from the server a chunk at a time, held to what was announced for it.
+ *
+ * Every answer carries the chunk and the size of the whole file. The loops that read one used to
+ * take the size afresh from each answer and stop when the bytes reached it - so a server that kept
+ * raising it was read for as long as it cared to send, into memory, and a chunk longer than the
+ * file was kept whole. Here the first answer's size is the file's: it may not pass `limit`, no later
+ * answer may state another, and no chunk may take the total past it.
+ */
+export class ChunkedFile {
+    private readonly chunks: Uint8Array[] = [];
+    private total = 0;
+    private size: number | null = null;
+
+    /** `limit`: the most this file may come to - a size somebody already stated, or the ceiling. */
+    public constructor(private readonly limit: number = TEAM_FILE_READ_LIMIT) {}
+
+    /** Where the next chunk starts. */
+    public get offset(): number {
+        return this.total;
+    }
+
+    /**
+     * Take one answer: its chunk, and the size it announced for the whole file. `more` asks for the
+     * chunk at {@link offset}, `whole` is the end of the file, and `refused` is a file that is not
+     * the one announced, of which nothing is to be kept.
+     */
+    public take(announced: number | undefined, bytes: Uint8Array): "more" | "whole" | "refused" {
+        if (this.size === null) {
+            // An answer that states no size is the whole file, as it always was.
+            const size = announced ?? bytes.length;
+            if (!Number.isSafeInteger(size) || size < 0 || size > this.limit) return "refused";
+            this.size = size;
+        } else if (announced !== undefined && announced !== this.size) {
+            return "refused";
+        }
+        this.total += bytes.length;
+        if (this.total > this.size) return "refused";
+        this.chunks.push(bytes);
+        // An empty chunk ends a file early, as it always did: a server with no more to give.
+        return this.total === this.size || bytes.length === 0 ? "whole" : "more";
+    }
+
+    public bytes(): Uint8Array {
+        const out = new Uint8Array(this.total);
+        let at = 0;
+        for (const chunk of this.chunks) {
+            out.set(chunk, at);
+            at += chunk.length;
+        }
+        return out;
+    }
+}
 
 /** An asset file's entry in a manifest: content-addressed, so being there is all there is to know. */
 export const PRESENT = "*";
@@ -61,6 +142,8 @@ export const PRESENT = "*";
 /** The largest text a file travels inline as; larger, or binary past {@link INLINE_BINARY}, goes as a transfer. */
 const INLINE_TEXT = 64 * 1024;
 const INLINE_BINARY = 48 * 1024;
+/** And the most that text may come to once written as JSON, which is how an edit is measured: quotes and line ends grow. */
+const INLINE_TEXT_AS_JSON = TEAM_DOC_INTENT_LIMIT - 8 * 1024;
 
 /** Whether a path is one of the asset library's content files. */
 export function isAssetContentPath(path: string): boolean {
@@ -122,7 +205,11 @@ export async function changesSince(
     }
     for (const path of reference.keys()) {
         if (now.has(path) || isAssetContentPath(path)) continue;
-        if (scope === "whole" && !isWholeFilePath(path)) continue;
+        // A path the scope no longer admits is not a file that was removed. What was agreed may
+        // have been written by a Studio that shared more than this one does (a name Windows reads
+        // as another file, say); it is absent from `now` because it is not looked at, and reporting
+        // it would send its deletion to everybody who still holds it.
+        if (scope === "whole" ? !isWholeFilePath(path) : !isReplayedWhole(path)) continue;
         changes.push({ path, bytes: null });
     }
     return changes;
@@ -140,7 +227,7 @@ export async function contentFor(ports: TeamFilePorts, path: string, bytes: Team
     if (document) {
         return text === null ? "unsendable" : { encoding: "utf8", data: text };
     }
-    if (text !== null && bytes.length <= INLINE_TEXT) return { encoding: "utf8", data: text };
+    if (text !== null && bytes.length <= INLINE_TEXT && new TextEncoder().encode(JSON.stringify(text)).length <= INLINE_TEXT_AS_JSON) return { encoding: "utf8", data: text };
     if (bytes.length <= INLINE_BINARY) return { encoding: "base64", data: encodeBase64(bytes) };
     const offered = await ports.offer(path, bytes);
     return offered === null ? "unsendable" : { blob: offered };

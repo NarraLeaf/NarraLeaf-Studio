@@ -10,6 +10,7 @@ import {
 } from "@shared/types/story";
 import { sceneRuntimeName } from "@shared/types/story/sceneRuntimeName";
 import { RendererError } from "@shared/utils/error";
+import { isForbiddenRecordKey, ownEntry } from "@shared/utils/recordKeys";
 import {
     deleteBlockFromScene,
     insertBlockInScene,
@@ -84,7 +85,7 @@ export function applyStoryOpToDocument(
             );
             return CHANGED;
         case "set-block-disabled": {
-            const block = sceneOrThrow(document, op.sceneId).blocks[op.blockId];
+            const block = ownEntry(sceneOrThrow(document, op.sceneId).blocks, op.blockId);
             if (!block) {
                 return UNCHANGED;
             }
@@ -96,7 +97,7 @@ export function applyStoryOpToDocument(
             return CHANGED;
         }
         case "rename-scene": {
-            const scene = document.scenes[op.sceneId];
+            const scene = ownEntry(document.scenes, op.sceneId);
             if (!scene) {
                 return UNCHANGED;
             }
@@ -111,7 +112,7 @@ export function applyStoryOpToDocument(
             return CHANGED;
         }
         case "set-entry-scene":
-            if (op.sceneId && !document.scenes[op.sceneId]) {
+            if (op.sceneId && !ownEntry(document.scenes, op.sceneId)) {
                 throw new RendererError(`Scene not found: ${op.sceneId}`);
             }
             document.entrySceneId = op.sceneId ?? undefined;
@@ -137,6 +138,11 @@ export function applyStoryOpToDocument(
         }
         case "create-scene": {
             const scene = op.scene;
+            // Refused before the chapter lists are touched: a scene named in one of them and filed
+            // nowhere is a row the outline draws and nothing can open.
+            if (isForbiddenRecordKey(scene.id)) {
+                return UNCHANGED;
+            }
             let target = op.chapterId === null
                 ? undefined
                 : document.chapters.find(item => item.id === op.chapterId);
@@ -163,7 +169,7 @@ export function applyStoryOpToDocument(
             return CHANGED;
         }
         case "delete-scene": {
-            if (!document.scenes[op.sceneId]) {
+            if (!ownEntry(document.scenes, op.sceneId)) {
                 return UNCHANGED;
             }
             delete document.scenes[op.sceneId];
@@ -179,7 +185,7 @@ export function applyStoryOpToDocument(
             return CHANGED;
         }
         case "update-scene": {
-            const scene = document.scenes[op.sceneId];
+            const scene = ownEntry(document.scenes, op.sceneId);
             if (!scene) {
                 return UNCHANGED;
             }
@@ -208,7 +214,7 @@ export function applyStoryOpToDocument(
             const targetChapter = op.chapterId === null
                 ? undefined
                 : document.chapters.find(chapter => chapter.id === op.chapterId);
-            if ((op.chapterId !== null && !targetChapter) || !document.scenes[op.sceneId]) {
+            if ((op.chapterId !== null && !targetChapter) || !ownEntry(document.scenes, op.sceneId)) {
                 return UNCHANGED;
             }
             for (const chapter of document.chapters) {
@@ -232,7 +238,7 @@ export function applyStoryOpToDocument(
             return CHANGED;
         }
         case "set-scene-snapshots": {
-            const scene = document.scenes[op.sceneId];
+            const scene = ownEntry(document.scenes, op.sceneId);
             if (!scene) {
                 return UNCHANGED;
             }
@@ -240,7 +246,7 @@ export function applyStoryOpToDocument(
             return CHANGED;
         }
         case "set-scene-layers": {
-            const scene = document.scenes[op.sceneId];
+            const scene = ownEntry(document.scenes, op.sceneId);
             if (!scene) {
                 return UNCHANGED;
             }
@@ -253,6 +259,10 @@ export function applyStoryOpToDocument(
             return CHANGED;
         }
         case "create-chapter": {
+            // Whole or not at all, for the reason `create-scene` gives: the chapter names its scenes.
+            if ((op.scenes ?? []).some(scene => isForbiddenRecordKey(scene.id))) {
+                return UNCHANGED;
+            }
             if (!document.chapters.some(item => item.id === op.chapter.id)) {
                 const at = op.beforeChapterId === null
                     ? -1
@@ -266,7 +276,7 @@ export function applyStoryOpToDocument(
             for (const scene of op.scenes ?? []) {
                 document.scenes[scene.id] = scene as StoryScene;
             }
-            if (op.entry !== undefined && document.scenes[op.entry]) {
+            if (op.entry !== undefined && ownEntry(document.scenes, op.entry)) {
                 document.entrySceneId = op.entry;
             }
             return CHANGED;
@@ -289,7 +299,7 @@ export function applyStoryOpToDocument(
             for (const sceneId of chapter.sceneIds) {
                 delete document.scenes[sceneId];
             }
-            if (document.entrySceneId && !document.scenes[document.entrySceneId]) {
+            if (document.entrySceneId && !ownEntry(document.scenes, document.entrySceneId)) {
                 document.entrySceneId = firstSceneId(document);
             }
             return CHANGED;
@@ -354,7 +364,7 @@ export function firstSceneId(document: StoryDocument): StorySceneId | undefined 
 }
 
 function sceneOrThrow(document: StoryDocument, sceneId: StorySceneId): StoryScene {
-    const scene = document.scenes[sceneId];
+    const scene = ownEntry(document.scenes, sceneId);
     if (!scene) {
         throw new RendererError(`Scene not found: ${sceneId}`);
     }

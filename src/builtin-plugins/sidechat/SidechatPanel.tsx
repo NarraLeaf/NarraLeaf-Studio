@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, CircleDashed, Clapperboard, Component, Eye, FileText, Hash, History, Image as ImageIcon, LayoutTemplate, Loader, Loader2, LoaderCircle, LoaderPinwheel, Package, Plus, Settings, ShieldAlert, Square, Trash2, UserRound, WandSparkles, Workflow, X } from "lucide-react";
-import { ui, type PluginAgentApprovalRequest, type PluginAgentApprovalResponse, type PluginApp, type PluginReference, type PluginReferenceCandidate } from "narraleaf-studio/plugin";
+import { ui, type PluginApp, type PluginReference, type PluginReferenceCandidate } from "narraleaf-studio/plugin";
 import {
     MAX_MESSAGE_ATTACHMENTS,
     MAX_MESSAGE_IMAGES,
@@ -36,9 +36,10 @@ import { filterReferenceCandidates, mentionAt, referenceKey, SidechatReferenceSt
  * and not from anything this component decides.
  *
  * What the author is told is kept to what they need to act: the state of a call, a failure in
- * words, and how much the conversation cost. For this built-in plugin, main draws a write question
- * as an approval card in this chat and waits for a one-time answer; main still owns the pending
- * write and only runs it when the answer is `allow`. Other plugins keep Studio's native window.
+ * words, and how much the conversation cost. A write is put to the author in a window of Studio's
+ * own, as it is for every plugin: this panel is drawn in the workspace page, which any enabled
+ * plugin can read and click, so it shows that a change is waiting and never the question. Do not
+ * draw an allow button here.
  *
  * Comments in English per project convention.
  */
@@ -92,151 +93,6 @@ function ToolRow({ tool, tr }: { tool: SidechatToolCall; tr: SidechatTranslator 
                 <div className="truncate text-xs text-fg">{tool.title}</div>
                 <div className="text-2xs leading-4 text-fg-subtle">{label}</div>
                 {tool.message && !notRun ? <div className="mt-0.5 break-words text-2xs leading-4 text-fg-muted">{tool.message}</div> : null}
-            </div>
-        </div>
-    );
-}
-
-/** One write question from main. The card only collects the answer; main still owns the write. */
-function ApprovalCard({
-    approval,
-    title,
-    tr,
-    onRespond,
-}: {
-    approval: PluginAgentApprovalRequest;
-    title: string;
-    tr: SidechatTranslator;
-    onRespond: (response: PluginAgentApprovalResponse) => Promise<boolean>;
-}) {
-    const [mode, setMode] = useState<"actions" | "correct">("actions");
-    const [correction, setCorrection] = useState("");
-    const [busy, setBusy] = useState(false);
-    const [result, setResult] = useState<"allowed" | "denied" | "corrected" | null>(null);
-    const [failed, setFailed] = useState(false);
-
-    const respond = async (decision: PluginAgentApprovalResponse["decision"], text?: string) => {
-        if (busy || result !== null) {
-            return;
-        }
-        setBusy(true);
-        setFailed(false);
-        const ok = await onRespond({
-            approvalId: approval.approvalId,
-            decision,
-            ...(text !== undefined ? { correction: text } : {}),
-        });
-        setBusy(false);
-        if (!ok) {
-            setFailed(true);
-            return;
-        }
-        setResult(decision === "allow" ? "allowed" : decision === "deny" ? "denied" : "corrected");
-    };
-
-    const resultLabel = result === "allowed"
-        ? tr.t("allowedContinuing")
-        : result === "denied"
-            ? tr.t("denied")
-            : result === "corrected"
-                ? tr.t("correctionSent")
-                : "";
-
-    return (
-        <div
-            className="min-w-0 rounded-md border border-warning/40 bg-warning/5 p-2.5"
-            data-sidechat-approval={approval.approvalId}
-            aria-busy={busy}
-        >
-            <div className="flex min-w-0 items-start gap-2">
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
-                <div className="min-w-0 flex-1">
-                    <div className="text-xs font-medium text-fg">{tr.t("approvalTitle")}</div>
-                    <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-2xs leading-4 text-fg-subtle">
-                        <span className="text-fg-muted">{title}</span>
-                        <span>{tr.t("approvalProject", { project: approval.project })}</span>
-                    </div>
-                    {approval.summary ? (
-                        <div className="mt-1 break-words text-xs leading-5 text-fg">{approval.summary}</div>
-                    ) : null}
-                    {approval.detail ? (
-                        <div className="mt-2">
-                            <div className="mb-1 text-2xs text-fg-subtle">{tr.t("approvalProposed")}</div>
-                            <pre
-                                className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md border border-edge bg-fill-subtle px-2 py-1.5 font-mono text-2xs leading-4 text-fg"
-                                tabIndex={0}
-                            >
-                                {approval.detail}
-                            </pre>
-                        </div>
-                    ) : null}
-                    {result ? (
-                        <div
-                            className={"mt-2 flex items-center gap-1.5 text-xs " + (result === "allowed" ? "text-success" : "text-fg-muted")}
-                            role="status"
-                            data-sidechat-approval-result={result}
-                        >
-                            {result === "allowed"
-                                ? <Check className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                                : result === "denied"
-                                    ? <X className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                                    : <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />}
-                            <span>{resultLabel}</span>
-                        </div>
-                    ) : mode === "correct" ? (
-                        <div className="mt-2 flex min-w-0 flex-col gap-2">
-                            <ui.TextArea
-                                size="sm"
-                                rows={3}
-                                fullWidth
-                                maxLength={4000}
-                                value={correction}
-                                placeholder={tr.t("correctionPlaceholder")}
-                                aria-label={tr.t("correctionPlaceholder")}
-                                onChange={event => setCorrection(event.target.value)}
-                                autoFocus
-                            />
-                            <div className="flex items-center justify-end gap-1.5">
-                                <ui.Button
-                                    variant="ghost"
-                                    size="sm"
-                                    disabled={busy}
-                                    onClick={() => {
-                                        setMode("actions");
-                                        setFailed(false);
-                                    }}
-                                >
-                                    {tr.t("back")}
-                                </ui.Button>
-                                <ui.Button
-                                    variant="primary"
-                                    size="sm"
-                                    disabled={busy || correction.trim() === ""}
-                                    onClick={() => void respond("correct", correction.trim())}
-                                >
-                                    {tr.t("sendCorrection")}
-                                </ui.Button>
-                            </div>
-                        </div>
-                    ) : (
-                        <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
-                            <ui.Button variant="secondary" size="sm" disabled={busy} onClick={() => void respond("deny")}>
-                                {tr.t("deny")}
-                            </ui.Button>
-                            <ui.Button variant="secondary" size="sm" disabled={busy} onClick={() => setMode("correct")}>
-                                {tr.t("correct")}
-                            </ui.Button>
-                            <ui.Button variant="primary" size="sm" disabled={busy} onClick={() => void respond("allow")}>
-                                {tr.t("allow")}
-                            </ui.Button>
-                        </div>
-                    )}
-                    {failed ? (
-                        <div className="mt-1 text-2xs leading-4 text-danger" role="status">
-                            {tr.t("approvalFailed")}
-                        </div>
-                    ) : null}
-                </div>
             </div>
         </div>
     );
@@ -445,7 +301,7 @@ function MinimalProcess({
 }) {
     const [open, setOpen] = useState(false);
     const thinking = view.thinking.trim();
-    const plainTools = view.tools.filter(tool => !(tool.state === "awaiting_approval" && tool.approval));
+    const plainTools = view.tools.filter(tool => tool.state !== "awaiting_approval");
     const canExpand = thinking !== "" || plainTools.length > 0;
     const parts: string[] = [];
     if (thinking !== "") {
@@ -543,34 +399,25 @@ function AgentTurn({
     view,
     tr,
     displayMode,
-    onRespondApproval,
     startedAt = null,
 }: {
     view: SidechatTurnView;
     tr: SidechatTranslator;
     displayMode: SidechatDisplayMode;
-    onRespondApproval: (response: PluginAgentApprovalResponse) => Promise<boolean>;
     /** When the exchange being drawn started; null for a turn that is not running. */
     startedAt?: number | null;
 }) {
-    // While a card is waiting for the author, the activity spinner would claim the model is still
-    // calling a tool. The card itself is the state to read until an answer is sent.
-    const approvalTools = view.tools.filter(tool => tool.state === "awaiting_approval" && tool.approval);
-    const plainTools = view.tools.filter(tool => !(tool.state === "awaiting_approval" && tool.approval));
+    // While Studio's window is waiting for the author, the activity spinner would claim the model
+    // is still calling a tool. The waiting row is the state to read until the window is answered,
+    // and it stays outside the folded list so it is on screen in every display mode.
+    const approvalTools = view.tools.filter(tool => tool.state === "awaiting_approval");
+    const plainTools = view.tools.filter(tool => tool.state !== "awaiting_approval");
     const awaitingApproval = approvalTools.length > 0;
     const thinking = view.thinking.trim() !== "";
     const hasProcess = thinking || view.tools.length > 0;
     const finalSummary = finishedSummary(view, tr);
     const modified = Array.from(new Set(view.tools.flatMap(tool => tool.targets ?? [])));
-    const approvalCards = approvalTools.map(tool => tool.approval ? (
-        <ApprovalCard
-            key={`${tool.id}:${tool.approval.approvalId}`}
-            approval={tool.approval}
-            title={tool.title}
-            tr={tr}
-            onRespond={onRespondApproval}
-        />
-    ) : null);
+    const waitingRows = approvalTools.map(tool => <ToolRow key={tool.id} tool={tool} tr={tr} />);
     return (
         <div className="flex min-w-0 flex-col gap-2" aria-busy={view.state === "streaming"} data-sidechat-turn-state={view.state} data-sidechat-display-mode={displayMode}>
             {displayMode === "detailed" ? (
@@ -584,17 +431,7 @@ function AgentTurn({
                             durationMs={view.durationMs}
                         />
                     ) : null}
-                    {view.tools.map(tool => tool.state === "awaiting_approval" && tool.approval
-                        ? (
-                            <ApprovalCard
-                                key={`${tool.id}:${tool.approval.approvalId}`}
-                                approval={tool.approval}
-                                title={tool.title}
-                                tr={tr}
-                                onRespond={onRespondApproval}
-                            />
-                        )
-                        : <ToolRow key={tool.id} tool={tool} tr={tr} />)}
+                    {view.tools.map(tool => <ToolRow key={tool.id} tool={tool} tr={tr} />)}
                 </>
             ) : displayMode === "standard" ? (
                 <>
@@ -607,7 +444,7 @@ function AgentTurn({
                             durationMs={view.durationMs}
                         />
                     ) : null}
-                    {approvalCards}
+                    {waitingRows}
                     {plainTools.length > 0 ? <ToolCallsBlock tools={plainTools} tr={tr} defaultOpen={false} /> : null}
                 </>
             ) : (
@@ -615,7 +452,7 @@ function AgentTurn({
                     {view.state === "streaming" || hasProcess || finalSummary !== null
                         ? <MinimalProcess view={view} tr={tr} startedAt={startedAt} />
                         : null}
-                    {approvalCards}
+                    {waitingRows}
                 </>
             )}
             {displayMode !== "minimal" && finalSummary !== null ? (
@@ -641,12 +478,10 @@ function Entry({
     entry,
     tr,
     displayMode,
-    onRespondApproval,
 }: {
     entry: SidechatEntry;
     tr: SidechatTranslator;
     displayMode: SidechatDisplayMode;
-    onRespondApproval: (response: PluginAgentApprovalResponse) => Promise<boolean>;
 }) {
     if (entry.kind === "user") {
         const attachments = entry.attachments ?? [];
@@ -664,7 +499,6 @@ function Entry({
             view={entry.view}
             tr={tr}
             displayMode={displayMode}
-            onRespondApproval={onRespondApproval}
         />
     );
 }
@@ -1814,7 +1648,6 @@ export function SidechatPanel({
     const imageInputUnsupported = activeModel !== undefined
         && !activeModel.supportsImage
         && attachments.some(attachment => attachment.kind === "image");
-    const respondApproval = (response: PluginAgentApprovalResponse) => session.respondApproval(response);
     const changePermission = async (value: string) => {
         const full = value === "full";
         if (!snapshot.ready || full === snapshot.fullAccess || permissionBusy) {
@@ -1938,7 +1771,6 @@ export function SidechatPanel({
                                         entry={entry}
                                         tr={tr}
                                         displayMode={snapshot.displayMode}
-                                        onRespondApproval={respondApproval}
                                     />
                                 ))}
                             </div>
@@ -1949,7 +1781,6 @@ export function SidechatPanel({
                                         view={streaming.view}
                                         tr={tr}
                                         displayMode={snapshot.displayMode}
-                                        onRespondApproval={respondApproval}
                                         startedAt={snapshot.runStartedAt}
                                     />
                                 </div>

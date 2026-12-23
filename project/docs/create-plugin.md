@@ -304,6 +304,8 @@ Promise<() => void | Promise<void>>
 
 ## 贡献界面控件（`app.services.widgets`）
 
+> **第三方插件不能再从 studio 入口注册控件。** 第三方插件的 studio 入口在自己的帧里运行（见 [plugin.md](./plugin.md#studio-entry-在自己的帧里运行)），而控件的编辑面画在 Studio 的界面编辑器里，只有 Studio 自己的页面做得到：`app.services.widgets.register` 在帧里调用即抛错。本节的 studio 一半只适用于内建插件；runtime 一半（`app.game.widgets`）不变。
+
 一个 widget type 由 studio 入口注册作者化的那一半，runtime 入口注册游戏里画它的那一半，两边都要在
 manifest 的 `contributes.widgets` 里声明这个 type：
 

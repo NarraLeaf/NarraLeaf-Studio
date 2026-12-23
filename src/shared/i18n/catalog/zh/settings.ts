@@ -720,6 +720,7 @@ export const settings = {
         planSummary: "{change} 项将变更，{same} 项已相同，{skipped} 项跳过",
         skippedUnknown: "{key}：当前版本的 Studio 不支持此设置",
         skippedInvalid: "{key}：{reason}",
+        skippedKept: "{key}：保留本机的设置",
         team: {
             hint: "已登录 Team 时，可以把这些设置备份到服务器；换电脑后登录同一个账号即可恢复",
             server: "Team 服务器",

@@ -1,4 +1,5 @@
 import type { UpdateSourcePreference } from "@shared/constants/update";
+import { MANIFEST_SIGNATURE_SUFFIX, UpdateSignatureError, verifyUpdateManifest } from "./updateManifestSignature";
 import { compareVersions, isPrereleaseVersion } from "./updateVersions";
 
 /**
@@ -13,8 +14,11 @@ import { compareVersions, isPrereleaseVersion } from "./updateVersions";
  * There is no setting, because nobody can be expected to know which of the two their network
  * favours today. Both are asked for their newest version; when both have it, a few seconds of the
  * installer are downloaded from each at once and the faster one is used. When only one answers,
- * that one. Either way the bytes are checked against the sha512 in the feed beside them,
- * so the choice is about speed, never about trust in one host over the other.
+ * that one. Either way the bytes are checked against the sha512 in the feed beside them, and the
+ * feed against a signature neither host can make (`updateManifestSignature.ts`), so the choice is
+ * about speed, never about trust in one host over the other. A source whose feed does not verify
+ * has no version to offer: it is passed over while the other source has a signed one, and is the
+ * reason the check fails when there is nothing else.
  *
  * Both are read as a release *directory* - `.../releases/download/<tag>/` - rather than through
  * electron-updater's GitHub provider, for one reason that matters a great deal on a slow network:
@@ -43,7 +47,7 @@ export type UpdateFetch = (url: string, init?: { headers?: Record<string, string
 const OWNER_REPO = "NarraLeaf/NarraLeaf-Studio";
 const GITHUB = `https://github.com/${OWNER_REPO}`;
 const GITCODE = `https://gitcode.com/${OWNER_REPO}`;
-const GITCODE_LATEST_RELEASE_API = `https://api.gitcode.com/api/v5/repos/${OWNER_REPO}/releases/latest`;
+const GITCODE_RELEASES_API = `https://api.gitcode.com/api/v5/repos/${OWNER_REPO}/releases`;
 
 /**
  * The feed electron-updater reads on this platform: `latest.yml` on Windows, `latest-mac.yml` on
@@ -63,6 +67,9 @@ export function channelFile(
     }
     return "latest.yml";
 }
+
+/** A version as a release tag carries it; anything else in a feed's `version` is not put in a URL. */
+const RELEASE_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
 
 /** Long enough for a slow network to answer a few hundred bytes, short enough not to stall a check. */
 const ASK_TIMEOUT_MS = 15_000;
@@ -110,35 +117,125 @@ async function readText(fetcher: UpdateFetch, url: string, headers?: Record<stri
 }
 
 /**
+ * A feed's bytes as served, or null when it is not there. Bytes rather than text, because the
+ * signature is over exactly what the release holds and decoding is allowed to drop a byte-order mark.
+ */
+async function readFeedBytes(fetcher: UpdateFetch, url: string): Promise<Buffer | null> {
+    const response = await fetcher(url, { signal: AbortSignal.timeout(ASK_TIMEOUT_MS) });
+    if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        return null;
+    }
+    return Buffer.from(await response.arrayBuffer());
+}
+
+/** A verified feed's text, as `Response.text()` would have given it: without a byte-order mark. */
+function feedText(bytes: Buffer): string {
+    return bytes.toString("utf8").replace(/^\uFEFF/, "");
+}
+
+/**
+ * Check a feed against the signature beside it in its release; throws an `UpdateSignatureError`
+ * when there is none or it does not verify. A release without the file answers 404, which is the
+ * signature being missing. Any other answer is the source failing to answer, as it is for the feed.
+ */
+async function verifyFeed(fetcher: UpdateFetch, feed: Buffer, feedUrl: string): Promise<void> {
+    const signatureUrl = `${feedUrl}${MANIFEST_SIGNATURE_SUFFIX}`;
+    const response = await fetcher(signatureUrl, { signal: AbortSignal.timeout(ASK_TIMEOUT_MS) });
+    if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        if (response.status !== 404) {
+            throw new Error(`${signatureUrl} answered ${response.status}`);
+        }
+    }
+    verifyUpdateManifest(feed, response.ok ? await response.text() : null, feedUrl);
+}
+
+/**
  * GitHub's newest release, through the `latest/download` redirect rather than the API: the API
  * allows sixty unauthenticated requests an hour per address, and a school or an office shares one.
  */
 async function askGitHub(fetcher: UpdateFetch, feedFile = channelFile()): Promise<UpdateOffer | null> {
-    const text = await readText(fetcher, `${GITHUB}/releases/latest/download/${feedFile}`);
+    const bytes = await readFeedBytes(fetcher, `${GITHUB}/releases/latest/download/${feedFile}`);
+    const text = bytes ? feedText(bytes) : null;
     const feed = text ? readFeed(text) : null;
-    return feed && text ? offerFrom("github", GITHUB, `v${feed.version}`, text) : null;
+    if (!bytes || !text || !feed || !RELEASE_VERSION.test(feed.version)) {
+        return null;
+    }
+    // The version is read before the signature is checked, and only to find the signature: it is
+    // asked for by tag, so that a release published between the two requests cannot pair one
+    // release's feed with the next one's signature. The offer is made from the feed once it verifies.
+    const tag = `v${feed.version}`;
+    await verifyFeed(fetcher, bytes, `${GITHUB}/releases/download/${tag}/${feedFile}`);
+    return offerFrom("github", GITHUB, tag, text);
+}
+
+/** A finished version's tag. One with a suffix (`v2.0.0-Beta`) is a pre-release. */
+const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
+
+/**
+ * The tag of GitCode's newest eligible release, or null.
+ *
+ * What GitCode calls latest can be a pre-release, which GitHub's `latest` never is. A stable Studio
+ * must not follow one, so the list is asked for then, and the newest version in it that is not a
+ * pre-release is taken. A pre-release build may follow GitCode's latest pre-release.
+ */
+async function newestGitCodeTag(fetcher: UpdateFetch, allowPrerelease = false): Promise<string | null> {
+    const tagOf = (release: unknown): string => {
+        const { tag_name: tag, prerelease } = (release ?? {}) as { tag_name?: unknown; prerelease?: unknown };
+        if (typeof tag !== "string") {
+            return "";
+        }
+        if (allowPrerelease) {
+            return tag.startsWith("v") && RELEASE_VERSION.test(tag.slice(1)) ? tag : "";
+        }
+        return prerelease !== true && RELEASE_TAG.test(tag) ? tag : "";
+    };
+    const ask = async (url: string): Promise<unknown> => {
+        const text = await readText(fetcher, url);
+        return text ? JSON.parse(text) : null;
+    };
+    try {
+        const latest = await ask(`${GITCODE_RELEASES_API}/latest`);
+        if (tagOf(latest)) {
+            return tagOf(latest);
+        }
+        if (typeof (latest as { tag_name?: unknown } | null)?.tag_name !== "string") {
+            return null;
+        }
+        const list = await ask(GITCODE_RELEASES_API);
+        return (Array.isArray(list) ? list : []).map(tagOf).filter(Boolean)
+            .reduce<string | null>((best, tag) => (best && compareVersions(best, tag) >= 0 ? best : tag), null);
+    } catch {
+        return null;
+    }
 }
 
 /**
  * GitCode's newest release. It has no `latest/download` redirect, so the tag comes from its API
  * (which answers without a token), and then the feed from the tag. A release whose feed is not
- * there yet is one still being copied, and counts as not having the version.
+ * there yet is one still being copied, and counts as not having the version. A feed that is there
+ * must verify: this throws an `UpdateSignatureError` for one that does not.
  */
-export async function askGitCode(fetcher: UpdateFetch, feedFile = channelFile()): Promise<UpdateOffer | null> {
-    const latest = await readText(fetcher, GITCODE_LATEST_RELEASE_API);
-    let tag = "";
-    try {
-        const payload = latest ? JSON.parse(latest) as { tag_name?: unknown } : null;
-        tag = typeof payload?.tag_name === "string" ? payload.tag_name : "";
-    } catch {
-        return null;
-    }
-    if (!/^v\d+\.\d+\.\d+/.test(tag)) {
+export async function askGitCode(
+    fetcher: UpdateFetch,
+    feedFile = channelFile(),
+    allowPrerelease = false,
+): Promise<UpdateOffer | null> {
+    const tag = await newestGitCodeTag(fetcher, allowPrerelease);
+    if (!tag) {
         return null;
     }
     // GitCode answers 404 to a release file asked for with any query string, so none is added.
-    const text = await readText(fetcher, `${GITCODE}/releases/download/${tag}/${feedFile}`);
-    return text ? offerFrom("gitcode", GITCODE, tag, text) : null;
+    const feedUrl = `${GITCODE}/releases/download/${tag}/${feedFile}`;
+    const bytes = await readFeedBytes(fetcher, feedUrl);
+    const text = bytes ? feedText(bytes) : null;
+    // A page a proxy put in the feed's place is still nothing, rather than an update without a signature.
+    if (!bytes || !text || !readFeed(text)) {
+        return null;
+    }
+    await verifyFeed(fetcher, bytes, feedUrl);
+    return offerFrom("gitcode", GITCODE, tag, text);
 }
 
 /**
@@ -201,21 +298,38 @@ export interface ChooseUpdateSourceOptions {
  * one asked: whoever picked it knows something about their network that a few seconds of timing
  * might not.
  *
+ * Only a source whose feed is signed has anything to offer. One whose feed does not verify is
+ * logged and left out; when that leaves no offer at all, the refusal is thrown rather than
+ * reported as nobody answering, so the check fails with the reason and never goes on to read an
+ * unsigned feed from anywhere else.
+ *
  * The newest version wins: a release being copied to GitCode is briefly missing there, and an
  * update should not wait for the copy when GitHub can serve it. Only when both hold the newest
  * version, and it is newer than this one, are they timed. A stable Studio only considers stable
  * offers; a prerelease build may also follow prereleases.
  */
 export async function chooseUpdateSource(options: ChooseUpdateSourceOptions): Promise<UpdateOffer | null> {
+    const refusals: UpdateSignatureError[] = [];
     const ask = (source: UpdateSourceId, run: () => Promise<UpdateOffer | null>) => run().catch(error => {
+        if (error instanceof UpdateSignatureError) {
+            refusals.push(error);
+            options.log(`${source} is not offering a signed update: ${error.message}`);
+            return null;
+        }
         options.log(`${source} did not answer: ${error instanceof Error ? error.message : String(error)}`);
         return null;
     });
     const preference = options.preference ?? "auto";
     const offers = (await Promise.all([
         preference !== "gitcode" ? ask("github", () => askGitHub(options.fetch, options.feedFile)) : null,
-        preference !== "github" ? ask("gitcode", () => askGitCode(options.fetch, options.feedFile)) : null,
+        preference !== "github" ? ask("gitcode", () => askGitCode(options.fetch, options.feedFile, isPrereleaseVersion(options.currentVersion))) : null,
     ])).filter((offer): offer is UpdateOffer => offer !== null);
+    if (offers.length === 0) {
+        if (refusals.length > 0) {
+            throw refusals[0];
+        }
+        return null;
+    }
     const candidates = isPrereleaseVersion(options.currentVersion)
         ? offers
         : offers.filter(offer => !isPrereleaseVersion(offer.version));

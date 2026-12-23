@@ -71,7 +71,7 @@ export function ImportSettingsAction({ onImported }: ImportSettingsActionProps) 
     }, [plan, onImported]);
 
     const skipped = plan
-        ? plan.entries.filter(entry => entry.verdict === "unknown" || entry.verdict === "invalid").length
+        ? plan.entries.filter(entry => entry.verdict === "unknown" || entry.verdict === "invalid" || entry.verdict === "withheld").length
         : 0;
     const unchanged = plan ? plan.entries.filter(entry => entry.verdict === "same").length : 0;
 

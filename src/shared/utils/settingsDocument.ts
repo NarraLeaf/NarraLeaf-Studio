@@ -50,8 +50,10 @@ export type SettingsImportEntry = {
      * - `same`: valid and already the stored value, so importing it changes nothing.
      * - `unknown`: no spec, i.e. a key this build does not have.
      * - `invalid`: a spec exists and the value does not satisfy it.
+     * - `withheld`: a setting this build has, which a document from this source may not write.
+     *   It stays as it is on this machine whatever the document says.
      */
-    verdict: "apply" | "same" | "unknown" | "invalid";
+    verdict: "apply" | "same" | "unknown" | "invalid" | "withheld";
     /** Why, for the two rejecting verdicts. */
     reason?: string;
 };
@@ -177,19 +179,31 @@ function settingsValuesEqual(left: unknown, right: unknown): boolean {
  * Keys with no spec are reported as `unknown` and NOT written. Persisting a key this build cannot
  * interpret would make the store a dumping ground for a newer Studio's vocabulary, and there is
  * nothing meaningful to show the author about it in the preview either.
+ *
+ * Keys in `withheld` are settings this build has and this document may not write - which ones
+ * depends on where the document came from, so the caller says. They are reported as `withheld`
+ * and NOT written, whatever value they carry; one that already holds the stored value is
+ * reported as `same`, because nothing about it is being held back.
  */
 export function planSettingsImport(
     document: SettingsDocument,
     specs: readonly SettingsValueSpec[],
     current: Record<string, unknown>,
+    withheld: Iterable<string> = [],
 ): SettingsImportPlan {
     const byKey = new Map(specs.map(spec => [spec.key, spec]));
+    const heldBack = new Set(withheld);
     const entries: SettingsImportEntry[] = [];
 
     for (const [key, incoming] of Object.entries(document.settings)) {
         const spec = byKey.get(key);
         if (!spec) {
             entries.push({ key, current: current[key], incoming, verdict: "unknown" });
+            continue;
+        }
+        if (heldBack.has(key)) {
+            const unchanged = settingsValuesEqual(current[key], incoming);
+            entries.push({ key, current: current[key], incoming, verdict: unchanged ? "same" : "withheld" });
             continue;
         }
         const problem = validateSettingValue(spec, incoming);

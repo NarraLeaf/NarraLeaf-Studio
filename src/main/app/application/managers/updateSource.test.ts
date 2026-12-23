@@ -1,11 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { askGitCode, channelFile, chooseUpdateSource, readFeed, timeDownload, type UpdateFetch } from "./updateSource";
+import { UPDATE_MANIFEST_PUBLIC_KEYS } from "./updateManifestKeys";
+import { UpdateSignatureError } from "./updateManifestSignature";
+import { createTestManifestSigner } from "./updateManifestTestSigner";
+
+// The keys this build trusts are whatever a test run generates: `release` signs every feed below
+// unless a case says otherwise, and `stranger` is a key Studio has never heard of.
+vi.mock("./updateManifestKeys", () => ({ UPDATE_MANIFEST_PUBLIC_KEYS: [] as string[] }));
+const release = createTestManifestSigner();
+const stranger = createTestManifestSigner();
+(UPDATE_MANIFEST_PUBLIC_KEYS as string[]).push(release.publicKey);
 
 // The feed this host reads: the cases below run the same on a Mac and on Windows.
 const FEED_FILE = channelFile();
 const GITHUB_FEED = `https://github.com/NarraLeaf/NarraLeaf-Studio/releases/latest/download/${FEED_FILE}`;
 const GITCODE_API = "https://api.gitcode.com/api/v5/repos/NarraLeaf/NarraLeaf-Studio/releases/latest";
 const gitcodeFeed = (tag: string) => `https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/${tag}/${FEED_FILE}`;
+/** Where GitHub's signature is asked for: by tag, never through the `latest` redirect. */
+const githubSignature = (version: string) => `https://github.com/NarraLeaf/NarraLeaf-Studio/releases/download/v${version}/${FEED_FILE}.sig`;
+const gitcodeSignature = (tag: string) => `${gitcodeFeed(tag)}.sig`;
 
 function feed(version: string): string {
     return [
@@ -35,8 +48,20 @@ function appImageFeed(version: string): string {
     ].join("\n");
 }
 
-/** A fetch that answers from a table and remembers every URL it was asked for. */
-function fakeFetch(routes: Record<string, string | number>) {
+/**
+ * A fetch that answers from a table and remembers every URL it was asked for. Every feed in the
+ * table is served with a good signature beside it, unless the table says what is there instead.
+ */
+function fakeFetch(given: Record<string, string | number>) {
+    const routes = { ...given };
+    for (const [url, body] of Object.entries(given)) {
+        if (typeof body !== "string" || !url.endsWith(".yml")) {
+            continue;
+        }
+        const version = readFeed(body)?.version ?? "";
+        const signatureUrl = url === GITHUB_FEED ? githubSignature(version) : `${url}.sig`;
+        routes[signatureUrl] ??= release.sign(body);
+    }
     const asked: string[] = [];
     const fetcher: UpdateFetch = async url => {
         asked.push(url);
@@ -72,7 +97,40 @@ describe("channelFile", () => {
         });
         const offer = await askGitCode(fetcher, "latest-mac.yml");
         expect(offer?.version).toBe("1.2.0");
-        expect(asked.at(-1)).toMatch(/latest-mac\.yml$/);
+        expect(asked.slice(-2)).toEqual([
+            "https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v1.2.0/latest-mac.yml",
+            "https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v1.2.0/latest-mac.yml.sig",
+        ]);
+    });
+});
+
+describe("askGitCode and pre-releases", () => {
+    const LIST = GITCODE_API.replace(/\/latest$/, "");
+
+    it("takes the newest finished version when the latest one is a pre-release", async () => {
+        const { fetcher } = fakeFetch({
+            [GITCODE_API]: JSON.stringify({ tag_name: "v2.0.0-Beta", prerelease: false }),
+            [LIST]: JSON.stringify([{ tag_name: "v1.8.0" }, { tag_name: "v2.0.0-Beta" }, { tag_name: "v1.10.0" }, { tag_name: "v1.9.0" }, { tag_name: "v3.0.0", prerelease: true }]),
+            [gitcodeFeed("v2.0.0-Beta")]: feed("2.0.0-Beta"),
+            [gitcodeFeed("v3.0.0")]: feed("3.0.0"),
+            [gitcodeFeed("v1.10.0")]: feed("1.10.0"),
+        });
+        expect((await askGitCode(fetcher))?.version).toBe("1.10.0");
+    });
+
+    it("offers nothing when every release is a pre-release, or the list does not answer", async () => {
+        const beta = { [GITCODE_API]: JSON.stringify({ tag_name: "v2.0.0-Beta" }), [gitcodeFeed("v2.0.0-Beta")]: feed("2.0.0-Beta") };
+        expect(await askGitCode(fakeFetch({ ...beta, [LIST]: JSON.stringify([{ tag_name: "v2.0.0-Beta" }]) }).fetcher)).toBeNull();
+        expect(await askGitCode(fakeFetch(beta).fetcher)).toBeNull();
+    });
+
+    it("does not ask for the list when the latest release is a finished one, or the API refuses", async () => {
+        const stable = fakeFetch({ [GITCODE_API]: JSON.stringify({ tag_name: "v1.9.0" }), [gitcodeFeed("v1.9.0")]: feed("1.9.0") });
+        expect((await askGitCode(stable.fetcher))?.version).toBe("1.9.0");
+        expect(stable.asked).not.toContain(LIST);
+        const refused = fakeFetch({ [GITCODE_API]: 429 });
+        expect(await askGitCode(refused.fetcher)).toBeNull();
+        expect(refused.asked).toEqual([GITCODE_API]);
     });
 
     it("reads the Linux feed and its AppImage", async () => {
@@ -83,7 +141,10 @@ describe("channelFile", () => {
         const offer = await askGitCode(fetcher, "latest-linux.yml");
         expect(offer?.version).toBe("1.2.0");
         expect(offer?.installerUrl).toBe("https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v1.2.0/NarraLeaf-Studio-1.2.0-x86_64.AppImage");
-        expect(asked.at(-1)).toMatch(/latest-linux\.yml$/);
+        expect(asked.slice(-2)).toEqual([
+            "https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v1.2.0/latest-linux.yml",
+            "https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v1.2.0/latest-linux.yml.sig",
+        ]);
     });
 });
 
@@ -255,6 +316,122 @@ describe("chooseUpdateSource", () => {
             [gitcodeFeed("v1.4.4")]: feed("1.4.3"),
         });
         expect(await chooseUpdateSource({ fetch: fetcher, currentVersion: "1.4.3", log: noLog })).toBeNull();
+    });
+});
+
+describe("chooseUpdateSource and unsigned feeds", () => {
+    /** Why `chooseUpdateSource` refused, or null when it did not. */
+    async function refusalOf(run: Promise<unknown>): Promise<UpdateSignatureError | null> {
+        try {
+            await run;
+            return null;
+        } catch (error) {
+            if (error instanceof UpdateSignatureError) {
+                return error;
+            }
+            throw error;
+        }
+    }
+
+    it("passes over a mirror offering a newer version it cannot have signed", async () => {
+        // The mirror alone holds "the newest version", which used to be enough to be chosen.
+        const forged = feed("99.0.0");
+        const { fetcher, asked } = fakeFetch({
+            [GITHUB_FEED]: feed("2.0.0"),
+            [GITCODE_API]: JSON.stringify({ tag_name: "v99.0.0" }),
+            [gitcodeFeed("v99.0.0")]: forged,
+            [gitcodeSignature("v99.0.0")]: stranger.sign(forged),
+        });
+        const logged: string[] = [];
+        const offer = await chooseUpdateSource({ fetch: fetcher, currentVersion: "1.9.0", log: message => logged.push(message), timeDownload: async () => 1 });
+
+        expect(offer?.source).toBe("github");
+        expect(offer?.version).toBe("2.0.0");
+        expect(logged.some(line => line.startsWith("gitcode is not offering a signed update"))).toBe(true);
+        expect(asked.some(url => url.endsWith(".exe"))).toBe(false);
+    });
+
+    it("refuses, rather than answering that nobody did, when the only feed has no signature", async () => {
+        const { fetcher, asked } = fakeFetch({
+            [GITCODE_API]: JSON.stringify({ tag_name: "v1.4.4" }),
+            [gitcodeFeed("v1.4.4")]: feed("1.4.4"),
+            [gitcodeSignature("v1.4.4")]: 404,
+        });
+        const refusal = await refusalOf(chooseUpdateSource({ fetch: fetcher, currentVersion: "1.4.3", log: noLog }));
+
+        expect(refusal?.reason).toBe("missing");
+        expect(refusal?.host).toBe("gitcode.com");
+        expect(asked.some(url => url.endsWith(".exe"))).toBe(false);
+    });
+
+    it("refuses a feed changed after it was signed, and a signature that is not its own", async () => {
+        const signed = feed("1.4.4");
+        const changed = signed.replace("sha512: abc==", "sha512: xyz==");
+        for (const [served, signature] of [[changed, release.sign(signed)], [signed, release.sign(feed("1.4.5"))]]) {
+            const { fetcher } = fakeFetch({
+                [GITHUB_FEED]: served,
+                [githubSignature("1.4.4")]: signature,
+            });
+            const refusal = await refusalOf(chooseUpdateSource({ fetch: fetcher, currentVersion: "1.4.3", log: noLog, preference: "github" }));
+            expect(refusal?.reason).toBe("mismatch");
+            expect(refusal?.host).toBe("github.com");
+        }
+    });
+
+    it("refuses a signature file that is something else", async () => {
+        const { fetcher } = fakeFetch({
+            [GITHUB_FEED]: feed("1.4.4"),
+            [githubSignature("1.4.4")]: "<!DOCTYPE html><html><body>Not Found</body></html>",
+        });
+        const refusal = await refusalOf(chooseUpdateSource({ fetch: fetcher, currentVersion: "1.4.3", log: noLog, preference: "github" }));
+        expect(refusal?.reason).toBe("malformed");
+    });
+
+    it("refuses the source chosen in Settings without asking the other", async () => {
+        const { fetcher, asked } = fakeFetch({
+            [GITHUB_FEED]: feed("1.4.4"),
+            [GITCODE_API]: JSON.stringify({ tag_name: "v1.4.4" }),
+            [gitcodeFeed("v1.4.4")]: feed("1.4.4"),
+            [gitcodeSignature("v1.4.4")]: 404,
+        });
+        const refusal = await refusalOf(chooseUpdateSource({ fetch: fetcher, currentVersion: "1.4.3", log: noLog, preference: "gitcode" }));
+
+        expect(refusal?.reason).toBe("missing");
+        expect(asked.some(url => url.includes("github.com"))).toBe(false);
+    });
+
+    it("still reads a page a proxy put in a feed's place as nothing, not as an unsigned update", async () => {
+        const { fetcher, asked } = fakeFetch({
+            [GITCODE_API]: JSON.stringify({ tag_name: "v1.4.4" }),
+            [gitcodeFeed("v1.4.4")]: "<!DOCTYPE html><html><body>redirecting…</body></html>",
+        });
+        expect(await chooseUpdateSource({ fetch: fetcher, currentVersion: "1.4.3", log: noLog, preference: "gitcode" })).toBeNull();
+        expect(asked).not.toContain(gitcodeSignature("v1.4.4"));
+    });
+
+    it("counts a signature the server failed to serve as the source not answering", async () => {
+        const { fetcher } = fakeFetch({
+            [GITHUB_FEED]: feed("1.4.4"),
+            [githubSignature("1.4.4")]: 502,
+        });
+        expect(await chooseUpdateSource({ fetch: fetcher, currentVersion: "1.4.3", log: noLog, preference: "github" })).toBeNull();
+    });
+
+    it("checks the bytes that were served, byte-order mark included", async () => {
+        const text = `\uFEFF${feed("1.4.4")}`;
+        const { fetcher } = fakeFetch({
+            [GITCODE_API]: JSON.stringify({ tag_name: "v1.4.4" }),
+            [gitcodeFeed("v1.4.4")]: text,
+            [gitcodeSignature("v1.4.4")]: release.sign(Buffer.from(text, "utf8")),
+        });
+        const offer = await chooseUpdateSource({ fetch: fetcher, currentVersion: "1.4.3", log: noLog, preference: "gitcode" });
+        expect(offer?.version).toBe("1.4.4");
+    });
+
+    it("does not put a version that is not one into the address of a signature", async () => {
+        const { fetcher, asked } = fakeFetch({ [GITHUB_FEED]: "version: ../../../evil\npath: a.exe\n" });
+        expect(await chooseUpdateSource({ fetch: fetcher, currentVersion: "1.4.3", log: noLog, preference: "github" })).toBeNull();
+        expect(asked).toEqual([GITHUB_FEED]);
     });
 });
 

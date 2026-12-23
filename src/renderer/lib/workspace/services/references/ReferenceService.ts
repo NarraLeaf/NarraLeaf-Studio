@@ -17,6 +17,7 @@ import {
     buildReferenceIndex,
     extractBlueprintAssetReferences,
     extractCharacterAssetReferences,
+    extractCustomCommandAssetReferences,
     extractLetterboxReferences,
     PROJECT_LETTERBOX_TARGET,
     extractPluginDataAssetReferences,
@@ -45,6 +46,7 @@ import type { TranslationKey } from "@shared/i18n";
 import { normalizeLetterboxConfiguration } from "@shared/types/letterbox";
 import { pluginDisplayName } from "@shared/utils/pluginDisplayText";
 import { workspacePluginSession } from "@/lib/plugins/workspacePluginSession";
+import type { StoryCustomCommandService } from "../story/StoryCustomCommandService";
 import { ServiceAssetsService } from "../core/ServiceAssetsService";
 import { catalogAssetPins, createAssetNameDescriber } from "./assetNameCatalog";
 import {
@@ -151,6 +153,7 @@ export class ReferenceService extends Service<ReferenceService> {
      * their references can name a set.
      */
     private sliceSetReferences = new Map<string, AssetReference[]>();
+    private customCommandReferences: AssetReference[] = [];
     private designReferences: AssetReference[] = [];
     private projectSettingsReferences: AssetReference[] = [];
     /**
@@ -196,6 +199,7 @@ export class ReferenceService extends Service<ReferenceService> {
             ctx.services.get<VoiceService>(Services.Voice),
             ctx.services.get<CharacterService>(Services.Character),
             ctx.services.get<BrandService>(Services.Brand),
+            ctx.services.get<StoryCustomCommandService>(Services.StoryCustomCommands),
             ctx.services.get<ServiceAssetsService>(Services.ServiceAssets),
         ]);
     }
@@ -329,6 +333,7 @@ export class ReferenceService extends Service<ReferenceService> {
                 ...this.blueprintReferences,
                 ...this.uiReferences,
                 ...this.characterReferences,
+                ...this.customCommandReferences,
                 ...this.designReferences,
                 ...this.projectSettingsReferences,
                 ...this.pluginReferences,
@@ -367,6 +372,7 @@ export class ReferenceService extends Service<ReferenceService> {
         this.blueprintReferences = [];
         this.uiReferences = [];
         this.characterReferences = [];
+        this.customCommandReferences = [];
         this.designReferences = [];
         this.projectSettingsReferences = [];
         this.pluginStores = [];
@@ -486,6 +492,7 @@ export class ReferenceService extends Service<ReferenceService> {
         this.rebuildBlueprintSlice();
         this.rebuildUISlice();
         this.rebuildCharacterSlice();
+        this.rebuildCustomCommandSlice();
         this.rebuildDesignSlice();
         this.rebuildProjectSettingsSlice();
         await this.rebuildPluginSlice();
@@ -505,6 +512,7 @@ export class ReferenceService extends Service<ReferenceService> {
         const voiceService = ctx.services.get<VoiceService>(Services.Voice);
         const characterService = ctx.services.get<CharacterService>(Services.Character);
         const brandService = ctx.services.get<BrandService>(Services.Brand);
+        const customCommandService = ctx.services.get<StoryCustomCommandService>(Services.StoryCustomCommands);
 
         this.unsubs.push(
             storyService.onDocumentChanged(({ storyId }) => {
@@ -546,6 +554,12 @@ export class ReferenceService extends Service<ReferenceService> {
             characterService.subscribe(() => {
                 this.scheduleRebuild("character", () => {
                     this.rebuildCharacterSlice();
+                    this.emitChanged();
+                });
+            }),
+            customCommandService.onCommandsChanged(() => {
+                this.scheduleRebuild("customCommands", () => {
+                    this.rebuildCustomCommandSlice();
                     this.emitChanged();
                 });
             }),
@@ -675,6 +689,10 @@ export class ReferenceService extends Service<ReferenceService> {
             // grouped view cached against the answers it just replaced.
             this.scheduleRebuild("character", () => {
                 this.rebuildCharacterSlice();
+                this.emitChanged();
+            });
+            this.scheduleRebuild("customCommands", () => {
+                this.rebuildCustomCommandSlice();
                 this.emitChanged();
             });
             this.scheduleRebuild("blueprint", () => {
@@ -968,11 +986,14 @@ export class ReferenceService extends Service<ReferenceService> {
             const characters: ReferenceScannableCharacter[] = characterService.listCharacter().map(character => {
                 const appearance = character.profile.appearance;
                 const appearanceAssets = appearance.getKind() === "preset"
-                    ? appearance.getPoses().map(pose => ({
-                        slot: `pose:${pose.id}`,
-                        detail: pose.name,
-                        assetId: pose.assetId,
-                    }))
+                    ? appearance.getPoses().flatMap(pose => [
+                        { slot: `pose:${pose.id}`, detail: pose.name, assetId: pose.assetId },
+                        // An animated pose keeps its first frame as its picture and names every frame.
+                        ...(pose.sequence?.frameAssetIds ?? []).flatMap((assetId, index) =>
+                            assetId === pose.assetId
+                                ? []
+                                : [{ slot: `pose:${pose.id}:frame:${index}`, detail: pose.name, assetId }]),
+                    ])
                     // A layered character references one image per layer *per tag*, so the slot key
                     // has to name both — a layer alone would collide across its own options.
                     : appearance.getLayers().flatMap(layer => {
@@ -990,6 +1011,7 @@ export class ReferenceService extends Service<ReferenceService> {
                     id: character.profile.getId(),
                     name: character.profile.getName(),
                     appearanceAssets,
+                    behaviours: character.profile.getBehaviours(),
                 };
             });
             const split = splitAssetSetReferences(
@@ -1004,6 +1026,29 @@ export class ReferenceService extends Service<ReferenceService> {
             this.characterReferences = [];
             this.sliceSetReferences.set("character", []);
             this.setSliceGaps("character", [{ reason: "sliceFailed", slice: "character", location: translate(CHARACTER_SLICE_LOCATION) }]);
+        }
+    }
+
+    private rebuildCustomCommandSlice(): void {
+        const location = translate("story.customCommands.title");
+        try {
+            const service = this.getContext().services.get<StoryCustomCommandService>(Services.StoryCustomCommands);
+            const split = splitAssetSetReferences(
+                extractCustomCommandAssetReferences(service.listCommands(), location),
+                this.assetSetExpander(),
+            );
+            this.customCommandReferences = split.references;
+            this.sliceSetReferences.set("customCommands", split.setReferences);
+            if (service.isUnreadable()) {
+                this.setDocumentUnreadable("customCommands", "story", location);
+            } else {
+                this.setSliceGaps("customCommands", []);
+            }
+        } catch (error) {
+            console.warn("[ReferenceService] Failed to scan the custom commands:", error);
+            this.customCommandReferences = [];
+            this.sliceSetReferences.set("customCommands", []);
+            this.setSliceGaps("customCommands", [{ reason: "sliceFailed", slice: "story", location }]);
         }
     }
 

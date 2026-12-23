@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider";
 import { ReleaseDirectoryProvider, releaseDirectoryFeed } from "./releaseDirectoryProvider";
+import { UPDATE_MANIFEST_PUBLIC_KEYS } from "./updateManifestKeys";
+import { createTestManifestSigner } from "./updateManifestTestSigner";
+
+// The key this build trusts is one made for this run; updateSignedFeed.test.ts is where a
+// manifest that is not signed by it is refused.
+vi.mock("./updateManifestKeys", () => ({ UPDATE_MANIFEST_PUBLIC_KEYS: [] as string[] }));
+const release = createTestManifestSigner();
+(UPDATE_MANIFEST_PUBLIC_KEYS as string[]).push(release.publicKey);
 
 const DIRECTORY = "https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v1.4.4";
 
@@ -33,7 +41,7 @@ function providerOn(platform: ProviderRuntimeOptions["platform"] = "win32", feed
     const executor = {
         request: async (options: { protocol?: string; hostname?: string; path?: string }) => {
             asked.push(`${options.protocol}//${options.hostname}${options.path}`);
-            return feed;
+            return options.path?.endsWith(".sig") ? release.sign(feed) : feed;
         },
     };
     const provider = new ReleaseDirectoryProvider({ url: DIRECTORY }, null, {
@@ -45,13 +53,19 @@ function providerOn(platform: ProviderRuntimeOptions["platform"] = "win32", feed
 }
 
 describe("ReleaseDirectoryProvider", () => {
-    it("reads latest.yml from the release directory, with no query string", async () => {
+    it("reads latest.yml and its signature from the release directory, with no query string", async () => {
         const { provider, asked } = providerOn();
         const info = await provider.getLatestVersion();
 
         expect(info.version).toBe("1.4.4");
         // GitCode answers 404 to a release file asked for with any query string.
-        expect(asked).toEqual([`${DIRECTORY}/latest.yml`]);
+        expect(asked).toEqual([`${DIRECTORY}/latest.yml`, `${DIRECTORY}/latest.yml.sig`]);
+    });
+
+    it("reads the macOS manifest and its signature on macOS", async () => {
+        const { provider, asked } = providerOn("darwin");
+        await provider.getLatestVersion();
+        expect(asked).toEqual([`${DIRECTORY}/latest-mac.yml`, `${DIRECTORY}/latest-mac.yml.sig`]);
     });
 
     it("reads latest-linux.yml and resolves its AppImage on Linux x64", async () => {
@@ -60,7 +74,7 @@ describe("ReleaseDirectoryProvider", () => {
         try {
             const { provider, asked } = providerOn("linux", LINUX_FEED);
             const info = await provider.getLatestVersion();
-            expect(asked).toEqual([`${DIRECTORY}/latest-linux.yml`]);
+            expect(asked).toEqual([`${DIRECTORY}/latest-linux.yml`, `${DIRECTORY}/latest-linux.yml.sig`]);
             expect(provider.resolveFiles(info).map(file => file.url.href))
                 .toEqual([`${DIRECTORY}/NarraLeaf-Studio-1.4.4-x86_64.AppImage`]);
         } finally {

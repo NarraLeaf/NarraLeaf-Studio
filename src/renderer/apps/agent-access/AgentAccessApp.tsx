@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { AppLayout } from "@/lib/components/layout";
-import { Button, Input } from "@/lib/components/elements";
+import { Button, Input, TextArea } from "@/lib/components/elements";
 import { getInterface } from "@/lib/app/bridge";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils/cn";
-import type { AgentAccessPromptProps } from "@shared/types/agentAccess";
+import type { AgentAccessChangeEntry, AgentAccessPromptProps } from "@shared/types/agentAccess";
+import { codePointLabel, splitHiddenCharacters } from "@shared/utils/hiddenCharacters";
 import { WindowAppType, WindowControlPolicy, type WindowControlAbility } from "@shared/types/window";
+import { splitRowAnchors } from "./rowAnchors";
 
 const AGENT_ACCESS_WINDOW_CONTROL_ABILITY: WindowControlAbility = {
     minimizable: false,
@@ -18,6 +20,10 @@ const AGENT_ACCESS_WINDOW_CONTROL_ABILITY: WindowControlAbility = {
 };
 
 type Translate = ReturnType<typeof useTranslation>["t"];
+type TranslateCount = ReturnType<typeof useTranslation>["tn"];
+
+/** The longest correction the window takes. Main cuts at the same length. */
+const CORRECTION_MAX_CHARS = 4000;
 
 /** What one kind of question puts on screen. */
 type PromptView = {
@@ -34,10 +40,58 @@ type PromptView = {
     confirm: string;
     /** A third answer beside the two, for a question with a wider and a narrower yes. */
     sessionConfirm?: string;
+    /** A third answer that refuses and says why: the labels of the step that takes the text. */
+    correction?: { action: string; placeholder: string; send: string; back: string };
+    /** Every argument of the call being asked about, whole. Scrolls where it is long. */
+    change?: { label: string; size?: string; entries: AgentAccessChangeEntry[] };
     cancel: string;
 };
 
-function describePrompt(prompt: AgentAccessPromptProps, t: Translate): PromptView {
+/**
+ * A text from outside Studio, printed so that what is on screen is what is there: a character that
+ * draws nothing, or reorders what follows it, is shown as its code point where it stands.
+ */
+function ShownText({ text }: { text: string }) {
+    const segments = useMemo(() => splitHiddenCharacters(text), [text]);
+    return (
+        <>
+            {segments.map((segment, index) => segment.kind === "text" ? segment.text : (
+                <span
+                    key={index}
+                    className="rounded-sm bg-warning/15 px-0.5 text-warning"
+                    data-agent-access-hidden-character={codePointLabel(segment.codePoint)}
+                >
+                    {segment.count > 1 ? `${codePointLabel(segment.codePoint)} ×${segment.count}` : codePointLabel(segment.codePoint)}
+                </span>
+            ))}
+        </>
+    );
+}
+
+/**
+ * The value of one argument, whole. A row anchor at the end of a story line prints in the quiet
+ * tone, so the lines read as the author wrote them; nothing is left out, and a flag an anchor
+ * carries stays at full strength.
+ */
+function ChangeValue({ text }: { text: string }) {
+    const segments = useMemo(() => splitRowAnchors(text), [text]);
+    return (
+        <>
+            {segments.map((segment, index) => segment.kind === "anchor" ? (
+                <span key={index} className="text-fg-subtle" data-agent-access-anchor>{segment.text}</span>
+            ) : (
+                <ShownText key={index} text={segment.text} />
+            ))}
+        </>
+    );
+}
+
+/** How many lines the arguments of a call run to, counted the way the list prints them. */
+function changeLineCount(entries: readonly AgentAccessChangeEntry[]): number {
+    return entries.reduce((sum, entry) => sum + entry.value.split("\n").length, 0);
+}
+
+function describePrompt(prompt: AgentAccessPromptProps, t: Translate, tn: TranslateCount): PromptView {
     switch (prompt.kind) {
         case "folderAccess": {
             const client = prompt.clientName?.trim() || t("workspace.agent.confirm.folderAccess.unknownClient");
@@ -126,7 +180,8 @@ function describePrompt(prompt: AgentAccessPromptProps, t: Translate): PromptVie
                 confirm: t("workspace.agent.confirm.installSkill.replace"),
                 cancel: t("common.cancel"),
             };
-        case "pluginToolCall":
+        case "pluginToolCall": {
+            const lines = changeLineCount(prompt.change);
             return {
                 title: t("workspace.agent.confirm.pluginToolCall.title"),
                 warning: false,
@@ -138,19 +193,38 @@ function describePrompt(prompt: AgentAccessPromptProps, t: Translate): PromptVie
                         <div className="mt-1 break-words text-2xs leading-4 text-fg-muted" data-agent-access-tool>
                             {prompt.title}
                         </div>
-                        <div className="mt-1 break-all text-2xs leading-4 text-fg-muted" data-agent-access-project>
-                            {prompt.project}
-                        </div>
-                        <div className="mt-1 break-words text-2xs leading-4 text-fg-muted" data-agent-access-summary>
-                            {prompt.summary}
-                        </div>
+                        {prompt.projectPath ? (
+                            <div className="mt-1 break-all text-2xs leading-4 text-fg-muted" data-agent-access-project>
+                                <ShownText text={prompt.projectPath} />
+                            </div>
+                        ) : null}
                     </>
                 ),
+                change: prompt.change.length > 0
+                    ? {
+                        label: t("workspace.agent.confirm.pluginToolCall.change"),
+                        ...(lines > 1 ? { size: tn("workspace.agent.confirm.pluginToolCall.changeLines", lines) } : {}),
+                        entries: prompt.change,
+                    }
+                    : undefined,
                 consequence: t("workspace.agent.confirm.pluginToolCall.detail", { tool: prompt.title }),
-                confirm: t("workspace.agent.confirm.pluginToolCall.allowOnce"),
-                sessionConfirm: t("workspace.agent.confirm.pluginToolCall.allowSession"),
+                ...(prompt.answers === "correction"
+                    ? {
+                        confirm: t("workspace.agent.confirm.pluginToolCall.allow"),
+                        correction: {
+                            action: t("workspace.agent.confirm.pluginToolCall.correct"),
+                            placeholder: t("workspace.agent.confirm.pluginToolCall.correctionPlaceholder"),
+                            send: t("workspace.agent.confirm.pluginToolCall.sendCorrection"),
+                            back: t("workspace.agent.confirm.pluginToolCall.back"),
+                        },
+                    }
+                    : {
+                        confirm: t("workspace.agent.confirm.pluginToolCall.allowOnce"),
+                        sessionConfirm: t("workspace.agent.confirm.pluginToolCall.allowSession"),
+                    }),
                 cancel: t("workspace.agent.confirm.pluginToolCall.deny"),
             };
+        }
         case "pluginNetwork":
             return {
                 title: t("workspace.agent.confirm.pluginNetwork.title"),
@@ -202,9 +276,13 @@ function describePrompt(prompt: AgentAccessPromptProps, t: Translate): PromptVie
  *
  * The refusing answer takes the focus, as "Not now" does in the trust window: the mistake within
  * reach is agreeing without meaning to. Escape, and closing the window any other way, is "no".
+ *
+ * A change a plugin's agent wants to make is listed whole: every argument, uncut, with the folder
+ * it lands in spelled out. This is the only place the author is shown it before it runs, and the
+ * only place an answer to it can come from.
  */
 export function AgentAccessApp() {
-    const { t } = useTranslation();
+    const { t, tn } = useTranslation();
     const [prompt, setPrompt] = useState<AgentAccessPromptProps | null>(null);
     const [error, setError] = useState<string | null>(null);
 
@@ -246,17 +324,35 @@ export function AgentAccessApp() {
         );
     }, []);
 
+    /** Whether the author is writing what should change instead of choosing an answer. */
+    const [correcting, setCorrecting] = useState(false);
+    const [correction, setCorrection] = useState("");
+    const sendCorrection = useCallback(() => {
+        const text = correction.trim();
+        if (text.length > 0) {
+            getInterface().window.closeWith<WindowAppType.AgentAccessPrompt>({ allowed: false, correction: text });
+        }
+    }, [correction]);
+
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
+            // Escape while an input method is composing belongs to the input method.
+            if (event.key !== "Escape" || event.isComposing) {
+                return;
+            }
+            // Escape steps back out of the correction before it answers "no", so a slip of the
+            // hand does not throw away what was typed and refuse the change in one keystroke.
+            if (correcting) {
+                setCorrecting(false);
+            } else {
                 answer(false);
             }
         };
         window.addEventListener("keydown", onKeyDown);
         return () => window.removeEventListener("keydown", onKeyDown);
-    }, [answer]);
+    }, [answer, correcting]);
 
-    const view = prompt ? describePrompt(prompt, t) : null;
+    const view = prompt ? describePrompt(prompt, t, tn) : null;
     const needsSecret = prompt?.kind === "pluginSecret";
     const [secret, setSecret] = useState("");
     const confirmDisabled = !view || (needsSecret && secret.trim().length === 0);
@@ -292,9 +388,38 @@ export function AgentAccessApp() {
                           * small size. A warning question carries its consequence in the warning
                           * tone instead, since that sentence is the whole of what it asks.
                           */}
-                        <div className="min-h-0 flex-1 overflow-auto px-4 py-3">
+                        {/*
+                          * A question that lists a change keeps who is asking and where it lands in
+                          * place and scrolls the change between them and the answers: a long change
+                          * must not push the folder it is written to off the window.
+                          */}
+                        <div className={cn("min-h-0 flex-1 px-4 py-3", view.change ? "flex flex-col" : "overflow-auto")}>
                             {view.box ? (
-                                <div className="rounded-md border border-edge bg-fill-subtle px-3 py-2">{view.box}</div>
+                                <div className="shrink-0 rounded-md border border-edge bg-fill-subtle px-3 py-2">{view.box}</div>
+                            ) : null}
+                            {view.change ? (
+                                <>
+                                    <div className="mt-3 flex shrink-0 items-baseline justify-between gap-2 text-2xs leading-4 text-fg-subtle">
+                                        <span>{view.change.label}</span>
+                                        {view.change.size ? <span data-agent-access-change-size>{view.change.size}</span> : null}
+                                    </div>
+                                    <div
+                                        className="mt-1 min-h-16 flex-1 overflow-auto rounded-md border border-edge bg-fill-subtle px-3 py-2"
+                                        tabIndex={0}
+                                        data-agent-access-change
+                                    >
+                                        {view.change.entries.map((entry, index) => (
+                                            <div key={index} className={cn(index > 0 && "mt-3")} data-agent-access-argument={entry.name}>
+                                                <div className="break-all text-2xs leading-4 text-fg-subtle">
+                                                    <ShownText text={entry.name} />
+                                                </div>
+                                                <pre className="mt-0.5 whitespace-pre-wrap break-words font-mono text-2xs leading-4 text-fg">
+                                                    {entry.value === "" ? <span className="text-fg-subtle">""</span> : <ChangeValue text={entry.value} />}
+                                                </pre>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </>
                             ) : null}
                             {view.context ? (
                                 <p
@@ -317,7 +442,7 @@ export function AgentAccessApp() {
                                 ) : (
                                     <p
                                         className={cn(
-                                            "text-xs font-medium leading-5 text-fg",
+                                            "shrink-0 text-xs font-medium leading-5 text-fg",
                                             view.context ? "mt-2" : view.box ? "mt-3" : null,
                                         )}
                                     >
@@ -362,8 +487,37 @@ export function AgentAccessApp() {
                   * carries no title-bar controls, so a state without these buttons is a window that
                   * cannot be dismissed.
                   */}
-                {view || error ? (
-                    <div className={cn("grid gap-2 border-t border-edge bg-surface-sunken p-3", view?.sessionConfirm ? "grid-cols-3" : "grid-cols-2")}>
+                {view?.correction && correcting ? (
+                    <div className="border-t border-edge bg-surface-sunken p-3">
+                        <TextArea
+                            size="md"
+                            rows={3}
+                            fullWidth
+                            autoFocus
+                            maxLength={CORRECTION_MAX_CHARS}
+                            value={correction}
+                            placeholder={view.correction.placeholder}
+                            aria-label={view.correction.placeholder}
+                            onChange={event => setCorrection(event.target.value)}
+                            data-agent-access-correction
+                        />
+                        <div className="mt-2 grid grid-cols-2 gap-2">
+                            <Button variant="secondary" size="md" data-agent-access-answer="back" onClick={() => setCorrecting(false)}>
+                                {view.correction.back}
+                            </Button>
+                            <Button
+                                variant="primary"
+                                size="md"
+                                disabled={correction.trim().length === 0}
+                                data-agent-access-answer="correction"
+                                onClick={sendCorrection}
+                            >
+                                {view.correction.send}
+                            </Button>
+                        </div>
+                    </div>
+                ) : view || error ? (
+                    <div className={cn("grid gap-2 border-t border-edge bg-surface-sunken p-3", view?.sessionConfirm || view?.correction ? "grid-cols-3" : "grid-cols-2")}>
                         <Button
                             variant="secondary"
                             size="md"
@@ -373,6 +527,16 @@ export function AgentAccessApp() {
                         >
                             {view?.cancel ?? t("common.cancel")}
                         </Button>
+                        {view?.correction ? (
+                            <Button
+                                variant="secondary"
+                                size="md"
+                                data-agent-access-answer="correct"
+                                onClick={() => setCorrecting(true)}
+                            >
+                                {view.correction.action}
+                            </Button>
+                        ) : null}
                         {view?.sessionConfirm ? (
                             <Button
                                 variant="secondary"

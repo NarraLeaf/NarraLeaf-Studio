@@ -109,7 +109,9 @@ are exempt, for locales with a single plural form such as zh, zh-Hant and ja).
 
 ## Notes / trade-offs
 
-- **Bundling:** renderer apps are ES modules with code-splitting. Importing the
+- **Bundling:** the small renderer windows are ES modules with code-splitting; the
+  workspace and Dev Mode are one classic script each, because they run third-party
+  code (`SINGLE_FILE_APPS` in `project/build/rendererChunks.js`). Importing the
   catalog index registers every built-in catalog (`catalog/builtinCatalogs.ts`),
   which is what the main process, the game runtime, the workspace, Dev Mode and
   the project wizard get: they translate into languages other than the interface
