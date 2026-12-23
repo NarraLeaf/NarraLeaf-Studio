@@ -1789,12 +1789,16 @@ export class TeamDocSync {
         this.owed.delete(path);
         const theirs = bytes === null ? null : await files.digest(bytes);
         if (isAssetContentPath(path)) {
-            // Named by its digest: one already here is the same file.
-            if (bytes !== null && (await files.read(path)) === null) {
-                await files.write(path, bytes);
-                return true;
-            }
-            return false;
+            // ❗ **Named by the asset's id, so a file already here says nothing of whose bytes it
+            // holds.** Left alone because it was there, an image a teammate replaced stayed the old
+            // image here for good, under a record that described the new one. The bytes that arrive
+            // are written over any others. No conflict is kept for what they replace: which of two
+            // replacements stands is the record's to say, and the record is kept when it is refused.
+            if (bytes === null) return false;
+            const disk = await files.read(path);
+            if (disk !== null && (await files.digest(disk)) === theirs) return false;
+            await files.write(path, bytes);
+            return true;
         }
         const whole = isWholeFilePath(path);
         let disk = await files.read(path);

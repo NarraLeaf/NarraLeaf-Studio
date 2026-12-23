@@ -2102,6 +2102,49 @@ describe("following a team project", () => {
                 expect(puts(server)).toEqual([CONTENT, IMAGES]);
             });
 
+            it("is written over what is here when somebody else replaced it, and is nobody's conflict", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                holding(server, ada);
+                await ada.sync.start();
+                const put = (data: string) => server.call("bob", "doc.intent", {
+                    clientId: `bob:${data}`,
+                    document: { doc: "file", path: CONTENT },
+                    op: { op: "put-file", content: { encoding: "utf8", data } },
+                });
+                put("bob pixels");
+                for (let i = 0; i < 6; i += 1) await settle();
+                expect(ada.disk.get(CONTENT)).toBe("bob pixels");
+                expect(ada.reloads).toBe(1);
+                expect(ada.sync.getView().conflicts).toEqual([]);
+                // Nothing of it goes back up: the bytes are the server's, whatever the record says so far.
+                await afterScan();
+                expect(puts(server)).toEqual([CONTENT]);
+            });
+
+            it("reaches a teammate when it was replaced offline: the new bytes, then the record of them", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                const bob = new Window(server, "bob", true);
+                holding(server, ada, bob);
+                await ada.sync.start();
+                await bob.sync.start();
+                ada.setOnline(false);
+                await settle();
+
+                ada.writeFile(CONTENT, "new pixels");
+                ada.writeFile(IMAGES, records("new pixels"));
+                ada.setOnline(true);
+                await afterScan();
+
+                expect(bob.disk.get(CONTENT)).toBe("new pixels");
+                expect(bob.disk.get(IMAGES)).toBe(records("new pixels"));
+                expect(bob.sync.getView().conflicts).toEqual([]);
+                // Her own file, back from the server, is the one she has: nothing is written over it.
+                expect(ada.disk.get(CONTENT)).toBe("new pixels");
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            });
+
             it("is not sent again for a state a Studio before this one saved, which says only that it was there", async () => {
                 const server = new FakeServer();
                 const ada = new Window(server, "ada", true);
