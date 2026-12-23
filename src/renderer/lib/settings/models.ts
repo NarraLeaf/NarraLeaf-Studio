@@ -191,6 +191,12 @@ export interface AppSettingDefinition<T extends SettingValueType = SettingValueT
      * away the ability to name another one.
      */
     availability?: () => Promise<{ enabled: boolean; reasonKey?: TranslationKey }>;
+    /**
+     * Leave the row out, rather than show it closed, while `availability` says no. For a row about a
+     * feature the author has not set up at all: a closed switch with a reason explains a service they
+     * never asked about. Out until the first answer arrives, so it never appears and then goes.
+     */
+    hiddenWhenUnavailable?: boolean;
 }
 
 /**
@@ -212,7 +218,6 @@ export type AppSettingGroupKey =
     | "update"
     | "story"
     | "spellcheck"
-    | "snapshots"
     | "textEditor"
     | "blueprint"
     | "editorTabs"

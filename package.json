@@ -52,7 +52,6 @@
   },
   "dependencies": {
     "7zip-bin": "^5.2.0",
-    "@anthropic-ai/sdk": "1.20.0",
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@electron/fuses": "^1.8.0",
@@ -75,7 +74,6 @@
     "motion": "^11",
     "msgpack-lite": "^0.1.26",
     "narraleaf-react": "patch:narraleaf-react@npm%3A1.5.0#./.yarn/patches/narraleaf-react-npm-1.5.0-frame-sequence.patch",
-    "openai": "7.74.0",
     "plist": "^3.1.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
@@ -91,6 +89,7 @@
     "@lore-vcs/sdk-arm64-graviton-linux": "0.8.5"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "1.20.0",
     "@lore-vcs/sdk": "0.8.5",
     "@narraleaf/studio-shell": "1.0.0",
     "@testing-library/dom": "^10.4.1",
@@ -110,6 +109,7 @@
     "electron": "^38.3.0",
     "esbuild-postcss": "^0.0.4",
     "jsdom": "^29.1.1",
+    "openai": "7.74.0",
     "oxfmt": "0.64.0",
     "oxlint": "1.79.0",
     "oxlint-tsgolint": "7.0.2001",

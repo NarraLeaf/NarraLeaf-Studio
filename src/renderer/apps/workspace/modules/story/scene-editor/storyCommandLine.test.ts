@@ -7,6 +7,7 @@ import { resolveCommandLine, type StoryCommandContext } from "./storyCommandReso
 import { getCommandSpec } from "./commands/registry";
 import { projectStoryCommandLine, type StoryCommandLineLookups } from "./storyCommandLine";
 import { storyCommandLineParts } from "./StoryCommandLineView";
+import { contextForRowLine, rewriteRowFromLine } from "./storyRowRewrite";
 import { rewritesRowInPlace } from "./storySceneBlockUtils";
 import { parseStoryExpression, type StoryExpressionScope } from "@shared/utils/storyExpressionParser";
 
@@ -811,6 +812,59 @@ describe("projectStoryCommandLine", () => {
             expect(comparable(again), source).toEqual(comparable(row));
         }
         expect(rewritesRowInPlace(build("/char Alice smile"), build("/parallel"))).toBe(false);
+    });
+
+    /**
+     * Every field a line does not print survives an edit of the line. The fields here are ones only
+     * the inspector writes; what they are does not matter to the rule, only that the line is silent.
+     */
+    it("an edit of the line keeps what the line does not say", () => {
+        const edit = (row: StoryBlock, rewrite: (line: string) => string) => {
+            const before = projectStoryCommandLine(row, LOOKUPS)!.source;
+            const ids: string[] = [];
+            const after = parseCommandLine(rewrite(before));
+            if (after.kind !== "command" || !after.def) throw new Error("not a command");
+            const built = getCommandSpec(after.def.commandId)!.build!(resolveCommandLine(after, CONTEXT).args, {
+                generateId: () => {
+                    ids.push(generateId());
+                    return ids[ids.length - 1];
+                },
+                context: CONTEXT,
+            });
+            return rewriteRowFromLine({
+                row, before, built, commandId: after.def.commandId, builtIds: ids, generateId, context: CONTEXT,
+            });
+        };
+        const holding = (row: StoryBlock): StoryBlock => ({
+            ...row,
+            payload: { ...row.payload, onlyTheInspectorSaysThis: { parts: [1, 2] } },
+        } as unknown as StoryBlock);
+
+        const bg = holding(build("/bg forest_day t=fade d=0.5"));
+        const night = edit(bg, line => line.replace("forest_day", "night"));
+        expect(night.id).toBe(bg.id);
+        expect(night.payload).toEqual({ ...build("/bg night t=fade d=0.5").payload, onlyTheInspectorSaysThis: { parts: [1, 2] } });
+
+        // A parameter taken off the line comes off the row; the rest stays.
+        const plain = edit(bg, line => line.replace(/ d=\S+/, ""));
+        expect(plain.payload).toEqual({ ...build("/bg forest_day t=fade").payload, onlyTheInspectorSaysThis: { parts: [1, 2] } });
+
+        // A declaration keeps the key its saves are stored under.
+        const met = build("/local met 0");
+        const renamed = edit(met, line => line.replace("met", "greeted"));
+        expect(renamed.payload).toMatchObject({ name: "greeted", storageKey: (met.payload as StoryDeclarationPayload).storageKey });
+
+        // Another command is another row: nothing of the old one is carried into it.
+        const hidden = edit(holding(build("/show hero")), () => "/hide hero");
+        expect(hidden.payload).not.toHaveProperty("onlyTheInspectorSaysThis");
+    });
+
+    it("a declaration's own line is not a second declaration of its name", () => {
+        const gold = SCENE.blocks.var_gold;
+        const issues = (context: StoryCommandContext) => resolveCommandLine(parseCommandLine("/local gold 5"), context).issues;
+        expect(issues(CONTEXT)).toHaveLength(1);
+        expect(issues(contextForRowLine(CONTEXT, gold))).toEqual([]);
+        expect(contextForRowLine(CONTEXT, build("/bg night"))).toBe(CONTEXT);
     });
 
     it("round-trips in Chinese too — the localized line is a line the parser takes", () => {

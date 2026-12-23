@@ -86,12 +86,19 @@ describe("HistoryStack", () => {
     it("merges a command only when the older one folds the newer in", () => {
         const stack = new HistoryStack();
         const taken: unknown[] = [];
-        const command = (payload: string, now: number, fold?: (incoming: { payload?: unknown }) => boolean) =>
+        const command = (payload: string, now: number, fold?: (incoming: { payload?: unknown }) => boolean | "keep-label") =>
             createCommandEntry({ scopeId: "s", label: LABEL, undo: () => {}, redo: () => {}, mergeKey: "k", now, payload, fold });
         stack.push(command("a", 0, incoming => { taken.push(incoming.payload); return true; }), { now: 0 });
         stack.push(command("b", 10), { now: 10 });
         expect(stack.undoDepth).toBe(1);
         expect(taken).toEqual(["b"]);
+
+        // One that takes in a consequence of itself keeps its own name.
+        const kept = new HistoryStack();
+        kept.push({ ...command("a", 0, () => "keep-label"), label: { ...LABEL, params: { name: "edit" } } }, { now: 0 });
+        kept.push(command("b", 100), { now: 100 });
+        expect(kept.undoDepth).toBe(1);
+        expect(kept.peekUndo()?.label.params).toEqual({ name: "edit" });
 
         // A fold that declines keeps them apart, and so does the merge window.
         stack.breakMerge();

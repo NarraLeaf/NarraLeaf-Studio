@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { formatMeasure, measureBetween, unionScreenRects } from "./measureGeometry";
+import { drawnRotation, formatMeasure, measureBetween, unionScreenRects } from "./measureGeometry";
 
 const rect = (left: number, top: number, width: number, height: number) => ({ left, top, width, height });
+
+describe("drawnRotation", () => {
+    it("reads the angle a turn has reached, beside a translate or alone", () => {
+        expect(drawnRotation("rotate(37.5deg)")).toBe(37.5);
+        expect(drawnRotation("translate(4px, -2px) rotate(-90deg)")).toBe(-90);
+        expect(drawnRotation("translate(4px, -2px)")).toBe(0);
+        expect(drawnRotation("")).toBe(0);
+    });
+});
 
 describe("formatMeasure", () => {
     it("keeps up to two decimals and drops trailing zeros", () => {

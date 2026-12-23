@@ -815,6 +815,23 @@ export function teamAttachmentMarker(id: string): string {
     return `[[attachment:${id}]]`;
 }
 
+const TEAM_ATTACHMENT_MARKER = /\[\[attachment:([0-9a-zA-Z-]{1,64})\]\]/g;
+
+/** A comment body as what was written and the pictures it points at, the markers taken out of the text. */
+export function splitTeamAttachments(body: string): { text: string; attachments: string[] } {
+    const attachments: string[] = [];
+    const text = body.replace(TEAM_ATTACHMENT_MARKER, (_marker, id: string) => {
+        attachments.push(id);
+        return "";
+    });
+    return attachments.length === 0 ? { text: body, attachments } : { text: text.trim(), attachments };
+}
+
+/** Where a server serves one picture of a project's comments. */
+export function teamAttachmentPath(project: string, id: string): string {
+    return `/api/team/v1/projects/${project}/attachments/${id}`;
+}
+
 export type TeamTodosEvent =
     | { kind: "todo-set"; todo: TeamTodo }
     | { kind: "todo-removed"; todo: string };

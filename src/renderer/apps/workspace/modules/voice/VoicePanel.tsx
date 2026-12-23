@@ -27,7 +27,8 @@ import { voiceDocumentFreezeScope } from "../localization/localizationFreezeScop
  * ⚠ Folding a recording script back in is not here and is not always off either: it writes one
  * language's takes, which a live session leaves writable. See where this is used.
  */
-const FREEZE_READ_ONLY_VOICE_MENU_IDS: ReadonlySet<string> = new Set(["export-script", "export-pickup"]);
+const FREEZE_READ_ONLY_VOICE_MENU_IDS: ReadonlySet<string> = new Set(["export-script", "export-pickup", "assign-language"]);
+import { useLanguageAssignment } from "../team/TeamLanguageAssign";
 import { useRegistry } from "../../registry";
 import { useTranslation } from "@/lib/i18n";
 import { Services } from "@/lib/workspace/services/services";
@@ -721,6 +722,7 @@ export function VoicePanel({ panelId }: PanelComponentProps) {
         }
     }, [voiceService, context, config, freeze.frozen, gatherEntries, uiService, t, tn, measureDurations]);
 
+    const assignment = useLanguageAssignment("voice");
     const localeMenuItems = useMemo<ContextMenuDef>(() => {
         if (!localeMenu) {
             return [];
@@ -747,6 +749,7 @@ export function VoicePanel({ panelId }: PanelComponentProps) {
                 label: t("workspace.voice.panel.importScript"),
                 onClick: () => void handleImportScript(code),
             },
+            ...assignment.menuItems({ code, displayName }),
             { id: "separator", separator: true },
             {
                 id: "remove-language",
@@ -754,7 +757,7 @@ export function VoicePanel({ panelId }: PanelComponentProps) {
                 onClick: () => void handleRemoveLocale(code, displayName),
             },
         ];
-    }, [localeMenu, handleExportScript, handleImportAudio, handleImportScript, handleRemoveLocale, t]);
+    }, [localeMenu, assignment, handleExportScript, handleImportAudio, handleImportScript, handleRemoveLocale, t]);
     const frozenLocaleMenuItems = useMemo(
         () => freezeContextMenuRows(
             localeMenuItems,
@@ -997,6 +1000,7 @@ export function VoicePanel({ panelId }: PanelComponentProps) {
                     onClose={() => setLocaleMenu(null)}
                 />
             ) : null}
+            {assignment.dialog}
         </div>
     );
 }

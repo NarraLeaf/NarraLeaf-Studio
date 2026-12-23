@@ -281,6 +281,10 @@ export type GameBuildWorkerPlayerJob = {
     manifest: PlayerGameManifest;
     /** The web entry document, already re-pointed at `player.js`. */
     indexHtml: string;
+    /** The source of `player.js`: the compiled site is shared, and only this package loads it. */
+    playerScript: string;
+    /** Files only this package carries (tile artwork): package path to absolute path. */
+    extraFiles?: Record<string, string>;
     /**
      * Absolute path of the Player publisher key (PKCS#8 PEM) to sign the package with, inside the
      * vault's material directory or wherever `--build-signing` named. Absent for an unsigned package.

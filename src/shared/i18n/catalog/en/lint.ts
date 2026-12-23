@@ -157,11 +157,13 @@ export const lint = {
             title: "Unplayable format",
             description: "A codec some selected build targets cannot play",
             message: "{asset} does not play on {platform}",
+            messageSomeSafari: "{asset} does not play in some versions of Safari ({platform})",
             help:
                 "An audio or video asset in the Ogg format, judged by its extension and checked against the "
                 + "platforms chosen in Build for distribution for the most recent build. Ogg audio (.ogg, .oga, "
                 + ".opus) is reported for iOS and Web, and Ogg video (.ogv, .ogm, .ogx) for every platform. A "
-                + "project that has never been built is not checked.\n"
+                + "project that has never been built is not checked. A file nothing uses is left out of a build "
+                + "and is not reported.\n"
                 + "\n"
                 + "Some versions of Safari do not play Ogg audio, so the sound is silent in the iOS build and "
                 + "in a Web build opened in Safari. Ogg video plays its sound over a black picture on every "
@@ -852,6 +854,23 @@ export const lint = {
                 + "- Install or enable the plugin in the plugins panel. Project ▸ App ▸ Dependencies lists the "
                 + "plugins this project uses and the state of each.\n"
                 + "- Delete the node if the plugin is no longer used.",
+        },
+        blueprintValueTextUntranslated: {
+            title: "Untranslated text in a value blueprint",
+            description: "Words typed into a blueprint that gives a widget its text, in a project that has a second language",
+            message: "{text} shows as written in every language",
+            help:
+                "In a project with a second language, a text or button takes its words from a value blueprint, and "
+                + "words typed into that blueprint reach its Return Value: in a String node, or on the card of a "
+                + "node such as Concat or Format. Those words have no row in the translation table. Each "
+                + "blueprint is reported once, with the first such words.\n"
+                + "\n"
+                + "The widget shows the words as written, in every language.\n"
+                + "\n"
+                + "- For words that should follow the language, add a translation key and read it with Translation "
+                + "Key Text. Format fills a value into a translated sentence.\n"
+                + "- For words that read the same in every language, set this rule to Off in Project ▸ Project ▸ "
+                + "Project check.",
         },
         blueprintAssembledAssetName: {
             title: "Asset name assembled at run time",
@@ -1714,6 +1733,7 @@ export const lint = {
         started: "Check started",
         // `{errors}` and `{warnings}` are whole counts with their nouns, from `common.count.*`.
         finishedCounts: "{errors}, {warnings} in {duration}",
+        durationSeconds: "{seconds}s",
         // Site first, then what is wrong, then the rule that says so - a compiler's line, and the
         // order a reader scans in. No severity slot: the console prints the level in its own column
         // beside every line, and this used to repeat it inside the sentence.

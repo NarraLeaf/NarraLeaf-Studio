@@ -47,6 +47,7 @@ import type {
 import type { SaveCompatibilityStamp } from "./saveCompatibility";
 import type { PreviewStudioBlueprintOpenPayload } from "./previewStudioBlueprintOpen";
 import type { PluginPermissionGrantPayload, PluginPermissionGrantResult, PluginPermissionPromptResult } from "./pluginPermissions";
+import type { FrameInputNotice } from "./frameInput";
 import type {
     PluginApproveResult,
     PluginInstallResult,
@@ -474,6 +475,7 @@ export enum IPCEventType {
     pluginReportLoadError = "plugin.reportLoadError",
     pluginLocaleList = "plugin.localeList",
     pluginLocalesChanged = "plugin.localesChanged",
+    pluginFrameInput = "plugin.frameInput",
     pluginRegistryFetch = "plugin.registryFetch",
     pluginRegistryIcon = "plugin.registryIcon",
     pluginInstallFromRegistry = "plugin.installFromRegistry",
@@ -3253,13 +3255,17 @@ export type IPCDevModeEvents = {
             entry: DevModeEntry;
             /**
              * Launched by an agent's `playtest_start`. The session is then held by the agent: its
-             * window opens hidden, takes no input from the author, hides rather than closes when the
-             * author closes it, and is stopped after {@link DEV_MODE_AGENT_IDLE_MS} without a
-             * play-test call. A launch without it hands the session back to the author.
+             * window opens without taking the focus, takes no input from the author, hides rather than
+             * closes when the author closes it, and is stopped after {@link DEV_MODE_AGENT_IDLE_MS}
+             * without a play-test call. Refused (`DevModeAgentErrorCode.authorSession`) while the author
+             * has a Dev Mode window of their own open. A launch without it hands the session back to
+             * the author.
              */
             agent?: boolean;
             /** The agent's client as it introduced itself (`clientInfo.name`), for the window's notice. */
             agentClient?: string;
+            /** Open the agent's window off screen: the author does not have Studio follow the agent. */
+            agentHidden?: boolean;
         },
         response: {
             status: DevModeStatus;
@@ -3275,6 +3281,8 @@ export type IPCDevModeEvents = {
         consumer: IPCType.Host,
         data: {
             projectPath: string;
+            /** Stopped by an agent's `playtest_stop`: refused for a session the author started. */
+            agent?: boolean;
         },
         response: {
             status: DevModeStatus;
@@ -4476,6 +4484,13 @@ export type IPCPluginManagerEvents = {
         data: {
             version: number;
         },
+        response: never;
+    };
+    // Host -> workspace page: input the page cannot see, because it landed inside a frame.
+    [IPCEventType.pluginFrameInput]: {
+        type: IPCMessageType.message,
+        consumer: IPCType.Client,
+        data: FrameInputNotice;
         response: never;
     };
     // Store: fetch the registry index (configured URL, else the official default).

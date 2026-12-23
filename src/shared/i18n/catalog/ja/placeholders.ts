@@ -21,7 +21,7 @@ export const placeholders = {
         search: "検索",
         keybindings: "キーボードショートカット",
         history: "履歴",
-        notifications: "ワークスペース通知",
+        notifications: "通知",
         plugins: "プラグイン",
         variables: "変数",
         dictionary: "辞書",

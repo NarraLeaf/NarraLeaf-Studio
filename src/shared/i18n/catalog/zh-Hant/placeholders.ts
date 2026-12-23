@@ -20,7 +20,7 @@ export const placeholders = {
         search: "搜尋",
         keybindings: "快速鍵",
         history: "歷史",
-        notifications: "工作區通知",
+        notifications: "通知",
         plugins: "外掛",
         variables: "變數",
         dictionary: "詞典",

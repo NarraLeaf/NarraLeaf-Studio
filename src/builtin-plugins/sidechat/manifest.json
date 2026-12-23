@@ -7,7 +7,7 @@
   "localized": {
     "zh": {
       "name": "侧栏助手",
-      "description": "在 Studio 的侧边面板里，用作者自己连接的模型供应商，让 AI Agent 修改当前打开的项目"
+      "description": "在 Studio 的侧边面板里，用作者自己连接的模型提供商，让 AI Agent 修改当前打开的项目"
     },
     "ja": {
       "name": "サイドキック",

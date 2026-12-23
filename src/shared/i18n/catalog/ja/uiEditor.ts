@@ -31,7 +31,7 @@ export const uiEditor = {
         dialog: "会話と地の文の主役になるインターフェース",
         notification: "実行中の短いメッセージと通知",
         choice: "プレイヤーの選択肢のメニューと確認",
-        nvl: "全画面のノベルモードの履歴",
+        nvl: "全画面のノベルモードのパネル。セリフが積み重なる",
     },
     panel: {
         interfaces: "インターフェース",
@@ -242,7 +242,7 @@ export const uiEditor = {
     },
     snap: {
         label: "スマートスナップ",
-        tip: "ガイドと隣の要素に吸着する。Alt を押している間は一時的に切れる",
+        tip: "ガイドと隣の要素に吸着する。{key} を押している間は吸着しない",
         settings: "スナップの設定",
         targets: "吸着の対象",
         canvasLayout: "キャンバスの基準線（端と中心）",
@@ -352,7 +352,7 @@ export const uiEditor = {
         surfaceNotAdded: "このインターフェースを貼り付けられなかった",
     },
     designImport: {
-        open: "デザインを読み込む",
+        open: "デザインを読み込む（Figma の書き出しファイル、PSD、画像）",
         pickerTitle: "デザインファイルまたは画像を選択",
         title: "Figma デザインの読み込み",
         titlePsd: "PSD の読み込み",
@@ -372,6 +372,7 @@ export const uiEditor = {
             other: "{count} 個のゲーム UI を読み込む",
         },
         willReplace: "プロジェクトの既存のゲーム UI を置き換える：{names}",
+        replacedSurface: "{slot}（「{name}」）",
         target: {
             label: "読み込み先",
             gameUi: "ゲーム UI",
@@ -529,11 +530,6 @@ export const uiEditor = {
         },
         openForPage: "{label}をページ全体図で表示",
         pages: "ページ",
-        modeLabel: "表示",
-        mode: {
-            current: "このページ",
-            all: "すべてのページ",
-        },
         showJumps: "遷移の線",
         showOwnership: "所属の線",
         showAllElements: "すべての要素",
@@ -554,12 +550,10 @@ export const uiEditor = {
         group: {
             expand: "{name}を展開",
             collapse: "{name}を折りたたむ",
-            logic: "ロジック",
-            properties: "プロパティ",
             noLogic: "ロジックはまだない",
             addLogic: "ロジックを追加",
             editInBlueprint: "ブループリントで編集",
-            moreProperties: "その他のプロパティ",
+            editInProperties: "プロパティパネルで編集",
             target: "遷移先",
             targetTip: "遷移先のページを変更する。それ以外はブループリントで編集する",
             scriptLayer: "スクリプトレイヤーでの遷移はここに表示されない",

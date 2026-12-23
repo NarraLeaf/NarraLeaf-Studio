@@ -107,6 +107,7 @@ function panel(overrides: Partial<VersionSurface> = {}, server: TeamProjectSurfa
         // all now, and the cases without one are their own below.
         serverSession: session("ada", "Blackwood Studio"),
         availableSession: null,
+        availableDeclined: false,
         syncState: null,
         checkRemote: vi.fn(),
         setRemote: vi.fn(() => Promise.resolve(true)),
@@ -168,13 +169,15 @@ describe("what the Team panel holds", () => {
         panel();
 
         expect(seam("server-name")?.textContent).toBe("Blackwood Studio");
-        expect(seam("destination")?.textContent).toContain(`${ONE}/my-game`);
+        // The one a teammate adds it by, not where this project is stored on it.
+        expect(seam("address")?.textContent).toBe("nlteam://ada.example.lan:443");
+        expect(seam("destination")?.textContent).not.toContain("lore://");
     });
 
     it("falls back to the address for a server that gave no name", () => {
         panel({ serverSession: null });
 
-        expect(seam("server-name")?.textContent).toBe("one.example.lan:41337");
+        expect(seam("server-name")?.textContent).toBe("one.example.lan");
     });
 
     it("says where the last check left things, without asking on its own", () => {

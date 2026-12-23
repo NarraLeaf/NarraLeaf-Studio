@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Character } from "./Character";
-import { applyAutoFrames, avatarKeysAfterArtChange, captureAvatarLooks, planAutoFrame } from "./avatarAutoFrame";
+import { applyAutoFrames, autoFrameAfterArtChange, autoFrameAvatars, avatarKeysAfterArtChange, captureAvatarLooks, planAutoFrame } from "./avatarAutoFrame";
 import { Services, type WorkspaceContext } from "../services";
 import { AssetType } from "../assets/assetTypes";
 
@@ -104,8 +104,75 @@ describe("applyAutoFrames", () => {
     });
 });
 
+describe("autoFrameAvatars", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("keeps a framing the author places while the pictures are looked at", async () => {
+        vi.stubGlobal("createImageBitmap", async () => ({ width: 100, height: 200, close: () => undefined }));
+        const character = preset();
+        const placed = { x: 0.6, y: 0.1, w: 0.2, h: 0.1 };
+        const written: unknown[] = [];
+        const services: Record<string, unknown> = {
+            [Services.Assets]: {
+                getAssets: () => ({ [AssetType.Image]: new Proxy({}, { get: (_target, id) => ({ id }) }) }),
+                fetch: async () => ({ success: true, data: { data: new Uint8Array([1]) } }),
+            },
+            [Services.Character]: {
+                getCharacter: () => character,
+                commitCharacterRecord: (record: unknown) => { written.push(record); return true; },
+            },
+        };
+        const ctx = { services: { get: (name: string) => services[name] } } as unknown as WorkspaceContext;
+        const report = await autoFrameAvatars(ctx, {
+            characterIds: ["c1"],
+            keys: ["p2"],
+            overwrite: true,
+            detect: async () => {
+                character.profile.appearance.setPosePortrait("p2", placed);
+                return crop;
+            },
+        });
+        expect(written).toEqual([]);
+        expect(report).toMatchObject({ framed: 0, kept: 1, characters: [{ outcomes: [{ key: "p2", result: "skipped" }] }] });
+    });
+});
+
 describe("framing avatars after an art edit", () => {
     afterEach(() => vi.unstubAllGlobals());
+
+    /** The run after p1's picture was replaced; `during` happens while the detector looks at the new one. */
+    async function afterReplacing(during: (character: Character) => void = () => undefined) {
+        const { ctx, detect } = setup({ "new-art": crop });
+        const character = preset();
+        character.profile.appearance.setAvatarPortrait("p1", null);
+        const before = Character.fromJSON(structuredClone(character.toJSON()));
+        character.profile.appearance.setPoseAsset("p1", "new-art");
+        const committed: { follows?: (earlier: Character) => boolean }[] = [];
+        const cast = {
+            getCharacter: () => character,
+            commitCharacterRecord: (_record: unknown, _label: unknown, follows?: (earlier: Character) => boolean) => { committed.push({ follows }); return true; },
+        };
+        const get = ctx.services.get.bind(ctx.services);
+        const withCast = { services: { get: (name: Services) => name === Services.Character ? cast : get(name) } } as unknown as WorkspaceContext;
+        const report = await autoFrameAfterArtChange(withCast, character, captureAvatarLooks(before), async layers => {
+            during(character);
+            return detect(layers);
+        });
+        return { committed, before, character, report };
+    }
+
+    it("belongs to the edit that changed the picture, and to no other", async () => {
+        const { committed, before, character } = await afterReplacing();
+        expect(committed).toHaveLength(1);
+        expect(committed[0].follows?.(before)).toBe(true);
+        expect(committed[0].follows?.(Character.fromJSON(structuredClone(character.toJSON())))).toBe(false);
+    });
+
+    it("writes nothing when the picture was taken back while the detector looked at it", async () => {
+        const { committed, report } = await afterReplacing(character => character.profile.appearance.setPoseAsset("p1", "a1"));
+        expect(committed).toEqual([]);
+        expect(report).toMatchObject({ framed: 0, noHead: 0, characters: [{ outcomes: [] }] });
+    });
 
     /** Pictures decode to a tag naming their asset, so the fake model can answer per picture. */
     function setup(model: Record<string, typeof crop | null>) {

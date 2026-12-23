@@ -29,6 +29,8 @@ export const help = {
         searchPlaceholder: "Search help",
         noResults: "No topic matches",
         allTopics: "All topics",
+        enlarge: "Enlarge the recording: {title}",
+        enlargeTip: "Click to enlarge",
         related: "See also",
         shortcuts: "Shortcuts",
         learnMore: "Open the full page",
@@ -332,7 +334,7 @@ export const help = {
             title: "Script documents",
             body:
                 "Scripts written in Word, Fountain or a spreadsheet can be imported as scenes, and a story can be "
-                + "exported as a readable script in PDF or Word.\n"
+                + "exported as a script document in PDF or Word.\n"
                 + "\n"
                 + "Import reads the file, then opens the paste wizard to decide who each speaker is. A heading in "
                 + "Word, a scene heading in Fountain or a change in the scene column starts a new scene.\n"
@@ -379,7 +381,7 @@ export const help = {
                 "The Scene History panel lists content snapshots of the current scene. Snapshots are kept on this "
                 + "computer, outside version control, and are not part of the finished game.\n"
                 + "\n"
-                + "- Automatic snapshots: while editing, one per changed scene at the interval set in Settings.\n"
+                + "- Automatic snapshots: while editing, one per changed scene every 10 minutes.\n"
                 + "- Manual snapshots: Save snapshot keeps the current content now. They are never removed automatically.\n"
                 + "- Older automatic snapshots are thinned to one a day and kept for two weeks.\n"
                 + "- Compare with current lists changed, added and removed lines.\n"
@@ -579,7 +581,7 @@ export const help = {
                 + "- The portrait beside dialogue is generated from a sprite. A character drawn by a runtime "
                 + "shows the Default dialog avatar from its properties.\n"
                 + "- Auto-frame all dialog avatars, in the panel, places each avatar's framing on the head a "
-                + "detection model finds. Auto-frame avatar, beside a portrait's framing, does the same for one "
+                + "detection model finds. Auto-frame, under the avatar in the character editor, does the same for one "
                 + "portrait. Adding or replacing art in the character editor frames the avatars whose pictures changed; "
                 + "a framing adjusted by hand is kept. The framing stays adjustable.\n"
                 + "- A character can speak without being on stage.",
@@ -613,10 +615,10 @@ export const help = {
                 + "independently.\n"
                 + "- Drawn by a runtime: a model drawn by Live2D Cubism, Spine or a custom runtime installed in this project. Story rows set its state with Motion, Appearance, Skin and Parameter; a motion loops until another row changes it and cannot be set to play once.\n"
                 + "\n"
-                + "Preset poses can be added in bulk. Add poses from images picks several images from the library; "
-                + "Add poses from a folder lists the images in a library folder you choose, subfolders included, whose names start with one of "
-                + "the character's prefixes, such as Miki_Seifuku_Frown.png for Miki. A pose is named after its file name with the "
-                + "prefix taken off, cut at the separators and joined again: Miki_Seifuku_Frown becomes Seifuku Frown. Prefixes, "
+                + "Preset poses can be added in bulk with Add poses from images, beside Poses. It "
+                + "lists the images in a library folder you choose, subfolders included, whose names start with one of "
+                + "the character's prefixes, such as Miki_Seifuku_Frown.png for Miki. Choose images picks them one by one instead, whatever their names. A pose is named after its file name with the "
+                + "prefix taken off, cut at the separators and joined again: Miki_Seifuku_Frown becomes Seifuku_Frown. Prefixes, "
                 + "separators and the joiner can be changed in the dialog and are remembered per character, along with the folder. "
                 + "Images the character already uses start unticked, and the whole addition is one step of undo.\n"
                 + "\n"
@@ -717,6 +719,7 @@ export const help = {
                 + "- Words written directly on an interface widget are translated like a line: each widget's own "
                 + "words have a row in the translation table, except words made only of digits and symbols, and "
                 + "sample text.\n"
+                + "- Words typed into a blueprint have no row in the table. A blueprint takes words that follow the language from Translation Key Text\n"
                 + "- A translation key is words shared by every widget that names it. They show its words whether "
                 + "or not the project has a source language, and the key is translated once.\n"
                 + "- Removing a key, or bringing in widgets that use a key the project does not have, gives those "
@@ -929,7 +932,7 @@ export const help = {
                 + "as far as what it lines up, and labels the gap to the nearest of those.\n"
                 + "- Hold Alt (Option) over another layer to see the distances from the selection to it; over empty "
                 + "space, to the container the selection sits in.\n"
-                + "- Drag just outside a corner of the selection to rotate it; hold Shift to turn in 15° steps.\n"
+                + "- Drag just outside a corner, or the middle of an edge, of the selection to rotate it; hold Shift to turn in 15° steps.\n"
                 + "- On a game UI surface, Game UI reference in the canvas toolbar shows the other game UI faintly, "
                 + "in the place and stacking order the game draws it. The reference cannot be selected or edited.\n"
                 + "- On a game UI surface, Show this interface in the live preview in the canvas toolbar opens the live "
@@ -991,10 +994,8 @@ export const help = {
                 + "\n"
                 + "- The canvas works like the blueprint editor: scroll or drag with the middle button to pan, pinch to "
                 + "zoom. Nodes can be dragged; Arrange puts them back.\n"
-                + "- Show switches between one page and all pages. With all pages, a line to another page ends on that "
-                + "page's node.\n"
                 + "- Each control is a node with an exec pin per place its logic leads. Unfolded, it shows a preview "
-                + "of its blueprint, the position, the size and the text settings.\n"
+                + "of its blueprint; its other settings are in the properties panel.\n"
                 + "- Lines are read from the blueprints. A dashed line means the target arrives on a wire and is only "
                 + "known while the game runs.\n"
                 + "- When a control's logic has one page step, Opens changes that page. Everything else is edited in "
@@ -1238,8 +1239,8 @@ export const help = {
                 + "- While a team project is open, its server cannot be changed or signed out of. Once it is "
                 + "closed, convert it to a personal project from the launcher, or sign out of the server in "
                 + "Settings.\n"
-                + "- After signing out of a server, the team projects that use it cannot be opened; they can only "
-                + "be deleted or converted to personal projects.",
+                + "- After signing out of a server, opening a team project that uses it asks to sign in first. It "
+                + "can also be opened without signing in, and changes are then saved on this machine only.",
         },
         teamProject: {
             title: "Team projects",
@@ -1257,9 +1258,9 @@ export const help = {
                 + "applied are listed in the version history, and each one can be applied by choice.\n"
                 + "- The project's owners decide which parts each member may edit. A read-only role edits "
                 + "nothing.\n"
-                + "- A local project cannot be uploaded as a team project from the workspace. Export it as a "
-                + "project package with File › Export Project, then upload the package with Import a project "
-                + "package on the Projects page of the Team console.\n"
+                + "- Upload to…, in the launcher menu of a project on this machine, sends the project and its "
+                + "version history to the server that is signed in, and makes it a team project. Members are "
+                + "added in the web console.\n"
                 + "- Convert to personal project, in the launcher, keeps a copy consistent with the server. "
                 + "Reconnect to the team project later sends the changes back and lists anything the team also "
                 + "changed to choose from.",
@@ -1279,7 +1280,8 @@ export const help = {
                 "Restoring replaces the files in the project with that version's contents. It is the only action "
                 + "in the version rail that modifies what is on disk.\n"
                 + "\n"
-                + "- The current state is recorded as a checkpoint first, so a restore can itself be undone.\n"
+                + "- If anything has not been committed, the current state is recorded as a checkpoint first. To "
+                + "return to it, restore that checkpoint.\n"
                 + "- No version is removed. The restored state is appended as a new one.",
         },
         freeze: {
@@ -1306,9 +1308,9 @@ export const help = {
         playerExport: {
             title: "NarraLeaf Player exports",
             body:
-                "NarraLeaf Player is a launcher that runs many games. A Player build wraps the web export in one .nlgame file.\n"
+                "NarraLeaf Player is a launcher that runs many games. A Player build is one .nlgame file. Players install NarraLeaf Player first, then open the file in it. Asset encryption and the network policy do not apply to the file, and it carries no DLC.\n"
                 + "\n"
-                + "- The publisher ID and the game's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.\n"
+                + "- The publisher ID and the project's identifier form the game id, @publisher/game. Saves are bound to it, so do not change it after release.\n"
                 + "- A wide or large tile image replaces the generated tile in the launcher. Leave both empty to use the project icon.\n"
                 + "- Quick start skips the title screen and enters the Start Game target. Turn it off when the title screen does setup the story needs.\n"
                 + "- Point the Player row in Project ▸ Settings ▸ Signing at a publisher key and the package is signed. The Player remembers that key on first install and warns players when a later update is signed by another key or not at all. Back up the key file, and publish its fingerprint so players can compare.",
@@ -1367,16 +1369,15 @@ export const help = {
         projectCleanup: {
             title: "Cleaning up a project",
             body:
-                "Clean Up Project in the Run menu runs several tidying tasks over the whole project at once. Each row shows how much it would change; a row with nothing to change is greyed\n"
+                "Clean Up Project in the Run menu takes away what has piled up in the project and nothing uses. Each row shows how much it would change; a row with nothing to change is greyed\n"
                 + "\n"
-                + "- Auto-frame dialog avatars frames avatars on the head the detector finds, as Auto-frame all in the Characters panel does. Differentials that already have a framing keep it unless Replace existing framings is ticked\n"
                 + "- Clear project cache deletes asset thumbnails and the files builds and previews leave in the project. They are made again when needed. Preview saves are kept\n"
-                + "- Format all blueprints arranges every graph as Format graph does on the canvas\n"
+                + "- Delete unused assets removes the assets no story, page, blueprint, character or setting uses, and lists their names when ticked. Those a blueprint may pick while the game runs are listed apart and start unticked\n"
                 + "- Delete unwired blueprint nodes removes nodes with no wire in or out that cannot run on their own. Event heads, function entries and comments stay\n"
                 + "- Delete orphaned comments removes comment threads whose row is in no story\n"
                 + "- Delete orphaned translations removes translations of lines that are in no story. Translations of disabled lines stay\n"
                 + "\n"
-                + "Blueprint changes undo in each blueprint's editor, and deleted comments return with one undo. Deleted translations cannot be restored",
+                + "Blueprint changes undo in each blueprint's editor, and deleted assets and comments return with one undo each. Deleted translations cannot be restored",
         },
         patches: {
             title: "Patches",

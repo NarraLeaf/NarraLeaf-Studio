@@ -9,6 +9,7 @@ import { listScriptLayers } from "@shared/blueprint/blueprintLayers";
 import { factoryLayerNameKey } from "@shared/types/ui-editor/ownerLabels";
 import { BlueprintLayerKindBadge } from "./BlueprintLayerKindBadge";
 import type { VariableRegistryEntry } from "@shared/types/variables/registry";
+import { requestNamedRename } from "@/apps/workspace/modules/refactor/renameRequests";
 import type { LocalBlueprintService } from "@/lib/workspace/services/ui-editor/LocalBlueprintService";
 import type { VariableRegistryService } from "@/lib/workspace/services/variables/VariableRegistryService";
 import type { BlueprintEditorGraphView } from "../state/useBlueprintEditorState";
@@ -320,7 +321,12 @@ function BlueprintPersistentVariableRow({
             return;
         }
         if (next !== v.name) {
-            localBp.renamePersistentVariable(historyBlueprintId, v.id, next);
+            setDraftName(v.name);
+            requestNamedRename(
+                { kind: "variable", ref: { scope: "persistent", variableId: v.id } },
+                next,
+                () => localBp.renamePersistentVariable(historyBlueprintId, v.id, next),
+            );
         }
     }, [draftName, historyBlueprintId, localBp, v.id, v.name]);
 

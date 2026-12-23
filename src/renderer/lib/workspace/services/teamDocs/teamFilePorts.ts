@@ -7,6 +7,10 @@ import { Services, type WorkspaceContext } from "../services";
 import { flushPendingSaves } from "../autosave/flushPendingSaves";
 import { WorkspaceReloadService } from "../core/WorkspaceReloadService";
 import type { TeamFilePorts } from "./teamFileSync";
+import { ProjectNameConvention, isValidAssetStorageId } from "../../project/nameConvention";
+import type { AssetsService } from "../core/AssetsService";
+import { AssetType } from "../assets/assetTypes";
+import type { Asset } from "../assets/types";
 
 /** Where a window keeps the files it is carrying up or down, inside the project's own state folder. */
 const SCRATCH = ".nlstudio/team";
@@ -154,12 +158,31 @@ export function createTeamFilePorts(ctx: WorkspaceContext, target: { remoteOrigi
             }
             return null;
         },
+        missingAssets: async () => {
+            const assets = Object.values(ctx.services.get<AssetsService>(Services.Assets).getAssets())
+                .flatMap(ofType => Object.values(ofType) as Asset[]);
+            // One call for the whole folder: asking after each asset would be a round trip apiece.
+            const measured = await BaseFileSystemService.directorySize(absolute("assets"));
+            if (!measured.ok) return [];
+            return missingAssetPaths(assets, Object.keys(measured.data.bytesByRelativePath));
+        },
         observe: listener => BaseFileSystemService.observeWrites(outcome => {
             if (!outcome.ok) return;
             const path = relativeOf(outcome.path);
             if (path !== null) listener(path);
         }),
     };
+}
+
+/** The content files `assets` name that are not among `present`, the files under `assets/`. */
+export function missingAssetPaths(assets: readonly Pick<Asset, "id" | "type">[], present: readonly string[]): string[] {
+    const files = new Set(present);
+    return assets.flatMap(asset => {
+        // A model is a folder of files, which its id does not name one by one.
+        if (asset.type === AssetType.Model || !isValidAssetStorageId(asset.id)) return [];
+        const path = ProjectNameConvention.AssetsDataShard(asset.id).join("/");
+        return files.has(path.slice("assets/".length)) ? [] : [path];
+    });
 }
 
 /**

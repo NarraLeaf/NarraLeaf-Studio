@@ -336,7 +336,7 @@ describe("the thinking a provider returns", () => {
         const provider = createProvider("anthropic", "https://anthropic.example", "m", relay);
         const events: SidechatEvent[] = [];
         const answer = await provider.stream({ system: "s", messages: [], tools: [] }, event => events.push(event), new AbortController().signal);
-        expect(bodies[0]).toMatchObject({ thinking: { type: "enabled", budget_tokens: 2048 }, stream: true });
+        expect(bodies[0]).toMatchObject({ thinking: { type: "adaptive", display: "summarized" }, stream: true });
         expect(events.filter(event => event.type === "thinking")).toEqual([{ type: "thinking", text: "Hmm" }]);
         expect(answer.raw).toEqual([
             { type: "thinking", thinking: "Hmm", signature: "sig" },
@@ -351,7 +351,7 @@ describe("the thinking a provider returns", () => {
         const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
             const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
             bodies.push(body);
-            if (bodies.length === 1) {
+            if (bodies.length <= 2) {
                 return new Response(
                     JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "thinking is not supported for this model" } }),
                     { status: 400, headers: { "content-type": "application/json" } },
@@ -369,9 +369,7 @@ describe("the thinking a provider returns", () => {
         }) as typeof fetch;
         const provider = createProvider("anthropic", "https://plain-anthropic.example", "m", relay);
         const answer = await provider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
-        expect(bodies).toHaveLength(2);
-        expect(bodies[0]).toMatchObject({ thinking: { type: "enabled", budget_tokens: 2048 } });
-        expect(bodies[1]).not.toHaveProperty("thinking");
+        expect(bodies.map(body => (body.thinking as { type: string } | undefined)?.type)).toEqual(["adaptive", "enabled", undefined]);
         expect(answer.parts).toEqual([{ type: "text", text: "Done." }]);
     });
 });
@@ -504,6 +502,22 @@ describe("listing models from a provider", () => {
         ]);
     });
 
+    it("reads the limits and abilities Anthropic's own list gives", async () => {
+        const relay = (async () => new Response(JSON.stringify({
+            data: [{
+                id: "claude-a",
+                display_name: "Claude A",
+                max_input_tokens: 1_000_000,
+                max_tokens: 128_000,
+                capabilities: { image_input: { supported: true }, thinking: { supported: false } },
+            }],
+            has_more: false,
+        }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+        expect(await listProviderModels("anthropic", "https://api.anthropic.com", relay)).toEqual([
+            { id: "claude-a", displayName: "Claude A", contextLength: 1_000_000, maxOutputTokens: 128_000, supportsThinking: false, supportsImage: true },
+        ]);
+    });
+
     it("classifies an authentication failure from the models endpoint", async () => {
         const relay = (async () => new Response(
             JSON.stringify({ error: { message: "Invalid API key" } }),
@@ -571,7 +585,7 @@ describe("configured model request fields", () => {
         });
         await anthropicProvider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
         expect(anthropicBodies[0]).toMatchObject({
-            thinking: { type: "enabled", budget_tokens: 1024 },
+            thinking: { type: "adaptive" },
             output_config: { effort: "low" },
         });
     });
@@ -616,7 +630,7 @@ describe("configured model request fields", () => {
         expect(bodies[1]).not.toHaveProperty("max_completion_tokens");
     });
 
-    it("sends Anthropic's configured output ceiling, thinking budget and effort", async () => {
+    it("sends Anthropic's configured output ceiling, thinking and effort", async () => {
         resetLearnedFeatures();
         const bodies: Record<string, unknown>[] = [];
         const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -631,7 +645,7 @@ describe("configured model request fields", () => {
         await provider.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
         expect(bodies[0]).toMatchObject({
             max_tokens: 12_000,
-            thinking: { type: "enabled", budget_tokens: 4096 },
+            thinking: { type: "adaptive" },
             output_config: { effort: "high" },
         });
     });
@@ -665,6 +679,153 @@ describe("configured model request fields", () => {
         });
         await small.stream({ system: "s", messages: [], tools: [] }, () => undefined, new AbortController().signal);
         expect(smallBodies[0]).not.toHaveProperty("thinking");
+    });
+});
+
+describe("the thinking level, on models that ask for it in different ways", () => {
+    const json = (status: number, message: string) => new Response(
+        JSON.stringify({ type: "error", error: { type: "invalid_request_error", message } }),
+        { status, headers: { "content-type": "application/json" } },
+    );
+    const sse = (body: string) => new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+    const anthropicDone = [
+        { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "m", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Done." } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 2 } },
+        { type: "message_stop" },
+    ].map(frame => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join("");
+    const openaiDone = `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "m", choices: [{ index: 0, delta: { content: "Done." }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`;
+
+    type Body = { messages: unknown[]; thinking?: { type: string; budget_tokens?: number }; output_config?: { effort?: string }; reasoning_effort?: string };
+
+    /** The last request sent for one level, by a server that refuses what `refusal` names. */
+    async function settled(
+        protocol: "anthropic" | "openai",
+        level: typeof SIDECHAT_REASONING_LEVELS[number],
+        refusal: (body: Body) => string | null,
+        messages: SidechatMessage[] = [],
+    ) {
+        resetLearnedFeatures();
+        const bodies: Body[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            const body = JSON.parse(String(init?.body ?? "{}")) as Body;
+            bodies.push(body);
+            const message = refusal(body);
+            return message !== null ? json(400, message) : sse(protocol === "anthropic" ? anthropicDone : openaiDone);
+        }) as typeof fetch;
+        const provider = createProvider(protocol, "https://levels.example", "m", relay, {
+            reasoningLevels: [...SIDECHAT_REASONING_LEVELS],
+            reasoningLevel: level,
+            maxOutputTokens: 32_000,
+        });
+        const answer = await provider.stream({ system: "s", messages, tools: [] }, () => undefined, new AbortController().signal);
+        return { bodies, last: bodies[bodies.length - 1], answer };
+    }
+
+    /** A current Claude model: it thinks as it sees fit, steered by effort, and cannot be told not to. */
+    const current = (body: Body) => body.thinking?.type === "enabled"
+        ? "\"thinking.type.enabled\" is not supported for this model. Use \"thinking.type.adaptive\" and \"output_config.effort\" to control thinking behavior."
+        : body.thinking?.type === "disabled" ? "\"thinking.type.disabled\" is not supported for this model." : null;
+
+    /** One that takes only a budget, and knows nothing of effort. */
+    const budgetOnly = (body: Body) => body.thinking?.type === "adaptive"
+        ? "adaptive thinking is not supported on this model"
+        : body.output_config ? "This model does not support the effort parameter." : null;
+
+    it("reaches a current Claude model as effort, on the first try", async () => {
+        for (const [level, effort] of [["minimal", "low"], ["low", "low"], ["medium", "medium"], ["high", "high"], ["xhigh", "xhigh"], ["max", "max"]] as const) {
+            const { bodies, last } = await settled("anthropic", level, current);
+            expect(bodies).toHaveLength(1);
+            expect(last).toMatchObject({ thinking: { type: "adaptive" }, output_config: { effort } });
+        }
+    });
+
+    it("is the least a current Claude model does when the author chose none", async () => {
+        expect((await settled("anthropic", "none", current)).last).toMatchObject({ thinking: { type: "adaptive" }, output_config: { effort: "low" } });
+        expect((await settled("anthropic", "none", () => null)).last).toMatchObject({ thinking: { type: "disabled" } });
+    });
+
+    it("reaches an older Claude model as a budget", async () => {
+        const budgets = [];
+        for (const level of ["low", "medium", "high", "max"] as const) {
+            const { last } = await settled("anthropic", level, budgetOnly);
+            expect(last).not.toHaveProperty("output_config");
+            budgets.push(last.thinking?.budget_tokens);
+        }
+        expect(budgets).toEqual([1024, 2048, 4096, 16_384]);
+    });
+
+    it("steps down to high where the two highest are not known", async () => {
+        const highest = (body: Body) => ["xhigh", "max"].includes(body.output_config?.effort ?? body.reasoning_effort ?? "")
+            ? `Unsupported value for effort (reasoning_effort): ${body.output_config?.effort ?? body.reasoning_effort}`
+            : null;
+        expect((await settled("anthropic", "xhigh", highest)).last).toMatchObject({ thinking: { type: "adaptive" }, output_config: { effort: "high" } });
+        expect((await settled("openai", "max", highest)).last).toMatchObject({ reasoning_effort: "high" });
+    });
+
+    it("is said to an OpenAI-compatible model even when it is none", async () => {
+        expect((await settled("openai", "none", () => null)).last).toMatchObject({ reasoning_effort: "none" });
+        expect((await settled("openai", "none", body => body.reasoning_effort === "none" ? "Unsupported value: reasoning_effort" : null)).last)
+            .toMatchObject({ reasoning_effort: "low" });
+    });
+
+    it("outlasts a refusal of the thinking in the conversation, which is sent again without it", async () => {
+        const messages: SidechatMessage[] = [
+            { role: "user", text: "go" },
+            {
+                role: "assistant",
+                protocol: "anthropic",
+                parts: [{ type: "tool_call", id: "c1", name: "story_show", args: {} }],
+                raw: [{ type: "thinking", thinking: "", signature: "s" }, { type: "tool_use", id: "c1", name: "story_show", input: {} }],
+            },
+            { role: "tool", results: [{ callId: "c1", name: "story_show", isError: false, content: [{ type: "text", text: "[condensed]" }] }] },
+        ];
+        const { bodies, last, answer } = await settled("anthropic", "high", body => JSON.stringify(body.messages).includes("\"thinking\"")
+            ? "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\"."
+            : null, messages);
+        expect(bodies).toHaveLength(2);
+        expect(last.messages[1]).toEqual({ role: "assistant", content: [{ type: "tool_use", id: "c1", name: "story_show", input: {} }] });
+        expect(last).toMatchObject({ thinking: { type: "adaptive" }, output_config: { effort: "high" } });
+        expect(answer.thinkingRefused).toBe(true);
+    });
+});
+
+describe("the messages a provider is sent", () => {
+    it("answers every call of a step before it shows the pictures the calls returned", async () => {
+        resetLearnedFeatures();
+        const bodies: { messages: { role: string }[] }[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as { messages: { role: string }[] });
+            return new Response("data: [DONE]\n\n", { status: 200, headers: { "content-type": "text/event-stream" } });
+        }) as typeof fetch;
+        const shot = (callId: string) => ({ callId, name: "ui_screenshot", isError: false, content: [{ type: "text" as const, text: "shot" }, { type: "image" as const, mimeType: "image/png", data: "AAAA" }] });
+        await createProvider("openai", "https://pictures.example/v1", "m", relay).stream({
+            system: "s",
+            messages: [
+                { role: "user", text: "look" },
+                { role: "assistant", protocol: "openai", parts: ["c1", "c2"].map(id => ({ type: "tool_call" as const, id, name: "ui_screenshot", args: {} })) },
+                { role: "tool", results: [shot("c1"), shot("c2")] },
+            ],
+            tools: [],
+        }, () => undefined, new AbortController().signal);
+        expect(bodies[0].messages.map(message => message.role)).toEqual(["system", "user", "assistant", "tool", "tool", "user", "user"]);
+    });
+
+    it("leaves out an Anthropic turn with nothing in it", async () => {
+        resetLearnedFeatures();
+        const bodies: { messages: unknown[] }[] = [];
+        const relay = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+            bodies.push(JSON.parse(String(init?.body ?? "{}")) as { messages: unknown[] });
+            return new Response("{}", { status: 500, headers: { "content-type": "application/json" } });
+        }) as typeof fetch;
+        await expect(createProvider("anthropic", "https://empty.example", "m", relay).stream({
+            system: "s",
+            messages: [{ role: "user", text: "a" }, { role: "assistant", protocol: "anthropic", parts: [], raw: [] }, { role: "user", text: "b" }],
+            tools: [],
+        }, () => undefined, new AbortController().signal)).rejects.toThrow();
+        expect(bodies[0].messages).toEqual([{ role: "user", content: "a" }, { role: "user", content: "b" }]);
     });
 });
 

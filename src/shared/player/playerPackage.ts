@@ -159,12 +159,15 @@ export function derivePlayerGameId(input: {
     author: string;
     projectName: string;
 }): string {
-    const publisher = playerSlug(input.publisherId, "")
-        || playerSlug(input.author, "")
-        || "narraleaf";
+    const publisher = derivePlayerPublisher(input) || "narraleaf";
     const game = playerSlug(input.identifier, "")
         || playerSlug(input.projectName, "game");
     return `@${publisher}/${game}`;
+}
+
+/** The game id's publisher half as the project states it, or empty when it states neither. */
+export function derivePlayerPublisher(input: { publisherId: string; author: string }): string {
+    return playerSlug(input.publisherId, "") || playerSlug(input.author, "");
 }
 
 function playerSlug(value: string | undefined, fallback: string): string {

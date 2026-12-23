@@ -11,7 +11,7 @@ export const devMode = {
     agentHandBack: "繼續",
     dismiss: "關閉",
     surfaceUnavailable: "介面無法使用",
-    waitingPayload: "正在等待開發模式資料…",
+    waitingPayload: "正在載入遊戲…",
     surfaceNotFound: "未找到介面：{surfaceId}",
     openInStudio: "在 Studio 中開啟",
     openInStudioFailed: "該專案沒有開啟的工作區視窗",

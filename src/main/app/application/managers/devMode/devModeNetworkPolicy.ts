@@ -10,8 +10,9 @@ import {
     normalizeNetworkAllowlistEntries,
     type NetworkAllowlist,
 } from "@shared/types/networkAllowlist";
-import { AppProtocol } from "@shared/types/constants";
+import { AppHost, AppProtocol } from "@shared/types/constants";
 import { decidePluginFrameRequest, isPluginFrameHost } from "../protocol/pluginFrame";
+import { isLocalPathOpenToPreview, localFilePathOf, type PreviewLocalFiles } from "./previewLocalFiles";
 
 /**
  * Remote URL schemes a preview game must never reach when HTTP is disallowed.
@@ -51,14 +52,25 @@ const LOCAL_ONLY_CSP = [
 ].join("; ");
 
 /**
+ * Local files. Only a preview's requests are ever refused on it (see `PreviewLocalFiles`); it is
+ * in the listener's filter for the reason `app://` is, and costs the other windows nothing: a
+ * Studio page asks for one local file, itself.
+ */
+const LOCAL_FILE_URL_PATTERN = "file:///*";
+
+/**
  * Studio's own protocol. Only requests a plugin frame makes are ever refused on it (see
  * `guardPluginFrames`); it is in the listener's filter because that is the one place Electron
  * lets a request be refused by who is asking rather than by what is asked for.
  */
 const APP_URL_PATTERN = `${AppProtocol}://*/*`;
 
-/** How far up from a requesting frame to look for a plugin frame; nesting is refused well before. */
-const MAX_FRAME_DEPTH = 8;
+/**
+ * How many frames up from a requesting frame the walk to the window's page may take. Not a depth
+ * anything is expected to reach - only what keeps the walk finite - and a request from deeper
+ * than this is refused rather than waved through: the frames above it were never looked at.
+ */
+const MAX_FRAME_DEPTH = 1024;
 
 /** The plugin a frame host belongs to, when it is one whose frame is live. */
 export type PluginFrameResolver = (hostname: string) => string | null;
@@ -70,6 +82,12 @@ export type PreviewNetworkPolicy = {
      * still means nothing remote at all, and HTTP on with a list means only what is on it.
      */
     allowlist?: NetworkAllowlist;
+    /**
+     * The local files this preview loads by `file:` address. Stated, every other local file is
+     * refused it, whatever the project's network settings are: they are about the network, and
+     * this is the author's disk.
+     */
+    localFiles?: PreviewLocalFiles;
 };
 
 /**
@@ -149,8 +167,8 @@ class DevModeNetworkPolicyManager {
         this.pluginFrameHosts.set(webContentsId, resolve);
         this.install(electronSession.defaultSession);
         // Only now does the listener need to see Studio's own protocol. Until a window hosts
-        // plugin frames it is registered for remote addresses alone, so every asset an editor or
-        // a preview loads stays off this path entirely.
+        // plugin frames it is registered for remote addresses and local files alone, so every
+        // asset an editor or a preview loads - all of them over `app://` - stays off this path.
         this.listenForRequests(electronSession.defaultSession, true);
     }
 
@@ -165,11 +183,19 @@ class DevModeNetworkPolicyManager {
      * The asking frame is found by walking up from the one that made the request: a blank child
      * frame a plugin creates has its parent's origin, and is the plugin for every purpose here.
      * The window's own page is never a plugin frame, whatever it loads.
+     *
+     * A request that names no frame cannot be placed at all. In a window that holds plugin
+     * frames it is answered as the least of them would be: the page navigating itself is the
+     * page's, and past that only what every plugin frame may have is let through. Nothing the
+     * page asks for arrives that way - its documents, scripts, images and its workers' requests
+     * all name a frame - so what this refuses is a request whose frame went away before it could
+     * be asked about.
      */
     private isRefusedForPluginFrame(
         webContentsId: number | undefined,
         frame: WebFrameMain | null | undefined,
         url: string,
+        resourceType: string | undefined,
     ): boolean {
         if (webContentsId === undefined) {
             return false;
@@ -178,11 +204,20 @@ class DevModeNetworkPolicyManager {
         if (!resolve) {
             return false;
         }
-        let current = frame ?? null;
-        for (let depth = 0; current && depth < MAX_FRAME_DEPTH; depth += 1) {
+        if (!frame) {
+            return resourceType !== "mainFrame" && !isOpenToEveryPluginFrame(url);
+        }
+        let current: WebFrameMain | null = frame;
+        // All the way up, every time. A frame a plugin nests inside its own has no origin of its
+        // own to be known by, so who is asking is only settled by an ancestor - and stopping
+        // short of the page, at any depth, would answer "nobody" for a frame that is a plugin's.
+        for (let depth = 0; current; depth += 1) {
             if (!current.parent) {
                 // The top frame: Studio's page.
                 return false;
+            }
+            if (depth >= MAX_FRAME_DEPTH) {
+                return true;
             }
             const host = frameOriginHost(current);
             if (host && isPluginFrameHost(host)) {
@@ -193,6 +228,31 @@ class DevModeNetworkPolicyManager {
             current = current.parent;
         }
         return false;
+    }
+
+    /**
+     * Whether a request for a local file is one its window may not make.
+     *
+     * Only a preview that states its local files is ever refused one; every other window, and a
+     * request that names no window, is answered as it always was.
+     *
+     * Asked twice: of the address as it is spelled, and then of where that path really is, so a
+     * link planted inside the scripts folder does not make the rest of the disk part of it. A
+     * path that cannot be resolved - nothing is there, or it lies inside Studio's own archive -
+     * is judged on its spelling alone, and loads nothing it should not: there is nothing there.
+     */
+    private async isLocalFileRefused(scope: PreviewLocalFiles, url: string): Promise<boolean> {
+        const target = localFilePathOf(url);
+        if (target === null || !isLocalPathOpenToPreview(target, scope)) {
+            return true;
+        }
+        const real = (value: string) => fs.realpath(value).catch(() => value);
+        const [realTarget, files, directories] = await Promise.all([
+            real(target),
+            Promise.all(scope.files.map(real)),
+            Promise.all(scope.directories.map(real)),
+        ]);
+        return !isLocalPathOpenToPreview(realTarget, { files, directories });
     }
 
     /** A preview confined to the app protocol: no remote request of any kind leaves it. */
@@ -271,13 +331,29 @@ class DevModeNetworkPolicyManager {
         }
         const seesApp = this.appAwareSessions.has(session);
         session.webRequest.onBeforeRequest(
-            { urls: seesApp ? [...BLOCKED_REMOTE_URL_PATTERNS, APP_URL_PATTERN] : BLOCKED_REMOTE_URL_PATTERNS },
+            { urls: [...BLOCKED_REMOTE_URL_PATTERNS, LOCAL_FILE_URL_PATTERN, ...(seesApp ? [APP_URL_PATTERN] : [])] },
             (details, callback) => {
+                if (details.url.startsWith("file:")) {
+                    // The author's disk, not the network: nothing below applies to it, and only
+                    // a preview is ever refused any of it.
+                    const scope = details.webContentsId === undefined
+                        ? undefined
+                        : this.policies.get(details.webContentsId)?.localFiles;
+                    if (!scope) {
+                        callback({});
+                        return;
+                    }
+                    void this.isLocalFileRefused(scope, details.url).then(
+                        refused => callback({ cancel: refused }),
+                        () => callback({ cancel: true }),
+                    );
+                    return;
+                }
                 // Asked first, and for remote addresses too: a plugin frame is refused them by
                 // this before the window's own policy is consulted, so what a frame may reach
                 // never depends on how the window around it is configured.
                 if (this.pluginFrameHosts.size > 0
-                    && this.isRefusedForPluginFrame(details.webContentsId, details.frame, details.url)) {
+                    && this.isRefusedForPluginFrame(details.webContentsId, details.frame, details.url, details.resourceType)) {
                     callback({ cancel: true });
                     return;
                 }
@@ -334,6 +410,16 @@ class DevModeNetworkPolicyManager {
         }
         headers["Content-Security-Policy"] = [csp];
         return headers;
+    }
+}
+
+/** Whether an address is one any plugin frame may ask for, whichever plugin it is. */
+function isOpenToEveryPluginFrame(address: string): boolean {
+    try {
+        const url = new URL(address);
+        return url.protocol === `${AppProtocol}:` && url.hostname === AppHost.PluginApi;
+    } catch {
+        return false;
     }
 }
 

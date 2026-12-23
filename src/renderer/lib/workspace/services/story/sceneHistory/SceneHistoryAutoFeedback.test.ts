@@ -10,7 +10,7 @@ import { FileSystemService } from "../../core/FileSystem";
 import { Services, type WorkspaceContext } from "../../services";
 import { NotificationService } from "../../ui/NotificationService";
 import { UIStore } from "../../ui/UIStore";
-import { SceneHistoryScheduler, SceneHistoryService } from "./SceneHistoryService";
+import { AUTO_SNAPSHOT_INTERVAL_MINUTES, SceneHistoryScheduler, SceneHistoryService } from "./SceneHistoryService";
 
 type Notice = { message: string; detail: string; actions?: unknown[] };
 const projectPath = "/project";
@@ -25,7 +25,6 @@ async function mount(options: { realNotifications?: boolean } = {}) {
     let exists = true;
     let sceneExists = true;
     let enabled = true;
-    let interval = 1;
     let scene: StoryScene = {
         id: "scene", name: "Scene", runtimeName: "scene", rootBlockIds: [], blocks: {},
     } as StoryScene;
@@ -75,8 +74,7 @@ async function mount(options: { realNotifications?: boolean } = {}) {
     const history = new SceneHistoryService();
     const saveStatus = new SaveStatusService();
     const settings = {
-        getSync: (key: string, fallback: unknown) => key === "story.autoSnapshot.intervalMinutes" ? interval
-            : key === "story.autoSnapshot.enabled" ? enabled : fallback,
+        getSync: (key: string, fallback: unknown) => key === "story.autoSnapshot.enabled" ? enabled : fallback,
         onChange: (key: string, listener: (value: unknown) => void) => {
             settingsListeners.set(key, listener);
             return () => { settingsListeners.delete(key); };
@@ -111,7 +109,6 @@ async function mount(options: { realNotifications?: boolean } = {}) {
         deleteScene: () => { sceneExists = false; documentChanged?.({ storyId: "story", document: { scenes: scenes() } }); },
         deleteStory: () => { exists = false; libraryChanged?.({ stories: [] }); },
         setEnabled: (value: boolean) => { enabled = value; settingsListeners.get("story.autoSnapshot.enabled")?.(value); },
-        setInterval: (value: number) => { interval = value; settingsListeners.get("story.autoSnapshot.intervalMinutes")?.(value); },
         block: (kind: "entry" | "index") => {
             let markStarted!: () => void;
             let release!: () => void;
@@ -120,7 +117,7 @@ async function mount(options: { realNotifications?: boolean } = {}) {
             blocked = { kind, started: markStarted, wait };
             return { started, release };
         },
-        tick: async () => { vi.setSystemTime(Date.now() + 60_000); await scheduler.tick(); },
+        tick: async () => { vi.setSystemTime(Date.now() + AUTO_SNAPSHOT_INTERVAL_MINUTES * 60_000); await scheduler.tick(); },
     };
 }
 
@@ -289,18 +286,18 @@ describe("automatic scene history failure feedback", () => {
         expect(h.writes).toHaveLength(1);
     });
 
-    it.each(["disabled", "invalid interval"] as const)("closes the background notice when snapshots are %s", async kind => {
+    it("closes the background notice when snapshots are disabled", async () => {
         const h = mounted = await mount();
         h.fail("entry");
         h.edit();
         await h.tick();
-        if (kind === "disabled") h.setEnabled(false); else h.setInterval(0);
+        h.setEnabled(false);
         expect(h.close).toHaveBeenCalledWith("toast-1");
         expect(h.log.mock.calls.some(call => call[1] === "success")).toBe(false);
         await h.tick();
         expect(h.writes).toHaveLength(1);
         h.fail(null);
-        if (kind === "disabled") h.setEnabled(true); else h.setInterval(1);
+        h.setEnabled(true);
         await h.tick();
         expect(h.files.has(entryPath("entry-2"))).toBe(true);
     });

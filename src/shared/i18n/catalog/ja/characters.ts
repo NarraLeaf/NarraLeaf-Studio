@@ -49,7 +49,8 @@ export const characters = {
     },
     autoFrame: {
         all: "すべてのアバターを自動で切り抜く",
-        one: "アバターを自動で切り抜く",
+        one: "自動で切り抜く",
+        oneTip: "頭の位置を検出し、このアバターの切り抜きを自動で決める",
         running: "アバターを自動で切り抜いています",
         consoleChannel: "アバター",
         consoleChannelDescription: "検出した頭部で切り抜いたアバター",
@@ -180,11 +181,14 @@ export const characters = {
         renameHint: "ダブルクリックまたは F2 で名前を変更",
         avatar: "ダイアログのアバター",
         avatarAxis: "この軸でアバターが変わる",
-        avatarClearOverride: "個別指定を取り除く",
-        rebake: "アバターを焼き直す",
-        bakeReceipt: "{written} 件を書き出し · {unresolved} 件は絵なし · {removed} 件を削除",
+        avatarClearOverride: "立ち絵からの生成に戻す",
+        rebake: "アバターを生成し直す",
+        bakeWritten: { other: "アバターを {count} 件更新" },
+        bakeUnresolved: { other: "{count} 件のアバターに立ち絵画像がない" },
+        bakeRemoved: { other: "使われなくなったアバターを {count} 件削除" },
         selectImage: "画像を選ぶ",
         selectAvatarImage: "アバターの画像を選ぶ",
+        useAvatarImage: "別の画像をアバターに使う",
         axes: "軸",
         removeAxis: "軸を取り除く",
         newTag: "新規タグ",
@@ -216,8 +220,8 @@ export const characters = {
             missing: "ここに絵がない：{list}",
         },
         poseBatch: {
-            batchTitle: "画像からポーズを一括追加",
-            autoTitle: "フォルダからポーズを自動追加",
+            title: "画像からポーズを追加",
+            pickImages: "画像を選択…",
             selectImages: "ポーズの画像を選択",
             folder: "フォルダ",
             folderPlaceholder: "ライブラリのフォルダを選択",
@@ -330,6 +334,7 @@ export const characters = {
         // 登場の行が書いていないチャンネルはここに戻る。行に出ている動詞（`charOp.enter`）と
         // 同じ言い方にしてある。
         entrance: "登場時の既定値",
+        entranceTip: "登場時の大きさと位置。ストーリーの登場の行で個別に変えられる。立ち絵を追加すると自動で計算され、同じキャンバスサイズのキャラクターがいればその拡大率とベースラインを使って身長差を保つ。「標準の構図を適用」はこのキャラクターの立ち絵だけから計算し直す",
         entranceDrag: "ドラッグで配置",
         entranceZoom: "ドラッグで拡大縮小",
         entranceApplyFramed: "標準の構図を適用",
@@ -340,6 +345,11 @@ export const characters = {
         // プリセットは通常のコマンド行を書き込み、一覧で確認・編集できる。数値は登場時の既定値が基準
         behaviourPresets: "プリセットを適用",
         behaviourPresetAll: "すべてのキャラクターに適用",
+        behaviourPresetApplied: {
+            one: "{count} 人のキャラクターに「{preset}」を適用した",
+            other: "{count} 人のキャラクターに「{preset}」を適用した",
+        },
+        behaviourPresetUnchanged: "すべてのキャラクターに「{preset}」は適用済み",
         behaviourPreset: {
             dimWhenSilent: "話していないときに暗くする",
             fadeWhenSilent: "話していないときに薄くする",
@@ -362,7 +372,7 @@ export const characters = {
         thumbnailAlt: "サムネイル",
         color: "色",
         aliases: "別名",
-        aliasesTip: "話者が別名で書かれた台詞はこのキャラクターのものになります。ゲーム内ではキャラクター名が表示されます",
+        aliasesTip: "話者が別名の台詞はこのキャラクターのものになります。ゲーム内では常にキャラクター名が表示されます",
         addAliasPlaceholder: "別名を追加…",
         aliasIsName: "「{alias}」はこのキャラクターの名前と同じです",
         aliasTakenByName: "「{alias}」は {names} の名前です。話者が「{alias}」の台詞は {names} のものになります",
@@ -401,8 +411,9 @@ export const characters = {
         zoomIn: "拡大",
         resetView: "表示をリセット",
         alt: "バリアントのプレビュー",
-        setPortrait: "顔まわりの切り抜き",
-        resetPortrait: "切り抜きをクリア",
+        setPortrait: "切り抜きを調整",
+        setPortraitTip: "立ち絵の上で枠をドラッグし、アバターに使う範囲を決める",
+        resetPortrait: "既定の切り抜きに戻す",
         portraitTitle: "顔まわりの切り抜き",
         // スイッチのラベルなので、クリックの説明ではなく状態を言う。「ポーズ」ではなく「見た目」
         // なのは、どちらの種類にもそれがあるから。プリセットならポーズ、レイヤー式ならタグの

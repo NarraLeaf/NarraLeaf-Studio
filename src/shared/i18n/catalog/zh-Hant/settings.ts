@@ -34,7 +34,6 @@ export const settings = {
         update: "更新",
         story: "故事編輯器",
         spellcheck: "拼寫檢查",
-        snapshots: "場景快照",
         textEditor: "文字編輯器",
         blueprint: "藍圖",
         editorTabs: "標籤與視窗",
@@ -214,16 +213,13 @@ export const settings = {
             }
         },
         characterListGrouping: {
-            label: "角色清單",
-            description: "選擇角色時，角色清單的排列方式",
+            label: "選擇角色時的分組",
+            description: "選擇角色時，角色分組的顯示方式；故事編輯器的候選選單中，資產資料夾同樣按此顯示",
             options: {
-                grouped: "按群組顯示角色",
-                all: "顯示所有角色"
-            }
-        },
-        groupSubmenus: {
-            label: "群組顯示為子選單",
-            description: "候選選單中，角色群組與資產資料夾各收為一項，其中的內容在旁邊一列列出"
+                submenus: "收為子選單",
+                grouped: "按分組列出",
+                all: "不分組",
+            },
         },
         dictionaries: {
             label: "拼寫詞典"
@@ -296,15 +292,7 @@ export const settings = {
         },
         autoSnapshotEnabled: {
             label: "場景自動快照",
-            description: "按固定間隔為有改動的場景儲存副本，可在「場景歷史」面板中查看"
-        },
-        autoSnapshotInterval: {
-            label: "自動快照間隔",
-            description: "自首次未記錄的改動起，經過該時長後儲存快照"
-        },
-        autoSnapshotKeep: {
-            label: "保留的近期自動快照數",
-            description: "按場景計算；更早的自動快照每天保留一份、保留兩周，手動快照不會被清理"
+            description: "編輯期間每 10 分鐘為有改動的場景儲存副本，可在「場景歷史」面板中查看"
         },
         checkpointInterval: {
             label: "自動檢查點間隔",
@@ -368,11 +356,10 @@ export const settings = {
         teamAvatarVisible: {
             label: "顯示 Team 頭像",
             description: "專案連線到 Team 伺服器時，在標題列顯示你的 Team 帳號頭像",
-            noServer: "連線到 Team 伺服器後可用"
         },
         teamLatencyVisible: {
             label: "顯示 Team 伺服器延遲",
-            description: "在狀態列的伺服器名稱旁顯示到 Team 伺服器的往返延遲"
+            description: "延遲較高時，在狀態列的伺服器名稱旁顯示到 Team 伺服器的往返延遲"
         },
         titleBarSearchVisible: {
             label: "顯示標題列搜尋框",
@@ -392,7 +379,7 @@ export const settings = {
         },
         agentFollow: {
             label: "跟隨 Agent 的修改",
-            description: "Agent 每次修改時開啟對應的頁面、場景或藍圖，切到前台並標出改動"
+            description: "Agent 每次修改時開啟對應的頁面、場景或藍圖，切到前台並標出改動；Agent 試玩時顯示遊戲視窗"
         },
         projectTrust: {
             label: "受信任的專案",
@@ -478,7 +465,8 @@ export const settings = {
         signIn: "登入",
         signingIn: "正在登入…",
         addressLabel: "伺服器位址",
-        addressPlaceholder: "nlteam://studio.example.lan:54080",
+        addressPlaceholder: "studio.example.lan:54080",
+        addressHint: "由伺服器管理員提供，以 nlteam:// 開頭，可省略該前綴",
         reached: "{address} 上的伺服器是 {name}",
         changeAddress: "變更位址",
         replaces: "本機已在該伺服器以 {name} 的身份登入，繼續登入將取代該帳號",
@@ -517,9 +505,10 @@ export const settings = {
         signInRefused: "伺服器未接受該使用者名稱和密碼",
         signInUnavailable: "本機無法使用密碼登入",
         codeLabel: "驗證碼",
-        codeLead: "該帳號還需要驗證器應用程式裡的 6 位驗證碼",
-        signInBadCode: "驗證碼不對，請輸入驗證器裡目前顯示的那一個",
-        signInNeedsEnrollment: "伺服器要求兩步驗證，請先在網頁主控台的“安全”裡設定好，再回來登入",
+        codeLead: "輸入該帳號的驗證器應用程式顯示的 6 位驗證碼",
+        signInBadCode: "驗證碼不正確",
+        signInNeedsEnrollment: "該伺服器要求兩步驗證，此帳號尚未設定",
+        openSecurity: "在網頁控制台中設定",
         noAccount: "{name} 不簽發帳號，無法新增。請向其管理員索取帳號",
         joined: {
             title: "已新增伺服器",
@@ -531,6 +520,7 @@ export const settings = {
         probe: {
             unreachable: "該位址沒有回應",
             notAServer: "該位址有回應，但不是 NarraLeaf Team 伺服器",
+            notAnAddress: "不是伺服器位址，格式應為 nlteam://studio.example.lan:54080",
             untrusted: "該位址的伺服器未被信任",
             failed: "無法檢查該位址"
         },

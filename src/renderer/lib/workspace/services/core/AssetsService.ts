@@ -2583,6 +2583,44 @@ export class AssetsService extends Service<AssetsService> implements IAssetServi
     }
 
     /**
+     * Delete assets nothing uses as ONE undo step, and answer how many went.
+     *
+     * For a list the author has been shown and ticked, doubtful ones named as such, so a gap in what
+     * the index covers does not refuse it. A use the index does know of still stops the whole call:
+     * the list is then out of date.
+     */
+    public async deleteUnusedAssets(assets: readonly Asset<AssetType, AssetSource>[]): Promise<number> {
+        if (assets.length === 0) {
+            return 0;
+        }
+        const report = await this.findAssetReferences(assets.map(asset => asset.id), assets.map(asset => asset.type));
+        if (report.references.size > 0) {
+            throw new Error(describeBlockedDelete({ ...report, checked: true }, new Map(assets.map(asset => [asset.id, asset.name]))));
+        }
+        const outer = this.assetDeletionBatch;
+        const batch: AssetRestorePlan[] = [];
+        let deleted = 0;
+        this.assetDeletionBatch = batch;
+        try {
+            await this.transaction(async () => {
+                for (const asset of assets) {
+                    const result = await this.deleteAsset(asset, { allowReferenced: true });
+                    if (result.success) {
+                        deleted += 1;
+                    }
+                }
+            });
+        } finally {
+            this.assetDeletionBatch = outer;
+            this.recordAssetDeletion(batch, {
+                key: "assets.history.deleteUnused" as TranslationKey,
+                params: { count: batch.length },
+            });
+        }
+        return deleted;
+    }
+
+    /**
      * Delete one asset and keep everything needed to bring it back.
      *
      * Shared by {@link deleteAsset} and the group cascade so the two cannot drift: whatever a

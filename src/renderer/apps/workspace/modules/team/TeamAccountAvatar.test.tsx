@@ -241,7 +241,7 @@ describe("the card", () => {
         state.connection = ready();
         const { container } = await draw();
         fireEvent.click(container.querySelector("[data-team-account]")!);
-        expect(container.querySelector("[data-team-account-organisation]")?.textContent).toBe("team.example.lan:41337");
+        expect(container.querySelector("[data-team-account-organisation]")?.textContent).toBe("team.example.lan");
     });
 
     it("lists each account online in the team project once", async () => {

@@ -261,7 +261,7 @@ function serializeTabContent(tab: EditorTabDefinition): SerializedTabContent | n
         return { kind: "blueprintOverview" };
     }
     if (tab.id === PAGE_OVERVIEW_TAB_ID) {
-        // The page and the mode travel, so a restart reopens the overview where it was left.
+        // The page travels, so a restart reopens the overview where it was left.
         return { kind: "pageOverview", payload: readPageOverviewPayload(tab.payload) };
     }
     if (tab.id.startsWith(SURFACE_TAB_PREFIX)) {

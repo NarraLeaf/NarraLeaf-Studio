@@ -42,6 +42,7 @@ export function TeamAssetRequestPrompt() {
     const withTodos = useTeamCapability(connection, "todos");
     const [offer, setOffer] = useState<Offer | null>(null);
     const [busy, setBusy] = useState(false);
+    const [failure, setFailure] = useState<string | null>(null);
 
     const assets = useMemo(() => {
         if (!context || !isInitialized) return null;
@@ -60,7 +61,9 @@ export function TeamAssetRequestPrompt() {
             void teamCall(remoteOrigin, TeamMethod.todosList, { project }).then(answer => {
                 if (!answer.ok) return;
                 const requests = openAssetRequests(readTodos(answer.value));
-                if (requests.length > 0) setOffer({ asset: { id: first.id, name: first.name }, requests });
+                if (requests.length === 0) return;
+                setFailure(null);
+                setOffer({ asset: { id: first.id, name: first.name }, requests });
             });
         });
     }, [assets, remoteOrigin, project, withTodos]);
@@ -69,12 +72,12 @@ export function TeamAssetRequestPrompt() {
 
     const answer = async (todo: TeamTodo) => {
         setBusy(true);
-        try {
-            await teamCall(remoteOrigin, TeamMethod.todosUpdate, { todo: todo.id, asset: offer.asset.id, status: "done" });
-        } finally {
-            setBusy(false);
-            setOffer(null);
-        }
+        setFailure(null);
+        const answered = await teamCall(remoteOrigin, TeamMethod.todosUpdate, { todo: todo.id, asset: offer.asset.id, status: "done" });
+        setBusy(false);
+        // Kept up when it did not take: closing it would read as the request having been answered.
+        if (answered.ok) setOffer(null);
+        else setFailure(t("workspace.shell.team.assetRequest.failed"));
     };
 
     return (
@@ -97,6 +100,7 @@ export function TeamAssetRequestPrompt() {
                     </button>
                 ))}
             </div>
+            {failure ? <div className="text-danger">{failure}</div> : null}
             <button
                 type="button"
                 disabled={busy}

@@ -1,27 +1,26 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Lock } from "lucide-react";
 
 import { useTranslation } from "@/lib/i18n";
 import { teamCall, useTeamCapability, useTeamConnection, useTeamTopics, type TeamOutcome } from "@/lib/team";
+import { heldUntil, setHeldAssets } from "@/lib/workspace/services/teamDocs/teamHeldAssets";
 import { TeamMethod, teamProjectLocksTopic, type TeamAssetLock } from "@shared/types/team";
 
 import { useActiveEditorTab } from "../../hooks/useUIService";
 import { editorSubjectOf } from "../lint/problemsScope";
 import { useTeamProjectSurface } from "./TeamProjectContext";
-import { assetLockState, readAssetLocks } from "./teamAssetLock";
+import { assetLockState, heldByOthers, readAssetLocks } from "./teamAssetLock";
+import { teamPersonName, useTeamProfiles } from "./teamProfiles";
 
 const NO_TOPICS: readonly string[] = [];
-
-function clock(at: number): string {
-    return new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-}
+const NO_LOCKS: readonly TeamAssetLock[] = [];
 
 /**
- * Says so when the asset in front of the author is held by somebody else on the team - before the
- * edit, rather than as a refusal after it. The server is what enforces a lock: until it lapses or is
- * let go, every edit to that asset from anybody but its holder is refused. This only says it first.
+ * Follows the project's asset locks: switches off what edits an asset a teammate has locked, and
+ * says so in a line above the editors while that asset is the one open.
  *
- * Held by the author themself, it says until when and offers to let go. Locks are taken in the web
- * console, beside each asset; Studio does not take them.
+ * Held by the author themself, the line says until when and offers to let go. Locks are taken in
+ * the web console; Studio does not take them.
  */
 export function TeamAssetLockNotice() {
     const { t } = useTranslation();
@@ -34,7 +33,7 @@ export function TeamAssetLockNotice() {
     const me = connection.account?.username;
     const subject = tab === null ? null : editorSubjectOf(tab);
     const assetId = subject?.kind === "asset" ? subject.assetId : null;
-    const following = withLocks && project !== null && assetId !== null;
+    const following = withLocks && project !== null;
 
     const topics = useMemo(
         () => (following && project !== null ? [teamProjectLocksTopic(project)] : NO_TOPICS),
@@ -45,45 +44,47 @@ export function TeamAssetLockNotice() {
         const answer = await teamCall(remoteOrigin, TeamMethod.assetsLocks, { project });
         return answer.ok ? { ok: true, value: readAssetLocks(answer.value) } : answer;
     }, [remoteOrigin, project]);
-    const locks = useTeamTopics(following ? remoteOrigin : null, topics, read);
+    const answered = useTeamTopics(following ? remoteOrigin : null, topics, read);
+    const locks = following ? answered.value ?? NO_LOCKS : NO_LOCKS;
 
     const [now, setNow] = useState(() => Date.now());
-    const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set());
     const [busy, setBusy] = useState(false);
     useEffect(() => {
-        if (!following) return;
+        setNow(Date.now());
+        if (locks.length === 0) return;
         const timer = window.setInterval(() => setNow(Date.now()), 30_000);
         return () => window.clearInterval(timer);
-    }, [following]);
+    }, [locks]);
 
-    if (!following || assetId === null || remoteOrigin === null || project === null) return null;
-    const state = assetLockState(locks.value ?? [], assetId, me, now);
+    const holders = useMemo(() => locks.map(lock => lock.holder), [locks]);
+    const profiles = useTeamProfiles(remoteOrigin, holders);
+    useEffect(() => {
+        setHeldAssets(heldByOthers(locks, me, now, holder => teamPersonName(profiles, holder)));
+    }, [locks, me, now, profiles]);
+    useEffect(() => () => setHeldAssets(new Map()), []);
+
+    if (assetId === null || remoteOrigin === null || project === null) return null;
+    const state = assetLockState(locks, assetId, me, now);
     if (state.kind === "free") return null;
-    const key = `${assetId}:${state.lock.holder}:${state.lock.expiresAt}`;
-    if (dismissed.has(key)) return null;
 
     const release = async () => {
         setBusy(true);
         try {
             await teamCall(remoteOrigin, TeamMethod.assetsUnlock, { project, asset: assetId });
-            locks.refresh();
+            answered.refresh();
         } finally {
             setBusy(false);
         }
     };
 
     return (
-        <div
-            data-team-asset-lock={state.kind}
-            className={`pointer-events-auto fixed bottom-24 right-4 z-40 flex max-w-[420px] items-start gap-3 rounded-lg border bg-surface-overlay px-3 py-2 text-xs text-fg shadow-lg ${
-                state.kind === "theirs" ? "border-warning" : "border-edge"
-            }`}
-        >
-            <span className="min-w-0 flex-1">
+        <div data-team-asset-lock={state.kind} className="flex items-center gap-2 border-b border-edge bg-surface px-3 py-1.5 text-xs">
+            <Lock className={`h-3.5 w-3.5 shrink-0 ${state.kind === "theirs" ? "text-warning" : "text-fg-subtle"}`} aria-hidden />
+            <span className="min-w-0 flex-1 truncate text-fg-muted">
                 {state.kind === "theirs"
-                    ? t("workspace.shell.team.assetLock.theirs", { name: state.lock.holder, until: clock(state.lock.expiresAt) })
-                    : t("workspace.shell.team.assetLock.mine", { until: clock(state.lock.expiresAt) })}
-                {state.lock.note === undefined ? null : <span className="mt-1 block text-fg-muted">{state.lock.note}</span>}
+                    ? t("workspace.shell.team.assetLock.theirs", { name: teamPersonName(profiles, state.lock.holder), until: heldUntil(state.lock.expiresAt) })
+                    : t("workspace.shell.team.assetLock.mine", { until: heldUntil(state.lock.expiresAt) })}
+                {state.lock.note === undefined ? null : <span className="ml-2 text-fg-subtle">{state.lock.note}</span>}
             </span>
             {state.kind === "mine" ? (
                 <button
@@ -95,13 +96,6 @@ export function TeamAssetLockNotice() {
                     {t("workspace.shell.team.assetLock.release")}
                 </button>
             ) : null}
-            <button
-                type="button"
-                className="shrink-0 rounded-md px-2 py-0.5 text-fg-muted hover:bg-fill hover:text-fg"
-                onClick={() => setDismissed(current => new Set([...current, key]))}
-            >
-                {t("workspace.shell.team.assetLock.dismiss")}
-            </button>
         </div>
     );
 }

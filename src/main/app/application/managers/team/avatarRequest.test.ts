@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { fetchAvatar, isAvatarPath, sniffAvatarType } from "./avatarRequest";
+import { fetchAvatar, isAvatarPath, isCommentPicturePath, sniffAvatarType } from "./avatarRequest";
 
 const HASH = "a".repeat(64);
 
@@ -18,6 +18,21 @@ describe("isAvatarPath", () => {
         expect(isAvatarPath(`/api/team/v1/avatars/x/${HASH}.png?x=1`)).toBe(false);
         expect(isAvatarPath(`https://elsewhere.test/api/team/v1/avatars/x/${HASH}.png`)).toBe(false);
         expect(isAvatarPath(`/api/team/v1/avatars/x/short.png`)).toBe(false);
+    });
+});
+
+describe("isCommentPicturePath", () => {
+    const ID = "3b75b0a4-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+    it("accepts the one shape a comment's picture is served under", () => {
+        expect(isCommentPicturePath(`/api/team/v1/projects/01a29fcf501d/attachments/${ID}`)).toBe(true);
+    });
+
+    it("refuses any other path of a project", () => {
+        expect(isCommentPicturePath("/api/team/v1/projects/p/package")).toBe(false);
+        expect(isCommentPicturePath(`/api/team/v1/projects/p/builds/${ID}`)).toBe(false);
+        expect(isCommentPicturePath(`/api/team/v1/projects/../attachments/${ID}`)).toBe(false);
+        expect(isCommentPicturePath(`/api/team/v1/projects/p/attachments/${ID}/x`)).toBe(false);
+        expect(isCommentPicturePath(`/api/team/v1/projects/p/attachments/${ID}?x=1`)).toBe(false);
     });
 });
 

@@ -4,6 +4,7 @@ import { useTranslation } from "@/lib/i18n";
 import { renderRunsToElement, segmentToRuns } from "./richText";
 import { storyAppearanceLabel, type StoryAppearanceSelection } from "./storyAppearanceLabel";
 import { useStoryCommandLineContext } from "./StoryCommandLineView";
+import { textEffectTitle } from "./textEffectTitle";
 import { resolveInterpolationName, type PersistentVariableOption, type SavedVariableOption } from "./storyInterpolation";
 
 /**
@@ -80,6 +81,7 @@ export function RichTextView(props: {
                 insertedValue: name => t("story.richText.insertedValue", { name }),
                 valueFallback: t("story.richText.valueFallback"),
                 expressionEvent: t("story.richText.expressionEvent"),
+                textEffect: id => textEffectTitle(id, t),
                 soundEvent: t("story.richText.soundEvent"),
             },
         });

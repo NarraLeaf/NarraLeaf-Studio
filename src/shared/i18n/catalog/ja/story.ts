@@ -547,6 +547,7 @@ export const story = {
         valueFallback: "値",
         expressionEvent: "表情の変更",
         soundEvent: "効果音",
+        textEffect: "エフェクト：{name}",
     },
     inlineEvent: {
         title: "行の中のイベント",
@@ -691,6 +692,20 @@ export const story = {
         stopLoop: "ループ停止",
         fromProps: "開始プロパティ",
         conceal: "退場",
+    },
+
+    /**
+     * スロットの以前の呼び名。改名後も入力は受け付ける（複数は空白区切り）。補完が書くのは上の語だけ。日本語にはまだ改名した語が無い。
+     */
+    paramHintAlias: {
+        defaultValue: "",
+        duration: "",
+        rumbleDuration: "",
+        fade: "",
+        hold: "",
+        holdDuration: "",
+        delay: "",
+        storyMotion: "",
     },
 
     /**
@@ -844,7 +859,7 @@ export const story = {
                 sound: "音",
                 flow: "流れ",
                 data: "変数",
-                utils: "その他",
+                utils: "ツール",
                 invalid: "不正な行",
                 empty: "空行",
             },
@@ -994,7 +1009,7 @@ export const story = {
         noCandidates: "一致するものがない",
         setBackground: "背景を決める",
         transform: "変形",
-        invalidHint: "確定できない",
+        draftReady: "この行は現在有効。クリックして Enter で確定",
         // 行に出るのは短いほう。文になっているのはツールチップのほう。
         cutPoint: "他のビルドには無い",
         cutPointTitle: "{name} のビルドはこの行で終わる。他のどのビルドにもこの行は入らない",
@@ -1321,7 +1336,7 @@ export const story = {
         sound: "音",
         data: "データ",
         flow: "流れ",
-        utils: "道具",
+        utils: "ツール",
         custom: "カスタム",
     },
     customCommandFallbackDetail: "カスタムコマンド",
@@ -1390,6 +1405,8 @@ export const story = {
         },
     },
     pluginActionFallbackDetail: "プラグインのストーリーアクション",
+    pluginActionFailed: "「{name}」を追加できなかった",
+    pluginActionNoAnswer: "プラグインから応答がない",
     /**
      * コマンドのメニューに出す名前。コマンドのスペック id をキーにする
      * （`story.command.<id>.label`）。ここに書いた語は、作者が実際に打つ語にもなる。
@@ -1399,7 +1416,7 @@ export const story = {
         background: { label: "背景", detail: "シーンの背景画像か背景色を決める" },
         jump: { label: "ジャンプ", detail: "別のシーンへ移る。「戻り」がなければいまのシーンは解放される" },
         wait: { label: "待機", detail: "指定した秒数、またはクリックまで待つ" },
-        nvl: { label: "NVL", detail: "積み上げ式のダイアログパネルを切り替える" },
+        nvl: { label: "NVL", detail: "中のセリフを全画面のパネルに積み重ねる" },
         show: { label: "表示", detail: "キャラクター、舞台のオブジェクト、アセットライブラリの画像を表示する" },
         hide: { label: "非表示", detail: "キャラクターや舞台のオブジェクトを隠す" },
         face: { label: "見た目", detail: "キャラクターのどの見た目を表示するかを切り替える" },

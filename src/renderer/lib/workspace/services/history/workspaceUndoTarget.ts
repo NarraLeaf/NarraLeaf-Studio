@@ -55,9 +55,12 @@ export function isSearchPanelFocus(focus: FocusContext): boolean {
  * every scene each one touched (`storyReplace.applyStoryReplace`), and the variables panel, whose
  * edits are kept under `VARIABLE_PANEL_HISTORY_SCOPE_ID`. Each is the panel's own undo, as an
  * editor's is, so the project's steps stay with the other panels.
+ *
+ * The tab strip counts as the editor under it: coming back to a tab by clicking it leaves the focus
+ * there, and an interface deletes its selection from there too.
  */
 export function resolveWorkspaceUndoScope(history: HistoryService, focus: FocusContext): HistoryScopeId {
-    if (isEditorOwnedFocus(focus)) {
+    if (isEditorOwnedFocus(focus) || focus.area === FocusArea.EditorTabs) {
         return history.getActiveScopeId() ?? projectHistoryScope();
     }
     if (isSearchPanelFocus(focus)) {

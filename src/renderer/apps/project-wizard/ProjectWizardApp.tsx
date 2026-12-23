@@ -61,6 +61,7 @@ export function ProjectWizardApp() {
         importFailure,
         publishTo,
         addressGiven,
+        givenTitle,
         updateProjectName,
         updateAppId,
         updateProjectData,
@@ -240,6 +241,7 @@ export function ProjectWizardApp() {
                         onSelectDirectory={handleSelectDirectory}
                         isSelectingDirectory={isSelectingDirectory}
                         addressGiven={addressGiven}
+                        givenTitle={givenTitle}
                     />
                 );
             case "clone":
@@ -247,6 +249,7 @@ export function ProjectWizardApp() {
                     <CloneStep
                         projectData={projectData}
                         remote={remote}
+                        givenTitle={givenTitle}
                         cloneStatus={cloneStatus}
                         cloneFailure={cloneFailure}
                     />

@@ -528,13 +528,17 @@ select:focus {
  * utility is in the stylesheet, and only the composed `box-shadow` is discarded. It looks like it
  * works right up until you photograph it.
  *
- * Needed by any control that is reachable by keyboard but deliberately NOT focusable by pointer —
+ * `:focus-visible`, not `:focus`: the outline says where the keyboard is, and a control pressed with
+ * the pointer keeps the focus long after the press. On `:focus` it left an outline on every pin, compare
+ * button and list row that had been clicked, until something else took the focus.
+ *
+ * Also needed by a control that is reachable by keyboard but deliberately NOT focusable by pointer —
  * the story editor's rich-text strip, whose `mousedown` is prevented so the caret stays in the line.
  * There, focus arrives only from the keyboard, and an invisible focus position is the whole feature
  * missing. `outline` rather than `box-shadow` so the indicator costs no layout and cannot be clipped
  * by an overflow ancestor.
  */
-.nl-focus-ring:focus {
+.nl-focus-ring:focus-visible {
     outline: 2px solid rgb(var(--nl-primary)) !important;
     outline-offset: 1px !important;
 }
@@ -1079,6 +1083,18 @@ input[type="radio"]:focus {
     }
 
     /**
+     * What Studio draws over the window for a plugin (`mountLayerOver`). The menu is Studio's own
+     * component, sized for Studio's own rows; a plugin's rows are whatever it sent, so here the
+     * menu has a width it stops at and long words break instead of widening it.
+     */
+    .nl-guest-layer [data-context-menu="true"] {
+        max-width: 22.5rem;
+        /* Over the menu's own inline bound, which is the height of the window. */
+        max-height: min(calc(100vh - 16px), 32rem) !important;
+        overflow-wrap: anywhere;
+    }
+
+    /**
      * The titlebar paints at z-[20000], above every overlay layer, so a modal's full-window
      * backdrop slides underneath it and leaves the strip bright. While any `.nl-modal-backdrop` is
      * mounted the titlebar lays the same dim over itself instead. `pointer-events: none` keeps the
@@ -1225,6 +1241,14 @@ input[type="radio"]:focus {
 }
 
 /*
+ * The pin a wire being drawn would land on, ringed in the wire's own colour (set on the canvas as
+ * the drag starts). A pin that would refuse it stays plain.
+ */
+.narraleaf-blueprint-flow .react-flow__handle.connectingto.valid {
+    box-shadow: 0 0 0 3px var(--xy-connectionline-stroke, rgb(var(--nl-primary)));
+}
+
+/*
  * The mark on a node the canvas has just been moved to by following a wire: an outline in the wire's
  * colour (`--nl-blueprint-arrive`, set by the rule that starts it), held long enough to find the
  * node, then faded. Which node wears it is written by `BlueprintWireEmphasis`.
@@ -1293,11 +1317,44 @@ input[type="radio"]:focus {
     will-change: transform;
 }
 
-/* Rotation is taken from just outside a corner (`rotateAroundControls`). Moveable puts a zone beside
-   every handle; the ones beside an edge's midpoint would turn the element from the middle of a side,
-   where a press is far more often meant for whatever lies next to it. */
-.moveable.narraleaf-moveable .moveable-around-control:is([data-direction="n"], [data-direction="s"], [data-direction="e"], [data-direction="w"]) {
-    display: none;
+/* Rotation is taken from just outside any handle (`rotateAroundControls`): Moveable puts a zone beside
+   each corner, and beside each edge's midpoint where the element has a handle there.
+
+   This is the mark that says so. It is part of the zone it sits on, so pressing it turns the
+   element too. One corner is enough; the bottom-right one is where an element with a single handle
+   has its zone. Moveable puts this class on the control box itself, with no `.moveable` on it. */
+.narraleaf-moveable .moveable-around-control[data-direction="ne"]::before,
+.narraleaf-moveable:not(:has(.moveable-around-control[data-direction="ne"])) .moveable-around-control[data-direction="se"]::before,
+.narraleaf-moveable .moveable-around-control[data-direction="ne"]::after,
+.narraleaf-moveable:not(:has(.moveable-around-control[data-direction="ne"])) .moveable-around-control[data-direction="se"]::after {
+    content: "";
+    position: absolute;
+    right: 0;
+    width: 16px;
+    height: 16px;
+}
+
+/* The badge behind the arrow, so it reads over any picture. */
+.narraleaf-moveable .moveable-around-control[data-direction="ne"]::before,
+.narraleaf-moveable:not(:has(.moveable-around-control[data-direction="ne"])) .moveable-around-control[data-direction="se"]::before {
+    border-radius: 9999px;
+    background: rgb(var(--nl-surface-overlay));
+}
+
+.narraleaf-moveable .moveable-around-control[data-direction="ne"]::after,
+.narraleaf-moveable:not(:has(.moveable-around-control[data-direction="ne"])) .moveable-around-control[data-direction="se"]::after {
+    background: var(--narraleaf-accent-strong);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8'/%3E%3Cpath d='M21 3v5h-5'/%3E%3C/svg%3E") center / 10px no-repeat;
+}
+
+.narraleaf-moveable .moveable-around-control[data-direction="ne"]::before,
+.narraleaf-moveable .moveable-around-control[data-direction="ne"]::after {
+    top: 0;
+}
+
+.narraleaf-moveable .moveable-around-control[data-direction="se"]::before,
+.narraleaf-moveable .moveable-around-control[data-direction="se"]::after {
+    bottom: 0;
 }
 
 .moveable.narraleaf-moveable--inline-text-target .moveable-control-box,

@@ -36,7 +36,7 @@ export const uiEditor = {
         dialog: "The main conversation or narration interface.",
         notification: "Short runtime messages and prompts.",
         choice: "Player choice menus and decision prompts.",
-        nvl: "Full-screen novel-mode dialog history.",
+        nvl: "Full-screen novel mode: lines stack up on one panel.",
     },
     panel: {
         // The rail's first section: every page and Game UI in the project. Named for what it holds,
@@ -265,7 +265,7 @@ export const uiEditor = {
     },
     snap: {
         label: "Smart snap",
-        tip: "Smart snap to guides and neighbors (hold Alt to temporarily disable)",
+        tip: "Smart snap to guides and neighbors (hold {key} to pause)",
         settings: "Snap settings",
         targets: "Snap targets",
         canvasLayout: "Canvas layout (edges & center)",
@@ -386,7 +386,7 @@ export const uiEditor = {
         surfaceNotAdded: "The interface could not be pasted",
     },
     designImport: {
-        open: "Import design",
+        open: "Import design (Figma export, PSD or images)",
         pickerTitle: "Choose a design file or images",
         title: "Import Figma design",
         titlePsd: "Import PSD",
@@ -408,6 +408,7 @@ export const uiEditor = {
             other: "Imports {count} Game UI.",
         },
         willReplace: "Replaces the project's Game UI: {names}.",
+        replacedSurface: "{slot} (“{name}”)",
         target: {
             label: "Import as",
             gameUi: "Game UI",
@@ -600,11 +601,6 @@ export const uiEditor = {
         },
         openForPage: "Show {label} in Page Overview",
         pages: "Pages",
-        modeLabel: "Show",
-        mode: {
-            current: "This page",
-            all: "All pages",
-        },
         showJumps: "Jump lines",
         showOwnership: "Ownership lines",
         showAllElements: "All elements",
@@ -627,12 +623,10 @@ export const uiEditor = {
         group: {
             expand: "Show {name}",
             collapse: "Hide {name}",
-            logic: "Logic",
-            properties: "Properties",
             noLogic: "No logic yet",
             addLogic: "Add logic",
             editInBlueprint: "Edit in blueprint",
-            moreProperties: "More properties",
+            editInProperties: "Edit in Properties",
             target: "Opens",
             targetTip: "Change which page this goes to. Anything more is edited in the blueprint.",
             scriptLayer: "Jumps made in a script layer are not shown here",

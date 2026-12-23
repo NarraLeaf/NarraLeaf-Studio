@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { packagePlayerGame, copyPlayerTileImages } from "./packagePlayerGame";
+import { packagePlayerGame, resolvePlayerTileImages } from "./packagePlayerGame";
 import {
     buildPlayerIndexHtml,
     buildPlayerManifest,
@@ -22,7 +22,6 @@ beforeEach(async () => {
         '<!doctype html><script src="./web.js"></script><script defer src="./renderer.js"></script>',
     );
     await writeFile(path.join(sourceDir, "web.js"), "/* web bridge */");
-    await writeFile(path.join(sourceDir, "player.js"), "/* player bridge */");
     await writeFile(path.join(sourceDir, "pack.json"), "{}");
     await writeFile(path.join(sourceDir, "assets", "hello.txt"), "hello");
 });
@@ -46,6 +45,7 @@ describe("packagePlayerGame", () => {
             packagePath,
             manifest,
             indexHtml: buildPlayerIndexHtml(await readFile(path.join(sourceDir, "index.html"), "utf-8")),
+            playerScript: "/* player bridge */",
             createdAt: "2026-12-02T00:00:00.000Z",
         });
         expect(result.fileCount).toBe(5);
@@ -84,8 +84,8 @@ describe("packagePlayerGame", () => {
     });
 
     it("carries a tile image and the manifest that names it", async () => {
-        await mkdir(path.join(sourceDir, "player"), { recursive: true });
-        await writeFile(path.join(sourceDir, "player", "wide.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        const tile = path.join(root, "project-wide.png");
+        await writeFile(tile, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
         const packagePath = path.join(root, "tiles.nlgame");
         const manifest = buildPlayerManifest({
             gameId: "@mewbaka/my-game",
@@ -100,14 +100,20 @@ describe("packagePlayerGame", () => {
             packagePath,
             manifest,
             indexHtml: buildPlayerIndexHtml(await readFile(path.join(sourceDir, "index.html"), "utf-8")),
+            playerScript: "/* player bridge */",
+            extraFiles: { "player/wide.png": tile },
         });
+        // The site is shared with the web export and the mobile packages, which carry none of this.
+        expect(await readdir(sourceDir)).toEqual(["assets", "index.html", "pack.json", "web.js"]);
         const bytes = await readFile(packagePath);
         const indexLength = bytes.readUInt32LE(bytes.byteLength - 4);
         const index = JSON.parse(
             bytes.subarray(bytes.byteLength - 4 - indexLength, bytes.byteLength - 4).toString("utf-8"),
         ) as {
+            directories: string[];
             files: { path: string; size: number }[];
         };
+        expect(index.directories).toEqual(["assets", "player"]);
         expect(index.files.map(file => file.path)).toContain("player/wide.png");
         const manifestEntry = index.files.find(file => file.path === "manifest.json")!;
         let offset = PLAYER_PACKAGE_BODY_OFFSET;
@@ -119,40 +125,20 @@ describe("packagePlayerGame", () => {
             offset += file.size;
         }
     });
-
-    it("refuses a payload without the player adapter", async () => {
-        const packagePath = path.join(root, "game.nlgame");
-        const manifest = buildPlayerManifest({
-            gameId: "@mewbaka/my-game",
-            title: "My Game",
-            author: "Mewbaka",
-            version: "1.0.0",
-            allowQuickStart: true,
-        });
-        await rm(path.join(sourceDir, "player.js"));
-        await expect(packagePlayerGame({
-            sourceDir,
-            packagePath,
-            manifest,
-            indexHtml: buildPlayerIndexHtml(await readFile(path.join(sourceDir, "index.html"), "utf-8")),
-        })).rejects.toThrow(/player\.js/);
-    });
 });
 
-describe("copyPlayerTileImages", () => {
-    it("copies a project tile beside the site and reports a missing one", async () => {
+describe("resolvePlayerTileImages", () => {
+    it("finds a project tile and reports a missing one", async () => {
         const projectRoot = path.join(root, "project");
-        const appDir = path.join(root, "site");
-        await mkdir(path.join(projectRoot, "resources", "player"), { recursive: true });
-        await mkdir(appDir, { recursive: true });
-        await writeFile(path.join(projectRoot, "resources", "player", "wide.png"), Buffer.from([1, 2, 3]));
-        const copied = await copyPlayerTileImages({
+        const wide = path.join(projectRoot, "resources", "player", "wide.png");
+        await mkdir(path.dirname(wide), { recursive: true });
+        await writeFile(wide, Buffer.from([1, 2, 3]));
+        const found = await resolvePlayerTileImages({
             projectRoot,
-            appDir,
             tiles: { wide: "resources/player/wide.png", large: "resources/player/large.png" },
         });
-        expect(copied.icons).toEqual({ wide: "player/wide.png" });
-        expect(copied.warnings).toHaveLength(1);
-        expect(await readFile(path.join(appDir, "player", "wide.png"))).toEqual(Buffer.from([1, 2, 3]));
+        expect(found.icons).toEqual({ wide: "player/wide.png" });
+        expect(found.files).toEqual({ "player/wide.png": wide });
+        expect(found.warnings).toHaveLength(1);
     });
 });

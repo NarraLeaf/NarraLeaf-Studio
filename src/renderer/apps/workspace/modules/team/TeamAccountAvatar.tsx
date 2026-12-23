@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { History, Settings2 } from "lucide-react";
 
 import { FieldLabel } from "@/lib/components/elements/FieldLabel";
 import { useTranslation } from "@/lib/i18n";
-import { getProfile, listClients, useTeamCapability, useTeamConnection, useTeamTopics } from "@/lib/team";
+import { listClients, useTeamCapability, useTeamConnection, useTeamTopics } from "@/lib/team";
 import { TeamAvatar } from "@/lib/team/TeamAvatar";
 import { TeamAccountMenu, TeamAccountMenuActs, TeamAccountMenuRow, useActiveSignIn } from "@/lib/team/TeamAccountMenu";
 import { useServers } from "@/lib/vcs/servers";
-import { teamProjectClientsTopic, type TeamAccountProfile } from "@shared/types/team";
+import { teamProjectClientsTopic } from "@shared/types/team";
 
 import { resolveOnByDefault, TEAM_AVATAR_VISIBLE_KEY } from "@/lib/settings/teamAvatarOptions";
 import { useGlobalSetting } from "@/lib/settings/useGlobalSetting";
@@ -15,6 +15,7 @@ import { useTeamDocuments } from "./TeamHistoryRail";
 import { useTeamProjectSurface } from "./TeamProjectContext";
 import { isTeamHistoryReachable, openTeamHistory } from "./teamHistoryController";
 import { isTeamPresenceReachable, openTeamPresence } from "./teamPresenceController";
+import { teamPersonName, useTeamProfiles } from "./teamProfiles";
 
 /**
  * The signed-in Team account, in the title bar. The face and the card are `TeamAccountMenu`,
@@ -148,7 +149,7 @@ function TeamProjectOnline({ remoteOrigin, project }: { remoteOrigin: string; pr
                                     avatarUrl={known?.avatarUrl}
                                     className="h-5 w-5"
                                 />
-                                <span className="min-w-0 truncate">{known?.displayName ?? username}</span>
+                                <span className="min-w-0 truncate">{teamPersonName(profiles, username)}</span>
                             </li>
                         );
                     })}
@@ -156,46 +157,4 @@ function TeamProjectOnline({ remoteOrigin, project }: { remoteOrigin: string; pr
             )}
         </div>
     );
-}
-
-/* ------------------------------------------------------------------------- reads */
-
-/**
- * Other accounts' profiles, remembered for as long as the window is open, because the online list
- * redraws on every arrival and departure; a changed name reaches it the next time the window
- * opens. Avatars are remembered by `TeamAvatar` itself.
- */
-const otherProfiles = new Map<string, Promise<TeamAccountProfile | null>>();
-
-function useTeamProfiles(remoteOrigin: string, usernames: readonly string[]): Record<string, TeamAccountProfile> {
-    const [profiles, setProfiles] = useState<Record<string, TeamAccountProfile>>({});
-    const wanted = usernames.join("\n");
-    useEffect(() => {
-        let alive = true;
-        for (const username of usernames) {
-            const key = `${remoteOrigin}\n${username}`;
-            let reading = otherProfiles.get(key);
-            if (reading === undefined) {
-                reading = getProfile(remoteOrigin, username).then((answer) => {
-                    if (!answer.ok) {
-                        otherProfiles.delete(key);
-                        return null;
-                    }
-                    return answer.value;
-                });
-                otherProfiles.set(key, reading);
-            }
-            void reading.then((profile) => {
-                if (alive && profile !== null) {
-                    setProfiles((held) => (held[username] === profile ? held : { ...held, [username]: profile }));
-                }
-            });
-        }
-        return () => {
-            alive = false;
-        };
-        // `wanted` stands for the list: a new array with the same names is not a new question.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [remoteOrigin, wanted]);
-    return profiles;
 }

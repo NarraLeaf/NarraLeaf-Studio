@@ -44,6 +44,9 @@ function compositeSizeFor(crop: PortraitCrop | undefined, devicePixelRatio: numb
     return Math.min(AVATAR_COMPOSITE_CAP_PX, Math.ceil(wanted));
 }
 
+/** The two framing buttons say what they do: side by side as icons, neither could be told apart. */
+const WORDED = "inline-flex items-center gap-1 px-1.5 text-2xs";
+
 /** Which of the four answers the resolver gives for this differential. */
 export type AvatarSource = "override" | "baked" | "characterDefault" | "none";
 
@@ -175,29 +178,29 @@ export function AvatarSection(props: {
                 )}
             </div>
 
-            <div className="flex items-center justify-end gap-0.5">
+            <div className="flex flex-wrap items-center justify-end gap-0.5">
                 {/* A framing only means anything while the avatar is derived from the sprite: an
                     override is already a finished picture and the character default is not this
                     differential's at all. */}
                 {source === "baked" && (
                     <>
                         <button
-                            className={props.cropping ? ICON_BTN_ON : ICON_BTN}
+                            className={cn(props.cropping ? ICON_BTN_ON : ICON_BTN, WORDED)}
                             onClick={props.onToggleCropping}
-                            aria-label={t("characters.preview.setPortrait")}
-                            {...writes(false, t("characters.preview.setPortrait"))}
+                            {...writes(false, t("characters.preview.setPortraitTip"))}
                         >
                             <Crop className="w-3.5 h-3.5" />
+                            {t("characters.preview.setPortrait")}
                         </button>
                         <button
-                            className={ICON_BTN}
+                            className={cn(ICON_BTN, WORDED)}
                             onClick={props.onAutoFrame}
-                            aria-label={t("characters.autoFrame.one")}
-                            {...writes(props.autoFrameBusy || !props.avatarKey, props.autoFrameBusy ? t("characters.autoFrame.running") : t("characters.autoFrame.one"))}
+                            {...writes(props.autoFrameBusy || !props.avatarKey, props.autoFrameBusy ? t("characters.autoFrame.running") : t("characters.autoFrame.oneTip"))}
                         >
                             {props.autoFrameBusy
                                 ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
                                 : <ScanFace className="w-3.5 h-3.5" />}
+                            {t("characters.autoFrame.one")}
                         </button>
                         <button
                             className={ICON_BTN}
@@ -212,8 +215,8 @@ export function AvatarSection(props: {
                 <button
                     className={override ? ICON_BTN_ON : ICON_BTN}
                     onClick={event => props.onPickOverride(event.currentTarget)}
-                    aria-label={t("characters.editor.selectAvatarImage")}
-                    {...writes(!props.avatarKey, t("characters.editor.selectAvatarImage"))}
+                    aria-label={t("characters.editor.useAvatarImage")}
+                    {...writes(!props.avatarKey, t("characters.editor.useAvatarImage"))}
                 >
                     <ImagePlus className="w-3.5 h-3.5" />
                 </button>
@@ -252,7 +255,7 @@ export function AvatarSection(props: {
             )}
 
             {props.receipt && (
-                <div className="truncate text-2xs text-fg-subtle">{props.receipt}</div>
+                <div className="text-2xs text-fg-subtle">{props.receipt}</div>
             )}
         </SectionCard>
     );

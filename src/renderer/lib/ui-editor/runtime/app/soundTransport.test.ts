@@ -38,6 +38,33 @@ const TRACKS: ProjectAudioTrack[] = [
     AMBIENCE,
 ];
 
+describe("a clip that has finished", () => {
+    it.each(["ended", "stop"])("is let go of when its token reports %s", async event => {
+        const listeners = new Map<string, () => void>();
+        const token = {
+            setVolume: vi.fn(),
+            stop: vi.fn(),
+            isPlaying: () => true,
+            once: (name: string, callback: () => void) => listeners.set(name, callback),
+        };
+        const transport = createSoundTransport({
+            getLiveGame: () => ({ playSound: async () => token }) as unknown as LiveGame,
+            resolveAssetUrl: () => "asset://click",
+            createSound: input => input,
+            log: () => undefined,
+        });
+        const handle = (await transport.play({ assetId: "click" }))!;
+        expect(transport.isPlaying(handle)).toBe(true);
+
+        listeners.get(event)!();
+
+        expect(transport.isPlaying(handle)).toBe(false);
+        // Nothing this transport still holds: stopping everything does not reach it.
+        await transport.stop(null, 0);
+        expect(token.stop).not.toHaveBeenCalled();
+    });
+});
+
 describe("resolveSoundPlayback", () => {
     it("takes the bus and the loop policy from the track when nothing is wired", () => {
         expect(resolveSoundPlayback({ assetId: "a1", audioTrackId: "bgm" }, TRACKS)).toEqual({

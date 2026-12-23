@@ -5,7 +5,9 @@
  * the bright label with the Active bar beside it. That entry used to be a button wired to `Go Page`
  * naming its own page, so pressing it put a second copy of the page on top of the first and Back
  * had to be pressed twice to leave. It is a text now - same place, same words, same look - and a
- * text is not something a player can press: no pointer, no hover or click sound, no blueprint.
+ * text is not something a player can press: no pointer, no hover or click sound, and nothing in
+ * its blueprint. (It has one: a text takes a blueprint of its own like any widget, and the template
+ * ships the empty one Studio makes on opening - see `starterBlueprintsSettled.test.ts`.)
  *
  * Swept rather than named: no blueprint on any page's elements may open the page it is on, which
  * is the defect itself, and holds for the pages without such an entry (Log) as well.
@@ -22,7 +24,7 @@ type GraphNode = { id: string; type: string; params?: Record<string, unknown> };
 type Graph = { nodes: Record<string, GraphNode> };
 type Blueprint = {
     owner: { kind: string; surfaceId?: string; elementId?: string };
-    graphs: { events: Record<string, { graph: Graph }> };
+    graphs: { events: Record<string, { graph: Graph }>; functions?: Record<string, unknown> };
 };
 type Element = {
     id: string;
@@ -90,7 +92,9 @@ describe.each(VARIANTS)("the starter's rails (%s)", variant => {
         const owned = blueprints.filter(
             blueprint => blueprint.owner.kind === "widgetMain" && blueprint.owner.elementId === entry.id,
         );
-        expect(owned, `${page}'s own entry still has a blueprint`).toHaveLength(0);
+        const wired = owned.filter(blueprint =>
+            Object.keys(blueprint.graphs.events).length > 0 || Object.keys(blueprint.graphs.functions ?? {}).length > 0);
+        expect(wired, `${page}'s own entry still has a blueprint that does something`).toHaveLength(0);
     });
 
     it("has no element that opens the page it is on", () => {

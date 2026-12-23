@@ -606,6 +606,7 @@ export const story = {
         valueFallback: "value",
         expressionEvent: "Expression change",
         soundEvent: "Sound effect",
+        textEffect: "Effect: {name}",
     },
     inlineEvent: {
         title: "Inline event",
@@ -759,6 +760,23 @@ export const story = {
         fromProps: "Start Props",
         // Direction, which is what `/show` and `/hide` each say instead of the old "transition".
         conceal: "Conceal",
+    },
+
+    /**
+     * Words a locale used to print for a slot and still accepts, several separated by spaces. Read
+     * only, like a command's `alias`: a completion always inserts the word above. A renamed word goes
+     * here, because authors have it in their fingers and in lines they have saved elsewhere. A word
+     * the same command now uses for another slot belongs to that slot.
+     */
+    paramHintAlias: {
+        defaultValue: "",
+        duration: "",
+        rumbleDuration: "",
+        fade: "",
+        hold: "",
+        holdDuration: "",
+        delay: "",
+        storyMotion: "",
     },
 
     /**
@@ -921,7 +939,7 @@ export const story = {
                 sound: "Sound",
                 flow: "Flow",
                 data: "Variables",
-                utils: "Other",
+                utils: "Tools",
                 invalid: "Invalid rows",
                 empty: "Blank lines",
             },
@@ -1077,7 +1095,7 @@ export const story = {
         noCandidates: "No matches.",
         setBackground: "Set background",
         transform: "Transform",
-        invalidHint: "will not build",
+        draftReady: "the line is complete now; open it and press Enter",
         // On a cut point row, beside the line that names the variant it ends. The short half is what
         // the row shows; the title is the whole sentence.
         cutPoint: "not in other builds",
@@ -1497,6 +1515,9 @@ export const story = {
         },
     },
     pluginActionFallbackDetail: "Plugin story action",
+    /** A plugin's action picked from the menu that made no row; the reason is the detail. */
+    pluginActionFailed: "“{name}” could not be added",
+    pluginActionNoAnswer: "The plugin did not respond",
     /**
      * Labels for every command menu, keyed by command spec id (`story.command.<id>.label`).
      * The single source since A1: the sidebar's own `actionCommand` table (about 114 keys naming
@@ -1506,7 +1527,7 @@ export const story = {
         background: { label: "Background", detail: "Set the scene background image or color" },
         jump: { label: "Jump", detail: "Go to another scene, unloading this one unless Return is set" },
         wait: { label: "Wait", detail: "Pause for seconds, or for a click" },
-        nvl: { label: "NVL", detail: "Toggle the stacked dialogue panel" },
+        nvl: { label: "NVL", detail: "Lines inside stack up on a full-screen panel" },
         show: { label: "Show", detail: "Show a character, a stage object, or an image from the asset library" },
         hide: { label: "Hide", detail: "Hide a character or a stage object" },
         face: { label: "Appearance", detail: "Change which of a character's looks is showing" },

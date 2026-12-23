@@ -22,7 +22,6 @@ import type {
     VcsServerProjectHistoryPage,
     VcsServerRevision,
 } from "@shared/types/vcs";
-import { ProjectDiscussion } from "./ProjectDiscussion";
 import { SERVER_PROBLEM_KEYS } from "./serverProblemKeys";
 
 /**
@@ -185,6 +184,8 @@ export function ServerProjectDetailView({
             : {}),
     };
     const file = detail?.file ?? null;
+    /** What the team calls it; where nobody has said, the title inside the project. */
+    const title = known.title ?? project.title ?? (file?.readable ? file.title : undefined) ?? known.name;
     /**
      * The server has nothing inside this project to report.
      *
@@ -248,7 +249,7 @@ export function ServerProjectDetailView({
 
                 <div className="mb-3 flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                        <h3 className="truncate text-sm text-fg">{known.name}</h3>
+                        <h3 className="truncate text-sm text-fg">{title}</h3>
                         {known.description !== "" && (
                             <p className="mt-0.5 text-xs text-fg-muted">{known.description}</p>
                         )}
@@ -265,7 +266,7 @@ export function ServerProjectDetailView({
                                 }}
                                 data-project-action="more"
                                 data-tip={t("launcher.servers.detail.more")}
-                                aria-label={t("launcher.servers.detail.moreNamed", { name: known.name })}
+                                aria-label={t("launcher.servers.detail.moreNamed", { name: title })}
                             >
                                 <MoreVertical className="h-4 w-4" />
                             </IconButton>
@@ -280,7 +281,7 @@ export function ServerProjectDetailView({
 
             {forgetting && onForget !== undefined && (
                 <ForgetProjectDialog
-                    name={known.name}
+                    name={title}
                     server={server}
                     onForget={onForget}
                     onClose={() => setForgetting(false)}
@@ -320,12 +321,6 @@ export function ServerProjectDetailView({
                     where the line above has not already said it: on a project the server has
                     not read, the versions are missing for the reason already on screen, and
                     a panel that gives one absence two sentences is a panel nobody finishes. */}
-                {/* What people have said about this project. Drawn only where the server
-                    holds a session and offers conversations, which is what the component
-                    itself checks: a deployment that does not is a page with no such
-                    section rather than one with an empty one. */}
-                <ProjectDiscussion remoteOrigin={remoteOrigin} projectId={known.id} />
-
                 {versionsUnavailable && !fileUnread && !empty && (
                     <section className="mt-4" data-project-versions-unavailable>
                         <FieldLabel as="div">{t("launcher.servers.detail.versions")}</FieldLabel>
@@ -454,10 +449,7 @@ function Facts({
 
     return (
         <div className="mt-2 space-y-1">
-            {readable?.title !== undefined && readable.title !== project.name && (
-                <Fact label={t("launcher.servers.detail.title")}>{readable.title}</Fact>
-            )}
-            {project.createdBy !== undefined && (
+                        {project.createdBy !== undefined && (
                 <Fact label={t("launcher.servers.detail.createdBy")}>{project.createdBy}</Fact>
             )}
             {/* Zero is what a server too old to say sends, and it is not a date. */}

@@ -35,7 +35,7 @@ export const actions = {
         resetWhileRunning: "停止後可重設其資料",
         resetDevModeConfirm: "重設開發模式的玩家資料",
         resetPreviewConfirm: "重設預覽的玩家資料",
-        resetDetail: "該專案的所有存檔與持久化資料將被清除",
+        resetDetail: "該專案的所有存檔與持久變數的值將被清除",
         flushFailed: "介面的最新修改未能儲存，開發模式執行的是上次儲存的版本",
         resetDone: "玩家資料已重設",
         resetFailed: "無法重設玩家資料"
@@ -45,21 +45,14 @@ export const actions = {
         scanning: "正在檢查專案",
         scanFailed: "無法檢查專案：{message}",
         task: {
-            avatars: "自動截取對白頭像",
             projectCache: "清除專案快取",
-            blueprintLayout: "格式化全部藍圖",
+            unusedAssets: "刪除未使用的資產",
             danglingNodes: "刪除未連線的藍圖節點",
             orphanComments: "刪除失效註解",
             orphanTranslations: "刪除孤立譯文"
         },
-        avatarsOverwrite: "覆寫已有取景",
         amount: {
-            differentials: {
-                other: "{count} 個差分"
-            },
-            blueprints: {
-                other: "{count} 個藍圖"
-            },
+            assets: { other: "{count} 個資產" },
             nodes: {
                 other: "{count} 個節點"
             },
@@ -72,6 +65,8 @@ export const actions = {
         },
         nothing: "無需處理",
         cacheBusy: "建置或預覽正在使用",
+        assetsUnverified: "部分資產無法判斷是否被使用",
+        assetsInDoubt: "藍圖會在遊戲執行時選取以下類型的資產，請僅勾選確認不再使用的",
         storyUnreadable: "故事“{story}”無法讀取",
         noUndo: "無法復原",
         run: "整理",
@@ -80,9 +75,8 @@ export const actions = {
             title: "專案整理完成：{summary}",
             nothing: "專案整理完成，無需變更",
             separator: "，",
-            avatars: "截取 {count} 個頭像",
             projectCache: "清除 {size} 快取",
-            blueprintLayout: "格式化 {count} 個藍圖",
+            unusedAssets: "刪除 {count} 個資產",
             danglingNodes: "刪除 {count} 個節點",
             orphanComments: "刪除 {count} 條註解",
             orphanTranslations: "刪除 {count} 條譯文"

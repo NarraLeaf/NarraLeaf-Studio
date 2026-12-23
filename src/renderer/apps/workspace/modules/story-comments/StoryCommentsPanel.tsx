@@ -30,6 +30,7 @@ import { jumpToSearchTarget } from "../search/searchJump";
 import type { PanelComponentProps } from "../types";
 import { getSegmentSlot, segmentPlainText } from "../story/scene-editor/storyFindReplace";
 import { openStoryCommentPopover, useStoryCommentsService, useStoryCommentThreads } from "./storyCommentsState";
+import { splitTeamAttachments } from "@shared/types/team";
 import { authorLabel, StoryCommentThreadView } from "./StoryCommentThreadView";
 import {
     filterStoryCommentThreads,
@@ -224,7 +225,7 @@ export function StoryCommentsPanel(_props: PanelComponentProps) {
                                                 <span className={cn("block truncate text-xs", thread.resolved ? "text-fg-muted" : "text-fg")}>
                                                     {where.text || t("storyComments.orphan")}
                                                 </span>
-                                                <span className="line-clamp-2 text-xs text-fg-muted">{first.body}</span>
+                                                <span className="line-clamp-2 text-xs text-fg-muted">{splitTeamAttachments(first.body).text || t("storyComments.picture")}</span>
                                                 <span className="mt-0.5 flex items-center gap-1.5 text-2xs text-fg-subtle">
                                                     <span className="truncate">{authorLabel(first.author, t("storyComments.unnamedAuthor"))}</span>
                                                     {thread.comments.length > 1 ? <span className="shrink-0">· {thread.comments.length}</span> : null}

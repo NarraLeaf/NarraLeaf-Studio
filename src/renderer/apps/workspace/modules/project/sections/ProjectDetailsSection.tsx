@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Lock } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import { EnhancedInput } from "@/lib/components/inputs/EnhancedInput";
 import { TextArea } from "@/lib/components/elements";
 import type { ProjectMetadata } from "@/lib/workspace/project/project";
@@ -147,7 +148,7 @@ function DetailField({
     // Name, version, author, website and description all commit to `project.json` on blur - which is
     // the trap: a frozen field takes the whole edit and only refuses at the blur nobody watches. So the
     // field is disabled rather than merely refused, and the reason is on it.
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const frozen = freeze.writes();
     const [draft, setDraft] = useState(initialValue);
     // This field's writes still on their way. Drives the spinner, and holds the field off the stored

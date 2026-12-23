@@ -50,7 +50,7 @@ import { readSessionUses, sessionStanding, SESSION_USES_KEY } from "../vcs/serve
 import { keptTokenIsFor } from "../vcs/tokenAddress";
 import { recallServerToken } from "../vcs/serverTokens";
 import { installationId, machineLabel, studioAgent } from "./clientInstance";
-import { fetchAvatar, isAvatarPath } from "./avatarRequest";
+import { fetchAvatar, isAvatarPath, isCommentPicturePath } from "./avatarRequest";
 import {
     pictureOfDataUrl,
     uploadAttachmentBytes,
@@ -187,8 +187,8 @@ export class TeamManager {
      * Separate from {@link call} because it is separate in kind: a call is a named method with JSON
      * on either side, and this is a stream that runs for minutes. See `@shared/types/teamTransfer`.
      */
-    transfer(request: TeamTransferRequest): Promise<TeamTransferOutcome> {
-        return this.files.handle(request);
+    transfer(request: TeamTransferRequest, projectPath?: string): Promise<TeamTransferOutcome> {
+        return this.files.handle(request, projectPath);
     }
 
     /* ------------------------------------------------------------ what a screen sees */
@@ -261,16 +261,23 @@ export class TeamManager {
     }
 
     /**
-     * One account's avatar, as a `data:` URL, or null.
+     * One account's avatar or one picture beside a comment, as a `data:` URL, or null.
      *
-     * Read with the session's token because a server serves avatars only to a signed-in caller.
+     * Read with the session's token because a server serves both only to a signed-in caller.
      * A failed read is not remembered, so a server that was briefly away is asked again next time.
      */
     avatar(remoteOrigin: string, path: string): Promise<string | null> {
-        if (!isAvatarPath(path)) return Promise.resolve(null);
+        const comment = isCommentPicturePath(path);
+        if (!comment && !isAvatarPath(path)) return Promise.resolve(null);
         const server = this.servers().find((each) => each.remoteOrigin === remoteOrigin);
         const token = server === undefined ? null : this.tokenFor(remoteOrigin);
         if (server === undefined || token === null) return Promise.resolve(null);
+
+        // A comment's picture is far larger than a face and is asked for once per window, which keeps
+        // what it reads; only avatars are kept here.
+        if (comment) {
+            return fetchAvatar({ authUrl: server.authUrl, token, userDataDir: this.app.getUserDataDir(), path }).catch(() => null);
+        }
 
         const key = `${remoteOrigin}\n${path}`;
         const held = this.avatars.get(key);

@@ -116,7 +116,10 @@ export const plugins = {
             activate: "無法在此工作區啟動 {name}",
             deactivate: "無法在此工作區停止 {name}",
             loadFailed: "{name} 載入失敗",
-            hostFailed: "無法載入外掛"
+            hostFailed: "無法載入外掛",
+            frameNotLoaded: "無法開啟外掛的頁面",
+            frameNotStarted: "Studio 的外掛執行環境未能啟動。如果持續出現，請重新安裝 Studio",
+            entryNotLoaded: "載入外掛程式碼逾時"
         }
     }
 } satisfies LocaleNamespace<"plugins">;

@@ -5,6 +5,8 @@ import { Button, Input, TextArea } from "@/lib/components/elements";
 import { getInterface } from "@/lib/app/bridge";
 import { useTranslation } from "@/lib/i18n";
 import { cn } from "@/lib/utils/cn";
+import type { TranslationKey } from "@shared/i18n";
+import { AGENT_TOOLS_BY_NAME } from "@shared/agent/tools";
 import type { AgentAccessChangeEntry, AgentAccessPromptProps } from "@shared/types/agentAccess";
 import { codePointLabel, splitHiddenCharacters } from "@shared/utils/hiddenCharacters";
 import { WindowAppType, WindowControlPolicy, type WindowControlAbility } from "@shared/types/window";
@@ -21,6 +23,7 @@ const AGENT_ACCESS_WINDOW_CONTROL_ABILITY: WindowControlAbility = {
 
 type Translate = ReturnType<typeof useTranslation>["t"];
 type TranslateCount = ReturnType<typeof useTranslation>["tn"];
+type Has = ReturnType<typeof useTranslation>["has"];
 
 /** The longest correction the window takes. Main cuts at the same length. */
 const CORRECTION_MAX_CHARS = 4000;
@@ -43,7 +46,13 @@ type PromptView = {
     /** A third answer that refuses and says why: the labels of the step that takes the text. */
     correction?: { action: string; placeholder: string; send: string; back: string };
     /** Every argument of the call being asked about, whole. Scrolls where it is long. */
-    change?: { label: string; size?: string; entries: AgentAccessChangeEntry[] };
+    change?: {
+        label: string;
+        size?: string;
+        entries: AgentAccessChangeEntry[];
+        /** What an argument is called in the interface language, printed beside the name the call used. */
+        nameOf: (argument: string) => string | null;
+    };
     cancel: string;
 };
 
@@ -91,7 +100,16 @@ function changeLineCount(entries: readonly AgentAccessChangeEntry[]): number {
     return entries.reduce((sum, entry) => sum + entry.value.split("\n").length, 0);
 }
 
-function describePrompt(prompt: AgentAccessPromptProps, t: Translate, tn: TranslateCount): PromptView {
+/**
+ * An argument's name in the interface language, for Studio's own tools only. A plugin's own tool gets
+ * none: its author may use the same word for something else.
+ */
+function argumentLabel(tool: string, argument: string, has: Has, t: Translate): string | null {
+    const key = `workspace.agent.confirm.argument.${argument}`;
+    return AGENT_TOOLS_BY_NAME.has(tool) && has(key) ? t(key as TranslationKey) : null;
+}
+
+function describePrompt(prompt: AgentAccessPromptProps, t: Translate, tn: TranslateCount, has: Has): PromptView {
     switch (prompt.kind) {
         case "folderAccess": {
             const client = prompt.clientName?.trim() || t("workspace.agent.confirm.folderAccess.unknownClient");
@@ -205,9 +223,10 @@ function describePrompt(prompt: AgentAccessPromptProps, t: Translate, tn: Transl
                         label: t("workspace.agent.confirm.pluginToolCall.change"),
                         ...(lines > 1 ? { size: tn("workspace.agent.confirm.pluginToolCall.changeLines", lines) } : {}),
                         entries: prompt.change,
+                        nameOf: argument => argumentLabel(prompt.tool, argument, has, t),
                     }
                     : undefined,
-                consequence: t("workspace.agent.confirm.pluginToolCall.detail", { tool: prompt.title }),
+                consequence: t("workspace.agent.confirm.pluginToolCall.detail"),
                 ...(prompt.answers === "correction"
                     ? {
                         confirm: t("workspace.agent.confirm.pluginToolCall.allow"),
@@ -282,7 +301,7 @@ function describePrompt(prompt: AgentAccessPromptProps, t: Translate, tn: Transl
  * only place an answer to it can come from.
  */
 export function AgentAccessApp() {
-    const { t, tn } = useTranslation();
+    const { t, tn, has } = useTranslation();
     const [prompt, setPrompt] = useState<AgentAccessPromptProps | null>(null);
     const [error, setError] = useState<string | null>(null);
 
@@ -352,7 +371,7 @@ export function AgentAccessApp() {
         return () => window.removeEventListener("keydown", onKeyDown);
     }, [answer, correcting]);
 
-    const view = prompt ? describePrompt(prompt, t, tn) : null;
+    const view = prompt ? describePrompt(prompt, t, tn, has) : null;
     const needsSecret = prompt?.kind === "pluginSecret";
     const [secret, setSecret] = useState("");
     const confirmDisabled = !view || (needsSecret && secret.trim().length === 0);
@@ -408,16 +427,20 @@ export function AgentAccessApp() {
                                         tabIndex={0}
                                         data-agent-access-change
                                     >
-                                        {view.change.entries.map((entry, index) => (
+                                        {view.change.entries.map((entry, index) => {
+                                            const label = view.change?.nameOf(entry.name) ?? null;
+                                            return (
                                             <div key={index} className={cn(index > 0 && "mt-3")} data-agent-access-argument={entry.name}>
                                                 <div className="break-all text-2xs leading-4 text-fg-subtle">
+                                                    {label ? <span className="mr-1.5 text-fg-muted">{label}</span> : null}
                                                     <ShownText text={entry.name} />
                                                 </div>
                                                 <pre className="mt-0.5 whitespace-pre-wrap break-words font-mono text-2xs leading-4 text-fg">
                                                     {entry.value === "" ? <span className="text-fg-subtle">""</span> : <ChangeValue text={entry.value} />}
                                                 </pre>
                                             </div>
-                                        ))}
+                                            );
+                                        })}
                                     </div>
                                 </>
                             ) : null}

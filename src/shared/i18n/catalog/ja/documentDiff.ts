@@ -1,7 +1,7 @@
 import type { LocaleNamespace } from "../types";
 
 /**
- * ドキュメントの 2 つのバージョンを比べた結果を言葉にしたもの。
+ * ドキュメントの 2 つのバージョンを比較した結果を言葉にしたもの。
  *
  * `document.` / `opaque.` / `summary.` / `structural.` の下のキーは、**メインプロセス** の
  * 生成側（`vcs/diff/documentDiff.ts` と `shared/documents/jsonStructuralDiff.ts`）が出す。
@@ -614,13 +614,13 @@ export const documentDiff = {
      */
     tier: {
         summary: "要約のみ",
-        summaryHint: "比べたのは合計だけで、中身そのものは比べていない",
+        summaryHint: "比較したのは合計だけで、中身そのものは比較していない",
         structural: "構造",
         structuralHint: "この一覧には、変更ではない差分も混じることがある",
         content: "形式の情報のみ",
-        contentHint: "比べたのはファイルが自分について言っている情報で、中身そのものは比べていない",
+        contentHint: "比較したのはファイルが自分について言っている情報で、中身そのものは比較していない",
         opaque: "未読",
-        opaqueHint: "比べたのはファイルの大きさだけ",
+        opaqueHint: "比較したのはファイルの大きさだけ",
     },
     rows: {
         loading: "比較結果を読んでいる…",
@@ -634,7 +634,7 @@ export const documentDiff = {
         showing: "{total} 件中 {shown} 件を表示",
     },
     rail: {
-        compareWithPrevious: "前のバージョンと比べる",
+        compareWithPrevious: "前のバージョンと比較",
     },
     /** その形式のための詳細が書かれている場合に、そこが足す言葉（`renderer/lib/vcs/presenters`）。変更が何を言うかは上の段階のキーのまま。 */
     presenter: {
@@ -642,13 +642,13 @@ export const documentDiff = {
         before: "変更前",
         after: "変更後",
         image: {
-            modeLabel: "比べ方",
+            modeLabel: "比較方法",
             sideBySide: "並べる",
             swipe: "スライドで分ける",
             difference: "差分",
             splitPosition: "分ける位置",
             /** 差分は画素どうしが 1 対 1 で対応していないと引き算できない。 */
-            sizeDiffers: "2 つのバージョンで寸法が違うので、画素ごとには比べられない",
+            sizeDiffers: "2 つのバージョンで寸法が違うので、画素ごとには比較できない",
             /** 絵の場所に出うる 4 つの状態。それぞれ別の事実なので、1 文にまとめない。 */
             tooLarge: "このファイルは大きすぎて、ここには出せない",
             unsupported: "この画像形式はここには出せない",
@@ -776,7 +776,7 @@ export const documentDiff = {
         empty: "この 2 つのバージョンに違いはない",
         emptyWorkingTree: "直前のバージョンから変わっていない",
         readFailure: "この比較を読めなかった：{error}",
-        incomplete: "変化した {total} 件のドキュメントのうち {shown} 件を比べた",
+        incomplete: "変化した {total} 件のドキュメントのうち {shown} 件を比較した",
         documentsOmitted: {
             other: "ここに載っていないドキュメントがあと {count} 件ある",
         },

@@ -82,6 +82,7 @@ import { StoryCommandLineProvider, StoryCommandLineReader } from "./StoryCommand
 import { StoryRowHistoryModal, type StoryRowHistoryTarget } from "../../scene-history/StoryRowHistoryModal";
 import { StoryRefNavigationProvider } from "./StoryRefNavigationProvider";
 import { storyRowCommentText } from "./StoryRowCommentMark";
+import { publishTeamEditingRow } from "../../team/TeamEditingPeers";
 import { openStoryCommentPopover, useStoryCommentPopoverTarget, useStoryCommentThreads } from "../../story-comments/storyCommentsState";
 import {
     getSegmentSlot,
@@ -1853,6 +1854,15 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
         }
     }, [editor.activeBlockId, previewHub, previewSceneId]);
 
+    // Which row the author is at, for the teammates who have this scene open too.
+    useEffect(() => {
+        if (!active || !previewStoryId || !previewSceneId || !editor.activeBlockId) {
+            return;
+        }
+        publishTeamEditingRow({ storyId: previewStoryId, sceneId: previewSceneId, blockId: editor.activeBlockId });
+        return () => publishTeamEditingRow(null);
+    }, [active, editor.activeBlockId, previewSceneId, previewStoryId]);
+
     // A row's ▶ launches the real game in Dev Mode, entering at that row — this is where the
     // interactive "play from here" lives now (the live preview stays a frozen state view). The
     // decision of what the launch carries is in `storyRowLaunch`.
@@ -2846,7 +2856,7 @@ export function StorySceneEditorTab({ tabId, payload, active }: EditorComponentP
                                         nextDepth={row.nextRowDepth ?? 0}
                                         density={editor.density}
                                         characters={editor.characters}
-                                        commandContext={editor.commandContext}
+                                        commandContext={editor.slotCommandContext}
                                         inputRef={editor.insertInputRef}
                                         draftRef={editor.insertDraftRef}
                                         onValueChange={editor.handleInsertValueChange}

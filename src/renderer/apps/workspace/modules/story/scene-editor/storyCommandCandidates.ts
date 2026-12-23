@@ -152,6 +152,22 @@ function refCandidates(
     }));
 }
 
+/**
+ * The cast, and after the names that match, the characters an alias of theirs does. Those are offered
+ * by name, which is what the line then says, with the alias beside it to say why they are listed.
+ */
+function characterCandidates(context: StoryCommandContext, query: string): StoryCommandCandidate[] {
+    const mark = (entry: StoryCommandNamedRef): StoryCandidateMark => ({ kind: "character", characterId: entry.id });
+    if (!query.trim()) {
+        return refCandidates(context.characters, query, mark);
+    }
+    const byAlias = context.characters.flatMap(entry => {
+        const alias = containsFold(entry.name, query) ? undefined : entry.aliases?.find(name => containsFold(name, query));
+        return alias === undefined ? [] : [{ value: entry.name, label: entry.name, detail: alias, mark: mark(entry) }];
+    });
+    return [...refCandidates(context.characters, query, mark), ...byAlias];
+}
+
 /** Plain names, prefix matches first - the same ordering {@link refCandidates} gives ids-with-names. */
 function nameCandidates(names: readonly string[], query: string, mark?: StoryCandidateMark): StoryCommandCandidate[] {
     const prefix = names.filter(name => startsWithFold(name, query));
@@ -215,7 +231,7 @@ function targetCandidates(
         });
     }
     if (type.accepts.includes("character")) {
-        candidates.push(...refCandidates(context.characters, query, entry => ({ kind: "character", characterId: entry.id })));
+        candidates.push(...characterCandidates(context, query));
     }
     // A verb that reaches several worlds dispatches on WHICH one the name turns out to be, and the
     // author has to be able to see that before picking: `/pause intro` pausing a video rather than the
@@ -297,7 +313,7 @@ function candidatesForType(
         case "asset":
             return refCandidates(assetChoices(context, type.assetType, type.allowSets), query, entry => ({ kind: "asset", assetType: type.assetType, assetId: entry.id }));
         case "character": {
-            const found = refCandidates(context.characters, query, entry => ({ kind: "character", characterId: entry.id }));
+            const found = characterCandidates(context, query);
             if (!type.allowTemp) {
                 return found;
             }

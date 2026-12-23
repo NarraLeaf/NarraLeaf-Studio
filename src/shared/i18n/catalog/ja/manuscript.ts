@@ -39,9 +39,9 @@ export const manuscript = {
     historyLabel: "台本ドキュメントの読み込み",
     defaultSceneName: "読み込んだシーン",
 
-    exportCommand: "読みやすい台本を書き出す…",
-    exportSceneCommand: "シーンを読みやすい台本として書き出す…",
-    exportTitle: "読みやすい台本を書き出す",
+    exportCommand: "台本ドキュメントを書き出す（PDF・Word）…",
+    exportSceneCommand: "シーンを台本ドキュメントとして書き出す（PDF・Word）…",
+    exportTitle: "台本ドキュメントを書き出す",
     format: {
         label: "形式",
         pdf: "PDF",

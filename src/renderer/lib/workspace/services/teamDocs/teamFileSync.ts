@@ -49,6 +49,8 @@ export type TeamFilePorts = {
     offer(path: string, bytes: Uint8Array): Promise<{ transferId: string; digest: string; size: number } | null>;
     /** Bring a file's bytes down from the server's blob store. Null when they cannot be had. */
     collect(path: string, transfer: { transferId: string; digest: string; size: number }): Promise<Uint8Array | null>;
+    /** The content files the project's asset records name and its folder does not have. */
+    missingAssets?(): Promise<string[]>;
     /** Be told of every write this window makes to a project file. */
     observe(listener: (path: string) => void): () => void;
 };
@@ -427,8 +429,18 @@ export async function surveySince(
         }
         changes.push({ path, bytes: await ports.read(path) });
     }
-    for (const path of removed) changes.push({ path, bytes: null });
-    return { changes, unshared, merged, heldBack };
+    // What was removed goes after what was put, so a file that was moved is never missing from the
+    // project between the two. Except a removal that a put here waits on: a file made where a
+    // folder was, or a folder where a file was. The server turns such a put away for as long as
+    // the old path stands, so those go first.
+    const put = changes.filter(change => change.bytes !== null).map(change => `${foldPath(change.path)}/`);
+    const first: TeamFileChange[] = [];
+    for (const path of removed) {
+        const gone = `${foldPath(path)}/`;
+        const inTheWay = put.some(made => made.startsWith(gone) || gone.startsWith(made));
+        (inTheWay ? first : changes).push({ path, bytes: null });
+    }
+    return { changes: [...first, ...changes], unshared, merged, heldBack };
 }
 
 /**

@@ -22,12 +22,12 @@ export const storyVars = {
     },
     saved: {
         title: "存档变量",
-        hint: "在项目里定义，值保存在存档文件中",
+        hint: "每个存档各存一份，读档时恢复为存档时的值",
     },
     // 跨存档保留的项目变量在面板、蓝图、帮助与开发模式里都叫「持久变量」；「全局变量」留给应用逻辑蓝图
     // 自己的变量，两者不能共用一个名字。键名保持 persistent 不动
     persistent: {
         title: "持久变量",
-        hint: "在项目中定义，应用级，与蓝图共享",
+        hint: "所有存档共用一份，读档不会改变它",
     },
 } satisfies LocaleNamespace<"storyVars">;

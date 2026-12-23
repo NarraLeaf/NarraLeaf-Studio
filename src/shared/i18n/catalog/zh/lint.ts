@@ -124,10 +124,12 @@ export const lint = {
             title: "无法播放的格式",
             description: "部分已选构建目标无法播放的编码",
             message: "{asset} 在 {platform} 上无法播放",
+            messageSomeSafari: "{asset} 在部分版本的 Safari 上无法播放（{platform}）",
             help:
                 "Ogg 格式的音频或视频资产，按扩展名判断，并对照最近一次构建时在「构建发行包」中选择的平台检查"
                 + "Ogg 音频（.ogg、.oga、.opus）针对 iOS 与 Web 报告，Ogg 视频（.ogv、"
-                + ".ogm、.ogx）针对所有平台报告。从未构建过的项目不做该检查\n"
+                + ".ogm、.ogx）针对所有平台报告。从未构建过的项目不做该检查；"
+                + "未被任何位置引用的文件不会进入构建，也不报告\n"
                 + "\n"
                 + "部分版本的 Safari 不播放 Ogg 音频，因此 iOS 构建、"
                 + "以及用 Safari 打开的 Web 构建中没有声音。Ogg 视频在所有平台上都只有声音，画面全黑\n"
@@ -743,6 +745,19 @@ export const lint = {
                 + "\n"
                 + "- 在插件面板中安装或启用该插件；「项目 ▸ 应用 ▸ 依赖」列出本项目使用的插件及各自的状态\n"
                 + "- 不再使用该插件时，删除该节点",
+        },
+        blueprintValueTextUntranslated: {
+            title: "蓝图值中不会翻译的文字",
+            description: "项目已有第二种语言，为控件提供文字的蓝图中写有文字",
+            message: "{text} 在所有语言中按原文显示",
+            help:
+                "项目有第二种语言时，文本或按钮的文字来自蓝图值，而写在该蓝图中的文字会到达「返回值」：写在「字符串」节点中，"
+                + "或写在「拼接」「格式化」等节点的卡片上。这些文字在翻译表中没有对应的行。每个蓝图只报告一次，并给出其中第一段文字\n"
+                + "\n"
+                + "控件在所有语言中都按原文显示这些文字\n"
+                + "\n"
+                + "- 文字需要随语言变化时，添加翻译键，并用「翻译键文本」取得它的文字；「格式化」可把值填入翻译过的句子\n"
+                + "- 文字在所有语言中都相同时，在「项目 ▸ 项目 ▸ 项目检查」中将该规则设为「关闭」",
         },
         blueprintAssembledAssetName: {
             title: "运行时生成的资产名称",
@@ -1449,6 +1464,7 @@ export const lint = {
         channelDescription: "项目检查及其发现的问题",
         started: "开始检查",
         finishedCounts: "{errors}，{warnings}，用时 {duration}",
+        durationSeconds: "{seconds} 秒",
         // 先位置、再哪里不对、最后是哪条规则说的——编译器那种一行，也是读的人扫视的顺序。
         // 不再留严重级别的位：控制台每一行左边本来就有一列级别，写在句子里是重复。
         finding: "{location} {message}（{rule}）",

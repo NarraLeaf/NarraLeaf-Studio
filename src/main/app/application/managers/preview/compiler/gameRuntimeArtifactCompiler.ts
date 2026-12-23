@@ -122,14 +122,19 @@ const REQUIRED_RUNTIME_FILES = ["main.js", "bindings.js", "vendor.js", "preload.
 // The web shell replaces the Electron trio with the browser bridge bundle; the
 // renderer pair is shared verbatim. Its index.html is generated per pack (see
 // webShell.ts), not copied from the runtime dist.
-const WEB_REQUIRED_RUNTIME_FILES = ["renderer.js", "renderer.css", "web.js", "player.js"] as const;
+const WEB_REQUIRED_RUNTIME_FILES = ["renderer.js", "renderer.css", "web.js"] as const;
+/**
+ * The bridge a `.nlgame` loads in place of `web.js`. A Player package adds it itself: the site is
+ * also what the web export and both mobile packages carry, and none of those load it.
+ */
+export const PLAYER_RUNTIME_FILE = "player.js";
 
 /**
  * The runtime files a pack for this shell carries, whether loose or sealed into the store. The
  * game's third-party notice is assembled from exactly these (see managers/build/thirdPartyNotices).
  */
 export function shippedRuntimeFiles(shell: "electron" | "web"): readonly string[] {
-    return shell === "web" ? WEB_REQUIRED_RUNTIME_FILES : REQUIRED_RUNTIME_FILES;
+    return shell === "web" ? [...WEB_REQUIRED_RUNTIME_FILES, PLAYER_RUNTIME_FILE] : REQUIRED_RUNTIME_FILES;
 }
 const OPTIONAL_RUNTIME_FILES = ["main.js.map", "preload.js.map", "renderer.js.map", "renderer.css.map"] as const;
 // Build marker written by project/build/build-runtime.js. It attests that the
@@ -1200,7 +1205,7 @@ async function assertRuntimeDistReady(
     shell: "electron" | "web",
 ): Promise<string | undefined> {
     const missing: string[] = [];
-    for (const fileName of shell === "web" ? WEB_REQUIRED_RUNTIME_FILES : REQUIRED_RUNTIME_FILES) {
+    for (const fileName of shippedRuntimeFiles(shell)) {
         try {
             await studioArchiveFs.access(path.join(runtimeDistDir, fileName));
         } catch {
