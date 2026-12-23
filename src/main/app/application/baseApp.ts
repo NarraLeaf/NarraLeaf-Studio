@@ -1356,8 +1356,8 @@ export class BaseApp {
         disableChromiumSpellcheckerForAllSessions(this.electronApp);
         await this.electronApp.whenReady();
         disableChromiumSpellchecker(electronSession.defaultSession);
-        // Before any window: a plugin's frame is granted no browser permission, from its first
-        // request on. See `sessionPermissions.ts`.
+        // Before any window: a plugin's frame is granted no browser permission, and a game's window
+        // what a built game is, from the first request on. See `sessionPermissions.ts`.
         guardSessionPermissions(electronSession.defaultSession);
 
         // Resolve the persisted theme before any window exists, so the first

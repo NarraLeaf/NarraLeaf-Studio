@@ -16,6 +16,7 @@ import { AppWindow, WindowConfig } from "./application/managers/window/appWindow
 import { describePermissionAsker } from "./application/managers/window/unattendedPrompt";
 import { DevModeManager } from "./application/managers/devMode/DevModeManager";
 import { devModeNetworkPolicy, readProjectNetworkSettings } from "./application/managers/devMode/devModeNetworkPolicy";
+import { holdToGamePermissions } from "./application/managers/window/sessionPermissions";
 import { devModeScriptDirectory } from "./application/managers/devMode/previewLocalFiles";
 import { holdBackWebRtc } from "./application/managers/devMode/webRtcPolicy";
 import { watchFrameInput } from "./application/managers/window/frameInput";
@@ -2573,6 +2574,10 @@ export class App extends BaseApp {
         }
         window.setTitle(this.windowTitle("devMode"));
         this.applyWindowIcon(window);
+
+        // The camera, the microphone and the rest of what a browser can hand a page: refused as a
+        // built game refuses them. Before loadFile for the reason the network policy below is.
+        holdToGamePermissions(window.win.webContents);
 
         // Confine the preview renderer the way a build would: to the app
         // protocol unless the project opts into HTTP, and to the project's

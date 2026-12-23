@@ -46,6 +46,7 @@ import {
 } from "@shared/utils/userDataLocation";
 import { buildGameRuntimeAssetVersionArg } from "@shared/utils/gameRuntimeAssetUrl";
 import { buildGameRuntimeIndexUrl } from "@shared/utils/gameRuntimeIndexUrl";
+import { installGameSessionPermissions, refuseBluetoothDevices } from "@shared/utils/gamePermissions";
 import {
     resolveGameRuntimeEntrySurface,
     resolveGameRuntimeInitialBackgroundColor,
@@ -748,6 +749,8 @@ void app.whenReady().then(async () => {
             allowlist: networkAllowlist,
             blockAll: testNetworkBlocked,
         });
+        // Before the window, so the first thing its page asks for is already answered.
+        installGameSessionPermissions(session.defaultSession);
         window = createWindow(pack);
         mainWindow = window;
     } catch (error) {
@@ -1399,6 +1402,7 @@ function createWindow(pack: GameRuntimePackV1): BrowserWindow {
         },
         log: logRuntime,
     });
+    refuseBluetoothDevices(win.webContents);
     installRuntimeNavigationGuard(win.webContents, (kind, url) => {
         logRuntime("warning", `Blocked ${kind} away from the runtime document: ${url}`);
     });
