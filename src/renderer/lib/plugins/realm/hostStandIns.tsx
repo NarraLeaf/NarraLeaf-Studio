@@ -20,7 +20,7 @@ import { FloatingPortalTarget } from "@/lib/components/layout/floatingPortalTarg
 import { mountLayerOver } from "@/lib/components/layout/windowOverlayHost";
 import { WordsSourceField } from "@/lib/ui-editor/widget-modules/shared/text/WordsSourceField";
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
-import { APP_DISPLAY_NAME } from "@shared/constants/app";
+import { attributedPluginName, withoutBidiControls } from "@shared/utils/pluginAttribution";
 import { MODEL_FAMILIES, type ModelFamily } from "@shared/utils/modelImportScan";
 import type { TranslationKey } from "@shared/i18n";
 import {
@@ -395,19 +395,6 @@ export type StandInDialogTarget = {
     keys: HTMLElement;
 };
 
-/** Characters that say which way text runs, and so can make what is written read as something else. */
-const BIDI_CONTROLS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
-/** Characters that draw nothing at all: a name made of them is no name, and one hidden in a name makes it another. */
-const UNSEEN = /[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200D\u2060-\u2064\u206A-\u206F\u3164\uFEFF\uFFA0]|\uDB40[\uDC00-\uDC7F]/g;
-
-/** What a name comes to once everything that is not a letter or a digit is out of it. */
-function bare(name: string): string {
-    return name.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-}
-
-/** Studio's own names. A dialog that says it is one of these is saying it is not a plugin's. */
-const OWN_NAMES = [bare(APP_DISPLAY_NAME), "narraleaf", "studio"];
-
 /**
  * The name Studio puts on what it draws over its window for a plugin, to say whose it is.
  *
@@ -416,17 +403,10 @@ const OWN_NAMES = [bare(APP_DISPLAY_NAME), "narraleaf", "studio"];
  * frame says whose it is, in the one place a plugin cannot draw over.
  *
  * The name is the manifest's, which is any text the plugin's author liked, so it is not taken as
- * written: nothing that draws nothing, nothing that turns the text around, and not Studio's own
- * name. A name that comes to nothing, or to Studio's, is replaced by the plugin's id - which is
- * what the Plugins panel knows it by, and is not free text.
+ * written; see `attributedPluginName`.
  */
 export function standInOwner(pluginName: string | undefined, pluginId?: string): string | undefined {
-    const clean = (text: string | undefined): string =>
-        (text ?? "").replace(BIDI_CONTROLS, "").replace(UNSEEN, "").replace(/\s+/g, " ").trim().slice(0, 80);
-    const name = clean(pluginName);
-    const plain = bare(name);
-    const taken = plain === "" || OWN_NAMES.includes(plain) || plain.startsWith(OWN_NAMES[0]!);
-    return (taken ? clean(pluginId) : name) || undefined;
+    return attributedPluginName(pluginName, pluginId);
 }
 
 /**
@@ -434,7 +414,7 @@ export function standInOwner(pluginName: string | undefined, pluginId?: string):
  * repeat its name - which the frame already says.
  */
 export function standInTitle(title: string | undefined, owner: string | undefined): string | undefined {
-    const words = title?.replace(BIDI_CONTROLS, "").replace(/\s+/g, " ").trim();
+    const words = title === undefined ? "" : withoutBidiControls(title);
     return words && words !== owner ? words : undefined;
 }
 
