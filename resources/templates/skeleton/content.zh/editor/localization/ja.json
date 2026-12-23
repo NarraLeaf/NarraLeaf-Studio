@@ -507,6 +507,11 @@
       "status": "translated",
       "target": "データなし"
     },
+    "key:slot.noLine": {
+      "sourceHash": "fnv1a:fc4151dd",
+      "status": "translated",
+      "target": "セリフなし"
+    },
     "key:splash.disclaimer": {
       "sourceHash": "fnv1a:e065b441",
       "status": "translated",

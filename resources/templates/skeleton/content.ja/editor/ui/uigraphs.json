@@ -12103,16 +12103,16 @@
                     "params": {},
                     "meta": {
                       "editorLayout": {
-                        "x": 1228,
+                        "x": 1308,
                         "y": 10450
                       }
                     }
                   },
                   "noLineText": {
                     "id": "noLineText",
-                    "type": "blueprint.data.stringLiteral",
+                    "type": "blueprint.localization.keyText",
                     "params": {
-                      "value": "セリフなし"
+                      "key": "slot.noLine"
                     },
                     "meta": {
                       "editorLayout": {

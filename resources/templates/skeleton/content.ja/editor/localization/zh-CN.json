@@ -507,6 +507,11 @@
       "status": "translated",
       "target": "无存档"
     },
+    "key:slot.noLine": {
+      "sourceHash": "fnv1a:33f33ee8",
+      "status": "translated",
+      "target": "无对白"
+    },
     "key:splash.disclaimer": {
       "sourceHash": "fnv1a:7a3bfb30",
       "status": "translated",

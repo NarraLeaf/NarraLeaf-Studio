@@ -29,7 +29,7 @@ import {
     type InstallLayout,
 } from "./updateStaging";
 import { classifyDifferentialFailure, DifferentialRetry, summarizeDifferentialFailure } from "./updateDifferentialRetry";
-import { askGitCode, chooseUpdateSource, type UpdateFetch, type UpdateOffer, type UpdateSourceId } from "./updateSource";
+import { askGitCode, chooseUpdateSource, NOTHING_NEWER, type UpdateAnswer, type UpdateFetch, type UpdateOffer, type UpdateSourceId } from "./updateSource";
 import { releaseDirectoryFeed } from "./releaseDirectoryProvider";
 import { linuxSelfUpdateBlocker } from "./updateLinuxSupport";
 import { UpdateSignatureError } from "./updateManifestSignature";
@@ -413,11 +413,7 @@ export class UpdateManager {
                 error: undefined,
             });
         });
-        autoUpdater.on("update-not-available", () => {
-            this.pendingRetry = null;
-            this.forgetFailures();
-            this.setState({ status: "idle", availableVersion: undefined, error: undefined });
-        });
+        autoUpdater.on("update-not-available", () => this.nothingNewer());
         autoUpdater.on("download-progress", progress => {
             // A cancelled download can still report the chunk that was in flight.
             if (this.downloadToken === null || this.downloadToken.cancelled) {
@@ -446,6 +442,13 @@ export class UpdateManager {
         this.app.electronApp?.on("will-quit", () => this.beforeQuit());
     }
 
+    /** A check that found no newer version than this one. */
+    private nothingNewer(): void {
+        this.pendingRetry = null;
+        this.forgetFailures();
+        this.setState({ status: "idle", availableVersion: undefined, error: undefined });
+    }
+
     /**
      * Whether a version a check has just found is downloaded straight away: yes, unless the author
      * turned that off or cancelled this very version earlier in the session.
@@ -469,6 +472,12 @@ export class UpdateManager {
         if (this.canSelfUpdate()) {
             this.setState({ status: "checking", error: undefined, retryAt: undefined });
             const refusal = await this.pointAtSource();
+            if (refusal === NOTHING_NEWER) {
+                // Known without the updater, which would read the release's manifest to say so and
+                // fail on its missing signature.
+                this.nothingNewer();
+                return this.state;
+            }
             if (refusal) {
                 // The only release on offer is one whose manifest is not signed. That is the answer
                 // to this check; the updater is not asked to look anywhere else.
@@ -498,11 +507,12 @@ export class UpdateManager {
      *
      * Every feed set here is a release directory, because that is the provider that checks the
      * manifest's signature. Returns the refusal when the sources had nothing but an unsigned
-     * manifest to offer, in which case the updater is left where it was and must not be asked.
+     * manifest to offer, and `NOTHING_NEWER` when that manifest is of a version this Studio is
+     * already past; in both cases the updater is left where it was and must not be asked.
      */
-    private async pointAtSource(): Promise<UpdateSignatureError | null> {
+    private async pointAtSource(): Promise<UpdateSignatureError | typeof NOTHING_NEWER | null> {
         const preference = readUpdateSourcePreference(this.app.globalState.get(UPDATE_SOURCE_KEY));
-        let offer: UpdateOffer | null = null;
+        let offer: UpdateAnswer = null;
         try {
             offer = await chooseUpdateSource({
                 fetch: updaterSessionFetch(),
@@ -518,6 +528,10 @@ export class UpdateManager {
                 return error;
             }
             this.app.logger.warn(`[Update] Choosing where to update from failed: ${describeError(error)}`);
+        }
+        if (offer === NOTHING_NEWER) {
+            this.offer = null;
+            return NOTHING_NEWER;
         }
         this.offer = offer;
         if (!offer) {
@@ -593,9 +607,9 @@ export class UpdateManager {
             this.setState({ status: "error", error: githubFailure ?? "GitHub did not answer." });
             return this.state;
         }
-        let offer: UpdateOffer | null = null;
+        let offer: UpdateAnswer = null;
         try {
-            offer = await askGitCode(studioFetch as UpdateFetch);
+            offer = await askGitCode(studioFetch as UpdateFetch, undefined, this.state.currentVersion);
         } catch (error) {
             if (error instanceof UpdateSignatureError) {
                 // Not a version to send anyone to a download page for.
@@ -609,9 +623,10 @@ export class UpdateManager {
             this.setState({ status: "error", error: githubFailure ?? "GitCode did not answer." });
             return this.state;
         }
-        const prereleaseOnStableChannel = !isPrereleaseVersion(this.state.currentVersion)
+        const prereleaseOnStableChannel = offer !== NOTHING_NEWER
+            && !isPrereleaseVersion(this.state.currentVersion)
             && isPrereleaseVersion(offer.version);
-        if (compareVersions(offer.version, this.state.currentVersion) <= 0 || prereleaseOnStableChannel) {
+        if (offer === NOTHING_NEWER || prereleaseOnStableChannel || compareVersions(offer.version, this.state.currentVersion) <= 0) {
             this.setState({ status: "idle", availableVersion: undefined });
             return this.state;
         }

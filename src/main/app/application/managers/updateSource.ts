@@ -18,7 +18,8 @@ import { compareVersions, isPrereleaseVersion } from "./updateVersions";
  * feed against a signature neither host can make (`updateManifestSignature.ts`), so the choice is
  * about speed, never about trust in one host over the other. A source whose feed does not verify
  * has no version to offer: it is passed over while the other source has a signed one, and is the
- * reason the check fails when there is nothing else.
+ * reason the check fails when there is nothing else - unless its version is no newer than this
+ * Studio, when there is nothing to install from it and so nothing to refuse ({@link NOTHING_NEWER}).
  *
  * Both are read as a release *directory* - `.../releases/download/<tag>/` - rather than through
  * electron-updater's GitHub provider, for one reason that matters a great deal on a slow network:
@@ -41,6 +42,20 @@ export interface UpdateOffer {
     /** The release's own page, for "Release notes". */
     releaseUrl: string;
 }
+
+/**
+ * The source's newest release will not verify, and is no newer than the Studio asking.
+ *
+ * Every release up to 1.9.0 is unsigned, and a beta is never the newest finished one, so a Studio
+ * that is a beta ahead of them would otherwise report a failed check for as long as it is one.
+ * Nothing of such a release is used: the updater is not pointed at it, and what is said is only
+ * that there is no update. A host that lies about its version can hold an update back that way, as
+ * it can by not answering, or by serving an old release that is signed. It cannot install anything.
+ */
+export const NOTHING_NEWER = "nothing-newer";
+
+/** What asking one source comes to: an offer, {@link NOTHING_NEWER}, or null when it has none. */
+export type UpdateAnswer = UpdateOffer | typeof NOTHING_NEWER | null;
 
 export type UpdateFetch = (url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal }) => Promise<Response>;
 
@@ -152,10 +167,28 @@ async function verifyFeed(fetcher: UpdateFetch, feed: Buffer, feedUrl: string): 
 }
 
 /**
+ * {@link verifyFeed}, answering false for a feed that does not verify when every version it goes by
+ * is one this Studio already has or is past. For any other the refusal is thrown.
+ */
+async function verifiesOrIsNotNewer(fetcher: UpdateFetch, feed: Buffer, feedUrl: string, versions: string[], currentVersion?: string): Promise<boolean> {
+    try {
+        await verifyFeed(fetcher, feed, feedUrl);
+        return true;
+    } catch (error) {
+        const known = currentVersion !== undefined && versions.every(version =>
+            RELEASE_VERSION.test(version) && compareVersions(version, currentVersion) <= 0);
+        if (error instanceof UpdateSignatureError && known) {
+            return false;
+        }
+        throw error;
+    }
+}
+
+/**
  * GitHub's newest release, through the `latest/download` redirect rather than the API: the API
  * allows sixty unauthenticated requests an hour per address, and a school or an office shares one.
  */
-async function askGitHub(fetcher: UpdateFetch, feedFile = channelFile()): Promise<UpdateOffer | null> {
+async function askGitHub(fetcher: UpdateFetch, feedFile = channelFile(), currentVersion?: string): Promise<UpdateAnswer> {
     const bytes = await readFeedBytes(fetcher, `${GITHUB}/releases/latest/download/${feedFile}`);
     const text = bytes ? feedText(bytes) : null;
     const feed = text ? readFeed(text) : null;
@@ -166,7 +199,9 @@ async function askGitHub(fetcher: UpdateFetch, feedFile = channelFile()): Promis
     // asked for by tag, so that a release published between the two requests cannot pair one
     // release's feed with the next one's signature. The offer is made from the feed once it verifies.
     const tag = `v${feed.version}`;
-    await verifyFeed(fetcher, bytes, `${GITHUB}/releases/download/${tag}/${feedFile}`);
+    if (!await verifiesOrIsNotNewer(fetcher, bytes, `${GITHUB}/releases/download/${tag}/${feedFile}`, [feed.version], currentVersion)) {
+        return NOTHING_NEWER;
+    }
     return offerFrom("github", GITHUB, tag, text);
 }
 
@@ -215,13 +250,15 @@ async function newestGitCodeTag(fetcher: UpdateFetch, allowPrerelease = false): 
  * GitCode's newest release. It has no `latest/download` redirect, so the tag comes from its API
  * (which answers without a token), and then the feed from the tag. A release whose feed is not
  * there yet is one still being copied, and counts as not having the version. A feed that is there
- * must verify: this throws an `UpdateSignatureError` for one that does not.
+ * must verify: this throws an `UpdateSignatureError` for one that does not, unless neither its tag
+ * nor what it says is newer than `currentVersion`.
  */
 export async function askGitCode(
     fetcher: UpdateFetch,
     feedFile = channelFile(),
+    currentVersion?: string,
     allowPrerelease = false,
-): Promise<UpdateOffer | null> {
+): Promise<UpdateAnswer> {
     const tag = await newestGitCodeTag(fetcher, allowPrerelease);
     if (!tag) {
         return null;
@@ -230,11 +267,14 @@ export async function askGitCode(
     const feedUrl = `${GITCODE}/releases/download/${tag}/${feedFile}`;
     const bytes = await readFeedBytes(fetcher, feedUrl);
     const text = bytes ? feedText(bytes) : null;
+    const feed = text ? readFeed(text) : null;
     // A page a proxy put in the feed's place is still nothing, rather than an update without a signature.
-    if (!bytes || !text || !readFeed(text)) {
+    if (!bytes || !text || !feed) {
         return null;
     }
-    await verifyFeed(fetcher, bytes, feedUrl);
+    if (!await verifiesOrIsNotNewer(fetcher, bytes, feedUrl, [feed.version, tag.replace(/^v/i, "")], currentVersion)) {
+        return NOTHING_NEWER;
+    }
     return offerFrom("gitcode", GITCODE, tag, text);
 }
 
@@ -301,16 +341,16 @@ export interface ChooseUpdateSourceOptions {
  * Only a source whose feed is signed has anything to offer. One whose feed does not verify is
  * logged and left out; when that leaves no offer at all, the refusal is thrown rather than
  * reported as nobody answering, so the check fails with the reason and never goes on to read an
- * unsigned feed from anywhere else.
+ * unsigned feed from anywhere else. Failing that, {@link NOTHING_NEWER} when a source said so.
  *
  * The newest version wins: a release being copied to GitCode is briefly missing there, and an
  * update should not wait for the copy when GitHub can serve it. Only when both hold the newest
  * version, and it is newer than this one, are they timed. A stable Studio only considers stable
  * offers; a prerelease build may also follow prereleases.
  */
-export async function chooseUpdateSource(options: ChooseUpdateSourceOptions): Promise<UpdateOffer | null> {
+export async function chooseUpdateSource(options: ChooseUpdateSourceOptions): Promise<UpdateAnswer> {
     const refusals: UpdateSignatureError[] = [];
-    const ask = (source: UpdateSourceId, run: () => Promise<UpdateOffer | null>) => run().catch(error => {
+    const ask = (source: UpdateSourceId, run: () => Promise<UpdateAnswer>) => run().catch(error => {
         if (error instanceof UpdateSignatureError) {
             refusals.push(error);
             options.log(`${source} is not offering a signed update: ${error.message}`);
@@ -320,15 +360,16 @@ export async function chooseUpdateSource(options: ChooseUpdateSourceOptions): Pr
         return null;
     });
     const preference = options.preference ?? "auto";
-    const offers = (await Promise.all([
-        preference !== "gitcode" ? ask("github", () => askGitHub(options.fetch, options.feedFile)) : null,
-        preference !== "github" ? ask("gitcode", () => askGitCode(options.fetch, options.feedFile, isPrereleaseVersion(options.currentVersion))) : null,
-    ])).filter((offer): offer is UpdateOffer => offer !== null);
+    const answers = await Promise.all([
+        preference !== "gitcode" ? ask("github", () => askGitHub(options.fetch, options.feedFile, options.currentVersion)) : null,
+        preference !== "github" ? ask("gitcode", () => askGitCode(options.fetch, options.feedFile, options.currentVersion, isPrereleaseVersion(options.currentVersion))) : null,
+    ]);
+    const offers = answers.filter((answer): answer is UpdateOffer => answer !== null && answer !== NOTHING_NEWER);
     if (offers.length === 0) {
         if (refusals.length > 0) {
             throw refusals[0];
         }
-        return null;
+        return answers.includes(NOTHING_NEWER) ? NOTHING_NEWER : null;
     }
     const candidates = isPrereleaseVersion(options.currentVersion)
         ? offers

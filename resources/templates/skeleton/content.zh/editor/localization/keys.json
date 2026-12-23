@@ -228,6 +228,9 @@
     "slot.empty": {
       "sourceText": "无存档"
     },
+    "slot.noLine": {
+      "sourceText": "无对白"
+    },
     "splash.disclaimer": {
       "sourceText": "本作品纯属虚构。\n与现实中的人物、团体、地点及事件无关。"
     },
