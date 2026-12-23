@@ -482,6 +482,13 @@ export class TeamDocSync {
     /**
      * Let the author's offline version of one conflicted edit win: send it again as an ordinary live
      * edit, which lands over whatever is there now. Answers whether the server took it.
+     *
+     * ❗ **A file the server already holds as the author has it is the author's version having won.**
+     * The server answers such a put "nothing there": the file is byte for byte what it has (or, for
+     * a removal, already gone) - a teammate put the same, or the author did from another machine.
+     * Read as a refusal, the conflict could never be applied and never went away, short of
+     * dismissing every conflict there was. A story edit that changes nothing is not that: the row it
+     * names may be gone, and what the author wrote is only in the conflict.
      */
     public async overrideConflict(index: number): Promise<boolean> {
         const conflict = this.view.conflicts[index];
@@ -491,7 +498,8 @@ export class TeamDocSync {
         const answer = conflict.kind === "file"
             ? await this.sendMine(conflict)
             : await this.sendStoryOp(conflict.storyId, conflict.op);
-        if (answer.kind === "effect") {
+        const held = conflict.kind === "file" && answer.kind === "refusal" && answer.reason === "nothing-there";
+        if (answer.kind === "effect" || held) {
             try {
                 await this.updateConflicts(conflicts => conflicts.filter(item => item !== conflict));
                 return true;

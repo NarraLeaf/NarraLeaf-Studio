@@ -2208,6 +2208,68 @@ describe("following a team project", () => {
             expect(bob.sync.getView().conflicts).toEqual([]);
         });
 
+        it("lets go of a conflict whose version the server has come to hold, when the author asks for it", async () => {
+            // "Use mine" puts the author's version, and a server that holds exactly that answers
+            // "nothing there". Read as a refusal, the conflict could not be applied and did not go
+            // away: the only way to be rid of it was to dismiss every conflict there was.
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            const bob = new Window(server, "bob", true);
+            await ada.sync.start();
+            await bob.sync.start();
+            bob.disk.set(SCHEMA, "bob");
+            ada.writeFile(SCHEMA, "ada");
+            await afterScan();
+            expect(bob.sync.getView().conflicts).toMatchObject([{ kind: "file", path: SCHEMA }]);
+
+            // The same bytes arrive from somewhere else: the author's other machine, say.
+            server.call("carol", "doc.intent", {
+                clientId: "carol:same",
+                document: { doc: "file", path: SCHEMA },
+                op: { op: "put-file", content: { encoding: "utf8", data: "bob" } },
+            });
+            await afterScan();
+            expect(server.files.get(SCHEMA)).toBe("bob");
+            expect(bob.disk.get(SCHEMA)).toBe("bob");
+            expect(bob.sync.getView().conflicts).toHaveLength(1);
+
+            expect(await bob.sync.overrideConflict(0)).toBe(true);
+            expect(bob.sync.getView().conflicts).toEqual([]);
+            expect(server.files.get(SCHEMA)).toBe("bob");
+        });
+
+        it("lets go of a conflict over a file the author removed, once it is gone from the project", async () => {
+            const server = new FakeServer();
+            const ada = new Window(server, "ada", true);
+            const bob = new Window(server, "bob", true);
+            await ada.sync.start();
+            await bob.sync.start();
+            ada.writeFile(SCHEMA, "first");
+            await afterScan();
+            expect(bob.disk.get(SCHEMA)).toBe("first");
+
+            // Bob removes it offline; Ada edits it meanwhile.
+            bob.setOnline(false);
+            await settle();
+            bob.disk.delete(SCHEMA);
+            ada.writeFile(SCHEMA, "edited");
+            await afterScan();
+            bob.setOnline(true);
+            await afterScan();
+            await afterScan();
+            expect(bob.sync.getView().conflicts).toMatchObject([{ kind: "file", path: SCHEMA, mine: null }]);
+            expect(bob.disk.get(SCHEMA)).toBe("edited");
+
+            ada.disk.delete(SCHEMA);
+            // A write elsewhere, for the look that finds the file gone.
+            ada.writeFile("scripts/nudge.ts", "x");
+            await afterScan();
+            expect(server.files.has(SCHEMA)).toBe(false);
+
+            expect(await bob.sync.overrideConflict(0)).toBe(true);
+            expect(bob.sync.getView().conflicts).toEqual([]);
+        });
+
         it("looks at the folder once for a write, and not again for the state it saves after looking", async () => {
             // The state is saved into the project folder, and that write was taken for a file to
             // look at. Each look saved the state and so scheduled the next: an idle window walked
