@@ -2,6 +2,7 @@ import { registerPluginUIStructs } from "@shared/types/ui-editor/builtinStructs"
 import { getInterface } from "@/lib/app/bridge";
 import { createPluginPrivilegedFacade } from "@/lib/app/privilegedFacade";
 import { loadFramedPlugin } from "./realm/framedPlugin";
+import { workspaceTabs } from "./realm/hostTabs";
 import * as React from "react";
 import * as ReactDOM from "react-dom";
 import * as ReactDOMClient from "react-dom/client";
@@ -281,10 +282,7 @@ async function runPluginEntry(
             log: (level, message) => {
                 (level === "error" ? console.error : level === "warning" ? console.warn : console.info)(message);
             },
-            tabs: {
-                isOpen: tabId => uiStore.getEditorTabs().some(tab => tab.id === tabId),
-                close: tabId => uiStore.closeEditorTab(tabId),
-            },
+            tabs: workspaceTabs(uiStore),
             // The catalogue is too large to compare on every exchange, so its changes are
             // announced. `groupsUpdated` among them: it is all that is said when the whole library
             // is read again from disk - a version restored, a past one opened.
