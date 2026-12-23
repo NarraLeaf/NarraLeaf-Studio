@@ -11,10 +11,12 @@
  * for a list to be drawn again cost the page the reading of them and a dozen changes to its
  * document.
  *
- * A notification is paid for every time: it takes a place in the corner of the window and a line
- * in the history. Those are counted here.
+ * Two things are paid for every time, and are counted here: a notification, which takes a place
+ * in the corner of the window and a line in the history; and a line on the workspace console,
+ * written for every message Studio turns away - three thousand of them for three thousand
+ * messages, until nothing else can be found there.
  *
- * The count is not a setting. The numbers are what an author's own use of a plugin cannot reach.
+ * Neither count is a setting. The numbers are what an author's own use of a plugin cannot reach.
  */
 
 /**
@@ -23,6 +25,15 @@
  */
 export const REALM_NOTIFICATIONS_AT_ONCE = 5;
 export const REALM_NOTIFICATION_EVERY_MS = 5000;
+
+/**
+ * How many lines one plugin writes to the workspace console with no pause, and how soon there is
+ * room for another. A plugin that loads and is turned away a few times writes a handful.
+ */
+export const REALM_LOG_LINES_AT_ONCE = 30;
+export const REALM_LOG_LINE_EVERY_MS = 1000;
+/** The longest line written for a plugin; the rest of it is cut. */
+export const REALM_LOG_LINE_MAX_LENGTH = 4000;
 
 /**
  * What became of one thing asked for: it went ahead, or it was held back - and whether that is
@@ -72,6 +83,74 @@ export function createAllowance(atOnce: number, everyMs: number, now: () => numb
         waitMs: () => {
             refill();
             return room >= 1 ? 0 : Math.ceil((1 - room) * everyMs);
+        },
+    };
+}
+
+export type RealmLog = (level: "info" | "warning" | "error", message: string) => void;
+
+export type PacedLog = {
+    log: RealmLog;
+    /** Nothing more is written. Lines still left out are owned up to first. */
+    dispose(): void;
+};
+
+/**
+ * One plugin's lines on the workspace console, a few at a time.
+ *
+ * The lines past that are not written, and not dropped without a word either: they are counted,
+ * and the count is written as a line of its own when there is room again - ahead of whatever is
+ * written next, or by itself when nothing is.
+ *
+ * @param leftOut The line that says how many were left out.
+ */
+export function createPacedLog(write: RealmLog, leftOut: (count: number) => string, now: () => number = () => Date.now()): PacedLog {
+    const lines = createAllowance(REALM_LOG_LINES_AT_ONCE, REALM_LOG_LINE_EVERY_MS, now);
+    let skipped = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+    const ownUp = (): void => {
+        if (skipped > 0) {
+            const count = skipped;
+            skipped = 0;
+            write("warning", leftOut(count));
+        }
+    };
+    const later = (): void => {
+        timer = null;
+        if (skipped === 0) {
+            return;
+        }
+        if (lines.take() === "yes") {
+            ownUp();
+        } else {
+            // Woken a moment early: wait out the rest.
+            timer = setTimeout(later, Math.max(1, lines.waitMs()));
+        }
+    };
+    return {
+        log: (level, message) => {
+            if (disposed) {
+                return;
+            }
+            if (lines.take() !== "yes") {
+                skipped += 1;
+                timer ??= setTimeout(later, Math.max(1, lines.waitMs()));
+                return;
+            }
+            ownUp();
+            write(level, message.length > REALM_LOG_LINE_MAX_LENGTH ? `${message.slice(0, REALM_LOG_LINE_MAX_LENGTH)}…` : message);
+        },
+        dispose: () => {
+            if (disposed) {
+                return;
+            }
+            disposed = true;
+            if (timer !== null) {
+                clearTimeout(timer);
+                timer = null;
+            }
+            ownUp();
         },
     };
 }
