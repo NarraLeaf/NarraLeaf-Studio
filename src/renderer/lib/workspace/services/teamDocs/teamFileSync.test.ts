@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { bytesOf, changesSince, ChunkedFile, contentFor, PRESENT, surveySince, TEAM_FILE_READ_LIMIT, type TeamFilePorts } from "./teamFileSync";
+import { bytesOf, changesSince, ChunkedFile, contentFor, isAssetMetadataPath, manifestOf, PRESENT, recordedDigests, recordsKeeping, surveySince, TEAM_FILE_READ_LIMIT, type TeamFilePorts } from "./teamFileSync";
 
 describe("a file read from the server a chunk at a time", () => {
     const text = (value: string) => new TextEncoder().encode(value);
@@ -165,6 +165,123 @@ describe("Team whole-file content", () => {
             { path: "new.txt", bytes: text("created") },
             { path: "removed.txt", bytes: null },
         ]);
+    });
+});
+
+describe("an asset's content file, which keeps its path when its bytes are replaced", () => {
+    const text = (value: string) => new TextEncoder().encode(value);
+    const IMAGE = "00000000-0000-4000-8000-0000000000a1";
+    const SOUND = "00000000-0000-4000-8000-0000000000a2";
+    const IMAGE_FILE = "assets/content/00/00/00000000400080000000000000a1";
+    const SOUND_FILE = "assets/content/00/00/00000000400080000000000000a2";
+    const IMAGES = "assets/assets.metadata.image.json";
+    const SOUNDS = "assets/assets.metadata.audio.json";
+    const shard = (records: Record<string, { hash?: unknown; type?: string }>) => JSON.stringify(
+        Object.fromEntries(Object.entries(records).map(([id, record]) => [id, { id, name: id, ...record }])),
+    );
+    const folder = (files: ReadonlyMap<string, string>) => ({
+        list: async () => [...files.keys()].sort(),
+        read: async (path: string) => (files.has(path) ? text(files.get(path)!) : null),
+        digest: async (bytes: Uint8Array) => `d:${new TextDecoder().decode(bytes)}`,
+    } as unknown as TeamFilePorts);
+
+    it("is known by the digest its record states, and by nothing where no record states one", async () => {
+        const files = new Map([
+            [IMAGES, shard({ [IMAGE]: { hash: "h-image" } })],
+            [SOUNDS, shard({ [SOUND]: { hash: "" } })],
+            [IMAGE_FILE, "pixels"],
+            [SOUND_FILE, "samples"],
+            ["assets/content/ff/ff/unrecorded", "loose"],
+        ]);
+        const manifest = await manifestOf(folder(files), "all");
+        expect(manifest.get(IMAGE_FILE)).toBe("h-image");
+        expect(manifest.get(SOUND_FILE)).toBe(PRESENT);
+        expect(manifest.get("assets/content/ff/ff/unrecorded")).toBe(PRESENT);
+        // The same files, in the order the folder lists them: only what is known of each changed.
+        expect([...manifest.keys()]).toEqual([...files.keys()].sort());
+    });
+
+    it("is sent when its record states another digest than was agreed, ahead of the record", async () => {
+        // Replaced in place: the path is the asset's id, so nothing about the file's name changed.
+        const files = new Map([
+            [IMAGES, shard({ [IMAGE]: { hash: "h-new" } })],
+            [IMAGE_FILE, "new pixels"],
+            ["editor/save-schema.json", "changed too"],
+        ]);
+        const agreed = new Map([
+            [IMAGES, `d:${shard({ [IMAGE]: { hash: "h-old" } })}`],
+            [IMAGE_FILE, "h-old"],
+            ["editor/save-schema.json", "d:as agreed"],
+        ]);
+        expect(await changesSince(folder(files), agreed, "all")).toEqual([
+            // First: whoever takes the record next already holds the bytes it describes.
+            { path: IMAGE_FILE, bytes: text("new pixels"), recorded: "h-new" },
+            { path: IMAGES, bytes: text(files.get(IMAGES)!) },
+            { path: "editor/save-schema.json", bytes: text("changed too") },
+        ]);
+    });
+
+    it("is not sent for what a Studio from before this one agreed of it, which says only that it was there", async () => {
+        // Every asset of the project would otherwise go up again the first time such a window reconnects.
+        const files = new Map([
+            [IMAGES, shard({ [IMAGE]: { hash: "h-image" } })],
+            [IMAGE_FILE, "pixels"],
+        ]);
+        const agreed = new Map([[IMAGES, `d:${files.get(IMAGES)!}`], [IMAGE_FILE, PRESENT]]);
+        expect(await changesSince(folder(files), agreed, "all")).toEqual([]);
+    });
+
+    it("is not sent when nothing states its digest now, though one was agreed", async () => {
+        const files = new Map([
+            [IMAGES, shard({ [IMAGE]: {} })],
+            [IMAGE_FILE, "pixels"],
+        ]);
+        const agreed = new Map([[IMAGES, `d:${files.get(IMAGES)!}`], [IMAGE_FILE, "h-image"]]);
+        expect(await changesSince(folder(files), agreed, "all")).toEqual([]);
+    });
+
+    it("is sent as a new file with what its record states, and without when nothing does", async () => {
+        const files = new Map([
+            [IMAGES, shard({ [IMAGE]: { hash: "h-image" } })],
+            [IMAGE_FILE, "pixels"],
+            [SOUND_FILE, "samples"],
+        ]);
+        const agreed = new Map([[IMAGES, `d:${files.get(IMAGES)!}`]]);
+        expect(await changesSince(folder(files), agreed, "all")).toEqual([
+            { path: IMAGE_FILE, bytes: text("pixels"), recorded: "h-image" },
+            { path: SOUND_FILE, bytes: text("samples") },
+        ]);
+    });
+
+    it("gives records as one side has them, but for the assets named: those as the other side has them", () => {
+        const read = (bytes: Uint8Array | null) => (bytes === null ? null : JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>);
+        const mine = text(shard({ [IMAGE]: { hash: "h-mine" }, [SOUND]: { hash: "h-sound" } }));
+        const theirs = text(shard({ [IMAGE]: { hash: "h-theirs" } }));
+        // Nothing named: every record is the first side's.
+        expect(read(recordsKeeping(mine, theirs, new Set()))).toEqual(read(mine));
+        // One named that the other side has: that record is theirs, and the rest is not touched.
+        expect(read(recordsKeeping(mine, theirs, new Set([IMAGE_FILE])))).toEqual(read(text(shard({ [IMAGE]: { hash: "h-theirs" }, [SOUND]: { hash: "h-sound" } }))));
+        // One named that the other side does not have, or when it has no records at all: no record of it.
+        expect(read(recordsKeeping(mine, theirs, new Set([SOUND_FILE])))).toEqual(read(text(shard({ [IMAGE]: { hash: "h-mine" } }))));
+        expect(read(recordsKeeping(mine, null, new Set([IMAGE_FILE, SOUND_FILE])))).toEqual({});
+        expect(read(recordsKeeping(mine, text("not json"), new Set([IMAGE_FILE])))).toEqual(read(text(shard({ [SOUND]: { hash: "h-sound" } }))));
+        // Not records: nothing to give.
+        expect(recordsKeeping(text("not json"), theirs, new Set([IMAGE_FILE]))).toBeNull();
+        expect(recordsKeeping(text("[]"), theirs, new Set())).toBeNull();
+        // An id that is no asset's is carried as it is, and none is assigned through.
+        const odd = recordsKeeping(text('{"__proto__":{"hash":"h"},"note":1}'), theirs, new Set([IMAGE_FILE]));
+        expect(new TextDecoder().decode(odd!)).toBe('{"__proto__":{"hash":"h"},"note":1}');
+    });
+
+    it("reads no digest for a folder of files, nor from a record that is not one", async () => {
+        const model = "00000000-0000-4000-8000-0000000000a3";
+        expect(recordedDigests(text(shard({ [IMAGE]: { hash: "h-image" }, [model]: { hash: "h-listing", type: "model" } })))).toEqual(new Map([[IMAGE_FILE, "h-image"]]));
+        expect(recordedDigests(text(JSON.stringify({ [IMAGE]: "not a record", "../../escape": { hash: "h" }, [SOUND]: { hash: 7 } })))).toEqual(new Map());
+        expect(recordedDigests(text("not json"))).toEqual(new Map());
+        expect(recordedDigests(text("[]"))).toEqual(new Map());
+        expect(isAssetMetadataPath(IMAGES)).toBe(true);
+        expect(isAssetMetadataPath("assets/assets.order.image.json")).toBe(false);
+        expect(isAssetMetadataPath("editor/assets.metadata.image.json")).toBe(false);
     });
 });
 

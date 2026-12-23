@@ -2064,6 +2064,15 @@ export class App extends BaseApp {
         window.onClose(() => devModeNetworkPolicy.releaseConfined(workspaceWebContentsId));
         // Third-party plugins run in frames of their own in this window; hold each frame to the
         // few addresses it is made of. See `guardPluginFrames`.
+        //
+        // For every workspace window from the start, not from its first frame, though it puts
+        // every `app://` request of the session through the main process. That was measured and
+        // costs nothing that can be told apart from noise: three thousand requests for a file of
+        // 150-330 KB took about 2 ms each one at a time and 1 ms each twelve at a time, from the
+        // workspace page and from Dev Mode alike, with this listener and without it, and Dev Mode
+        // reached the game's menu in the same nine seconds. Waiting for the first frame would
+        // save none of that - a built-in plugin runs in a frame in nearly every workspace - and
+        // would make every place that hands a frame its address one that must not forget this.
         devModeNetworkPolicy.guardPluginFrames(
             workspaceWebContentsId,
             hostname => this.pluginManager.resolvePluginFrameNow(hostname),

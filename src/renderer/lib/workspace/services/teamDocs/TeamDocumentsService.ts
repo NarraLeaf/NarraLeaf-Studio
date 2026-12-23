@@ -22,7 +22,10 @@ import { ASSET_PAYLOAD_ROOT, liveDocumentPath } from "@shared/live/sharedDocumen
 import { STORY_LIBRARY_PATH } from "@shared/authority/storyFiles";
 import { isProjectDocumentPath, type ProjectArea } from "@shared/authority/project";
 import { FsRejectErrorCode } from "@shared/types/os";
-import { ProjectNameConvention } from "../../project/nameConvention";
+import { ProjectNameConvention, isValidAssetStorageId } from "../../project/nameConvention";
+import { AssetType } from "../assets/assetTypes";
+import type { Asset } from "../assets/types";
+import type { AssetsService } from "../core/AssetsService";
 import { TeamDocSync, type TeamDocNotice, type TeamDocState, type TeamDocView } from "./teamDocSync";
 import { TeamDocWiring } from "./teamDocWiring";
 import { setTeamAreaLimit } from "./teamAreaLimit";
@@ -713,6 +716,13 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
             files,
             undo,
         });
+        wiring.onLost = assetId => {
+            // A model's content is a folder of files, which its id does not name one by one.
+            const assets = Object.values(ctx.services.get<AssetsService>(Services.Assets).getAssets()).flatMap(ofType => Object.values(ofType) as Asset[]);
+            const asset = assets.find(one => one.id === assetId);
+            if (asset === undefined || asset.type === AssetType.Model || !isValidAssetStorageId(assetId)) return;
+            this.sync?.oweContent(ProjectNameConvention.AssetsDataShard(assetId).join("/"));
+        };
         this.sync.onChanged(() => {
             void this.armFreeze(ctx);
             this.emit();

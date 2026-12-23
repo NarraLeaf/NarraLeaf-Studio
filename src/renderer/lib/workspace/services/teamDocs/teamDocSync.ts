@@ -18,11 +18,14 @@ import {
     decodeBase64,
     encodeBase64,
     isAssetContentPath,
+    isAssetMetadataPath,
     isAssetOrderPath,
     manifestOf,
     nameOf,
     otherSpelling,
     PRESENT,
+    recordedDigests,
+    recordsKeeping,
     surveySince,
     type TeamFileBytes,
     type TeamFileChange,
@@ -39,6 +42,14 @@ const SCAN_EVERY_MS = 10_000;
 const FOLLOW_AGAIN_MS = 15_000;
 /** How long until files that could not be brought down are asked for again, by how often they have been. */
 const OWED_AGAIN_MS = [30_000, 2 * 60_000, 10 * 60_000];
+/**
+ * How often an asset's content is asked for while the server's bytes are not the ones its record
+ * states, before it is left as the server has it: a version saved while the transfer was still on
+ * its way holds them a snapshot later, and one that never will is not downloaded without end.
+ */
+const UNMATCHED_TRIES = 3;
+/** Every file that holds asset records, one for each type of asset. */
+const ASSET_RECORD_PATHS = [...new Set(Object.values(ASSET_CATEGORY_TYPE_NAMES).flat())].map(assetType => projectDocumentPath({ doc: "assets", assetType }));
 
 type WriteAnswer = "landed" | "refused" | "timeout";
 
@@ -199,10 +210,23 @@ export class TeamDocSync {
     private scanTimer: ReturnType<typeof setTimeout> | null = null;
     private scanInterval: ReturnType<typeof setInterval> | null = null;
     private stopObserving: (() => void) | null = null;
-    /** Files the server has and this window could not bring down, asked for again until they are here. */
+    /**
+     * Files the server has and this window could not bring down, asked for again until they are here.
+     *
+     * ❗ **For an asset's content, "here" is the bytes its record states, not a file at its path.**
+     * The path is the asset's id and stays when the bytes are replaced, so a file being there said
+     * nothing: one whose transfer could not be collected, or whose record changed with a version
+     * taken whole, was struck off this list for existing and stayed the old bytes for good. Such a
+     * file is put here whenever its record comes to state another digest and the bytes did not come
+     * with it ({@link noteRecords}), and {@link bringOwed} holds the file against the record.
+     */
     private readonly owed = new Set<string>();
     private owedTimer: ReturnType<typeof setTimeout> | null = null;
     private owedTries = 0;
+    /** Asset files written here as the server sent them, each with the digest of those bytes. */
+    private readonly taken = new Map<string, string>();
+    /** How often each asset file came from the server as other bytes than its record states. See {@link UNMATCHED_TRIES}. */
+    private readonly unmatched = new Map<string, number>();
     /** Whether {@link bringOwed} is running. */
     private bringing = false;
     /** Whether the folder has been looked through for asset files its records name and it lacks. */
@@ -476,7 +500,107 @@ export class TeamDocSync {
 
     /** Forget the conflicts reported so far. */
     public dismissConflicts(): void {
-        void this.updateConflicts(() => []).catch(error => this.storageFailure(error));
+        const dismissed = this.view.conflicts;
+        void this.updateConflicts(() => []).then(
+            () => this.letGoOf(dismissed).catch(error => console.warn("[TeamDocSync] what a dismissed conflict described could not be brought to the project's", error)),
+            error => this.storageFailure(error),
+        );
+    }
+
+    /**
+     * Conflicts were answered for the project's version. Where one was of asset records, the bytes
+     * the author's records described are still in the folder (see `followOnline`): each asset the
+     * project records otherwise is asked of the server, and what was put aside is let go.
+     */
+    private async letGoOf(conflicts: readonly TeamDocConflict[]): Promise<void> {
+        const files = this.ports.files;
+        if (files === undefined) return;
+        let records = false;
+        for (const conflict of conflicts) {
+            if (conflict.kind !== "file" || conflict.mine === null || !isAssetMetadataPath(conflict.path)) continue;
+            records = true;
+            const here = await files.read(conflict.path);
+            if (here !== null) this.noteRecords(conflict.mine, here);
+        }
+        if (!records) return;
+        await this.sweepAside();
+        await this.persist();
+        void this.bringOwed();
+    }
+
+    /** Keep an asset's bytes the author replaced and the project did not take, where {@link authorBytes} finds them. */
+    private async keepContentAside(change: TeamFileChange): Promise<void> {
+        if (change.bytes === null || change.recorded === undefined) return;
+        try {
+            await this.ports.files?.keepAside?.(change.recorded, change.bytes);
+        } catch (error) {
+            // The file itself is still the author's for as long as nothing replaces it.
+            console.warn("[TeamDocSync] an asset's replaced content could not be put aside", error);
+        }
+    }
+
+    /** Let go of everything put aside that no conflict still open describes. */
+    private async sweepAside(): Promise<void> {
+        const files = this.ports.files;
+        if (files?.sweepAside === undefined) return;
+        const described = new Set<string>();
+        for (const conflict of this.view.conflicts) {
+            if (conflict.kind !== "file" || conflict.mine === null || !isAssetMetadataPath(conflict.path)) continue;
+            for (const digest of recordedDigests(conflict.mine).values()) described.add(digest);
+        }
+        await files.sweepAside(described).catch(error => console.warn("[TeamDocSync] what was put aside could not be cleared", error));
+    }
+
+    /**
+     * The bytes an author's record states for an asset: the file in the folder while it is those,
+     * else what was put aside - which is then put back in the folder, where the author keeps it.
+     *
+     * ❗ **Put back here, not left for the edit to bring.** Bytes past the inline size go up as a
+     * transfer, and the machine that sent a transfer does not collect it: the author's own
+     * replacement came back as a file "still to come" and never came. Everybody else then held
+     * the version the author had kept, and the author alone the one they had turned down.
+     */
+    private async authorBytes(files: TeamFilePorts, file: string, digest: string): Promise<Uint8Array | null> {
+        const disk = await files.read(file);
+        if (disk !== null && (await files.digest(disk)) === digest) return disk;
+        const aside = (await files.readAside?.(digest).catch(() => null)) ?? null;
+        if (aside === null || (await files.digest(aside)) !== digest) return null;
+        await this.enqueue(() => files.write(file, aside));
+        const now = await files.read(file);
+        return now !== null && (await files.digest(now)) === digest ? aside : null;
+    }
+
+    /**
+     * "Use mine" for asset records: the bytes they describe go up first, wherever the project's
+     * records state others, and then the records.
+     *
+     * ❗ **The records alone would describe bytes nobody else has.** They were refused while the
+     * assets replaced under them stayed here unsent (see `followOnline`), so sent by themselves
+     * they gave every teammate the author's record over the project's bytes.
+     *
+     * An asset whose bytes can no longer be had - the file was replaced again since, and nothing was
+     * put aside - stays as the project records it: the rest of the author's records still stand.
+     */
+    private async sendMineRecords(path: string, mine: Uint8Array): Promise<TeamDocAnswer> {
+        const files = this.ports.files;
+        if (files === undefined) return this.sendFile({ path, bytes: mine }, this.appliedSeq);
+        const current = await this.readCurrent(path);
+        if (current === null) return { kind: "refusal", reason: "unreachable" };
+        const theirs = current.bytes === null ? new Map<string, string>() : recordedDigests(current.bytes);
+        const gone = new Set<string>();
+        for (const [file, digest] of recordedDigests(mine)) {
+            if (theirs.get(file) === digest) continue;
+            const bytes = await this.authorBytes(files, file, digest);
+            if (bytes === null) {
+                gone.add(file);
+                continue;
+            }
+            const answer = await this.sendFile({ path: file, bytes, recorded: digest }, this.appliedSeq);
+            // "Nothing there" is the server holding these very bytes already.
+            if (answer.kind === "refusal" && answer.reason !== "nothing-there") return answer;
+        }
+        const records = gone.size === 0 ? mine : recordsKeeping(mine, current.bytes, gone) ?? mine;
+        return this.sendFile({ path, bytes: records }, this.appliedSeq);
     }
 
     /**
@@ -502,6 +626,7 @@ export class TeamDocSync {
         if (answer.kind === "effect" || held) {
             try {
                 await this.updateConflicts(conflicts => conflicts.filter(item => item !== conflict));
+                await this.sweepAside();
                 return true;
             } catch (error) {
                 this.storageFailure(error);
@@ -534,6 +659,7 @@ export class TeamDocSync {
                 if (removed.kind === "refusal" && removed.reason !== "nothing-there") return removed;
             }
         }
+        if (conflict.mine !== null && isAssetMetadataPath(conflict.path)) return this.sendMineRecords(conflict.path, conflict.mine);
         return this.sendFile({ path: conflict.path, bytes: conflict.mine }, this.appliedSeq);
     }
 
@@ -704,10 +830,31 @@ export class TeamDocSync {
             }
             putBack.push(...resent.refused);
 
+            // ❗ **An asset's content replaced here goes with its record, or not at all.** The bytes
+            // are no record of their own to the server: a put of them lands whoever else replaced
+            // the asset meanwhile, and the record that says whose they are is then refused - the
+            // project held one author's bytes under the other's record. So where the record is one
+            // somebody else wrote since (or nothing says nobody did), the bytes wait for what
+            // becomes of it: sent after it if it lands, and otherwise put aside for the author, who
+            // answers the record's conflict. See `sendMine`.
+            const recordOf = new Map<string, string>();
+            for (const change of fileChanges) {
+                if (change.bytes === null || !isAssetMetadataPath(change.path)) continue;
+                for (const file of recordedDigests(change.bytes).keys()) recordOf.set(file, change.path);
+            }
+            const waiting = new Map<string, TeamFileChange[]>();
+            const free = (path: string) => since !== null && !since.restored && !since.paths.has(path) && !resent.refused.includes(path);
+
             // A refused file is recorded before any server version can replace the author's copy.
             const unmoved = new Set<string>();
             for (const [index, change] of fileChanges.entries()) {
                 if (resent.refused.includes(change.path)) continue;
+                const replaced = isAssetContentPath(change.path) && offline?.files?.[change.path] !== undefined;
+                const record = replaced ? recordOf.get(change.path) : undefined;
+                if (record !== undefined && !free(record)) {
+                    waiting.set(record, [...(waiting.get(record) ?? []), change]);
+                    continue;
+                }
                 // The old spelling of this file still stands on the server: see `respelledTo`.
                 if (change.respells !== undefined && (unmoved.has(change.respells) || resent.refused.includes(change.respells))) continue;
                 // Against everything read just now where nobody else wrote the file: what did was the
@@ -726,6 +873,12 @@ export class TeamDocSync {
                     this.keepNameTaken([{ path: change.path, digest: await files.digest(change.bytes) }]);
                     continue;
                 }
+                if (answer.kind === "refusal" && replaced && (answer.reason === "conflict" || answer.reason === "refused")) {
+                    // No conflict of its own, and nothing is put back over it: the bytes are the
+                    // author's until the conflict of the record that describes them is answered.
+                    await this.keepContentAside(change);
+                    continue;
+                }
                 if (answer.kind === "refusal" && answer.reason !== "nothing-there") {
                     const renamed = respelledTo(fileChanges, index);
                     if (renamed !== undefined) unmoved.add(change.path);
@@ -737,8 +890,21 @@ export class TeamDocSync {
                     if (answer.kind === "effect" && files !== undefined) this.sentFiles.set(change.path, change.bytes === null ? "" : await files.digest(change.bytes));
                     this.nameTaken.delete(change.path);
                     await this.agreeOffline(change);
+                    // A record that landed after all: the bytes that waited on it follow it.
+                    for (const held of waiting.get(change.path) ?? []) {
+                        const sent = await this.sendFile(held, free(held.path) ? resent.basedOn : fileBase, fileBase);
+                        if (sent.kind === "refusal" && sent.reason === "unreachable") {
+                            await this.cutShort(generation, link);
+                            return;
+                        }
+                        if (sent.kind === "effect" || sent.reason === "nothing-there") await this.agreeOffline(held);
+                    }
+                    waiting.delete(change.path);
                 }
             }
+            // What still waits is described by a record that was refused. Kept for the author now,
+            // before anything the log brings is written over the file.
+            for (const held of [...waiting.values()].flat()) await this.keepContentAside(held);
 
             // An unknown or pruned seq starts again from the server's saved version, and so does a copy
             // that differs from the server's. An unknown one means nothing proves what this copy shares
@@ -935,7 +1101,8 @@ export class TeamDocSync {
         const files = this.ports.files;
         if (files === undefined || this.offlineBase?.files === undefined) return;
         const { [change.path]: _was, ...rest } = this.offlineBase.files;
-        const digest = change.bytes === null ? null : isAssetContentPath(change.path) ? PRESENT : await files.digest(change.bytes);
+        // An asset's content is agreed as its record states it, which is how the next look knows it.
+        const digest = change.bytes === null ? null : isAssetContentPath(change.path) ? change.recorded ?? PRESENT : await files.digest(change.bytes);
         this.offlineBase = { ...this.offlineBase, files: digest === null ? rest : { ...rest, [change.path]: digest } };
     }
 
@@ -1192,8 +1359,18 @@ export class TeamDocSync {
             }
             // The last thing before the folder is replaced, in whatever state this window is.
             const own = await this.keepUnsentFiles();
+            // The asset records as they are here, to tell which assets the version's describe otherwise.
+            const records: Array<{ before: Uint8Array | null; after: Uint8Array }> = [];
+            for (const [path, text] of this.ports.files === undefined ? [] : documents) {
+                if (isAssetMetadataPath(path)) records.push({ before: await this.ports.files!.read(path), after: new TextEncoder().encode(text) });
+            }
             await this.ports.story.adoptFiles(documents);
             await this.writeWholeFiles(wanted, own);
+            // ❗ **A version taken whole brings records and no asset files.** The edits between this
+            // copy and the version are never applied here, so an image replaced in one of them
+            // stayed the old image under the new record. Each asset the version records other bytes
+            // for is asked of the server, as one that is missing is.
+            for (const { before, after } of records) this.noteRecords(before, after);
             this.appliedSeq = read.seq;
             this.diverged = false;
             this.pending.clear();
@@ -1611,6 +1788,8 @@ export class TeamDocSync {
             this.restoredThrough = Math.max(this.restoredThrough, seq);
             await this.persist();
             this.set({ seq: this.appliedSeq });
+            // The assets the version describes otherwise than this folder holds them: now, not after a wait.
+            if (this.owed.size > 0) void this.bringOwed();
             return true;
         }
         this.restoreMissed = true;
@@ -1778,7 +1957,20 @@ export class TeamDocSync {
         if ((this.skipThrough.get(path) ?? -1) >= effect.seq) {
             return false;
         }
-        const bytes = await bytesOf(files, path, file.op.content);
+        const content = file.op.content;
+        if (content !== null && "blob" in content && isAssetContentPath(path)) {
+            // ❗ **Asked of the folder before it is asked of the server.** The machine that sent a
+            // transfer does not collect it, so an author's own replacement came back as a file that
+            // had not come down: owed, and the author told files were still to come - of the bytes
+            // they had just sent. Whoever holds these bytes already has nothing to fetch.
+            const here = await files.read(path);
+            if (here !== null && (await files.digest(here)) === content.blob.digest) {
+                this.owed.delete(path);
+                this.taken.set(path, content.blob.digest);
+                return false;
+            }
+        }
+        const bytes = await bytesOf(files, path, content);
         // A large file takes a while to come down, and the follow may have stopped meanwhile.
         if (stopped()) return false;
         if (bytes === "unavailable") {
@@ -1788,12 +1980,18 @@ export class TeamDocSync {
         this.owed.delete(path);
         const theirs = bytes === null ? null : await files.digest(bytes);
         if (isAssetContentPath(path)) {
-            // Named by its digest: one already here is the same file.
-            if (bytes !== null && (await files.read(path)) === null) {
-                await files.write(path, bytes);
-                return true;
-            }
-            return false;
+            // ❗ **Named by the asset's id, so a file already here says nothing of whose bytes it
+            // holds.** Left alone because it was there, an image a teammate replaced stayed the old
+            // image here for good, under a record that described the new one. The bytes that arrive
+            // are written over any others. No conflict is kept for what they replace: which of two
+            // replacements stands is the record's to say, and the record is kept when it is refused.
+            if (bytes === null) return false;
+            // Known to be here from now on, so its record arriving next asks nobody for it.
+            this.taken.set(path, theirs!);
+            const disk = await files.read(path);
+            if (disk !== null && (await files.digest(disk)) === theirs) return false;
+            await files.write(path, bytes);
+            return true;
         }
         const whole = isWholeFilePath(path);
         let disk = await files.read(path);
@@ -1839,7 +2037,42 @@ export class TeamDocSync {
         }
         if (bytes === null) await files.remove(path);
         else await files.write(path, bytes);
+        if (bytes !== null && isAssetMetadataPath(path)) this.noteRecords(disk, bytes);
         return true;
+    }
+
+    /**
+     * Asset records were replaced with the server's: every asset whose record states another digest
+     * than it did is one whose bytes may not have come with it, and is held against the server
+     * ({@link owed}). Not one whose bytes arrived just before, which is how a replacement travels.
+     *
+     * Asked for a little later rather than now: the bytes may be the very next effect.
+     */
+    private noteRecords(before: Uint8Array | null, after: Uint8Array): void {
+        const was = before === null ? new Map<string, string>() : recordedDigests(before);
+        for (const [file, digest] of recordedDigests(after)) {
+            if (was.get(file) === digest) continue;
+            if (this.taken.get(file) === digest) {
+                this.taken.delete(file);
+                continue;
+            }
+            this.owed.add(file);
+        }
+        this.bringOwedLater();
+    }
+
+    /** The digest this window's asset records state for each asset's content file, by that file's path. */
+    private async statedDigests(files: TeamFilePorts): Promise<Map<string, string>> {
+        // A record an editor holds and has not saved yet is the record: read before it is on disk,
+        // an asset replaced a moment ago looked like one that differs from what is stated for it.
+        await files.flush();
+        const stated = new Map<string, string>();
+        for (const path of ASSET_RECORD_PATHS) {
+            const bytes = await files.read(path);
+            if (bytes === null) continue;
+            for (const [file, digest] of recordedDigests(bytes)) stated.set(file, digest);
+        }
+        return stated;
     }
 
     /**
@@ -1900,6 +2133,10 @@ export class TeamDocSync {
                     if (disk !== null && isWholeFilePath(path)) await this.keepDisplaced(files, path, disk);
                     if (current.bytes === null) await files.remove(path);
                     else await files.write(path, current.bytes);
+                    // Records that did not come down when they changed: neither did what they describe.
+                    // Not records put back after this window's own were refused - what those describe
+                    // is the author's until the conflict is answered. See `overrideConflict`.
+                    if (owed && current.bytes !== null && isAssetMetadataPath(path)) this.noteRecords(disk, current.bytes);
                 }
                 if (isWholeFilePath(path)) {
                     if (current.bytes === null) {
@@ -1924,6 +2161,18 @@ export class TeamDocSync {
     /* -------------------------------------------------------------- files still to come */
 
     /** A file did not come down. Said once, however many follow, and asked for again until it is here. */
+    /**
+     * An asset's bytes did not come down with the edit that made or replaced it: the transfer it
+     * named is gone from the server, whose store of them is emptied whenever it starts. The record
+     * stands, over no file or over the old one. Asked of the server like any file still to come -
+     * a saved version holds the bytes once one was made.
+     */
+    public oweContent(path: string): void {
+        if (!isAssetContentPath(path) || !isTeamFilePath(path)) return;
+        this.owe(path);
+        void this.persist().catch(error => this.storageFailure(error));
+    }
+
     private owe(path: string): void {
         if (this.owed.size === 0) this.ports.notify({ kind: "files-owed" });
         this.owed.add(path);
@@ -1964,29 +2213,60 @@ export class TeamDocSync {
                 for (const path of await files.missingAssets()) missing.add(path);
                 this.lookedForMissing = true;
             }
+            // Read once for however many assets are asked after, and only if one is here to be held against it.
+            let stated: Map<string, string> | null = null;
             for (const path of new Set([...this.owed, ...missing])) {
                 if (!ready()) break;
                 if (!isTeamFilePath(path)) {
                     this.owed.delete(path);
-                } else if (!isAssetContentPath(path)) {
+                    continue;
+                }
+                if (!isAssetContentPath(path)) {
                     await this.putBack(path, true);
-                } else if ((await files.read(path)) !== null) {
+                    continue;
+                }
+                const disk = await files.read(path);
+                const mine = disk === null ? null : await files.digest(disk);
+                const wanted = disk === null ? undefined : (stated ??= await this.statedDigests(files)).get(path);
+                if (disk !== null && (wanted === undefined || wanted === mine)) {
+                    // Here, and the bytes its record states - or nothing states what they should be.
                     this.owed.delete(path);
-                } else {
-                    const bytes = await this.readAsset(path);
-                    if (bytes === "none") {
-                        this.owed.delete(path);
-                    } else if (bytes === "unavailable") {
-                        this.owed.add(path);
-                    } else if (ready()) {
-                        await this.enqueue(() => files.write(path, bytes));
+                    this.unmatched.delete(path);
+                    continue;
+                }
+                const bytes = await this.readAsset(path);
+                if (bytes === "none") {
+                    this.owed.delete(path);
+                    this.unmatched.delete(path);
+                } else if (bytes === "unavailable") {
+                    this.owed.add(path);
+                } else if (ready()) {
+                    const theirs = await files.digest(bytes);
+                    if (theirs !== mine) {
+                        let replaced = false;
+                        await this.enqueue(async () => {
+                            // Replaced here while the server's was coming down: the next pass asks what it is then.
+                            const now = await files.read(path);
+                            replaced = (now === null ? null : await files.digest(now)) !== mine;
+                            if (!replaced) await files.write(path, bytes);
+                        });
                         // A write this workspace turned away (it is frozen, say) reads as nothing there.
-                        if ((await files.read(path)) === null) {
+                        if (replaced || (await files.read(path)) === null) {
                             this.owed.add(path);
-                        } else {
-                            this.owed.delete(path);
-                            wrote = true;
+                            continue;
                         }
+                        wrote = true;
+                    }
+                    // The server's bytes are not the ones the record states either: a version saved
+                    // before the transfer reached it. What it holds is what a teammate opening the
+                    // project gets, so it is taken, and asked for again a few times.
+                    const tries = wanted !== undefined && theirs !== wanted ? (this.unmatched.get(path) ?? 0) + 1 : UNMATCHED_TRIES;
+                    if (tries < UNMATCHED_TRIES) {
+                        this.unmatched.set(path, tries);
+                        this.owed.add(path);
+                    } else {
+                        this.unmatched.delete(path);
+                        this.owed.delete(path);
                     }
                 }
             }
