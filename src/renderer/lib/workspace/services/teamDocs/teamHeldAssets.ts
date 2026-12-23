@@ -36,6 +36,7 @@ export function useHeldAssets(): ReadonlyMap<string, HeldAsset> {
             return () => { listeners.delete(listener); };
         },
         getHeldAssets,
+        getHeldAssets,
     );
 }
 

@@ -39,7 +39,7 @@ export function publishTeamEditingRow(row: TeamEditingRow | null): void {
 }
 
 export function useTeamEditingRow(): TeamEditingRow | null {
-    return useSyncExternalStore(subscribe, () => ownRow);
+    return useSyncExternalStore(subscribe, () => ownRow, () => ownRow);
 }
 
 /* ------------------------------------------------------ where everybody else is */
@@ -71,17 +71,18 @@ export function TeamEditingPeers() {
 }
 
 function usePeers(): readonly TeamEditingPeer[] {
-    return useSyncExternalStore(subscribe, () => peers);
+    return useSyncExternalStore(subscribe, () => peers, () => peers);
 }
 
 /** The people at one story row: an edge in each one's own colour and their name above the line. */
 export function TeamRowPeers({ blockId }: { blockId: string }) {
     const { t } = useTranslation();
     // A string rather than the list, so a row is drawn again only when its own people change.
-    const names = useSyncExternalStore(subscribe, () => {
+    const read = () => {
         const here = peers.filter(peer => peer.blockId === blockId);
         return here.length === 0 ? "" : JSON.stringify(onePerPerson(here).map(peer => [peer.account, peer.name]));
-    });
+    };
+    const names = useSyncExternalStore(subscribe, read, read);
     if (names === "") return null;
     const here = JSON.parse(names) as [string, string][];
     const color = nameMonogramColor(here[0]![0]);

@@ -33,6 +33,7 @@ export function useTeamAreaLimit(): readonly ProjectArea[] | null {
             return () => { listeners.delete(listener); };
         },
         getTeamAreaLimit,
+        getTeamAreaLimit,
     );
 }
 
