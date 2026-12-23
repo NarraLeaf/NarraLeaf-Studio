@@ -43,7 +43,7 @@ const { reportWindowProjectRefusal } = vi.hoisted(() => ({ reportWindowProjectRe
 
 vi.mock("../../utils/windowProjectRefusal", () => ({ reportWindowProjectRefusal }));
 
-import { IPCRegistry } from "./ipcRegistry";
+import { IPC_CHANNEL_CLOSED_TO_WINDOW, IPCRegistry, type ClosedChannelReporter } from "./ipcRegistry";
 import { IPCHandler } from "./handlers/IPCHandler";
 import type { AppWindow } from "./appWindow";
 import type { WindowProxy } from "./windowProxy";
@@ -72,9 +72,13 @@ class FakeRequestHandler extends IPCHandler<IPCEventType> {
     }
 }
 
-/** A channel that lands a page's last writes, the way the persistence write channels do. */
+/**
+ * A channel that lands a page's last writes, the way the persistence write channels do. A real
+ * one, because the window that writes last is a preview and a preview is answered only on the
+ * channels its kind declares.
+ */
 class LastWriteRequestHandler extends IPCHandler<IPCEventType> {
-    readonly name = "last-write" as IPCEventType;
+    readonly name = IPCEventType.devModeSaveWrite;
     readonly type = IPCMessageType.request as never;
     readonly servesClosingWindow = true;
 
@@ -129,13 +133,48 @@ class CodedRefusalHandler extends IPCHandler<IPCEventType> {
     }
 }
 
-function createRegistry(windows: AppWindow[], closing: AppWindow[] = []): IPCRegistry {
+/** A request channel under any name, so a test can stand on a real one. */
+class NamedRequestHandler extends IPCHandler<IPCEventType> {
+    readonly type = IPCMessageType.request as never;
+    public readonly handleSpy = vi.fn();
+
+    constructor(readonly name: IPCEventType) {
+        super();
+    }
+
+    public async handle(window: WindowProxy): Promise<RequestStatus<any>> {
+        this.handleSpy(window);
+        return this.success({ handledBy: (window as AppWindow).getWebContents().id });
+    }
+}
+
+/** The same, on a channel that answers nobody. */
+class NamedMessageHandler extends IPCHandler<IPCEventType> {
+    readonly type = IPCMessageType.message as never;
+    public readonly handleSpy = vi.fn();
+
+    constructor(readonly name: IPCEventType) {
+        super();
+    }
+
+    public handle(window: WindowProxy): RequestStatus<any> {
+        this.handleSpy(window);
+        return this.success();
+    }
+}
+
+function createRegistry(
+    windows: AppWindow[],
+    closing: AppWindow[] = [],
+    reportClosedChannel?: ClosedChannelReporter,
+): IPCRegistry {
     const bySender = new Map(windows.map(w => [w.getWebContents().id, w]));
     const closingBySender = new Map(closing.map(w => [w.getWebContents().id, w]));
     return new IPCRegistry(
         Namespace.NarraLeafStudio,
         sender => bySender.get(sender.id),
         sender => closingBySender.get(sender.id),
+        reportClosedChannel,
     );
 }
 
@@ -190,7 +229,7 @@ describe("IPCRegistry", () => {
         const ordinary = new FakeRequestHandler();
         createRegistry([], [closing, destroyed]).initialize([new LastWriteRequestHandler(), ordinary]);
 
-        await expect(invokeChannel("narraleaf-studio:last-write", 4, {}))
+        await expect(invokeChannel("narraleaf-studio:devMode.save.write", 4, {}))
             .resolves.toEqual({ success: true, data: { handledBy: 4 } });
 
         await expect(invokeChannel("narraleaf-studio:fake-request", 4, {}))
@@ -198,8 +237,48 @@ describe("IPCRegistry", () => {
         expect(ordinary.handleSpy).not.toHaveBeenCalled();
 
         // Gone is gone, whichever channel asks.
-        await expect(invokeChannel("narraleaf-studio:last-write", 5, {}))
+        await expect(invokeChannel("narraleaf-studio:devMode.save.write", 5, {}))
             .resolves.toMatchObject({ success: false, error: expect.stringContaining("No live window") });
+    });
+
+    /**
+     * A preview's page runs a game, so a preview is answered on the channels a preview uses and on
+     * no others - decided here, before any handler is reached, so that it does not rest on each of
+     * three hundred handlers remembering to ask what kind of window is calling.
+     */
+    it("answers a Dev Mode window only on the channels its kind declares", async () => {
+        const workspace = createFakeWindow(WindowAppType.Workspace, 1);
+        const preview = createFakeWindow(WindowAppType.DevMode, 2);
+        const reported = vi.fn();
+        const open = new NamedRequestHandler(IPCEventType.devModeSaveRead);
+        const closed = new NamedRequestHandler(IPCEventType.fsRequestWrite);
+        const closedMessage = new NamedMessageHandler(IPCEventType.appWindowCloseWith);
+        createRegistry([workspace, preview], [], reported).initialize([open, closed, closedMessage]);
+
+        await expect(invokeChannel("narraleaf-studio:devMode.save.read", 2, {}))
+            .resolves.toEqual({ success: true, data: { handledBy: 2 } });
+
+        await expect(invokeChannel("narraleaf-studio:fs.requestWrite", 2, {}))
+            .resolves.toMatchObject({ success: false, code: IPC_CHANNEL_CLOSED_TO_WINDOW });
+        expect(closed.handleSpy).not.toHaveBeenCalled();
+
+        sendMessage("narraleaf-studio:app.window.closeWith", 2, {});
+        await Promise.resolve();
+        expect(closedMessage.handleSpy).not.toHaveBeenCalled();
+
+        // The workspace states no list, and is answered as it always was.
+        await expect(invokeChannel("narraleaf-studio:fs.requestWrite", 1, {}))
+            .resolves.toEqual({ success: true, data: { handledBy: 1 } });
+        sendMessage("narraleaf-studio:app.window.closeWith", 1, {});
+        expect(closedMessage.handleSpy).toHaveBeenCalledWith(workspace);
+
+        // Said once for each kind of window and channel, however often it is asked.
+        await invokeChannel("narraleaf-studio:fs.requestWrite", 2, {});
+        sendMessage("narraleaf-studio:app.window.closeWith", 2, {});
+        expect(reported.mock.calls).toEqual([
+            [preview, IPCEventType.fsRequestWrite],
+            [preview, IPCEventType.appWindowCloseWith],
+        ]);
     });
 
     it("enforces per-window API capabilities using real declarations", async () => {

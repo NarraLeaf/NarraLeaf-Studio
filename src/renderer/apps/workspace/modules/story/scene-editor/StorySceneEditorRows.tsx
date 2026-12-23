@@ -120,6 +120,7 @@ import { useStoryRowActions } from "./storyRowActions";
 import { diagnoseRow } from "./storyRowDiagnostics";
 import { RowProblemMark } from "./RowProblemMark";
 import { StoryRowCommentMark } from "./StoryRowCommentMark";
+import { TeamRowPeers } from "../../team/TeamEditingPeers";
 import { useRowProblems } from "../../lint/rowProblems";
 import { useReduceMotion } from "@/lib/appearance/useReduceMotion";
 import { isImeKeyEvent } from "@/lib/utils/imeComposition";
@@ -476,6 +477,7 @@ const StoryBlockRowBody = memo(function StoryBlockRowBody(props: StoryBlockRowPr
             {block.kind === "action" && block.payload.action === "setBackground" ? (
                 <BackgroundRowArtwork payload={block.payload} selected={selected} active={active} />
             ) : null}
+            <TeamRowPeers blockId={block.id} />
             {highlighted && !selected && !active ? (
                 /*
                  * The layer tint (gutter 规范 §1) — the only thing a row's background ever means, and

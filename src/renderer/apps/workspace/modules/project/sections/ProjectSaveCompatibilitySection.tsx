@@ -15,6 +15,7 @@ import { useMemo } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { HelpTrigger } from "@/lib/help";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import { Select, type SelectOption } from "@/lib/components/elements";
 import {
     normalizeSaveCompatibilityConfiguration,
@@ -32,7 +33,7 @@ export function ProjectSaveCompatibilitySection({
     onConfigChange,
 }: ProjectSectionProps) {
     const { t } = useTranslation();
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const stored = useMemo(
         () => normalizeSaveCompatibilityConfiguration(config.app?.saveCompatibility),
         [config.app?.saveCompatibility],

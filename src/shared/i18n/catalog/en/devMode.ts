@@ -81,7 +81,7 @@ export const devMode = {
         // rather than for the window, because what the author is after is the line.
         locateRow: "Open this line in Studio",
         // A picture of the game sent to the workspace, which asks for a note and opens a Team thread.
-        playtestFeedback: "Send a playtest note",
+        playtestFeedback: "Send playtest feedback",
         skipToNextChoice: "Skip to next choice",
         skipToNextChoiceBusy: "Skipping…",
         // Takes the debug button off the game for this window. The item shows its own chord, which

@@ -10,7 +10,7 @@ import type { VcsServerSession } from "@shared/types/vcs";
  * number, and two servers on one host are told apart by digits.
  *
  * So the two are separated here. {@link serverDisplayName} is what a person reads;
- * {@link serverHost} is the address under it, shown as a second line rather than instead
+ * {@link serverAddress} is the address under it, shown as a second line rather than instead
  * of the name. Nothing in this file is a key.
  */
 
@@ -32,6 +32,36 @@ export function serverHost(url: string): string {
 }
 
 /**
+ * The address a teammate types to add this server: `nlteam://host:port`.
+ *
+ * Not the origin sessions are keyed on. That one is where versions are kept, on another port, and
+ * nobody can add a server by it - so an address on screen that somebody may read out or copy is
+ * this one. It is the listener the tokens go to, written with its port, since `nlteam://` and
+ * `https://` name different ones when none is written.
+ */
+export function serverAddress(session: VcsServerSession): string {
+    try {
+        const url = new URL(session.authUrl);
+        if (url.protocol === "https:") return `nlteam://${url.hostname}:${url.port || "443"}`;
+    } catch {
+        // Read as the origin below.
+    }
+    return serverHost(session.remoteOrigin);
+}
+
+/**
+ * The machine an origin is on. What to call a server this installation is not signed in to: the
+ * port in its origin is where versions are kept, and is not one anybody adds a server by.
+ */
+export function serverMachine(remoteOrigin: string): string {
+    try {
+        return new URL(remoteOrigin).hostname || serverHost(remoteOrigin);
+    } catch {
+        return serverHost(remoteOrigin);
+    }
+}
+
+/**
  * What to call a server on screen.
  *
  * The name it gave when it was added, and the address when it gave none - which is every
@@ -39,5 +69,5 @@ export function serverHost(url: string): string {
  * again. `vcs.refreshServer` is what turns the second case into the first.
  */
 export function serverDisplayName(session: VcsServerSession): string {
-    return session.name?.trim() || serverHost(session.remoteOrigin);
+    return session.name?.trim() || serverAddress(session);
 }

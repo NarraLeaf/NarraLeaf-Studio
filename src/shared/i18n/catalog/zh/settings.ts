@@ -362,7 +362,7 @@ export const settings = {
         },
         teamLatencyVisible: {
             label: "显示 Team 服务器延迟",
-            description: "在状态栏的服务器名称旁显示到 Team 服务器的往返延迟",
+            description: "延迟较高时，在状态栏的服务器名称旁显示到 Team 服务器的往返延迟",
         },
         titleBarSearchVisible: {
             label: "显示标题栏搜索框",
@@ -469,7 +469,8 @@ export const settings = {
         signIn: "登录",
         signingIn: "正在登录…",
         addressLabel: "服务器地址",
-        addressPlaceholder: "nlteam://studio.example.lan:54080",
+        addressPlaceholder: "studio.example.lan:54080",
+        addressHint: "由服务器管理员提供，以 nlteam:// 开头，可省略该前缀",
         reached: "{address} 上的服务器是 {name}",
         changeAddress: "更改地址",
         replaces: "本机已在该服务器以 {name} 的身份登录，继续登录将替换该账号",
@@ -510,9 +511,10 @@ export const settings = {
         signInRefused: "服务器未接受该用户名和密码",
         signInUnavailable: "本机无法使用密码登录",
         codeLabel: "验证码",
-        codeLead: "这个账号还需要验证器应用里的 6 位验证码",
-        signInBadCode: "验证码不对，请输入验证器里当前显示的那一个",
-        signInNeedsEnrollment: "服务器要求两步验证，请先在网页控制台的“安全”里设置好，再回来登录",
+        codeLead: "输入该账号的验证器应用显示的 6 位验证码",
+        signInBadCode: "验证码不正确",
+        signInNeedsEnrollment: "该服务器要求两步验证，此账号尚未设置",
+        openSecurity: "在网页控制台中设置",
         noAccount: "{name} 不签发账号，无法添加。请向其管理员索取账号",
         joined: {
             title: "已添加服务器",
@@ -524,7 +526,7 @@ export const settings = {
         probe: {
             unreachable: "该地址没有响应",
             notAServer: "该地址有响应，但不是 NarraLeaf Team 服务器",
-            notAnAddress: "这不是服务器地址，服务器地址以 nlteam:// 开头",
+            notAnAddress: "不是服务器地址，格式应为 nlteam://studio.example.lan:54080",
             untrusted: "该地址的服务器未被信任",
             failed: "无法检查该地址",
         },

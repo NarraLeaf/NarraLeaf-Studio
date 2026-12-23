@@ -11,7 +11,6 @@
  */
 export {
     announceClient,
-    applyTemplate,
     createThread,
     deleteComment,
     dropOverlay,
@@ -25,10 +24,7 @@ export {
     listOverlay,
     listProjectHistory,
     listProjects,
-    listReactions,
-    listTemplates,
     listThreads,
-    listWatches,
     overlayIsStale,
     putOverlay,
     readAvatar,
@@ -38,9 +34,7 @@ export {
     readThread,
     replyToThread,
     resolveThread,
-    setWatch,
     teamCall,
-    toggleReaction,
     withdrawClient,
     type MemberListing,
     type OverlayReading,
@@ -50,4 +44,5 @@ export {
     type ThreadPage,
     type ThreadWithComments,
 } from "./teamCall";
-export { useRetryWhenReachable, useTeamCapability, useTeamConnection, useTeamTopics } from "./useTeam";
+export { useRetryWhenReachable, useTeamCapability, useTeamChanges, useTeamConnection, useTeamTopics } from "./useTeam";
+export { projectTitle, useAddressNames, withProjectTitles } from "./projectTitles";

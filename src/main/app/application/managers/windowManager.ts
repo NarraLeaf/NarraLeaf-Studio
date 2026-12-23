@@ -44,6 +44,9 @@ export class WindowManager {
             Namespace.NarraLeafStudio,
             sender => this.getWindowByWebContents(sender),
             sender => this.getClosingWindowByWebContents(sender),
+            (window, channel) => this.app.logger.warn(
+                `[IPC] Refused ${channel} from a ${window.getWindowType()} window: no window of that kind is answered on it.`,
+            ),
         );
         this.registry.initialize(createDefaultIPCHandlers());
     }

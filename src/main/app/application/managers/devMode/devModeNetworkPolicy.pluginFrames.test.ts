@@ -41,7 +41,7 @@ function cancelled(url: string, frame: FakeFrame | null | undefined, webContents
 }
 
 describe("the request listener before any window hosts plugin frames", () => {
-    it("is registered for remote addresses only, so Studio's own protocol never reaches it", () => {
+    it("is registered for remote addresses and local files, so Studio's own protocol never reaches it", () => {
         devModeNetworkPolicy.confine(899);
         expect(hooks.filter?.urls).toContain("https://*/*");
         expect(hooks.filter?.urls.some(pattern => pattern.startsWith("app:"))).toBe(false);

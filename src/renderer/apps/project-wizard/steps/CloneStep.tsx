@@ -1,10 +1,13 @@
 import { useTranslation } from "@/lib/i18n";
+import { useAddressNames } from "@/lib/team";
 import { AlertTriangle, Loader2 } from "lucide-react";
 import { CloneFailure, CloneStatus, ProjectData } from "../types";
 
 interface CloneStepProps {
     projectData: ProjectData;
     remote: { origin: string; name: string } | null;
+    /** What the project is called, where the window was handed that with its address. */
+    givenTitle?: string | null;
     cloneStatus: CloneStatus;
     cloneFailure: CloneFailure | null;
 }
@@ -22,9 +25,10 @@ interface CloneStepProps {
  * would sit at zero and then vanish - which reads as broken in exactly the case (a big project, a
  * slow link) where the author most needs to believe it is working.
  */
-export function CloneStep({ projectData, remote, cloneStatus, cloneFailure }: CloneStepProps) {
+export function CloneStep({ projectData, remote, givenTitle = null, cloneStatus, cloneFailure }: CloneStepProps) {
     const { t } = useTranslation();
     const busy = cloneStatus === "cloning";
+    const names = useAddressNames(remote);
 
     return (
         <div className="h-full overflow-y-auto p-5">
@@ -32,12 +36,12 @@ export function CloneStep({ projectData, remote, cloneStatus, cloneFailure }: Cl
                 <div className="overflow-hidden rounded-md border border-edge">
                     <SummaryRow
                         label={t("wizard.source.parsedServer")}
-                        value={remote?.origin ?? projectData.remoteUrl}
+                        value={names?.server ?? projectData.remoteUrl}
                         first
                     />
                     <SummaryRow
                         label={t("wizard.source.parsedName")}
-                        value={remote?.name ?? t("wizard.review.notSpecified")}
+                        value={givenTitle ?? names?.project ?? t("wizard.review.notSpecified")}
                     />
                     <SummaryRow label={t("wizard.fields.location")} value={projectData.location} />
                 </div>

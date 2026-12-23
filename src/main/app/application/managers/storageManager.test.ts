@@ -72,6 +72,49 @@ describe("StorageManager filesystem policy", () => {
     });
 
     /**
+     * A Dev Mode window's page runs the game, and a game does not get the project directory. What a
+     * preview reads by naming a path is the drawing runtimes the author installed; the rest of the
+     * project reaches it as grants on single assets, and it writes nothing by path at all.
+     */
+    it("lets a preview read the project's drawing runtimes, and nothing else in the project", async () => {
+        const project = path.join(tempDir, "project");
+        await fs.mkdir(path.join(project, "runtimes", "puppet", "live2d"), { recursive: true });
+        await fs.mkdir(path.join(project, "editor"), { recursive: true });
+
+        const manager = new StorageManager({
+            getUserDataDir: () => path.join(tempDir, "user-data"),
+            getBuiltInPluginsDir: () => path.join(tempDir, "app", "dist", "builtin-plugins"),
+            logger: { error: vi.fn(), warn: vi.fn() },
+            hasExperimentalCondition: () => false,
+        } as any);
+        const windowOf = (kind: WindowAppType, id: number) => ({
+            getWindowType: () => kind,
+            getProps: () => ({ projectPath: project }),
+            getWebContents: () => ({ id }),
+        }) as unknown as AppWindow;
+        const preview = windowOf(WindowAppType.DevMode, 1);
+        const workspace = windowOf(WindowAppType.Workspace, 2);
+
+        const runtimeEntry = path.join(project, "runtimes", "puppet", "live2d", "index.js");
+        await expect(manager.isPathAllowed(preview, path.join(project, "runtimes", "puppet"), "read")).resolves.toBe(true);
+        await expect(manager.isPathAllowed(preview, runtimeEntry, "read")).resolves.toBe(true);
+        await expect(manager.isPathAllowed(preview, runtimeEntry, "write")).resolves.toBe(false);
+
+        // The sources, the editor's state, the project file: the workspace's, not the game's.
+        for (const elsewhere of [
+            path.join(project, "editor", "story", "storydoc.json"),
+            path.join(project, "game.nlproj"),
+            path.join(project, "runtimes", "other", "index.js"),
+            path.join(project, "runtimes", "puppet", "..", "..", "editor", "story", "storydoc.json"),
+            project,
+        ]) {
+            await expect(manager.isPathAllowed(preview, elsewhere, "read"), elsewhere).resolves.toBe(false);
+            await expect(manager.isPathAllowed(preview, elsewhere, "write"), elsewhere).resolves.toBe(false);
+            await expect(manager.isPathAllowed(workspace, elsewhere, "read"), elsewhere).resolves.toBe(true);
+        }
+    });
+
+    /**
      * The library pass: `requestReadMany` authorizes every file of a project's asset library, one
      * authorization each, and every one of those used to resolve the real path of the *grant* as
      * well as of the file. That is the same two or three directories, several thousand times.
@@ -165,6 +208,28 @@ describe("StorageManager filesystem policy", () => {
         await expect(manager.isPathProtected(
             path.join(builtInPlugins, "gallery", "main.js"),
         )).resolves.toBe(true);
+    });
+
+    it("allows a directory-grant read of a file inside the folder, and refuses one outside it", async () => {
+        const root = path.join(tempDir, "model");
+        await fs.mkdir(root);
+        const inside = path.join(root, "texture.png");
+        const outside = path.join(tempDir, "beside.txt");
+        await fs.writeFile(inside, "content");
+        await fs.writeFile(outside, "content");
+        const warn = vi.fn();
+        const manager = new StorageManager({ logger: { warn } } as any);
+        const hash = await manager.allocateDirectoryHash(root, 1);
+        for (const [file, allowed] of [[inside, true], [outside, false]] as const) {
+            const handle = await fs.open(file, "r");
+            try {
+                await expect(manager.isDirectoryGrantHandleAllowed(manager.get(hash)!, handle)).resolves.toBe(allowed);
+            } finally {
+                await handle.close();
+            }
+        }
+        // Refused for where it is, not because the check could not be made.
+        expect(warn).not.toHaveBeenCalled();
     });
 
     it.runIf(process.platform === "darwin" || process.platform === "linux")("refuses a directory-grant read when the Windows handle resolver is unavailable", async () => {

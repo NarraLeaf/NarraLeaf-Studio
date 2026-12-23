@@ -3,6 +3,7 @@ import { RefreshCw } from "lucide-react";
 import { Button } from "@/lib/components/elements";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import { useWorkspace } from "../../../context";
 import { Services } from "@/lib/workspace/services/services";
 import { ProjectDependencyService } from "@/lib/workspace/services/core/ProjectDependencyService";
@@ -37,7 +38,7 @@ export function ProjectDependenciesSection({ uiService }: ProjectSectionProps) {
     const { t } = useTranslation();
     // The on-open resolve is a preview and writes no manifest, so the table stays live while frozen;
     // Rescan is the one that persists.
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const { context } = useWorkspace();
     const service = useMemo(
         () => context?.services.get<ProjectDependencyService>(Services.ProjectDependency) ?? null,

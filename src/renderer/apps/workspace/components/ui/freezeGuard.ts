@@ -3,9 +3,12 @@ import { useTranslation } from "@/lib/i18n";
 import type { ContextMenuDef } from "@/lib/components/elements/ContextMenu";
 import type { TranslationKey } from "@shared/i18n";
 import { freezeAllowsWrite, type WorkspaceFreezeReason } from "@/lib/app/writeFreeze";
+import { heldUntil } from "@/lib/workspace/services/teamDocs/teamHeldAssets";
+import { outsideTeamAreas, useTeamAreaLimit } from "@/lib/workspace/services/teamDocs/teamAreaLimit";
 import { useWorkspaceFreeze } from "../../hooks/useWorkspaceFrozen";
 import { useReadOnlyInspection } from "./readOnlyInspection";
 import { agentLockBlocking, useAgentEditorLocks } from "../../modules/agent/useAgentEditorLocks";
+import { useEditedAssetHeld } from "./editedAsset";
 
 /**
  * What a control inside an editor renders as while the workspace is frozen.
@@ -307,8 +310,16 @@ export function useFreezeGuard(scope?: string | readonly string[]): FreezeGuard 
     // from the status bar, which the sentence says.
     const agentLocked = agentLockBlocking(useAgentEditorLocks(), scope);
     const frozenByFreeze = isFreezeBlocking(freeze, scope);
+    // A fourth: a part of a team project this account may not edit, known before anything is tried.
+    const outsideAreas = outsideTeamAreas(useTeamAreaLimit(), scope);
+    // A fifth, about one asset: a teammate has locked the one these controls edit.
+    const held = useEditedAssetHeld();
     const reason = inspecting
         ? t("documentDiff.inspector.readOnly")
+        : outsideAreas && !frozenByFreeze
+            ? t("workspace.shell.freeze.unavailableArea")
+        : held !== null && !frozenByFreeze
+            ? t("workspace.shell.team.docs.refusedReasons.assetHeld", { name: held.name, until: heldUntil(held.until) })
         : agentLocked && !frozenByFreeze
             ? t(`workspace.agent.editorLock.reason.${agentLocked}`)
             : frozenReason;
@@ -316,6 +327,6 @@ export function useFreezeGuard(scope?: string | readonly string[]): FreezeGuard 
     // a new array on every render, and a guard rebuilt on every render is a new object for every
     // memo downstream to notice.
     const key = scope === undefined ? "" : typeof scope === "string" ? scope : scope.join("\n");
-    const frozen = inspecting || frozenByFreeze || agentLocked !== null;
+    const frozen = inspecting || frozenByFreeze || agentLocked !== null || outsideAreas || held !== null;
     return useMemo(() => makeFreezeGuard(frozen, reason), [frozen, reason, key]);
 }

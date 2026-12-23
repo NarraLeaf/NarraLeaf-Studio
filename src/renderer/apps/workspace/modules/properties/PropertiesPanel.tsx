@@ -132,6 +132,7 @@ import {
     type StoryMotionAssetSelection,
     type StoryMotionKeyframeSelection,
 } from "../story-motion/storyMotionTypes";
+import { EditedAsset } from "../../components/ui/editedAsset";
 import { ActionInspector } from "../story/scene-editor/StorySceneActionInspector";
 import { useStoryInspectorState } from "../story/scene-editor/storyInspectorBridge";
 import {
@@ -1785,7 +1786,9 @@ function AssetInspector({ schema, data }: {
     const writes = useMemo(() => ({ scope: assetLibraryFreezeScope() }), []);
     return (
         <InspectorWritesProvider value={writes}>
-            <PropertyEditor schema={schema} data={data} />
+            <EditedAsset assetId={data.asset.id}>
+                <PropertyEditor schema={schema} data={data} />
+            </EditedAsset>
         </InspectorWritesProvider>
     );
 }

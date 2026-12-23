@@ -53,6 +53,12 @@ type DevModeSession = {
     status: DevModeStatus;
     window: AppWindow<WindowAppType.DevMode> | null;
     windowReady: boolean;
+    /**
+     * Whether the page in the window has been sent a bundle or an error. A page that comes up while
+     * this is set is a reload of one that had, and what was sent went with the old page; see
+     * {@link DevModeManager.refillReloadedPage}.
+     */
+    pageServed: boolean;
     revision: number;
     watcher: FSWatcher | null;
     /** The asset library's own watch; see {@link watchSubtree}. Null when chokidar covers it. */
@@ -81,6 +87,8 @@ type DevModeSession = {
      * instruction by the time the recompiled documents arrive.
      */
     pendingStartStory: { token: number; storyId: string; sceneId: string; startBlockId?: string; snapshotId?: string } | null;
+    /** The last in-place start, kept after it is sent: what a reloaded page has to be told again. */
+    lastStartStory: DevModeSession["pendingStartStory"];
     /** Rises with each in-place launch, so the window can tell one request from the next. */
     startToken: number;
     reloadTimer: ReturnType<typeof setTimeout> | null;
@@ -513,6 +521,7 @@ export class DevModeManager {
                 ...(entry.blockId ? { startBlockId: entry.blockId } : {}),
                 ...(entry.snapshotId ? { snapshotId: entry.snapshotId } : {}),
             };
+            session.lastStartStory = session.pendingStartStory;
             await this.startOrFocusWindow(session);
             await this.compileAndSendBundle(session, "starting");
             if (!session.sourceRevision) {
@@ -586,6 +595,7 @@ export class DevModeManager {
             status: "starting",
             window: null,
             windowReady: false,
+            pageServed: false,
             revision: 0,
             watcher: null,
             assetWatcher: null,
@@ -594,6 +604,7 @@ export class DevModeManager {
             pendingBundle: null,
             pendingError: null,
             pendingStartStory: null,
+            lastStartStory: null,
             startToken: 0,
             reloadTimer: null,
             agentHold: null,
@@ -706,6 +717,7 @@ export class DevModeManager {
         }, {}, { appear: !session.agentHold ? "front" : hidden ? "hidden" : "behind" });
         session.window = window;
         session.windowReady = false;
+        session.pageServed = false;
         window.onClose(() => {
             // Also the workspace's cue to read the status again: it polls a running session only every
             // few seconds and relies on a console line to notice a change sooner. Sent before the
@@ -731,6 +743,10 @@ export class DevModeManager {
             this.emitVerbose(session, "Dev Mode window ready");
             if (session.agentHold || session.takenOver) {
                 this.sendAgentHold(session);
+            }
+            if (session.pageServed) {
+                this.refillReloadedPage(session);
+                return;
             }
             this.tryFlushPendingToDevWindow(session);
         });
@@ -793,6 +809,25 @@ export class DevModeManager {
                     closeRequestPending = false;
                 });
             return true;
+        });
+    }
+
+    /**
+     * Give a page that reloaded what the page before it had been given.
+     *
+     * The crash screen's "Reload window" loads the page again inside the same window, and so does a
+     * page that reloads itself. The new page starts with nothing: everything the session had to say
+     * was sent to the old one. Recompiled rather than sent again, because the crash screen says the
+     * window is rebuilt from the files on disk. The last in-place start goes with it, so the page
+     * opens on the row the author last pressed play on and not on what the window was first opened
+     * for.
+     */
+    private refillReloadedPage(session: DevModeSession): void {
+        session.pageServed = false;
+        session.pendingStartStory ??= session.lastStartStory;
+        this.emitVerbose(session, "the Dev Mode page reloaded; sending it the project again");
+        void this.reload(session.projectPath).catch(error => {
+            this.app.logger.error("[DevMode] refilling a reloaded page failed", error);
         });
     }
 
@@ -975,6 +1010,7 @@ export class DevModeManager {
             window.sendIpcEvent(IPCEventType.devModeControlError, { message: session.pendingError });
             this.emitVerbose(session, "sent error payload to Dev Mode window");
             session.pendingError = null;
+            session.pageServed = true;
         }
         // Before the bundle, always: the window has to be holding the instruction by the time the
         // revision it belongs to arrives, or it would treat that revision as an ordinary reload and
@@ -990,6 +1026,7 @@ export class DevModeManager {
             window.sendIpcEvent(IPCEventType.devModeControlReload, { revision: session.pendingBundle.revision });
             this.emitVerbose(session, `sent bundle payload to Dev Mode window: revision ${revision}`);
             session.pendingBundle = null;
+            session.pageServed = true;
         }
     }
 

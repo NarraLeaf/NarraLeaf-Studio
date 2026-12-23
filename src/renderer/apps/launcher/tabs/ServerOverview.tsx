@@ -15,10 +15,10 @@ import { ChevronRight, ListTodo } from "lucide-react";
 
 import { EmptyState } from "@/lib/components/elements";
 import { useTranslation } from "@/lib/i18n";
-import { listClients, teamCall, useTeamTopics, type TeamOutcome } from "@/lib/team";
+import { listClients, projectTitle, teamCall, useTeamTopics, type TeamOutcome } from "@/lib/team";
 import { TeamAvatar } from "@/lib/team/TeamAvatar";
 import { cn } from "@/lib/utils/cn";
-import { TeamMethod, type TeamTodo } from "@shared/types/team";
+import { TeamMethod, teamAccountTodosTopic, type TeamTodo } from "@shared/types/team";
 import type { VcsLocalRepository, VcsServerProject, VcsServerSession } from "@shared/types/vcs";
 
 import { localCopyOf } from "./localCopy";
@@ -68,7 +68,9 @@ export function ServerTodos({
             ? { ok: false, problem: { kind: "offline", detail: "todos.list answered no list" } }
             : { ok: true, value: todos };
     }, [remoteOrigin]);
-    const todos = useTeamTopics(remoteOrigin, NO_TOPICS, read);
+    const account = session.account.userId;
+    const topics = useMemo(() => [teamAccountTodosTopic(account)], [account]);
+    const todos = useTeamTopics(remoteOrigin, topics, read);
 
     const byId = useMemo(() => new Map((projects ?? []).map(project => [project.id, project])), [projects]);
     // Doing before open, then the nearest due date, then the newest: what to pick up next first.
@@ -109,7 +111,7 @@ export function ServerTodos({
                         onClick={() => project !== undefined && onPick(project)}
                         data-server-todo={todo.id}
                         data-tip={project !== undefined
-                            ? t(here !== null ? "launcher.projects.openNamed" : "launcher.servers.todos.cloneHint", { name: project.name })
+                            ? t(here !== null ? "launcher.projects.openNamed" : "launcher.servers.todos.cloneHint", { name: projectTitle(project) })
                             : undefined}
                         className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-left cursor-default transition-colors duration-150 hover:bg-fill disabled:hover:bg-transparent"
                     >
@@ -124,7 +126,7 @@ export function ServerTodos({
                             <span className="block truncate text-sm text-fg">{todo.title}</span>
                             <span className="flex gap-2 text-xs text-fg-subtle">
                                 <span className="min-w-0 truncate">
-                                    {project?.name ?? t("launcher.servers.todos.noProject")}
+                                    {project === undefined ? t("launcher.servers.todos.noProject") : projectTitle(project)}
                                 </span>
                                 <span className="shrink-0">{t(todo.status === "doing" ? "launcher.servers.todos.status.doing" : "launcher.servers.todos.status.open")}</span>
                                 {todo.dueAt !== undefined && (
@@ -228,7 +230,7 @@ export function ServerActiveProjects({
                         className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-left cursor-default transition-colors duration-150 hover:bg-fill"
                     >
                         <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm text-fg">{project.name}</span>
+                            <span className="block truncate text-sm text-fg">{projectTitle(project)}</span>
                             <span className="flex gap-2 text-xs text-fg-subtle">
                                 {online.length > 0 ? (
                                     <span className="min-w-0 truncate">

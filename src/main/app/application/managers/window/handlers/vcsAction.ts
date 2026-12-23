@@ -843,6 +843,9 @@ export class VcsDetachRecentProjectHandler extends IPCHandler<IPCEventType.vcsDe
  * project could name any repository on this disk that is not on a server yet, and the manager would
  * register it, point it at the author's server and send its whole history.
  *
+ * The launcher also puts a project it remembers on a server, which is asked for with no name and
+ * held to `requireIdleRecentProject` instead: one of the launcher's own rows, open nowhere.
+ *
  * The two are told apart to the manager as well: the launcher's publish is its own act - the author
  * picked that server and asked for a project on it - and is held to a project with no server yet,
  * while a project's window has the sign-in question put, even after a no. See the note at the top
@@ -862,6 +865,12 @@ export class VcsPublishProjectHandler extends IPCHandler<IPCEventType.vcsPublish
             // server the author picked there, which it was handed a grant on, and which the manager
             // holds to having no server yet.
             const own = windowProjectPath(window);
+            // No name is the launcher putting a project it remembers on a server, rather than one
+            // the wizard has just made for it: held to its own rows and to a project nobody has
+            // open, like every other act on a remembered project, and named after its app id.
+            if (own === null && name === "") {
+                return window.app.getVcsManager().publishLocalProject(requireIdleRecentProject(window, projectPath), remoteOrigin);
+            }
             const named = await requireWindowProjectOrWriteGrant(window, projectPath);
             return window.app.getVcsManager().publishProject(
                 named,

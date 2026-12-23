@@ -32,7 +32,7 @@ describe("which remembered projects are team projects", () => {
         const map = teamProjectsFrom([repository("/p/shared", ORIGIN)], []);
         expect(map.get(normalizeProjectPath("/p/shared"))).toEqual({
             remoteOrigin: ORIGIN,
-            server: "team.example.lan:41337",
+            server: "team.example.lan",
             connected: false,
         });
     });

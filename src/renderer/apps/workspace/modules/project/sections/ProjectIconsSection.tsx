@@ -6,6 +6,7 @@ import { controlButtonClass } from "@/lib/ui-editor/widget-modules/shared/chrome
 import { HelpTrigger } from "@/lib/help";
 import { useTranslation } from "@/lib/i18n";
 import { isDeferredWriteAllowed, useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import {
     DEFAULT_OPAQUE_BACKGROUND,
     MAX_ICON_INSET,
@@ -60,7 +61,7 @@ const TILE_SIZE = 60;
 
 export function ProjectIconsSection({ projectService, uiService, onConfigChange }: ProjectSectionProps) {
     const { t } = useTranslation();
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const [set, setSet] = useState<ProjectIconSet | null>(null);
     const [previews, setPreviews] = useState<Partial<Record<ProjectIconOutputId | "master", string>>>({});
     const [selected, setSelected] = useState<ProjectIconTarget | null>(null);

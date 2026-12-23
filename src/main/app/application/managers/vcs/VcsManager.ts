@@ -53,6 +53,7 @@ import {
 import { BaseApp } from "../../baseApp";
 import { Manager } from "../manager";
 import { getVcsAvailability, requireVcsBackend, type VcsBackend } from "./backend";
+import { readProjectConfigFromDir } from "../../utils/projectConfigFile";
 import { directoryHoldsNothing } from "../../utils/directoryHoldsNothing";
 // Type-only: erased at compile time, so no Lore module is reachable from here
 // at load time. See backend.ts for why that matters.
@@ -2170,6 +2171,10 @@ export class VcsManager extends Manager {
         await this.closeProject(projectPath);
         return this.serialize(projectPath, async () => {
             const backend = await this.requireBackend();
+            // A read that queued while the session was closing ran before this, and opened another
+            // on the address about to be replaced. Kept, it went on answering for the old one: a
+            // project just connected read as having no sign-in at its server.
+            await this.releaseOpened(projectKey(projectPath));
             await backend.writeRemote(root, url);
             if (!url || !repositoryId) {
                 this.app.logger.info("[Vcs] Disconnected from server", root);
@@ -3203,6 +3208,39 @@ export class VcsManager extends Manager {
     }
 
     /**
+     * Put a project that was made for this machine alone on a server, from outside it.
+     *
+     * What {@link publishProject} sends is the project's history, so what is on disk has to be in
+     * it first: a project under no version control is put under it, and one with changes no version
+     * holds has them recorded. Nothing of that is done for a server this installation cannot reach
+     * or for a project that already has one, both of which `publishProject` would refuse after it.
+     *
+     * Named after its app id, as a project the wizard makes for a server is.
+     */
+    public async publishLocalProject(projectPath: string, remoteOrigin: string): Promise<VcsPublishOutcome> {
+        const root = projectRoot(projectPath);
+        this.refuseDistrustedServerUse(root);
+        if (this.serverCredentials(remoteOrigin) === null) {
+            return { ok: false, problem: { kind: "no-token" } };
+        }
+        const name = (await readProjectConfigFromDir(root))?.identifier?.trim() ?? "";
+        if (name === "") throw new Error(`${root} has no app id to publish it under`);
+        if (readRepositoryId(root) === undefined) {
+            await this.initRepository(projectPath);
+        } else {
+            if (await this.getRemote(root) !== null) {
+                throw new Error(`${root} is already connected to a server`);
+            }
+            try {
+                await this.commitWithKind(projectPath, "commit", DEFAULT_COMMIT_MESSAGE, {});
+            } catch (error) {
+                if (!isNothingToCommit(error)) throw error;
+            }
+        }
+        return this.publishProject(root, remoteOrigin, name, { newProject: true });
+    }
+
+    /**
      * What one server says to do with a repository it already holds.
      *
      * Read off the session this installation stored when it last asked that server about
@@ -3914,17 +3952,23 @@ export class VcsManager extends Manager {
         // `sessionFor` yet, so both maps are still empty while a session is on its way.
         if (!session && !this.opening.has(key) && !this.operations.has(key)) return;
         this.sessions.delete(key);
-        return this.serialize(projectPath, async () => {
-            // An open that is in flight right now was started outside the queue, so it settles on
-            // its own rather than behind this task. Awaited for its settlement, not its value: a
-            // failed open has already released its own handle.
-            const opening = this.opening.get(key);
-            if (opening) await opening.catch(() => undefined);
-            const late = this.sessions.get(key);
-            this.sessions.delete(key);
-            if (session) await this.releaseSession(session);
-            if (late && late !== session) await this.releaseSession(late);
-        });
+        return this.serialize(projectPath, () => this.releaseOpened(key, session));
+    }
+
+    /**
+     * Release `known` and whatever else the project has open or opening. Run with exclusive access.
+     *
+     * An open that is in flight was started outside the queue, so it settles on its own rather than
+     * behind this. Awaited for its settlement, not its value: a failed open has already released
+     * its own handle.
+     */
+    private async releaseOpened(key: string, known?: VcsSession): Promise<void> {
+        const opening = this.opening.get(key);
+        if (opening) await opening.catch(() => undefined);
+        const late = this.sessions.get(key);
+        this.sessions.delete(key);
+        if (known) await this.releaseSession(known);
+        if (late && late !== known) await this.releaseSession(late);
     }
 
     /** The teardown itself, run with exclusive access to the project - see {@link closeProject}. */

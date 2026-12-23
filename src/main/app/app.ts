@@ -16,6 +16,7 @@ import { AppWindow, WindowConfig } from "./application/managers/window/appWindow
 import { describePermissionAsker } from "./application/managers/window/unattendedPrompt";
 import { DevModeManager } from "./application/managers/devMode/DevModeManager";
 import { devModeNetworkPolicy, readProjectNetworkSettings } from "./application/managers/devMode/devModeNetworkPolicy";
+import { devModeScriptDirectory } from "./application/managers/devMode/previewLocalFiles";
 import { holdBackWebRtc } from "./application/managers/devMode/webRtcPolicy";
 import { watchFrameInput } from "./application/managers/window/frameInput";
 import { withFrameFocusHeld } from "./application/managers/window/frameFocus";
@@ -1929,8 +1930,12 @@ export class App extends BaseApp {
     public async askServerSessionUse(projectPath: string, session: VcsServerSession): Promise<boolean | null> {
         const config = await readProjectConfigFromDir(projectPath).catch(() => null);
         const configuredName = typeof config?.name === "string" ? config.name.trim() : "";
-        // The address without its scheme: `team.example.lan:41337`, the way every server row reads.
-        const host = session.remoteOrigin.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\/+$/, "");
+        // The address people add the server by, the way every server row reads, and not the origin
+        // versions are kept at.
+        const auth = URL.canParse(session.authUrl) ? new URL(session.authUrl) : null;
+        const host = auth?.protocol === "https:"
+            ? `nlteam://${auth.hostname}:${auth.port || "443"}`
+            : session.remoteOrigin.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/\/+$/, "");
         const props: WindowProps[WindowAppType.ServerSessionPrompt] = {
             projectName: configuredName || path.basename(projectPath),
             projectPath,
@@ -2575,7 +2580,15 @@ export class App extends BaseApp {
         // initial document load and every subsequent game request is governed.
         const { allowHttp, allowlist } = await readProjectNetworkSettings(props.projectPath);
         const previewWebContentsId = window.win.webContents.id;
-        devModeNetworkPolicy.apply(previewWebContentsId, { allowHttp, allowlist });
+        devModeNetworkPolicy.apply(previewWebContentsId, {
+            allowHttp,
+            allowlist,
+            // The author's disk is not the game's: its own page, and the scripts compiled for it.
+            localFiles: {
+                files: [this.getAppEntry(WindowAppType.DevMode)],
+                directories: [devModeScriptDirectory(props.projectPath)],
+            },
+        });
         window.onClose(() => devModeNetworkPolicy.release(previewWebContentsId));
 
         try {

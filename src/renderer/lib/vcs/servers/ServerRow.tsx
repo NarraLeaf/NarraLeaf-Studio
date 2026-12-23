@@ -3,7 +3,7 @@ import React from "react";
 import { CONTROL_HEIGHT_CLASS, type ControlSize } from "@/lib/components/elements";
 import { cn } from "@/lib/utils/cn";
 import type { VcsServerSession } from "@shared/types/vcs";
-import { serverDisplayName, serverHost } from "./serverIdentity";
+import { serverAddress, serverDisplayName } from "./serverIdentity";
 
 /**
  * One server, as a row.
@@ -19,9 +19,8 @@ import { serverDisplayName, serverHost } from "./serverIdentity";
  * not change is the order things are read in: the name, then the address under it, then
  * whose account this is.
  *
- * **The address stays visible.** It is the identity every project, session and acceptance
- * script is keyed on, and a name is a label a deployment can change; a row that showed
- * only the name would be a row nobody can match against a project's remote. It is only
+ * **The address stays visible.** It is what a teammate adds the server by, and a name is a
+ * label a deployment can change. It is only
  * dropped where it would be printed twice - a server that gave no name reads as its
  * address, and that address is not repeated beneath itself.
  *
@@ -53,7 +52,7 @@ export function ServerRow({
     ...rest
 }: ServerRowProps) {
     const name = serverDisplayName(session);
-    const host = serverHost(session.remoteOrigin);
+    const host = serverAddress(session);
 
     const shell = cn(
         "flex items-center gap-3 rounded-md text-left text-fg-muted transition-colors duration-150 cursor-default",

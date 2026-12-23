@@ -20,11 +20,12 @@ import type { DocumentDiff } from "@shared/documents/diff";
 import { WorkspaceFreezeService } from "../core/WorkspaceFreezeService";
 import { ASSET_PAYLOAD_ROOT, liveDocumentPath } from "@shared/live/sharedDocuments";
 import { STORY_LIBRARY_PATH } from "@shared/authority/storyFiles";
-import { isProjectDocumentPath } from "@shared/authority/project";
+import { isProjectDocumentPath, type ProjectArea } from "@shared/authority/project";
 import { FsRejectErrorCode } from "@shared/types/os";
 import { ProjectNameConvention } from "../../project/nameConvention";
 import { TeamDocSync, type TeamDocNotice, type TeamDocState, type TeamDocView } from "./teamDocSync";
 import { TeamDocWiring } from "./teamDocWiring";
+import { setTeamAreaLimit } from "./teamAreaLimit";
 import type { TeamUnsharedFile, TeamUnsharedReason } from "./teamFileNames";
 import { NotificationType } from "../ui/types";
 import { createTeamFilePorts, resumeTeamTransfers } from "./teamFilePorts";
@@ -101,6 +102,16 @@ const DOCUMENT_SERVICES: readonly Services[] = [
     Services.VariableRegistry,
 ];
 
+/** How an attempt to put a personal copy back on its team project ended. */
+export type TeamReconnectOutcome =
+    | "connected"
+    /** This Studio holds no sign-in for the server. */
+    | "signed-out"
+    /** It holds one, and the author did not let this project use it. */
+    | "sign-in-unused"
+    | "unreachable"
+    | "failed";
+
 /** The id the partial freeze is armed under, so it can be told from a live session's. */
 const TEAM_FREEZE_SESSION = "team-documents";
 
@@ -135,6 +146,8 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
     /** Leaving a version's view, while the editors are reading the present again. */
     private leaving: Promise<void> | null = null;
     private stopFreezeWatch: (() => void) | null = null;
+    private stopServerWatch: (() => void) | null = null;
+    private beginning: Promise<void> | null = null;
     /** The workspace this is up for, or null once it has closed. */
     private openFor: WorkspaceContext | null = null;
     /** Set while the project is a personal copy of a team project: where it came from. */
@@ -156,6 +169,12 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
             });
         }
         this.openFor = ctx;
+        // A project that did not use a sign-in for its server when it opened begins to be followed
+        // the moment it does. Until then every edit stays on this disk, and nothing said so.
+        this.stopServerWatch = ctx.services.get<VersionControlService>(Services.VersionControl).onServerChanged(() => {
+            if (this.sync !== null || this.beginning !== null || this.detached !== null || this.openFor !== ctx) return;
+            void this.begin(ctx).catch(error => console.warn("[TeamDocuments] could not follow the project", error));
+        });
         // Not awaited: following the project may wait on a network, and the workspace must not.
         void this.readDetached(ctx).then(() => this.begin(ctx)).catch(error => {
             console.warn("[TeamDocuments] could not follow the project", error);
@@ -164,6 +183,8 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
 
     public override dispose(ctx: WorkspaceContext): void {
         this.openFor = null;
+        this.stopServerWatch?.();
+        this.stopServerWatch = null;
         this.stopFreezeWatch?.();
         this.stopFreezeWatch = null;
         try {
@@ -180,6 +201,7 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         void this.sync?.stop();
         this.sync = null;
         this.target = null;
+        setTeamAreaLimit(null);
         this.emit();
     }
 
@@ -389,6 +411,7 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         const stopped = this.sync?.stop();
         this.sync = null;
         this.target = null;
+        setTeamAreaLimit(null);
         await stopped;
         const reason = freeze.getReason();
         if (reason?.kind === "live-session" && reason.session === TEAM_FREEZE_SESSION) {
@@ -419,24 +442,33 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
      * Put a personal copy back on the team project it came from. Everything changed since the copy
      * was made is sent as an offline replay is: the stories row by row, every other file whole,
      * each against what the copy and the server last agreed. Collisions come back as conflicts.
+     *
+     * **It asks for the sign-in before it changes anything.** Making the copy took this project's
+     * answer about the server's account with it, so reconnecting always starts from a project that
+     * has not said it uses one. Left to the first request that needed it, the question came up in
+     * the middle, and an author who closed it was left with an address, no sign-in and nothing
+     * said. Asked first, "no" leaves the copy as it was. Until the project is followed again it
+     * stays a personal copy, so the way back is there for another try.
      */
-    public async reconnect(): Promise<boolean> {
+    public async reconnect(): Promise<TeamReconnectOutcome> {
         const ctx = this.getContext();
         const detached = this.detached;
-        if (detached === null || this.sync !== null) return false;
+        if (detached === null || this.sync !== null) return "failed";
         const version = ctx.services.get<VersionControlService>(Services.VersionControl);
-        const stores = ctx.services.get<ServiceAssetsService>(Services.ServiceAssets);
-        const read = await stores.readStore<TeamDocStore>(STORE);
-        if (!read.ok || !read.data || read.data.version !== 1) return false;
+        const origin = parseVcsRemoteUrl(detached.remote)?.origin;
+        if (origin === undefined) return "failed";
+        const standing = await version.useServerSession(origin);
+        if (standing.session === null) {
+            return standing.available === null ? "signed-out" : "sign-in-unused";
+        }
         await ctx.services.get<StoryService>(Services.Story).flushPendingChanges();
         await version.commit({ message: "Back to the team project" }).catch(() => undefined);
         await version.setRemote(detached.remote);
-        const { detached: _gone, ...rest } = read.data;
-        await stores.writeStore(STORE, rest, storeWrite("workspace.shell.save.stores.teamDocs", "notRetried"));
+        await this.begin(ctx);
+        if (this.sync === null) return "unreachable";
         this.detached = null;
         this.emit();
-        await this.begin(ctx);
-        return this.sync !== null;
+        return "connected";
     }
 
     private async readDetached(ctx: WorkspaceContext): Promise<void> {
@@ -446,11 +478,19 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         if (this.detached !== null) this.emit();
     }
 
-    /** Keep what the project holds as it opens, so what is edited before it is followed is sent. See `openTeamDocState`. */
+    /**
+     * Keep what the project holds as it opens, so what is edited before it is followed is sent. See
+     * `openTeamDocState`.
+     *
+     * A personal copy too. One made in the launcher of a project last closed online has no record of
+     * what the two sides agreed but the copy itself, as it stands the first time it is opened. Left
+     * unrecorded, going back to the team project took the edits made since for what was agreed: they
+     * were never sent, and the project said it was in step.
+     */
     private async openState(ctx: WorkspaceContext): Promise<void> {
         const read = await ctx.services.get<ServiceAssetsService>(Services.ServiceAssets).readStore<TeamDocStore>(STORE);
         const store = read.ok ? read.data : null;
-        if (!store || store.version !== 1 || store.detached !== undefined || store.state.seq < 0 && store.state.offline === undefined) {
+        if (!store || store.version !== 1 || store.state.seq < 0 && store.state.offline === undefined) {
             return;
         }
         const story = ctx.services.get<StoryService>(Services.Story);
@@ -465,11 +505,11 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
             apply: (document, op) => wiring.apply(document, op),
             files: createTeamFilePorts(ctx, target),
         });
-        if (state !== store.state) await this.saveState(ctx, store.project, state);
+        if (state !== store.state) await this.saveState(ctx, store.project, state, store.detached);
     }
 
-    private saveState(ctx: WorkspaceContext, project: string, state: TeamDocState): Promise<void> {
-        const store: TeamDocStore = { version: 1, project, state };
+    private saveState(ctx: WorkspaceContext, project: string, state: TeamDocState, detached?: TeamDocStore["detached"]): Promise<void> {
+        const store: TeamDocStore = { version: 1, project, state, ...(detached === undefined ? {} : { detached }) };
         return writeTeamDocStore(
             ctx.services.get<FileSystemService>(Services.FileSystem),
             ctx.project.resolve(ProjectNameConvention.StudioServices),
@@ -485,7 +525,15 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         return store?.version === 1 && store.project === project && (store.state.seq >= 0 || store.state.offline !== undefined);
     }
 
-    private async begin(ctx: WorkspaceContext): Promise<void> {
+    /** Follow the project, once at a time: asked again while it is under way, the first one answers. */
+    private begin(ctx: WorkspaceContext): Promise<void> {
+        this.beginning ??= this.follow(ctx).finally(() => {
+            this.beginning = null;
+        });
+        return this.beginning;
+    }
+
+    private async follow(ctx: WorkspaceContext): Promise<void> {
         const version = ctx.services.get<VersionControlService>(Services.VersionControl);
         const info = await version.getInfo();
         const remote = info === null ? null : await version.getRemote();
@@ -714,6 +762,10 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
      */
     private freezeKey = "";
     private async armFreeze(ctx: WorkspaceContext): Promise<void> {
+        // Which parts are theirs, for an editor the owners keep to some. Not a freeze, so it stands
+        // whatever freeze is up.
+        const view = this.sync?.getView() ?? null;
+        setTeamAreaLimit(view?.mayEdit === true ? view.areas ?? null : null);
         const freeze = ctx.services.get<WorkspaceFreezeService>(Services.WorkspaceFreeze);
         const current = freeze.getReason();
         const ours = current?.kind === "live-session" && current.session === TEAM_FREEZE_SESSION;
@@ -721,7 +773,7 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
             // Another freeze is up - a version on screen, a merge, a takeover - and outranks this one.
             return;
         }
-        const readOnly = this.sync !== null && !this.sync.getView().mayEdit;
+        const readOnly = view !== null && !view.mayEdit;
         if (!readOnly) {
             this.freezeKey = "";
             if (ours) freeze.thaw();
@@ -739,29 +791,13 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
     private notify(ctx: WorkspaceContext, notice: TeamDocNotice): void {
         const notifications = ctx.services.get<UIService>(Services.UI).notifications;
         switch (notice.kind) {
-            case "refused":
-                if (notice.reason === "area") {
-                    const allowed = (this.sync?.getView().areas ?? [])
-                        .map(area => translate(`workspace.shell.team.docs.areaNames.${area}`))
-                        .join(", ");
-                    notifications.warning(
-                        translate("workspace.shell.team.docs.areaRefused"),
-                        translate("workspace.shell.team.docs.areaRefusedDetail", { areas: allowed || "-" }),
-                    );
-                    return;
-                }
-                if (notice.reason === "syncing") {
-                    notifications.warning(
-                        translate("workspace.shell.team.docs.syncingRefused"),
-                        translate("workspace.shell.team.docs.syncingRefusedDetail"),
-                    );
-                    return;
-                }
-                notifications.warning(
-                    translate(notice.withdrawn ? "workspace.shell.team.docs.refusedWithdrawn" : "workspace.shell.team.docs.refused"),
-                    refusalDetail(notice.reason, notice.detail),
-                );
+            case "refused": {
+                const said = this.refusal(notice);
+                // One card per sentence, moved up and counted when it is said again: an edit that
+                // reaches several files is refused once per file, for the same reason each time.
+                notifications.show({ type: NotificationType.Warning, ...said, coalesceKey: `team-refused|${said.message}|${said.detail}` });
                 return;
+            }
             case "restored":
                 notifications.info(translate("workspace.shell.team.docs.restored", { by: notice.by ?? "" }));
                 return;
@@ -778,7 +814,8 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
                 );
                 return;
             case "local-kept":
-                notifications.info(translate("workspace.shell.team.docs.localKept"), notice.revision);
+                // Under the name it was kept by, which is how it reads in the history it is in.
+                notifications.info(translate("workspace.shell.team.docs.localKept"), translate("workspace.shell.team.docs.localKeptCommit"));
                 return;
             case "local-keep-failed":
                 notifications.warning(translate("workspace.shell.team.docs.localKeepFailed"), notice.detail);
@@ -795,10 +832,43 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         }
     }
 
+    /** Why an edit was not taken, in the reader's language. */
+    private refusal(notice: Extract<TeamDocNotice, { kind: "refused" }>): { message: string; detail: string } {
+        if (notice.reason === "area" || notice.detail !== undefined && AREA_REFUSAL.test(notice.detail)) {
+            return {
+                message: translate("workspace.shell.team.docs.areaRefused"),
+                detail: translate("workspace.shell.team.docs.areaRefusedDetail", { areas: areaNames(this.sync?.getView().areas ?? []) || "-" }),
+            };
+        }
+        if (notice.reason === "syncing") {
+            return {
+                message: translate("workspace.shell.team.docs.syncingRefused"),
+                detail: translate("workspace.shell.team.docs.syncingRefusedDetail"),
+            };
+        }
+        const held = notice.detail === undefined ? null : HELD_ASSET.exec(notice.detail);
+        return {
+            message: translate(notice.withdrawn ? "workspace.shell.team.docs.refusedWithdrawn" : "workspace.shell.team.docs.refused"),
+            detail: held === null
+                ? refusalDetail(notice.reason, notice.detail)
+                : translate("workspace.shell.team.docs.refusedReasons.assetHeld", { name: held[1]!, until: new Date(held[2]!).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) }),
+        };
+    }
+
     private emit(): void {
         const view = this.getView();
         for (const listener of this.listeners) listener(view);
     }
+}
+
+/** How the server says an edit is outside the areas this account was given. */
+const AREA_REFUSAL = /\byou may not edit (?:the \w+|every area) of this project$/;
+/** How it says a teammate holds the asset an edit is about: who, and until when. */
+const HELD_ASSET = /^(.+) holds asset \S+ until (\S+)$/;
+
+/** The parts of a project by name, in the order the project lists them. */
+export function areaNames(areas: readonly ProjectArea[]): string {
+    return areas.map(area => translate(`workspace.shell.team.docs.areaNames.${area}`)).join(translate("workspace.shell.team.docs.areaSeparator"));
 }
 
 /** The server's reason for refusing an edit, as the author reads it - with what it said, when it said more. */
@@ -806,6 +876,7 @@ const REFUSAL_REASON_KEYS: Readonly<Record<string, TranslationKey>> = {
     "nothing-there": "workspace.shell.team.docs.refusedReasons.nothingThere" as TranslationKey,
     conflict: "workspace.shell.team.docs.refusedReasons.conflict" as TranslationKey,
     rejected: "workspace.shell.team.docs.refusedReasons.rejected" as TranslationKey,
+    refused: "workspace.shell.team.docs.refusedReasons.role" as TranslationKey,
     unreachable: "workspace.shell.team.docs.refusedReasons.unreachable" as TranslationKey,
 };
 

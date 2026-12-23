@@ -359,7 +359,7 @@ export const settings = {
         },
         teamLatencyVisible: {
             label: "顯示 Team 伺服器延遲",
-            description: "在狀態列的伺服器名稱旁顯示到 Team 伺服器的往返延遲"
+            description: "延遲較高時，在狀態列的伺服器名稱旁顯示到 Team 伺服器的往返延遲"
         },
         titleBarSearchVisible: {
             label: "顯示標題列搜尋框",
@@ -465,7 +465,8 @@ export const settings = {
         signIn: "登入",
         signingIn: "正在登入…",
         addressLabel: "伺服器位址",
-        addressPlaceholder: "nlteam://studio.example.lan:54080",
+        addressPlaceholder: "studio.example.lan:54080",
+        addressHint: "由伺服器管理員提供，以 nlteam:// 開頭，可省略該前綴",
         reached: "{address} 上的伺服器是 {name}",
         changeAddress: "變更位址",
         replaces: "本機已在該伺服器以 {name} 的身份登入，繼續登入將取代該帳號",
@@ -504,9 +505,10 @@ export const settings = {
         signInRefused: "伺服器未接受該使用者名稱和密碼",
         signInUnavailable: "本機無法使用密碼登入",
         codeLabel: "驗證碼",
-        codeLead: "該帳號還需要驗證器應用程式裡的 6 位驗證碼",
-        signInBadCode: "驗證碼不對，請輸入驗證器裡目前顯示的那一個",
-        signInNeedsEnrollment: "伺服器要求兩步驗證，請先在網頁主控台的“安全”裡設定好，再回來登入",
+        codeLead: "輸入該帳號的驗證器應用程式顯示的 6 位驗證碼",
+        signInBadCode: "驗證碼不正確",
+        signInNeedsEnrollment: "該伺服器要求兩步驗證，此帳號尚未設定",
+        openSecurity: "在網頁控制台中設定",
         noAccount: "{name} 不簽發帳號，無法新增。請向其管理員索取帳號",
         joined: {
             title: "已新增伺服器",
@@ -518,7 +520,7 @@ export const settings = {
         probe: {
             unreachable: "該位址沒有回應",
             notAServer: "該位址有回應，但不是 NarraLeaf Team 伺服器",
-            notAnAddress: "這不是伺服器位址，伺服器位址以 nlteam:// 開頭",
+            notAnAddress: "不是伺服器位址，格式應為 nlteam://studio.example.lan:54080",
             untrusted: "該位址的伺服器未被信任",
             failed: "無法檢查該位址"
         },

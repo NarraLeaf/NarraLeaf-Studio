@@ -703,6 +703,31 @@ describe("the handlers that reach a server", () => {
             expect(manager.publishProject).not.toHaveBeenCalled();
         });
 
+        it("puts a project the launcher remembers on a server, by its row and only while nothing has it open", async () => {
+            const { window, manager } = makeServerWindow(undefined, []);
+            const publishLocalProject = vi.fn().mockResolvedValue({ ok: true });
+            Object.assign(manager, { publishLocalProject });
+            const launcher = window as unknown as { getWindowType: () => string; app: Record<string, unknown> };
+            launcher.getWindowType = () => "launcher";
+            let open: unknown = null;
+            Object.assign(launcher.app, {
+                globalState: { recentlyOpened: { list: () => [{ name: "Mine", path: mine, openedAt: 0 }] } },
+                findWorkspaceForProject: () => open,
+                projectHeldElsewhere: () => false,
+            });
+            const publish = (projectPath: string) => new VcsPublishProjectHandler()
+                .handle(window, { projectPath, remoteOrigin: "lore://server.example:7000", name: "" });
+
+            expect((await publish(mine)).success).toBe(true);
+            expect(publishLocalProject).toHaveBeenCalledWith(mine, "lore://server.example:7000");
+
+            expect((await publish(theirs)).success).toBe(false);
+            open = {};
+            expect((await publish(mine)).code).toBe("recent-project-open");
+            expect(publishLocalProject).toHaveBeenCalledTimes(1);
+            expect(manager.publishProject).not.toHaveBeenCalled();
+        });
+
         it("publishes only its own project from a window that has one", async () => {
             const { window, manager } = makeServerWindow(mine);
 

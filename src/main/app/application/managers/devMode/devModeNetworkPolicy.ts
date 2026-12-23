@@ -12,6 +12,7 @@ import {
 } from "@shared/types/networkAllowlist";
 import { AppHost, AppProtocol } from "@shared/types/constants";
 import { decidePluginFrameRequest, isPluginFrameHost } from "../protocol/pluginFrame";
+import { isLocalPathOpenToPreview, localFilePathOf, type PreviewLocalFiles } from "./previewLocalFiles";
 
 /**
  * Remote URL schemes a preview game must never reach when HTTP is disallowed.
@@ -51,6 +52,13 @@ const LOCAL_ONLY_CSP = [
 ].join("; ");
 
 /**
+ * Local files. Only a preview's requests are ever refused on it (see `PreviewLocalFiles`); it is
+ * in the listener's filter for the reason `app://` is, and costs the other windows nothing: a
+ * Studio page asks for one local file, itself.
+ */
+const LOCAL_FILE_URL_PATTERN = "file:///*";
+
+/**
  * Studio's own protocol. Only requests a plugin frame makes are ever refused on it (see
  * `guardPluginFrames`); it is in the listener's filter because that is the one place Electron
  * lets a request be refused by who is asking rather than by what is asked for.
@@ -74,6 +82,12 @@ export type PreviewNetworkPolicy = {
      * still means nothing remote at all, and HTTP on with a list means only what is on it.
      */
     allowlist?: NetworkAllowlist;
+    /**
+     * The local files this preview loads by `file:` address. Stated, every other local file is
+     * refused it, whatever the project's network settings are: they are about the network, and
+     * this is the author's disk.
+     */
+    localFiles?: PreviewLocalFiles;
 };
 
 /**
@@ -153,8 +167,8 @@ class DevModeNetworkPolicyManager {
         this.pluginFrameHosts.set(webContentsId, resolve);
         this.install(electronSession.defaultSession);
         // Only now does the listener need to see Studio's own protocol. Until a window hosts
-        // plugin frames it is registered for remote addresses alone, so every asset an editor or
-        // a preview loads stays off this path entirely.
+        // plugin frames it is registered for remote addresses and local files alone, so every
+        // asset an editor or a preview loads - all of them over `app://` - stays off this path.
         this.listenForRequests(electronSession.defaultSession, true);
     }
 
@@ -214,6 +228,31 @@ class DevModeNetworkPolicyManager {
             current = current.parent;
         }
         return false;
+    }
+
+    /**
+     * Whether a request for a local file is one its window may not make.
+     *
+     * Only a preview that states its local files is ever refused one; every other window, and a
+     * request that names no window, is answered as it always was.
+     *
+     * Asked twice: of the address as it is spelled, and then of where that path really is, so a
+     * link planted inside the scripts folder does not make the rest of the disk part of it. A
+     * path that cannot be resolved - nothing is there, or it lies inside Studio's own archive -
+     * is judged on its spelling alone, and loads nothing it should not: there is nothing there.
+     */
+    private async isLocalFileRefused(scope: PreviewLocalFiles, url: string): Promise<boolean> {
+        const target = localFilePathOf(url);
+        if (target === null || !isLocalPathOpenToPreview(target, scope)) {
+            return true;
+        }
+        const real = (value: string) => fs.realpath(value).catch(() => value);
+        const [realTarget, files, directories] = await Promise.all([
+            real(target),
+            Promise.all(scope.files.map(real)),
+            Promise.all(scope.directories.map(real)),
+        ]);
+        return !isLocalPathOpenToPreview(realTarget, { files, directories });
     }
 
     /** A preview confined to the app protocol: no remote request of any kind leaves it. */
@@ -292,8 +331,24 @@ class DevModeNetworkPolicyManager {
         }
         const seesApp = this.appAwareSessions.has(session);
         session.webRequest.onBeforeRequest(
-            { urls: seesApp ? [...BLOCKED_REMOTE_URL_PATTERNS, APP_URL_PATTERN] : BLOCKED_REMOTE_URL_PATTERNS },
+            { urls: [...BLOCKED_REMOTE_URL_PATTERNS, LOCAL_FILE_URL_PATTERN, ...(seesApp ? [APP_URL_PATTERN] : [])] },
             (details, callback) => {
+                if (details.url.startsWith("file:")) {
+                    // The author's disk, not the network: nothing below applies to it, and only
+                    // a preview is ever refused any of it.
+                    const scope = details.webContentsId === undefined
+                        ? undefined
+                        : this.policies.get(details.webContentsId)?.localFiles;
+                    if (!scope) {
+                        callback({});
+                        return;
+                    }
+                    void this.isLocalFileRefused(scope, details.url).then(
+                        refused => callback({ cancel: refused }),
+                        () => callback({ cancel: true }),
+                    );
+                    return;
+                }
                 // Asked first, and for remote addresses too: a plugin frame is refused them by
                 // this before the window's own policy is consulted, so what a frame may reach
                 // never depends on how the window around it is configured.

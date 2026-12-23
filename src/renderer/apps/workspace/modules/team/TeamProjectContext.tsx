@@ -1,9 +1,10 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { useTeamProject, type TeamProjectSurface } from "../../hooks/useTeamProject";
 import { isVersionSurfaceVisible } from "../../components/layout/versionRailModel";
 import type { VersionSurface } from "../../hooks/useVersionSurface";
 import { useActiveEditorTab } from "../../hooks/useUIService";
-import { teamEditingDocument } from "./teamEditing";
+import { useTeamEditingRow } from "./TeamEditingPeers";
+import { teamEditingDocument, teamEditingValue } from "./teamEditing";
 
 /**
  * This project's server as a live source, opened once for the whole window.
@@ -38,6 +39,18 @@ const NOTHING: TeamProjectSurface = {
     refresh: () => undefined,
 };
 
+/** Long enough that walking down a scene with the arrow keys is one announcement rather than twenty. */
+const ROW_SETTLE_MS = 400;
+
+function useSettled<T>(value: T, delayMs: number): T {
+    const [settled, setSettled] = useState(value);
+    useEffect(() => {
+        const timer = window.setTimeout(() => setSettled(value), delayMs);
+        return () => window.clearTimeout(timer);
+    }, [value, delayMs]);
+    return settled;
+}
+
 const TeamProjectContext = createContext<TeamProjectSurface>(NOTHING);
 
 export function TeamProjectProvider({ surface, children }: {
@@ -52,7 +65,7 @@ export function TeamProjectProvider({ surface, children }: {
     const team = useTeamProject(
         followed ? surface.remote : null,
         followed ? surface.repositoryId : null,
-        teamEditingDocument(tab),
+        useSettled(teamEditingValue(teamEditingDocument(tab), useTeamEditingRow()), ROW_SETTLE_MS),
     );
     return <TeamProjectContext.Provider value={team}>{children}</TeamProjectContext.Provider>;
 }

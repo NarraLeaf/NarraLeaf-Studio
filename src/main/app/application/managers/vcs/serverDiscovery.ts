@@ -80,11 +80,16 @@ export interface ServerEndpoint {
  * Host and port and nothing else: a path, a query or a user name in an address means the
  * author has pasted something that is not the address they were given - a browser URL, most
  * likely - and quietly ignoring the extra would connect somewhere they did not name.
+ *
+ * `host:port` with no scheme is the same address with its first word left off, and is read as one:
+ * there is nothing else a host typed where a server is asked for could be. Another scheme is not:
+ * `https://` names another port than `nlteam://` does when none is written.
  */
 export function parseServerAddress(address: string): ServerEndpoint | null {
     let parsed: URL;
     try {
-        parsed = new URL(address.trim());
+        const typed = address.trim();
+        parsed = new URL(typed === "" || typed.includes("://") ? typed : `${SERVER_SCHEME}//${typed}`);
     } catch {
         return null;
     }

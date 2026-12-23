@@ -384,7 +384,7 @@ export const settings = {
         },
         teamLatencyVisible: {
             label: "Show Team server latency",
-            description: "The round trip to the Team server, beside its name in the status bar.",
+            description: "The round trip to the Team server, beside its name in the status bar while it is slow.",
         },
         titleBarSearchVisible: {
             label: "Show title bar search box",
@@ -511,7 +511,8 @@ export const settings = {
         // The one thing an author is handed. Every other address is behind it, including
         // the `lore://` remote, which is stored and never named to anybody.
         addressLabel: "Server address",
-        addressPlaceholder: "nlteam://studio.example.lan:54080",
+        addressPlaceholder: "studio.example.lan:54080",
+        addressHint: "The server administrator gives out this address. It begins with nlteam://, which can be left out",
         // What the address turned out to be, on the step that asks who you are there. It
         // names the server rather than narrating the request that found it: the reader is
         // deciding whether this is the one they meant, not reading a log of the attempt.
@@ -561,9 +562,10 @@ export const settings = {
         signInRefused: "The server did not accept that username and password.",
         signInUnavailable: "This installation cannot sign in with a password.",
         codeLabel: "Code",
-        codeLead: "This account also signs in with the 6-digit code from its authenticator app.",
-        signInBadCode: "That code is not right. Enter the one your authenticator shows now.",
-        signInNeedsEnrollment: "This server requires two-step sign-in. Set it up under Security in the web console, then sign in here.",
+        codeLead: "Enter the 6-digit code from the authenticator app of this account",
+        signInBadCode: "The code is not correct",
+        signInNeedsEnrollment: "This server requires two-step sign-in, and this account has not set it up",
+        openSecurity: "Set up in the web console",
         // The server answered but issues no accounts, and an account is what Studio stores.
         // Said rather than hidden: the absence of an entry afterwards is otherwise
         // indistinguishable from a failure.
@@ -583,7 +585,7 @@ export const settings = {
         probe: {
             unreachable: "Nothing answered at that address.",
             notAServer: "The server at that address is not a NarraLeaf Team server.",
-            notAnAddress: "That is not a server address. A server address begins with nlteam://.",
+            notAnAddress: "Not a server address. A server address looks like nlteam://studio.example.lan:54080",
             untrusted: "The server at that address was not trusted.",
             failed: "That address could not be checked.",
         },

@@ -350,6 +350,8 @@ export interface VersionSurface {
      * machine has no account on a server it is signed in to.
      */
     availableSession: VcsServerSession | null;
+    /** The author said this project does not use {@link availableSession}, rather than never having been asked. */
+    availableDeclined: boolean;
     /**
      * Ask whether this project uses {@link availableSession}, in Studio's own window, and read
      * where that leaves it. Resolves once the author has answered or closed the question.
@@ -416,6 +418,7 @@ export function useVersionSurface(): VersionSurface {
     const [syncState, setSyncState] = useState<VcsSyncState | null>(null);
     const [serverSession, setServerSession] = useState<VcsServerSession | null>(null);
     const [availableSession, setAvailableSession] = useState<VcsServerSession | null>(null);
+    const [availableDeclined, setAvailableDeclined] = useState(false);
     /** This project's repository id, as the server lists it. Null until the identity read lands. */
     const [repositoryId, setRepositoryId] = useState<string | null>(null);
     const [merge, setMerge] = useState<VcsMergeState | null>(null);
@@ -505,6 +508,7 @@ export function useVersionSurface(): VersionSurface {
             setRemoteUrl(null);
             setServerSession(null);
             setAvailableSession(null);
+            setAvailableDeclined(false);
             setRepositoryId(null);
             setMerge(null);
             return;
@@ -528,6 +532,7 @@ export function useVersionSurface(): VersionSurface {
         if (!alive.current) return;
         setServerSession(signedIn.session);
         setAvailableSession(signedIn.available);
+        setAvailableDeclined(signedIn.declined);
         // The whole identity in one pure read: the revision, the number `#4` is made of, and the
         // branch. A one-entry history read answered the first two just as cheaply and cannot answer
         // the third at all - the revision graph does not carry a branch name.
@@ -940,6 +945,7 @@ export function useVersionSurface(): VersionSurface {
         if (!alive.current) return;
         setServerSession(next.session);
         setAvailableSession(next.available);
+        setAvailableDeclined(next.declined);
     }, [services]);
 
     // Every surface on the window hears an answer to the sign-in question, not only the one whose
@@ -1020,6 +1026,7 @@ export function useVersionSurface(): VersionSurface {
             if (!alive.current) return;
             setServerSession(next.session);
             setAvailableSession(next.available);
+            setAvailableDeclined(next.declined);
             if (next.session !== null) setRemoteNeedsSignIn(false);
         } catch (thrown) {
             if (alive.current) setFailure(describeFailure(thrown));
@@ -1198,6 +1205,7 @@ export function useVersionSurface(): VersionSurface {
         remoteNeedsSignIn,
         serverSession,
         availableSession,
+        availableDeclined,
         useServerSession,
         repositoryId,
         signOutOfServer,

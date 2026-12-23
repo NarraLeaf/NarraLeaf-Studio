@@ -62,14 +62,15 @@ export const launcher = {
         team: {
             label: "团队项目",
             on: "{server} 上的团队项目",
-            signedOut: "已断开与 {server} 的连接",
+            signedOut: "未登录 {server}",
             listFailed: "无法读取团队项目：{reason}",
             gate: {
-                title: "无法打开团队项目",
-                message: "本机已断开与 {server} 的连接，无法打开此团队项目",
-                note: "转为个人项目会保留全部内容与版本历史，此后不再与服务器同步；删除会将项目文件夹移到{trash}",
+                title: "未登录 {server}",
+                message: "该项目保存在服务器上。不登录时仍可打开，修改仅保存在本机",
+                note: "转为个人项目会保留全部内容与版本历史，此后不再与服务器同步",
+                openAnyway: "不登录，直接打开",
+                signIn: "登录",
                 detach: "转为个人项目",
-                delete: "删除",
             },
             detachConfirm: {
                 title: "转为个人项目",
@@ -93,6 +94,16 @@ export const launcher = {
             details: "查看详情",
             detailsTitle: "项目详情",
             newOn: "在 {server} 上新建团队项目",
+            upload: {
+                action: "上传到 {server}…",
+                title: "上传到 {server}",
+                message: "{name} 将成为 {server} 上的团队项目。内容与版本历史会一并上传，本机的项目文件夹继续使用",
+                note: "上传后可在网页控制台中添加成员",
+                confirm: "上传",
+                busy: "正在上传…",
+                failed: "未能上传项目",
+                taken: "服务器上已有应用 ID 相同的项目",
+            },
             clone: {
                 action: "克隆",
                 hint: "克隆 {name}",
@@ -109,9 +120,10 @@ export const launcher = {
         // 只作提示与标签，不出现为可见文字。
         manage: "添加服务器",
         empty: {
-            title: "没有服务器",
-            description: "服务器上的项目会显示在这里",
+            title: "NarraLeaf Team",
+            description: "多人可通过 Team 服务器同时编辑同一个项目。服务器由团队自行部署，地址和账号由其管理员提供",
             action: "添加服务器",
+            guide: "部署服务器",
         },
         choose: "选择一台服务器",
         // 服务器名右侧那个图标的提示，也是它打开的那一屏的标题：列出已登录的服务器，点一台就换过去。
@@ -119,6 +131,8 @@ export const launcher = {
         newProject: "新建项目",
         loading: "正在读取项目列表",
         noProjects: "该服务器上暂无项目",
+        linkNotFound: "{server} 上没有链接中的项目，或当前账号无权查看",
+        linkEmpty: "{name} 在服务器上尚无内容",
         // 同一台服务器的两个视图，名字写在切换它们的标签条上。
         // 成员那一栏用的还是 people.title，两处是同一个词。
         tabs: {
@@ -188,8 +202,6 @@ export const launcher = {
             createdBy: "创建者",
             created: "创建于",
             lastVersion: "上一个版本",
-            // 只有服务器读过项目文件才会出现。这些数字都是服务器给的，没有一个是本机算出来的。
-            title: "标题",
             stage: "舞台",
             scenes: "场景",
             assets: "资产",
@@ -210,22 +222,6 @@ export const launcher = {
             // 这里不知道的是那份名单，不是它的长度。
             versionsUnavailable: "该项目的版本暂不可用",
             olderVersions: "更早的版本不在此显示",
-        },
-        discussion: {
-            title: "讨论",
-            empty: "该项目暂无讨论",
-            placeholder: "写一条留言",
-            add: "添加",
-            resolve: "标记为已解决",
-            reopen: "重新打开",
-            resolved: "已解决",
-            failed: "留言未发送",
-            unavailable: "无法读取该项目的讨论",
-            watch: "关注",
-            watching: "已关注",
-            watchHint: "项目有改动时通知我",
-            actionFailed: "未能完成，请检查与服务器的连接",
-            react: "添加表情回应",
         },
         forget: {
             action: "从该服务器移除",

@@ -15,6 +15,7 @@ import { IconButton, Select, type SelectOption } from "@/lib/components/elements
 import { useTranslation } from "@/lib/i18n";
 import type { TranslationKey } from "@shared/i18n/catalog";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import { AssetSelector } from "@/apps/workspace/modules/assets/components/AssetSelector";
 import { ColorPickerTrigger } from "@/apps/workspace/modules/properties/framework/fields/ColorPickerField";
 import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
@@ -48,7 +49,7 @@ export function ProjectLetterboxSection({
     onConfigChange,
 }: ProjectSectionProps) {
     const { t } = useTranslation();
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const frozen = freeze.writes();
     const stored = useMemo(() => normalizeLetterboxConfiguration(config.app?.letterbox), [config.app?.letterbox]);
     const { value: letterbox, commit } = useConfigSlice<LetterboxConfiguration>({

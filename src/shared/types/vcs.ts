@@ -628,7 +628,13 @@ export interface VcsServerProjectHistory {
 export interface VcsServerProject {
     /** The repository id, as the server and `loreserver` both hold it. */
     id: string;
+    /** What it is addressed by - the last part of {@link remote}. */
     name: string;
+    /**
+     * What it is called, which is what a list shows. Absent where nobody has said, and then the
+     * title the server read inside the project, or {@link name}, stands in for it.
+     */
+    title?: string;
     description: string;
     /** The account that made it, by username; absent for one since deleted. */
     createdBy?: string;

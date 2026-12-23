@@ -11,7 +11,8 @@ export const TEAM_AVATAR_VISIBLE_KEY = "ui.teamAvatar.visible";
 export const TEAM_AVATAR_VISIBLE_DEFAULT = true;
 
 /**
- * Whether the round trip to the Team server is shown beside its name in the status bar's Team cell.
+ * Whether the round trip to the Team server is timed: shown beside its name in the status bar's Team
+ * cell while it is slow, and in that cell's tooltip.
  * Read by `TeamStatusEntry`; while off, the server is not pinged at all.
  */
 export const TEAM_LATENCY_VISIBLE_KEY = "ui.teamLatency.visible";

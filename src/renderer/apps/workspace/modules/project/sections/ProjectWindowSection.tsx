@@ -21,6 +21,7 @@
 import { useMemo } from "react";
 import { useTranslation } from "@/lib/i18n";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
+import { PROJECT_SETTINGS_FREEZE_SCOPE } from "../projectSettingsFreeze";
 import { Switch } from "@/lib/components/elements";
 import { normalizeWindowConfiguration, type WindowConfiguration } from "@/lib/workspace/project/configuration";
 import { SettingShell } from "./settingRows";
@@ -35,7 +36,7 @@ export function ProjectWindowSection({
     onConfigChange,
 }: ProjectSectionProps) {
     const { t } = useTranslation();
-    const freeze = useFreezeGuard();
+    const freeze = useFreezeGuard(PROJECT_SETTINGS_FREEZE_SCOPE);
     const stored = useMemo(() => normalizeWindowConfiguration(config.app?.window), [config.app?.window]);
     // Three switches, each its own change: pressing one while another is still being written is two
     // decisions, and both are kept (see `useConfigSlice`).
