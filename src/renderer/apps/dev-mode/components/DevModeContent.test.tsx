@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useEffect } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DevModeBundle, DevModeEntry } from "@shared/types/devMode";
@@ -7,7 +8,12 @@ import type { ElementRendererRegistry } from "@/lib/ui-editor/runtime/ElementRen
 import { DevModeReadOnlyContext } from "../devModeReadOnly";
 import { DevModeContent } from "./DevModeContent";
 
-const harness = vi.hoisted(() => ({ fastForward: vi.fn(async () => undefined), warmupReady: true }));
+const harness = vi.hoisted(() => ({
+    fastForward: vi.fn(async () => undefined),
+    warmupReady: true,
+    /** What the game reports as it takes a bundle up, by revision - as a script that did not compile is. */
+    issuesByRevision: {} as Record<number, string>,
+}));
 
 vi.mock("@/lib/app/bridge", () => ({
     getInterface: () => ({
@@ -33,10 +39,22 @@ vi.mock("@/lib/ui-editor/runtime/game/surfacePuppetHosts", () => ({
     registerDevModePuppetHost: () => () => undefined,
 }));
 vi.mock("@/lib/ui-editor/runtime/app/GameApp", () => ({
-    GameApp: ({ renderFrame, renderOverlays }: {
+    GameApp: ({ host, renderFrame, renderOverlays }: {
+        host: {
+            bundle: { revision: number };
+            reportIssue?: (issue: { level: "error"; message: string }) => void;
+        };
         renderFrame: (context: unknown) => React.ReactNode;
         renderOverlays: (context: unknown) => React.ReactNode;
-    }) => <>{renderFrame({ activeSurface: { designSize: { width: 640, height: 480 } }, children: null })}{renderOverlays({
+    }) => {
+        const { bundle, reportIssue } = host;
+        useEffect(() => {
+            const message = harness.issuesByRevision[bundle.revision];
+            if (message) {
+                reportIssue?.({ level: "error", message });
+            }
+        }, [bundle.revision, reportIssue]);
+        return <>{renderFrame({ activeSurface: { designSize: { width: 640, height: 480 } }, children: null })}{renderOverlays({
         core: { debugSession: null, debug: { setVerboseCaptureEnabled: () => undefined }, scopeBridge: {} },
         activeSurface: { id: "main" },
         widgetRuntimeStore: {},
@@ -49,7 +67,8 @@ vi.mock("@/lib/ui-editor/runtime/app/GameApp", () => ({
         },
         saves: {},
         composite: {},
-    })}</>,
+    })}</>;
+    },
 }));
 vi.mock("@/lib/ui-editor/runtime/app/StageViewportFrame", () => ({
     StageViewportFrame: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -100,7 +119,7 @@ function content(
     />;
 }
 
-beforeEach(() => { harness.fastForward.mockClear(); harness.warmupReady = true; });
+beforeEach(() => { harness.fastForward.mockClear(); harness.warmupReady = true; harness.issuesByRevision = {}; });
 afterEach(cleanup);
 
 describe("DevModeContent", () => {
@@ -112,6 +131,23 @@ describe("DevModeContent", () => {
         view.rerender(<DevModeReadOnlyContext.Provider value={false}>{content()}</DevModeReadOnlyContext.Provider>);
         fireEvent.keyDown(window, { key: "ArrowRight", ctrlKey: true });
         expect(harness.fastForward).toHaveBeenCalledTimes(1);
+    });
+
+    it("lists what the game reports while it takes up a reloaded bundle, and drops it once fixed", () => {
+        const message = 'scripts/door.ts could not be compiled: scripts/door.ts:7:15: Unexpected "="';
+        harness.issuesByRevision = { 2: message };
+        const revision = (value: number) => ({ ...bundle, revision: value }) as DevModeBundle;
+        const view = render(content(surface, null, revision(1)));
+        fireEvent.click(screen.getByRole("button", { name: "Open preview debug tools menu" }));
+        fireEvent.click(screen.getByRole("menuitem", { name: "Issues" }));
+        expect(screen.queryByText(message)).toBeNull();
+
+        view.rerender(content(surface, null, revision(2)));
+        // In the panel, and in the strip that announces it.
+        expect(screen.getAllByText(message)).not.toHaveLength(0);
+
+        view.rerender(content(surface, null, revision(3)));
+        expect(screen.queryByText(message)).toBeNull();
     });
 
     it("reports a missing entry surface once the bundle has arrived", () => {
