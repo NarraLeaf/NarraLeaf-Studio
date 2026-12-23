@@ -52,6 +52,15 @@ export type TeamFilePorts = {
     collect(path: string, transfer: { transferId: string; digest: string; size: number }): Promise<Uint8Array | null>;
     /** The content files the project's asset records name and its folder does not have. */
     missingAssets?(): Promise<string[]>;
+    /**
+     * Put bytes aside under a name, outside everything the project shares, and read them back.
+     * For an asset's content the author replaced and the project has not taken: the file itself
+     * goes on following the project. A disk that keeps nothing aside answers null for every name.
+     */
+    keepAside?(name: string, bytes: Uint8Array): Promise<void>;
+    readAside?(name: string): Promise<Uint8Array | null>;
+    /** Let go of everything put aside but what is under these names. */
+    sweepAside?(keep: ReadonlySet<string>): Promise<void>;
     /** Be told of every write this window makes to a project file. */
     observe(listener: (path: string) => void): () => void;
 };
@@ -205,6 +214,36 @@ export function recordedDigests(shard: Uint8Array): Map<string, string> {
         out.set(`${ASSET_CONTENT_ROOT}/${splitAssetStorageId(id).join("/")}`, hash);
     }
     return out;
+}
+
+/**
+ * Asset records as `mine` has them, except for the assets whose content files are `files`: each of
+ * those as `theirs` has it, or not at all where `theirs` does not. Null when `mine` is not records.
+ *
+ * For records that are to stand over the project's while some of the bytes they describe cannot be
+ * had any more: a record of bytes nobody holds is worse than the record the project already has.
+ */
+export function recordsKeeping(mine: Uint8Array, theirs: Uint8Array | null, files: ReadonlySet<string>): Uint8Array | null {
+    const read = (bytes: Uint8Array | null): Record<string, unknown> | null => {
+        if (bytes === null) return {};
+        try {
+            const records: unknown = JSON.parse(new TextDecoder().decode(bytes));
+            return typeof records === "object" && records !== null && !Array.isArray(records) ? records as Record<string, unknown> : null;
+        } catch {
+            return null;
+        }
+    };
+    const kept = read(mine);
+    const from = read(theirs) ?? {};
+    if (kept === null) return null;
+    // Rebuilt rather than edited in place, so that no id - `__proto__` among them - is assigned through.
+    const out = new Map<string, unknown>();
+    for (const [id, record] of Object.entries(kept)) {
+        const file = isValidAssetStorageId(id) ? `${ASSET_CONTENT_ROOT}/${splitAssetStorageId(id).join("/")}` : null;
+        if (file === null || !files.has(file)) out.set(id, record);
+        else if (Object.hasOwn(from, id)) out.set(id, from[id]);
+    }
+    return new TextEncoder().encode(JSON.stringify(Object.fromEntries(out)));
 }
 
 /**

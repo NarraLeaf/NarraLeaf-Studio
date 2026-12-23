@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { bytesOf, changesSince, ChunkedFile, contentFor, isAssetMetadataPath, manifestOf, PRESENT, recordedDigests, surveySince, TEAM_FILE_READ_LIMIT, type TeamFilePorts } from "./teamFileSync";
+import { bytesOf, changesSince, ChunkedFile, contentFor, isAssetMetadataPath, manifestOf, PRESENT, recordedDigests, recordsKeeping, surveySince, TEAM_FILE_READ_LIMIT, type TeamFilePorts } from "./teamFileSync";
 
 describe("a file read from the server a chunk at a time", () => {
     const text = (value: string) => new TextEncoder().encode(value);
@@ -251,6 +251,26 @@ describe("an asset's content file, which keeps its path when its bytes are repla
             { path: IMAGE_FILE, bytes: text("pixels"), recorded: "h-image" },
             { path: SOUND_FILE, bytes: text("samples") },
         ]);
+    });
+
+    it("gives records as one side has them, but for the assets named: those as the other side has them", () => {
+        const read = (bytes: Uint8Array | null) => (bytes === null ? null : JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>);
+        const mine = text(shard({ [IMAGE]: { hash: "h-mine" }, [SOUND]: { hash: "h-sound" } }));
+        const theirs = text(shard({ [IMAGE]: { hash: "h-theirs" } }));
+        // Nothing named: every record is the first side's.
+        expect(read(recordsKeeping(mine, theirs, new Set()))).toEqual(read(mine));
+        // One named that the other side has: that record is theirs, and the rest is not touched.
+        expect(read(recordsKeeping(mine, theirs, new Set([IMAGE_FILE])))).toEqual(read(text(shard({ [IMAGE]: { hash: "h-theirs" }, [SOUND]: { hash: "h-sound" } }))));
+        // One named that the other side does not have, or when it has no records at all: no record of it.
+        expect(read(recordsKeeping(mine, theirs, new Set([SOUND_FILE])))).toEqual(read(text(shard({ [IMAGE]: { hash: "h-mine" } }))));
+        expect(read(recordsKeeping(mine, null, new Set([IMAGE_FILE, SOUND_FILE])))).toEqual({});
+        expect(read(recordsKeeping(mine, text("not json"), new Set([IMAGE_FILE])))).toEqual(read(text(shard({ [SOUND]: { hash: "h-sound" } }))));
+        // Not records: nothing to give.
+        expect(recordsKeeping(text("not json"), theirs, new Set([IMAGE_FILE]))).toBeNull();
+        expect(recordsKeeping(text("[]"), theirs, new Set())).toBeNull();
+        // An id that is no asset's is carried as it is, and none is assigned through.
+        const odd = recordsKeeping(text('{"__proto__":{"hash":"h"},"note":1}'), theirs, new Set([IMAGE_FILE]));
+        expect(new TextDecoder().decode(odd!)).toBe('{"__proto__":{"hash":"h"},"note":1}');
     });
 
     it("reads no digest for a folder of files, nor from a record that is not one", async () => {
