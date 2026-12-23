@@ -935,7 +935,8 @@ export class TeamDocSync {
         const files = this.ports.files;
         if (files === undefined || this.offlineBase?.files === undefined) return;
         const { [change.path]: _was, ...rest } = this.offlineBase.files;
-        const digest = change.bytes === null ? null : isAssetContentPath(change.path) ? PRESENT : await files.digest(change.bytes);
+        // An asset's content is agreed as its record states it, which is how the next look knows it.
+        const digest = change.bytes === null ? null : isAssetContentPath(change.path) ? change.recorded ?? PRESENT : await files.digest(change.bytes);
         this.offlineBase = { ...this.offlineBase, files: digest === null ? rest : { ...rest, [change.path]: digest } };
     }
 

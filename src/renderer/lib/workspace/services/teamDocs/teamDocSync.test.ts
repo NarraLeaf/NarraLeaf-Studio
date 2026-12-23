@@ -2054,6 +2054,70 @@ describe("following a team project", () => {
             for (let i = 0; i < 10; i += 1) await settle();
         };
 
+        describe("an asset's content, replaced where it is", () => {
+            // An asset's content file is named by the asset's id: replacing an image, or saving a text
+            // asset, writes new bytes at the same path. Its record states their digest.
+            const IMAGE = "00000000-0000-4000-8000-0000000000a1";
+            const OTHER = "00000000-0000-4000-8000-0000000000a2";
+            const CONTENT = "assets/content/00/00/00000000400080000000000000a1";
+            const IMAGES = "assets/assets.metadata.image.json";
+            /** The image records: `IMAGE` holding `pixels`, and whatever else is given. */
+            const records = (pixels: string, others: Record<string, unknown> = {}) => JSON.stringify({
+                [IMAGE]: { id: IMAGE, type: "image", name: "classroom", hash: `d:${pixels}` },
+                ...others,
+            });
+            /** A project that holds the one image, on the server and in each of these windows. */
+            const holding = (server: FakeServer, ...windows: Window[]) => {
+                server.files.set(IMAGES, records("old pixels"));
+                server.saved.set(CONTENT, "old pixels");
+                for (const window of windows) {
+                    window.disk.set(IMAGES, records("old pixels"));
+                    window.disk.set(CONTENT, "old pixels");
+                }
+            };
+            const puts = (server: FakeServer) => server.putsAsked.filter(path => path.startsWith("assets/"));
+
+            it("is sent when it was replaced offline, ahead of its record", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                holding(server, ada);
+                await ada.sync.start();
+                ada.setOnline(false);
+                await settle();
+
+                ada.writeFile(CONTENT, "new pixels");
+                ada.writeFile(IMAGES, records("new pixels"));
+                ada.setOnline(true);
+                await afterScan();
+
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+                expect(puts(server)).toEqual([CONTENT, IMAGES]);
+                expect(server.files.get(CONTENT)).toBe("new pixels");
+                expect(server.files.get(IMAGES)).toBe(records("new pixels"));
+                // Agreed now as its record states it: a second look finds nothing more to send.
+                ada.setOnline(false);
+                await settle();
+                ada.setOnline(true);
+                await afterScan();
+                expect(puts(server)).toEqual([CONTENT, IMAGES]);
+            });
+
+            it("is not sent again for a state a Studio before this one saved, which says only that it was there", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                holding(server, ada);
+                ada.state = {
+                    seq: 0,
+                    offline: { seq: 0, stories: { [STORY]: fresh() }, files: { [IMAGES]: `d:${records("old pixels")}`, [CONTENT]: "*" } },
+                    files: {},
+                };
+                await ada.sync.start();
+                await afterScan();
+                expect(ada.sync.getView().state).toBe("online");
+                expect(puts(server)).toEqual([]);
+            });
+        });
+
         describe("a file that did not come down", () => {
             const ASSET = "assets/content/aa/bb/ccddeeff00112233445566778899";
             const flushTurns = async () => { for (let i = 0; i < 40; i += 1) await Promise.resolve(); };
