@@ -1078,7 +1078,12 @@ export function createPluginViewHost(
             // It sits where the view says, scrolled half out of the frame included; what
             // is held to the frame is the part of it that is drawn.
             ? { ...state, clip: clampToFrame(state.clip ?? state.rect, origin) ?? { x: 0, y: 0, width: 0, height: 0 } }
-            : { ...state, rect: placeless ? null : clampToFrame(state.rect, origin) });
+            : {
+                ...state,
+                rect: placeless ? null : clampToFrame(state.rect, origin),
+                // Studio's own to say, and said each time: what the plugin sent says nothing of it.
+                ...(DIALOG_KINDS.has(state.kind) ? { asked: dialogTerms.get(state.id) === "asked" } : {}),
+            });
         entry.showStandIns([...entry.standIns.values()]);
     }
 

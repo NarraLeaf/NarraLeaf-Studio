@@ -30,6 +30,7 @@ import {
     type RealmRect,
     type RealmStandInKind,
 } from "./protocol";
+import { FRAME_FOCUS_AT_WILL } from "./frameFocus";
 
 type SelectStandInProps = {
     options: SelectOption[];
@@ -105,6 +106,11 @@ export type StandInState = {
     /** The part of `rect` the view shows, for a stand-in that sits in the view's flow. */
     clip?: RealmRect;
     within?: number;
+    /**
+     * For a dialog: whether it opened in answer to something the author did. Studio's to say -
+     * `hostViews.tsx` sets it from what it counted - and never read from what a plugin sent.
+     */
+    asked?: boolean;
     props: SelectStandInProps | MenuStandInProps | AssetStandInProps | MessageStandInProps | DialogStandInProps | WordsStandInProps;
 };
 
@@ -570,6 +576,8 @@ function Dialog(all: OneProps) {
     const keysRef = React.useRef<HTMLSpanElement | null>(null);
     const name = React.useMemo(() => `nls-plugin-dialog-${nextDialogFrame++}-${Math.random().toString(36).slice(2)}`, []);
     const id = state.id;
+    // As the dialog opened: what its frame may do is settled once, when its document loads.
+    const [asked] = React.useState(state.asked === true);
     React.useLayoutEffect(() => {
         const frame = frameRef.current;
         const keys = keysRef.current;
@@ -579,13 +587,20 @@ function Dialog(all: OneProps) {
         // Every load: the plugin draws the contents again in whatever document is there now.
         const onLoad = (): void => emit(id, "ready", name);
         frame.addEventListener("load", onLoad);
+        if (asked) {
+            // A dialog the author asked for may put focus on a field of its own; one the plugin
+            // put up unasked may not until the author has pressed or typed in it (`frameFocus.ts`).
+            // Said here, just before the address: said after it, it does not take, and said on a
+            // frame that has no address yet, Chromium writes a line to the console.
+            frame.setAttribute("allow", FRAME_FOCUS_AT_WILL);
+        }
         frame.src = viewUrl;
         registerDialog(id, { frame, keys });
         return () => {
             frame.removeEventListener("load", onLoad);
             registerDialog(id, null);
         };
-    }, [emit, id, name, registerDialog, viewUrl]);
+    }, [asked, emit, id, name, registerDialog, viewUrl]);
     return (
         <Modal
             isOpen

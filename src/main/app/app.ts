@@ -18,6 +18,7 @@ import { DevModeManager } from "./application/managers/devMode/DevModeManager";
 import { devModeNetworkPolicy, readProjectNetworkSettings } from "./application/managers/devMode/devModeNetworkPolicy";
 import { holdBackWebRtc } from "./application/managers/devMode/webRtcPolicy";
 import { watchFrameInput } from "./application/managers/window/frameInput";
+import { withFrameFocusHeld } from "./application/managers/window/frameFocus";
 import { GameBuildManager } from "./application/managers/build/GameBuildManager";
 import { GameTestManager } from "./application/managers/gameTest/GameTestManager";
 import { MediaConvertManager } from "./application/managers/media/MediaConvertManager";
@@ -2025,6 +2026,9 @@ export class App extends BaseApp {
                 y: undefined,
                 frame: false,
                 ...options,
+                // A workspace window holds plugins' frames: none of them moves the keyboard's
+                // focus to itself with the author's hands elsewhere. See `frameFocus.ts`.
+                webPreferences: withFrameFocusHeld(options.webPreferences),
             },
         };
         const window = new AppWindow<WindowAppType.Workspace>(this, config, props);

@@ -167,6 +167,9 @@ describe("running a plugin in a frame of its own", () => {
         expect(frame.src).toBe(FRAME_URL);
         // Scripts, on its own origin, and nothing else: no top navigation, popups, forms or modals.
         expect(frame.attributes.sandbox).toBe("allow-scripts allow-same-origin");
+        // Handed nothing the page could hand it - the keyboard's focus at will, for one. A frame
+        // of another origin has none of that unless its `allow` gives it.
+        expect(frame.attributes).not.toHaveProperty("allow");
         expect(frame.attributes["aria-hidden"]).toBe("true");
         expect(frame.tabIndex).toBe(-1);
 
@@ -196,6 +199,33 @@ describe("running a plugin in a frame of its own", () => {
         expect(container.style.cssText).toMatch(/opacity:0/);
         expect(container.style.cssText).toMatch(/pointer-events:none/);
         expect(container.attributes).toHaveProperty("inert");
+    });
+
+    it("says so, once, in a window that does not hold a frame's script back from taking focus", async () => {
+        const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        cleanups.push(() => said.mockRestore());
+        const load = async (features: string[], letsAnyFrame = false) => {
+            const { app } = hostApp();
+            const fake = fakeDocument(frameScript(() => undefined));
+            cleanups.push(fake.closeFrameEndpoints);
+            // As Chromium answers: of the plugin's origin, with nothing said in the frame's `allow`.
+            const allowsFeature = (_feature: string, origin?: string) => letsAnyFrame || origin !== "app://pf-0123456789abcdef0123456789abcdef";
+            const doc = Object.assign(fake.doc, { featurePolicy: { features: () => features, allowsFeature } });
+            for (let plugin = 0; plugin < 2; plugin += 1) {
+                const framed = await loadFramedPlugin({ app, frameUrl: FRAME_URL, entryUrl: ENTRY_URL, testProtocolVersion: 2, document: doc });
+                cleanups.push(() => void framed.dispose());
+            }
+        };
+        await load(["fullscreen", "focus-without-user-activation"]);
+        expect(said).not.toHaveBeenCalled();
+        // The feature is one Chromium ships switched off; a window started without it, or an
+        // Electron that dropped it, runs plugins as before - and is not quiet about it.
+        await load(["fullscreen"]);
+        expect(said).toHaveBeenCalledTimes(1);
+        expect(String(said.mock.calls[0]![0])).toContain("focus");
+        // Nor about a Chromium that has the feature and lets a frame of any origin do as it likes.
+        await load(["fullscreen", "focus-without-user-activation"], true);
+        expect(said).toHaveBeenCalledTimes(2);
     });
 
     it("unloads by running the plugin's cleanup, taking back its registrations and removing the frame", async () => {

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetWindowOverlayHostForTests } from "@/lib/components/layout/windowOverlayHost";
+import { FRAME_FOCUS_AT_WILL } from "./frameFocus";
 import { DRAWN_FOR_ATTRIBUTE, REALM_MENU_MAX_ROWS, REALM_STANDIN_ICONS_MAX_LENGTH, StandInLayer, clampToFrame, sanitizeStandIn, standInOwner, standInTitle, type StandInState } from "./hostStandIns";
 import { REALM_STANDIN_MAX_ITEMS } from "./protocol";
 
@@ -261,6 +262,47 @@ describe("Studio's own components, drawn for a plugin", () => {
         expect(emit.mock.calls).toEqual([[7, "item", "rename"], [7, "close"]]);
     });
 
+    it("takes whether a dialog was asked for from Studio alone, and settles it when the dialog opens", () => {
+        const props = { title: "Edit achievement" };
+        // Said by the plugin's frame, it is not in what Studio keeps of the request at all.
+        expect(state("dialog", props, { asked: true })).not.toHaveProperty("asked");
+        const asked: StandInState = { ...state("dialog", props), asked: true };
+        // What the frame's `allow` said each time it was given an address: that is when it counts.
+        const saidWhenAddressed: Array<string | null> = [];
+        const address = vi.spyOn(HTMLIFrameElement.prototype, "src", "set").mockImplementation(function (this: HTMLIFrameElement, value: string) {
+            saidWhenAddressed.push(this.getAttribute("allow"));
+            this.setAttribute("src", value);
+        });
+        const again = (standIn: StandInState) => (
+            <div style={{ position: "relative" }}>
+                <StandInLayer standIns={[standIn]} origin={{ current: document.createElement("iframe") }} emit={vi.fn()} viewUrl={VIEW_URL} registerDialog={vi.fn()} />
+            </div>
+        );
+        try {
+            const first = layer([asked]);
+            const frame = document.querySelector("iframe");
+            // A dialog the author asked for is the plugin's to put focus in: its first field, say.
+            expect(frame?.getAttribute("allow")).toBe(FRAME_FOCUS_AT_WILL);
+            // What a later update of the dialog says of it changes neither the frame nor its word.
+            first.rerender(again({ ...asked, asked: false }));
+            expect(document.querySelector("iframe")).toBe(frame);
+            expect(frame?.getAttribute("allow")).toBe(FRAME_FOCUS_AT_WILL);
+            // Said before the address every time, never after: after, it does not take.
+            expect(saidWhenAddressed.length).toBeGreaterThan(0);
+            expect(new Set(saidWhenAddressed)).toEqual(new Set([FRAME_FOCUS_AT_WILL]));
+            first.unmount();
+
+            // And one nobody asked for does not become one that was by being shown again.
+            saidWhenAddressed.length = 0;
+            const second = layer([{ ...asked, asked: false }]);
+            second.rerender(again(asked));
+            expect(document.querySelector("iframe")?.hasAttribute("allow")).toBe(false);
+            expect(new Set(saidWhenAddressed)).toEqual(new Set([null]));
+        } finally {
+            address.mockRestore();
+        }
+    });
+
     it("asks a question in Studio's own dialog and reports the answer", () => {
         const { emit } = layer([state("confirm", {
             title: "Remove achievement",
@@ -284,6 +326,8 @@ describe("Studio's own components, drawn for a plugin", () => {
         }
         // The same kind of frame as a panel's view: the plugin's origin, and no script.
         expect(frame.getAttribute("sandbox")).toBe("allow-same-origin");
+        // Nothing said it was asked for: the plugin's code does not put focus in it unbidden.
+        expect(frame.hasAttribute("allow")).toBe(false);
         expect(frame.getAttribute("src")).toBe(VIEW_URL);
         expect(frame.parentElement?.style.height).toBe("240px");
         expect(registerDialog).toHaveBeenCalledWith(7, expect.objectContaining({ frame }));

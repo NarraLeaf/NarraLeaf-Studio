@@ -15,6 +15,7 @@ import type { PluginApp } from "@/plugin";
 import { createRealmEndpoint, type RealmPort } from "./endpoint";
 import { createPluginRealmHost, type PluginRealmHost, type PluginRealmHostTabs } from "./host";
 import { REALM_HANDSHAKE, REALM_HELLO, REALM_LOAD, REALM_SETUP, REALM_UNLOAD, type RealmHandshake } from "./protocol";
+import { frameFocusIsHeld } from "./frameFocus";
 import { translate } from "@/lib/i18n";
 
 /** How long the plugin's frame, and then its entry, may take to load before the load is given up. */
@@ -76,8 +77,9 @@ function frameContainer(doc: Document): HTMLElement {
     // These frames run a plugin's logic and show nothing. Not `visibility: hidden` or a box of no
     // size, though: a browser draws no frame of a document it can tell nobody sees, and with that
     // goes every `requestAnimationFrame` the plugin's components ask for, whose `window` is this one
-    // wherever they are drawn. So it is one pixel, clear, behind everything -
-    // and inert, so that neither the pointer nor the keyboard's focus can be in it.
+    // wherever they are drawn. So it is one pixel, clear, behind everything - and inert, so
+    // that neither the pointer nor the Tab key can bring focus into it. Neither stops the frame's
+    // own script from taking focus; what does is in `frameFocus.ts`.
     container.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;z-index:-1";
     container.setAttribute("inert", "");
     doc.body.appendChild(container);
@@ -115,11 +117,20 @@ async function settledWithin(promise: Promise<unknown>, ms: number): Promise<boo
     }
 }
 
+/** Documents already found to run without the rule in `frameFocus.ts`: said once for each. */
+const unheld = new WeakSet<Document>();
+
 export async function loadFramedPlugin(options: FramedPluginOptions): Promise<FramedPlugin> {
     const doc = options.document ?? document;
     const pluginId = options.app.plugin.id;
     const target = new URL(options.frameUrl);
     const frameOrigin = `${target.protocol}//${target.host}`;
+    if ("featurePolicy" in doc && !frameFocusIsHeld(doc, frameOrigin) && !unheld.has(doc)) {
+        unheld.add(doc);
+        // Not a reason to refuse plugins: it is how every Studio before this rule ran. But it is a
+        // rule that stopped holding without a line of this repository changing, so it is said.
+        console.error("[plugins] This window does not keep a plugin's frame from moving the keyboard's focus to itself; see frameFocus.ts.");
+    }
 
     const frame = doc.createElement("iframe");
     // `allow-same-origin` keeps the frame on the origin Studio serves it from, which is the

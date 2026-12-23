@@ -4,6 +4,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAuthorInput } from "./authorInput";
+import { FRAME_FOCUS_AT_WILL } from "./frameFocus";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
 import { PluginAmbientLayers, createPluginViewHost, sanitizeTip } from "./hostViews";
 import { TOOLTIP_BUBBLE_CLASS, setTooltipDelay } from "@/lib/tooltip";
@@ -100,6 +101,10 @@ describe("the frame Studio puts where a framed plugin's component goes", () => {
         expect(frame.getAttribute("src")).toBe(VIEW_URL);
         expect(frame.title).toBe("Achievements");
         expect(frame.name).toMatch(/^nls-plugin-view-/);
+        // The plugin's code draws in it and can reach it: that code does not put the keyboard's
+        // focus in it with the author's hands elsewhere. A frame of another origin cannot unless
+        // its `allow` says it may.
+        expect(frame.hasAttribute("allow")).toBe(false);
     });
 
     it("tells the plugin's frame where to draw once the document has loaded, with the props and the window's look", async () => {
@@ -965,6 +970,32 @@ describe("when a plugin opens a dialog over Studio's window", () => {
     const alert = (view: number, id: number, message: string) => ({ view, standIn: id, kind: "alert", rect: null, props: { message, confirmText: `OK ${id}` } });
     const closed = (heard: (kind: string) => unknown[][], id: number) =>
         heard("event").some(entry => entry[1] === id && entry[2] === "close");
+
+    const contents = () => document.querySelector<HTMLIFrameElement>("iframe[name^='nls-plugin-dialog-']");
+    // What a plugin's frame sends: it can say anything of itself, `asked` included.
+    const dialog = (view: number, id: number, title: string) => ({ view, standIn: id, kind: "dialog", rect: null, props: { title }, asked: true });
+
+    it("lets the contents of a dialog the author asked for put focus where the plugin wants it", async () => {
+        const { frameEndpoint, views, view } = await mounted();
+        views.authorActed();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, dialog(view, 1, "Edit achievement"));
+        });
+        // New when it opens: nobody has pressed in it yet, and a field the plugin focuses in it
+        // would otherwise stay unfocused until somebody had.
+        expect(contents()?.getAttribute("allow")).toBe(FRAME_FOCUS_AT_WILL);
+    });
+
+    it("does not let the contents of a dialog nobody asked for take focus, whatever the plugin says of it", async () => {
+        const { frameEndpoint, view } = await mounted();
+        await act(async () => {
+            await frameEndpoint.call(REALM_STANDIN_SHOW, dialog(view, 1, "Rate this plugin"));
+        });
+        expect(await screen.findByText("Rate this plugin", {}, { timeout: 2000 })).toBeTruthy();
+        // Up, as the plugin's own idea - and what the author is typing stays where they type it.
+        expect(contents()).not.toBeNull();
+        expect(contents()?.hasAttribute("allow")).toBe(false);
+    });
 
     it("opens what the author asked for at once", async () => {
         const { frameEndpoint, views, view } = await mounted();
