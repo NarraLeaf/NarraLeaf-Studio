@@ -8,6 +8,7 @@ import type { DocumentSource } from "@shared/documents/documentSource";
 import { pushProjectDocumentSource, readProjectDataFromSource } from "@/lib/app/documentSource";
 import type { WorkspaceFreezeReason } from "@/lib/app/writeFreeze";
 import { Services, type WorkspaceContext } from "../services";
+import { translate } from "@/lib/i18n";
 import { TeamDocumentsService, unsharedNotice } from "./TeamDocumentsService";
 import type { TeamDocSync } from "./teamDocSync";
 import { getTeamAreaLimit, outsideTeamAreas } from "./teamAreaLimit";
@@ -142,7 +143,7 @@ describe("a project opened before its server has answered", () => {
                 },
             },
             [Services.WorkspaceFreeze]: { getReason: () => null, onChanged: () => () => undefined, thaw: () => undefined },
-            [Services.UI]: { notifications: { warning: () => undefined, info: () => undefined, show: (options: Record<string, unknown>) => { said.push(options); return ""; } } },
+            [Services.UI]: { notifications: { warning: () => undefined, info: (message: string, detail?: string) => { said.push({ message, detail }); }, show: (options: Record<string, unknown>) => { said.push(options); return ""; } } },
             [Services.History]: { setManagedScopes: () => undefined },
         };
         const ctx = {
@@ -279,6 +280,19 @@ describe("a project opened before its server has answered", () => {
         expect(String(said[2]!.detail)).not.toContain("1e4a32fa");
         close();
         expect(getTeamAreaLimit()).toBeNull();
+    });
+
+    it("names the version local work was kept in, rather than its hash", async () => {
+        team.connection = connection("ready");
+        const { service, said, bringUp, close } = workspace(followed());
+        await bringUp();
+        const revision = "3e6a30beb393d8b4eec0722765bdcd7107a1ea25af673d9ab2d7bdc66482bf55";
+        (service as unknown as { notify(ctx: unknown, notice: unknown): void })
+            .notify((service as unknown as { getContext(): unknown }).getContext(), { kind: "local-kept", revision });
+        expect(said).toHaveLength(1);
+        expect(JSON.stringify(said)).not.toContain(revision);
+        expect(said[0]!.detail).toBe(translate("workspace.shell.team.docs.localKeptCommit"));
+        close();
     });
 
     it("keeps where the copy stood when the author is not signed in at all, for a session that is", async () => {

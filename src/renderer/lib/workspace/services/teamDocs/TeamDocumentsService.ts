@@ -806,7 +806,8 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
                 );
                 return;
             case "local-kept":
-                notifications.info(translate("workspace.shell.team.docs.localKept"), notice.revision);
+                // Under the name it was kept by, which is how it reads in the history it is in.
+                notifications.info(translate("workspace.shell.team.docs.localKept"), translate("workspace.shell.team.docs.localKeptCommit"));
                 return;
             case "local-keep-failed":
                 notifications.warning(translate("workspace.shell.team.docs.localKeepFailed"), notice.detail);
