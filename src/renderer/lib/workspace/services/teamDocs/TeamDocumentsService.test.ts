@@ -229,6 +229,27 @@ describe("a project opened before its server has answered", () => {
             close();
         });
 
+        it("sends what was written in a copy the launcher made, which kept no record of what was agreed", async () => {
+            team.connection = connection("ready");
+            const first = workspace(copy(), false);
+            await first.bringUp();
+            await vi.waitFor(() => expect(first.service.getDetached()).not.toBeNull());
+            expect(first.world.store).toMatchObject({ detached: { remote: `${REMOTE}/${PROJECT}` } });
+            first.world.write("in-the-copy");
+            first.close();
+
+            // Opened again before going back: what was agreed is still what the copy began as.
+            const { world, service, versionControl, bringUp, close, signIn } = workspace(first.world.store, false);
+            world.story = first.world.story;
+            await bringUp();
+            await vi.waitFor(() => expect(service.getDetached()).not.toBeNull());
+            versionControl.useServerSession.mockImplementation(async () => { signIn(); return { session: {}, available: null, declined: false }; });
+            expect(await service.reconnect()).toBe("connected");
+            expect(sent().map(op => op.block?.id)).toEqual(["in-the-copy"]);
+            expect(world.store).not.toHaveProperty("detached");
+            close();
+        });
+
         it("stays a personal copy, to be tried again, when the server cannot be followed", async () => {
             team.connection = connection("ready", ["projects"]);
             const { service, versionControl, bringUp, close, signIn } = workspace(copy(), false);

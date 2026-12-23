@@ -478,11 +478,19 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
         if (this.detached !== null) this.emit();
     }
 
-    /** Keep what the project holds as it opens, so what is edited before it is followed is sent. See `openTeamDocState`. */
+    /**
+     * Keep what the project holds as it opens, so what is edited before it is followed is sent. See
+     * `openTeamDocState`.
+     *
+     * A personal copy too. One made in the launcher of a project last closed online has no record of
+     * what the two sides agreed but the copy itself, as it stands the first time it is opened. Left
+     * unrecorded, going back to the team project took the edits made since for what was agreed: they
+     * were never sent, and the project said it was in step.
+     */
     private async openState(ctx: WorkspaceContext): Promise<void> {
         const read = await ctx.services.get<ServiceAssetsService>(Services.ServiceAssets).readStore<TeamDocStore>(STORE);
         const store = read.ok ? read.data : null;
-        if (!store || store.version !== 1 || store.detached !== undefined || store.state.seq < 0 && store.state.offline === undefined) {
+        if (!store || store.version !== 1 || store.state.seq < 0 && store.state.offline === undefined) {
             return;
         }
         const story = ctx.services.get<StoryService>(Services.Story);
@@ -497,11 +505,11 @@ export class TeamDocumentsService extends Service<TeamDocumentsService> {
             apply: (document, op) => wiring.apply(document, op),
             files: createTeamFilePorts(ctx, target),
         });
-        if (state !== store.state) await this.saveState(ctx, store.project, state);
+        if (state !== store.state) await this.saveState(ctx, store.project, state, store.detached);
     }
 
-    private saveState(ctx: WorkspaceContext, project: string, state: TeamDocState): Promise<void> {
-        const store: TeamDocStore = { version: 1, project, state };
+    private saveState(ctx: WorkspaceContext, project: string, state: TeamDocState, detached?: TeamDocStore["detached"]): Promise<void> {
+        const store: TeamDocStore = { version: 1, project, state, ...(detached === undefined ? {} : { detached }) };
         return writeTeamDocStore(
             ctx.services.get<FileSystemService>(Services.FileSystem),
             ctx.project.resolve(ProjectNameConvention.StudioServices),
