@@ -22,10 +22,13 @@
  * - `fullscreen`: the engine's `LiveGame.requestFullScreen`, and the fullscreen button of a
  *   `<video controls>`.
  * - `clipboard-sanitized-write`: Copy on the crash screens, Dev Mode's and the game's own.
+ * - `pointerLock`: nothing of Studio's, but an author's script may have a scene the mouse turns. It
+ *   tells the game nothing about the player, and Escape lets go of it.
  */
 const GAME_PERMISSIONS: ReadonlySet<string> = new Set([
     "fullscreen",
     "clipboard-sanitized-write",
+    "pointerLock",
 ]);
 
 /** Whether a page a game runs in is granted `permission`, asked for or merely checked. */

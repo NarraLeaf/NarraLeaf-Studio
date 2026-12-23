@@ -11,7 +11,7 @@ import {
 const REFUSED = [
     "media", "display-capture", "geolocation", "notifications", "midi", "midiSysex", "idle-detection",
     "usb", "hid", "serial", "clipboard-read", "deprecated-sync-clipboard-read", "speaker-selection",
-    "window-management", "pointerLock", "keyboardLock", "mediaKeySystem", "openExternal", "fileSystem",
+    "window-management", "keyboardLock", "mediaKeySystem", "openExternal", "fileSystem",
     "storage-access", "top-level-storage-access", "unknown", "something-new",
 ];
 
@@ -32,9 +32,10 @@ function installed(): Handlers {
 }
 
 describe("what the browser grants a game", () => {
-    it("grants fullscreen and writing the clipboard, and nothing else", () => {
+    it("grants fullscreen, writing the clipboard and pointer lock, and nothing else", () => {
         expect(isGamePermissionGranted("fullscreen")).toBe(true);
         expect(isGamePermissionGranted("clipboard-sanitized-write")).toBe(true);
+        expect(isGamePermissionGranted("pointerLock")).toBe(true);
         for (const permission of REFUSED) {
             expect(isGamePermissionGranted(permission), permission).toBe(false);
         }
@@ -48,7 +49,7 @@ describe("what the browser grants a game", () => {
             expect(answer).toHaveBeenCalledTimes(1);
             return answer.mock.calls[0][0] as boolean;
         };
-        for (const permission of [...REFUSED, "fullscreen", "clipboard-sanitized-write"]) {
+        for (const permission of [...REFUSED, "fullscreen", "clipboard-sanitized-write", "pointerLock"]) {
             expect(requested(permission), permission).toBe(isGamePermissionGranted(permission));
             expect(check(null, permission), permission).toBe(isGamePermissionGranted(permission));
         }
