@@ -2265,6 +2265,30 @@ describe("following a team project", () => {
                     expect(ada.notices.filter(notice => notice.kind === "files-owed")).toEqual([]);
                 });
 
+                it("is asked of the server when the edit that replaced it brought a transfer that is gone", async () => {
+                    // Replaced online by a teammate while this window was away, and the server was
+                    // started again since: its store of transfers is emptied when it starts.
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    holding(server, ada);
+                    await ada.sync.start();
+                    await flushTurns();
+
+                    // The edit put the record here; its bytes are in the saved version alone.
+                    ada.disk.set(IMAGES, records("bob pixels"));
+                    server.saved.set(CONTENT, "bob pixels");
+                    ada.sync.oweContent(CONTENT);
+                    ada.sync.oweContent("../outside.png");
+                    ada.sync.oweContent("editor/save-schema.json");
+                    await flushTurns();
+                    expect(ada.state?.owed).toEqual([CONTENT]);
+                    expect(ada.notices.filter(notice => notice.kind === "files-owed")).toHaveLength(1);
+                    await vi.advanceTimersByTimeAsync(31_000);
+                    await flushTurns();
+                    expect(ada.disk.get(CONTENT)).toBe("bob pixels");
+                    expect(ada.state?.owed).toBeUndefined();
+                });
+
                 it("is asked of nobody when its bytes came just ahead of its record", async () => {
                     const server = new FakeServer();
                     const ada = new Window(server, "ada", true);

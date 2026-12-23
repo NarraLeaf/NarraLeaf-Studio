@@ -2137,6 +2137,18 @@ export class TeamDocSync {
     /* -------------------------------------------------------------- files still to come */
 
     /** A file did not come down. Said once, however many follow, and asked for again until it is here. */
+    /**
+     * An asset's bytes did not come down with the edit that made or replaced it: the transfer it
+     * named is gone from the server, whose store of them is emptied whenever it starts. The record
+     * stands, over no file or over the old one. Asked of the server like any file still to come -
+     * a saved version holds the bytes once one was made.
+     */
+    public oweContent(path: string): void {
+        if (!isAssetContentPath(path) || !isTeamFilePath(path)) return;
+        this.owe(path);
+        void this.persist().catch(error => this.storageFailure(error));
+    }
+
     private owe(path: string): void {
         if (this.owed.size === 0) this.ports.notify({ kind: "files-owed" });
         this.owed.add(path);
