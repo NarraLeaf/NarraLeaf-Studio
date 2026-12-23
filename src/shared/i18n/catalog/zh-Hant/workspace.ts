@@ -853,7 +853,7 @@ export const workspace = {
                 conflictRowsMoved: "移動行",
                 dismiss: "關閉",
                 savedBy: "由 {name} 儲存",
-                automatic: "自動",
+                automatic: "自動儲存",
                 restoredVersion: "還原到較早的版本",
                 importedVersion: "從專案包「{name}」匯入",
                 preview: "查看",

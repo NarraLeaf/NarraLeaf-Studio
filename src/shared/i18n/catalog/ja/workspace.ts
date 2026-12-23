@@ -878,7 +878,7 @@ export const workspace = {
             conflictRowsMoved: "行を移動",
             dismiss: "閉じる",
             savedBy: "{name} が保存",
-            automatic: "自動",
+            automatic: "自動保存",
             restoredVersion: "以前のバージョンに復元",
             importedVersion: "プロジェクトパッケージ「{name}」から読み込み",
             preview: "表示",

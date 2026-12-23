@@ -431,8 +431,11 @@ export function TeamHistoryRail({
                 {history.value?.revisions !== undefined && revisions.length === 0 && (
                     <li className="px-3 py-4 text-xs text-fg-muted">{t("workspace.shell.team.docs.noVersions")}</li>
                 )}
-                {revisions.map((revision, index) => {
-                    const label = teamVersionLabel(revision.message, index, t);
+                {revisions.map(revision => {
+                    const label = teamVersionLabel(revision.message, t);
+                    const time = revision.at === undefined ? "" : new Date(revision.at).toLocaleString();
+                    /** The name where there is no list around it to tell two of the same apart. */
+                    const alone = time === "" ? label : `${label} · ${time}`;
                     const rawAuthor = revisionAuthorLabel(revision.by, account);
                     const author = rawAuthor !== null && !containsGeneratedIdentifier(rawAuthor) ? rawAuthor : null;
                     const onScreen = previewing === revision.id;
@@ -440,18 +443,18 @@ export function TeamHistoryRail({
                         <li key={revision.id} className={onScreen ? "px-3 py-2 border-b border-edge bg-primary/10" : "px-3 py-2 border-b border-edge"} data-team-version={revision.id}>
                             <div className="text-sm text-fg truncate">{label}</div>
                             <div className="text-xs text-fg-muted flex flex-wrap items-center gap-x-2">
-                                <span>{revision.at === undefined ? "" : new Date(revision.at).toLocaleString()}</span>
+                                <span>{time}</span>
                                 {author !== null && <span>{t("workspace.shell.team.docs.savedBy", { name: author })}</span>}
                             </div>
                             <div className="mt-1 flex flex-wrap gap-1">
-                                <Button size="sm" variant="ghost" disabled={busy || !online || onScreen} onClick={() => void preview(revision, label)}>
+                                <Button size="sm" variant="ghost" disabled={busy || !online || onScreen} onClick={() => void preview(revision, alone)}>
                                     {t("workspace.shell.team.docs.preview")}
                                 </Button>
                                 <Button size="sm" variant="ghost" disabled={busy || !online} onClick={() => void compare(revision)}>
                                     {t("workspace.shell.team.docs.compare")}
                                 </Button>
                                 {view.mayEdit && (
-                                    <Button size="sm" variant="ghost" disabled={busy || !online || previewing !== null} onClick={() => void restore(revision, label)}>
+                                    <Button size="sm" variant="ghost" disabled={busy || !online || previewing !== null} onClick={() => void restore(revision, alone)}>
                                         {t("workspace.shell.team.docs.restore")}
                                     </Button>
                                 )}

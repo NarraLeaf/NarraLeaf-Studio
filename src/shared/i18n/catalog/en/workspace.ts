@@ -927,7 +927,7 @@ export const workspace = {
             conflictRowsMoved: "Rows moved",
             dismiss: "Dismiss",
             savedBy: "saved by {name}",
-            automatic: "Automatic",
+            automatic: "Auto-saved",
             restoredVersion: "Restored an earlier version",
             importedVersion: "Imported from project package {name}",
             preview: "View",

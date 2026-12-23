@@ -209,19 +209,20 @@ describe("team history names", () => {
     });
 
     it("names an automatic version in the restore confirmation without a revision ID", async () => {
-        project.page = { revisions: [{ id: revisionId }, { id: "another-version" }], more: false };
+        project.page = { revisions: [{ id: revisionId, at: 1_797_983_370_050 }, { id: "another-version", at: 1_797_977_493_824 }], more: false };
+        const named = (at: number) => `Auto-saved · ${new Date(at).toLocaleString()}`;
         render(<TeamHistoryRail surface={surface()} collapsed={false} onCollapsedChange={() => undefined} />);
-        expect(screen.getByText("Automatic 1")).toBeTruthy();
-        expect(screen.getByText("Automatic 2")).toBeTruthy();
+        // Not numbered by where it stands: the number changed with every version saved after it.
+        expect(screen.getAllByText("Auto-saved")).toHaveLength(2);
         fireEvent.click(screen.getAllByRole("button", { name: "View" })[1]!);
-        await waitFor(() => expect(project.preview).toHaveBeenCalledWith("another-version", "Automatic 2"));
+        await waitFor(() => expect(project.preview).toHaveBeenCalledWith("another-version", named(1_797_977_493_824)));
         fireEvent.click(screen.getAllByRole("button", { name: "Restore" })[0]!);
         await waitFor(() => expect(project.confirm).toHaveBeenCalledTimes(1));
-        expect(project.confirm.mock.calls[0]![1]).toBe("Automatic 1");
+        expect(project.confirm.mock.calls[0]![1]).toBe(named(1_797_983_370_050));
         expect(String(project.confirm.mock.calls[0]![1])).not.toContain(revisionId.slice(0, 12));
         expect(project.restore).toHaveBeenCalledWith(revisionId);
         // Everybody's project just changed, and a version is saved for it only once it is quiet.
-        await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Restored “Automatic 1” for everyone"));
+        await waitFor(() => expect(screen.getByRole("status").textContent).toBe(`Restored “${named(1_797_983_370_050)}” for everyone`));
     });
 
     it.each([

@@ -869,7 +869,7 @@ export const workspace = {
             conflictRowsMoved: "移动行",
             dismiss: "关闭",
             savedBy: "由 {name} 保存",
-            automatic: "自动",
+            automatic: "自动保存",
             restoredVersion: "恢复到早先的版本",
             importedVersion: "从项目包「{name}」导入",
             preview: "查看",
