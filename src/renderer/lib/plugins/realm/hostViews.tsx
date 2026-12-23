@@ -81,6 +81,8 @@ export type PluginViewHost = {
      * again with other words, the view that is up is renamed where it stands.
      */
     component(ref: unknown, label: string, place: string): ViewComponent;
+    /** Whether a component is one {@link component} made: a view of this plugin's, and of no other's. */
+    draws(component: unknown): boolean;
     /** The icon a plugin sent, drawn in the colour of the text around it; nothing if it sent none. */
     icon(raw: unknown): React.ReactNode;
     /** What a panel shows on the rail when its plugin gave it no icon that could be drawn. */
@@ -691,6 +693,8 @@ export function createPluginViewHost(
         }
     };
     const wrappers = new Map<string, ViewWrapper>();
+    /** Every component made for a view of this plugin's; see `draws`. */
+    const made = new WeakSet<object>();
     let nextView = 1;
     let disposed = false;
     let observer: MutationObserver | null = null;
@@ -1131,8 +1135,10 @@ export function createPluginViewHost(
             };
             const wrapper: ViewWrapper = { View: FramedView, label, renamed };
             wrappers.set(key, wrapper);
+            made.add(FramedView);
             return FramedView;
         },
+        draws: component => typeof component === "function" && made.has(component),
         icon,
         fallbackIcon: () => <Puzzle className="w-4 h-4" />,
         authorActed: () => {

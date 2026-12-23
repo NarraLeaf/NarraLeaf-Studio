@@ -41,6 +41,7 @@ import type {
 import type { EditorTabDefinition } from "@/apps/workspace/registry/types";
 import { definitionFields, withoutUnsaid } from "./definitionFields";
 import type { RealmEndpoint, RealmMethod } from "./endpoint";
+import type { PluginRealmHostTabs } from "./hostTabs";
 import { createPluginViewHost } from "./hostViews";
 import {
     PRIVILEGED_SUBSCRIPTIONS,
@@ -96,19 +97,7 @@ export type PluginRealmHostOptions = {
     tabs?: PluginRealmHostTabs;
 };
 
-/**
- * The workspace's editor tabs, wherever they are.
- *
- * `app.services.ui.editors` addresses one group of tabs - the first, unless it is told another -
- * and a tab does not stay where it was opened: the author drags it into a split. What a plugin
- * drew in has to be found again when the plugin goes, in whichever pane it ended up.
- */
-export type PluginRealmHostTabs = {
-    /** Whether a tab with this id is open in any group. */
-    isOpen(tabId: string): boolean;
-    /** Close the tab with this id, in whichever group holds it. */
-    close(tabId: string): void;
-};
+export type { PluginRealmHostTabs };
 
 type RemoteFunction = (...args: unknown[]) => unknown;
 
@@ -285,16 +274,20 @@ export function createPluginRealmHost(
         actedAt = Date.now();
         views.authorActed();
     };
-    /** Tabs this plugin opened. Their contents are drawn by the plugin, so they close with it. */
+    /**
+     * Whether a tab is this plugin's: one that draws a view of the plugin's, which nothing but the
+     * plugin's own `ui.editors.open` puts in a tab. Its contents are the plugin's to draw, so it
+     * closes with the plugin - and it is the only kind of tab a plugin opens over or closes.
+     *
+     * Asked of the tab that is there, each time, and not of a list of ids kept here: see
+     * `hostTabs.ts` for what goes wrong with the list.
+     */
+    const isOwnTab = (component: unknown): boolean => views.draws(component);
+    /**
+     * The ids this plugin opened tabs under, where the workspace's tabs cannot be looked at: all
+     * there is to go by then. Unused where they can.
+     */
     const openedTabs = new Set<string>();
-    /** Close a tab of this plugin's, in whichever group it is by now. */
-    const closeOwnTab = (tabId: string, ...inGroup: [groupId?: string]): void => {
-        if (options.tabs) {
-            options.tabs.close(tabId);
-        } else {
-            services.ui.editors.close(tabId, ...inGroup);
-        }
-    };
 
     // --- mirror -----------------------------------------------------------------------------
 
@@ -916,14 +909,16 @@ export function createPluginRealmHost(
             track(services.ui.panels.registerMany(requireList(panels, "Panels").map(hostPanel))),
         "ui.editors.open": (tab: unknown, groupId?: unknown) => {
             const def = hostTab(tab);
-            // A tab already open under this id that this plugin did not open is somebody else's:
-            // Studio's own, or another plugin's. Opening over it would put this plugin's view in
-            // its place, and it would then be closed, as this plugin's, when the plugin goes.
-            if (!openedTabs.has(def.id) && options.tabs?.isOpen(def.id)) {
+            // A tab open under this id that does not draw a view of this plugin's is somebody
+            // else's: Studio's own, or another plugin's - whether or not this plugin once had a
+            // tab of its own there. Opening over it would put this plugin's view in its place.
+            if (options.tabs?.drawnUnder(def.id).some(component => !isOwnTab(component))) {
                 throw new Error(`An editor tab is already open under the id "${def.id}", and it is not this plugin's`);
             }
             services.ui.editors.open(def as never, typeof groupId === "string" ? groupId : undefined);
-            openedTabs.add(def.id);
+            if (!options.tabs) {
+                openedTabs.add(def.id);
+            }
         },
 
         "ui.actions.register": (action: unknown) => track(services.ui.actions.register(hostAction(action))),
@@ -945,15 +940,25 @@ export function createPluginRealmHost(
             }
             // A tab this plugin opened, and no other: the rest are Studio's and other plugins',
             // with the author's work in them. Its own is closed wherever the author has moved it.
-            if (!openedTabs.delete(tabId)) {
-                // Nothing open under that id is a tab already gone - closed twice, or closed by
-                // the author first - and nothing is wrong.
-                if (options.tabs && !options.tabs.isOpen(tabId)) {
-                    return;
+            const refused = (): Error =>
+                new Error(`The editor tab "${tabId}" was not opened by this plugin, and a plugin closes only the tabs it opened`);
+            if (!options.tabs) {
+                if (!openedTabs.delete(tabId)) {
+                    throw refused();
                 }
-                throw new Error(`The editor tab "${tabId}" was not opened by this plugin, and a plugin closes only the tabs it opened`);
+                services.ui.editors.close(tabId, typeof groupId === "string" ? groupId : undefined);
+                return;
             }
-            closeOwnTab(tabId, typeof groupId === "string" ? groupId : undefined);
+            const drawn = options.tabs.drawnUnder(tabId);
+            if (drawn.some(isOwnTab)) {
+                options.tabs.close(isOwnTab, tabId);
+                return;
+            }
+            // Nothing open under that id is a tab already gone - closed twice, or closed by the
+            // author first - and nothing is wrong.
+            if (drawn.length > 0) {
+                throw refused();
+            }
         },
         ...views.methods,
 
@@ -1048,8 +1053,12 @@ export function createPluginRealmHost(
             }
             // A tab Studio's own page draws outlives the plugin that opened it. One the plugin
             // draws cannot: its frame is about to go, and an empty tab would be all that is left.
-            for (const tabId of openedTabs) {
-                closeOwnTab(tabId);
+            if (options.tabs) {
+                options.tabs.close(isOwnTab);
+            } else {
+                for (const tabId of openedTabs) {
+                    services.ui.editors.close(tabId);
+                }
             }
             openedTabs.clear();
             views.dispose();
