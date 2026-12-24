@@ -95,6 +95,41 @@ describe("Dev Mode interface warm-up lifecycle", () => {
         await waitFor(() => expect(mocks.warmInterfaceAssets).toHaveBeenCalledTimes(2));
     });
 
+    it("stays ready while the pictures are warmed again, so the running game is left on screen", async () => {
+        const seen: boolean[] = [];
+        const hook = renderHook(() => {
+            const warmup = useDevModeInterfaceWarmup({
+                bundle, surface, enabled: true, prewarmAssetUrls: async () => undefined, log: () => undefined,
+            });
+            seen.push(warmup.ready);
+            return warmup;
+        });
+        await waitFor(() => expect(hook.result.current.ready).toBe(true));
+        seen.length = 0;
+
+        for (const next of ["hidden", "visible"] as const) {
+            act(() => {
+                visibility = next;
+                document.dispatchEvent(new Event("visibilitychange"));
+            });
+        }
+        await waitFor(() => expect(mocks.warmInterfaceAssets).toHaveBeenCalledTimes(2));
+        expect(seen).not.toContain(false);
+    });
+
+    it("gets ready in a window that is hidden while it launches", async () => {
+        visibility = "hidden";
+        const hook = renderWarmup();
+        await waitFor(() => expect(hook.result.current.ready).toBe(true));
+        expect(mocks.warmInterfaceAssets).not.toHaveBeenCalled();
+
+        act(() => {
+            visibility = "visible";
+            document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await waitFor(() => expect(mocks.warmInterfaceAssets).toHaveBeenCalledTimes(1));
+    });
+
     it("releases the previous launch's held images when the bundle changes", async () => {
         const view = renderHook(
             ({ bundleId }: { bundleId: string }) => useDevModeInterfaceWarmup({
