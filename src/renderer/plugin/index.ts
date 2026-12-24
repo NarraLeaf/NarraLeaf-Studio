@@ -363,6 +363,66 @@ export type PluginSceneEntry = {
 };
 
 /**
+ * A location in the project a plugin can refer to without copying its contents.
+ *
+ * References are deliberately small: they name what the author pointed at and where it lives, so a
+ * panel can show a one-line chip and the model can read the live document through its own tools
+ * when it needs the text.
+ */
+export type PluginReferenceKind =
+    | "story"
+    | "scene"
+    | "line"
+    | "surface"
+    | "component"
+    | "blueprint"
+    | "character"
+    | "asset"
+    | "text";
+
+export type PluginReference = {
+    kind: PluginReferenceKind;
+    /** The one-line label shown in a chip. */
+    name: string;
+    /** Stable project-relative locator, e.g. `story:abc/scene:def/line:12`. */
+    path?: string;
+    /** Secondary context shown only in a picker, never in the one-line chip. */
+    subtitle?: string;
+    storyId?: string;
+    storyName?: string;
+    sceneId?: string;
+    sceneName?: string;
+    blockId?: string;
+    lineNumber?: number;
+    /** The row's current words, for a line reference. */
+    text?: string;
+    surfaceId?: string;
+    componentId?: string;
+    blueprintId?: string;
+    characterId?: string;
+    assetId?: string;
+    assetType?: string;
+};
+
+/** One selectable item in the workspace reference picker. */
+export type PluginReferenceCandidate = PluginReference & {
+    key: string;
+};
+
+/**
+ * The workspace's reference surface.
+ *
+ * `list` is the structured project catalogue behind `@`; `active` follows the focused editor tab;
+ * `onQuote` receives the core editors' "quote this row" gesture so a panel can open and show it.
+ */
+export type PluginReferencesService = {
+    list(): Promise<PluginReferenceCandidate[]>;
+    active(): PluginReference | null;
+    onActiveChange(listener: (reference: PluginReference | null) => void): PluginCleanup;
+    onQuote(listener: (reference: PluginReference) => void): PluginCleanup;
+};
+
+/**
  * One voice line the project has recorded, for a plugin that curates spoken
  * content (a voice EXTRA list). Keyed by `unitId`, which is the story line's
  * `textId` - the same key the translation table and the engine's voiceId use, so
@@ -739,6 +799,10 @@ export type PluginServices = {
         panels: {
             register<TPayload = unknown>(panel: PanelDefinition<TPayload>): PluginCleanup;
             registerMany(panels: PanelDefinition[]): PluginCleanup;
+            show(panelId: string): void;
+            hide(panelId: string): void;
+            toggle(panelId: string): void;
+            isVisible(panelId: string): boolean;
         };
         /**
          * `when`, on an action or a menu row, is an expression over context keys
@@ -837,6 +901,8 @@ export type PluginServices = {
     voice: {
         listUnits(localeCode?: string): Promise<PluginVoiceUnitEntry[]>;
     };
+    /** Read-only references to project locations, plus the active-editor and quote streams. */
+    references: PluginReferencesService;
     blueprintNodes: {
         /** Session-persistent: returns `void` (node defs cannot be removed once registered). */
         register(def: PluginBlueprintNodeDef): void;

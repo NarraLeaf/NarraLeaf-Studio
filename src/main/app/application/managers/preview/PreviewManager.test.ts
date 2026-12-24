@@ -164,7 +164,7 @@ describe("PreviewManager.stop while the artifact is still compiling", () => {
         return { worker, started, rejectCompile: () => rejectCompile(new Error("Build cancelled")) };
     }
 
-    const makeManager = () => new PreviewManager({
+    const makeManager = (options: { getSystemIdleSeconds?: () => number | null } = {}) => new PreviewManager({
         logger: { error: () => undefined },
         // A trusting ledger: these cases are about what the manager does once it is allowed to
         // start, not about who may start it. The refusal has its own tests.
@@ -180,11 +180,15 @@ describe("PreviewManager.stop while the artifact is still compiling", () => {
         // Every host resolves which edition it is running as; this profile picked none.
         getGlobalState: () => ({ get: () => undefined }),
         getAppInfo: () => ({ version: "0.0.0-test" }),
-    } as unknown as ConstructorParameters<typeof PreviewManager>[0]);
+    } as unknown as ConstructorParameters<typeof PreviewManager>[0], options);
 
     beforeEach(() => {
         vi.mocked(spawn).mockReset();
         vi.mocked(compileGameRuntimeArtifactInWorker).mockReset();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
     });
 
     it("kills the compile instead of waiting it out", async () => {
@@ -290,6 +294,57 @@ describe("PreviewManager.stop while the artifact is still compiling", () => {
         expect(manager.getStatus(projectPath)).toBe("compiling");
         await manager.stop(projectPath);
         await relaunch;
+    });
+
+    it("reserves slots synchronously so three launches in one tick cannot all start", async () => {
+        const manager = makeManager();
+        const workers = [{ kill: vi.fn() }, { kill: vi.fn() }];
+        const rejectCompiles: Array<(error: Error) => void> = [];
+        let markTwoStarted: () => void = () => undefined;
+        const twoStarted = new Promise<void>(resolve => {
+            markTwoStarted = resolve;
+        });
+        vi.mocked(compileGameRuntimeArtifactInWorker).mockImplementation((_app, _input, hooks) => {
+            const index = rejectCompiles.length;
+            const worker = workers[index];
+            hooks?.onStart?.(worker as never);
+            return new Promise((_resolve, reject) => {
+                rejectCompiles.push(reject);
+                worker.kill.mockImplementation(() => reject(new Error("Build cancelled")));
+                if (rejectCompiles.length === 2) {
+                    markTwoStarted();
+                }
+            });
+        });
+
+        const launches = [1, 2, 3].map(index =>
+            manager.launch(path.join(os.tmpdir(), `nls-preview-concurrency-${index}`), entry));
+        const third = launches[2].then(
+            () => ({ ok: true as const }),
+            (error: unknown) => ({ ok: false as const, message: error instanceof Error ? error.message : String(error) }),
+        );
+
+        await twoStarted;
+        const thirdResult = await third;
+        expect(thirdResult).toEqual({ ok: false, message: expect.stringMatching(/At most 2 preview runtimes/) });
+        expect(compileGameRuntimeArtifactInWorker).toHaveBeenCalledTimes(2);
+
+        await manager.stopAll();
+        await Promise.allSettled(launches);
+    });
+
+    it("stops active previews when the machine has been idle for the configured deadline", async () => {
+        vi.useFakeTimers();
+        const compile = stallingCompile();
+        const manager = makeManager({ getSystemIdleSeconds: () => 30 * 60 });
+        const launch = manager.launch(projectPath, entry);
+        await compile.started;
+
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect(compile.worker.kill).toHaveBeenCalled();
+        await expect(launch).resolves.toBe("idle");
+        vi.useRealTimers();
     });
 });
 

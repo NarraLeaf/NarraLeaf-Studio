@@ -27,6 +27,7 @@ import { DevModeStoryRowOpenBridge } from "./modules/story/scene-editor/DevModeS
 import { isProjectLockedError, isWorkspaceStartupError, WorkspaceStartupErrorKind } from "@/lib/workspace/startup/workspaceProjectPreflight";
 import { CommandLineRunHost } from "./CommandLineRunHost";
 import { useAvatarBakeBeforeLaunch } from "./modules/characters/useCharacterAvatarBake";
+import { WorkspaceTutorial } from "./tutorial/WorkspaceTutorial";
 
 /**
  * Main workspace application component
@@ -63,6 +64,7 @@ function WorkspaceContent() {
             <DevModeStoryRowOpenBridge />
             <EditableTextContextMenu />
             <WorkspaceLayout title="NarraLeaf Studio" />
+            {!recovery && <WorkspaceTutorial />}
         </>
     );
 }

@@ -137,6 +137,10 @@ export const actions = {
             label: "Open Welcome",
             tooltip: "Open welcome screen",
         },
+        tutorial: {
+            label: "Open Tutorial",
+            tooltip: "Walk through the basics step by step",
+        },
         about: {
             label: "About",
             tooltip: "About NarraLeaf Studio",

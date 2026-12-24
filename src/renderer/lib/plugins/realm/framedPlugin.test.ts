@@ -27,6 +27,12 @@ function hostApp() {
             assets: { getMap: () => ({}) },
             workspace: { frozen: false, freezeReason: null, onFreezeChange: () => () => undefined },
             i18n: { locale: "en", onLocaleChange: () => () => undefined },
+            references: {
+                list: async () => [],
+                active: () => null,
+                onActiveChange: () => () => undefined,
+                onQuote: () => () => undefined,
+            },
             story: { listStories: () => [] },
             interface: { listSurfaces: () => [], listGlobalFns: () => [] },
             localization: { listKeys: () => [] },

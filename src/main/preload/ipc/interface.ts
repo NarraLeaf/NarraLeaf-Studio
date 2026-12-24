@@ -1217,6 +1217,8 @@ export const IPCInterface: RendererPreloadedInterface = {
             ipcClient.invoke(IPCEventType.clipboardReadPlainText, {}),
         writePlainText: (text: string) =>
             ipcClient.invoke(IPCEventType.clipboardWritePlainText, { text }),
+        writeImage: (pngBase64: string) =>
+            ipcClient.invoke(IPCEventType.clipboardWriteImage, { pngBase64 }),
     },
 
     puppetRuntimes: {

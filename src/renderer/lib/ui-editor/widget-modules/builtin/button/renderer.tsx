@@ -45,6 +45,7 @@ import { firstTransitionForKeys } from "@/lib/ui-editor/widget-modules/shared/ap
 import { RectangleChromeRenderer } from "@/lib/ui-editor/widget-modules/shared/chrome/RectangleChromeRenderer";
 import { BLUEPRINT_EVENTS_DISABLED_ATTR } from "@/lib/ui-editor/runtime/blueprintEventTargeting";
 import { useLocalizedWidgetText } from "@/lib/ui-editor/runtime/localization/GameLocalizationContext";
+import { getEffectiveElementSizing } from "@/lib/ui-editor/layout/autoLayout";
 import {
     designTimeDanglingKeyOf,
     designTimeKeyOf,
@@ -92,7 +93,7 @@ function commitButtonLabelEditValue(documentService: UIDocumentService, elementI
 }
 
 export function ButtonRenderer(props: WidgetRendererProps) {
-    const { element, children, surface, hostAdapter, useAppearanceInspectorPreview } = props;
+    const { element, document: uiDocument, children, surface, hostAdapter, useAppearanceInspectorPreview } = props;
     const editHost = resolveInlineTextEditHost(hostAdapter);
     const stateService = editHost?.stateService ?? null;
     const documentService = editHost?.documentService ?? null;
@@ -226,6 +227,12 @@ export function ButtonRenderer(props: WidgetRendererProps) {
     const rt = hostAdapter.blueprintRuntime;
     const canDispatchClick = Boolean(rt && !interactionDisabled);
     const resolvedCursor = resolveButtonCursor(v.cursor, interactionDisabled, canDispatchClick);
+    // A button's chrome normally fills its wrapper as an absolute box. Under Hug the wrapper has no
+    // authored size for that box to fill, so the chrome has to return to normal flow and let the
+    // label and padding give fit-content something real to measure.
+    const hugsContent =
+        getEffectiveElementSizing(uiDocument, element, "width") === "hug"
+        || getEffectiveElementSizing(uiDocument, element, "height") === "hug";
     const dispatchClick =
         canDispatchClick && !isEditing
             ? () => {
@@ -581,8 +588,7 @@ export function ButtonRenderer(props: WidgetRendererProps) {
             appearanceTransitions={appearanceTransitions}
             rootOpacityFactor={interactionDisabled ? 0.45 : 1}
             extraRootStyle={{
-                position: "absolute",
-                inset: 0,
+                ...(hugsContent ? { position: "relative", inset: "auto" } : { position: "absolute", inset: 0 }),
                 cursor: resolvedCursor,
             }}
             extraRootProps={{

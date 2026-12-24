@@ -12,6 +12,7 @@ import type {
     PluginBlueprintFnEntry,
     PluginFreezeReason,
     PluginLocalizationKeyEntry,
+    PluginReference,
     PluginStoryEntry,
     PluginSurfaceEntry,
     PluginWidgetTypeInfo,
@@ -26,7 +27,9 @@ export type RealmMirror = {
     locale: string;
     frozen: boolean;
     freezeReason: PluginFreezeReason | null;
+    activeReference: PluginReference | null;
     assets: AssetsMap;
+    panelVisibility: Record<string, boolean>;
     stories: PluginStoryEntry[];
     surfaces: PluginSurfaceEntry[];
     globalFns: PluginBlueprintFnEntry[];

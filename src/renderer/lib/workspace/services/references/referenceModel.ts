@@ -1,4 +1,4 @@
-import type { StoryAnimationAsset, StoryBlock, StoryDocument } from "@shared/types/story";
+import type { StoryAnimationAsset, StoryBlock, StoryDocument, StoryTextSegment } from "@shared/types/story";
 import { listSceneBlocksInDocumentOrder, listScenesInDocumentOrder } from "@shared/types/story";
 import type { BlueprintDocument, BlueprintGraphIr } from "@shared/types/blueprint/document";
 import type { BlueprintAssetPinKind } from "@shared/types/blueprint/valueTypes";
@@ -431,19 +431,51 @@ export interface StoryBlockAssetSite {
  * asset-carrying action be added to one and be silently invisible to the other.
  */
 export function listBlockAssetSites(block: StoryBlock): StoryBlockAssetSite[] {
-    if (block.kind === "nodeAction" && block.payload.action === "dialogue") {
-        return [{ field: "dialogue.voiceAssetId", assetId: block.payload.voiceAssetId }];
+    const sites: StoryBlockAssetSite[] = [];
+    // Inline images and reveal-time sound effects live inside a text segment's rich runs. They are
+    // collected here, beside the flat payload fields, so the reference index, the unused-asset rule
+    // and the foreign-paste asset transfer all see them. A note is editor-only, but its text still
+    // owns the picture the author picked and must keep it from looking unused.
+    const pushSegmentSites = (prefix: string, segment: StoryTextSegment | undefined): void => {
+        if (!segment?.rich) {
+            return;
+        }
+        segment.rich.forEach((run, index) => {
+            if ("image" in run) {
+                sites.push({ field: `${prefix}.rich[${index}].image`, assetId: run.image.assetId });
+            } else if ("event" in run && run.event.sound) {
+                sites.push({ field: `${prefix}.rich[${index}].event.sound`, assetId: run.event.sound.assetId });
+            }
+        });
+    };
+    if (block.kind === "note") {
+        pushSegmentSites("note.text", block.payload.text);
+        return sites;
+    }
+    if (block.kind === "nodeAction") {
+        const payload = block.payload;
+        if (payload.action === "dialogue") {
+            sites.push({ field: "dialogue.voiceAssetId", assetId: payload.voiceAssetId });
+            pushSegmentSites("dialogue.text", payload.text);
+        } else if (payload.action === "narration") {
+            pushSegmentSites("narration.text", payload.text);
+        } else if (payload.action === "choice") {
+            pushSegmentSites("choice.prompt", payload.prompt);
+        } else if (payload.action === "choiceOption") {
+            pushSegmentSites("choiceOption.text", payload.text);
+        }
+        return sites;
     }
     // A jump is its own block kind, not an action, so the switch below never sees it - and it
     // carries a transition, which since 0.30.0 can name a rule image.
     if (block.kind === "jump") {
-        return [{ field: "transition.ruleAssetId", assetId: block.payload.transition?.ruleAssetId }];
+        sites.push({ field: "transition.ruleAssetId", assetId: block.payload.transition?.ruleAssetId });
+        return sites;
     }
     if (block.kind !== "action") {
-        return [];
+        return sites;
     }
     const payload = block.payload;
-    const sites: StoryBlockAssetSite[] = [];
     // Every transition-carrying payload can name a rule image, and it is the one asset a row uses
     // without the id sitting on the payload itself. Collected before the switch so a new
     // transition-carrying action cannot forget it.

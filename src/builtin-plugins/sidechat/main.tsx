@@ -16,6 +16,7 @@ import { WandSparkles } from "lucide-react";
 import { PanelPosition, definePlugin } from "narraleaf-studio/plugin";
 import { createSidechatTranslator } from "./messages";
 import { SidechatSession } from "./session";
+import { SidechatReferenceStore } from "./references";
 import { SidechatPanel } from "./SidechatPanel";
 
 const PLUGIN_ID = "narraleaf.sidechat";
@@ -25,8 +26,7 @@ export default definePlugin({
     setup(app) {
         const tr = createSidechatTranslator(app);
         const session = new SidechatSession(app);
-        // Read when the panel first draws; a failure there is shown in the panel, not thrown.
-        void session.load();
+        const references = new SidechatReferenceStore();
 
         const unregisterPanel = app.services.ui.panels.register({
             id: PANEL_ID,
@@ -35,15 +35,27 @@ export default definePlugin({
             },
             icon: <WandSparkles size={16} />,
             position: PanelPosition.Right,
-            component: () => <SidechatPanel app={app} session={session} />,
+            component: () => <SidechatPanel app={app} session={session} references={references} />,
             defaultVisible: false,
             order: 650,
         });
 
+        references.setActive(app.services.references.active());
+        const stopActiveReference = app.services.references.onActiveChange(reference => {
+            references.setActive(reference);
+        });
+        const stopQuote = app.services.references.onQuote(reference => {
+            references.add(reference);
+            app.services.ui.panels.show(PANEL_ID);
+        });
+
         return () => {
+            stopQuote();
+            stopActiveReference();
             unregisterPanel();
             // A turn still running would keep calling tools for a panel nobody can see.
             session.dispose();
+            references.dispose();
         };
     },
 });

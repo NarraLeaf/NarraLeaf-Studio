@@ -89,6 +89,7 @@ export const menu = {
     help: {
         title: "ヘルプ",
         welcome: "ようこそページを開く",
+        tutorial: "チュートリアル",
         docs: "ドキュメント",
         feedback: "フィードバックを送信",
         exportLogs: "ログを書き出す…",

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PluginApp } from "@/plugin";
+import type { PluginApp, PluginReference, PluginReferenceCandidate } from "@/plugin";
 import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpoint";
 import { createPluginRealmHost, type PluginRealmHost } from "./host";
 import { REALM_REFUSALS, REALM_VIEW_FAILED, REALM_CLIPBOARD_WRITE } from "./protocol";
@@ -10,6 +10,31 @@ import { UIStore } from "@/lib/workspace/services/ui/UIStore";
  * A stand-in for the `app` Studio builds for a plugin in its own page. Each registration answers
  * with a spy cleanup and remembers what it was given, so a test can call it the way Studio would.
  */
+const initialReference: PluginReference = {
+    kind: "scene",
+    name: "Corridor",
+    path: "story:st1/scene:sc1",
+    storyId: "st1",
+    storyName: "Main",
+    sceneId: "sc1",
+    sceneName: "Corridor",
+};
+
+const referenceCandidates: PluginReferenceCandidate[] = [
+    {
+        key: "story:st1",
+        kind: "story",
+        name: "Main",
+        path: "story:st1",
+        storyId: "st1",
+        storyName: "Main",
+    },
+    {
+        key: "scene:st1:sc1",
+        ...initialReference,
+    },
+];
+
 function fakeHostApp() {
     const cleanups: Array<ReturnType<typeof vi.fn>> = [];
     const taken: Record<string, unknown[]> = {};
@@ -23,12 +48,35 @@ function fakeHostApp() {
     let locale = "en";
     const freezeListeners = new Set<(frozen: boolean, reason: string | null) => void>();
     const localeListeners = new Set<(locale: string) => void>();
+    let activeReference: PluginReference | null = initialReference;
+    const activeReferenceListeners = new Set<(reference: PluginReference | null) => void>();
+    const quoteListeners = new Set<(reference: PluginReference) => void>();
+    const listReferences = vi.fn(async () => referenceCandidates);
     const assets = { image: { a1: { id: "a1", type: "image", name: "bg.png" } } };
     const fetched: unknown[] = [];
     const frameSubscription = { cancel: vi.fn() };
     const frameHandlers: Array<(frame: unknown) => void> = [];
     const contextSet = vi.fn();
     const notifications = { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() };
+    let panelVisibility: Record<string, boolean> = {};
+    const panelListeners = new Set<() => void>();
+    const announcePanels = () => {
+        for (const listener of panelListeners) {
+            listener();
+        }
+    };
+    const showPanel = vi.fn((panelId: string) => {
+        panelVisibility = { ...panelVisibility, [panelId]: true };
+        announcePanels();
+    });
+    const hidePanel = vi.fn((panelId: string) => {
+        panelVisibility = { ...panelVisibility, [panelId]: false };
+        announcePanels();
+    });
+    const togglePanel = vi.fn((panelId: string) => {
+        panelVisibility = { ...panelVisibility, [panelId]: !panelVisibility[panelId] };
+        announcePanels();
+    });
     const stat = vi.fn(async (path: string) => ({ path, size: 3 }));
     const registeredNodes: unknown[] = [];
     let selectProvider: (() => unknown[]) | undefined;
@@ -94,7 +142,14 @@ function fakeHostApp() {
                 registerPreview: take("preview"),
             },
             ui: {
-                panels: { register: take("panel"), registerMany: take("panels") },
+                panels: {
+                    register: take("panel"),
+                    registerMany: take("panels"),
+                    show: showPanel,
+                    hide: hidePanel,
+                    toggle: togglePanel,
+                    isVisible: (panelId: string) => panelVisibility[panelId] ?? false,
+                },
                 actions: { register: take("action"), registerMany: take("actions"), registerGroup: take("group") },
                 keybindings: { register: take("keybinding"), registerMany: take("keybindings") },
                 notifications,
@@ -105,6 +160,18 @@ function fakeHostApp() {
             inlineTextEffects: { register: take("effect"), registerMany: take("effects") },
             interface: { listSurfaces: () => [{ id: "s1", name: "Title" }], listGlobalFns: () => [] },
             localization: { listKeys: () => [], registerWords: take("words") },
+            references: {
+                list: listReferences,
+                active: () => activeReference,
+                onActiveChange: (listener: (reference: PluginReference | null) => void) => {
+                    activeReferenceListeners.add(listener);
+                    return () => void activeReferenceListeners.delete(listener);
+                },
+                onQuote: (listener: (reference: PluginReference) => void) => {
+                    quoteListeners.add(listener);
+                    return () => void quoteListeners.delete(listener);
+                },
+            },
             story: {
                 listStories: () => [{ id: "st1", name: "Main" }],
                 listScenes: vi.fn(async () => [{ id: "sc1" }]),
@@ -137,6 +204,7 @@ function fakeHostApp() {
         taken,
         cleanups,
         notifications,
+        listReferences,
         stat,
         frameHandlers,
         frameSubscription,
@@ -144,6 +212,14 @@ function fakeHostApp() {
         notifySelectChanged,
         editorOpen,
         editorClose,
+        showPanel,
+        hidePanel,
+        togglePanel,
+        panelVisibility: () => panelVisibility,
+        onPanelsChange: (listener: () => void) => {
+            panelListeners.add(listener);
+            return () => void panelListeners.delete(listener);
+        },
         selectOptions: () => selectProvider?.(),
         setFrozen: (next: boolean) => {
             frozen = next;
@@ -157,7 +233,19 @@ function fakeHostApp() {
                 listener(locale);
             }
         },
-        followers: () => freezeListeners.size + localeListeners.size,
+        setActiveReference: (next: PluginReference | null) => {
+            activeReference = next;
+            for (const listener of [...activeReferenceListeners]) {
+                listener(next);
+            }
+        },
+        quoteReference: (reference: PluginReference) => {
+            for (const listener of [...quoteListeners]) {
+                listener(reference);
+            }
+        },
+        followers: () => freezeListeners.size + localeListeners.size + activeReferenceListeners.size,
+        quoteFollowers: () => quoteListeners.size,
     };
 }
 
@@ -208,6 +296,10 @@ async function connect(options: { store?: UIStore } = {}) {
         viewUrl: "app://pf-0123456789abcdef0123456789abcdef/view.html",
         log: (level, message) => logs.push(`${level} ${message}`),
         writeClipboard: async text => void written.push(text),
+        panels: {
+            getVisibility: () => fake.panelVisibility(),
+            onChange: listener => fake.onPanelsChange(listener),
+        },
         ...(store
             ? { tabs: { isOpen: tabId => store.getEditorTabs().some(tab => tab.id === tabId), close: tabId => store.closeEditorTab(tabId) } }
             : {}),
@@ -244,7 +336,26 @@ describe("a plugin app across a realm boundary", () => {
         expect(app.services.widgets.has("core.button")).toBe(true);
         expect(app.services.workspace.frozen).toBe(false);
         expect(app.services.i18n.locale).toBe("en");
+        expect(app.services.references.active()).toEqual(initialReference);
         expect(app.services.tests.protocolVersion).toBe(7);
+    });
+
+    it("shows, hides and reads panel visibility through the mirror", async () => {
+        const { app, fake } = await connect();
+        const panelId = "com.example.demo.panel";
+
+        expect(app.services.ui.panels.isVisible(panelId)).toBe(false);
+        app.services.ui.panels.show(panelId);
+        await vi.waitFor(() => expect(fake.showPanel).toHaveBeenCalledWith(panelId));
+        await vi.waitFor(() => expect(app.services.ui.panels.isVisible(panelId)).toBe(true));
+
+        app.services.ui.panels.toggle(panelId);
+        await vi.waitFor(() => expect(fake.togglePanel).toHaveBeenCalledWith(panelId));
+        await vi.waitFor(() => expect(app.services.ui.panels.isVisible(panelId)).toBe(false));
+
+        app.services.ui.panels.hide(panelId);
+        await vi.waitFor(() => expect(fake.hidePanel).toHaveBeenCalledWith(panelId));
+        expect(app.services.ui.panels.isVisible(panelId)).toBe(false);
     });
 
     it("follows the freeze state and the editor language", async () => {
@@ -267,6 +378,46 @@ describe("a plugin app across a realm boundary", () => {
         await vi.waitFor(() => expect(onLocale).toHaveBeenCalledWith("zh-CN"));
         expect(t.t("hi", { name: "A" })).toBe("你好 A");
         expect(t.t("missing")).toBe("missing");
+    });
+
+    it("lists references, follows the active one, and hears quotes", async () => {
+        const { app, fake, settled } = await connect();
+        expect(await app.services.references.list()).toEqual(referenceCandidates);
+        expect(fake.listReferences).toHaveBeenCalledTimes(1);
+
+        const seenActive: Array<PluginReference | null> = [];
+        const stopActive = app.services.references.onActiveChange(reference => seenActive.push(reference));
+        const line: PluginReference = {
+            kind: "line",
+            name: "12 Corridor:67",
+            path: "story:st1/scene:sc1/line:12",
+            storyId: "st1",
+            sceneId: "sc1",
+            blockId: "block-12",
+            lineNumber: 12,
+            text: "The last bell rang.",
+        };
+        fake.setActiveReference(line);
+        await vi.waitFor(() => expect(seenActive).toEqual([line]));
+        expect(app.services.references.active()).toEqual(line);
+
+        stopActive();
+        fake.setActiveReference(null);
+        await vi.waitFor(() => expect(app.services.references.active()).toBeNull());
+        expect(seenActive).toEqual([line]);
+
+        const quoted: PluginReference[] = [];
+        const stopQuote = app.services.references.onQuote(reference => quoted.push(reference));
+        await settled();
+        fake.quoteReference(line);
+        await vi.waitFor(() => expect(quoted).toEqual([line]));
+        expect(fake.quoteFollowers()).toBe(1);
+
+        stopQuote();
+        await vi.waitFor(() => expect(fake.quoteFollowers()).toBe(0));
+        fake.quoteReference(line);
+        await app.services.storage.readJson("after-quote");
+        expect(quoted).toEqual([line]);
     });
 
     it("sends only what changed when asked to refresh", async () => {
@@ -1224,12 +1375,15 @@ describe("a plugin app across a realm boundary", () => {
         app.services.ui.actions.register({ id: "a", onClick: () => undefined } as never);
         app.services.ui.keybindings.register({ id: "k", key: "ctrl+k", handler: () => undefined } as never);
         app.services.agent.registerTool({ name: "t" } as never);
+        app.services.references.onQuote(() => undefined);
         await settled();
-        expect(fake.followers()).toBe(2);
+        expect(fake.followers()).toBe(3);
+        expect(fake.quoteFollowers()).toBe(1);
         host.dispose();
         for (const cleanup of fake.cleanups) {
             expect(cleanup).toHaveBeenCalledTimes(1);
         }
         expect(fake.followers()).toBe(0);
+        expect(fake.quoteFollowers()).toBe(0);
     });
 });

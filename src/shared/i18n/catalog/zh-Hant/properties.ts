@@ -79,7 +79,15 @@ export const properties = {
         opacity: "不透明度",
         animation: "動畫",
         uiElement: "介面元素",
-        linkedComponent: "關聯元件"
+        linkedComponent: "關聯元件",
+        fixed: "固定",
+        hug: "適應內容",
+        fill: "填滿容器",
+        sizingMode: "尺寸模式",
+        positioning: "定位方式",
+        positioningTip: "自動佈局會讓此圖層參與父級排列；絕對定位會脫離排列並改由 X、Y 定位",
+        positioningAuto: "自動佈局",
+        positioningAbsolute: "絕對定位",
     },
     navigation: {
         title: "導航",

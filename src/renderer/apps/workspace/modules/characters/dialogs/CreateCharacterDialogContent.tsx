@@ -148,9 +148,10 @@ export function CreateCharacterDialogContent({
     }, [registerHandlers, submit]);
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-4" data-tour="character-create-dialog">
             <InputGroup label={t("common.name")} required error={error ?? undefined}>
                 <Input
+                    data-tour="character-create-name"
                     value={name}
                     placeholder={t("characters.panel.namePlaceholder")}
                     fullWidth
@@ -180,6 +181,8 @@ export function CreateCharacterDialogContent({
                         <button
                             key={option.kind}
                             type="button"
+                            data-character-kind={option.kind}
+                            aria-pressed={kind === option.kind}
                             onClick={() => setKind(option.kind)}
                             className={`rounded-md border px-3 py-2.5 text-left transition-colors ${
                                 kind === option.kind
@@ -199,6 +202,8 @@ export function CreateCharacterDialogContent({
                         <button
                             key={option.kind}
                             type="button"
+                            data-character-kind={option.kind}
+                            aria-pressed={kind === option.kind}
                             onClick={() => setKind(option.kind)}
                             className={`rounded-md border px-3 py-1.5 text-xs transition-colors ${
                                 kind === option.kind

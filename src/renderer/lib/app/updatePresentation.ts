@@ -90,6 +90,27 @@ export function updateDownloadActionKey(state: UpdateState): "update.actions.ret
     return state.status === "error" ? "update.actions.retry" : "update.actions.download";
 }
 
+/**
+ * Why this build cannot install its own updates, in the terms the reader is in.
+ *
+ * A sentence rather than a disabled Download button: a control that cannot work is a question the
+ * user has no way to answer. On macOS the main process says which of two fixable reasons applies
+ * (`blockedReason`, see updateMacSupport.ts); on Linux `appimage` says the copy must be a writable
+ * AppImage.
+ */
+export function updateUnsupportedKey(state: UpdateState): TranslationKey {
+    if (state.blockedReason === "appimage") {
+        return "update.unsupported.linuxAppImage";
+    }
+    if (state.blockedReason === "location") {
+        return "update.unsupported.macosLocation";
+    }
+    if (state.blockedReason === "unsigned" || navigator.platform.toLowerCase().includes("mac")) {
+        return "update.unsupported.macos";
+    }
+    return "update.unsupported.platform";
+}
+
 /** Whether the update in progress can be stopped. */
 export function updateCanCancel(state: UpdateState): boolean {
     return state.status === "downloading" || state.status === "preparing";

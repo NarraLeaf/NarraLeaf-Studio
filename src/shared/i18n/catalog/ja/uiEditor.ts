@@ -277,6 +277,7 @@ export const uiEditor = {
         addedToComponentLibrary: "「{name}」をコンポーネントライブラリに追加した",
         cannotHoldChildren: "{name}は子要素を持てない",
         linkedInstanceContents: "リンクされたインスタンスの中身はコンポーネント側で編集する",
+        addAutoLayout: "オートレイアウトを追加",
         group: "グループにする",
         ungroup: "グループを解除",
         addState: "状態を追加",

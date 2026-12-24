@@ -360,7 +360,16 @@ function createDefaultPageSurfaceSettings(settings?: UISurfaceSettings): UISurfa
 }
 
 const DEFAULT_STAGE_SLOT_ID: UIStageSlotId = DEFAULT_UI_STAGE_SLOT_ID;
-const COMPONENT_LINKED_LAYOUT_KEYS = new Set<keyof UILayout>(["x", "y", "width", "height", "rotation"]);
+const COMPONENT_LINKED_LAYOUT_KEYS = new Set<keyof UILayout>([
+    "x",
+    "y",
+    "width",
+    "height",
+    "rotation",
+    "widthSizing",
+    "heightSizing",
+    "positioning",
+]);
 
 /** `style` with `patch` merged in and its `null` values removed; undefined when nothing is left. */
 function mergeUIStylePatch(style: UIStyle | undefined, patch: Record<string, unknown>): UIStyle | undefined {
@@ -2513,7 +2522,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
             return planned;
         }
         this.mutateDocument(doc => {
-            applyPlannedMove(doc, planned.plan);
+            applyPlannedMove(doc, planned.plan, surfaceId);
             normalizeListSlotsForMovedChildren(doc, targetParentId, elementIds);
         }, {
             history: { surfaceId },
@@ -5993,7 +6002,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                 surfaces: [liveVirtualSurface],
                 elements: liveComponent.elements,
             };
-            applyPlannedMove(liveVirtualDocument, planned.plan);
+            applyPlannedMove(liveVirtualDocument, planned.plan, surfaceId);
             normalizeFlowChildLayouts(liveVirtualDocument, elementIds);
             liveComponent.updatedAt = new Date().toISOString();
         }, { history: this.componentHistory(componentId) });
@@ -6778,7 +6787,7 @@ export class UIDocumentService extends Service<UIDocumentService> implements IUI
                     }
                 } else if (isTop) {
                     const mergeLookup = (id: string) => doc.elements[id] ?? payload.elements[id];
-                    const patch = layoutPatchForReparent(doc, oldEl, targetParentId, mergeLookup);
+                    const patch = layoutPatchForReparent(doc, oldEl, targetParentId, mergeLookup, surfaceId);
                     let layout = { ...copy.layout, ...patch };
                     const sameParentAsSource = oldEl.parentId === targetParentId;
                     if (!isUIFlowLayoutParentElement(parentEl) && sameParentAsSource) {

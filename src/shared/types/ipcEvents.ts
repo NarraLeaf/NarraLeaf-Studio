@@ -516,6 +516,7 @@ export enum IPCEventType {
     clipboardReadEditorSelection = "clipboard.editorSelection.read",
     clipboardReadPlainText = "clipboard.plainText.read",
     clipboardWritePlainText = "clipboard.plainText.write",
+    clipboardWriteImage = "clipboard.image.write",
 
     puppetRuntimeInstallSdk = "puppetRuntime.installSdk",
 
@@ -2711,6 +2712,12 @@ export type IPCWorkspaceEvents = {
         data: {},
         response: {
             path: string | null;
+            /**
+             * The chosen folder's repository facts, read without opening anything, when the
+             * folder is a project. A caller can use this to tell whether a picked folder is a
+             * team project whose server this machine has signed out of before opening it.
+             */
+            repository?: VcsLocalRepository;
         };
     };
     [IPCEventType.workspaceClose]: {
@@ -4793,6 +4800,19 @@ export type IPCAssetEvents = {
         consumer: IPCType.Host,
         data: {
             text: string;
+        },
+        response: { stored: boolean };
+    };
+    /**
+     * A PNG image onto the clipboard, for the blueprint canvas's Copy as Image. Base64 rather than raw
+     * bytes because the IPC bridge is JSON-shaped. `stored: false` when main declined it: not a
+     * workspace window, malformed or empty PNG, or larger than an editor selection may be.
+     */
+    [IPCEventType.clipboardWriteImage]: {
+        type: IPCMessageType.request,
+        consumer: IPCType.Host,
+        data: {
+            pngBase64: string;
         },
         response: { stored: boolean };
     };

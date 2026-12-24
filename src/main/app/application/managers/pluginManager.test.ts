@@ -323,6 +323,19 @@ describe("PluginManager", () => {
         await expect(manager.listPlugins()).resolves.toMatchObject([{ pluginId: "narraleaf.gallery", enabled: true }]);
     });
 
+    it("ships Sidekick enabled by default", async () => {
+        const builtInPluginsDir = path.join(tempDir, "dist", "builtin-plugins");
+        await writePluginPackage(path.join(builtInPluginsDir, "sidechat"), "1.0.0", { studio: "main.js" }, [], undefined, "narraleaf.sidechat");
+
+        const manager = new PluginManager(tempDir, permissionManager as any, { builtInPluginsDir });
+        await expect(manager.listPlugins()).resolves.toMatchObject([{
+            pluginId: "narraleaf.sidechat",
+            builtIn: true,
+            enabled: true,
+            status: "enabled",
+        }]);
+    });
+
     it("ships Text Effects switched off, and leaves it on for a profile that has it on", async () => {
         const builtInPluginsDir = path.join(tempDir, "dist", "builtin-plugins");
         const packageDir = path.join(builtInPluginsDir, "text-effects");

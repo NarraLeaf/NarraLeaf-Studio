@@ -212,6 +212,8 @@ function BlueprintTemplatePreviewInner({ ir, pendingNodeIds }: Props) {
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
+            // Skip off-screen nodes and edges so a large template graph keeps its DOM bounded.
+            onlyRenderVisibleElements
             nodesDraggable={false}
             nodesConnectable={false}
             elementsSelectable={false}

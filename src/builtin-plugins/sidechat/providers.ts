@@ -20,7 +20,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
-import type { PluginAgentToolSummary, PluginNetworkFrame, PluginNetworkRequest } from "narraleaf-studio/plugin";
+import type { PluginAgentToolSummary, PluginNetworkFrame, PluginNetworkRequest, PluginReference } from "narraleaf-studio/plugin";
 import { isLoopbackAddress } from "@shared/utils/ownLoopbackGuard";
 
 // ── The neutral conversation ──────────────────────────────────────────────────────────────────
@@ -144,8 +144,14 @@ export type SidechatUserAttachment = {
     omitted?: boolean;
 };
 
+/**
+ * A location quoted into the conversation. Only the locator and, for a story row, its current
+ * words are kept; the model reads the live document through its tools when it needs more.
+ */
+export type SidechatUserReference = PluginReference;
+
 export type SidechatMessage =
-    | { role: "user"; text: string; attachments?: SidechatUserAttachment[] }
+    | { role: "user"; text: string; attachments?: SidechatUserAttachment[]; references?: SidechatUserReference[] }
     | {
         role: "assistant";
         /** Which provider produced the turn; its raw content is only replayed to the same one. */
@@ -1032,7 +1038,37 @@ type AnthropicImageMimeType = "image/jpeg" | "image/png" | "image/gif" | "image/
 
 type SidechatUserMessage = Extract<SidechatMessage, { role: "user" }>;
 
-/** The text a user message sends: what the author wrote, followed by each text file. */
+function referenceLines(reference: SidechatUserReference): string[] {
+    const lines = [`[Referenced ${reference.kind}: ${reference.name.trim() || reference.kind}]`];
+    const add = (label: string, value: string | number | undefined) => {
+        if (value === undefined || value === "") {
+            return;
+        }
+        lines.push(`${label}: ${value}`);
+    };
+    add("path", reference.path);
+    add("story", reference.storyName && reference.storyId
+        ? `${reference.storyName} (${reference.storyId})`
+        : reference.storyName ?? reference.storyId);
+    add("scene", reference.sceneName && reference.sceneId
+        ? `${reference.sceneName} (${reference.sceneId})`
+        : reference.sceneName ?? reference.sceneId);
+    add("line", reference.lineNumber);
+    add("block", reference.blockId);
+    add("surface", reference.surfaceId);
+    add("component", reference.componentId);
+    add("blueprint", reference.blueprintId);
+    add("character", reference.characterId);
+    add("asset", reference.assetId);
+    add("assetType", reference.assetType);
+    if (reference.text !== undefined && reference.text !== "") {
+        lines.push(`text: ${reference.text}`);
+    }
+    lines.push(`[/Referenced ${reference.kind}]`);
+    return lines;
+}
+
+/** The text a user message sends: what the author wrote, each text file, and each reference. */
 function userMessageText(message: SidechatUserMessage): string {
     let text = message.text;
     for (const attachment of message.attachments ?? []) {
@@ -1048,6 +1084,9 @@ function userMessageText(message: SidechatUserMessage): string {
             : `[Attached file: ${name}]`;
         const body = attachment.omitted ? "[Content was omitted from saved history.]" : attachment.content;
         text += `${text === "" ? "" : "\n\n"}${heading}\n${body}\n[/Attached file]`;
+    }
+    for (const reference of message.references ?? []) {
+        text += `${text === "" ? "" : "\n\n"}${referenceLines(reference).join("\n")}`;
     }
     return text;
 }

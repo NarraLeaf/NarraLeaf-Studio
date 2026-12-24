@@ -246,6 +246,21 @@ export class LocalBlueprintService extends Service<LocalBlueprintService> implem
     private unsubscribeHistory: (() => void) | null = null;
     private stopWatchingWidgetTypes: (() => void) | null = null;
     private declarationsQueued: ReturnType<typeof setTimeout> | null = null;
+    /**
+     * Last deep copy of the project-level documents that blueprint snapshots carry.
+     * Registry/schema revisions let consecutive blueprint edits reuse one immutable
+     * copy instead of cloning both documents for every one of the 100 entries.
+     */
+    private registrySnapshotCache: { source: VariableRegistry; revision: number; snapshot: VariableRegistry } | null = null;
+    private saveSchemaSnapshotCache: { source: SaveSchema; revision: number; snapshot: SaveSchema } | null = null;
+    private blueprintSnapshotCache: {
+        document: BlueprintDocument;
+        blueprintId: string;
+        ownerKey: string | null;
+        graphRevision: number;
+        ownerRecord: BlueprintPrivateOwnerRecord | null;
+        blueprint: Blueprint | null;
+    } | null = null;
 
     protected async init(ctx: WorkspaceContext, depend: (services: Service[]) => Promise<void>): Promise<void> {
         const fs = ctx.services.get<FileSystemService>(Services.FileSystem);
@@ -420,13 +435,72 @@ export class LocalBlueprintService extends Service<LocalBlueprintService> implem
         const blueprint = bpDoc.blueprints[blueprintId] ?? null;
         const resolvedOwnerKey = ownerKey ?? this.resolveBlueprintOwnerKey({ blueprintId });
         const ownerRecord = resolvedOwnerKey ? bpDoc.ownerRecords[resolvedOwnerKey] ?? null : null;
+        const graph = this.getContext().services.get<UIGraphService>(Services.UIGraph);
+        const graphRevision = typeof graph.getRevision === "function" ? graph.getRevision() : null;
+        let ownerRecordSnapshot: BlueprintPrivateOwnerRecord | null;
+        let blueprintSnapshot: Blueprint | null;
+        if (graphRevision !== null
+            && this.blueprintSnapshotCache?.document === bpDoc
+            && this.blueprintSnapshotCache.blueprintId === blueprintId
+            && this.blueprintSnapshotCache.ownerKey === resolvedOwnerKey
+            && this.blueprintSnapshotCache.graphRevision === graphRevision) {
+            ownerRecordSnapshot = this.blueprintSnapshotCache.ownerRecord;
+            blueprintSnapshot = this.blueprintSnapshotCache.blueprint;
+        } else {
+            ownerRecordSnapshot = cloneBlueprintHistoryValue(ownerRecord);
+            blueprintSnapshot = cloneBlueprintHistoryValue(blueprint);
+            if (graphRevision !== null) {
+                this.blueprintSnapshotCache = {
+                    document: bpDoc,
+                    blueprintId,
+                    ownerKey: resolvedOwnerKey,
+                    graphRevision,
+                    ownerRecord: ownerRecordSnapshot,
+                    blueprint: blueprintSnapshot,
+                };
+            }
+        }
+        const registryService = this.getVariableRegistryService();
+        const registry = registryService.getRegistry();
+        const registryRevision = typeof registryService.getRevision === "function"
+            ? registryService.getRevision()
+            : null;
+        let registrySnapshot: VariableRegistry;
+        if (registryRevision !== null
+            && this.registrySnapshotCache?.source === registry
+            && this.registrySnapshotCache.revision === registryRevision) {
+            registrySnapshot = this.registrySnapshotCache.snapshot;
+        } else {
+            registrySnapshot = cloneBlueprintHistoryValue(registry);
+            if (registryRevision !== null) {
+                this.registrySnapshotCache = { source: registry, revision: registryRevision, snapshot: registrySnapshot };
+            }
+        }
+
+        const saveSchemaService = this.getSaveSchemaService();
+        const saveSchema = saveSchemaService.getSchema();
+        const saveSchemaRevision = typeof saveSchemaService.getRevision === "function"
+            ? saveSchemaService.getRevision()
+            : null;
+        let saveSchemaSnapshot: SaveSchema;
+        if (saveSchemaRevision !== null
+            && this.saveSchemaSnapshotCache?.source === saveSchema
+            && this.saveSchemaSnapshotCache.revision === saveSchemaRevision) {
+            saveSchemaSnapshot = this.saveSchemaSnapshotCache.snapshot;
+        } else {
+            saveSchemaSnapshot = cloneBlueprintHistoryValue(saveSchema);
+            if (saveSchemaRevision !== null) {
+                this.saveSchemaSnapshotCache = { source: saveSchema, revision: saveSchemaRevision, snapshot: saveSchemaSnapshot };
+            }
+        }
+
         return {
             blueprintId,
             ownerKey: resolvedOwnerKey,
-            ownerRecord: cloneBlueprintHistoryValue(ownerRecord),
-            blueprint: cloneBlueprintHistoryValue(blueprint),
-            registry: cloneBlueprintHistoryValue(this.getVariableRegistryService().getRegistry()),
-            saveSchema: cloneBlueprintHistoryValue(this.getSaveSchemaService().getSchema()),
+            ownerRecord: ownerRecordSnapshot,
+            blueprint: blueprintSnapshot,
+            registry: registrySnapshot,
+            saveSchema: saveSchemaSnapshot,
         };
     }
 
@@ -468,6 +542,9 @@ export class LocalBlueprintService extends Service<LocalBlueprintService> implem
     }
 
     public dispose(_ctx: WorkspaceContext): void {
+        this.registrySnapshotCache = null;
+        this.saveSchemaSnapshotCache = null;
+        this.blueprintSnapshotCache = null;
         this.stopWatchingWidgetTypes?.();
         this.stopWatchingWidgetTypes = null;
         if (this.declarationsQueued !== null) {
@@ -488,6 +565,9 @@ export class LocalBlueprintService extends Service<LocalBlueprintService> implem
             this.history().clearScope(blueprintHistoryScope(blueprintId));
             return;
         }
+        this.registrySnapshotCache = null;
+        this.saveSchemaSnapshotCache = null;
+        this.blueprintSnapshotCache = null;
         this.history().clearMatching(scopeId => isHistoryScopeOf(scopeId, HistoryScopeKind.Blueprint));
         for (const dispose of this.registeredHistoryScopes.values()) {
             dispose();

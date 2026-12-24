@@ -84,7 +84,7 @@ async function decodeImage(ctx: WorkspaceContext, assetId: string): Promise<Imag
     return createImageBitmap(new Blob([new Uint8Array(data.data)])).catch(() => null);
 }
 
-/** The head detector, loaded on first use: its trained numbers are not part of opening a workspace. */
+/** The head model, loaded on first use: a few megabytes of WebAssembly and weights. */
 export const loadHeadDetector: SpriteHeadDetector = async layers =>
     (await import("../character/headDetector")).detectHeadFrame(layers);
 
@@ -94,7 +94,7 @@ export const loadHeadDetector: SpriteHeadDetector = async layers =>
  *
  * The layers are drawn centred on one another - the rule the engine composites by - at
  * {@link MEASURE_PX} on the longest edge, and the silhouette is read off their alpha. `detectHead`
- * adds the head; it takes a moment a picture, so it is passed only on an author's action (adding art, or the
+ * adds the head; it loads a model, so it is passed only on an author's action (adding art, or the
  * framing button) or an agent's request - never while a project merely opens.
  */
 export async function measureLayers(

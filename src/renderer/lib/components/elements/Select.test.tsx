@@ -73,6 +73,89 @@ describe("Select option activation", () => {
     });
 });
 
+const MULTIPLE_OPTIONS = [
+    ...OPTIONS,
+    { value: "c", label: "Gamma" },
+    { value: "d", label: "Delta", disabled: true },
+];
+
+function MultipleSelect({
+    onValuesChange,
+    portalMenu = false,
+}: {
+    onValuesChange?: (values: Array<string | number>) => void;
+    portalMenu?: boolean;
+}) {
+    const [values, setValues] = React.useState<string[]>([]);
+    return (
+        <Select
+            multiple
+            ariaLabel="People"
+            options={MULTIPLE_OPTIONS}
+            values={values}
+            onValuesChange={next => {
+                const nextStrings = next.map(String);
+                setValues(nextStrings);
+                onValuesChange?.(nextStrings);
+            }}
+            allLabel="All people"
+            selectAllLabel="Select all"
+            deselectAllLabel="Deselect all"
+            portalMenu={portalMenu}
+        />
+    );
+}
+
+describe("Select multiple", () => {
+    it("toggles options without closing the menu and summarizes the selection on the trigger", () => {
+        const onValuesChange = vi.fn();
+        render(<MultipleSelect onValuesChange={onValuesChange} portalMenu />);
+        const trigger = screen.getByRole("button", { name: "People" });
+        expect(trigger.textContent).toContain("All people");
+
+        fireEvent.click(trigger);
+        expect(screen.getByRole("listbox").getAttribute("aria-multiselectable")).toBe("true");
+
+        fireEvent.click(screen.getByRole("option", { name: "Alpha" }));
+        expect(onValuesChange).toHaveBeenLastCalledWith(["a"]);
+        expect(screen.getByRole("listbox")).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Deselect all" })).toBeTruthy();
+        expect(trigger.textContent).toContain("Alpha");
+
+        fireEvent.click(screen.getByRole("option", { name: "Beta" }));
+        expect(onValuesChange).toHaveBeenLastCalledWith(["a", "b"]);
+        expect(screen.getByRole("listbox")).toBeTruthy();
+        expect(trigger.textContent).toContain("Alpha");
+        expect(trigger.textContent).toContain("Beta");
+        expect(screen.getByRole("option", { name: "Alpha" }).getAttribute("aria-selected")).toBe("true");
+
+        fireEvent.click(screen.getByRole("option", { name: "Alpha" }));
+        expect(onValuesChange).toHaveBeenLastCalledWith(["b"]);
+        expect(screen.getByRole("option", { name: "Alpha" }).getAttribute("aria-selected")).toBe("false");
+    });
+
+    it("selects every enabled option and switches the top action between select all and deselect all", () => {
+        const onValuesChange = vi.fn();
+        render(<MultipleSelect onValuesChange={onValuesChange} />);
+        const trigger = screen.getByRole("button", { name: "People" });
+        fireEvent.click(trigger);
+
+        fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+        expect(onValuesChange).toHaveBeenLastCalledWith(["a", "b", "c"]);
+        expect(screen.getByRole("listbox")).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Deselect all" })).toBeTruthy();
+        expect(trigger.textContent).toContain("All people");
+
+        fireEvent.click(screen.getByRole("option", { name: "Alpha" }));
+        expect(onValuesChange).toHaveBeenLastCalledWith(["b", "c"]);
+        fireEvent.click(screen.getByRole("button", { name: "Deselect all" }));
+        expect(onValuesChange).toHaveBeenLastCalledWith([]);
+        expect(screen.getByRole("listbox")).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Select all" })).toBeTruthy();
+        expect(trigger.textContent).toContain("All people");
+    });
+});
+
 /**
  * The menu is a floating layer (`useFloatingLayer`). These are the parts of that contract a select is
  * most often caught out by: it sits in an inspector or a dialog that answers Escape itself, and its

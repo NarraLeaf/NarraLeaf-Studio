@@ -1,6 +1,7 @@
 {
   "name": "narraleaf-studio",
   "productName": "NarraLeaf Studio",
+  "desktopName": "narraleaf-studio.desktop",
   "version": "2.0.0-Beta.2",
   "private": true,
   "description": "IDE for NarraLeaf Projects",
@@ -19,6 +20,7 @@
   "author": "NarraLeaf Project",
   "main": "dist/main/index.js",
   "scripts": {
+    "install:private": "node scripts/install-private-bindings.mjs",
     "build": "yarn build:runtime && yarn build:main && yarn build:apps && yarn build:builtin-plugins",
     "build:dev": "yarn build:runtime:dev && yarn build:main:dev && yarn build:apps:dev && yarn build:builtin-plugins:dev",
     "build:apps": "node project/build/build-apps.js",
@@ -109,6 +111,7 @@
     "electron": "^38.3.0",
     "esbuild-postcss": "^0.0.4",
     "jsdom": "^29.1.1",
+    "onnxruntime-web": "1.20.1",
     "openai": "7.74.0",
     "oxfmt": "0.64.0",
     "oxlint": "1.79.0",

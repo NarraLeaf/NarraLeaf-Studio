@@ -1652,13 +1652,29 @@ export type StoryInlineEvent = {
     sound?: { assetId: string };
 };
 
+/**
+ * An inline image or small icon token. The engine draws it as a custom word: the underlying word is
+ * one object-replacement character, so the typewriter reveals it atomically, while `alt` names it
+ * for assistive technology and for editor surfaces that have no picture to show.
+ */
+export type StoryInlineImage = {
+    /** Project asset id of the image. */
+    assetId: string;
+    /** Alternative text. Not part of the line's plain-text projection. */
+    alt?: string;
+    /** Height relative to the surrounding font size, clamped by the editor and compiler. */
+    heightEm?: number;
+};
+
 export type StoryRichRun =
     | { text: string; marks?: StoryTextMarks }
     | { pause: number | true }
     /** An inline value (variable/blueprint), stylable like a word: bold/italic/color apply to its text. */
     | { interpolation: StoryInterpolationRef; marks?: StoryTextMarks }
     /** A zero-width reveal-time event (expression switch and/or SE). Projects to no plain text. */
-    | { event: StoryInlineEvent };
+    | { event: StoryInlineEvent }
+    /** An inline image or icon token. Counts as one unit in the editor's unit model. */
+    | { image: StoryInlineImage };
 
 export type StoryVariableRef =
     | { scope: "scene"; variableId: string }

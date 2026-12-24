@@ -12,9 +12,10 @@ import { useWorkspace } from "../context";
  * The two moments an update is worth a notification, once each per window and version.
  *
  * - **A version is on offer and nothing is happening about it**: automatic downloads are off, the
- *   author cancelled, or this platform cannot install it (macOS). The action opens the title bar's
- *   update panel, where Download (or the download page) is. When Studio downloads on its own this is
- *   never raised: the state goes straight to downloading, and the title bar shows that.
+ *   author cancelled, or this copy cannot install it (macOS or an unsupported Linux AppImage). The
+ *   action opens the title bar's update panel, where Download (or the download page) is. When Studio
+ *   downloads on its own this is never raised: the state goes straight to downloading, and the title
+ *   bar shows that.
  * - **An update is ready**: the action restarts Studio to apply it, which is the one thing left to
  *   do. Quitting applies it too, which the panel says.
  *

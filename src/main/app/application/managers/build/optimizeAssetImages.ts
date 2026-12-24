@@ -13,7 +13,7 @@ import { stripImageMetadata } from "@shared/utils/assetImageMetadata";
 import { splitAssetStorageId } from "@shared/utils/assetStorageId";
 import { characterAvatarAssetId } from "@shared/utils/characterAvatar";
 import type { WebImageCodec, WebImageSourceType } from "./webImageCodec";
-import { createKeyedTurns, forEachInLanes, MemoryBudget, resolveBuildLanes } from "../../../../buildWorker/buildLanes";
+import { createKeyedTurns, forEachInLanes, memoryBoundLaneCeiling, MemoryBudget, resolveBuildLanes } from "../../../../buildWorker/buildLanes";
 
 /**
  * Re-encode the project's images once, before anything is compiled, and hand the
@@ -130,10 +130,11 @@ export type AssetImageOptimizationInput = {
 const IMAGE_LANE_CEILING = 8;
 
 const GIB = 1024 * 1024 * 1024;
+const MIN_IMAGE_ENCODE_MEMORY_BUDGET = 256 * 1024 * 1024;
 
 /**
  * What encodes in flight may hold between them, in bytes: a quarter of the memory the machine has
- * free when the pass starts, but at least one gigabyte and at most three.
+ * free when the pass starts, but at least 256 MiB and at most three gigabytes.
  *
  * Each image holds its decoded bitmap plus, for a lossless one, two full RGBA
  * buffers for the comparison - about 24 bytes per pixel at the peak, which for
@@ -146,7 +147,13 @@ const GIB = 1024 * 1024 * 1024;
  * on its own, as every image used to be.
  */
 export function imageEncodeMemoryBudget(freeBytes: number = os.freemem()): number {
-    return Math.min(3 * GIB, Math.max(GIB, Math.floor(freeBytes / 4)));
+    // A quarter of free memory, bounded at both ends. The floor is deliberately
+    // lower than one gigabyte: on an 8 GB machine the old 1 GB minimum was a
+    // quarter of the box even with the editor and browser already open.
+    return Math.min(
+        3 * GIB,
+        Math.max(MIN_IMAGE_ENCODE_MEMORY_BUDGET, Math.floor(Math.max(0, freeBytes) / 4)),
+    );
 }
 
 /** The bytes one encode is expected to hold at its peak. See {@link imageEncodeMemoryBudget}. */
@@ -217,7 +224,12 @@ export async function optimizeProjectImages(
     const sizeCap = resolveImageCompression(input.config).maxDimension;
     /** Over the cap and kept at their size; named in library order once every lane is done. */
     const heldAtSize = new Set<string>();
-    const lanes = Math.max(1, Math.floor(input.lanes ?? resolveBuildLanes("NLS_BUILD_IMAGE_LANES", IMAGE_LANE_CEILING)));
+    const lanes = Math.max(1, Math.floor(
+        input.lanes ?? resolveBuildLanes(
+            "NLS_BUILD_IMAGE_LANES",
+            memoryBoundLaneCeiling(IMAGE_LANE_CEILING, GIB),
+        ),
+    ));
     // The promise rather than the codec, so that lanes reaching their first encode together share
     // one opening instead of each starting a codec of its own. A holder rather than a plain local:
     // it is assigned inside the closures below, which the compiler cannot follow.

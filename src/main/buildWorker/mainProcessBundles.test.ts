@@ -38,6 +38,13 @@ describe("the main-process bundles", () => {
         }
     });
 
+    it("inline the open @narraleaf/bindings shim instead of leaving the package external", () => {
+        for (const name of ["main", "buildWorker", "compileWorker", "contentAudit"]) {
+            expect(bundles.mainProcessBundleOptions(name, { dev: true }).external, name)
+                .not.toContain("@narraleaf/bindings");
+        }
+    });
+
     it("refuse to build when one would inline esbuild", async () => {
         const esbuild = await import("esbuild");
         const options = bundles.mainProcessBundleOptions("compileWorker", { dev: true });
@@ -59,8 +66,10 @@ describe("the main-process bundles", () => {
             metafile: true,
             logLevel: "silent",
         });
-        const inlined = Object.keys(result.metafile?.inputs ?? {}).filter(input => /node_modules[\\/]esbuild[\\/]/.test(input));
+        const inputs = Object.keys(result.metafile?.inputs ?? {});
+        const inlined = inputs.filter(input => /node_modules[\\/]esbuild[\\/]/.test(input));
         expect(inlined).toEqual([]);
+        expect(inputs.some(input => /src[\\/]bindings[\\/]index\.js$/.test(input))).toBe(true);
     }, 60_000);
 });
 

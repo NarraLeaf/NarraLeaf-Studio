@@ -274,4 +274,23 @@ describe("container stack cross-axis alignment", () => {
     it("starts a new stack at the start of the cross axis", () => {
         expect(inlineStyleOf(renderStack(createStackDocument({})), STACK_TAG)).toContain("align-items:flex-start");
     });
+
+    it("applies the same alignment and packing inside a scroll viewport", () => {
+        const style = inlineStyleOf(
+            renderStack(
+                createStackDocument({
+                    layoutKind: "scroll",
+                    stackDirection: "vertical",
+                    stackAlignItems: "center",
+                    stackJustifyContent: "space-between",
+                }),
+            ),
+            STACK_TAG,
+        );
+
+        expect(style).toContain("align-items:center");
+        expect(style).toContain("justify-content:space-between");
+        // At least the viewport height gives packing free space while content still grows to scroll.
+        expect(style).toContain("min-height:100%");
+    });
 });

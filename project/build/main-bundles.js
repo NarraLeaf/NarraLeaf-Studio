@@ -23,7 +23,9 @@ const { thirdPartyNoticesPlugin } = require('./third-party-notices');
  *    It is external in every bundle, not only in the ones that load it today: the cost of naming it
  *    is nothing, and the cost of forgetting it is a feature that works in one process and fails
  *    silently in the next. `inlinedPackageGuard` below turns the forgetting into a failed build.
- *  - `@narraleaf/bindings` and `koffi` load native addons by path.
+ *  - `koffi` loads its native addon by path. `@narraleaf/bindings` is deliberately not external:
+ *    the open workspace shim is safe to inline and resolves the optional private package at run
+ *    time, from `private/asset-protection` or the packaged `resources/private-bindings` directory.
  *  - `electron-builder` reads template files relative to itself; `7zip-bin` computes the path to its
  *    executable from its own __dirname (corrected in code by src/main/buildWorker/sevenZipBinary.ts,
  *    so the entry is tidiness rather than the fix).
@@ -51,7 +53,7 @@ const MAIN_PROCESS_BUNDLES = {
     main: {
         entry: 'src/main/index.ts',
         outfile: 'index.js',
-        external: ['@narraleaf/bindings', 'koffi', 'electron-updater'],
+        external: ['koffi', 'electron-updater'],
         tsconfig: MAIN_TSCONFIG,
         keepNames: true,
     },
@@ -59,7 +61,7 @@ const MAIN_PROCESS_BUNDLES = {
     buildWorker: {
         entry: 'src/main/buildWorker/buildWorker.ts',
         outfile: 'buildWorker.js',
-        external: ['electron-builder', '7zip-bin', '@narraleaf/bindings'],
+        external: ['electron-builder', '7zip-bin'],
         tsconfig: MAIN_TSCONFIG,
         keepNames: true,
     },
@@ -84,7 +86,7 @@ const MAIN_PROCESS_BUNDLES = {
     compileWorker: {
         entry: 'src/main/buildWorker/compileWorker.ts',
         outfile: 'compileWorker.js',
-        external: ['@narraleaf/bindings', 'koffi', '7zip-bin'],
+        external: ['koffi', '7zip-bin'],
         tsconfig: MAIN_TSCONFIG,
         keepNames: true,
     },
@@ -94,7 +96,7 @@ const MAIN_PROCESS_BUNDLES = {
     contentAudit: {
         entry: 'src/renderer/lib/build/contentAuditEntry.ts',
         outfile: 'contentAudit.js',
-        external: ['@narraleaf/bindings', 'koffi'],
+        external: ['koffi'],
         tsconfig: path.join(rootDir, 'src', 'renderer', 'tsconfig.json'),
         keepNames: false,
     },

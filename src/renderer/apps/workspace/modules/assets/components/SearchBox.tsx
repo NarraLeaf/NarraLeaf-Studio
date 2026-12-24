@@ -16,7 +16,10 @@ interface SearchBoxProps {
     inputProps?: Omit<
         React.InputHTMLAttributes<HTMLInputElement>,
         "value" | "onChange" | "onFocus" | "onBlur" | "onKeyDown" | "placeholder" | "className"
-    >;
+    > & {
+        /** Stable hooks for tutorial steps and tests; React's props type does not declare `data-*`. */
+        [key: `data-${string}`]: string | undefined;
+    };
     /**
      * Which step of the shared control scale the field sits on. `md` (36px) by default, as a field
      * in a dialog or a wide panel; `sm` (28px) for a dense panel header, where the field shares its

@@ -12,6 +12,7 @@ import { autoUpdater } from "electron-updater";
 import { spawn } from "child_process";
 import { readPreparedVersion, removeStagedCopy, UPDATE_WAIT_PID_ENV } from "./updateStaging";
 import { askGitCode, chooseUpdateSource, NOTHING_NEWER, type UpdateOffer } from "./updateSource";
+import { linuxSelfUpdateBlocker } from "./updateLinuxSupport";
 import { macSelfUpdateBlocker } from "./updateMacSupport";
 import { UpdateSignatureError } from "./updateManifestSignature";
 import { UPDATE_RETRY_DELAYS_MS, UpdateManager } from "./updateManager";
@@ -55,6 +56,9 @@ vi.mock("./updateSource", async importOriginal => ({
 
 // Whether a macOS copy is signed and writable is updateMacSupport.test.ts's business.
 vi.mock("./updateMacSupport", () => ({ macSelfUpdateBlocker: vi.fn(async () => "unsigned") }));
+
+// Whether a Linux copy is a writable AppImage is updateLinuxSupport.test.ts's business.
+vi.mock("./updateLinuxSupport", () => ({ linuxSelfUpdateBlocker: vi.fn(async () => "appimage") }));
 
 vi.mock("./releaseDirectoryProvider", () => ({
     releaseDirectoryFeed: (url: string) => ({ provider: "custom", url }),
@@ -394,6 +398,15 @@ describe("UpdateManager on packaged Windows", () => {
             expect(seen).not.toContain("available");
         });
 
+        it("never downloads a prerelease on the stable channel", () => {
+            const { manager } = managerFor();
+
+            updaterListener<{ version: string }>("update-available")({ version: "1.2.4-Beta" });
+
+            expect(manager.getState()).toMatchObject({ status: "idle" });
+            expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+        });
+
         it("waits for Download when the author turned automatic downloads off", async () => {
             const { manager } = managerFor({ autoDownloadSetting: false });
 
@@ -640,6 +653,100 @@ describe("UpdateManager on packaged macOS", () => {
         expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
         // The Windows installer's handshake; Squirrel.Mac waits for the quit on its own.
         expect(process.env[UPDATE_WAIT_PID_ENV]).toBeUndefined();
+    });
+});
+
+describe("UpdateManager on packaged Linux", () => {
+    const realPlatform = process.platform;
+    const realAppImage = process.env.APPIMAGE;
+    const realWaitPid = process.env[UPDATE_WAIT_PID_ENV];
+
+    beforeEach(() => {
+        Object.defineProperty(process, "platform", { value: "linux" });
+        process.env.APPIMAGE = "/home/someone/NarraLeaf-Studio.AppImage";
+        delete process.env[UPDATE_WAIT_PID_ENV];
+        vi.mocked(autoUpdater.on).mockClear();
+        vi.mocked(autoUpdater.quitAndInstall).mockClear();
+        vi.mocked(autoUpdater.downloadUpdate).mockClear();
+        vi.mocked(spawn).mockReset();
+        vi.mocked(linuxSelfUpdateBlocker).mockReset().mockResolvedValue("appimage");
+    });
+
+    afterEach(() => {
+        Object.defineProperty(process, "platform", { value: realPlatform });
+        if (realAppImage === undefined) {
+            delete process.env.APPIMAGE;
+        } else {
+            process.env.APPIMAGE = realAppImage;
+        }
+        if (realWaitPid === undefined) {
+            delete process.env[UPDATE_WAIT_PID_ENV];
+        } else {
+            process.env[UPDATE_WAIT_PID_ENV] = realWaitPid;
+        }
+    });
+
+    async function managerFor(blocker: "appimage" | null) {
+        vi.mocked(linuxSelfUpdateBlocker).mockResolvedValue(blocker);
+        const made = makeApp({ launchUpdateCheck: false, packaged: true });
+        const manager = new UpdateManager(made.app);
+        manager.initialize();
+        await flush();
+        return { manager, ...made };
+    }
+
+    it("checks only, and says why, when it is not running from a writable AppImage", async () => {
+        const { manager } = await managerFor("appimage");
+
+        expect(manager.canSelfUpdate()).toBe(false);
+        expect(manager.getState()).toMatchObject({ canInstall: false, blockedReason: "appimage" });
+        expect(vi.mocked(autoUpdater.on).mock.calls).toHaveLength(0);
+    });
+
+    it("wires the updater and becomes ready once a writable AppImage update downloads", async () => {
+        const { manager } = await managerFor(null);
+
+        expect(linuxSelfUpdateBlocker).toHaveBeenCalledWith("/home/someone/NarraLeaf-Studio.AppImage");
+        expect(manager.canSelfUpdate()).toBe(true);
+        expect(manager.getState()).toMatchObject({ canInstall: true });
+        expect(vi.mocked(autoUpdater.on).mock.calls.length).toBeGreaterThan(0);
+
+        updaterListener<{ version: string; downloadedFile: string }>("update-downloaded")({
+            version: "1.2.4",
+            downloadedFile: "/home/someone/.cache/narraleaf-studio-updater/pending/NarraLeaf-Studio-1.2.4-x86_64.AppImage",
+        });
+        await flush();
+
+        expect(spawn).not.toHaveBeenCalled();
+        expect(manager.getState()).toMatchObject({ status: "ready", availableVersion: "1.2.4", fastRestart: true });
+
+        manager.installNow();
+
+        expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+        expect(process.env[UPDATE_WAIT_PID_ENV]).toBeUndefined();
+    });
+
+    it("ignores a prerelease offer from GitCode when running a stable version", async () => {
+        const realFetch = globalThis.fetch;
+        (globalThis as { fetch: unknown }).fetch = vi.fn(async () => new Response("not here", { status: 404 }));
+        try {
+            vi.mocked(askGitCode).mockResolvedValueOnce({
+                ...GITCODE_OFFER,
+                version: "2.1.0-Beta",
+                installerUrl: "https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v2.1.0-Beta/NarraLeaf-Studio-2.1.0-Beta-x86_64.AppImage",
+            });
+            const made = makeApp({ launchUpdateCheck: false, packaged: true });
+            const manager = new UpdateManager(made.app);
+            manager.initialize();
+            await flush();
+
+            const state = await manager.check();
+
+            expect(state.status).toBe("idle");
+            expect(state.availableVersion).toBeUndefined();
+        } finally {
+            (globalThis as { fetch: unknown }).fetch = realFetch;
+        }
     });
 });
 

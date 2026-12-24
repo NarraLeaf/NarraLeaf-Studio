@@ -273,6 +273,7 @@ export const uiEditor = {
         addedToComponentLibrary: "已將「{name}」新增到元件庫",
         cannotHoldChildren: "{name}無法包含子元素",
         linkedInstanceContents: "關聯實例的內容在其元件中編輯",
+        addAutoLayout: "新增自動佈局",
         group: "編組",
         ungroup: "取消編組",
         addState: "新增狀態",

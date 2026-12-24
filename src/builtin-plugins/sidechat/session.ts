@@ -64,6 +64,7 @@ import {
     type SidechatProtocol,
     type SidechatReasoningLevel,
     type SidechatUserAttachment,
+    type SidechatUserReference,
 } from "./providers";
 
 export type SidechatHeaderConfig = { name: string; value: string };
@@ -116,7 +117,7 @@ const PREFERENCES_KEY = "display";
 
 /** One thing on screen in the conversation: what the author sent, or one turn of the agent's. */
 export type SidechatEntry =
-    | { kind: "user"; id: string; text: string; attachments?: SidechatUserAttachment[] }
+    | { kind: "user"; id: string; text: string; attachments?: SidechatUserAttachment[]; references?: SidechatUserReference[] }
     | { kind: "agent"; view: SidechatTurnView };
 
 /** What the panel draws. A new object is made only when something changed. */
@@ -424,6 +425,8 @@ export class SidechatSession {
     private controller: AbortController | null = null;
     private entryCounter = 0;
     private disposed = false;
+    private loaded = false;
+    private loadPromise: Promise<void> | null = null;
     private settingsQueue: Promise<unknown> = Promise.resolve();
     /** The list on this machine is in `sessions`. Until it is, writing the list would drop what it names. */
     private indexRead = false;
@@ -440,8 +443,33 @@ export class SidechatSession {
 
     public readonly getSnapshot = (): SidechatSnapshot => this.snapshot;
 
-    /** Read what is stored, and what the host knows about this plugin's access. */
-    public async load(): Promise<void> {
+    /**
+     * Read what is stored, and what the host knows about this plugin's access.
+     *
+     * The panel can be remounted by the keep-alive stack, so the first call owns the work and every
+     * later call shares its result instead of reading and restoring the conversation again.
+     */
+    public load(): Promise<void> {
+        if (!this.loadPromise) {
+            const attempt = this.loadOnce();
+            this.loadPromise = attempt;
+            void attempt.then(
+                () => {
+                    if (!this.loaded && this.loadPromise === attempt) {
+                        this.loadPromise = null;
+                    }
+                },
+                () => {
+                    if (this.loadPromise === attempt) {
+                        this.loadPromise = null;
+                    }
+                },
+            );
+        }
+        return this.loadPromise;
+    }
+
+    private async loadOnce(): Promise<void> {
         try {
             const raw = await this.app.services.storage.readJson(STORAGE_NAMESPACE);
             const { settings, migrated } = readSettings(raw);
@@ -456,6 +484,7 @@ export class SidechatSession {
             }
             this.patch({
                 ready: true,
+                error: null,
                 settings,
                 configured: configuredOf(settings),
                 fullAccess: access.success && access.data?.fullAccess === true,
@@ -463,6 +492,7 @@ export class SidechatSession {
             });
             await this.refreshCredentials();
             await this.restore();
+            this.loaded = true;
         } catch (error) {
             this.patch({ ready: true, error: toSidechatError(error) });
         }
@@ -699,10 +729,15 @@ export class SidechatSession {
     }
 
     /** Send one message and let the agent work until it is done, stopped or failed. */
-    public async send(text: string, attachments: readonly SidechatUserAttachment[] = []): Promise<void> {
+    public async send(
+        text: string,
+        attachments: readonly SidechatUserAttachment[] = [],
+        references: readonly SidechatUserReference[] = [],
+    ): Promise<void> {
         const message = text.trim();
         const files = attachments.map(attachment => ({ ...attachment }));
-        if ((message === "" && files.length === 0) || this.snapshot.running) {
+        const quoted = references.map(reference => ({ ...reference }));
+        if ((message === "" && files.length === 0 && quoted.length === 0) || this.snapshot.running) {
             return;
         }
         const { settings } = this.snapshot;
@@ -728,6 +763,7 @@ export class SidechatSession {
             id: `user-${this.entryCounter}`,
             text: message,
             ...(files.length > 0 ? { attachments: files } : {}),
+            ...(quoted.length > 0 ? { references: quoted } : {}),
         };
         this.patch({
             running: true,
@@ -768,6 +804,7 @@ export class SidechatSession {
                 messages: this.messages,
                 text: message,
                 attachments: files,
+                references: quoted,
                 id: `turn-${this.entryCounter}`,
                 signal: controller.signal,
                 supportsImage: modelConfig.supportsImage,

@@ -29,6 +29,12 @@ describe("UI editor modifier shortcuts", () => {
         expect(chordsFor("ctrl")).toEqual(chordsFor("meta"));
         expect(chordsFor("ctrl")).toContain("ungroup=shift+g");
     });
+
+    it("binds Add auto layout to Shift+A through the writable guard", () => {
+        expect(source).toMatch(
+            /\{\s*id:\s*"auto-layout",\s*key:\s*"shift\+a",\s*handler:\s*whenWritable\(autoLayout\),\s*\}/,
+        );
+    });
 });
 
 describe("where the canvas's shortcuts are live", () => {

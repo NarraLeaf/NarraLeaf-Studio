@@ -32,6 +32,16 @@ export const launcher = {
             message: "{name} 將不再出現在此清單中，磁碟上的檔案不會被刪除",
             confirm: "移除"
         },
+        removeProject: "移除此專案",
+        removeProjectConfirm: {
+            title: "刪除專案",
+            message: "{name} 的專案資料夾將被移到{trash}，可從中恢復",
+            confirm: "刪除"
+        },
+        trashMac: "垃圾桶",
+        trashOther: "資源回收筒",
+        errorProjectOpen: "請先關閉正在使用此專案的視窗",
+        errorRemoveProject: "刪除專案失敗",
         moreActions: "更多操作",
         moreActionsNamed: "{name} 的更多操作",
         removeNamedFromRecent: "將 {name} 從最近專案中移除",
@@ -64,16 +74,7 @@ export const launcher = {
                 message: "{name} 將不再與 {server} 同步，內容與版本歷史保留在本機",
                 confirm: "轉為個人專案"
             },
-            deleteConfirm: {
-                title: "刪除專案",
-                message: "{name} 的專案資料夾將被移到{trash}，可從中恢復",
-                confirm: "刪除"
-            },
-            trashMac: "垃圾桶",
-            trashOther: "資源回收筒",
             errorDetach: "轉為個人專案失敗",
-            errorDelete: "刪除專案失敗",
-            errorOpen: "請先關閉正在使用此專案的視窗",
             uncloned: "{server} 上尚未複製的專案",
             notCloned: "未複製",
             details: "查看詳細資料",

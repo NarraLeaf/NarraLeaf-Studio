@@ -45,6 +45,20 @@ function feed(version: string): string {
     ].join("\n");
 }
 
+function appImageFeed(version: string): string {
+    return [
+        `version: ${version}`,
+        "files:",
+        `  - url: NarraLeaf-Studio-${version}-x86_64.AppImage`,
+        "    sha512: abc==",
+        "    size: 123456789",
+        `path: NarraLeaf-Studio-${version}-x86_64.AppImage`,
+        "sha512: abc==",
+        "blockMapSize: 12345",
+        "",
+    ].join("\n");
+}
+
 /**
  * A fetch that answers from a table and remembers every URL it was asked for. Every feed in the
  * table is served with a good signature beside it, unless the table says what is there instead.
@@ -90,10 +104,11 @@ const chosenOffer = async (options: ChooseUpdateSourceOptions) => offered(await 
 const gitCodeOffer = async (...asked: Parameters<typeof askGitCode>) => offered(await askGitCode(...asked));
 
 describe("channelFile", () => {
-    it("is the mac feed on macOS and latest.yml everywhere else", () => {
-        expect(channelFile("darwin")).toBe("latest-mac.yml");
-        expect(channelFile("win32")).toBe("latest.yml");
-        expect(channelFile("linux")).toBe("latest.yml");
+    it("is the platform-specific feed, including Linux's architecture suffix", () => {
+        expect(channelFile("darwin", "arm64")).toBe("latest-mac.yml");
+        expect(channelFile("win32", "x64")).toBe("latest.yml");
+        expect(channelFile("linux", "x64")).toBe("latest-linux.yml");
+        expect(channelFile("linux", "arm64")).toBe("latest-linux-arm64.yml");
     });
 
     it("is the file a release directory is read for", async () => {
@@ -138,6 +153,20 @@ describe("askGitCode and pre-releases", () => {
         expect(await gitCodeOffer(refused.fetcher)).toBeNull();
         expect(refused.asked).toEqual([GITCODE_API]);
     });
+
+    it("reads the Linux feed and its AppImage", async () => {
+        const { fetcher, asked } = fakeFetch({
+            [GITCODE_API]: JSON.stringify({ tag_name: "v1.2.0" }),
+            ["https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v1.2.0/latest-linux.yml"]: appImageFeed("1.2.0"),
+        });
+        const offer = await gitCodeOffer(fetcher, "latest-linux.yml");
+        expect(offer?.version).toBe("1.2.0");
+        expect(offer?.installerUrl).toBe("https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v1.2.0/NarraLeaf-Studio-1.2.0-x86_64.AppImage");
+        expect(asked.slice(-2)).toEqual([
+            "https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v1.2.0/latest-linux.yml",
+            "https://gitcode.com/NarraLeaf/NarraLeaf-Studio/releases/download/v1.2.0/latest-linux.yml.sig",
+        ]);
+    });
 });
 
 describe("readFeed", () => {
@@ -180,6 +209,33 @@ describe("chooseUpdateSource", () => {
         const gitcodeFiles = asked.filter(url => url.startsWith("https://gitcode.com/"));
         expect(gitcodeFiles.length).toBeGreaterThan(0);
         expect(gitcodeFiles.every(url => !url.includes("?"))).toBe(true);
+    });
+
+    it("keeps prereleases off the stable channel", async () => {
+        const { fetcher } = fakeFetch({
+            [GITHUB_FEED]: feed("1.4.3"),
+            [GITCODE_API]: JSON.stringify({ tag_name: "v1.5.0-Beta" }),
+            [gitcodeFeed("v1.5.0-Beta")]: feed("1.5.0-Beta"),
+        });
+        const offer = await chosenOffer({ fetch: fetcher, currentVersion: "1.4.3", log: noLog });
+        expect(offer?.version).toBe("1.4.3");
+    });
+
+    it("does not treat a prerelease as an update when it is the only newer offer", async () => {
+        const { fetcher } = fakeFetch({
+            [GITCODE_API]: JSON.stringify({ tag_name: "v1.5.0-Beta" }),
+            [gitcodeFeed("v1.5.0-Beta")]: feed("1.5.0-Beta"),
+        });
+        expect(await chooseUpdateSource({ fetch: fetcher, currentVersion: "1.4.3", log: noLog })).toBeNull();
+    });
+
+    it("lets a prerelease build follow a newer prerelease", async () => {
+        const { fetcher } = fakeFetch({
+            [GITCODE_API]: JSON.stringify({ tag_name: "v1.5.0-Beta" }),
+            [gitcodeFeed("v1.5.0-Beta")]: feed("1.5.0-Beta"),
+        });
+        const offer = await chosenOffer({ fetch: fetcher, currentVersion: "1.4.3-Beta", log: noLog });
+        expect(offer?.version).toBe("1.5.0-Beta");
     });
 
     it("takes GitHub without timing while GitCode is still being copied to", async () => {

@@ -161,6 +161,34 @@ describe("the Gallery's agent tools", () => {
         expect(store.getSettings()).toMatchObject({ lockedImageAssetId: "img-lock", lockedNameMask: "" });
     });
 
+    it("stores music lyrics and annotation, includes them in the list, and clears them with an empty string", async () => {
+        const { call, store } = await setup();
+        await call(GALLERY_AGENT_TOOLS.addEntries, {
+            entries: [{
+                kind: "music",
+                name: "Album",
+                variants: [{ audio: "bgm_theme", lyrics: "First line\nSecond line", annotation: "Opening theme" }],
+            }],
+        });
+        const album = store.getItems()[0]!;
+        expect(album.variants[0]).toMatchObject({
+            lyrics: "First line\nSecond line",
+            annotation: "Opening theme",
+        });
+        const listed = await call(GALLERY_AGENT_TOOLS.list, {});
+        expect(JSON.stringify((listed as { data: unknown }).data)).toContain("First line\\nSecond line");
+
+        await call(GALLERY_AGENT_TOOLS.updateEntries, {
+            entries: [{
+                id: album.id,
+                variants: [{ id: album.variants[0]!.id, lyrics: "", annotation: "Finale" }],
+            }],
+        });
+        const updated = store.getItems()[0]!.variants[0]!;
+        expect("lyrics" in updated).toBe(false);
+        expect(updated.annotation).toBe("Finale");
+    });
+
     it("list the catalog with ids, the unlock summary and, on request, the recorded voice lines", async () => {
         const { call } = await setup();
         await call(GALLERY_AGENT_TOOLS.addEntries, { entries: [{ kind: "cg", name: "Rooftop", variants: [{ image: "img-a" }] }] });

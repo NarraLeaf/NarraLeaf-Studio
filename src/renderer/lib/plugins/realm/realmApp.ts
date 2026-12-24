@@ -22,6 +22,7 @@ import type {
     PluginFreezeReason,
     PluginInlineTextEffectDef,
     PluginMessageBundle,
+    PluginReference,
     PluginTranslator,
     PluginWordsSource,
     BlueprintInspectorParamSelectOption,
@@ -114,6 +115,7 @@ export async function createRealmPluginApp(
     let mirror: RealmMirror;
     const localeListeners = new Set<(locale: string) => void>();
     const freezeListeners = new Set<(frozen: boolean, reason: PluginFreezeReason | null) => void>();
+    const activeReferenceListeners = new Set<(reference: PluginReference | null) => void>();
     /** Re-run when the editor language changes: registrations whose words were read off getters. */
     const relocalize = new Set<() => void>();
 
@@ -140,6 +142,11 @@ export async function createRealmPluginApp(
                 }
                 for (const listener of [...localeListeners]) {
                     listener(mirror.locale);
+                }
+            }
+            if (Object.hasOwn(changed, "activeReference")) {
+                for (const listener of [...activeReferenceListeners]) {
+                    listener(mirror.activeReference);
                 }
             }
         },
@@ -578,6 +585,10 @@ export async function createRealmPluginApp(
                 panels: {
                     register: panel => registerPanels("ui.panels.register", [panel], () => plainPanel(panel)),
                     registerMany: panels => registerPanels("ui.panels.registerMany", panels, () => panels.map(plainPanel)),
+                    show: panelId => endpoint.send("ui.panels.show", panelId),
+                    hide: panelId => endpoint.send("ui.panels.hide", panelId),
+                    toggle: panelId => endpoint.send("ui.panels.toggle", panelId),
+                    isVisible: panelId => mirror.panelVisibility[panelId] ?? false,
                 },
                 actions: {
                     register: action => register("ui.actions.register", plainAction(action)),
@@ -649,6 +660,17 @@ export async function createRealmPluginApp(
                     register: registration => register("story.actions.register", plainStoryAction(registration)),
                     registerMany: registrations => register("story.actions.registerMany", registrations.map(plainStoryAction)),
                 },
+            },
+            references: {
+                list: () => endpoint.call("references.list"),
+                active: () => mirror.activeReference,
+                onActiveChange: listener => {
+                    activeReferenceListeners.add(listener);
+                    return () => {
+                        activeReferenceListeners.delete(listener);
+                    };
+                },
+                onQuote: listener => register("references.onQuote", listener),
             },
             voice: {
                 listUnits: localeCode => endpoint.call("voice.listUnits", localeCode),

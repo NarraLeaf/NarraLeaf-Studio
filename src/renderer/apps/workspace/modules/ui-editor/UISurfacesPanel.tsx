@@ -853,7 +853,7 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
         // the next begins is never in doubt: the interfaces, the component library and the input
         // actions. The panel itself never scrolls - every section scrolls its own list - and the
         // interface list takes up the slack, being what the rail is for. See `SectionStack`.
-        <>
+        <div className="flex h-full min-h-0 flex-col" data-tour="workspace-ui-surfaces-panel">
             <SectionStack
                 sections={UI_RAIL_SECTIONS}
                 fillId={UI_RAIL_FILL_SECTION}
@@ -949,6 +949,6 @@ export function UISurfacesPanel({ panelId }: PanelComponentProps) {
                 onApplied={handleSurfaceClick}
                 onNotify={(message, level) => uiService?.showNotification(message, level)}
             />
-        </>
+        </div>
     );
 }

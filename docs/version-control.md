@@ -98,11 +98,11 @@ Studio 的版本控制以 [Epic Games Lore](https://github.com/EpicGames/lore) �
 
 ### 2.2 构建配置
 
-esbuild 必须把 koffi 标记为 external，与现有 `@narraleaf/encryption` 同构：
+esbuild 必须把 koffi 标记为 external；`@narraleaf/bindings` 则是可以内联的开源 workspace 垫片，运行时会再由垫片加载可选的私有包：
 
 ```js
-// project/build/build-main.js 和 project/app/dev-electron.js
-external: ['electron', 'esbuild', '@narraleaf/encryption', 'koffi']
+// project/build/main-bundles.js
+external: ['electron', 'esbuild', 'koffi']
 ```
 
 平台包**不用**列进 external：`library.ts` 用 `createRequire(__filename)` 做计算 require，

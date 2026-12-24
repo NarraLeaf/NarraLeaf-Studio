@@ -664,6 +664,8 @@ function SceneFlowCanvasInner({
             nodes={nodes}
             edges={edges}
             nodeTypes={sceneFlowNodeTypes}
+            // Skip off-screen nodes and edges so large stories keep their DOM bounded.
+            onlyRenderVisibleElements
             onNodesChange={handleNodesChange}
             onEdgesChange={onEdgesChange}
             onNodeDragStart={handleNodeDragStart}

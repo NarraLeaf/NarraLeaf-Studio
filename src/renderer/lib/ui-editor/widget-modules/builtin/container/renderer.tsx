@@ -210,8 +210,11 @@ function ScrollInner({ element, children }: WidgetRendererProps) {
         marginLeft: Math.min(0, pl),
     };
 
+    // Keep the content box at least as large as the viewport so the author's alignment and packing
+    // have free space when the content is short. `height`/`width` stay auto, so overflowing content
+    // still grows the flex container and remains scrollable instead of being squeezed into it.
     const dirMin: CSSProperties =
-        innerDir === "column" ? { minWidth: "100%", minHeight: 0 } : { minHeight: "100%", minWidth: 0 };
+        innerDir === "column" ? { minWidth: "100%", minHeight: "100%" } : { minHeight: "100%", minWidth: 0 };
 
     // Children wrap against the main axis, and a column of children has no main size to wrap
     // against here: it is a block box in the viewport, so its block size follows its content and
@@ -225,8 +228,8 @@ function ScrollInner({ element, children }: WidgetRendererProps) {
         display: "flex",
         flexDirection: innerDir,
         ...stackWrapCss(p.stackWrap),
-        alignItems: "stretch",
-        justifyContent: "flex-start",
+        alignItems: mapAlign(p.stackAlignItems),
+        justifyContent: mapJustify(p.stackJustifyContent),
         gap: useNegGap ? 0 : Math.max(0, gapPx),
         ...padPos,
         ...dirMin,
@@ -237,8 +240,8 @@ function ScrollInner({ element, children }: WidgetRendererProps) {
         display: "flex",
         flexDirection: innerDir,
         ...stackWrapCss(p.stackWrap),
-        alignItems: "stretch",
-        justifyContent: "flex-start",
+        alignItems: mapAlign(p.stackAlignItems),
+        justifyContent: mapJustify(p.stackJustifyContent),
         gap: useNegGap ? 0 : Math.max(0, gapPx),
         ...padNegMargins,
         ...dirMin,

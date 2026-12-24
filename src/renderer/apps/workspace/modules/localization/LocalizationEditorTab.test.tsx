@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, within } from "@testing-library/react";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installVirtualLayoutStub } from "@/lib/utils/virtualLayoutTestStub";
@@ -172,6 +172,30 @@ async function typeQuery(text: string) {
 }
 
 describe("LocalizationEditorTab on a long story", () => {
+    it("orders the top bar: work mode, scope and status, then exchange actions", async () => {
+        const { container } = await renderTab();
+        const toolbar = container.querySelector<HTMLElement>('[data-table-toolbar="localization"]')!;
+        const groups = [...toolbar.querySelectorAll<HTMLElement>("[data-table-toolbar-group]")];
+
+        expect(groups).toHaveLength(2);
+        const [modeGroup, filterGroup] = groups;
+        const controls = filterGroup.parentElement!;
+        const actions = controls.lastElementChild as HTMLElement;
+        expect(within(modeGroup).getByRole("button", { name: translate("workspace.localization.table.modeTranslate") })).toBeTruthy();
+
+        const selects = [...filterGroup.querySelectorAll<HTMLButtonElement>("button[aria-expanded]")];
+        expect(selects).toHaveLength(2);
+        expect(selects[0].getAttribute("aria-label")).toBe(translate("workspace.localization.table.storyLabel"));
+        expect(selects[1].textContent).toContain(`${translate("workspace.localization.table.filterAll")} (`);
+        // Fill each fixed slot rather than leaving blank space inside the wrapper between filters.
+        expect(selects.every(select => select.className.includes("w-full"))).toBe(true);
+
+        expect(modeGroup.compareDocumentPosition(filterGroup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(filterGroup.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(within(actions).getByRole("button", { name: translate("workspace.localization.exchange.exportMenu") })).toBeTruthy();
+        expect(within(actions).getByRole("button", { name: translate("workspace.localization.exchange.importMenu") })).toBeTruthy();
+    });
+
     it("draws a screenful of rows, not the story", async () => {
         await renderTab();
 

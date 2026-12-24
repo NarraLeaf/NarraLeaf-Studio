@@ -25,12 +25,19 @@ vi.mock("./narralangMonaco", () => ({
         MarkerSeverity: { Error: 1 },
         editor: {
             setModelMarkers: vi.fn(),
-            create(_: unknown, options: { value: string }) {
-                text = options.value;
-                const model = {
-                    getValue: () => text, setValue: (value: string) => { text = value; change(); },
-                    getLineCount: () => text.split("\n").length, getLineMaxColumn: () => 12, dispose: vi.fn(),
+            createModel: (value: string) => {
+                text = value;
+                return {
+                    getValue: () => text,
+                    setValue: (next: string) => { text = next; change(); },
+                    getLineCount: () => text.split("\n").length,
+                    getLineMaxColumn: () => 12,
+                    dispose: vi.fn(),
                 };
+            },
+            create(_: unknown, options: { model: { getValue(): string } }) {
+                const model = options.model;
+                text = model.getValue();
                 return {
                     getModel: () => model, updateOptions: vi.fn(), saveViewState: () => null, dispose,
                     onDidChangeModelContent(fn: () => void) { change = fn; return { dispose: vi.fn() }; },

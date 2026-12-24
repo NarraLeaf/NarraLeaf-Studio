@@ -23,6 +23,7 @@ import { backgroundCacheDirectory, cacheBackgroundImage, pruneBackgroundCache } 
 import { clearCacheBuckets, measureCacheInventory, type CacheLocations } from "../../storage/cacheInventory";
 import { isMainOnlyStateKey, isMainOwnedStateKey, isProtectedStateKey } from "@shared/constants/settingsScopes";
 import { ONBOARDING_STATE_KEY, onboardingMarkerMovesBack } from "@shared/constants/onboarding";
+import { TUTORIAL_STATE_KEY, tutorialMarkerMovesBack } from "@shared/constants/tutorial";
 import { getMainLocale } from "../../../i18n";
 import { collectLogArchiveFiles, encodeLogArchive } from "../../../logging/logArchive";
 import { windowProjectPath } from "../../../utils/windowProject";
@@ -362,6 +363,10 @@ export class AppGlobalStateSetHandler extends IPCHandler<IPCEventType.appGlobalS
         }
         // A window may record that first-run setup is over, never that it is not.
         if (data.key === ONBOARDING_STATE_KEY && onboardingMarkerMovesBack(window.app.globalState.get(ONBOARDING_STATE_KEY), data.value)) {
+            window.app.logger.warn(`[State] Refused a renderer write that moves ${data.key} back`);
+            return this.failed(new Error(`${data.key} can only move forward`));
+        }
+        if (data.key === TUTORIAL_STATE_KEY && tutorialMarkerMovesBack(window.app.globalState.get(TUTORIAL_STATE_KEY), data.value)) {
             window.app.logger.warn(`[State] Refused a renderer write that moves ${data.key} back`);
             return this.failed(new Error(`${data.key} can only move forward`));
         }
@@ -957,7 +962,7 @@ export class AppGlobalStateDeleteHandler extends IPCHandler<IPCEventType.appGlob
         const refused: string[] = [];
         for (const key of keys) {
             // Deleting the setup marker would replay first-run setup; see the set handler.
-            if (isProtectedStateKey(key) || isMainOwnedStateKey(key) || key === ONBOARDING_STATE_KEY) {
+            if (isProtectedStateKey(key) || isMainOwnedStateKey(key) || key === ONBOARDING_STATE_KEY || key === TUTORIAL_STATE_KEY) {
                 refused.push(key);
                 continue;
             }

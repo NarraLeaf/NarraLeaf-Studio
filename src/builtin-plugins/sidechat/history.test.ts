@@ -8,7 +8,7 @@ import {
     storeSessionIndex,
     titleOf,
 } from "./history";
-import { SidechatError, type SidechatMessage, type SidechatUserAttachment } from "./providers";
+import { SidechatError, type SidechatMessage, type SidechatUserAttachment, type SidechatUserReference } from "./providers";
 import type { SidechatEntry } from "./session";
 
 const MESSAGES: SidechatMessage[] = [
@@ -130,6 +130,90 @@ describe("the conversation as it is kept", () => {
         expect(restored?.messages).toEqual(messages);
     });
 
+    it("stores a reference once and puts it back on both the entry and the model message", () => {
+        const reference: SidechatUserReference = {
+            kind: "line",
+            name: "12 Corridor:67",
+            subtitle: "Starfall",
+            path: "story:story-1/scene:corridor/line:12",
+            storyId: "story-1",
+            storyName: "Starfall",
+            sceneId: "corridor",
+            sceneName: "Corridor",
+            blockId: "block-12",
+            lineNumber: 12,
+            text: "The last bell rang twenty minutes ago.",
+        };
+        const entries: SidechatEntry[] = [{ kind: "user", id: "user-1", text: "", references: [reference] }];
+        const messages: SidechatMessage[] = [{ role: "user", text: "", references: [reference] }];
+        const stored = throughJson(storeConversation(entries, messages, 1)) as {
+            entries: { references?: SidechatUserReference[] }[];
+            messages: SidechatMessage[];
+        };
+        expect(stored.messages[0]).toEqual({ role: "user", text: "" });
+        expect(stored.entries[0]?.references).toEqual([reference]);
+        const restored = restoreConversation(stored);
+        expect(restored?.entries).toEqual(entries);
+        expect(restored?.messages).toEqual(messages);
+    });
+
+    it("keeps attachments and references together on one user message", () => {
+        const attachment: SidechatUserAttachment = {
+            kind: "file",
+            name: "notes.txt",
+            mimeType: "text/plain",
+            content: "line one",
+            size: 8,
+        };
+        const reference: SidechatUserReference = {
+            kind: "scene",
+            name: "Corridor",
+            path: "story:story-1/scene:corridor",
+            storyId: "story-1",
+            storyName: "Starfall",
+            sceneId: "corridor",
+            sceneName: "Corridor",
+        };
+        const entries: SidechatEntry[] = [{
+            kind: "user",
+            id: "user-1",
+            text: "look at both",
+            attachments: [attachment],
+            references: [reference],
+        }];
+        const messages: SidechatMessage[] = [{
+            role: "user",
+            text: "look at both",
+            attachments: [attachment],
+            references: [reference],
+        }];
+        const stored = throughJson(storeConversation(entries, messages, 1)) as {
+            entries: { attachments?: SidechatUserAttachment[]; references?: SidechatUserReference[] }[];
+            messages: SidechatMessage[];
+        };
+        expect(stored.messages[0]).toEqual({ role: "user", text: "look at both" });
+        expect(stored.entries[0]?.attachments).toEqual([attachment]);
+        expect(stored.entries[0]?.references).toEqual([reference]);
+        const restored = restoreConversation(stored);
+        expect(restored?.entries).toEqual(entries);
+        expect(restored?.messages).toEqual(messages);
+    });
+
+    it("rejects a stored reference that lacks a known kind or a name", () => {
+        expect(restoreConversation({
+            version: 1,
+            entryCounter: 1,
+            entries: [{ kind: "user", id: "user-1", text: "", references: [{ kind: "mystery", name: "x" }] }],
+            messages: [],
+        })).toBeNull();
+        expect(restoreConversation({
+            version: 1,
+            entryCounter: 1,
+            entries: [{ kind: "user", id: "user-1", text: "", references: [{ kind: "scene" }] }],
+            messages: [],
+        })).toBeNull();
+    });
+
     it("keeps only the newest four image payloads in a saved document", () => {
         const entries: SidechatEntry[] = Array.from({ length: 6 }, (_, index) => ({
             kind: "user" as const,
@@ -209,5 +293,12 @@ describe("a conversation's id and its title", () => {
             text: "",
             attachments: [{ kind: "image", name: "diagram.png", mimeType: "image/png", content: "AAAA", size: 4 }],
         }])).toBe("diagram.png");
+        expect(titleOf([{
+            kind: "user",
+            id: "u",
+            text: "",
+            references: [{ kind: "scene", name: "Corridor", storyId: "story-1", sceneId: "corridor" }],
+            attachments: [{ kind: "image", name: "diagram.png", mimeType: "image/png", content: "AAAA", size: 4 }],
+        }])).toBe("Corridor");
     });
 });

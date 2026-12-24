@@ -11,7 +11,7 @@ import { Character } from "./Character";
 import type { PortraitCrop, StoredCharacter } from "./types";
 
 /**
- * Framing dialog avatars on the head the detector finds: the Characters panel's "Auto-frame all", the
+ * Framing dialog avatars on the head the model finds: the Characters panel's "Auto-frame all", the
  * button beside a portrait's framing, the character editor after a picture is added or replaced, and
  * the `character_avatars_autoframe` agent tool all run this.
  *
@@ -155,7 +155,7 @@ async function decodeLayer(assets: AssetsService, assetId: string): Promise<Imag
     return createImageBitmap(new Blob([new Uint8Array((fetched.data as { data: Uint8Array }).data)])).catch(() => null);
 }
 
-/** Let the window paint between pictures: looking at one holds this thread for a fraction of a second. */
+/** Let the window paint between pictures: inference briefly holds this thread. */
 const yieldToWindow = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 export async function autoFrameAvatars(ctx: WorkspaceContext, options: AutoFrameOptions): Promise<AutoFrameReport> {
@@ -339,7 +339,7 @@ export async function runAutoFrame(
         const report = await autoFrameAvatars(ctx, {
             ...options,
             onProgress: (done, total) => {
-                // The fraction is real from the first picture on; before it the detector is loading.
+                // The fraction is real from the first picture on; before it the model is loading.
                 if (done > 0 && total > 0) {
                     consoleService?.setProgress(AVATAR_CONSOLE_CHANNEL, { value: done / total, indeterminate: false });
                 }
@@ -408,10 +408,10 @@ function sameCrop(a: PortraitCrop, b: PortraitCrop): boolean {
 }
 
 /**
- * The differentials whose avatar should be framed by the detector now that an art edit changed what
- * they draw: those with no framing of their own, and those whose framing is exactly what the detector
+ * The differentials whose avatar should be framed by the model now that an art edit changed what
+ * they draw: those with no framing of their own, and those whose framing is exactly what the model
  * found on the previous art (so Studio placed it, and it belongs to pictures that are gone). A
- * framing the author placed or moved in the framing box does not match the detector's and is kept, as
+ * framing the author placed or moved in the framing box does not match the model's and is kept, as
  * is a drawn avatar override.
  */
 export async function avatarKeysAfterArtChange(

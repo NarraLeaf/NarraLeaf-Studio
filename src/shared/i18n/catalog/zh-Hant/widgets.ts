@@ -247,7 +247,17 @@ export const widgets = {
         perSidePadding: "各邊內邊距",
         perSidePaddingEdit: "編輯各邊內邊距",
         perSidePaddingClose: "關閉各邊內邊距",
-        paddingDialog: "各邊內邊距"
+        paddingDialog: "各邊內邊距",
+        autoLayout: "自動佈局",
+        enableAutoLayout: "啟用自動佈局",
+        disableAutoLayout: "關閉自動佈局",
+        flow: "排列",
+        flowFree: "自由",
+        alignment: "對齊",
+        distribution: "分佈方式",
+        horizontalPadding: "水平邊距",
+        verticalPadding: "垂直邊距",
+        clipContent: "裁剪內容",
     },
     image: {
         title: "圖片"

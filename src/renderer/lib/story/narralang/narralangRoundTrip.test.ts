@@ -544,9 +544,10 @@ const corpus: Record<string, StoryScene> = {
                 action: "narration",
                 // An inline effect is an id and its parameters as `key=value` words; a run inside it
                 // keeps its own marks, and an effect left at its defaults carries no parameters.
-                text: text("别过来！快跑", "narration", [
+                text: text("别过来！快跑提示", "narration", [
                     { text: "别过来！", marks: { effect: { id: "narraleaf.text-effects.shake", params: { intensity: 6, speed: 1.5 } } } },
                     { text: "快跑", marks: { bold: true, effect: { id: "narraleaf.text-effects.shake" } } },
+                    { text: "提示", marks: { effect: { id: "narraleaf.text-effects.tip", params: { title: "A \"quoted\" note", body: "One line" } } } },
                 ]),
             },
         },

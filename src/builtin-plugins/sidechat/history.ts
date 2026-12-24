@@ -1,6 +1,6 @@
 import { SIDECHAT_ACTIVITIES, answerOpenCalls, type SidechatActivity, type SidechatToolCall, type SidechatTurnView } from "./conversation";
 import { MAX_MESSAGE_IMAGES, MAX_MESSAGE_TEXT_CHARS } from "./attachments";
-import { SidechatError, type SidechatErrorKind, type SidechatMessage, type SidechatUserAttachment } from "./providers";
+import { SidechatError, type SidechatErrorKind, type SidechatMessage, type SidechatUserAttachment, type SidechatUserReference } from "./providers";
 import type { SidechatEntry } from "./session";
 
 /**
@@ -78,7 +78,7 @@ type StoredTurnView = Omit<SidechatTurnView, "error" | "thinking" | "pending" | 
 };
 
 type StoredEntry =
-    | { kind: "user"; id: string; text: string; attachments?: SidechatUserAttachment[] }
+    | { kind: "user"; id: string; text: string; attachments?: SidechatUserAttachment[]; references?: SidechatUserReference[] }
     | { kind: "agent"; view: StoredTurnView };
 
 type StoredConversation = {
@@ -109,15 +109,23 @@ export function storeConversation(
             }
             const entry = userEntries[userIndex];
             userIndex += 1;
-            if (entry?.attachments && entry.attachments.length > 0 && message.attachments !== undefined) {
-                // The entry is the one copy of an attachment in the saved document; restore
-                // attaches it back to the model message in the same order.
-                const { attachments: _attachments, ...rest } = message;
+            const stripAttachments = Boolean(entry?.attachments?.length && message.attachments !== undefined);
+            const stripReferences = Boolean(entry?.references?.length && message.references !== undefined);
+            if (stripAttachments || stripReferences) {
+                // The entry is the one copy of an attachment or reference in the saved document;
+                // restore attaches it back to the model message in the same order.
+                const { attachments: _attachments, references: _references, ...rest } = message;
                 return rest;
             }
-            return message.attachments !== undefined
-                ? { ...message, attachments: message.attachments.map(attachment => ({ ...attachment })) }
-                : { ...message };
+            return {
+                ...message,
+                ...(message.attachments !== undefined
+                    ? { attachments: message.attachments.map(attachment => ({ ...attachment })) }
+                    : {}),
+                ...(message.references !== undefined
+                    ? { references: message.references.map(reference => ({ ...reference })) }
+                    : {}),
+            };
         }),
     };
 }
@@ -130,6 +138,9 @@ function storeEntry(entry: SidechatEntry): StoredEntry {
             text: entry.text,
             ...(entry.attachments && entry.attachments.length > 0
                 ? { attachments: entry.attachments.map(attachment => ({ ...attachment })) }
+                : {}),
+            ...(entry.references && entry.references.length > 0
+                ? { references: entry.references.map(reference => ({ ...reference })) }
                 : {}),
         };
     }
@@ -207,10 +218,16 @@ export function restoreConversation(value: unknown): RestoredConversation | null
         }
         const entry = userEntries[userIndex];
         userIndex += 1;
-        if (message.attachments?.length || !entry?.attachments?.length) {
+        const attachments = message.attachments?.length ? message.attachments : entry?.attachments;
+        const references = message.references?.length ? message.references : entry?.references;
+        if (attachments === message.attachments && references === message.references) {
             return message;
         }
-        return { ...message, attachments: entry.attachments.map(attachment => ({ ...attachment })) };
+        return {
+            ...message,
+            ...(attachments?.length ? { attachments: attachments.map(attachment => ({ ...attachment })) } : {}),
+            ...(references?.length ? { references: references.map(reference => ({ ...reference })) } : {}),
+        };
     });
     return {
         entries: restoredEntries,
@@ -227,6 +244,9 @@ function restoreEntry(entry: StoredEntry): SidechatEntry {
             text: entry.text,
             ...(entry.attachments && entry.attachments.length > 0
                 ? { attachments: entry.attachments.map(attachment => ({ ...attachment })) }
+                : {}),
+            ...(entry.references && entry.references.length > 0
+                ? { references: entry.references.map(reference => ({ ...reference })) }
                 : {}),
         };
     }
@@ -273,6 +293,38 @@ function isAttachments(value: unknown): value is SidechatUserAttachment[] {
     return value === undefined || (Array.isArray(value) && value.every(isAttachment));
 }
 
+const REFERENCE_KINDS = ["story", "scene", "line", "surface", "component", "blueprint", "character", "asset", "text"] as const;
+
+function isOptionalString(value: unknown): boolean {
+    return value === undefined || typeof value === "string";
+}
+
+function isReference(value: unknown): value is SidechatUserReference {
+    return isRecord(value)
+        && typeof value.kind === "string"
+        && (REFERENCE_KINDS as readonly string[]).includes(value.kind)
+        && typeof value.name === "string"
+        && isOptionalString(value.path)
+        && isOptionalString(value.subtitle)
+        && isOptionalString(value.storyId)
+        && isOptionalString(value.storyName)
+        && isOptionalString(value.sceneId)
+        && isOptionalString(value.sceneName)
+        && isOptionalString(value.blockId)
+        && (value.lineNumber === undefined || (typeof value.lineNumber === "number" && Number.isFinite(value.lineNumber)))
+        && isOptionalString(value.text)
+        && isOptionalString(value.surfaceId)
+        && isOptionalString(value.componentId)
+        && isOptionalString(value.blueprintId)
+        && isOptionalString(value.characterId)
+        && isOptionalString(value.assetId)
+        && isOptionalString(value.assetType);
+}
+
+function isReferences(value: unknown): value is SidechatUserReference[] {
+    return value === undefined || (Array.isArray(value) && value.every(isReference));
+}
+
 function isStoredTool(value: unknown): boolean {
     if (!isRecord(value)) {
         return false;
@@ -291,7 +343,10 @@ function isStoredEntry(value: unknown): value is StoredEntry {
         return false;
     }
     if (value.kind === "user") {
-        return typeof value.id === "string" && typeof value.text === "string" && isAttachments(value.attachments);
+        return typeof value.id === "string"
+            && typeof value.text === "string"
+            && isAttachments(value.attachments)
+            && isReferences(value.references);
     }
     if (value.kind !== "agent" || !isRecord(value.view)) {
         return false;
@@ -313,7 +368,9 @@ function isMessage(value: unknown): value is SidechatMessage {
         return false;
     }
     if (value.role === "user") {
-        return typeof value.text === "string" && isAttachments(value.attachments);
+        return typeof value.text === "string"
+            && isAttachments(value.attachments)
+            && isReferences(value.references);
     }
     if (value.role === "assistant") {
         return (value.protocol === "anthropic" || value.protocol === "openai") && Array.isArray(value.parts);
@@ -343,7 +400,9 @@ export function titleOf(entries: readonly SidechatEntry[]): string {
     const said = first.text.replace(/\s+/g, " ").trim();
     const line = said !== ""
         ? said
-        : (first.attachments ?? []).map(attachment => attachment.name.trim()).find(name => name !== "") ?? "";
+        : (first.references ?? []).map(reference => reference.name.trim()).find(name => name !== "")
+            ?? (first.attachments ?? []).map(attachment => attachment.name.trim()).find(name => name !== "")
+            ?? "";
     return line.length > TITLE_MAX ? `${line.slice(0, TITLE_MAX - 1)}…` : line;
 }
 

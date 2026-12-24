@@ -146,7 +146,9 @@ permanently.
    and an on-demand editor tab in the workspace. Being an editor tab means it costs viewport only
    while it is open, like any document.
 
-There is no permanent help panel, no startup tips dialog, and no callout that appears uninvited.
+There is no permanent help panel or callout that appears uninvited. After first-run setup, the
+Launcher offers an optional tutorial before the home screen. The tutorial can be exited at any step,
+and it can be started again from Help > Tutorial.
 
 The popover is hosted per window. The workspace mounts it in `WorkspaceHelp`; the Settings window
 mounts `HelpOverlay` bare, with no browser footer, because it has no editor tabs to open one in.

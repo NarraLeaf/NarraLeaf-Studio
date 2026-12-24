@@ -376,3 +376,21 @@ describe("ButtonRenderer read from a translation key", () => {
         expect(canvas.container.querySelector("p")!.textContent).toBe("All lines");
     });
 });
+
+describe("ButtonRenderer auto layout sizing", () => {
+    it("lets a Hug button's chrome participate in normal flow instead of collapsing behind an absolute fill", () => {
+        const document = createDocument({ label: "Hug me" });
+        document.elements.button!.layout = {
+            ...document.elements.button!.layout,
+            widthSizing: "hug",
+            heightSizing: "hug",
+        };
+        const fixedDocument = createDocument({ label: "Fixed" });
+
+        const hugging = renderButton(document.elements.button, document);
+        const fixed = renderButton(fixedDocument.elements.button, fixedDocument);
+
+        expect((hugging.container.firstElementChild as HTMLElement).style.position).toBe("relative");
+        expect((fixed.container.firstElementChild as HTMLElement).style.position).toBe("absolute");
+    });
+});

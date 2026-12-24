@@ -3,6 +3,7 @@ import {
     buildLaneCount,
     createKeyedTurns,
     forEachInLanes,
+    memoryBoundLaneCeiling,
     MemoryBudget,
     resolveBuildLanes,
 } from "./buildLanes";
@@ -189,5 +190,16 @@ describe("createKeyedTurns", () => {
         const next = turn("k", async () => "ran");
         await expect(failed).rejects.toThrow("broken");
         await expect(next).resolves.toBe("ran");
+    });
+});
+
+describe("memoryBoundLaneCeiling", () => {
+    it("keeps half the machine free and scales the cap with installed memory", () => {
+        const GiB = 1024 * 1024 * 1024;
+        expect(memoryBoundLaneCeiling(8, GiB, 8 * GiB)).toBe(4);
+        expect(memoryBoundLaneCeiling(8, GiB, 4 * GiB)).toBe(2);
+        expect(memoryBoundLaneCeiling(8, GiB, 16 * GiB)).toBe(8);
+        expect(memoryBoundLaneCeiling(8, GiB, 2 * GiB)).toBe(1);
+        expect(memoryBoundLaneCeiling(4, GiB, 32 * GiB)).toBe(4);
     });
 });

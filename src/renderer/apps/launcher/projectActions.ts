@@ -1,8 +1,10 @@
 import { getInterface } from "@/lib/app/bridge";
+import { readTeamProject, type TeamProjectFacts } from "@/lib/app/teamProjects";
 import { translate } from "@/lib/i18n";
 import { findProjectConfigFileName } from "@shared/utils/nlproj";
 import { normalizeProjectPath } from "@shared/utils/recentProject";
 import type { RecentlyOpenedProject } from "@shared/types/state/appStateTypes";
+import { clearTutorialSession, readTutorialSession, setTutorialSession } from "@/lib/tutorial/session";
 import type { WindowAppType, WindowProps } from "@shared/types/window";
 
 /**
@@ -32,18 +34,40 @@ import type { WindowAppType, WindowProps } from "@shared/types/window";
 export async function createProjectFromWizard(
     props: WindowProps[WindowAppType.ProjectWizard] = {},
 ): Promise<string | null> {
+    const tutorialRunId = props.tutorialRunId;
     const result = await getInterface().app.launchProjectWizard(props);
     if (!result.success) {
+        if (tutorialRunId) await clearTutorialSession(tutorialRunId);
         return result.error ?? "";
     }
     if (!result.data?.created) {
-        // User cancelled the wizard.
+        // User cancelled the wizard; a tutorial started from the launcher does not leave a stale
+        // wizard session behind for the next ordinary project.
+        if (tutorialRunId) await clearTutorialSession(tutorialRunId);
         return null;
     }
 
-    return launchProject(
-        { projectPath: result.data.projectPath },
-    );
+    const projectPath = result.data.projectPath;
+    if (tutorialRunId) {
+        // Read again after the wizard closes: the author may have exited the tour there while still
+        // choosing to finish creating the project, in which case the workspace must open normally.
+        const tutorial = await readTutorialSession();
+        if (tutorial?.id === tutorialRunId && (tutorial.phase === "launcher" || tutorial.phase === "wizard")) {
+            // The workspace reads this session as soon as it mounts, so move it on before launching.
+            await setTutorialSession({
+                ...tutorial,
+                phase: "workspace",
+                projectPath,
+                startedAt: tutorial.startedAt ?? Date.now(),
+            });
+        }
+    }
+
+    const error = await launchProject({ projectPath });
+    if (error !== null && tutorialRunId) {
+        await clearTutorialSession(tutorialRunId);
+    }
+    return error;
 }
 
 /** Open a workspace and return the host's failure, if it could not be opened. */
@@ -56,17 +80,58 @@ export async function launchProject(props: WindowProps[WindowAppType.Workspace])
     }
 }
 
-export async function openProjectFromFolder(): Promise<string | null> {
+/** What the Team gate names about a project and its server. */
+export type ProjectFolderTarget = Pick<RecentlyOpenedProject, "name" | "path">;
+
+export type ProjectFolderTeamGate = {
+    project: ProjectFolderTarget;
+    team: TeamProjectFacts;
+};
+
+export type OpenProjectFromFolderResult =
+    | { status: "opened" }
+    | { status: "cancelled" }
+    | ({ status: "team-gate" } & ProjectFolderTeamGate)
+    | { status: "error"; message: string };
+
+/**
+ * Pick a folder and open it, unless it is a team project this machine has signed out of.
+ *
+ * The recent list gate lives in the tab because the row is already remembered; a folder picked
+ * by hand is not, so it is read and checked here before anything opens. When it is a disconnected
+ * team project it is remembered first - the launcher's convert and delete actions, and the same
+ * list row afterwards, work on remembered projects - and the caller shows the gate instead of
+ * launching a workspace that cannot work.
+ */
+export async function openProjectFromFolder(): Promise<OpenProjectFromFolderResult> {
     const result = await getInterface().selectFolder();
     if (!result.success) {
-        return result.error ?? "";
+        return { status: "error", message: result.error ?? "" };
     }
-    if (!result.data.path) {
+    const selectedPath = result.data.path;
+    if (!selectedPath) {
         // User cancelled the folder picker.
-        return null;
+        return { status: "cancelled" };
     }
 
-    return launchProject({ projectPath: result.data.path });
+    const repository = result.data.repository;
+    if (repository?.remoteOrigin) {
+        const team = await readTeamProject(repository);
+        if (team && !team.connected) {
+            const remembered = await getInterface().app.addRecentProject(repository.name, repository.path).catch(() => null);
+            if (!remembered?.success) {
+                return { status: "error", message: remembered?.error ?? "" };
+            }
+            return {
+                status: "team-gate",
+                project: { name: repository.name, path: repository.path },
+                team,
+            };
+        }
+    }
+
+    const error = await launchProject({ projectPath: selectedPath });
+    return error === null ? { status: "opened" } : { status: "error", message: error };
 }
 
 export type RelocateProjectResult =

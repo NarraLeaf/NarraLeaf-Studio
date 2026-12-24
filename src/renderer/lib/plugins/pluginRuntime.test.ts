@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { definePlugin, type PluginApp } from "@/plugin";
+import { definePlugin, type PluginApp, type PluginReference } from "@/plugin";
 import { createPluginApp, exposePluginModule, pluginEntryImportSpecifier, resolvePluginDefinition } from "./pluginRuntime";
 import { Services, type WorkspaceContext } from "@/lib/workspace/services/services";
 import { Workspace } from "@/lib/workspace/workspace";
@@ -8,6 +8,7 @@ import type { WorkspacePluginDescriptor } from "@shared/types/plugins";
 import type { UIWidgetModule } from "@/lib/ui-editor/widget-modules";
 import type { PluginWidgetModule } from "./pluginWidgetApi";
 import type { ActionDefinition, PanelDefinition } from "@/apps/workspace/registry/types";
+import { requestWorkspaceReferenceQuote } from "./workspaceReferenceBridge";
 
 describe("plugin runtime", () => {
     it("accepts default exported definePlugin definitions", () => {
@@ -478,6 +479,36 @@ describe("createPluginApp disposal", () => {
 
         expect(() => dispose()).not.toThrow();
         expect(panelDisposer).toHaveBeenCalledTimes(1);
+    });
+
+    it("answers null for the active reference when the host has no active editor", () => {
+        const { ctx } = createFakeContext();
+        const { app } = createPluginApp(ctx, descriptor, {} as PluginApp["privileged"]);
+        expect(app.services.references.active()).toBeNull();
+        const stop = app.services.references.onActiveChange(() => undefined);
+        expect(() => stop()).not.toThrow();
+    });
+
+    it("hands a quoted workspace reference to the plugin and stops on cleanup", () => {
+        const { ctx } = createFakeContext();
+        const { app } = createPluginApp(ctx, descriptor, {} as PluginApp["privileged"]);
+        const reference: PluginReference = {
+            kind: "line",
+            name: "12 Corridor:67",
+            path: "story:story-1/scene:corridor/line:12",
+            storyId: "story-1",
+            sceneId: "corridor",
+            blockId: "block-12",
+            lineNumber: 12,
+            text: "The last bell rang.",
+        };
+        const seen: PluginReference[] = [];
+        const stop = app.services.references.onQuote(item => seen.push(item));
+        requestWorkspaceReferenceQuote(ctx, reference);
+        expect(seen).toEqual([reference]);
+        stop();
+        requestWorkspaceReferenceQuote(ctx, reference);
+        expect(seen).toHaveLength(1);
     });
 
     it("does not overwrite a widget replacement made after registration", () => {

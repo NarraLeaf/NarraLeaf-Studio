@@ -13,7 +13,7 @@
 
 import type { PluginApp } from "@/plugin";
 import { createRealmEndpoint, type RealmPort } from "./endpoint";
-import { createPluginRealmHost, type PluginRealmHost, type PluginRealmHostTabs } from "./host";
+import { createPluginRealmHost, type PluginRealmHost, type PluginRealmHostTabs, type PluginRealmPanels } from "./host";
 import { REALM_HANDSHAKE, REALM_HELLO, REALM_LOAD, REALM_SETUP, REALM_UNLOAD, type RealmHandshake } from "./protocol";
 import { CODE_FRAMES_ATTRIBUTE, frameFocusIsHeld, returnFocusFromUnseenFrames } from "./frameFocus";
 import { translate } from "@/lib/i18n";
@@ -55,6 +55,7 @@ export type FramedPluginOptions = {
     entryUrl: string;
     testProtocolVersion: number;
     log?: (level: "info" | "warning" | "error", message: string) => void;
+    panels?: PluginRealmPanels;
     /** The workspace's editor tabs, so those the plugin draws in close with it wherever they are. */
     tabs?: PluginRealmHostTabs;
     /**
@@ -154,6 +155,7 @@ export async function loadFramedPlugin(options: FramedPluginOptions): Promise<Fr
         // else there (`pluginFrame.ts`).
         viewUrl: new URL("view.html", target).href,
         log: options.log,
+        panels: options.panels,
         tabs: options.tabs,
     });
 

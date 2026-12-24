@@ -97,6 +97,7 @@ Studio's default shortcuts and mouse gestures, grouped as the Keyboard Shortcuts
 - 删除所选 · Delete Selection：`Delete`
 - 删除所选 · Delete Selection：`Backspace`
 - 重命名 · Rename：`F2`；也可以 · also：双击大纲中的元素 · Double-click an outline item
+- 添加自动布局 · Add auto layout：`⇧A`（macOS）/ `Shift+A`（Windows）
 - 关闭菜单 / 退出编辑 / 选中父级 · Close Menu / Exit Edit / Select Parent：`Esc`
 - 左对齐 · Align left：`⌥A`（macOS）/ `Alt+A`（Windows）
 - 水平居中 · Center horizontally：`⌥H`（macOS）/ `Alt+H`（Windows）

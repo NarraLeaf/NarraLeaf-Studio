@@ -1,10 +1,10 @@
 /**
- * Write the GitHub Packages credential Yarn needs to install the @narraleaf scope.
+ * Write the GitHub Packages credential Yarn needs for `yarn install:private`.
  *
- * The scope resolves from npm.pkg.github.com (see .yarnrc.yml), and that registry
- * demands a credential for every package it serves - including the ones whose
- * repositories are public. The checkout deliberately carries only the address, so
- * the credential has to arrive at install time, from the environment.
+ * The private project in private/asset-protection resolves @narraleaf from
+ * npm.pkg.github.com, and that registry demands a credential for every package it
+ * serves. The checkout deliberately carries only the address, so the credential
+ * has to arrive at install time, from the environment.
  *
  * It is written to the home directory rather than into the checkout: a file under
  * the workspace can be swept up by an artifact upload or a coverage tarball, and

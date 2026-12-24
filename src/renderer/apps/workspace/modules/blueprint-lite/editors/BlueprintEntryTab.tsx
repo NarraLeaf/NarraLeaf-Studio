@@ -589,7 +589,7 @@ export function BlueprintEntryTab(props: EditorComponentProps<BlueprintEntryTabP
     return <BlueprintEntryTabInner key={props.payload.blueprintId} {...props} />;
 }
 
-function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<BlueprintEntryTabPayload | undefined>) {
+function BlueprintEntryTabInner({ tabId, payload, active }: EditorComponentProps<BlueprintEntryTabPayload | undefined>) {
     const { t, locale } = useTranslation();
     const { context, isInitialized } = useWorkspace();
     const { openEditorTab } = useRegistry();
@@ -2564,7 +2564,7 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
 
     const canvas =
         activeScriptLayer ? (
-            <ScriptSourceView scriptRef={activeScriptLayer.scriptRef} />
+            <ScriptSourceView scriptRef={activeScriptLayer.scriptRef} active={active} />
         ) : editor.graphView && ir ? (
             <BlueprintBreakpointScope
                 projectPath={context.project.getConfig().projectPath}
@@ -2649,6 +2649,10 @@ function BlueprintEntryTabInner({ tabId, payload }: EditorComponentProps<Bluepri
     return (
         <div
             className="h-full min-h-0"
+            data-tour="blueprint-editor"
+            data-blueprint-id={payload.blueprintId}
+            data-blueprint-event-id={editor.graphView?.kind === "event" ? editor.graphView.graphId : ""}
+            data-blueprint-owner-kind={payload.ownerKind}
             onMouseDownCapture={focusBlueprintEditor}
             onFocusCapture={focusBlueprintEditor}
         >

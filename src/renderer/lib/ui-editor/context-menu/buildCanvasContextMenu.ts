@@ -13,7 +13,7 @@ import { translate } from "@/lib/i18n";
 const ROOT = "nl.root";
 
 export function buildCanvasContextMenu(input: BuildCanvasContextMenuInput): ContextMenuDef {
-    const { menuSelection, hasClipboard, widgetModules, documentService, actions, canGroup, canUngroup, insertBlockedReason } = input;
+    const { menuSelection, hasClipboard, widgetModules, documentService, actions, canGroup, canAutoLayout, canUngroup, insertBlockedReason } = input;
     const items: ContextMenuDef = [];
 
     if (hasClipboard) {
@@ -217,6 +217,15 @@ export function buildCanvasContextMenu(input: BuildCanvasContextMenuInput): Cont
             onClick: () => {
                 actions.hideMenu();
                 actions.groupSelection();
+            },
+        },
+        {
+            id: "auto-layout",
+            label: translate("uiEditor.contextMenu.addAutoLayout"),
+            disabled: !canAutoLayout,
+            onClick: () => {
+                actions.hideMenu();
+                actions.autoLayoutSelection();
             },
         },
         {

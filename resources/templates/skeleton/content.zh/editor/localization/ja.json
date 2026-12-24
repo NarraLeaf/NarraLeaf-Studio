@@ -541,6 +541,26 @@
       "sourceHash": "fnv1a:327140fc",
       "status": "translated",
       "target": "あなたのゲーム"
+    },
+    "key:extra.musicAnnotation": {
+      "sourceHash": "fnv1a:1e0cf598",
+      "status": "translated",
+      "target": "楽曲メモ"
+    },
+    "key:extra.musicBack": {
+      "sourceHash": "fnv1a:15f3a8cc",
+      "status": "translated",
+      "target": "楽曲一覧へ戻る"
+    },
+    "key:extra.musicLyrics": {
+      "sourceHash": "fnv1a:c12e7692",
+      "status": "translated",
+      "target": "歌詞"
+    },
+    "key:extra.musicNowPlaying": {
+      "sourceHash": "fnv1a:8485e1e5",
+      "status": "translated",
+      "target": "再生中"
     }
   }
 }

@@ -4,7 +4,7 @@ import fsSync from "fs";
 import { createRequire } from "module";
 import os from "os";
 import path from "path";
-import { archiveReaderPathFor } from "@narraleaf/bindings";
+import { archiveReaderPathFor, privateBindingsAvailable } from "@narraleaf/bindings";
 import { GAME_BUILD_ARCHS_BY_PLATFORM } from "@shared/types/gameBuild";
 import {
     codecArchiveDir,
@@ -19,6 +19,7 @@ import {
 
 const require_ = createRequire(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..");
+const privateBindings = privateBindingsAvailable();
 
 describe("codecTargetFor", () => {
     it("translates every desktop target a build can ask for", () => {
@@ -54,7 +55,7 @@ describe("codecTargetFor", () => {
      * protected build for either arm64 desktop had nothing to ship. Nothing said
      * so - the compiler asked for the host's image and got it.
      */
-    it("has a real image for every desktop target a build can be asked for", async () => {
+    it.skipIf(!privateBindings)("has a real image for every desktop target a build can be asked for", async () => {
         for (const [platform, archs] of Object.entries(GAME_BUILD_ARCHS_BY_PLATFORM)) {
             for (const arch of archs) {
                 const key = `${platform}-${arch}`;
@@ -93,7 +94,7 @@ describe("codecPlacementsFor", () => {
 });
 
 describe("placeCodecBinary", () => {
-    it("assembles a universal copy from the images produced for it", async () => {
+    it.skipIf(!privateBindings)("assembles a universal copy from the images produced for it", async () => {
         const dir = await fs.mkdtemp(path.join(os.tmpdir(), "codec-place-"));
         try {
             const images: Record<string, string> = {};
@@ -120,7 +121,7 @@ describe("placeCodecBinary", () => {
      * merges and signs without complaint and then fails on one kind of Mac only;
      * the placement is the last point that can still say which image it was.
      */
-    it("refuses a macOS image built for the other Mac, alone or as half of a universal copy", async () => {
+    it.skipIf(!privateBindings)("refuses a macOS image built for the other Mac, alone or as half of a universal copy", async () => {
         const dir = await fs.mkdtemp(path.join(os.tmpdir(), "codec-arch-"));
         try {
             const swapped = {
@@ -147,7 +148,7 @@ describe("placeCodecBinary", () => {
         }
     });
 
-    it("places a macOS image that is the architecture it is named for", async () => {
+    it.skipIf(!privateBindings)("places a macOS image that is the architecture it is named for", async () => {
         const dir = await fs.mkdtemp(path.join(os.tmpdir(), "codec-arch-"));
         try {
             const destination = path.join(dir, "bindings.node");
@@ -173,7 +174,7 @@ describe("placeCodecBinary", () => {
 });
 
 describe("writeSupportBinary", () => {
-    it("copies the image for a target that has one", async () => {
+    it.skipIf(!privateBindings)("copies the image for a target that has one", async () => {
         const dir = await fs.mkdtemp(path.join(os.tmpdir(), "codec-"));
         try {
             const destination = path.join(dir, "bindings.node");
@@ -193,7 +194,7 @@ describe("writeSupportBinary", () => {
      * a Mach-O signature covers its own slice, and the arm64 one is ad-hoc
      * signed at build time.
      */
-    it("assembles a fat image whose slices are the thin ones, byte for byte", async () => {
+    it.skipIf(!privateBindings)("assembles a fat image whose slices are the thin ones, byte for byte", async () => {
         const dir = await fs.mkdtemp(path.join(os.tmpdir(), "codec-fat-"));
         try {
             const destination = path.join(dir, "bindings.node");
@@ -226,10 +227,10 @@ describe("writeSupportBinary", () => {
 });
 
 /*
- * The archive a codec build links against, and the two things that
- * have to be true for a *packaged* Studio to find it. Both are invisible to
- * every other check: tsc and the rest of this suite read the module out of
- * node_modules, where nothing has been dropped and no path names an archive.
+ * The archive a codec build links against, and the two things that have to be
+ * true for a *packaged* Studio to find it. Both are invisible to every other
+ * check: tsc and the rest of this suite read the module out of the maintainer
+ * install, where nothing has been dropped and no path names an archive.
  *
  * This is the failure they let through, on a shipped 0.8.0:
  *
@@ -237,7 +238,7 @@ describe("writeSupportBinary", () => {
  *
  * on the first protected build an author asked a packaged Studio for.
  */
-describe("the archive a codec build links against", () => {
+describe.skipIf(!privateBindings)("the archive a codec build links against", () => {
     const desktopTargets = ["win32-x64", "win32-arm64", "darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64"];
 
     it("is where codecArchiveDir says, for every desktop target a build can produce", async () => {
@@ -247,17 +248,34 @@ describe("the archive a codec build links against", () => {
         }
     });
 
+    it("is staged under resources/private-bindings for electron-builder", async () => {
+        const { stagePrivateBindings } = require_(path.join(REPO_ROOT, "project", "app", "pack-electron.js")) as {
+            stagePrivateBindings(rootDir: string): void;
+        };
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), "nls-pack-private-"));
+        try {
+            stagePrivateBindings(root);
+            for (const target of desktopTargets) {
+                const archive = path.join(root, "resources", "private-bindings", "prebuilds", target, "core.a");
+                await expect(fs.access(archive), archive).resolves.toBeUndefined();
+            }
+
+            // extraResources copies the staged tree verbatim, unlike the node_modules walker below.
+            const config = fsSync.readFileSync(path.join(REPO_ROOT, "electron-builder.yml"), "utf8").replaceAll("\r\n", "\n");
+            expect(config).toMatch(/^extraResources:\n\s+- from: \.\/resources\n\s+to: resources\n\s+filter:\n\s+- ['"]?\*\*\/\*['"]?\n/m);
+            expect(config).not.toMatch(/^[ \t]*-[ \t]*['"]?!.*private-bindings/m);
+        } finally {
+            await fs.rm(root, { recursive: true, force: true });
+        }
+    });
+
     /*
-     * electron-builder drops every `*.a` under node_modules by default
-     * (`excludedExts` in app-builder-lib), which is exactly how these are named.
-     * No `files` pattern can put them back - node_modules is copied by a walker
-     * that reads only the `!` patterns - so the one lever is the
-     * `onNodeModuleFile` hook, and this asserts the config still pulls it and
-     * that it still answers for the files that need it. Deleting the line from
-     * electron-builder.yml packages successfully and breaks every protected
-     * build; that is what this is here for.
+     * The private package is staged outside node_modules now, but electron-builder still drops
+     * every `*.a` under node_modules (`excludedExts` in app-builder-lib) for any copy it collects
+     * from there. No `files` pattern can put those back, so the hook remains the guard for that
+     * layout, and this asserts the config still pulls it and that it answers for the archives.
      */
-    it("is kept by the packaging hook electron-builder.yml names", () => {
+    it("is also kept by the node_modules packaging hook electron-builder.yml names", () => {
         const config = fsSync.readFileSync(path.join(REPO_ROOT, "electron-builder.yml"), "utf8");
         const named = /^onNodeModuleFile:\s*(\S+)\s*$/m.exec(config);
         expect(named, "electron-builder.yml must name an onNodeModuleFile hook").not.toBeNull();
@@ -268,7 +286,7 @@ describe("the archive a codec build links against", () => {
         expect(typeof onNodeModuleFile, "the hook must export onNodeModuleFile").toBe("function");
 
         for (const target of desktopTargets) {
-            const archive = path.join(codecArchiveDir(), target, "core.a");
+            const archive = path.join(REPO_ROOT, "node_modules", "@narraleaf", "bindings", "prebuilds", target, "core.a");
             expect(onNodeModuleFile!(archive), archive).toBe(true);
         }
         // And only those: the defaults it overrides are worth keeping everywhere else.

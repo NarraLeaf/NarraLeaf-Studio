@@ -118,6 +118,16 @@ describe("sidecar preflight", () => {
         ]);
     });
 
+    it("uses a universal macOS sidecar for both thin macOS targets", () => {
+        const manifest = manifestWith("acme.p", [{
+            id: "acme.p.bridge",
+            targets: { "macos-universal": target },
+        }]);
+
+        expect(collectSidecarRequirements([manifest], ["macos-arm64", "macos-x64"])
+            .every(requirement => requirement.target === target)).toBe(true);
+    });
+
     it("yields nothing for plugins that contribute no sidecar at all", () => {
         expect(collectSidecarRequirements([manifestWith("acme.p", [])], ["windows-x64"])).toEqual([]);
     });

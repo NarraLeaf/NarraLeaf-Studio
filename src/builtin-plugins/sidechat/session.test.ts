@@ -7,7 +7,7 @@ import type {
     PluginNetworkFrame,
     PluginNetworkRequest,
 } from "narraleaf-studio/plugin";
-import { SIDECHAT_REASONING_LEVELS, createModelConfig } from "./providers";
+import { SIDECHAT_REASONING_LEVELS, createModelConfig, type SidechatUserReference } from "./providers";
 import {
     DEFAULT_SETTINGS,
     providerSecretName,
@@ -269,6 +269,44 @@ describe("reading what is stored", () => {
             running: false,
             entries: [],
         });
+    });
+
+    it("loads stored state once across concurrent and repeated panel calls", async () => {
+        const { app, agent, storage } = makeApp();
+        const readSettings = vi.spyOn(app.services.storage, "readJson");
+        const session = new SidechatSession(app);
+
+        const first = session.load();
+        const second = session.load();
+        expect(second).toBe(first);
+        await Promise.all([first, second]);
+
+        expect(session.getSnapshot().ready).toBe(true);
+        expect(readSettings).toHaveBeenCalledTimes(1);
+        expect(agent.tools.state).toHaveBeenCalledTimes(1);
+        expect(agent.secrets.list).toHaveBeenCalledTimes(1);
+        const storedReads = storage.read.mock.calls.length;
+
+        await session.load();
+        expect(readSettings).toHaveBeenCalledTimes(1);
+        expect(agent.tools.state).toHaveBeenCalledTimes(1);
+        expect(agent.secrets.list).toHaveBeenCalledTimes(1);
+        expect(storage.read).toHaveBeenCalledTimes(storedReads);
+    });
+
+    it("retries a failed first load when the panel is opened again", async () => {
+        const { app } = makeApp();
+        const readJson = vi.spyOn(app.services.storage, "readJson");
+        readJson.mockRejectedValueOnce(new Error("storage temporarily unavailable"));
+        const session = new SidechatSession(app);
+
+        await session.load();
+        expect(session.getSnapshot().error).not.toBeNull();
+
+        await session.load();
+        expect(readJson).toHaveBeenCalledTimes(2);
+        expect(session.getSnapshot().ready).toBe(true);
+        expect(session.getSnapshot().error).toBeNull();
     });
 
     it("reads a credential this machine cannot unseal as not stored", async () => {
@@ -672,6 +710,38 @@ describe("sending a message", () => {
             attachments: [attachment],
         });
         expect(reopened.getSnapshot().sessions[0].title).toBe("shot.png");
+    });
+
+    it("sends and keeps a reference-only message, including after reopening the conversation", async () => {
+        const { app, written, sent } = makeApp({ tools: [] });
+        written.settings = SETTINGS;
+        const session = new SidechatSession(app);
+        await session.load();
+        const reference: SidechatUserReference = {
+            kind: "scene",
+            name: "Corridor",
+            path: "story:story-1/scene:corridor",
+            storyId: "story-1",
+            storyName: "Starfall",
+            sceneId: "corridor",
+            sceneName: "Corridor",
+        };
+        const seen: SidechatEntry[][] = [];
+        session.subscribe(() => seen.push([...session.getSnapshot().entries]));
+        await session.send("", [], [reference]);
+        expect(seen[0]).toEqual([{ kind: "user", id: "user-1", text: "", references: [reference] }]);
+        expect(sent.length).toBeGreaterThan(0);
+        expect(JSON.stringify(sent[0].body)).toContain("[Referenced scene: Corridor]");
+
+        const reopened = new SidechatSession(app);
+        await reopened.load();
+        expect(reopened.getSnapshot().entries[0]).toEqual({
+            kind: "user",
+            id: "user-1",
+            text: "",
+            references: [reference],
+        });
+        expect(reopened.getSnapshot().sessions[0].title).toBe("Corridor");
     });
 
     it("counts the elapsed time while an exchange runs and clears it when the exchange ends", async () => {

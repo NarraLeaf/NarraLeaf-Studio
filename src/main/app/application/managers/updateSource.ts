@@ -1,6 +1,6 @@
 import type { UpdateSourcePreference } from "@shared/constants/update";
 import { MANIFEST_SIGNATURE_SUFFIX, UpdateSignatureError, verifyUpdateManifest } from "./updateManifestSignature";
-import { compareVersions } from "./updateVersions";
+import { compareVersions, isPrereleaseVersion } from "./updateVersions";
 
 /**
  * Where an update is downloaded from: GitHub, where every release is published, or GitCode, which
@@ -65,12 +65,22 @@ const GITCODE = `https://gitcode.com/${OWNER_REPO}`;
 const GITCODE_RELEASES_API = `https://api.gitcode.com/api/v5/repos/${OWNER_REPO}/releases`;
 
 /**
- * The feed electron-updater reads on this platform: `latest.yml` (the Windows installer) or
- * `latest-mac.yml` (the macOS zip). Its provider derives the same name (`getDefaultChannelName`),
- * so the version compared here is the version the updater then downloads.
+ * The feed electron-updater reads on this platform: `latest.yml` on Windows, `latest-mac.yml` on
+ * macOS, and `latest-linux.yml` on Linux x64 (`latest-linux-<arch>.yml` elsewhere). Its provider
+ * derives the same name (`getDefaultChannelName`), so the version compared here is the version the
+ * updater then downloads.
  */
-export function channelFile(platform: NodeJS.Platform = process.platform): string {
-    return platform === "darwin" ? "latest-mac.yml" : "latest.yml";
+export function channelFile(
+    platform: NodeJS.Platform = process.platform,
+    arch: NodeJS.Architecture = process.arch,
+): string {
+    if (platform === "darwin") {
+        return "latest-mac.yml";
+    }
+    if (platform === "linux") {
+        return `latest-linux${arch === "x64" ? "" : `-${arch}`}.yml`;
+    }
+    return "latest.yml";
 }
 
 /** A version as a release tag carries it; anything else in a feed's `version` is not put in a URL. */
@@ -83,7 +93,7 @@ export const PROBE_WINDOW_MS = 4_000;
 export const PROBE_MAX_BYTES = 4 * 1024 * 1024;
 
 /**
- * `version` and `path` from a `latest.yml`. Read by hand rather than with a YAML parser: these two
+ * `version` and `path` from a `latest*.yml`. Read by hand rather than with a YAML parser: these two
  * are top-level scalars, and a proxy that answers with an HTML page instead must read as nothing.
  */
 export function readFeed(text: string): { version: string; path: string } | null {
@@ -199,15 +209,22 @@ async function askGitHub(fetcher: UpdateFetch, feedFile = channelFile(), current
 const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
 
 /**
- * The tag of GitCode's newest finished release, or null.
+ * The tag of GitCode's newest eligible release, or null.
  *
- * What GitCode calls latest can be a pre-release, which GitHub's `latest` never is. Nobody is updated
- * to one, so the list is asked for then, and the newest version in it that is not one is taken.
+ * What GitCode calls latest can be a pre-release, which GitHub's `latest` never is. A stable Studio
+ * must not follow one, so the list is asked for then, and the newest version in it that is not a
+ * pre-release is taken. A pre-release build may follow GitCode's latest pre-release.
  */
-async function newestGitCodeTag(fetcher: UpdateFetch): Promise<string | null> {
+async function newestGitCodeTag(fetcher: UpdateFetch, allowPrerelease = false): Promise<string | null> {
     const tagOf = (release: unknown): string => {
         const { tag_name: tag, prerelease } = (release ?? {}) as { tag_name?: unknown; prerelease?: unknown };
-        return typeof tag === "string" && prerelease !== true && RELEASE_TAG.test(tag) ? tag : "";
+        if (typeof tag !== "string") {
+            return "";
+        }
+        if (allowPrerelease) {
+            return tag.startsWith("v") && RELEASE_VERSION.test(tag.slice(1)) ? tag : "";
+        }
+        return prerelease !== true && RELEASE_TAG.test(tag) ? tag : "";
     };
     const ask = async (url: string): Promise<unknown> => {
         const text = await readText(fetcher, url);
@@ -236,8 +253,13 @@ async function newestGitCodeTag(fetcher: UpdateFetch): Promise<string | null> {
  * must verify: this throws an `UpdateSignatureError` for one that does not, unless neither its tag
  * nor what it says is newer than `currentVersion`.
  */
-export async function askGitCode(fetcher: UpdateFetch, feedFile = channelFile(), currentVersion?: string): Promise<UpdateAnswer> {
-    const tag = await newestGitCodeTag(fetcher);
+export async function askGitCode(
+    fetcher: UpdateFetch,
+    feedFile = channelFile(),
+    currentVersion?: string,
+    allowPrerelease = false,
+): Promise<UpdateAnswer> {
+    const tag = await newestGitCodeTag(fetcher, allowPrerelease);
     if (!tag) {
         return null;
     }
@@ -323,7 +345,8 @@ export interface ChooseUpdateSourceOptions {
  *
  * The newest version wins: a release being copied to GitCode is briefly missing there, and an
  * update should not wait for the copy when GitHub can serve it. Only when both hold the newest
- * version, and it is newer than this one, are they timed.
+ * version, and it is newer than this one, are they timed. A stable Studio only considers stable
+ * offers; a prerelease build may also follow prereleases.
  */
 export async function chooseUpdateSource(options: ChooseUpdateSourceOptions): Promise<UpdateAnswer> {
     const refusals: UpdateSignatureError[] = [];
@@ -339,7 +362,7 @@ export async function chooseUpdateSource(options: ChooseUpdateSourceOptions): Pr
     const preference = options.preference ?? "auto";
     const answers = await Promise.all([
         preference !== "gitcode" ? ask("github", () => askGitHub(options.fetch, options.feedFile, options.currentVersion)) : null,
-        preference !== "github" ? ask("gitcode", () => askGitCode(options.fetch, options.feedFile, options.currentVersion)) : null,
+        preference !== "github" ? ask("gitcode", () => askGitCode(options.fetch, options.feedFile, options.currentVersion, isPrereleaseVersion(options.currentVersion))) : null,
     ]);
     const offers = answers.filter((answer): answer is UpdateOffer => answer !== null && answer !== NOTHING_NEWER);
     if (offers.length === 0) {
@@ -348,9 +371,15 @@ export async function chooseUpdateSource(options: ChooseUpdateSourceOptions): Pr
         }
         return answers.includes(NOTHING_NEWER) ? NOTHING_NEWER : null;
     }
+    const candidates = isPrereleaseVersion(options.currentVersion)
+        ? offers
+        : offers.filter(offer => !isPrereleaseVersion(offer.version));
+    if (candidates.length === 0) {
+        return null;
+    }
 
-    const newest = offers.reduce((best, offer) => compareVersions(offer.version, best.version) > 0 ? offer : best).version;
-    const holders = offers.filter(offer => compareVersions(offer.version, newest) === 0);
+    const newest = candidates.reduce((best, offer) => compareVersions(offer.version, best.version) > 0 ? offer : best).version;
+    const holders = candidates.filter(offer => compareVersions(offer.version, newest) === 0);
     if (holders.length === 1 || compareVersions(newest, options.currentVersion) <= 0) {
         return holders[0];
     }

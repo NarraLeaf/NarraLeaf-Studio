@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { ClipboardEvent, CSSProperties, KeyboardEvent } from "react";
-import type { StoryInlineEvent, StoryInterpolationRef, StoryRichRun, StoryTextEffect, StoryTextEmphasis } from "@shared/types/story";
+import type { StoryInlineEvent, StoryInlineImage, StoryInterpolationRef, StoryRichRun, StoryTextEffect, StoryTextEmphasis } from "@shared/types/story";
+import { cleanStoryInlineImage } from "@shared/utils/storyInlineImage";
 import { cleanStoryTextEffect, isStoryTextEmphasis } from "@shared/utils/storyTextMarks";
 import type { StoryCaretTarget } from "./storySceneEditorTypes";
 import { textEffectTitle } from "./textEffectTitle";
@@ -142,6 +143,12 @@ export type EventClickInfo = {
     anchor: { top: number; left: number; bottom: number };
 };
 
+export type ImageClickInfo = {
+    unit: number;
+    value: StoryInlineImage;
+    anchor: { top: number; left: number; bottom: number };
+};
+
 /** A right click that landed on a marked misspelling: which units it covers, and where it is drawn. */
 export type SpellingClickInfo = {
     unitStart: number;
@@ -204,6 +211,10 @@ export type RichTextInputHandle = {
     insertEvent: (event: StoryInlineEvent) => EventClickInfo | null;
     updateEventAt: (unit: number, event: StoryInlineEvent) => void;
     removeEventAt: (unit: number) => void;
+    /** Insert an inline image chip; returns its click-info so its editor can open immediately. */
+    insertImage: (image: StoryInlineImage) => ImageClickInfo | null;
+    updateImageAt: (unit: number, image: StoryInlineImage) => void;
+    removeImageAt: (unit: number) => void;
     /**
      * Write `replacement` over units `[start, end)` — an accepted spelling suggestion.
      *
@@ -301,6 +312,7 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
     onPauseClick?: (info: PauseClickInfo) => void;
     onInterpolationClick?: (info: InterpolationClickInfo) => void;
     onEventClick?: (info: EventClickInfo) => void;
+    onImageClick?: (info: ImageClickInfo) => void;
     /**
      * Spellchecking for this field. Omitted (or carrying no language), nothing is checked and the
      * overlay draws nothing.
@@ -316,6 +328,8 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
     /** A right click landed on a dictionary mark; the parent opens the panel over it. */
     onDictionaryClick?: (info: DictionaryClickInfo) => void;
     resolveInterpolationLabel?: ResolveInterpolationLabel;
+    /** Human-readable name for an inline image chip (asset name, or its alt text). */
+    resolveImageLabel?: (image: StoryInlineImage) => string;
     /**
      * Names the look an inline expression chip switches to. Omitted, the chip is icon-only — never an
      * id, which is the one thing a row must not show.
@@ -361,6 +375,7 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
     const renderOptions: RichRenderOptions = {
         resolveLabel: props.resolveInterpolationLabel,
         resolveAppearance: props.resolveAppearanceLabel,
+        resolveImageLabel: props.resolveImageLabel,
         // Editor chips open the pause / value popovers, so they read as clickable.
         interactive: true,
         titles: {
@@ -371,6 +386,7 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
             expressionEvent: t("story.richText.expressionEvent"),
             textEffect: id => textEffectTitle(id, t),
             soundEvent: t("story.richText.soundEvent"),
+            inlineImage: label => `${t("story.richText.inlineImage")}: ${label}`,
         },
     };
     const renderOptionsRef = useRef(renderOptions);
@@ -1277,6 +1293,24 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
         const rect = chips[eventIndex].getBoundingClientRect();
         return { unit, eventIndex, value: event, anchor: { top: rect.top, left: rect.left, bottom: rect.bottom } };
     }, [insertRun]);
+    const insertImage = useCallback((image: StoryInlineImage): ImageClickInfo | null => {
+        const clean = cleanStoryInlineImage(image);
+        if (!clean) {
+            return null;
+        }
+        const unit = insertRun({ image: clean });
+        const el = editorRef.current;
+        if (unit === null || !el) {
+            return null;
+        }
+        const chip = Array.from(el.querySelectorAll<HTMLElement>("[data-image]"))
+            .find(candidate => unitOffsetOfElement(el, candidate) === unit);
+        if (!chip) {
+            return null;
+        }
+        const rect = chip.getBoundingClientRect();
+        return { unit, value: clean, anchor: { top: rect.top, left: rect.left, bottom: rect.bottom } };
+    }, [insertRun]);
 
     /**
      * Write text over units `[start, end)` - an accepted suggestion over the word it corrects, or, with
@@ -1347,11 +1381,19 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
         insertEvent,
         updateEventAt: (unit, event) => spliceUnits(unit, 1, [{ event }], true),
         removeEventAt: (unit) => spliceUnits(unit, 1, [], false),
+        insertImage,
+        updateImageAt: (unit, image) => {
+            const clean = cleanStoryInlineImage(image);
+            if (clean) {
+                spliceUnits(unit, 1, [{ image: clean }], true);
+            }
+        },
+        removeImageAt: (unit) => spliceUnits(unit, 1, [], false),
         replaceSpelling,
         insertText: (unit, text) => writeText(unit, unit, text),
         getRuns: () => (editorRef.current ? domToRuns(editorRef.current) : null),
         isComposing: () => composingRef.current,
-    }), [applyMark, insertPause, insertInterpolation, insertEvent, readOnly, replaceSpelling, resolveRubyTarget, resolveTypeTarget, resolveEffectTarget, setRuby, setTypeMark, spliceUnits, writeText]);
+    }), [applyMark, insertPause, insertInterpolation, insertEvent, insertImage, readOnly, replaceSpelling, resolveRubyTarget, resolveTypeTarget, resolveEffectTarget, setRuby, setTypeMark, spliceUnits, writeText]);
 
     return (
         <>
@@ -1470,6 +1512,23 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
                         });
                     }
                 }
+                const imageChip = (event.target as HTMLElement).closest?.("[data-image]") as HTMLElement | null;
+                if (el && imageChip && el.contains(imageChip) && props.onImageClick) {
+                    let value: StoryInlineImage | null = null;
+                    try {
+                        value = cleanStoryInlineImage(JSON.parse(imageChip.dataset.image ?? "")) ?? null;
+                    } catch {
+                        value = null;
+                    }
+                    if (value) {
+                        const rect = imageChip.getBoundingClientRect();
+                        props.onImageClick({
+                            unit: unitOffsetOfElement(el, imageChip),
+                            value,
+                            anchor: { top: rect.top, left: rect.left, bottom: rect.bottom },
+                        });
+                    }
+                }
             }}
             onCompositionStart={() => {
                 composingRef.current = true;
@@ -1513,7 +1572,7 @@ export const RichTextInput = forwardRef<RichTextInputHandle, {
                 // because its inline colours and pixel sizes would become story marks that fight
                 // the game's own styling.
                 const html = event.clipboardData.getData("text/html");
-                const fromStudio = html.includes(STORY_MARK_SPAN_ATTRIBUTE) || /data-(ruby|cps|fontsize|fontstep|emphasis|effect)=/.test(html);
+                const fromStudio = html.includes(STORY_MARK_SPAN_ATTRIBUTE) || /data-(ruby|cps|fontsize|fontstep|emphasis|effect|image)=/.test(html);
                 if (fromStudio && body === plain) {
                     return;
                 }

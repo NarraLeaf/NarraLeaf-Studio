@@ -17,7 +17,7 @@ import {
 } from "@shared/constants/update";
 import { applyDownloadRewrite } from "./downloadRewrites";
 import { studioFetch } from "./downloadProxy";
-import { compareVersions } from "./updateVersions";
+import { compareVersions, isPrereleaseVersion } from "./updateVersions";
 import {
     UPDATE_WAIT_PID_ENV,
     cleanUpAfterUpdate,
@@ -31,6 +31,7 @@ import {
 import { classifyDifferentialFailure, DifferentialRetry, summarizeDifferentialFailure } from "./updateDifferentialRetry";
 import { askGitCode, chooseUpdateSource, NOTHING_NEWER, type UpdateAnswer, type UpdateFetch, type UpdateOffer, type UpdateSourceId } from "./updateSource";
 import { releaseDirectoryFeed } from "./releaseDirectoryProvider";
+import { linuxSelfUpdateBlocker } from "./updateLinuxSupport";
 import { UpdateSignatureError } from "./updateManifestSignature";
 import { macSelfUpdateBlocker } from "./updateMacSupport";
 import { getMainTranslator } from "../i18n";
@@ -102,11 +103,16 @@ const BUSY_STATUSES: ReadonlySet<UpdateStatus> = new Set(["checking", "downloadi
  *   running from the disk image or a translocated folder cannot be replaced. Those report
  *   `manual`, with `blockedReason` saying which, and stay that way until a signed build has been
  *   installed into Applications by hand once.
+ * - **Linux, packaged AppImage in a writable folder** - the same check and download, from the
+ *   release's `latest-linux.yml`. There is no prepare step: `AppImageUpdater` replaces the running
+ *   AppImage and starts it again on restart. Whether this copy qualifies is asked once at launch
+ *   (`updateLinuxSupport.ts`): it has to be a real AppImage file in a folder Studio can write, not
+ *   an unpacked AppDir. Copies that cannot replace themselves report `manual` with
+ *   `blockedReason: "appimage"`.
  * - **Everything else** - one request for the newest release and a version comparison, reported as
- *   `manual`. Linux is not published by `release.yml` at all, and an unpackaged development build
- *   has no `app-update.yml` to read. Saying so and linking to the download page is the honest
- *   answer - a disabled button on the one host a feature was written for is a mistake this
- *   codebase has made before.
+ *   `manual`. An unpackaged development build has no `app-update.yml` to read, and any other host
+ *   that cannot replace itself says so and links to the download page - a disabled button on the
+ *   one host a feature was written for is a mistake this codebase has made before.
  *
  * Every step that has not finished can be cancelled, and any step that fails leaves the update in
  * the state the step before it reached: a prepare that does not finish still leaves an installer
@@ -163,6 +169,11 @@ export class UpdateManager {
      * the launch probe has answered (and on every other host), which counts as "cannot".
      */
     private macBlocker: UpdateBlockedReason | null | undefined = undefined;
+    /**
+     * On packaged Linux, why this copy cannot replace itself, or null when it can. Undefined until
+     * the launch probe has answered (and on every other host), which counts as "cannot".
+     */
+    private linuxBlocker: UpdateBlockedReason | null | undefined = undefined;
     private readonly differentialRetry = new DifferentialRetry({
         log: message => this.app.logger.info("[Update]", message),
         networkError: summary => new Error(getMainTranslator(this.app).t("update.errors.connection", { reason: summary })),
@@ -179,9 +190,9 @@ export class UpdateManager {
     /**
      * Whether this build can download and apply an update itself.
      *
-     * Packaged Windows, and packaged macOS once the launch probe found it signed and writable; see
-     * the class header. Read once per call rather than cached so a development build reports the
-     * same answer the panel shows.
+     * Packaged Windows, packaged macOS once the launch probe found it signed and writable, and
+     * packaged Linux once the launch probe found a writable AppImage; see the class header. The
+     * answer is read on every call so a development build reports what the panel shows.
      */
     public canSelfUpdate(): boolean {
         if (!this.app.isPackaged()) {
@@ -190,7 +201,10 @@ export class UpdateManager {
         if (process.platform === "win32") {
             return true;
         }
-        return process.platform === "darwin" && this.macBlocker === null;
+        if (process.platform === "darwin") {
+            return this.macBlocker === null;
+        }
+        return process.platform === "linux" && this.linuxBlocker === null;
     }
 
     /**
@@ -212,6 +226,32 @@ export class UpdateManager {
             this.wireAutoUpdater();
         } else {
             this.app.logger.info(`[Update] This copy cannot install its own updates (${blocker}); checks only.`);
+        }
+        // Only `canInstall` and `blockedReason` change, but every surface reads them.
+        if (!BUSY_STATUSES.has(this.state.status)) {
+            this.setState({ status: this.state.status });
+        }
+    }
+
+    /**
+     * Ask whether this Linux copy can replace its AppImage, and wire the updater if it can.
+     * Finishes long before the first automatic check; a check pressed before it has answered takes
+     * the check-only path.
+     */
+    private async probeLinux(): Promise<void> {
+        let blocker: UpdateBlockedReason | null;
+        try {
+            blocker = await linuxSelfUpdateBlocker(process.env.APPIMAGE);
+        } catch (error) {
+            this.app.logger.warn(`[Update] Could not tell whether this AppImage can update itself: ${describeError(error)}`);
+            blocker = "appimage";
+        }
+        this.linuxBlocker = blocker;
+        if (blocker === null) {
+            this.app.logger.info("[Update] This AppImage is writable; updates install themselves.");
+            this.wireAutoUpdater();
+        } else {
+            this.app.logger.info("[Update] This copy cannot install its own updates (not a writable AppImage); checks only.");
         }
         // Only `canInstall` and `blockedReason` change, but every surface reads them.
         if (!BUSY_STATUSES.has(this.state.status)) {
@@ -255,6 +295,8 @@ export class UpdateManager {
             this.wireAutoUpdater();
         } else if (this.app.isPackaged() && process.platform === "darwin") {
             void this.probeMac();
+        } else if (this.app.isPackaged() && process.platform === "linux") {
+            void this.probeLinux();
         }
 
         if (!this.app.getStartupExtras().launchUpdateCheck) {
@@ -350,6 +392,11 @@ export class UpdateManager {
             this.setState({ status: "checking", error: undefined });
         });
         autoUpdater.on("update-available", info => {
+            if (!isPrereleaseVersion(this.state.currentVersion) && isPrereleaseVersion(info.version)) {
+                this.pendingRetry = null;
+                this.setState({ status: "idle", availableVersion: undefined, error: undefined });
+                return;
+            }
             const retry = this.pendingRetry;
             this.pendingRetry = null;
             if (retry || this.takesOnItsOwn(info.version)) {
@@ -532,6 +579,10 @@ export class UpdateManager {
             }
 
             const latest = tag.replace(/^v/i, "");
+            if (!isPrereleaseVersion(this.state.currentVersion) && isPrereleaseVersion(latest)) {
+                this.setState({ status: "idle", availableVersion: undefined });
+                return this.state;
+            }
             if (compareVersions(latest, this.state.currentVersion) <= 0) {
                 this.setState({ status: "idle", availableVersion: undefined });
                 return this.state;
@@ -572,7 +623,10 @@ export class UpdateManager {
             this.setState({ status: "error", error: githubFailure ?? "GitCode did not answer." });
             return this.state;
         }
-        if (offer === NOTHING_NEWER || compareVersions(offer.version, this.state.currentVersion) <= 0) {
+        const prereleaseOnStableChannel = offer !== NOTHING_NEWER
+            && !isPrereleaseVersion(this.state.currentVersion)
+            && isPrereleaseVersion(offer.version);
+        if (offer === NOTHING_NEWER || prereleaseOnStableChannel || compareVersions(offer.version, this.state.currentVersion) <= 0) {
             this.setState({ status: "idle", availableVersion: undefined });
             return this.state;
         }
@@ -742,7 +796,8 @@ export class UpdateManager {
      * which it does last; any other ending leaves the update ready for a full install instead.
      *
      * Windows only. On macOS "downloaded" already means Squirrel.Mac holds the new bundle, and
-     * applying it is a swap it makes after the quit, as fast as any restart.
+     * applying it is a swap it makes after the quit. On Linux AppImageUpdater holds the new
+     * AppImage to replace the running file on restart.
      */
     private async prepare(version: string): Promise<void> {
         if (process.platform !== "win32") {
@@ -872,8 +927,8 @@ export class UpdateManager {
      * Quitting with an update ready, rather than pressing this, still applies it silently: the user
      * asked Studio to go away, so nothing appears and nothing starts afterwards. See `beforeQuit`.
      *
-     * On macOS the same call asks Squirrel.Mac to swap the bundle and relaunch it; there is no
-     * installer and no window in between.
+     * On macOS the same call asks Squirrel.Mac to swap the bundle and relaunch it; on Linux
+     * AppImageUpdater replaces the AppImage and starts the new one. Neither shows an installer.
      */
     public installNow(): void {
         if (this.state.status !== "ready") {
@@ -995,7 +1050,7 @@ export class UpdateManager {
             ...this.state,
             ...patch,
             canInstall,
-            blockedReason: canInstall ? undefined : this.macBlocker ?? undefined,
+            blockedReason: canInstall ? undefined : this.macBlocker ?? this.linuxBlocker ?? undefined,
         };
         this.broadcast();
         // The tray's update row says what the state is, so it has to be rebuilt with it.

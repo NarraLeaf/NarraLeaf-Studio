@@ -1142,7 +1142,7 @@ export function StoryPanel({ panelId }: PanelComponentProps) {
     }, [document, selectedStoryId]);
 
     return (
-        <div ref={panelRootRef} className="flex h-full min-h-0 flex-col" data-panel-id={panelId}>
+        <div ref={panelRootRef} className="flex h-full min-h-0 flex-col" data-panel-id={panelId} data-tour="workspace-story-panel">
             {/*
               * A row that accepts a drop stops the event here, so anything that reaches this
               * container is a place no row would take - including the empty space below the last

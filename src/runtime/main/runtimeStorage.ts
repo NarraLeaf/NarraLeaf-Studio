@@ -29,13 +29,47 @@ const SAVE_FILE_EXTENSION = ".json";
  * one and only the last state reaches disk. Callers still resolve only after
  * the state they wrote (or a newer one) has been persisted, and `flush()`
  * drains everything before the app quits.
+ *
+ * The read-through cache is bounded by both entry count and estimated bytes.
+ * Without a bound, a player who browses dozens of slots keeps every base64
+ * capture in memory for the rest of the run; `listHeaders()` therefore reads
+ * headers without filling the long-lived cache.
  */
+const SAVE_RECORD_CACHE_MAX_ENTRIES = 16;
+const SAVE_RECORD_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+
+export type RuntimeSaveStoreCacheOptions = {
+    /** Override the number of fully cached save records (injected by tests). */
+    maxEntries?: number;
+    /** Override the approximate byte budget of cached save records (injected by tests). */
+    maxBytes?: number;
+};
+
+/** Approximate the heap cost of a record without retaining another serialized copy. */
+function approximateSaveRecordBytes(record: SaveFileRecord): number {
+    const capture = record.metadata.capture;
+    const captureBytes = typeof capture === "string" ? capture.length * 2 : 0;
+    let summary = 0;
+    try {
+        summary = JSON.stringify({ ...record, metadata: { ...record.metadata, capture: undefined } }).length * 2;
+    } catch {
+        summary = 4096;
+    }
+    return Math.max(1, captureBytes + summary + 1024);
+}
+
 export class RuntimeSaveStore {
     /**
      * Records by normalized id, loaded lazily on first access. A null entry
-     * means "known absent" so repeat misses also skip the disk.
+     * means "known absent" so repeat misses also skip the disk. Positive
+     * records are also tracked in `recordBytes` so the oldest ones can be
+     * evicted once the cache budget is reached.
      */
     private readonly records = new Map<string, SaveFileRecord | null>();
+    private readonly recordBytes = new Map<string, number>();
+    private totalRecordBytes = 0;
+    private readonly maxCacheEntries: number;
+    private readonly maxCacheBytes: number;
     /** Concurrent first accesses to one slot share the same disk read. */
     private readonly loadingRecords = new Map<string, Promise<SaveFileRecord | null>>();
     /** Latest not-yet-persisted operation per id; flushing writes only this one. */
@@ -45,7 +79,15 @@ export class RuntimeSaveStore {
     /** Operations that have not yet reached their scheduled flush. */
     private readonly inFlightOps = new Set<Promise<void>>();
 
-    constructor(private readonly userDataDir: string) {}
+    constructor(
+        private readonly userDataDir: string,
+        cacheOptions: RuntimeSaveStoreCacheOptions = {},
+    ) {
+        const entries = cacheOptions.maxEntries ?? SAVE_RECORD_CACHE_MAX_ENTRIES;
+        const bytes = cacheOptions.maxBytes ?? SAVE_RECORD_CACHE_MAX_BYTES;
+        this.maxCacheEntries = Number.isFinite(entries) ? Math.max(1, Math.floor(entries)) : SAVE_RECORD_CACHE_MAX_ENTRIES;
+        this.maxCacheBytes = Number.isFinite(bytes) ? Math.max(1, Math.floor(bytes)) : SAVE_RECORD_CACHE_MAX_BYTES;
+    }
 
     public write(
         id: string,
@@ -68,7 +110,7 @@ export class RuntimeSaveStore {
                 previous,
                 now: new Date().toISOString(),
             });
-            this.records.set(normalizedId, record);
+            this.cacheRecord(normalizedId, record, approximateSaveRecordBytes(record));
             await this.schedule(normalizedId, { kind: "write", record });
         })());
     }
@@ -121,18 +163,41 @@ export class RuntimeSaveStore {
                 ids.delete(id);
             }
         }
+        for (const [id, op] of this.pendingOps) {
+            if (op.kind === "write") {
+                ids.add(id);
+            } else {
+                ids.delete(id);
+            }
+        }
         return [...ids];
     }
 
     /**
-     * Every slot's header. Built on {@link listIds} rather than beside it: the records it walks are
-     * already in memory afterwards, so this costs one map over what that call loaded.
+     * Every slot's header. Headers are read from disk on demand so listing a
+     * library of saves does not promote every full record into the LRU cache.
      */
     public async listHeaders(): Promise<DevModeSaveHeader[]> {
         const ids = await this.listIds();
         const headers: DevModeSaveHeader[] = [];
         for (const id of ids) {
-            const record = await this.loadRecord(id);
+            const pending = this.pendingOps.get(id);
+            if (pending?.kind === "write") {
+                headers.push(devModeSaveHeaderOf(pending.record));
+                continue;
+            }
+            if (pending?.kind === "delete") {
+                continue;
+            }
+            if (this.records.has(id)) {
+                const record = this.records.get(id) ?? null;
+                this.touchRecord(id);
+                if (record) {
+                    headers.push(devModeSaveHeaderOf(record));
+                }
+                continue;
+            }
+            const { record } = await this.readRecordFromDisk(id);
             if (record) {
                 headers.push(devModeSaveHeaderOf(record));
             }
@@ -149,7 +214,7 @@ export class RuntimeSaveStore {
         const task = (async () => {
             const normalizedId = normalizeRuntimeSaveId(id);
             const existed = (await this.loadRecord(normalizedId)) !== null;
-            this.records.set(normalizedId, null);
+            this.cacheRecord(normalizedId, null, 0);
             await this.schedule(normalizedId, { kind: "delete" });
             return { deleted: existed };
         })();
@@ -179,17 +244,28 @@ export class RuntimeSaveStore {
 
     private async loadRecord(normalizedId: string): Promise<SaveFileRecord | null> {
         if (this.records.has(normalizedId)) {
+            this.touchRecord(normalizedId);
             return this.records.get(normalizedId) ?? null;
         }
         const pending = this.loadingRecords.get(normalizedId);
         if (pending) {
             return pending;
         }
-        const loading = this.readRecordFromDisk(normalizedId).then(record => {
-            if (!this.records.has(normalizedId)) {
-                this.records.set(normalizedId, record);
+        const loading = this.readRecordFromDisk(normalizedId).then(({ record, bytes }) => {
+            if (this.records.has(normalizedId)) {
+                this.touchRecord(normalizedId);
+                return this.records.get(normalizedId) ?? null;
             }
-            return this.records.get(normalizedId) ?? null;
+            if (!record) {
+                this.records.set(normalizedId, null);
+                return null;
+            }
+            // A single oversized record is still answered to its caller, but does not
+            // evict the whole cache just to sit in it.
+            if (bytes <= this.maxCacheBytes) {
+                this.cacheRecord(normalizedId, record, bytes);
+            }
+            return record;
         });
         this.loadingRecords.set(normalizedId, loading);
         try {
@@ -199,21 +275,78 @@ export class RuntimeSaveStore {
         }
     }
 
-    private async readRecordFromDisk(normalizedId: string): Promise<SaveFileRecord | null> {
+    private async readRecordFromDisk(normalizedId: string): Promise<{ record: SaveFileRecord | null; bytes: number }> {
         let raw: string;
         try {
             raw = await fs.readFile(this.saveFilePath(normalizedId), "utf-8");
         } catch (error) {
             if (isNodeErrorCode(error, "ENOENT")) {
-                return null;
+                return { record: null, bytes: 0 };
             }
             throw error;
         }
         try {
             const parsed = parseRuntimeSaveRecord(JSON.parse(raw));
-            return parsed ? { version: 1, ...parsed } : null;
+            return {
+                record: parsed ? { version: 1, ...parsed } : null,
+                bytes: Buffer.byteLength(raw, "utf8"),
+            };
         } catch {
-            return null;
+            return { record: null, bytes: Buffer.byteLength(raw, "utf8") };
+        }
+    }
+
+    private cacheRecord(id: string, record: SaveFileRecord | null, bytes: number): void {
+        this.removeCachedRecord(id);
+        this.records.set(id, record);
+        if (!record) {
+            return;
+        }
+        const measured = Math.max(1, bytes);
+        this.recordBytes.set(id, measured);
+        this.totalRecordBytes += measured;
+        this.evictCachedRecords(id);
+    }
+
+    private touchRecord(id: string): void {
+        if (!this.records.has(id)) {
+            return;
+        }
+        const record = this.records.get(id) ?? null;
+        this.records.delete(id);
+        this.records.set(id, record);
+        const bytes = this.recordBytes.get(id);
+        if (bytes !== undefined) {
+            this.recordBytes.delete(id);
+            this.recordBytes.set(id, bytes);
+        }
+    }
+
+    private removeCachedRecord(id: string): void {
+        this.records.delete(id);
+        const bytes = this.recordBytes.get(id);
+        if (bytes !== undefined) {
+            this.recordBytes.delete(id);
+            this.totalRecordBytes -= bytes;
+        }
+    }
+
+    /**
+     * Keep the newest entries under both limits. Pending/flushing records are
+     * never evicted: a read racing a write must see the new value until the
+     * disk copy has actually replaced the previous one.
+     */
+    private evictCachedRecords(protectedId?: string): void {
+        for (const [id, bytes] of this.recordBytes) {
+            if (this.recordBytes.size <= this.maxCacheEntries && this.totalRecordBytes <= this.maxCacheBytes) {
+                break;
+            }
+            if (id === protectedId || this.pendingOps.has(id) || this.flushers.has(id) || this.loadingRecords.has(id)) {
+                continue;
+            }
+            this.records.delete(id);
+            this.recordBytes.delete(id);
+            this.totalRecordBytes -= bytes;
         }
     }
 
@@ -250,9 +383,12 @@ export class RuntimeSaveStore {
             this.flushers.delete(id);
             if (failure) {
                 // A failed final operation did not establish the cached state on disk.
-                this.records.delete(id);
+                this.removeCachedRecord(id);
                 throw failure;
             }
+            // The record is no longer write-protected; now an oversized or old entry
+            // can leave the cache without risking a stale read during the flush.
+            this.evictCachedRecords();
         })();
         this.flushers.set(id, flusher);
         return flusher;

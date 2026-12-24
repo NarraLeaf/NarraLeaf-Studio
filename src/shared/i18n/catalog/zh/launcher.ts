@@ -43,6 +43,16 @@ export const launcher = {
             message: "{name} 将不再出现在此列表中，磁盘上的文件不会被删除",
             confirm: "移除",
         },
+        removeProject: "移除此项目",
+        removeProjectConfirm: {
+            title: "删除项目",
+            message: "{name} 的项目文件夹将被移到{trash}，可从中恢复",
+            confirm: "删除",
+        },
+        trashMac: "废纸篓",
+        trashOther: "回收站",
+        errorProjectOpen: "请先关闭正在使用此项目的窗口",
+        errorRemoveProject: "删除项目失败",
         moreActions: "更多操作",
         moreActionsNamed: "{name} 的更多操作",
         removeNamedFromRecent: "将 {name} 从最近项目中移除",
@@ -77,16 +87,7 @@ export const launcher = {
                 message: "{name} 将不再与 {server} 同步，内容与版本历史保留在本机",
                 confirm: "转为个人项目",
             },
-            deleteConfirm: {
-                title: "删除项目",
-                message: "{name} 的项目文件夹将被移到{trash}，可从中恢复",
-                confirm: "删除",
-            },
-            trashMac: "废纸篓",
-            trashOther: "回收站",
             errorDetach: "转为个人项目失败",
-            errorDelete: "删除项目失败",
-            errorOpen: "请先关闭正在使用此项目的窗口",
             // 首页列表里，当前账号所在服务器上本机尚无副本的项目：排在本机项目之后，
             // 点击时先确认克隆
             uncloned: "{server} 上尚未克隆的项目",

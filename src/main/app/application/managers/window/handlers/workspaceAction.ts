@@ -2,11 +2,13 @@ import { unpatchedFsPromises as fs } from "../../../../../utils/unpatchedFs";
 import path from "path";
 import { IPCMessageType } from "@shared/types/ipc";
 import { IPCEventType, IPCEvents, RequestStatus } from "@shared/types/ipcEvents";
+import type { VcsLocalRepository } from "@shared/types/vcs";
 import { shell } from "electron";
 import { WindowAppType } from "@shared/types/window";
 import { dialogTranslator, showOpenDialog } from "../fileDialog";
 import { AppWindow } from "../appWindow";
 import { IPCHandler } from "./IPCHandler";
+import { readProjectFolder } from "../../vcs/localRepositories";
 import { requireOpenableFromWorkspace } from "../recentProjectGuard";
 
 /** Reduce a renderer-supplied name to a single safe filename (no separators, no leading dots). */
@@ -154,7 +156,7 @@ export class WorkspaceSelectFolderHandler extends IPCHandler<IPCEventType.worksp
     readonly name = IPCEventType.workspaceSelectFolder;
     readonly type = IPCMessageType.request;
 
-    public async handle(window: AppWindow): Promise<RequestStatus<{ path: string | null }>> {
+    public async handle(window: AppWindow): Promise<RequestStatus<{ path: string | null; repository?: VcsLocalRepository }>> {
         const { t } = dialogTranslator(window);
         const result = await showOpenDialog(window, {
             title: t("dialogs.file.title.selectProjectFolder"),
@@ -169,8 +171,14 @@ export class WorkspaceSelectFolderHandler extends IPCHandler<IPCEventType.worksp
 
         const selectedPath = result.filePaths[0];
         window.app.storageManager.grantFileSystemAccess(window, selectedPath, "readwrite", true, result.bookmarks?.[0], "session");
+        // Read the chosen folder before anything opens it: the launcher needs to know whether this
+        // is a team project whose server has been signed out of, and gate it like a recent row.
+        const repository = await readProjectFolder(selectedPath);
 
-        return this.success({ path: selectedPath });
+        return this.success({
+            path: selectedPath,
+            ...(repository === undefined ? {} : { repository }),
+        });
     }
 }
 

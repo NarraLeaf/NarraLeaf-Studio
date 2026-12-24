@@ -366,7 +366,7 @@ export interface RendererPreloadedInterface {
     listLocalAppIds(folders: string[]): Promise<RequestStatus<{ projects: { appId: string; key: string; projectName: string }[] }>>;
 
     // Workspace
-    selectFolder(): Promise<RequestStatus<{ path: string | null }>>;
+    selectFolder(): Promise<RequestStatus<{ path: string | null; repository?: VcsLocalRepository }>>;
     /** Pick a PSD through the native dialog and read its layer tree. */
     openPsd(): Promise<RequestStatus<{ filePath: string | null; document: PsdDocument | null }>>;
     /** Read the layer tree of a PSD at a path this window may already read (no dialog). */
@@ -1730,6 +1730,8 @@ export interface RendererPreloadedInterface {
         readPlainText(): Promise<RequestStatus<{ text: string | null }>>;
         /** Put plain text on the clipboard, replacing what is there. Written by the blueprint canvas's Copy as Text. */
         writePlainText(text: string): Promise<RequestStatus<{ stored: boolean }>>;
+        /** Put a base64 PNG image on the clipboard, replacing what is there. Written by the blueprint canvas's Copy as Image. */
+        writeImage(pngBase64: string): Promise<RequestStatus<{ stored: boolean }>>;
     };
 
     /**

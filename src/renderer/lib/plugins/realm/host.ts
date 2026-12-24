@@ -85,6 +85,13 @@ export type PluginRealmHost = {
     dispose(): void;
 };
 
+export type PluginRealmPanels = {
+    /** The visibility of every panel, copied into the mirror for synchronous reads. */
+    getVisibility(): Record<string, boolean>;
+    /** Called when a panel opens, closes or is registered; returns an unsubscribe function. */
+    onChange(listener: () => void): () => void;
+};
+
 export type PluginRealmHostOptions = {
     testProtocolVersion: number;
     /** The document Studio serves for a frame this plugin draws in; see `hostViews.tsx`. */
@@ -92,6 +99,8 @@ export type PluginRealmHostOptions = {
     log?: (level: "info" | "warning" | "error", message: string) => void;
     /** In place of the page's own clipboard, where there is none to write to. */
     writeClipboard?: (text: string) => Promise<void>;
+    /** Panel state and changes, when the facade has a workspace to read them from. */
+    panels?: PluginRealmPanels;
     /** The workspace's editor tabs; see {@link PluginRealmHostTabs}. */
     tabs?: PluginRealmHostTabs;
 };
@@ -139,6 +148,13 @@ function requireList(value: unknown, what: string): unknown[] {
     return value;
 }
 
+function requireString(value: unknown, what: string): string {
+    if (typeof value !== "string" || value.length === 0) {
+        throw new Error(`${what} must be a non-empty string`);
+    }
+    return value;
+}
+
 /**
  * Every function on the privileged facade, by dotted path.
  *
@@ -166,13 +182,15 @@ function collectPrivilegedMethods(facade: unknown): Map<string, RemoteFunction> 
     return found;
 }
 
-function readMirror(app: PluginApp): RealmMirror {
+function readMirror(app: PluginApp, panels?: PluginRealmPanels): RealmMirror {
     const services = app.services;
     return {
         locale: services.i18n.locale,
         frozen: services.workspace.frozen,
         freezeReason: services.workspace.freezeReason,
+        activeReference: services.references.active(),
         assets: services.assets.getMap(),
+        panelVisibility: panels?.getVisibility() ?? {},
         stories: services.story.listStories(),
         surfaces: services.interface.listSurfaces(),
         globalFns: services.interface.listGlobalFns(),
@@ -312,7 +330,7 @@ export function createPluginRealmHost(
             return;
         }
         readAt = Date.now();
-        const current = readMirror(app);
+        const current = readMirror(app, options.panels);
         const changed: Partial<RealmMirror> = {};
         let any = false;
         for (const key of Object.keys(current) as RealmMirrorKey[]) {
@@ -358,6 +376,8 @@ export function createPluginRealmHost(
     };
     const stopFollowingFreeze = services.workspace.onFreezeChange(() => refresh());
     const stopFollowingLocale = services.i18n.onLocaleChange(() => refresh());
+    const stopFollowingReferences = services.references.onActiveChange(() => refresh());
+    const stopFollowingPanels = options.panels?.onChange(() => refresh());
 
     // --- values the plugin pushes ----------------------------------------------------------
 
@@ -848,7 +868,7 @@ export function createPluginRealmHost(
             if (initialized) {
                 throw new Error("This plugin realm has already been handed its app");
             }
-            const mirror = readMirror(app);
+            const mirror = readMirror(app, options.panels);
             // The answer to this is everything there is; it needs nothing read ahead of it.
             readAt = Date.now();
             initialized = true;
@@ -914,6 +934,9 @@ export function createPluginRealmHost(
         "ui.panels.register": (panel: unknown) => track(services.ui.panels.register(hostPanel(panel))),
         "ui.panels.registerMany": (panels: unknown) =>
             track(services.ui.panels.registerMany(requireList(panels, "Panels").map(hostPanel))),
+        "ui.panels.show": (panelId: unknown) => services.ui.panels.show(requireString(panelId, "A panel id")),
+        "ui.panels.hide": (panelId: unknown) => services.ui.panels.hide(requireString(panelId, "A panel id")),
+        "ui.panels.toggle": (panelId: unknown) => services.ui.panels.toggle(requireString(panelId, "A panel id")),
         "ui.editors.open": (tab: unknown, groupId?: unknown) => {
             const def = hostTab(tab);
             // A tab already open under this id that this plugin did not open is somebody else's:
@@ -1000,6 +1023,14 @@ export function createPluginRealmHost(
         },
         "voice.listUnits": (localeCode?: string) => services.voice.listUnits(localeCode),
 
+        "references.list": () => services.references.list(),
+        "references.onQuote": (handler: unknown) => {
+            const listener = requireFunction(handler, "A reference quote listener");
+            return track(services.references.onQuote(reference => {
+                void listener(reference);
+            }));
+        },
+
         "blueprintNodes.register": (def: unknown) => services.blueprintNodes.register(hostNode(def)),
         "blueprintNodes.registerMany": (defs: unknown) =>
             services.blueprintNodes.registerMany(requireList(defs, "Blueprint nodes").map(hostNode)),
@@ -1043,6 +1074,8 @@ export function createPluginRealmHost(
             }
             stopFollowingFreeze();
             stopFollowingLocale();
+            stopFollowingReferences();
+            stopFollowingPanels?.();
             for (const token of [...registrations.keys()].reverse()) {
                 release(token);
             }

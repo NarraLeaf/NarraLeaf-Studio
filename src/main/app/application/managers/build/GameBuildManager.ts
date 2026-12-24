@@ -9,7 +9,7 @@ import { unpatchedFsPromises as fs } from "../../../../utils/unpatchedFs";
 import { readFile as readStudioFile } from "fs/promises";
 import path from "path";
 import { app as electronApp, safeStorage, shell, utilityProcess, type UtilityProcess } from "electron";
-import { ASSET_ARCHIVE_FILENAME, ARCHIVE_READER_FILENAME, wrapPackKey } from "@narraleaf/bindings";
+import { ASSET_ARCHIVE_FILENAME, ARCHIVE_READER_FILENAME, requirePrivateBindings, wrapPackKey } from "@narraleaf/bindings";
 import { App } from "@/app/app";
 import { CacheNamespace, UserDataNamespace } from "@shared/types/constants";
 import { electronBuilderCacheRoot } from "../storage/cacheInventory";
@@ -1186,6 +1186,7 @@ export class GameBuildManager {
         entry: GameRuntimeLaunchEntry,
         request: GamePatchExportRequest,
     ): Promise<void> {
+        requirePrivateBindings("Patch and DLC export");
         const projectPath = session.projectPath;
         this.emit(session, { level: "info", source: "Build", message: "patch export started" });
 
@@ -2028,6 +2029,15 @@ export class GameBuildManager {
             .map(format => `${target.platform} ${format}`));
         if (unbuildable.length > 0) {
             throw new Error(`Cannot build ${unbuildable.join(", ")} on this machine. ${hostBuildLimitsSentence(hostPlatform)}`);
+        }
+        if (mobileTargets.length > 0) {
+            requirePrivateBindings("Android and iOS packaging");
+        }
+        if (desktopTargets.length > 0 && this.encryptAssetsEnabled(projectConfig)) {
+            requirePrivateBindings("Asset protection");
+        }
+        if (desktopTargets.length > 0 && readDistributionKey(projectConfig?.app)) {
+            requirePrivateBindings("Patchable distribution builds");
         }
         const appTag = await this.resolveBuildVariant(session, projectPath, request);
         this.noteRunVariant(session, appTag);

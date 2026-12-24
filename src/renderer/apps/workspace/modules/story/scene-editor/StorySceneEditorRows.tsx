@@ -1,15 +1,15 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { useDismissWhenHidden, useFloatingLayer } from "@/lib/components/layout";
 import type { ClipboardEvent, CSSProperties, ReactNode, RefObject, MouseEvent } from "react";
-import { AlignCenter, AlignLeft, AlignRight, ChevronDown, ChevronRight, GanttChart, GripVertical, Image, LayoutGrid, List, Play, Plus, Star, Trash2, UserRoundPlus, Users } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, ChevronDown, ChevronRight, GanttChart, GripVertical, Image, LayoutGrid, List, MessageSquareQuote, Play, Plus, Star, Trash2, UserRoundPlus, Users } from "lucide-react";
 import { charactersNamed } from "@/lib/story/characterNaming";
 import type { TempSpeakerRef } from "@/lib/workspace/services/story/storyModel";
 import { useSortable } from "@dnd-kit/sortable";
-import type { StoryActionPayload, StoryBlock, StoryBlockId, StoryDocument, StoryRichRun, StoryScene, StorySceneId } from "@shared/types/story";
+import type { StoryActionPayload, StoryBlock, StoryBlockId, StoryDocument, StoryInlineImage, StoryRichRun, StoryScene, StorySceneId } from "@shared/types/story";
 import { isBuiltinAppTagId } from "@shared/types/appTag";
 import { HeadThumbnail } from "@/apps/workspace/modules/characters/editors/components/HeadThumbnail";
-import { useWorkspace } from "@/apps/workspace/context";
+import { useOptionalWorkspace, useWorkspace } from "@/apps/workspace/context";
 import { useFreezeGuard } from "@/apps/workspace/components/ui/freezeGuard";
 import { cn } from "@/lib/utils/cn";
 import { isRowTextEditable, useCreateCharacterFreeze, useStoryDocumentScope } from "./storySceneReadOnly";
@@ -64,7 +64,7 @@ import { StoryCommandCandidateMenu, useStoryCandidateMenuState, type StoryCandid
 import { StoryCandidateSpeakerMark } from "./storyCandidateMark";
 import { groupSpeakerCandidates, type SpeakerPickerEntry } from "./speakerCandidateGroups";
 import { NO_CHARACTER_GROUPS } from "./useCharacterGroupNames";
-import { RichTextInput, type ActiveMarks, type DictionaryClickInfo, type EventClickInfo, type InterpolationClickInfo, type PauseClickInfo, type RichTextInputHandle, type SpellingClickInfo } from "./RichTextInput";
+import { RichTextInput, type ActiveMarks, type DictionaryClickInfo, type EventClickInfo, type ImageClickInfo, type InterpolationClickInfo, type PauseClickInfo, type RichTextInputHandle, type SpellingClickInfo } from "./RichTextInput";
 import { SpellSuggestionPopover } from "./SpellSuggestionPopover";
 import { useStorySpellcheck } from "./useStorySpellcheck";
 import { DictionaryMarkPopover } from "./DictionaryMarkPopover";
@@ -84,6 +84,10 @@ import {
 } from "./storyInterpolation";
 import { LocalBlueprintService } from "@/lib/workspace/services/ui-editor/LocalBlueprintService";
 import { RichTextView } from "./RichTextView";
+import { ImagePopover } from "./ImagePopover";
+import { useStoryInlineImageLabel } from "./useStoryInlineImageLabel";
+import { AssetSelector } from "@/apps/workspace/modules/assets/components/AssetSelector";
+import { AssetType } from "@/lib/workspace/services/assets/assetTypes";
 import { StoryVoiceIndicator } from "./StoryVoiceIndicator";
 import { keepStoryKeysInPopover, PausePopover } from "./PausePopover";
 import { segmentToRuns } from "./richText";
@@ -125,6 +129,9 @@ import { useRowProblems } from "../../lint/rowProblems";
 import { useReduceMotion } from "@/lib/appearance/useReduceMotion";
 import { isImeKeyEvent } from "@/lib/utils/imeComposition";
 import { usePointerHighlight, type MenuPointer } from "./storyMenuPointer";
+import type { PluginReference } from "@/plugin";
+import { workspacePluginSession } from "@/lib/plugins/workspacePluginSession";
+import { requestWorkspaceReferenceQuote } from "@/lib/plugins/workspaceReferenceBridge";
 
 /**
  * One story row's data.
@@ -770,6 +777,7 @@ const StoryBlockRowBody = memo(function StoryBlockRowBody(props: StoryBlockRowPr
                             </>
                         )}
                         <RowPlayAction block={block} active={active} onPlay={() => on.onPlayFromRow(block.id)} />
+                        <RowQuoteAction row={row} scene={scene} document={document} active={active} />
                     </div>
                     {/* The comment mark has a column of its own at the very edge, after the hover
                         cluster: that cluster is a different width on every kind of row (a dialogue
@@ -951,6 +959,13 @@ function TextEditBox(props: {
     );
     const [interpEdit, setInterpEdit] = useState<InterpolationClickInfo | null>(null);
     const [eventEdit, setEventEdit] = useState<EventClickInfo | null>(null);
+    const [imageEdit, setImageEdit] = useState<ImageClickInfo | null>(null);
+    const imageEditRef = useRef<ImageClickInfo | null>(null);
+    const [imagePicker, setImagePicker] = useState<
+        | { mode: "insert" }
+        | { mode: "replace"; unit: number; value: StoryInlineImage; anchor: ImageClickInfo["anchor"] }
+        | null
+    >(null);
     /**
      * The fade the line's `eventIndex`-th event chip takes when it sets none: the fade in effect as the
      * row begins, carried through the line's events before it. The line is read from the editor, not
@@ -1044,6 +1059,74 @@ function TextEditBox(props: {
         setEventEdit(null);
         props.editorRef.current?.focus();
     };
+    const resolveImageLabel = useStoryInlineImageLabel();
+    const openImage = (info: ImageClickInfo) => {
+        commitGuardRef.current = true;
+        imageEditRef.current = info;
+        setImageEdit(info);
+    };
+    const updateImage = (unit: number, value: StoryInlineImage) => {
+        props.editorRef.current?.updateImageAt(unit, value);
+        const current = imageEditRef.current;
+        if (current && current.unit === unit) {
+            const next = { ...current, value };
+            imageEditRef.current = next;
+            setImageEdit(next);
+        }
+    };
+    const closeImage = () => {
+        commitGuardRef.current = false;
+        imageEditRef.current = null;
+        setImageEdit(null);
+        props.editorRef.current?.focus();
+    };
+    const insertImage = () => {
+        commitGuardRef.current = true;
+        imageEditRef.current = null;
+        setImageEdit(null);
+        setImagePicker({ mode: "insert" });
+    };
+    const replaceImage = () => {
+        const current = imageEditRef.current;
+        if (!current) {
+            return;
+        }
+        imageEditRef.current = null;
+        setImageEdit(null);
+        setImagePicker({ mode: "replace", unit: current.unit, value: current.value, anchor: current.anchor });
+    };
+    const cancelImagePicker = () => {
+        setImagePicker(null);
+        commitGuardRef.current = false;
+        props.editorRef.current?.focus();
+    };
+    const confirmImagePicker = (assets: { id: string }[]) => {
+        const target = imagePicker;
+        const first = assets[0];
+        setImagePicker(null);
+        if (!target || !first) {
+            commitGuardRef.current = false;
+            props.editorRef.current?.focus();
+            return;
+        }
+        if (target.mode === "insert") {
+            const info = props.editorRef.current?.insertImage({ assetId: first.id });
+            if (info) {
+                imageEditRef.current = info;
+                setImageEdit(info);
+                commitGuardRef.current = true;
+            } else {
+                commitGuardRef.current = false;
+            }
+            return;
+        }
+        const next: StoryInlineImage = { ...target.value, assetId: first.id };
+        props.editorRef.current?.updateImageAt(target.unit, next);
+        const info: ImageClickInfo = { unit: target.unit, value: next, anchor: target.anchor };
+        imageEditRef.current = info;
+        setImageEdit(info);
+        commitGuardRef.current = true;
+    };
     // Toolbar "value" button: the chip goes in at the caret with the kind used last, and its picker
     // opens on it so the author names the variable straight away.
     const insertValue = () => {
@@ -1119,7 +1202,7 @@ function TextEditBox(props: {
             // the sentence because the pointer missed by two pixels.
             style={ROW_TEXT_HIT_BLEED}
         >
-            <RichTextToolbar ref={toolbarRef} editor={props.editorRef} anchorRef={containerRef} commitGuard={commitGuardRef} active={activeMarks} hasVariables={variableOptions.scene.length + variableOptions.saved.length + variableOptions.persistent.length > 0} canInsertEvent={Boolean(dialoguePayload?.characterId)} onInsertEvent={insertEvent} onInsertValue={insertValue} onReturnToText={() => props.editorRef.current?.focus()} />
+            <RichTextToolbar ref={toolbarRef} editor={props.editorRef} anchorRef={containerRef} commitGuard={commitGuardRef} active={activeMarks} hasVariables={variableOptions.scene.length + variableOptions.saved.length + variableOptions.persistent.length > 0} canInsertEvent={Boolean(dialoguePayload?.characterId)} onInsertEvent={insertEvent} onInsertValue={insertValue} onInsertImage={insertImage} onReturnToText={() => props.editorRef.current?.focus()} />
             <RichTextInput
                 ref={props.editorRef}
                 initialRuns={initialRuns}
@@ -1150,6 +1233,8 @@ function TextEditBox(props: {
                 onPauseClick={openPause}
                 onInterpolationClick={openInterp}
                 onEventClick={openEvent}
+                onImageClick={openImage}
+                resolveImageLabel={resolveImageLabel}
                 spellcheck={spellcheck}
                 onSpellingClick={openSpelling}
                 dictionary={dictionary}
@@ -1239,6 +1324,29 @@ function TextEditBox(props: {
                     onClose={closeEvent}
                 />
             ) : null}
+            {imageEdit ? (
+                <ImagePopover
+                    key={`${imageEdit.unit}:${imageEdit.value.assetId}`}
+                    anchor={imageEdit.anchor}
+                    value={imageEdit.value}
+                    onChange={value => updateImage(imageEdit.unit, value)}
+                    onPickImage={replaceImage}
+                    onRemove={() => {
+                        props.editorRef.current?.removeImageAt(imageEdit.unit);
+                        closeImage();
+                    }}
+                    onClose={closeImage}
+                />
+            ) : null}
+            <AssetSelector
+                visible={imagePicker !== null}
+                assetType={AssetType.Image}
+                multiple={false}
+                selectedIds={imagePicker?.mode === "replace" ? [imagePicker.value.assetId] : []}
+                title={imagePicker?.mode === "replace" ? t("story.richText.imageReplace") : t("story.richText.selectImage")}
+                onClose={cancelImagePicker}
+                onConfirm={confirmImagePicker}
+            />
         </div>
     );
 }
@@ -1513,6 +1621,68 @@ function RowPlayAction(props: { block: StoryBlock; active: boolean; onPlay: () =
             }}
         >
             <Play className="h-3.5 w-3.5" />
+        </button>
+    );
+}
+
+/**
+ * "Quote in Sidekick": hands this row to the Sidekick panel as a one-line reference.
+ *
+ * The button exists only while the Sidekick plugin is running in this workspace. Note and invalid
+ * rows get it too: unlike "play from here", quoting is about the row itself, not runtime behaviour.
+ */
+function RowQuoteAction(props: { row: VisibleStoryRow; scene: StoryScene; document: StoryDocument; active: boolean }) {
+    const { t } = useTranslation();
+    const workspace = useOptionalWorkspace();
+    const context = workspace?.context ?? null;
+    const session = context ? workspacePluginSession(context) : null;
+    const subscribe = useCallback((listener: () => void) => {
+        if (!session) {
+            return () => undefined;
+        }
+        return session.subscribe(listener);
+    }, [session]);
+    const getSnapshot = useCallback(
+        () => session?.isRunning("narraleaf.sidechat") ?? false,
+        [session],
+    );
+    const running = useSyncExternalStore(subscribe, getSnapshot);
+    if (!context || !running) {
+        return null;
+    }
+    const label = t("story.rows.quoteInSidekick");
+    const { row, scene, document } = props;
+    const lineText = getTextSegment(row.block)?.value.trim();
+    const reference: PluginReference = {
+        kind: "line",
+        name: `${row.lineNumber} ${scene.name}:${row.lineNumber}`,
+        subtitle: document.name,
+        path: `story:${document.id}/scene:${scene.id}/line:${row.lineNumber}`,
+        storyId: document.id,
+        storyName: document.name,
+        sceneId: scene.id,
+        sceneName: scene.name,
+        blockId: row.block.id,
+        lineNumber: row.lineNumber,
+        ...(lineText ? { text: lineText } : {}),
+    };
+    return (
+        <button
+            type="button"
+            tabIndex={-1}
+            data-tip={label}
+            aria-label={label}
+            data-story-row-quote=""
+            className={[
+                "grid h-6 w-6 shrink-0 cursor-default place-items-center rounded-md text-fg-muted transition-opacity hover:bg-fill hover:text-primary group-hover:pointer-events-auto group-hover:opacity-100",
+                props.active ? "opacity-100" : "pointer-events-none opacity-0",
+            ].join(" ")}
+            onClick={event => {
+                event.stopPropagation();
+                requestWorkspaceReferenceQuote(context, reference);
+            }}
+        >
+            <MessageSquareQuote className="h-3.5 w-3.5" />
         </button>
     );
 }

@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUp, Check, ChevronDown, ChevronRight, CircleDashed, Eye, FileText, History, Image as ImageIcon, Loader, Loader2, LoaderCircle, LoaderPinwheel, Plus, Settings, ShieldAlert, Square, Trash2, WandSparkles, X } from "lucide-react";
-import { ui, type PluginApp } from "narraleaf-studio/plugin";
+import { ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, CircleDashed, Clapperboard, Component, Eye, FileText, Hash, History, Image as ImageIcon, LayoutTemplate, Loader, Loader2, LoaderCircle, LoaderPinwheel, Package, Plus, Settings, ShieldAlert, Square, Trash2, UserRound, WandSparkles, Workflow, X } from "lucide-react";
+import { ui, type PluginApp, type PluginReference, type PluginReferenceCandidate } from "narraleaf-studio/plugin";
 import {
     MAX_MESSAGE_ATTACHMENTS,
     MAX_MESSAGE_IMAGES,
@@ -22,9 +22,11 @@ import {
     type SidechatModelConfig,
     type SidechatReasoningLevel,
     type SidechatUserAttachment,
+    type SidechatUserReference,
 } from "./providers";
 import { SIDECHAT_DISPLAY_MODES, type SidechatDisplayMode, type SidechatEntry, type SidechatProviderConfig, type SidechatSession, type SidechatSnapshot } from "./session";
 import { SettingsDialog } from "./SidechatSettings";
+import { filterReferenceCandidates, mentionAt, referenceKey, SidechatReferenceStore } from "./references";
 
 /**
  * The conversation, in the right dock.
@@ -484,10 +486,12 @@ function Entry({
 }) {
     if (entry.kind === "user") {
         const attachments = entry.attachments ?? [];
+        const references = entry.references ?? [];
         return (
             <div className="min-w-0 rounded-md bg-fill-subtle px-2 py-1.5">
                 {entry.text !== "" ? <Markdown text={entry.text} /> : null}
-                {attachments.length > 0 ? <MessageAttachments attachments={attachments} tr={tr} withTopMargin={entry.text !== ""} /> : null}
+                {references.length > 0 ? <MessageReferences references={references} withTopMargin={entry.text !== ""} /> : null}
+                {attachments.length > 0 ? <MessageAttachments attachments={attachments} tr={tr} withTopMargin={entry.text !== "" || references.length > 0} /> : null}
             </div>
         );
     }
@@ -624,6 +628,109 @@ function MessageAttachments({
                     </div>
                 );
             })}
+        </div>
+    );
+}
+
+const REFERENCE_KIND_KEYS: Record<PluginReference["kind"], SidechatMessageKey> = {
+    story: "referenceKindStory",
+    scene: "referenceKindScene",
+    line: "referenceKindLine",
+    surface: "referenceKindSurface",
+    component: "referenceKindComponent",
+    blueprint: "referenceKindBlueprint",
+    character: "referenceKindCharacter",
+    asset: "referenceKindAsset",
+    text: "referenceKindText",
+};
+
+function referenceIcon(reference: Pick<PluginReference, "kind">) {
+    switch (reference.kind) {
+        case "story":
+            return <BookOpen className="h-3.5 w-3.5" aria-hidden />;
+        case "scene":
+            return <Clapperboard className="h-3.5 w-3.5" aria-hidden />;
+        case "line":
+            return <Hash className="h-3.5 w-3.5" aria-hidden />;
+        case "surface":
+            return <LayoutTemplate className="h-3.5 w-3.5" aria-hidden />;
+        case "component":
+            return <Component className="h-3.5 w-3.5" aria-hidden />;
+        case "blueprint":
+            return <Workflow className="h-3.5 w-3.5" aria-hidden />;
+        case "character":
+            return <UserRound className="h-3.5 w-3.5" aria-hidden />;
+        case "asset":
+            return <Package className="h-3.5 w-3.5" aria-hidden />;
+        case "text":
+            return <FileText className="h-3.5 w-3.5" aria-hidden />;
+    }
+}
+
+function referenceKindLabel(reference: PluginReference, tr: SidechatTranslator): string {
+    return tr.t(REFERENCE_KIND_KEYS[reference.kind]);
+}
+
+/** One explicit or automatic reference in the composer: one line, icon + name + remove. */
+function ComposerReference({
+    reference,
+    tr,
+    onRemove,
+}: {
+    reference: PluginReference;
+    tr: SidechatTranslator;
+    onRemove: () => void;
+}) {
+    const removeLabel = tr.t("removeAttachment", { name: reference.name });
+    return (
+        <div
+            className="flex max-w-full min-w-0 items-center gap-1 rounded-lg border border-edge bg-fill-subtle px-2 py-1.5"
+            data-sidechat-draft-reference={reference.kind}
+            data-tip={reference.subtitle ? `${reference.name} · ${reference.subtitle}` : reference.name}
+        >
+            <span className="shrink-0 text-fg-muted" aria-hidden>
+                {referenceIcon(reference)}
+            </span>
+            <span className="max-w-52 min-w-0 truncate whitespace-nowrap text-2xs text-fg">{reference.name}</span>
+            <button
+                type="button"
+                aria-label={removeLabel}
+                data-tip={removeLabel}
+                onClick={onRemove}
+                className="ml-0.5 grid h-5 w-5 shrink-0 place-items-center rounded text-fg-subtle hover:bg-fill hover:text-fg focus:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+            >
+                <X className="h-3 w-3" aria-hidden />
+            </button>
+        </div>
+    );
+}
+
+/** References in a sent user message: the same one-line chip, without a remove control. */
+function MessageReferences({
+    references,
+    withTopMargin,
+}: {
+    references: readonly SidechatUserReference[];
+    withTopMargin: boolean;
+}) {
+    return (
+        <div
+            className={"flex min-w-0 flex-wrap gap-1.5 " + (withTopMargin ? "mt-1.5" : "")}
+            data-sidechat-user-references=""
+        >
+            {references.map((reference, index) => (
+                <div
+                    key={`${referenceKey(reference)}:${index}`}
+                    className="flex max-w-full min-w-0 items-center gap-1 rounded-md border border-edge bg-surface px-2 py-1 text-2xs"
+                    data-sidechat-user-reference={reference.kind}
+                    data-tip={reference.subtitle ? `${reference.name} · ${reference.subtitle}` : reference.name}
+                >
+                    <span className="shrink-0 text-fg-muted" aria-hidden>
+                        {referenceIcon(reference)}
+                    </span>
+                    <span className="max-w-52 min-w-0 truncate whitespace-nowrap text-fg">{reference.name}</span>
+                </div>
+            ))}
         </div>
     );
 }
@@ -1309,9 +1416,25 @@ function ConversationList({ snapshot, tr, onOpen, onDelete }: ListProps) {
     );
 }
 
-export function SidechatPanel({ app, session }: { app: PluginApp; session: SidechatSession }) {
+export function SidechatPanel({
+    app,
+    session,
+    references,
+}: {
+    app: PluginApp;
+    session: SidechatSession;
+    references: SidechatReferenceStore;
+}) {
     const tr = useSidechatTranslator(app);
     const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot);
+    const referenceSnapshot = useSyncExternalStore(references.subscribe, references.getSnapshot);
+
+    // Read stored state only after the panel is first opened. Repeated mounts are harmless because
+    // the session keeps its first load promise.
+    useEffect(() => {
+        void session.load();
+    }, [session]);
+
     const [draft, setDraft] = useState("");
     const [attachments, setAttachments] = useState<SidechatUserAttachment[]>([]);
     const [attachmentBusy, setAttachmentBusy] = useState(false);
@@ -1320,7 +1443,14 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
     const [historyOpen, setHistoryOpen] = useState(false);
     const [pendingDelete, setPendingDelete] = useState<SidechatSessionSummary | null>(null);
     const [permissionBusy, setPermissionBusy] = useState(false);
+    const [caret, setCaret] = useState(0);
+    const [mentionIndex, setMentionIndex] = useState(0);
+    const [mentionDismissed, setMentionDismissed] = useState(false);
+    const [referenceCandidates, setReferenceCandidates] = useState<PluginReferenceCandidate[]>([]);
+    const [referenceCandidatesLoading, setReferenceCandidatesLoading] = useState(false);
     const fileInput = useRef<HTMLInputElement | null>(null);
+    const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+    const referencePickerRef = useRef<HTMLDivElement | null>(null);
     const scroller = useRef<HTMLDivElement | null>(null);
     const pinned = useRef(true);
 
@@ -1333,21 +1463,113 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
         }
     }, [snapshot.entries]);
 
+    const mention = mentionDismissed ? null : mentionAt(draft, caret);
+    const mentionOpen = mention !== null;
+    const mentionQuery = mention?.query ?? "";
+    const filteredReferenceCandidates = useMemo(
+        () => filterReferenceCandidates(referenceCandidates, mentionQuery),
+        [referenceCandidates, mentionQuery],
+    );
+    const activeCandidateIndex = filteredReferenceCandidates.length === 0
+        ? 0
+        : Math.min(mentionIndex, filteredReferenceCandidates.length - 1);
+    const selectedCandidate = filteredReferenceCandidates[activeCandidateIndex];
+
+    // Refresh the catalogue when the picker opens, so a story or asset created since the panel was
+    // mounted is offered without the author reopening the panel.
+    useEffect(() => {
+        if (!mentionOpen) {
+            return;
+        }
+        let cancelled = false;
+        setReferenceCandidatesLoading(true);
+        let request: Promise<PluginReferenceCandidate[]>;
+        try {
+            request = app.services.references.list();
+        } catch {
+            request = Promise.resolve([]);
+        }
+        void request
+            .then(items => {
+                if (!cancelled) {
+                    setReferenceCandidates(items);
+                }
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setReferenceCandidates([]);
+                }
+            })
+            .finally(() => {
+                if (!cancelled) {
+                    setReferenceCandidatesLoading(false);
+                }
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [app, mentionOpen]);
+
+    useEffect(() => {
+        setMentionIndex(0);
+    }, [mentionQuery]);
+
+    // Keep the highlighted candidate in view when the author walks the list with the arrow keys.
+    useEffect(() => {
+        if (!mentionOpen) {
+            return;
+        }
+        const active = referencePickerRef.current?.querySelector<HTMLElement>('[data-sidechat-reference-candidate-active="true"]');
+        active?.scrollIntoView?.({ block: "nearest" });
+    }, [mentionOpen, activeCandidateIndex, filteredReferenceCandidates.length]);
+
+    const selectReference = (candidate: PluginReferenceCandidate) => {
+        if (!mention) {
+            return;
+        }
+        const { key: _key, ...reference } = candidate;
+        const before = draft.slice(0, mention.start);
+        const after = draft.slice(mention.end);
+        const nextDraft = before + after;
+        const nextCaret = before.length;
+        references.add(reference);
+        setDraft(nextDraft);
+        setCaret(nextCaret);
+        setMentionDismissed(false);
+        const focus = () => {
+            const element = textareaRef.current;
+            if (!element) {
+                return;
+            }
+            element.focus();
+            element.setSelectionRange(nextCaret, nextCaret);
+        };
+        if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(focus);
+        } else {
+            setTimeout(focus, 0);
+        }
+    };
+
     const send = () => {
         const text = draft;
         const files = attachments;
+        const quoted = referenceSnapshot.visible;
         if (
             snapshot.running
             || attachmentBusy
             || !snapshot.configured
-            || (text.trim() === "" && files.length === 0)
+            || (text.trim() === "" && files.length === 0 && quoted.length === 0)
         ) {
             return;
         }
         setDraft("");
+        setCaret(0);
         setAttachments([]);
         setAttachmentError(null);
-        void session.send(text, files);
+        setMentionDismissed(false);
+        references.clearManual();
+        void session.send(text, files, quoted);
     };
 
     const addFiles = async (files: readonly File[]) => {
@@ -1401,6 +1623,17 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
         setAttachmentError(null);
     };
 
+    const removeReference = (reference: PluginReference) => {
+        const key = referenceKey(reference);
+        const active = referenceSnapshot.active;
+        if (active && !referenceSnapshot.activeDismissed && referenceKey(active) === key) {
+            references.dismissActive();
+        }
+        // A reference can be both the automatic chip and an explicit one; removing the chip
+        // removes it from both lists for now.
+        references.remove(key);
+    };
+
     const streaming = snapshot.entries.find(entry => entry.kind === "agent" && entry.view.state === "streaming");
     const settled = snapshot.entries.filter(entry => entry.kind === "user" || entry.view.state !== "streaming");
     const activeTitle = snapshot.sessions.find(summary => summary.id === snapshot.activeId)?.title ?? "";
@@ -1429,9 +1662,9 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
         }
     };
     // A conversation gets its title from its first message, which is saved when the turn ends: until
-    // then it has an id and no name. A blank one shows nothing here rather than repeating what the
-    // empty state below it already says.
-    const heading = snapshot.activeId ? activeTitle || tr.t("historyUntitled") : "";
+    // then it has an id and no name. A new conversation shows its label rather than leaving the
+    // heading blank.
+    const heading = snapshot.activeId ? activeTitle || tr.t("historyUntitled") : tr.t("historyNew");
 
     return (
         <ui.Panel.Root padded={false}>
@@ -1517,7 +1750,7 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                         </div>
                     ) : snapshot.entries.length === 0 && !snapshot.error ? (
                         <ui.Panel.EmptyState
-                            className="border-0"
+                            className="h-full border-0"
                             icon={<WandSparkles className="h-5 w-5" />}
                             title={snapshot.configured ? tr.t("emptyTitle") : tr.t("notConfiguredTitle")}
                             description={snapshot.configured ? tr.t("emptyDescription") : tr.t("notConfiguredDescription")}
@@ -1567,11 +1800,70 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                 <div className="px-3 py-2">
                     {/* One rounded box like the reference composer: attachments and text above, the
                       * permission and model controls below, and every menu opening upward. */}
-                    <div className="rounded-2xl border border-edge-strong bg-surface shadow-sm transition-colors focus-within:border-primary/60">
-                        {attachments.length > 0 || attachmentError !== null || imageInputUnsupported ? (
+                    <div className="relative rounded-2xl border border-edge-strong bg-surface shadow-sm transition-colors focus-within:border-primary/60">
+                        {mentionOpen ? (
+                            <div
+                                ref={referencePickerRef}
+                                id="sidechat-reference-picker"
+                                role="listbox"
+                                aria-label={tr.t("referencePickerAria")}
+                                data-sidechat-reference-picker=""
+                                className="absolute inset-x-0 bottom-full z-30 mb-1.5 flex max-h-64 min-w-0 flex-col overflow-y-auto rounded-xl border border-edge-strong bg-surface-raised p-1 shadow-lg"
+                            >
+                                {referenceCandidatesLoading && referenceCandidates.length === 0 ? (
+                                    <div className="flex items-center gap-1.5 px-2 py-2 text-2xs text-fg-subtle" role="status">
+                                        <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden />
+                                        <span>{tr.t("referencePickerLoading")}</span>
+                                    </div>
+                                ) : filteredReferenceCandidates.length === 0 ? (
+                                    <div className="px-2 py-2 text-2xs text-fg-subtle" data-sidechat-reference-empty="">
+                                        {tr.t("referenceNoMatches")}
+                                    </div>
+                                ) : filteredReferenceCandidates.map((candidate, index) => {
+                                    const selected = index === activeCandidateIndex;
+                                    return (
+                                        <button
+                                            key={candidate.key}
+                                            id={`sidechat-reference-option-${index}`}
+                                            type="button"
+                                            role="option"
+                                            aria-selected={selected}
+                                            data-sidechat-reference-candidate={candidate.kind}
+                                            data-sidechat-reference-candidate-active={selected ? "true" : undefined}
+                                            onMouseDown={event => event.preventDefault()}
+                                            onMouseEnter={() => setMentionIndex(index)}
+                                            onClick={() => selectReference(candidate)}
+                                            className={[
+                                                "flex min-w-0 shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus:outline-none",
+                                                selected ? "bg-fill text-fg" : "text-fg-muted hover:bg-fill hover:text-fg",
+                                            ].join(" ")}
+                                        >
+                                            <span className="shrink-0 text-fg-muted" aria-hidden>
+                                                {referenceIcon(candidate)}
+                                            </span>
+                                            <span className="min-w-0 flex-1 truncate text-xs">{candidate.name}</span>
+                                            <span className="max-w-[45%] shrink-0 truncate text-2xs text-fg-subtle">
+                                                {candidate.subtitle
+                                                    ? `${referenceKindLabel(candidate, tr)} · ${candidate.subtitle}`
+                                                    : referenceKindLabel(candidate, tr)}
+                                            </span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        ) : null}
+                        {referenceSnapshot.visible.length > 0 || attachments.length > 0 || attachmentError !== null || imageInputUnsupported ? (
                             <div className="flex min-w-0 flex-col gap-1.5 px-3 pt-3">
-                                {attachments.length > 0 ? (
+                                {referenceSnapshot.visible.length > 0 || attachments.length > 0 ? (
                                     <div className="flex min-w-0 flex-wrap gap-2" data-sidechat-draft-attachments="">
+                                        {referenceSnapshot.visible.map(reference => (
+                                            <ComposerReference
+                                                key={referenceKey(reference)}
+                                                reference={reference}
+                                                tr={tr}
+                                                onRemove={() => removeReference(reference)}
+                                            />
+                                        ))}
                                         {attachments.map((attachment, index) => (
                                             <ComposerAttachment
                                                 key={`${attachment.name}:${index}`}
@@ -1599,11 +1891,20 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                             </div>
                         ) : null}
                         <textarea
+                            ref={textareaRef}
                             rows={1}
                             value={draft}
                             placeholder={tr.t("composerPlaceholder")}
                             aria-label={tr.t("composerAria")}
-                            onChange={event => setDraft(event.target.value)}
+                            aria-controls={mentionOpen ? "sidechat-reference-picker" : undefined}
+                            aria-activedescendant={mentionOpen && selectedCandidate ? `sidechat-reference-option-${activeCandidateIndex}` : undefined}
+                            onChange={event => {
+                                setDraft(event.target.value);
+                                setCaret(event.target.selectionStart ?? event.target.value.length);
+                                setMentionDismissed(false);
+                            }}
+                            onClick={event => setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
+                            onSelect={event => setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
                             onPaste={event => {
                                 const files = clipboardFiles(event.clipboardData);
                                 if (files.length === 0 || snapshot.running || attachmentBusy) {
@@ -1617,6 +1918,33 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                                 // Enter belongs to the candidate window while an input method is
                                 // composing, so a half-converted line is never sent.
                                 const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+                                if (mentionOpen && !composing) {
+                                    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                                        if (filteredReferenceCandidates.length > 0) {
+                                            event.preventDefault();
+                                            const delta = event.key === "ArrowDown" ? 1 : -1;
+                                            setMentionIndex(current =>
+                                                (Math.min(current, filteredReferenceCandidates.length - 1) + delta + filteredReferenceCandidates.length)
+                                                % filteredReferenceCandidates.length);
+                                        }
+                                        return;
+                                    }
+                                    if (event.key === "Escape") {
+                                        event.preventDefault();
+                                        setMentionDismissed(true);
+                                        return;
+                                    }
+                                    if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+                                        if (selectedCandidate) {
+                                            event.preventDefault();
+                                            selectReference(selectedCandidate);
+                                            return;
+                                        }
+                                        if (event.key === "Tab") {
+                                            return;
+                                        }
+                                    }
+                                }
                                 if (event.key === "Enter" && !event.shiftKey && !composing) {
                                     event.preventDefault();
                                     send();
@@ -1732,7 +2060,7 @@ export function SidechatPanel({ app, session }: { app: PluginApp; session: Sidec
                                         className="shrink-0 rounded-full"
                                         aria-label={tr.t("send")}
                                         data-tip={tr.t("send")}
-                                        disabled={!snapshot.configured || attachmentBusy || (draft.trim() === "" && attachments.length === 0)}
+                                        disabled={!snapshot.configured || attachmentBusy || (draft.trim() === "" && attachments.length === 0 && referenceSnapshot.visible.length === 0)}
                                         onClick={send}
                                     >
                                         <ArrowUp className="h-3.5 w-3.5" aria-hidden />

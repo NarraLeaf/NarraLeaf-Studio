@@ -33,8 +33,12 @@ import { resolveRuntimeAssetPath } from "./runtimeProtocol";
  * re-requests the same assets on every scene change, and answering each of
  * those requests with a fresh store read stalls the main-process event loop;
  * repeat reads are served from this cache instead.
+ *
+ * Sealed base entries and patch entries share this single budget. Giving each
+ * layer its own cache let a patched build retain twice the budget while holding
+ * the same live asset set.
  */
-const STORE_READ_CACHE_MAX_BYTES = 192 * 1024 * 1024;
+export const STORE_READ_CACHE_MAX_BYTES = 128 * 1024 * 1024;
 
 /**
  * Backend the runtime reads its packaged payload from. A packed app either keeps
@@ -103,15 +107,16 @@ export async function createRuntimeResources(
     options: RuntimeResourcesOptions = {},
 ): Promise<RuntimeResources> {
     const bundlePath = path.join(appDir, ASSET_ARCHIVE_FILENAME);
+    const readCache = new BoundedBufferCache(STORE_READ_CACHE_MAX_BYTES);
     const base: RuntimeResources = await fileExists(bundlePath)
         ? new SealedRuntimeResources(await openAssetArchive(
             path.join(appDir, ARCHIVE_READER_FILENAME),
             bundlePath,
-        ))
+        ), readCache)
         : new LooseRuntimeResources(appDir);
 
     const layers = await openLayers(appDir, await readPackAddOns(base), options);
-    return layers.length > 0 ? new PatchedRuntimeResources(base, layers, options.log) : base;
+    return layers.length > 0 ? new PatchedRuntimeResources(base, layers, options.log, readCache) : base;
 }
 
 /**
@@ -214,11 +219,13 @@ class LooseRuntimeResources implements RuntimeResources {
 }
 
 class SealedRuntimeResources implements RuntimeResources {
-    private readonly readCache = new BoundedBufferCache(STORE_READ_CACHE_MAX_BYTES);
     /** De-duplicates concurrent reads of the same entry while one is in flight. */
     private readonly pendingReads = new Map<string, Promise<Buffer>>();
 
-    constructor(private readonly reader: AssetArchiveReader) {}
+    constructor(
+        private readonly reader: AssetArchiveReader,
+        private readonly readCache: BoundedBufferCache = new BoundedBufferCache(STORE_READ_CACHE_MAX_BYTES),
+    ) {}
 
     readPack(): Promise<Buffer> {
         return this.reader.read(GAME_RUNTIME_BUNDLE_PACK_ENTRY);
@@ -426,16 +433,19 @@ type PackContribution =
  *    how assets are addressed rather than being a rule enforced beside it.
  */
 class PatchedRuntimeResources implements RuntimeResources {
-    private readonly readCache = new BoundedBufferCache(STORE_READ_CACHE_MAX_BYTES);
-
     /** The composed pack, built once: every caller reads the same one and building it parses the lot. */
     private composedPack: Promise<Buffer> | null = null;
 
-    /** @param patches lowest priority first. */
+    /**
+     * @param patches lowest priority first.
+     * @param readCache Shared with the sealed base when one exists, so patch and base entries
+     * compete for one bounded budget instead of holding a full budget each.
+     */
     constructor(
         private readonly base: RuntimeResources,
         private readonly patches: OpenPatch[],
         private readonly log?: (level: "info" | "warning", message: string) => void,
+        private readonly readCache: BoundedBufferCache = new BoundedBufferCache(STORE_READ_CACHE_MAX_BYTES),
     ) {}
 
     /** The last patch that carries `name`, or null. */

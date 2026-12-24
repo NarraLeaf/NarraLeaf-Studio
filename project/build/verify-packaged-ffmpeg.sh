@@ -23,7 +23,8 @@
 # ever produces something build-ffmpeg-macos.sh's own gates let through, this is the last place it
 # can show up. Windows checks win-unpacked, which is the directory NSIS packs verbatim: unpacking
 # the .exe would need a tool to be right about NSIS's compression, and that hop would mostly be
-# testing the tool.
+# testing the tool. Linux checks linux-unpacked the same way and asserts the AppImage exists;
+# mounting it needs FUSE, which a CI container need not have.
 #
 # Usage:
 #   bash project/build/verify-packaged-ffmpeg.sh [--build-dir=build]
@@ -96,11 +97,37 @@ case "$(uname -s)" in
 
         ok "$(basename "$dmg") carries a working arm64 LGPL-2.1 ffmpeg"
         ;;
-    *)
+    Linux)
+        appimage="$(find "$BUILD_DIR" -maxdepth 1 -name '*.AppImage' | head -n 1)"
+        [ -n "$appimage" ] || fail "no .AppImage was produced in ${BUILD_DIR}"
+
+        dir="${BUILD_DIR}/linux-unpacked/resources/resources/ffmpeg/linux"
+        [ -d "$dir" ] || fail "the packaged app carries no ${dir}"
+        require_files "$dir" ffmpeg ffprobe LICENSE manifest.json
+
+        # Run the copies that ship, not the ones in resources/: a binary that will not start on
+        # this host is one that would not start for an author. The Linux build is LGPL-3.0-or-later,
+        # so only the licence identity is asserted here; the version is in manifest.json below.
+        "${dir}/ffmpeg" -hide_banner -version >/dev/null 2>&1 \
+            || fail "the shipped ffmpeg does not start: ${dir}/ffmpeg"
+        "${dir}/ffprobe" -hide_banner -version >/dev/null 2>&1 \
+            || fail "the shipped ffprobe does not start: ${dir}/ffprobe"
+        license="$("${dir}/ffmpeg" -hide_banner -L 2>&1 || true)"
+        case "$license" in
+            *"Lesser General Public License"*) : ;;
+            *) fail "the shipped ffmpeg does not report an LGPL licence: ${license}" ;;
+        esac
+
+        ok "$(basename "$appimage") carries a working LGPL ffmpeg and ffprobe"
+        ;;
+    MINGW*|MSYS*|CYGWIN*)
         dir="${BUILD_DIR}/win-unpacked/resources/resources/ffmpeg/win32"
         [ -d "$dir" ] || fail "the packaged app carries no ${dir}"
         require_files "$dir" ffmpeg.exe ffprobe.exe LICENSE manifest.json
         ok "win-unpacked carries ffmpeg.exe and ffprobe.exe"
+        ;;
+    *)
+        fail "unsupported host $(uname -s)"
         ;;
 esac
 

@@ -199,6 +199,47 @@ describe("rich text", () => {
 // --- The gate -----------------------------------------------------------------------------------
 
 describe("the expressibility gate", () => {
+    it("refuses an inline effect whose text parameter holds a line break", () => {
+        const fixture = scene([
+            {
+                id: "b1",
+                kind: "nodeAction",
+                payload: {
+                    action: "narration",
+                    text: text("灵光", "narration", [
+                        { text: "灵光", marks: { effect: { id: "narraleaf.text-effects.tip", params: { body: "Line one\nLine two" } } } },
+                    ]),
+                },
+            },
+        ] as never);
+
+        const result = printNarralangScene(fixture, lookups);
+        expect(result.issues).toEqual([{ blockId: "b1", reason: "inlineEffectMultiline" }]);
+        expect(narralangSceneExpressible(fixture, lookups)).toBe(false);
+    });
+
+    it("refuses a multiline inline effect on an interpolation run", () => {
+        const fixture = scene([
+            {
+                id: "b1",
+                kind: "nodeAction",
+                payload: {
+                    action: "narration",
+                    text: text("", "narration", [
+                        {
+                            interpolation: { kind: "expression", expression: { source: "gold + 1", ast: { kind: "literal", value: 1 } } },
+                            marks: { effect: { id: "narraleaf.text-effects.tip", params: { title: "Line one\nLine two" } } },
+                        },
+                    ]),
+                },
+            },
+        ] as never);
+
+        const result = printNarralangScene(fixture, lookups);
+        expect(result.issues).toEqual([{ blockId: "b1", reason: "inlineEffectMultiline" }]);
+        expect(narralangSceneExpressible(fixture, lookups)).toBe(false);
+    });
+
     it("refuses a scene holding a blueprint row", () => {
         const fixture = scene([
             { id: "b1", kind: "nodeAction", payload: { action: "narration", text: text("普通旁白", "narration") } },

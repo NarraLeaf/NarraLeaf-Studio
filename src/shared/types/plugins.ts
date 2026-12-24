@@ -78,6 +78,18 @@ export type PluginSidecarTargetContribution = {
     sha256: Record<string, string>;
 };
 
+/** Resolve a sidecar target, including a universal macOS binary for thin builds. */
+export function sidecarTargetForPlatform(
+    targets: Record<PluginBinaryPlatformKey, PluginSidecarTargetContribution>,
+    platformKey: PluginBinaryPlatformKey,
+): PluginSidecarTargetContribution | undefined {
+    return targets[platformKey] ?? (
+        (platformKey === "macos-arm64" || platformKey === "macos-x64")
+            ? targets["macos-universal"]
+            : undefined
+    );
+}
+
 /**
  * One native child process the plugin ships inside the author's game.
  *

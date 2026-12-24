@@ -192,15 +192,15 @@ describe("framing avatars after an art edit", () => {
         const before = captureAvatarLooks(character);
         character.profile.appearance.setPoseAsset("p4", "a4");
         expect(await avatarKeysAfterArtChange(ctx, character, before, detect)).toEqual(["p4"]);
-        // Nothing to compare for a differential with no framing, so the detector was not asked.
+        // Nothing to compare for a differential with no framing, so the model was not asked.
         expect(detect).not.toHaveBeenCalled();
     });
 
-    it("refits a framing the detector placed on the old picture, keeps one the author placed", async () => {
+    it("refits a framing the model placed on the old picture, keeps one the author placed", async () => {
         const { ctx, detect } = setup({ a2: { x: 0.1, y: 0.1, w: 0.2, h: 0.1 }, a1: { x: 0.2, y: 0.2, w: 0.3, h: 0.15 } });
         const character = preset();
         const before = captureAvatarLooks(character);
-        // p2's framing is what the detector finds on a2; p1's (an entry framing) is not what it finds on a1.
+        // p2's framing is what the model finds on a2; p1's (an entry framing) is not what it finds on a1.
         character.profile.appearance.setPoseAsset("p2", "b2");
         character.profile.appearance.setPoseAsset("p1", "b1");
         expect(await avatarKeysAfterArtChange(ctx, character, before, detect)).toEqual(["p2"]);

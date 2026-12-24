@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ONBOARDING_VERSION } from "@shared/constants/onboarding";
+import { TUTORIAL_STATE_KEY, TUTORIAL_VERSION } from "@shared/constants/tutorial";
 import { blueprintBreakpointsStateKey } from "@shared/types/blueprint/breakpoints";
 import { WindowAppType } from "@shared/types/window";
 import { windowsToldOfState } from "../../../utils/windowStateReach";
@@ -109,6 +110,26 @@ describe("the first-run setup marker", () => {
         expect(deleted.success && deleted.data).toEqual({ deleted: [], refused: ["app.onboardingVersion"] });
         expect(written).toEqual([]);
         expect(store.get("app.onboardingVersion")).toBe(ONBOARDING_VERSION);
+    });
+});
+
+describe("the tutorial offer marker", () => {
+    it("lets a window record that the offer was answered", () => {
+        const { window, store } = makeWindow({});
+        const result = new AppGlobalStateSetHandler().handle(window, { key: TUTORIAL_STATE_KEY, value: TUTORIAL_VERSION });
+        expect(result.success).toBe(true);
+        expect(store.get(TUTORIAL_STATE_KEY)).toBe(TUTORIAL_VERSION);
+    });
+
+    it("refuses to move it back or to delete it, so the offer is not replayed", () => {
+        const { window, store, written } = makeWindow({ [TUTORIAL_STATE_KEY]: TUTORIAL_VERSION });
+        for (const value of [0, TUTORIAL_VERSION - 1, "1"]) {
+            expect(new AppGlobalStateSetHandler().handle(window, { key: TUTORIAL_STATE_KEY, value: value as never }).success).toBe(false);
+        }
+        const deleted = new AppGlobalStateDeleteHandler().handle(window, { keys: [TUTORIAL_STATE_KEY] });
+        expect(deleted.success && deleted.data).toEqual({ deleted: [], refused: [TUTORIAL_STATE_KEY] });
+        expect(written).toEqual([]);
+        expect(store.get(TUTORIAL_STATE_KEY)).toBe(TUTORIAL_VERSION);
     });
 });
 
