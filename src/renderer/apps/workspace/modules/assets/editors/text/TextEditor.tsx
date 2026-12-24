@@ -439,6 +439,9 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
             }
             : null;
         releasingRef.current = true;
+        // A reopen is answered once. Left set, it would discard the snapshot above when the tab comes
+        // back, then compare itself with the new editor's blank document and leave that in its place.
+        setReload(null);
         setEditorReady(false);
         setLoading(true);
         setReleased(true);
@@ -684,6 +687,7 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
             return;
         }
 
+        const wasLoaded = loadedRef.current;
         loadedRef.current = false;
         let mounted = true;
         setLoading(true);
@@ -732,6 +736,8 @@ export function TextEditor({ tabId, payload, active }: EditorComponentProps<Text
             }
             // A plugin can change the model during the read, even while typing is disabled.
             if (reload && !canReopen(chosen, reload.version)) {
+                // The document that was open still is, with whatever changed in it.
+                loadedRef.current = wasLoaded;
                 setLoading(false);
                 return;
             }

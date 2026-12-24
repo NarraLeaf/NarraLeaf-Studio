@@ -24,6 +24,7 @@ const env = vi.hoisted(() => {
         readonly commands?: TextDocumentCommands;
         viewState: object | null;
         createCount: number;
+        blankModel?: () => NonNullable<typeof state.model>;
     } = {
         model: null,
         get commands() { return textStatus.get("text")?.commands; },
@@ -98,7 +99,7 @@ vi.mock("./studioMonaco", () => ({
         create: () => {
             env.state.createCount += 1;
             // A freshly created Monaco editor starts with its own blank model, not the previous one.
-            env.state.model = null;
+            env.state.model = env.state.blankModel?.() ?? null;
             return env.editor;
         },
         createModel: env.createModel,
@@ -238,6 +239,40 @@ describe("text editor hidden release", () => {
         expect(env.setModified).toHaveBeenLastCalledWith("text", true);
 
         // Do not leave a failed close flush in flight for the next test's shared unsaved buffer.
+        env.write.mockResolvedValue({ success: true });
+        view.unmount();
+        await act(async () => { await Promise.resolve(); });
+    });
+
+    it.each([
+        ["saved", { success: true }],
+        ["one that could not be saved", { success: false }],
+    ])("comes back with the document after a reopen with another encoding: %s", async (_name, answer) => {
+        const props = { tabId: "text", payload: { asset } as never };
+        const view = render(<TextEditor {...props} active />);
+        await waitFor(() => expect(env.editor.getModel()?.getValue()).toBe("before"));
+        act(() => env.editor.getModel()!.setValue("before, edited"));
+        env.read.mockResolvedValue({ ok: true, data: "before, edited" });
+        await act(async () => { await env.state.commands!.reopenWith("gbk"); });
+        await waitFor(() => expect(env.read).toHaveBeenLastCalledWith(expect.anything(), "gbk"));
+        const reopened = env.editor.getModel()!;
+        env.write.mockResolvedValue(answer);
+        act(() => reopened.setValue("draft"));
+
+        // What a real Monaco starts with: an empty document of its own, at its first version.
+        env.state.blankModel = () => env.createModel("");
+        onTestFinished(() => { env.state.blankModel = undefined; });
+        vi.useFakeTimers();
+        view.rerender(<TextEditor {...props} active={false} />);
+        act(() => vi.advanceTimersByTime(45_000));
+        vi.useRealTimers();
+        view.rerender(<TextEditor {...props} active />);
+        await waitFor(() => expect(env.state.createCount).toBe(2));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+
+        expect(env.editor.getModel()).toBe(reopened);
+        expect(env.editor.getModel()!.getValue()).toBe("draft");
+
         env.write.mockResolvedValue({ success: true });
         view.unmount();
         await act(async () => { await Promise.resolve(); });
