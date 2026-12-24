@@ -34,7 +34,7 @@ function* ancestors(start) {
  *
  * Community checkouts contain this shim only. Maintainers install the real package into
  * `private/asset-protection`, CI keeps it there, and a packaged Studio carries it under
- * `resources/private-bindings` (see project/app/pack-electron.js). Tests and local
+ * `resources/resources/private-bindings` (see project/app/pack-electron.js and `extraResources`). Tests and local
  * experiments can point `NLS_BINDINGS_DIR` at a package directory.
  */
 function privateBindingsRoot() {
@@ -47,7 +47,9 @@ function privateBindingsRoot() {
     }
 
     if (typeof process.resourcesPath === "string") {
-        const packaged = path.join(process.resourcesPath, PACKAGED_DIR_NAME);
+        // electron-builder.yml copies the repository's `resources` folder into a folder of that name
+        // inside the app's own resources, so an installed Studio holds the package one level down.
+        const packaged = path.join(process.resourcesPath, "resources", PACKAGED_DIR_NAME);
         if (isPrivateBindingsPackage(packaged)) {
             return packaged;
         }
