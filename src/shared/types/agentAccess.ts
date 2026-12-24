@@ -67,7 +67,11 @@ export type AgentAccessPromptProps =
          * so a question drawn there is answered by whoever gets to it first.
          */
         kind: "pluginToolCall";
-        /** The plugin main recorded as the caller. Never the renderer's word. */
+        /**
+         * The plugin main recorded as the caller, named by `pluginAskerName`. Never the renderer's
+         * word, and never a name of one of Studio's own plugins on somebody else's. The same in
+         * every question below.
+         */
         clientName: string;
         /** The tool's name in the tool table, and the title the table gives it. */
         tool: string;

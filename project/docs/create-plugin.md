@@ -690,6 +690,8 @@ const result = await tools.call({ name: "story_show", args: { scene: "hallway" }
 - **工程**永远取调用窗口自己的，插件不能指定别的工程。
 - **写入确认**：每个 `write: true` 的调用逐条在 Studio 窗口里确认；`tools.setFullAccess(true)` 之后不再逐条问
   （打开时同样要作者确认）；`tools.cancel()` 收回本插件在该窗口里还没被回答的问题。
+- **确认窗口里的名字**由主进程按安装记录给出：第三方插件显示 manifest 的 `name`；`name` 为空，或与 Studio、任一内建插件的名字（任何语言）相同，
+  显示插件 ID。`localized` 里的名字在这里不用。内建插件显示「界面语言的名字（英文名）」。
 - **暂停 / 冻结 / 不可信工程 / 团队只读**照常拒绝，不受上面两个开关影响。
 
 内建的 Sidekick（`src/builtin-plugins/sidechat/`）是完整的参考实现。

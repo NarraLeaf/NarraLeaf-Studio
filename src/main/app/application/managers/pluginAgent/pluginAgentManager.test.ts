@@ -80,7 +80,7 @@ function makeWindow(projectPath: string | null = PROJECT) {
     };
 }
 
-function makeManager(options: { language?: string; headless?: boolean; sidechatBuiltIn?: boolean } = {}) {
+function makeManager(options: { language?: string; headless?: boolean; sidechatBuiltIn?: boolean; sidechatManifest?: object; otherName?: string } = {}) {
     const agent = {
         listTools: () => AGENT_TOOLS,
         findTool: (name: string) => AGENT_TOOLS_BY_NAME.get(name) ?? null,
@@ -96,8 +96,8 @@ function makeManager(options: { language?: string; headless?: boolean; sidechatB
         globalState: { get: (key: string) => (key === "app.language" ? options.language : undefined) },
         pluginManager: {
             listPlugins: async () => [
-                { pluginId: PLUGIN.pluginId, manifest: { name: "Sidechat" }, builtIn: options.sidechatBuiltIn !== false, enabled: true, status: "enabled" },
-                { pluginId: OTHER.pluginId, manifest: { name: "Other" }, builtIn: false, enabled: true, status: "enabled" },
+                { pluginId: PLUGIN.pluginId, manifest: options.sidechatManifest ?? { name: "Sidechat" }, builtIn: options.sidechatBuiltIn !== false, enabled: true, status: "enabled" },
+                { pluginId: OTHER.pluginId, manifest: { name: options.otherName ?? "Other" }, builtIn: false, enabled: true, status: "enabled" },
                 { pluginId: THIRD.pluginId, manifest: { name: "Third" }, builtIn: false, enabled: true, status: "enabled" },
             ],
         },
@@ -269,6 +269,29 @@ describe("a third-party write", () => {
         const manager = makeManager({ headless: true });
         await manager.callTool(window, OTHER, { name: "scene_delete", args: { scene: "hallway" } });
         expect(asked[0]).toMatchObject({ title: AGENT_TOOLS_BY_NAME.get("scene_delete")?.title });
+    });
+
+    it("names the built-in assistant in the interface language, and lets no other plugin be called that", async () => {
+        const sidechatManifest = { name: "Sidekick", localized: { zh: { name: "侧栏助手" } } };
+        const { window } = makeWindow();
+        const options = { language: "zh", sidechatManifest, otherName: "侧栏助手（Sidekick）" };
+        const manager = makeManager(options);
+        answers.pluginToolCall = { allowed: true, scope: "once" };
+        await manager.callTool(window, PLUGIN, { name: "scene_delete", args: { scene: "hallway" } });
+        await manager.callTool(window, OTHER, { name: "scene_delete", args: { scene: "hallway" } });
+        await manager.toolsFullAccess(window, PLUGIN, true);
+        await manager.toolsFullAccess(window, OTHER, true);
+        expect(asked.map(prompt => "clientName" in prompt && prompt.clientName)).toEqual([
+            "侧栏助手（Sidekick）", OTHER.pluginId,
+            "侧栏助手（Sidekick）", OTHER.pluginId,
+        ]);
+        // The record of a call keeps the plugin's plain name, whatever language the question was in.
+        expect(callTool.mock.calls[0][2]).toMatchObject({ clientName: "Sidekick" });
+
+        // It is Studio's record that makes it the built-in one, not its id or its manifest.
+        asked = [];
+        await makeManager({ ...options, sidechatBuiltIn: false }).callTool(window, PLUGIN, { name: "scene_delete", args: { scene: "hallway" } });
+        expect(asked[0]).toMatchObject({ clientName: "Sidekick" });
     });
 
     it("runs nothing when the author declines, and says so without naming a new refusal code", async () => {

@@ -20,6 +20,42 @@
  *   NLS_DEV_RELOAD_PORT=5599 node project/app/dev-electron.js --cdp --cdp-port=9377 --window-tag="jitter fix"
  */
 
+const { HIDDEN_DESKTOP_ENV_VAR, runHidden } = require('./hidden-desktop');
+
+/*
+ * `--window-tag=<label>` is this script's, not Electron's: it becomes `NLS_WINDOW_TAG`, which every
+ * process the app starts inherits, so the label lands in front of the title of each window this
+ * session opens - Studio's, Dev Mode's, the games a preview or a test launches. Taken here rather
+ * than set by hand because a shell that has to export a variable first is one more step to forget.
+ *
+ * A tag also means nobody is meant to use those windows, so on Windows the whole session moves to a
+ * desktop that is not on screen (see `hidden-desktop.js`) instead of opening over whatever the
+ * person at the machine is doing. `--show-windows` keeps a tagged session on theirs.
+ */
+const WINDOW_TAG_FLAG = '--window-tag=';
+const SHOW_WINDOWS_FLAG = '--show-windows';
+const windowTagArg = process.argv.slice(2).find((arg) => arg.startsWith(WINDOW_TAG_FLAG));
+if (windowTagArg) {
+    process.env.NLS_WINDOW_TAG = windowTagArg.slice(WINDOW_TAG_FLAG.length);
+}
+if (
+    process.platform === 'win32'
+    && process.env.NLS_WINDOW_TAG
+    && !process.env[HIDDEN_DESKTOP_ENV_VAR]
+    && !process.argv.includes(SHOW_WINDOWS_FLAG)
+) {
+    runHidden(process.execPath, [...process.execArgv, __filename, ...process.argv.slice(2)]).then(
+        (code) => process.exit(code),
+        (error) => {
+            console.error(`[dev] ${error.message}. Add ${SHOW_WINDOWS_FLAG} to run on this desktop.`);
+            process.exit(1);
+        },
+    );
+    return;
+}
+const forwardedElectronArgs = process.argv.slice(2)
+    .filter((arg) => !arg.startsWith(WINDOW_TAG_FLAG) && arg !== SHOW_WINDOWS_FLAG);
+
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -46,19 +82,6 @@ const {
 } = require('../build/builtin-plugins');
 const { buildRuntime } = require('../build/build-runtime');
 const { mainProcessBundleOptions } = require('../build/main-bundles');
-
-/*
- * `--window-tag=<label>` is this script's, not Electron's: it becomes `NLS_WINDOW_TAG`, which every
- * process the app starts inherits, so the label lands in front of the title of each window this
- * session opens - Studio's, Dev Mode's, the games a preview or a test launches. Taken here rather
- * than set by hand because a shell that has to export a variable first is one more step to forget.
- */
-const WINDOW_TAG_FLAG = '--window-tag=';
-const windowTagArg = process.argv.slice(2).find((arg) => arg.startsWith(WINDOW_TAG_FLAG));
-if (windowTagArg) {
-    process.env.NLS_WINDOW_TAG = windowTagArg.slice(WINDOW_TAG_FLAG.length);
-}
-const forwardedElectronArgs = process.argv.slice(2).filter((arg) => !arg.startsWith(WINDOW_TAG_FLAG));
 
 const styleIn = path.join(rootDir, 'src', 'renderer', 'styles', 'styles.css');
 const styleOut = path.join(distWindows, 'styles.css');

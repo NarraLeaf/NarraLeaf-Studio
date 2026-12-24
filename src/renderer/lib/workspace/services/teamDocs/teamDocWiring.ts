@@ -87,7 +87,13 @@ export function documentForOp(op: LiveOp, storyId?: string): LiveDocument {
  */
 export class TeamDocWiring {
     /** Every file this window is carrying or collecting, by transfer, with the record it is for. */
-    private readonly transfers = new Map<string, { assetId: string; bytes: number; total: number; state: TeamTransferState | "unknown" }>();
+    private readonly transfers = new Map<string, { assetId: string; bytes: number; total: number; state: TeamTransferState | "unknown"; collecting?: true }>();
+    /**
+     * Told of an asset whose file this window was collecting and will not get: the transfer failed.
+     * The record the edit wrote stands all the same, so whoever follows the project asks the server
+     * for the file another way.
+     */
+    public onLost: ((assetId: string) => void) | null = null;
     private poll: ReturnType<typeof setInterval> | null = null;
 
     public constructor(
@@ -265,7 +271,7 @@ export class TeamDocWiring {
                     return;
                 }
                 if (this.transfers.has(part.transferId)) return;
-                this.transfers.set(part.transferId, { assetId, bytes: 0, total: part.size, state: "waiting" });
+                this.transfers.set(part.transferId, { assetId, bytes: 0, total: part.size, state: "waiting", collecting: true });
                 void collectTransfer({ remoteOrigin, project, transferId: part.transferId, label: assetId, destination, size: part.size, digest: part.digest });
                 this.startPolling();
             },
@@ -298,6 +304,7 @@ export class TeamDocWiring {
                     const entry = this.transfers.get(view.transferId);
                     if (entry !== undefined) {
                         this.transfers.set(view.transferId, { ...entry, bytes: view.bytes, total: view.total || entry.total, state: view.state });
+                        if (entry.collecting === true && entry.state !== "failed" && view.state === "failed") this.onLost?.(entry.assetId);
                     }
                 }
                 this.get<AssetsService>(Services.Assets).noteTransferProgress();

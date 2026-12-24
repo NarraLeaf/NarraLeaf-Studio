@@ -9,6 +9,11 @@ Mechanical CDP driver for UI verification runs. Drive only — no assertions, no
 > can be measured while it sits behind the editor. Without the switch the visibility guard in
 > `assert.js` fails with an error telling you to add it — it will not "fix" the problem by grabbing
 > focus. See the note at the top of `focus.ps1`.
+>
+> With `--window-tag="<task>"` as well, on Windows, there is nothing left to be covered: the session
+> runs on a desktop that is not on screen (`project/app/hidden-desktop.js`) and draws there at full
+> rate. `focus.ps1` and `file-dialog.ps1` cannot reach a window there. The first is not needed; for
+> file dialogs use `--x-scripted-file-dialog`, below.
 
 1. **Start an instance**: `yarn dev:verify` (spawns Electron with `--cdp --cdp-port=9222`). `yarn stop` ends it.
 2. **Pick a window**: `node tools/ui-verify/drive.js targets`, then pass a substring of its title/url as

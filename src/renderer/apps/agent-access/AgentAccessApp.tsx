@@ -109,6 +109,15 @@ function argumentLabel(tool: string, argument: string, has: Has, t: Translate): 
     return AGENT_TOOLS_BY_NAME.has(tool) && has(key) ? t(key as TranslationKey) : null;
 }
 
+/**
+ * A sentence with the asking plugin's name in it. One of Studio's own plugins has a name that ends
+ * in a full-width bracket, which is drawn with its own space after it; the sentence sets a space
+ * after every name, and the two together read as a hole.
+ */
+function aboutAsker(sentence: string): string {
+    return sentence.replace("） ", "）");
+}
+
 function describePrompt(prompt: AgentAccessPromptProps, t: Translate, tn: TranslateCount, has: Has): PromptView {
     switch (prompt.kind) {
         case "folderAccess": {
@@ -206,7 +215,7 @@ function describePrompt(prompt: AgentAccessPromptProps, t: Translate, tn: Transl
                 box: (
                     <>
                         <div className="text-sm font-medium text-fg" data-agent-access-client>
-                            {t("workspace.agent.confirm.pluginToolCall.message", { client: prompt.clientName })}
+                            {aboutAsker(t("workspace.agent.confirm.pluginToolCall.message", { client: prompt.clientName }))}
                         </div>
                         <div className="mt-1 break-words text-2xs leading-4 text-fg-muted" data-agent-access-tool>
                             {prompt.title}
@@ -251,7 +260,7 @@ function describePrompt(prompt: AgentAccessPromptProps, t: Translate, tn: Transl
                 box: (
                     <>
                         <div className="text-sm font-medium text-fg" data-agent-access-client>
-                            {t("workspace.agent.confirm.pluginNetwork.message", { client: prompt.clientName })}
+                            {aboutAsker(t("workspace.agent.confirm.pluginNetwork.message", { client: prompt.clientName }))}
                         </div>
                         <div className="mt-1 break-all text-2xs leading-4 text-fg-muted" data-agent-access-origin>
                             {prompt.origin}
@@ -264,15 +273,15 @@ function describePrompt(prompt: AgentAccessPromptProps, t: Translate, tn: Transl
             };
         case "pluginFullAccess":
             return {
-                title: t("workspace.agent.confirm.pluginFullAccess.title", { client: prompt.clientName }),
+                title: aboutAsker(t("workspace.agent.confirm.pluginFullAccess.title", { client: prompt.clientName })),
                 warning: true,
-                consequence: t("workspace.agent.confirm.pluginFullAccess.detail", { client: prompt.clientName }),
+                consequence: aboutAsker(t("workspace.agent.confirm.pluginFullAccess.detail", { client: prompt.clientName })),
                 confirm: t("workspace.agent.confirm.pluginFullAccess.allow"),
                 cancel: t("workspace.agent.confirm.pluginFullAccess.deny"),
             };
         case "pluginSecret":
             return {
-                title: t("workspace.agent.confirm.pluginSecret.title", { client: prompt.clientName }),
+                title: aboutAsker(t("workspace.agent.confirm.pluginSecret.title", { client: prompt.clientName })),
                 warning: false,
                 consequence: t("workspace.agent.confirm.pluginSecret.detail"),
                 confirm: t("workspace.agent.confirm.pluginSecret.save"),

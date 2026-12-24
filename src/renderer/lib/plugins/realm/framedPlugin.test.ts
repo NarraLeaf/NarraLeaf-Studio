@@ -4,6 +4,7 @@ import { createRealmEndpoint, type RealmEndpoint, type RealmPort } from "./endpo
 import { loadFramedPlugin } from "./framedPlugin";
 import { translate } from "@/lib/i18n";
 import { CODE_FRAMES_ATTRIBUTE, returnFocusFromUnseenFrames } from "./frameFocus";
+import { REALM_LOG_LINES_AT_ONCE } from "./pace";
 import { REALM_HANDSHAKE, REALM_HELLO, REALM_LOAD, REALM_SETUP, REALM_UNLOAD } from "./protocol";
 import { createRealmPluginApp } from "./realmApp";
 
@@ -243,6 +244,37 @@ describe("running a plugin in a frame of its own", () => {
         // Nor about a Chromium that has the feature and lets a frame of any origin do as it likes.
         await load(["fullscreen", "focus-without-user-activation"], true);
         expect(said).toHaveBeenCalledTimes(2);
+    });
+
+    it("writes a few lines to the console for a plugin that is turned away over and over, and says how many it left out", async () => {
+        const { app } = hostApp();
+        let frameEnd: RealmEndpoint | undefined;
+        const script = frameScript(() => undefined);
+        const fake = fakeDocument((port, record) => (frameEnd = script(port, record)));
+        cleanups.push(fake.closeFrameEndpoints);
+        const lines: string[] = [];
+        const framed = await loadFramedPlugin({
+            app,
+            frameUrl: FRAME_URL,
+            entryUrl: ENTRY_URL,
+            testProtocolVersion: 2,
+            document: fake.doc,
+            log: (level, message) => void lines.push(`${level}: ${message}`),
+        });
+        expect(lines).toEqual([]);
+
+        // Each of these is something Studio does not do, and says so.
+        for (let turn = 0; turn < REALM_LOG_LINES_AT_ONCE + 400; turn += 1) {
+            frameEnd!.send("no.such.thing", turn);
+        }
+        await settlePorts();
+        expect(lines).toHaveLength(REALM_LOG_LINES_AT_ONCE);
+        expect(lines[0]).toMatch(/^warning: \[plugin:com\.example\.demo\] no\.such\.thing: /);
+
+        // What was not written is owned up to, at the latest when the plugin goes.
+        await framed.dispose();
+        expect(lines).toHaveLength(REALM_LOG_LINES_AT_ONCE + 1);
+        expect(lines.at(-1)).toBe("warning: [plugin:com.example.demo] 400 more lines were left out: a plugin writes a few lines to the console at a time");
     });
 
     it("unloads by running the plugin's cleanup, taking back its registrations and removing the frame", async () => {

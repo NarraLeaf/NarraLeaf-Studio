@@ -837,6 +837,12 @@ export class AppWindow<T extends WindowAppType = any> extends WindowProxy {
 
             // Same restrictions the parent lives under. A blank popup has no URL to navigate from,
             // but it does have a renderer that could be talked into acquiring one.
+            //
+            // Not the ones a workspace window is given for its plugins' frames, though (`confine`,
+            // `guardPluginFrames`, `holdBackWebRtc`, `watchFrameInput`, and the focus rule its
+            // preferences carry): no plugin's view can be drawn in this window, which is refused
+            // in the page (`FramedPluginView`). The two go together - see
+            // `detachedWindowGates.test.ts` before changing either.
             contents.setWindowOpenHandler(() => ({ action: "deny" }));
             contents.on("will-navigate", (event) => event.preventDefault());
             contents.on("will-attach-webview", (event) => event.preventDefault());

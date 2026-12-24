@@ -13,6 +13,8 @@ runtime entry 在所有游戏执行环境加载，且在游戏 boot（NLR 挂载
 
 它是游戏代码：没有 Studio services、没有 `app.privileged`。网络访问由 pack 网络策略统一管控。宿主提供 React host externals（`react`、`react-dom`、`react/jsx-runtime`、`react/jsx-dev-runtime`）供 widget 渲染器使用；`react-dom/client` 刻意不提供——插件不得在游戏内挂载自己的 React root。
 
+浏览器权限在这几个环境里是同一张表：只给全屏（`requestFullscreen`）、写剪贴板（`navigator.clipboard.writeText`）和指针锁定（`requestPointerLock`），其余一律拒绝，不询问玩家——摄像头、麦克风、定位、通知、屏幕捕获、读剪贴板、MIDI、USB、HID、串口、蓝牙、本机字体列表等，调用方收到的是浏览器自己的拒绝（多数是 `NotAllowedError`，通知是 `"denied"`）。播放声音和读手柄（`navigator.getGamepads`）不是权限，照常可用。项目脚本受同一张表约束。表在 `src/shared/utils/gamePermissions.ts`。Web 导出不受它管：那里由玩家的浏览器询问玩家。
+
 ## 入口约定
 
 ```ts
