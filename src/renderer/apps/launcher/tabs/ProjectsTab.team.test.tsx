@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VcsLocalRepository, VcsServerProject, VcsServerSession } from "@shared/types/vcs";
+import { normalizeProjectPath } from "@shared/utils/recentProject";
 
 /**
  * A team project in the launcher's list: marked as one, and asked about at the door while this
@@ -263,7 +264,7 @@ describe("the project row menu", () => {
 
     it("does not offer to trash a project whose folder is already gone", async () => {
         bridge.repositories = [];
-        bridge.missing = new Map([[PROJECT.path, { ...PROJECT, reason: "folder-missing" }]]);
+        bridge.missing = new Map([[normalizeProjectPath(PROJECT.path), { ...PROJECT, reason: "folder-missing" }]]);
         render(<ProjectsTab />);
 
         fireEvent.click(screen.getByLabelText(`launcher.projects.moreActionsNamed(${PROJECT.name})`));
