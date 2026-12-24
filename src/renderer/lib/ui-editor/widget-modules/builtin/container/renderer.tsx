@@ -36,6 +36,11 @@ function mapAlign(v: ContainerStackAlignItems): CSSProperties["alignItems"] {
     }
 }
 
+/** An alignment that gives way to the start edge when there is not room for it. */
+function safely(value: string | undefined): string | undefined {
+    return value === "center" || value === "flex-end" ? `safe ${value}` : value;
+}
+
 function mapJustify(v: ContainerStackJustifyContent): CSSProperties["justifyContent"] {
     switch (v) {
         case "start":
@@ -224,12 +229,17 @@ function ScrollInner({ element, children }: WidgetRendererProps) {
     const wrapMainSize: CSSProperties =
         p.stackWrap && innerDir === "column" ? { blockSize: "100%" } : {};
 
+    // `safe`: content longer than the viewport starts at its start. Centred or packed to the end it
+    // would run off the leading edge instead, where no scrolling reaches it.
+    const scrollJustify = safely(mapJustify(p.stackJustifyContent));
+    const scrollAlign = safely(mapAlign(p.stackAlignItems));
+
     const scrollFlex: CSSProperties = {
         display: "flex",
         flexDirection: innerDir,
         ...stackWrapCss(p.stackWrap),
-        alignItems: mapAlign(p.stackAlignItems),
-        justifyContent: mapJustify(p.stackJustifyContent),
+        alignItems: scrollAlign,
+        justifyContent: scrollJustify,
         gap: useNegGap ? 0 : Math.max(0, gapPx),
         ...padPos,
         ...dirMin,
@@ -240,8 +250,8 @@ function ScrollInner({ element, children }: WidgetRendererProps) {
         display: "flex",
         flexDirection: innerDir,
         ...stackWrapCss(p.stackWrap),
-        alignItems: mapAlign(p.stackAlignItems),
-        justifyContent: mapJustify(p.stackJustifyContent),
+        alignItems: scrollAlign,
+        justifyContent: scrollJustify,
         gap: useNegGap ? 0 : Math.max(0, gapPx),
         ...padNegMargins,
         ...dirMin,
