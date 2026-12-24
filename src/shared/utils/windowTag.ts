@@ -84,3 +84,33 @@ export function installWindowTag(
         window.setTitle(window.getTitle());
     });
 }
+
+const OCCLUSION_FEATURE = "CalculateNativeWinOcclusion";
+
+/** The slice of Electron's command line this needs. */
+export interface FeatureSwitches {
+    getSwitchValue(name: string): string;
+    appendSwitch(name: string, value: string): void;
+}
+
+/**
+ * Keep a tagged instance drawing when nothing of it can be seen.
+ *
+ * Its windows are kept out of the person's way, on a desktop that is not on screen (see
+ * `project/app/hidden-desktop.js`), and Chromium on Windows stops drawing a window it works out to
+ * be covered: MEASURED there on Electron 38.8.6, `document.hidden` is true and an animation gets no
+ * frames until something else wakes the page. An automated session looks at its windows through
+ * screenshots, so they have to be current.
+ *
+ * Call it before Electron is ready; Chromium reads the switch once. The feature is added to those
+ * the launch disabled itself, because a second switch of one name replaces the first. A run that is
+ * about a covered window asks for `--enable-features=CalculateNativeWinOcclusion`.
+ */
+export function keepTaggedWindowsDrawing(commandLine: FeatureSwitches, tag: string | null): void {
+    const listed = (name: string) => commandLine.getSwitchValue(name).split(",").filter(Boolean);
+    const disabled = listed("disable-features");
+    if (!tag || disabled.includes(OCCLUSION_FEATURE) || listed("enable-features").includes(OCCLUSION_FEATURE)) {
+        return;
+    }
+    commandLine.appendSwitch("disable-features", [...disabled, OCCLUSION_FEATURE].join(","));
+}

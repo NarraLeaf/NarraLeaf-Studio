@@ -298,7 +298,11 @@ export const STORY_LIBRARY_INDEX_SCHEMA_VERSION = 2 as const;
 // v32 adds the `customCommand` action payload: a row that plays one of the project's own commands
 // (`editor/story/commands.json`). No migration, for the reason v31 gave: a v31 Studio would compile
 // the row to nothing and the story would run past it, so refusing the document is the point.
-export const STORY_DOCUMENT_SCHEMA_VERSION = 32 as const;
+// v33 lets a line's rich text carry an inline image: the `{ image }` run. No migration, since a v32
+// document cannot contain one. The bump is not optional: a v32 Studio reads a run it does not know as
+// a pause with no length, so the picture would become a wait for a click the first time the line was
+// edited, and a line that is only a picture would not play at all. Refusing the document is the point.
+export const STORY_DOCUMENT_SCHEMA_VERSION = 33 as const;
 /** Story animation index/asset schema version (independent of the story document version). */
 export const STORY_ANIMATION_SCHEMA_VERSION = 1 as const;
 

@@ -34,6 +34,7 @@ Dev Mode 是独立 window，用于从项目磁盘数据组装 bundle 并运行 U
 
 - Dev Mode 从磁盘读 bundle，因此 Workspace 内 UIDocument/UIGraph dirty 状态需要在 launch/reload 前保存。
 - Workspace preview 使用内存文档；Dev Mode 使用主进程 bundle，两者数据来源不同。
+- 浏览器权限和发布出去的游戏用同一张表（`src/shared/utils/gamePermissions.ts`）：只给全屏、写剪贴板和指针锁定。Dev Mode 窗口与 Studio 其他窗口共用一个 session，按 `webContents` 区分，处理器只在 `sessionPermissions.ts` 装一次；要给游戏放行一项，改那张表，两边一起变。
 - Main Surface 和 Stage Surface link 语义应以 `UIDocument` / runtime root 解析实现为准。
 
 ## 修改建议

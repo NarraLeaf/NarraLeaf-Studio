@@ -45,8 +45,15 @@ check who holds the port (`netstat -ano`, then match the PID to a process) and
 give your own instance a port nobody wants:
 `node project/app/dev-electron.js --cdp --cdp-port=9377 --window-tag="<task>"`,
 then `--port 9377` here. The tag puts `[<task>]` in front of every title that
-instance shows, so the person at the machine can see which windows are being
-driven and keep their hands off them; launch nothing without one.
+instance shows; launch nothing without one.
+
+On Windows a tagged session also runs on a desktop that is not on screen, so its
+windows never open over the person's work or take the keyboard. Everything it
+starts goes with it - Dev Mode, previews, test games, native dialogs - and ends
+with it. Drawing, `Page.captureScreenshot` and input through CDP work there as
+they do on screen. Add `--show-windows` when somebody is meant to look at the
+window. For anything not started by `dev-electron.js`, such as a packaged game:
+`NLS_WINDOW_TAG="<task>" node project/app/hidden-desktop.js path/to/game.exe`.
 
 ## CLI
 

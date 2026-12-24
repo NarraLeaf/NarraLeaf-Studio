@@ -288,9 +288,18 @@ describe("container stack cross-axis alignment", () => {
             STACK_TAG,
         );
 
-        expect(style).toContain("align-items:center");
+        expect(style).toContain("align-items:safe center");
         expect(style).toContain("justify-content:space-between");
         // At least the viewport height gives packing free space while content still grows to scroll.
         expect(style).toContain("min-height:100%");
+    });
+
+    it.each(["center", "end"] as const)("keeps the first child of a scroll row packed to %s within reach", justify => {
+        const style = inlineStyleOf(
+            renderStack(createStackDocument({ layoutKind: "scroll", scrollAxis: "x", stackDirection: "horizontal", stackJustifyContent: justify })),
+            STACK_TAG,
+        );
+        // Without `safe`, a row longer than the viewport starts left of it, where nothing scrolls to.
+        expect(style).toMatch(/justify-content:safe (center|flex-end)/);
     });
 });

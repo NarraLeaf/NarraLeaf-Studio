@@ -71,7 +71,9 @@ function warmRestOfInterface(bundle: DevModeBundle, firstSurfaceId: string, prew
     void (async () => {
         await prewarm();
         // Hiding released the hold; do not start a background pass that would fill it again.
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        if (document.visibilityState === "hidden") {
+            // Not done after all: the pass runs when the window is shown again.
+            backgroundWarmedBundleId = null;
             return;
         }
         await warmInterfaceAssets({ ...devModeWarmupAccess, source: devModeWarmupSource(bundle), firstSurfaceId });
@@ -123,9 +125,11 @@ export function useDevModeInterfaceWarmup(input: {
     });
     /** The session this window has already warmed for; see "once per session" above. */
     const warmedKeyRef = useRef<string | null>(null);
+    /** The `visibilityEpoch` that session was last warmed in; behind it, its pictures were let go. */
+    const warmedEpochRef = useRef(0);
     /** The Dev Mode session the held images belong to; a different id is another project/window. */
     const warmupBundleIdRef = useRef<string | null>(null);
-    /** Bumped when the page hides or becomes visible again, so the warm-up effect restarts. */
+    /** Bumped when a page that was already warm becomes visible again, so its pictures are held again. */
     const [visibilityEpoch, setVisibilityEpoch] = useState(0);
     // Read at call time rather than listed as dependencies: both are rebuilt by renders that change
     // nothing this pass cares about, and a pass restarted by one of those would count to the end twice.
@@ -138,33 +142,30 @@ export function useDevModeInterfaceWarmup(input: {
     const surfaceId = surface?.id ?? null;
     const key = bundleId && surfaceId ? `${bundleId}:${surfaceId}` : null;
 
-    // A hidden Dev Mode window must not keep decoded warm-up pictures alive. Letting go of the hold
-    // forgets the once-per-session marks too, so showing the page again warms the current screen
-    // again. `visibilityEpoch` gives the warm-up effect a new pass to run and cancels any pass that
-    // was still in flight when the page hid.
+    // A hidden Dev Mode window must not keep decoded warm-up pictures alive, so hiding lets go of
+    // the hold and showing the page again warms the current screen again. That it was warmed stays
+    // known: `ready` going back to false takes the running game off the screen, and a window that was
+    // only covered for a moment must come back to the line it was on. A first pass goes on while the
+    // page is hidden, for the same reason a launch does.
     useEffect(() => {
-        const resetWarmupSession = () => {
+        const letGo = () => {
             releaseHeldWarmupImages();
             backgroundWarmedBundleId = null;
-            warmedKeyRef.current = null;
-        };
-        const onPageHide = () => {
-            resetWarmupSession();
         };
         const onVisibilityChange = () => {
             if (document.visibilityState === "hidden") {
-                resetWarmupSession();
+                letGo();
+            } else if (warmedKeyRef.current !== null) {
+                setVisibilityEpoch(epoch => epoch + 1);
             }
-            // Bump on both edges: hiding cancels an in-flight pass, and becoming visible starts a
-            // fresh one for the current screen.
-            setVisibilityEpoch(epoch => epoch + 1);
         };
-        window.addEventListener("pagehide", onPageHide);
+        window.addEventListener("pagehide", letGo);
         document.addEventListener("visibilitychange", onVisibilityChange);
         return () => {
-            window.removeEventListener("pagehide", onPageHide);
+            window.removeEventListener("pagehide", letGo);
             document.removeEventListener("visibilitychange", onVisibilityChange);
-            resetWarmupSession();
+            letGo();
+            warmedKeyRef.current = null;
         };
     }, []);
 
@@ -185,18 +186,20 @@ export function useDevModeInterfaceWarmup(input: {
         if (!key || !bundle || !surfaceId) {
             return;
         }
-        if (document.visibilityState === "hidden") {
-            return;
-        }
-        if (warmedKeyRef.current === key || !enabled) {
+        // Warmed before and let go while the window was hidden: the same pass, with the game left up.
+        const again = warmedKeyRef.current === key;
+        if (!enabled || (again && warmedEpochRef.current === visibilityEpoch)) {
             warmedKeyRef.current = key;
+            warmedEpochRef.current = visibilityEpoch;
             setState({ key, ready: true, loaded: 0, total: 0 });
             // A launch into a story row: pages it opens (a backlog, settings) still want warming.
             warmRestOfInterface(bundle, surfaceId, () => prewarmRef.current());
             return;
         }
         let cancelled = false;
-        setState({ key, ready: false, loaded: 0, total: 0 });
+        if (!again) {
+            setState({ key, ready: false, loaded: 0, total: 0 });
+        }
         const startedAt = performance.now();
         interfaceWarmupTimeline.begin("preload");
         void (async () => {
@@ -207,7 +210,7 @@ export function useDevModeInterfaceWarmup(input: {
                     source: devModeWarmupSource(bundle),
                     surfaceId,
                     onProgress: (settled, total) => {
-                        if (!cancelled) {
+                        if (!cancelled && !again) {
                             setState({ key, ready: false, loaded: settled, total });
                         }
                     },
@@ -240,6 +243,10 @@ export function useDevModeInterfaceWarmup(input: {
                 interfaceWarmupTimeline.end("preload");
                 if (!cancelled) {
                     warmedKeyRef.current = key;
+                    warmedEpochRef.current = visibilityEpoch;
+                    if (document.visibilityState === "hidden") {
+                        releaseHeldWarmupImages();
+                    }
                     setState(previous => ({ ...previous, key, ready: true }));
                     warmRestOfInterface(bundle, surfaceId, () => prewarmRef.current());
                 }
@@ -249,7 +256,7 @@ export function useDevModeInterfaceWarmup(input: {
             cancelled = true;
         };
         // `bundle` is read for this session only; a hot reload's new bundle must not restart the pass.
-        // `visibilityEpoch` restarts the pass after the page has been hidden and becomes visible again.
+        // `visibilityEpoch` runs it again once a warmed page has been hidden and becomes visible.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [key, enabled, visibilityEpoch]);
 

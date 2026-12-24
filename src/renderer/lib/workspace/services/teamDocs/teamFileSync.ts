@@ -8,6 +8,7 @@ import {
 import { REMOTE_ASSET_MAX_BYTES } from "@shared/constants/remoteAsset";
 import { TEAM_DOC_INTENT_LIMIT } from "@shared/types/team";
 import { foldPath } from "@shared/vcs/workingSet";
+import { isValidAssetStorageId, splitAssetStorageId } from "@shared/utils/assetStorageId";
 import { unsharedName, type TeamUnsharedFile } from "./teamFileNames";
 
 /**
@@ -51,6 +52,15 @@ export type TeamFilePorts = {
     collect(path: string, transfer: { transferId: string; digest: string; size: number }): Promise<Uint8Array | null>;
     /** The content files the project's asset records name and its folder does not have. */
     missingAssets?(): Promise<string[]>;
+    /**
+     * Put bytes aside under a name, outside everything the project shares, and read them back.
+     * For an asset's content the author replaced and the project has not taken: the file itself
+     * goes on following the project. A disk that keeps nothing aside answers null for every name.
+     */
+    keepAside?(name: string, bytes: Uint8Array): Promise<void>;
+    readAside?(name: string): Promise<Uint8Array | null>;
+    /** Let go of everything put aside but what is under these names. */
+    sweepAside?(keep: ReadonlySet<string>): Promise<void>;
     /** Be told of every write this window makes to a project file. */
     observe(listener: (path: string) => void): () => void;
 };
@@ -74,6 +84,11 @@ export function isTransferId(value: unknown): value is string {
 export type TeamFileChange = {
     path: string;
     bytes: TeamFileBytes;
+    /**
+     * On an asset's content file: the digest its record states for these bytes, where one does. What
+     * is agreed of the file once it is sent, since nothing else here reads an asset's bytes to know them.
+     */
+    recorded?: string;
     /**
      * On a file put under a new spelling of its name: the spelling it was agreed under. That one's
      * removal is the change just before this one, and this one is not sent unless it landed - see
@@ -149,7 +164,17 @@ export class ChunkedFile {
     }
 }
 
-/** An asset file's entry in a manifest: content-addressed, so being there is all there is to know. */
+/**
+ * An asset file's entry in a manifest when nothing says what its bytes are: it is there, and that is
+ * all that is known. Held against any other entry it is taken as the same file.
+ *
+ * ❗ **An asset's content is named by the asset's id, not by its bytes.** Replacing an image, or
+ * saving a text asset, writes new bytes at the same path, so "it is there" told a replaced file
+ * from nothing: one replaced offline was never sent. Its record states its digest
+ * ({@link recordedDigests}), and that is its entry wherever a record does. This entry is what is
+ * left for the rest - a file no record names, a model's folder of files, a record without a digest -
+ * and what a Studio from before this one wrote for every asset file there was.
+ */
 export const PRESENT = "*";
 
 /** The largest text a file travels inline as; larger, or binary past {@link INLINE_BINARY}, goes as a transfer. */
@@ -161,6 +186,64 @@ const INLINE_TEXT_AS_JSON = TEAM_DOC_INTENT_LIMIT - 8 * 1024;
 /** Whether a path is one of the asset library's content files. */
 export function isAssetContentPath(path: string): boolean {
     return path.startsWith(`${ASSET_CONTENT_ROOT}/`);
+}
+
+/** Whether a path is one asset type's records (`assets/assets.metadata.<type>.json`). */
+export function isAssetMetadataPath(path: string): boolean {
+    return /^assets\/assets\.metadata\.[^/]+\.json$/.test(path);
+}
+
+/**
+ * The digest each record of one asset type's records states for its asset's content, by the path
+ * of that content file. Nothing for a record that states none, for a model (whose content is a
+ * folder, and whose digest is of the folder's listing), or for bytes that are not such records.
+ */
+export function recordedDigests(shard: Uint8Array): Map<string, string> {
+    const out = new Map<string, string>();
+    let records: unknown;
+    try {
+        records = JSON.parse(new TextDecoder().decode(shard));
+    } catch {
+        return out;
+    }
+    if (typeof records !== "object" || records === null || Array.isArray(records)) return out;
+    for (const [id, record] of Object.entries(records)) {
+        if (!isValidAssetStorageId(id) || typeof record !== "object" || record === null) continue;
+        const { hash, type } = record as { hash?: unknown; type?: unknown };
+        if (typeof hash !== "string" || hash === "" || hash === PRESENT || type === "model") continue;
+        out.set(`${ASSET_CONTENT_ROOT}/${splitAssetStorageId(id).join("/")}`, hash);
+    }
+    return out;
+}
+
+/**
+ * Asset records as `mine` has them, except for the assets whose content files are `files`: each of
+ * those as `theirs` has it, or not at all where `theirs` does not. Null when `mine` is not records.
+ *
+ * For records that are to stand over the project's while some of the bytes they describe cannot be
+ * had any more: a record of bytes nobody holds is worse than the record the project already has.
+ */
+export function recordsKeeping(mine: Uint8Array, theirs: Uint8Array | null, files: ReadonlySet<string>): Uint8Array | null {
+    const read = (bytes: Uint8Array | null): Record<string, unknown> | null => {
+        if (bytes === null) return {};
+        try {
+            const records: unknown = JSON.parse(new TextDecoder().decode(bytes));
+            return typeof records === "object" && records !== null && !Array.isArray(records) ? records as Record<string, unknown> : null;
+        } catch {
+            return null;
+        }
+    };
+    const kept = read(mine);
+    const from = read(theirs) ?? {};
+    if (kept === null) return null;
+    // Rebuilt rather than edited in place, so that no id - `__proto__` among them - is assigned through.
+    const out = new Map<string, unknown>();
+    for (const [id, record] of Object.entries(kept)) {
+        const file = isValidAssetStorageId(id) ? `${ASSET_CONTENT_ROOT}/${splitAssetStorageId(id).join("/")}` : null;
+        if (file === null || !files.has(file)) out.set(id, record);
+        else if (Object.hasOwn(from, id)) out.set(id, from[id]);
+    }
+    return new TextEncoder().encode(JSON.stringify(Object.fromEntries(out)));
 }
 
 /**
@@ -182,8 +265,8 @@ export function isReplayedWhole(path: string): boolean {
 }
 
 /**
- * Read every file `scope` admits and answer its digest, by path. Asset content files answer
- * {@link PRESENT} without being read: their name is their digest.
+ * Read every file `scope` admits and answer its digest, by path. Asset content files are not read:
+ * each answers the digest its record states, or {@link PRESENT} where none does.
  */
 export async function manifestOf(ports: TeamFilePorts, scope: "whole" | "all"): Promise<Map<string, string>> {
     return (await look(ports, scope)).manifest;
@@ -196,6 +279,7 @@ export async function manifestOf(ports: TeamFilePorts, scope: "whole" | "all"): 
 async function look(ports: TeamFilePorts, scope: "whole" | "all"): Promise<{ manifest: Map<string, string>; unshared: TeamUnsharedFile[] }> {
     const manifest = new Map<string, string>();
     const unshared: TeamUnsharedFile[] = [];
+    const recorded = new Map<string, string>();
     for (const path of await ports.list(scope)) {
         if (scope === "whole" ? !isWholeFilePath(path) : !isReplayedWhole(path)) {
             // Left out of what is compared, and so never sent. Most of what is left out travels
@@ -209,7 +293,15 @@ async function look(ports: TeamFilePorts, scope: "whole" | "all"): Promise<{ man
             continue;
         }
         const bytes = await ports.read(path);
-        if (bytes !== null) manifest.set(path, await ports.digest(bytes));
+        if (bytes === null) continue;
+        manifest.set(path, await ports.digest(bytes));
+        if (isAssetMetadataPath(path)) {
+            for (const [file, digest] of recordedDigests(bytes)) recorded.set(file, digest);
+        }
+    }
+    // In place, so the files stay in the order the folder listed them.
+    for (const [file, digest] of recorded) {
+        if (manifest.get(file) === PRESENT) manifest.set(file, digest);
     }
     return { manifest, unshared };
 }
@@ -275,7 +367,8 @@ function bySpelling(paths: Iterable<string>): Map<string, string[]> {
 /**
  * What differs between `reference` (what was agreed) and the disk now: files written, made, or
  * removed. A removed asset file is not a change - asset files go when nothing names them, which the
- * asset records say - and neither is an unchanged one.
+ * asset records say - and neither is an unchanged one, nor one whose bytes either side cannot say
+ * ({@link PRESENT}).
  */
 export async function changesSince(
     ports: TeamFilePorts,
@@ -328,6 +421,10 @@ export async function changesSince(
  * no longer met. So the file's name is held against the agreed one by itself: where it differs the
  * file was renamed, and it is sent under the folder the project has with the name it was given
  * (`Scripts/Intro.ts`), old name first as any rename is.
+ *
+ * ❗ **An asset's content goes before everything else that is put.** Its record is one of the other
+ * files, and whoever takes the record re-reads the asset: taken first, it described bytes that
+ * had not arrived, and what was drawn from the old ones was kept under the new digest.
  */
 export async function surveySince(
     ports: TeamFilePorts,
@@ -402,10 +499,17 @@ export async function surveySince(
         respelt.set(under, { from: path, to: `${path.slice(0, path.lastIndexOf("/") + 1)}${nameOf(under)}` });
     }
     const changes: TeamFileChange[] = [];
+    const content: TeamFileChange[] = [];
     const made = new Map<string, string>();
     for (const [path, digest] of now) {
-        if (reference.get(path) === digest) continue;
-        if (digest === PRESENT && reference.has(path)) continue;
+        const agreedAs = reference.get(path);
+        if (agreedAs === digest) continue;
+        if (isAssetContentPath(path)) {
+            // Not known on one side or the other, which is not known to differ: see `PRESENT`.
+            if (agreedAs !== undefined && (digest === PRESENT || agreedAs === PRESENT)) continue;
+            content.push({ path, bytes: await ports.read(path), ...(digest === PRESENT ? {} : { recorded: digest }) });
+            continue;
+        }
         if (!reference.has(path)) {
             const key = foldPath(path);
             const was = respelt.get(path);
@@ -440,7 +544,7 @@ export async function surveySince(
         const inTheWay = put.some(made => made.startsWith(gone) || gone.startsWith(made));
         (inTheWay ? first : changes).push({ path, bytes: null });
     }
-    return { changes: [...first, ...changes], unshared, merged, heldBack };
+    return { changes: [...first, ...content, ...changes], unshared, merged, heldBack };
 }
 
 /**

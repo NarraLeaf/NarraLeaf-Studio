@@ -66,6 +66,9 @@ class FakeServer {
     lastFileContent: TeamFileContent | null = null;
     /** Files only the last saved version has: an asset's bytes, once a version holds them. */
     readonly saved = new Map<string, string>();
+    /** What every transfer offered holds, by its id; and the files this server holds as one. */
+    readonly blobs = new Map<string, string>();
+    readonly heldAs = new Map<string, { transferId: string; digest: string; size: number }>();
     /** The kernel this server runs, and what its `doc.head` says (an older server says nothing). */
     kernel = KERNEL_VERSION;
     headSays: "agreement" | "nothing" = "agreement";
@@ -154,6 +157,9 @@ class FakeServer {
                 const path = params.path as string;
                 const text = this.files.get(path);
                 if (text === undefined) return { ok: true, value: { seq: this.log.length, path, absent: true } };
+                // A file that came as a transfer is answered with the transfer, not with its bytes.
+                const blob = this.heldAs.get(path);
+                if (blob !== undefined) return { ok: true, value: { seq: this.log.length, path, ...blob } };
                 const bytes = new TextEncoder().encode(text);
                 const offset = (params.offset as number | undefined) ?? 0;
                 const chunk = bytes.subarray(offset, offset + 32 * 1024);
@@ -295,12 +301,14 @@ class FakeServer {
         if (basedOn !== undefined && Math.max(this.fileWritten.get(path) ?? 0, this.floor) > basedOn) {
             return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "conflict", conflicts: [`file:${path}`] } };
         }
-        const text = content === null ? undefined : (content as { data: string }).data;
+        const text = content === null ? undefined : "blob" in content ? this.blobs.get(content.blob.transferId) : (content as { data: string }).data;
         if (text === this.files.get(path)) {
             return { ok: true, value: { kind: "refusal", clientId: params.clientId, reason: "nothing-there" } };
         }
         if (text === undefined) this.files.delete(path);
         else this.files.set(path, text);
+        if (content !== null && "blob" in content) this.heldAs.set(path, content.blob);
+        else this.heldAs.delete(path);
         const effect = { seq: this.log.length + 1, clientId: params.clientId as string, by, document: params.document, op: params.op as LiveStoryOp, at: NOW };
         this.log.push(effect);
         this.fileWritten.set(path, effect.seq);
@@ -371,9 +379,17 @@ class Window {
     /** Every path this window read from its folder, and every transfer it asked to bring down. */
     readonly reads: string[] = [];
     readonly collects: Array<{ path: string; transferId: string }> = [];
+    /**
+     * Whether a file too large to travel inside an edit goes as a transfer, as on a real machine.
+     * Off, such a file cannot be sent at all.
+     */
+    transfers = false;
+    private readonly offered = new Set<string>();
     reloads = 0;
     /** What the project's asset records name and its folder lacks. */
     missing: string[] = [];
+    /** Bytes put aside outside what the project shares, by name. Null: a disk that keeps none. */
+    aside: Map<string, Uint8Array> | null = new Map();
     /** How often the folder was walked, and how often this window's state was saved. */
     looks = 0;
     saves = 0;
@@ -444,13 +460,31 @@ class Window {
                 this.reloads += 1;
                 if (this.dictionaryOnDisk) this.dictionary = JSON.parse(this.disk.get(DICTIONARY)!) as ProjectDictionaryDocument;
             },
-            digest: async bytes => `d:${new TextDecoder().decode(bytes)}`,
-            offer: async () => null,
+            digest: async bytes => digestOf(new TextDecoder().decode(bytes)),
+            offer: async (_path, bytes) => {
+                if (!this.transfers) return null;
+                const transferId = `${name}-transfer-${this.offered.size + 1}`;
+                const text = new TextDecoder().decode(bytes);
+                server.blobs.set(transferId, text);
+                this.offered.add(transferId);
+                return { transferId, digest: digestOf(text), size: bytes.length };
+            },
             collect: async (path, transfer) => {
                 this.collects.push({ path, transferId: transfer.transferId });
-                return null;
+                // ❗ The machine that sent a transfer does not collect it: Studio keeps one entry
+                // per transfer, and this one's is its own upload (`TeamTransfers.begin`).
+                if (this.offered.has(transfer.transferId)) return null;
+                const text = server.blobs.get(transfer.transferId);
+                return text === undefined ? null : new TextEncoder().encode(text);
             },
             missingAssets: async () => this.missing,
+            keepAside: async (name, bytes) => void this.aside?.set(name, bytes),
+            readAside: async name => this.aside?.get(name) ?? null,
+            sweepAside: async keep => {
+                for (const name of [...(this.aside?.keys() ?? [])]) {
+                    if (!keep.has(name)) this.aside?.delete(name);
+                }
+            },
             observe: listener => {
                 this.writes.add(listener);
                 return () => this.writes.delete(listener);
@@ -522,6 +556,11 @@ class Window {
                 },
                 adoptFiles: async files => {
                     this.document = JSON.parse(files.get(BASE_PATH) as string) as StoryDocument;
+                    // Every other document goes onto the disk, as in a workspace. Of those, only
+                    // the asset records are read back by anything here.
+                    for (const [path, text] of files) {
+                        if (path.startsWith("assets/assets.metadata.")) this.disk.set(path, text);
+                    }
                 },
             },
 
@@ -647,6 +686,14 @@ class Window {
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+/** What the fake disks take a file's digest to be: its text, or for a long one a sum of it. */
+function digestOf(text: string): string {
+    if (text.length <= 4096) return `d:${text}`;
+    let sum = 0x811c9dc5;
+    for (let index = 0; index < text.length; index += 1) sum = Math.imul(sum ^ text.charCodeAt(index), 0x01000193) >>> 0;
+    return `d:~${sum.toString(16)}~${text.length}`;
+}
 const insert = (id: string, value = id): LiveStoryOp => ({ op: "insert-block", sceneId: SCENE, block: row(id, value), target: { parentId: null } });
 const update = (id: string, value: string): LiveStoryOp => ({ op: "update-block", sceneId: SCENE, blockId: id, payload: row(id, value).payload });
 
@@ -2053,6 +2100,487 @@ describe("following a team project", () => {
             await new Promise(resolve => setTimeout(resolve, 450));
             for (let i = 0; i < 10; i += 1) await settle();
         };
+
+        describe("an asset's content, replaced where it is", () => {
+            // An asset's content file is named by the asset's id: replacing an image, or saving a text
+            // asset, writes new bytes at the same path. Its record states their digest.
+            const IMAGE = "00000000-0000-4000-8000-0000000000a1";
+            const OTHER = "00000000-0000-4000-8000-0000000000a2";
+            const CONTENT = "assets/content/00/00/00000000400080000000000000a1";
+            const IMAGES = "assets/assets.metadata.image.json";
+            /** The image records: `IMAGE` holding `pixels`, and whatever else is given. */
+            const records = (pixels: string, others: Record<string, unknown> = {}) => JSON.stringify({
+                [IMAGE]: { id: IMAGE, type: "image", name: "classroom", hash: `d:${pixels}` },
+                ...others,
+            });
+            /** A project that holds the one image, on the server and in each of these windows. */
+            const holding = (server: FakeServer, ...windows: Window[]) => {
+                server.files.set(IMAGES, records("old pixels"));
+                server.saved.set(CONTENT, "old pixels");
+                for (const window of windows) {
+                    window.disk.set(IMAGES, records("old pixels"));
+                    window.disk.set(CONTENT, "old pixels");
+                }
+            };
+            const puts = (server: FakeServer) => server.putsAsked.filter(path => path.startsWith("assets/"));
+            /** Bytes too many to travel inside an edit: these go as a transfer. */
+            const large = (whose: string) => `${whose} pixels ${"x".repeat(70_000)}`;
+            const recordsOf = (pixels: string) => JSON.stringify({ [IMAGE]: { id: IMAGE, type: "image", name: "classroom", hash: digestOf(pixels) } });
+
+            describe("too large to travel inside an edit", () => {
+                // Found on a real server: the fake carried every file inline, and inline bytes come
+                // back to the window that sent them. A transfer does not.
+                it("leaves the window that sent it owed nothing, and its author told of nothing", async () => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    const bob = new Window(server, "bob", true);
+                    ada.transfers = true;
+                    bob.transfers = true;
+                    holding(server, ada, bob);
+                    await ada.sync.start();
+                    await bob.sync.start();
+                    ada.setOnline(false);
+                    await settle();
+                    ada.writeFile(CONTENT, large("ada"));
+                    ada.writeFile(IMAGES, recordsOf(large("ada")));
+                    ada.setOnline(true);
+                    await afterScan();
+                    expect(puts(server)).toEqual([CONTENT, IMAGES]);
+                    expect(server.lastFileContent).toEqual({ encoding: "utf8", data: recordsOf(large("ada")) });
+                    expect(server.heldAs.has(CONTENT)).toBe(true);
+                    expect(bob.disk.get(CONTENT)).toBe(large("ada"));
+                    expect(ada.disk.get(CONTENT)).toBe(large("ada"));
+                    expect(ada.state?.owed).toBeUndefined();
+                    expect(ada.notices.filter(notice => notice.kind === "files-owed")).toEqual([]);
+                    expect(ada.collects).toEqual([]);
+                });
+
+                it("is the author's own again in their folder when they keep their version over a teammate's", async () => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    const bob = new Window(server, "bob", true);
+                    ada.transfers = true;
+                    bob.transfers = true;
+                    holding(server, ada, bob);
+                    await ada.sync.start();
+                    await bob.sync.start();
+                    ada.setOnline(false);
+                    await settle();
+                    ada.writeFile(CONTENT, large("ada"));
+                    ada.writeFile(IMAGES, recordsOf(large("ada")));
+                    // Bob replaces it too, online: his bytes as a transfer, and then his record.
+                    server.blobs.set("bob-upload", large("bob"));
+                    const asBob = (path: string, content: TeamFileContent) => server.call("bob", "doc.intent", {
+                        clientId: `bob:${path}`,
+                        document: { doc: "file", path },
+                        op: { op: "put-file", content },
+                    });
+                    asBob(CONTENT, { blob: { transferId: "bob-upload", digest: digestOf(large("bob")), size: large("bob").length } });
+                    asBob(IMAGES, { encoding: "utf8", data: recordsOf(large("bob")) });
+                    await afterScan();
+                    expect(server.files.get(CONTENT)).toBe(large("bob"));
+                    expect(bob.disk.get(CONTENT)).toBe(large("bob"));
+                    ada.setOnline(true);
+                    await afterScan();
+                    // Bob's is the project's, in Ada's folder too; hers waits on the record's conflict.
+                    expect(ada.disk.get(CONTENT)).toBe(large("bob"));
+                    expect(ada.sync.getView().conflicts).toHaveLength(1);
+
+                    expect(await ada.sync.overrideConflict(0)).toBe(true);
+                    await afterScan();
+                    expect(server.files.get(CONTENT)).toBe(large("ada"));
+                    expect(bob.disk.get(CONTENT)).toBe(large("ada"));
+                    expect(bob.disk.get(IMAGES)).toBe(recordsOf(large("ada")));
+                    // The bytes she kept are in her own folder, not only everybody else's.
+                    expect(ada.disk.get(CONTENT)).toBe(large("ada"));
+                    expect(ada.disk.get(IMAGES)).toBe(recordsOf(large("ada")));
+                    expect(ada.state?.owed).toBeUndefined();
+                    expect(ada.aside?.size).toBe(0);
+                });
+            });
+
+            it("is sent when it was replaced offline, ahead of its record", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                holding(server, ada);
+                await ada.sync.start();
+                ada.setOnline(false);
+                await settle();
+
+                ada.writeFile(CONTENT, "new pixels");
+                ada.writeFile(IMAGES, records("new pixels"));
+                ada.setOnline(true);
+                await afterScan();
+
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+                expect(puts(server)).toEqual([CONTENT, IMAGES]);
+                expect(server.files.get(CONTENT)).toBe("new pixels");
+                expect(server.files.get(IMAGES)).toBe(records("new pixels"));
+                // Agreed now as its record states it: a second look finds nothing more to send.
+                ada.setOnline(false);
+                await settle();
+                ada.setOnline(true);
+                await afterScan();
+                expect(puts(server)).toEqual([CONTENT, IMAGES]);
+            });
+
+            it("is written over what is here when somebody else replaced it, and is nobody's conflict", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                holding(server, ada);
+                await ada.sync.start();
+                const put = (data: string) => server.call("bob", "doc.intent", {
+                    clientId: `bob:${data}`,
+                    document: { doc: "file", path: CONTENT },
+                    op: { op: "put-file", content: { encoding: "utf8", data } },
+                });
+                put("bob pixels");
+                for (let i = 0; i < 6; i += 1) await settle();
+                expect(ada.disk.get(CONTENT)).toBe("bob pixels");
+                expect(ada.reloads).toBe(1);
+                expect(ada.sync.getView().conflicts).toEqual([]);
+                // Nothing of it goes back up: the bytes are the server's, whatever the record says so far.
+                await afterScan();
+                expect(puts(server)).toEqual([CONTENT]);
+            });
+
+            it("reaches a teammate when it was replaced offline: the new bytes, then the record of them", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                const bob = new Window(server, "bob", true);
+                holding(server, ada, bob);
+                await ada.sync.start();
+                await bob.sync.start();
+                ada.setOnline(false);
+                await settle();
+
+                ada.writeFile(CONTENT, "new pixels");
+                ada.writeFile(IMAGES, records("new pixels"));
+                ada.setOnline(true);
+                await afterScan();
+
+                expect(bob.disk.get(CONTENT)).toBe("new pixels");
+                expect(bob.disk.get(IMAGES)).toBe(records("new pixels"));
+                expect(bob.sync.getView().conflicts).toEqual([]);
+                // Her own file, back from the server, is the one she has: nothing is written over it.
+                expect(ada.disk.get(CONTENT)).toBe("new pixels");
+                expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+            });
+
+            describe("held against what its record states", () => {
+                // Not every way a record changes brings the bytes with it: a version put back, a
+                // version taken whole, a transfer that could not be collected. The file is then
+                // asked of the server, like one that is missing.
+                const flushTurns = async () => { for (let i = 0; i < 300; i += 1) await Promise.resolve(); };
+                const versionReads = (server: FakeServer) => server.asked.filter(ask => ask.method === "doc.files").length;
+                const putsRecord = (server: FakeServer, pixels: string) => server.call("bob", "doc.intent", {
+                    clientId: `bob:record:${pixels}`,
+                    document: { doc: "file", path: IMAGES },
+                    op: { op: "put-file", content: { encoding: "utf8", data: records(pixels) } },
+                });
+                beforeEach(() => void vi.useFakeTimers());
+                afterEach(() => void vi.useRealTimers());
+
+                it("is brought down again when a version put back records other bytes for it", async () => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    holding(server, ada);
+                    await ada.sync.start();
+                    await flushTurns();
+
+                    server.saved.set(CONTENT, "restored pixels");
+                    server.restore("bob", new Map([[IMAGES, records("restored pixels")]]));
+                    await flushTurns();
+                    expect(ada.disk.get(IMAGES)).toBe(records("restored pixels"));
+                    expect(ada.disk.get(CONTENT)).toBe("restored pixels");
+                    expect(ada.state?.owed).toBeUndefined();
+                    expect(ada.notices.filter(notice => notice.kind === "files-owed")).toEqual([]);
+                });
+
+                it("is not asked for when the version records the bytes that are here", async () => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    holding(server, ada);
+                    await ada.sync.start();
+                    await flushTurns();
+
+                    server.restore("bob", new Map([[IMAGES, records("old pixels", { [OTHER]: { id: OTHER, type: "image", name: "corridor" } })]]));
+                    await flushTurns();
+                    expect(ada.sync.getView().seq).toBe(1);
+                    expect(versionReads(server)).toBe(0);
+                    expect(ada.disk.get(CONTENT)).toBe("old pixels");
+                    expect(ada.state?.owed).toBeUndefined();
+                });
+
+                it("is asked for again while the server does not hold what the record states, and let go after a few times", async () => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    holding(server, ada);
+                    await ada.sync.start();
+                    await flushTurns();
+
+                    // The version records bytes it does not hold yet: a transfer still on its way to it.
+                    server.restore("bob", new Map([[IMAGES, records("restored pixels")]]));
+                    await flushTurns();
+                    expect(ada.disk.get(CONTENT)).toBe("old pixels");
+                    expect(ada.state?.owed).toEqual([CONTENT]);
+                    expect(versionReads(server)).toBeGreaterThan(0);
+
+                    server.saved.set(CONTENT, "restored pixels");
+                    await vi.advanceTimersByTimeAsync(31_000);
+                    await flushTurns();
+                    expect(ada.disk.get(CONTENT)).toBe("restored pixels");
+                    expect(ada.state?.owed).toBeUndefined();
+
+                    // And one the server never comes to hold is not asked for without end.
+                    const eve = new Window(server, "eve", true);
+                    eve.disk.set(IMAGES, records("restored pixels"));
+                    eve.disk.set(CONTENT, "old pixels");
+                    eve.state = { seq: 1 };
+                    await eve.sync.start();
+                    await flushTurns();
+                    server.restore("bob", new Map([[IMAGES, records("never sent")]]));
+                    await flushTurns();
+                    expect(eve.state?.owed).toEqual([CONTENT]);
+                    await vi.advanceTimersByTimeAsync(31_000 + 121_000 + 601_000);
+                    await flushTurns();
+                    expect(eve.state?.owed).toBeUndefined();
+                    // What the server does hold is what a teammate opening the project gets: taken.
+                    expect(eve.disk.get(CONTENT)).toBe("restored pixels");
+                    const before = versionReads(server);
+                    await vi.advanceTimersByTimeAsync(601_000);
+                    expect(versionReads(server)).toBe(before);
+                });
+
+                it("is asked of the server when its record arrives and the bytes did not", async () => {
+                    // A transfer that could not be collected, or a teammate's Studio from before
+                    // replaced content was sent at all.
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    holding(server, ada);
+                    await ada.sync.start();
+                    await flushTurns();
+
+                    server.saved.set(CONTENT, "bob pixels");
+                    putsRecord(server, "bob pixels");
+                    await flushTurns();
+                    expect(ada.disk.get(IMAGES)).toBe(records("bob pixels"));
+                    expect(ada.disk.get(CONTENT)).toBe("old pixels");
+                    await vi.advanceTimersByTimeAsync(31_000);
+                    await flushTurns();
+                    expect(ada.disk.get(CONTENT)).toBe("bob pixels");
+                    expect(ada.state?.owed).toBeUndefined();
+                    expect(ada.notices.filter(notice => notice.kind === "files-owed")).toEqual([]);
+                });
+
+                it("is asked of the server when the edit that replaced it brought a transfer that is gone", async () => {
+                    // Replaced online by a teammate while this window was away, and the server was
+                    // started again since: its store of transfers is emptied when it starts.
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    holding(server, ada);
+                    await ada.sync.start();
+                    await flushTurns();
+
+                    // The edit put the record here; its bytes are in the saved version alone.
+                    ada.disk.set(IMAGES, records("bob pixels"));
+                    server.saved.set(CONTENT, "bob pixels");
+                    ada.sync.oweContent(CONTENT);
+                    ada.sync.oweContent("../outside.png");
+                    ada.sync.oweContent("editor/save-schema.json");
+                    await flushTurns();
+                    expect(ada.state?.owed).toEqual([CONTENT]);
+                    expect(ada.notices.filter(notice => notice.kind === "files-owed")).toHaveLength(1);
+                    await vi.advanceTimersByTimeAsync(31_000);
+                    await flushTurns();
+                    expect(ada.disk.get(CONTENT)).toBe("bob pixels");
+                    expect(ada.state?.owed).toBeUndefined();
+                });
+
+                it("is asked of nobody when its bytes came just ahead of its record", async () => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    holding(server, ada);
+                    await ada.sync.start();
+                    await flushTurns();
+
+                    server.call("bob", "doc.intent", {
+                        clientId: "bob:content",
+                        document: { doc: "file", path: CONTENT },
+                        op: { op: "put-file", content: { encoding: "utf8", data: "bob pixels" } },
+                    });
+                    putsRecord(server, "bob pixels");
+                    await flushTurns();
+                    expect(ada.disk.get(CONTENT)).toBe("bob pixels");
+                    expect(ada.state?.owed).toBeUndefined();
+                    ada.reads.length = 0;
+                    await vi.advanceTimersByTimeAsync(31_000);
+                    await flushTurns();
+                    expect(ada.reads).not.toContain(CONTENT);
+                    expect(versionReads(server)).toBe(0);
+                });
+            });
+
+            describe("replaced here while its record changed on the server", () => {
+                // The record is the one file the two edits share, and it is refused: nothing says
+                // nobody else replaced the asset too. Which bytes stand is then the author's to say,
+                // by which record they keep - so the bytes go with the record, or not at all.
+                const corridor = { [OTHER]: { id: OTHER, type: "image", name: "corridor" } };
+                const asBob = (server: FakeServer, path: string, data: string) => server.call("bob", "doc.intent", {
+                    clientId: `bob:${path}:${data.length}`,
+                    document: { doc: "file", path },
+                    op: { op: "put-file", content: { encoding: "utf8", data } },
+                });
+                const mine = (window: Window) => window.sync.getView().conflicts.map(conflict => (
+                    conflict.kind === "file" ? { path: conflict.path, mine: conflict.mine === null ? null : new TextDecoder().decode(conflict.mine) } : null
+                ));
+                /** Ada replaces the image offline, Bob does `meanwhile` online, and Ada comes back. */
+                const afterBoth = async (meanwhile: (server: FakeServer) => void, prepare?: (ada: Window) => void) => {
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    const bob = new Window(server, "bob", true);
+                    prepare?.(ada);
+                    holding(server, ada, bob);
+                    await ada.sync.start();
+                    await bob.sync.start();
+                    ada.setOnline(false);
+                    await settle();
+                    ada.writeFile(CONTENT, "ada pixels");
+                    ada.writeFile(IMAGES, records("ada pixels"));
+                    meanwhile(server);
+                    await afterScan();
+                    server.putsAsked.length = 0;
+                    ada.setOnline(true);
+                    await afterScan();
+                    return { server, ada, bob };
+                };
+
+                it("is not sent, and the conflict keeps the record alone", async () => {
+                    const { server, ada, bob } = await afterBoth(server => asBob(server, IMAGES, records("old pixels", corridor)));
+                    expect(ada.sync.getView().state).toBe("online");
+                    // Asked once, for the record, and refused. Not for the bytes at all.
+                    expect(puts(server)).toEqual([IMAGES]);
+                    expect(server.files.has(CONTENT)).toBe(false);
+                    expect(bob.disk.get(CONTENT)).toBe("old pixels");
+                    expect(mine(ada)).toEqual([{ path: IMAGES, mine: records("ada pixels") }]);
+                    // The project's records are here again, and the author's bytes are still theirs.
+                    expect(ada.disk.get(IMAGES)).toBe(records("old pixels", corridor));
+                    expect(ada.disk.get(CONTENT)).toBe("ada pixels");
+                    expect(JSON.stringify(ada.state)).not.toContain(btoa("ada pixels"));
+                });
+
+                it("goes up ahead of the record when the author keeps their version", async () => {
+                    const { server, ada, bob } = await afterBoth(server => asBob(server, IMAGES, records("old pixels", corridor)));
+                    server.putsAsked.length = 0;
+                    expect(await ada.sync.overrideConflict(0)).toBe(true);
+                    await afterScan();
+                    expect(puts(server)).toEqual([CONTENT, IMAGES]);
+                    expect(server.files.get(CONTENT)).toBe("ada pixels");
+                    expect(server.files.get(IMAGES)).toBe(records("ada pixels"));
+                    expect(bob.disk.get(CONTENT)).toBe("ada pixels");
+                    expect(bob.disk.get(IMAGES)).toBe(records("ada pixels"));
+                    expect(ada.sync.getView().conflicts).toEqual([]);
+                    expect(ada.aside?.size).toBe(0);
+                });
+
+                it("is the project's again when the author lets the conflict go", async () => {
+                    const { server, ada } = await afterBoth(server => asBob(server, IMAGES, records("old pixels", corridor)));
+                    ada.sync.dismissConflicts();
+                    await afterScan();
+                    expect(ada.sync.getView().conflicts).toEqual([]);
+                    expect(ada.disk.get(CONTENT)).toBe("old pixels");
+                    expect(puts(server)).toEqual([IMAGES]);
+                    expect(ada.state?.owed).toBeUndefined();
+                    expect(ada.aside?.size).toBe(0);
+                });
+
+                it("goes up after its record when nothing says whether somebody else wrote the record", async () => {
+                    // The log could not be read, so the server is who says: asked about the record
+                    // first, and about the bytes only once it has taken that.
+                    const server = new FakeServer();
+                    const ada = new Window(server, "ada", true);
+                    const bob = new Window(server, "bob", true);
+                    holding(server, ada, bob);
+                    await ada.sync.start();
+                    await bob.sync.start();
+                    ada.setOnline(false);
+                    await settle();
+                    ada.writeFile(CONTENT, "ada pixels");
+                    ada.writeFile(IMAGES, records("ada pixels"));
+                    const call = server.call.bind(server);
+                    let unread = 1;
+                    server.call = (by, method, params, link) => (
+                        by === "ada" && method === "doc.effects" && unread-- > 0
+                            ? { ok: false, problem: { detail: "the log could not be read", code: "internal" } }
+                            : call(by, method, params, link)
+                    );
+                    ada.setOnline(true);
+                    await afterScan();
+                    expect(ada.sync.getView()).toMatchObject({ state: "online", conflicts: [] });
+                    expect(puts(server)).toEqual([IMAGES, CONTENT]);
+                    expect(server.files.get(CONTENT)).toBe("ada pixels");
+                    expect(bob.disk.get(CONTENT)).toBe("ada pixels");
+                    expect(bob.disk.get(IMAGES)).toBe(records("ada pixels"));
+                    expect(ada.aside?.size).toBe(0);
+                });
+
+                it("is the teammate's when both replaced it, until the author keeps their own - which then stands everywhere", async () => {
+                    const { server, ada, bob } = await afterBoth(server => {
+                        asBob(server, CONTENT, "bob pixels");
+                        asBob(server, IMAGES, records("bob pixels"));
+                    });
+                    // Bob's replacement is the project's, here as everywhere; Ada's is kept for her.
+                    expect(puts(server)).toEqual([IMAGES]);
+                    expect(ada.disk.get(CONTENT)).toBe("bob pixels");
+                    expect(ada.disk.get(IMAGES)).toBe(records("bob pixels"));
+                    expect(mine(ada)).toEqual([{ path: IMAGES, mine: records("ada pixels") }]);
+                    expect(JSON.stringify(ada.state)).not.toContain(btoa("ada pixels"));
+
+                    server.putsAsked.length = 0;
+                    expect(await ada.sync.overrideConflict(0)).toBe(true);
+                    await afterScan();
+                    expect(puts(server)).toEqual([CONTENT, IMAGES]);
+                    expect(server.files.get(CONTENT)).toBe("ada pixels");
+                    expect(server.files.get(IMAGES)).toBe(records("ada pixels"));
+                    expect(bob.disk.get(CONTENT)).toBe("ada pixels");
+                    expect(ada.disk.get(CONTENT)).toBe("ada pixels");
+                    expect(ada.disk.get(IMAGES)).toBe(records("ada pixels"));
+                });
+
+                it("leaves the teammate's replacement standing where the author's bytes are nowhere to be had", async () => {
+                    // A disk that put nothing aside. The author's record is theirs but for the one
+                    // asset it can no longer describe: a record of bytes nobody has is worse than none.
+                    const { server, ada, bob } = await afterBoth(server => {
+                        asBob(server, CONTENT, "bob pixels");
+                        asBob(server, IMAGES, records("bob pixels", corridor));
+                    }, ada => { ada.aside = null; });
+                    server.putsAsked.length = 0;
+                    expect(await ada.sync.overrideConflict(0)).toBe(true);
+                    await afterScan();
+                    expect(puts(server)).toEqual([IMAGES]);
+                    expect(server.files.get(CONTENT)).toBe("bob pixels");
+                    // Ada's records never had the corridor, and that much of her version is what stands.
+                    expect(server.files.get(IMAGES)).toBe(records("bob pixels"));
+                    expect(bob.disk.get(CONTENT)).toBe("bob pixels");
+                    expect(ada.sync.getView().conflicts).toEqual([]);
+                });
+            });
+
+            it("is not sent again for a state a Studio before this one saved, which says only that it was there", async () => {
+                const server = new FakeServer();
+                const ada = new Window(server, "ada", true);
+                holding(server, ada);
+                ada.state = {
+                    seq: 0,
+                    offline: { seq: 0, stories: { [STORY]: fresh() }, files: { [IMAGES]: `d:${records("old pixels")}`, [CONTENT]: "*" } },
+                    files: {},
+                };
+                await ada.sync.start();
+                await afterScan();
+                expect(ada.sync.getView().state).toBe("online");
+                expect(puts(server)).toEqual([]);
+            });
+        });
 
         describe("a file that did not come down", () => {
             const ASSET = "assets/content/aa/bb/ccddeeff00112233445566778899";
