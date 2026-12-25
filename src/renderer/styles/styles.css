@@ -372,6 +372,64 @@ html.nl-studio {
     }
 }
 
+/* Dashboard "yanye" easter egg. */
+.nl-egg-snow {
+    position: absolute;
+    top: -18px;
+    display: block;
+    border-radius: 9999px;
+    background: rgb(255 255 255);
+    filter: drop-shadow(0 0 2px rgb(255 255 255 / 0.72));
+    animation-name: nl-egg-snow-fall;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+    will-change: transform, opacity;
+}
+
+.nl-egg-leaf {
+    position: absolute;
+    top: -28px;
+    display: block;
+    background: rgb(var(--nl-primary));
+    animation-name: nl-egg-leaf-fall;
+    animation-timing-function: linear;
+    animation-iteration-count: infinite;
+    will-change: transform, opacity;
+}
+
+@keyframes nl-egg-snow-fall {
+    0% {
+        transform: translate3d(0, -18px, 0);
+        opacity: 0;
+    }
+    10%,
+    88% {
+        opacity: var(--nl-egg-opacity);
+    }
+    100% {
+        transform: translate3d(var(--nl-egg-drift), calc(100vh + 24px), 0);
+        opacity: 0;
+    }
+}
+
+@keyframes nl-egg-leaf-fall {
+    0% {
+        transform: translate3d(0, -20px, 0) rotate(0deg);
+        opacity: 0;
+    }
+    10%,
+    90% {
+        opacity: 0.92;
+    }
+    50% {
+        transform: translate3d(var(--nl-egg-drift-mid), 48vh, 0) rotate(var(--nl-egg-spin-mid));
+    }
+    100% {
+        transform: translate3d(var(--nl-egg-drift), calc(100vh + 36px), 0) rotate(var(--nl-egg-spin));
+        opacity: 0;
+    }
+}
+
 /*
  * Scrollbars.
  *
