@@ -25,6 +25,7 @@ import { DashboardSection, StatList, StatRow } from "./DashboardPrimitives";
 import { CastSection } from "./CastSection";
 import { LastBuildSection } from "./LastBuildSection";
 import { WritingActivityChart } from "./WritingActivityChart";
+import { DashboardEasterEgg } from "./DashboardEasterEgg";
 import {
     buildActivityTimeline,
     computeWritingStreak,
@@ -476,6 +477,7 @@ export function DashboardTab({ active }: EditorTabComponentProps) {
                     </div>
                 </footer>
             </div>
+            <DashboardEasterEgg active={active} />
         </div>
     );
 }
